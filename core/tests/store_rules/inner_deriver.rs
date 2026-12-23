@@ -1,4 +1,4 @@
-//! Integration tests for the inner deriver job foundation (`lina#568`, migration `0376`).
+//! Integration tests for the inner deriver job (`lina#568`, migration `0376`).
 //!
 //! Covers schema/RLS/holder isolation, cursor/queue/dedup/eligibility, single tool-free `WorldClient`
 //! calls recorded in `public.model_calls`, cut/invalid retry bounds, lease-based resume after
@@ -31,11 +31,11 @@ use uuid::Uuid;
 
 use crate::*;
 
-fn ts(rfc3339: &str) -> DateTime<Utc> {
+pub(super) fn ts(rfc3339: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(rfc3339).unwrap().to_utc()
 }
 
-async fn seed_agent(owner: &Client, agent: &str, persona: &str) {
+pub(super) async fn seed_agent(owner: &Client, agent: &str, persona: &str) {
     owner
         .execute(
             "INSERT INTO world.agents (agent_id, display_name, specialty, persona, model, reasoning_effort, timezone, context_window)
@@ -47,7 +47,7 @@ async fn seed_agent(owner: &Client, agent: &str, persona: &str) {
         .unwrap();
 }
 
-async fn seed_conv(owner: &Client, agent: &str, holder: &str, kind: &str) -> Uuid {
+pub(super) async fn seed_conv(owner: &Client, agent: &str, holder: &str, kind: &str) -> Uuid {
     let conv_id = Uuid::new_v4();
     owner
         .execute(
@@ -64,7 +64,7 @@ async fn seed_conv(owner: &Client, agent: &str, holder: &str, kind: &str) -> Uui
     clippy::too_many_arguments,
     reason = "test fixture inserts one turn and message row directly"
 )]
-async fn seed_turn_and_msg(
+pub(super) async fn seed_turn_and_msg(
     owner: &Client,
     agent: &str,
     holder: &str,
@@ -127,6 +127,7 @@ fn mock_world_client(magpie: &Magpie, store: Store) -> WorldClient {
         WorldModels {
             cheap: "cheap-world".into(),
             strong: "strong-world".into(),
+            cheap_effort: None,
         },
     )
 }
@@ -974,7 +975,7 @@ async fn inner_deriver_refuses_bad_outputs_cuts_calls_resumes_after_lease_and_su
     assert_eq!(final_claim.attempts, final_claim.max_attempts);
     let next_due = store
         .scoped(&alpha, async |tx| {
-            deriver_store::next_due_at(tx, OWNER_PERSON_ID).await
+            deriver_store::next_due_at(tx, OWNER_PERSON_ID, final_due_t).await
         })
         .await
         .unwrap();
@@ -1192,7 +1193,7 @@ async fn inner_deriver_timers_respect_active_hours_and_cancel_without_polling() 
     assert_eq!(stale_state, "cancelled");
     let next_due = store
         .scoped(&alpha, async |tx| {
-            deriver_store::next_due_at(tx, OWNER_PERSON_ID).await
+            deriver_store::next_due_at(tx, OWNER_PERSON_ID, DateTime::UNIX_EPOCH).await
         })
         .await
         .unwrap();

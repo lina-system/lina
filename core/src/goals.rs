@@ -219,7 +219,8 @@ pub use deadline::{
 };
 pub(crate) use drive::shell_script;
 pub use drive::{acts_settle, acts_settle_with, go_ahead, show_held};
-pub use end::admit as ends;
+pub use end::{Ended, admit as ends};
+pub(crate) use end::{ended_since, goal_title};
 pub use evidence::{TodosChecked, todos_check};
 pub use goal::{
     AreaSet, CatchAll, Closed, Content, Decision, GoalFolder, GoalTitle, Marked, Origin,

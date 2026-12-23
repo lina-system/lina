@@ -4,23 +4,30 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use chrono::TimeDelta;
+
 use crate::memory::inner::{self, InnerState};
 use crate::store::{AgentId, Store, StoreError};
 use crate::talk::bond_guard::{InnerLines, InnerStateReader};
 use crate::world::bonds::OWNER_PERSON_ID;
 use crate::world::context::{Clock, InnerUse, Live, Provider, SnapshotFuture};
 
+/// How long after the message heavy news or reluctance stays a fact of the next requests.
+const FACT_HOURS: i64 = 12;
+
 /// The live World snapshot, with the inner layer wherever the snapshot may carry a private feeling.
 pub struct LiveInner {
     store: Store,
     world: Live,
+    clock: Clock,
 }
 
 impl LiveInner {
     pub fn new(store: Store, clock: Clock) -> Self {
         Self {
-            world: Live::new(store.clone(), clock),
+            world: Live::new(store.clone(), clock.clone()),
             store,
+            clock,
         }
     }
 }
@@ -36,6 +43,14 @@ impl Provider for LiveInner {
                         inner::list_current(tx, OWNER_PERSON_ID).await
                     })
                     .await?;
+                let since = (self.clock)() - TimeDelta::hours(FACT_HOURS);
+                if let Some(latest) = notes.iter().find(|n| n.state != InnerState::Withdrawn)
+                    && latest.written_at >= since
+                    && let Some(bond) = feeling.bond.as_mut()
+                {
+                    bond.heavy_news = latest.heavy_news;
+                    bond.reluctant_reply = latest.reluctance;
+                }
                 if let Some(block) = inner::render_block(&notes) {
                     feeling.inner_text = Some(block.text);
                     feeling.inner_uses = block

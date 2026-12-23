@@ -131,6 +131,10 @@ pub struct InnerNoteRecord {
     pub admitted_at: Option<DateTime<Utc>>,
     pub withdrawn_at: Option<DateTime<Utc>>,
     pub revision: i32,
+    /// The message shared heavy news about the person's own life.
+    pub heavy_news: bool,
+    /// What the agent has to say about it goes against what it wants.
+    pub reluctance: bool,
 }
 
 fn validate_plain(raw: &str, max_chars: usize, allow_empty: bool) -> bool {
@@ -219,7 +223,8 @@ pub async fn list_for_person(
         .query(
             "SELECT note_id, agent_id, person_id, written_at, source_kind,
                     source_message_id, source_revision, source_goal_id, source_timer_key,
-                    felt, plain_unsaid, held, let_go, state, admitted_at, withdrawn_at, revision
+                    felt, plain_unsaid, held, let_go, state, admitted_at, withdrawn_at, revision,
+                    heavy_news, reluctance
              FROM memory.inner_notes
              WHERE person_id = $1
              ORDER BY written_at DESC, note_id DESC",
@@ -240,7 +245,8 @@ pub async fn list_current(
         .query(
             "SELECT note_id, agent_id, person_id, written_at, source_kind,
                     source_message_id, source_revision, source_goal_id, source_timer_key,
-                    felt, plain_unsaid, held, let_go, state, admitted_at, withdrawn_at, revision
+                    felt, plain_unsaid, held, let_go, state, admitted_at, withdrawn_at, revision,
+                    heavy_news, reluctance
              FROM memory.inner_notes
              WHERE note_id IN (
                  (SELECT note_id FROM memory.inner_notes
@@ -285,7 +291,24 @@ fn note_of(row: &Row) -> InnerNoteRecord {
         admitted_at: row.get::<_, Option<SystemTime>>(14).map(DateTime::from),
         withdrawn_at: row.get::<_, Option<SystemTime>>(15).map(DateTime::from),
         revision: row.get(16),
+        heavy_news: row.get(17),
+        reluctance: row.get(18),
     }
+}
+
+/// Sets the two plain facts of the message `note_id` rests on.
+pub async fn set_facts(
+    tx: &Transaction<'_>,
+    note_id: Uuid,
+    heavy_news: bool,
+    reluctance: bool,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "SELECT memory.set_inner_note_facts($1, $2, $3)",
+        &[&note_id, &heavy_news, &reluctance],
+    )
+    .await?;
+    Ok(())
 }
 
 /// Marks a held note as let go (`released`), keeping it eligible for at-most-once later admission.
@@ -449,6 +472,8 @@ mod tests {
             admitted_at: None,
             withdrawn_at: None,
             revision: 1,
+            heavy_news: false,
+            reluctance: false,
         }
     }
 

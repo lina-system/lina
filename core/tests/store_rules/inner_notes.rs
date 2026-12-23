@@ -934,6 +934,8 @@ async fn rendered_inner_block_sits_beside_bond_state_only_on_eligible_social_req
             admitted_at: None,
             withdrawn_at: None,
             revision: 1,
+            heavy_news: false,
+            reluctance: false,
         })
         .collect();
     let block = inner::render_block(&notes).expect("inner block").text;

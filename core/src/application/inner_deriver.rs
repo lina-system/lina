@@ -1,13 +1,11 @@
-//! Background inner deriver job foundation (`lina#568`).
+//! Background inner deriver job (`lina#568`). `application::inner_events` decides when it runs.
 //!
-//! Moirai research split (placeholder / foundation only):
-//! - Implemented here: durable queue/cursor/timer orchestration, cross-session `episode_key`
-//!   deduplication, lease-based resume-after-interruption, single tool-free `WorldClient` call
-//!   (`WorldStep::InnerJudgment`), strict `deny_unknown_fields` answer validation against the
-//!   single `world::bonds::KINDS` table, code-only record-fact updates, no-model fallback,
-//!   active-hours `no_answer` scheduling, and atomic commit/correction/forget/delete safety.
-//! - Deferred to Moirai research & `#1954`: prompt and intensity tuning, experience-dependent
-//!   reading (`#2166`), and live conversation wiring (`serve.rs` stays `Disabled`).
+//! It holds the durable queue, cursor and timer orchestration, cross-session `episode_key`
+//! deduplication, lease-based resume after an interruption, one tool-free `WorldClient` call
+//! (`WorldStep::InnerJudgment`), strict `deny_unknown_fields` answer validation against the single
+//! `world::bonds::KINDS` table, code-only record facts and atomic commit, correction, forget and
+//! delete safety. The numbers in `AppraisalConfig` and the starting strengths in `KINDS` are a
+//! replaceable baseline: how experience should shape a reading is open research (`#2166`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,6 +14,7 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::goals;
 use crate::memory::inner::{
     self, InnerError, InnerNoteRecord, InnerSource, InnerState, NewInnerNote,
 };
@@ -31,7 +30,7 @@ use crate::talk::records;
 use crate::world::bonds::{self, ApplyResult, BondError, BondEventInput, EventKind, SourceOrigin};
 use crate::world::models::WorldStep;
 
-/// Placeholder configuration constants centralized in one place (not tuned for production).
+/// The baseline numbers of the job in one place (not tuned).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AppraisalConfig {
     pub recent_messages: usize,
@@ -40,6 +39,12 @@ pub struct AppraisalConfig {
     pub max_attempts: i32,
     pub scan_batch: i64,
     pub no_answer_wait_minutes: i64,
+    /// Let-go lines and earlier readings listed for the job.
+    pub earlier_items: usize,
+    /// Silence after which the next message counts as the first after a gap.
+    pub gap_hours: i64,
+    /// Days without a message from the person that make a long absence.
+    pub absence_days: i64,
 }
 
 impl Default for AppraisalConfig {
@@ -51,6 +56,9 @@ impl Default for AppraisalConfig {
             max_attempts: 3,
             scan_batch: 64,
             no_answer_wait_minutes: 90,
+            earlier_items: 5,
+            gap_hours: 6,
+            absence_days: 7,
         }
     }
 }
@@ -87,12 +95,15 @@ Output raw JSON only with these exact keys and no extra keys:\n\
 - \"plain_unsaid\": short plain single-line sentence of what the agent would have said plainly\n\
 - \"held\": short plain single-line non-imperative phrase still held, or empty string\n\
 - \"let_go_ids\": array of note_id UUIDs copied from input held_notes that are now let go\n\
+- \"admitted_ids\": array of note_id UUIDs copied from input held_notes or let_go_notes whose line the agent's own reply in event.reply says to the person\n\
+- \"corrects\": the ref of the entry in earlier_readings that the person now says was read wrongly, or null\n\
 - \"heavy_news\": boolean (true only when the person shared heavy news about their own life)\n\
 - \"reluctance\": boolean (true only when what must be said goes against what feels welcome)\n\n\
 Hard rules:\n\
 - Never choose cover, slip, leak_word, display_rule, mood strength, affection step, or numeric scores.\n\
 - Never output record-fact kinds (advice_passed_over, promise_put_off, no_answer, long_absence, work_done_together); code writes those from records.\n\
 - Do not repeat or invent another agent's state, taste-derived world episodes, or goal/run data.\n\
+- Set corrects only when the person names or clearly points at that one earlier message (such as saying it was a joke); then kind is null. An apology is not a correction, and neither is a wish that the agent stop being upset.\n\
 - Keep plain phrasing free of imperatives and cover/slip cues.\n\n\
 Admissible kinds (definitions):\n{definitions}"
     )
@@ -115,6 +126,10 @@ pub struct AppraisalAnswer {
     #[serde(default)]
     pub let_go_ids: Vec<Uuid>,
     #[serde(default)]
+    pub admitted_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub corrects: Option<String>,
+    #[serde(default)]
     pub heavy_news: bool,
     #[serde(default)]
     pub reluctance: bool,
@@ -130,8 +145,28 @@ pub struct ValidatedAppraisal {
     pub plain_unsaid: String,
     pub held: String,
     pub let_go_ids: Vec<Uuid>,
+    pub admitted_ids: Vec<Uuid>,
+    /// The earlier message whose reading the person took back.
+    pub corrects: Option<i64>,
     pub heavy_news: bool,
     pub reluctance: bool,
+}
+
+/// What an answer may name: the notes and earlier messages its request listed.
+#[derive(Clone, Debug, Default)]
+pub struct Named {
+    pub held: BTreeSet<Uuid>,
+    pub let_go: BTreeSet<Uuid>,
+    /// Earlier messages by the ref the request gave them.
+    pub earlier: BTreeMap<String, i64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct EarlierReadingInput {
+    #[serde(rename = "ref")]
+    name: String,
+    said: String,
+    felt: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -154,6 +189,9 @@ struct EventInput {
     occurred_at: String,
     speaker: Option<String>,
     text: String,
+    /// The agent's own reply to the message.
+    reply: Option<String>,
+    first_after_gap: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -161,6 +199,8 @@ struct AppraisalPayload {
     persona_summary: Option<String>,
     bond_state: Option<String>,
     held_notes: Vec<HeldLineInput>,
+    let_go_notes: Vec<HeldLineInput>,
+    earlier_readings: Vec<EarlierReadingInput>,
     recent_messages: Vec<LabelledMessageInput>,
     event: EventInput,
 }
@@ -176,6 +216,12 @@ pub enum DeriverError {
     RecordFactNotAllowed(&'static str),
     #[error("let_go_ids contains note {0} that is not currently held for this agent and person")]
     InvalidLetGoId(Uuid),
+    #[error("admitted_ids contains note {0} that the request did not list or that is also let go")]
+    InvalidAdmittedId(Uuid),
+    #[error("corrects names {0:?}, which the request did not list")]
+    UnknownCorrection(String),
+    #[error("a correction carries no kind of its own")]
+    CorrectionWithKind,
     #[error("record fact kind {0:?} must have source origin record_fact")]
     NotARecordFact(&'static str),
     #[error(transparent)]
@@ -310,10 +356,10 @@ pub fn is_excluded_native(native: &serde_json::Value) -> bool {
     EXCLUDED_NATIVE_KEYS.iter().any(|k| obj.contains_key(*k))
 }
 
-/// Parses and validates a raw JSON appraisal reply against `world::bonds::KINDS` and `held_ids`.
+/// Parses and validates a raw JSON appraisal reply against `world::bonds::KINDS` and `named`.
 pub fn parse_and_validate_answer(
     raw_json: &str,
-    held_ids: &BTreeSet<Uuid>,
+    named: &Named,
 ) -> Result<ValidatedAppraisal, DeriverError> {
     let answer: AppraisalAnswer = serde_json::from_str(raw_json.trim())
         .map_err(|e| DeriverError::InvalidJson(e.to_string()))?;
@@ -349,16 +395,30 @@ pub fn parse_and_validate_answer(
         .map(bonds::validate_phrase)
         .transpose()?;
     for id in &answer.let_go_ids {
-        if !held_ids.contains(id) {
+        if !named.held.contains(id) {
             return Err(DeriverError::InvalidLetGoId(*id));
         }
     }
-    let mut seen = BTreeSet::new();
-    let let_go_ids: Vec<Uuid> = answer
-        .let_go_ids
-        .into_iter()
-        .filter(|id| seen.insert(*id))
-        .collect();
+    let let_go_ids: BTreeSet<Uuid> = answer.let_go_ids.into_iter().collect();
+    let admitted_ids: BTreeSet<Uuid> = answer.admitted_ids.into_iter().collect();
+    for id in &admitted_ids {
+        if let_go_ids.contains(id) || !(named.held.contains(id) || named.let_go.contains(id)) {
+            return Err(DeriverError::InvalidAdmittedId(*id));
+        }
+    }
+    let corrects = answer
+        .corrects
+        .map(|name| {
+            named
+                .earlier
+                .get(name.trim())
+                .copied()
+                .ok_or(DeriverError::UnknownCorrection(name))
+        })
+        .transpose()?;
+    if corrects.is_some() && kind.is_some() {
+        return Err(DeriverError::CorrectionWithKind);
+    }
 
     Ok(ValidatedAppraisal {
         kind,
@@ -367,7 +427,9 @@ pub fn parse_and_validate_answer(
         felt: answer.felt,
         plain_unsaid: answer.plain_unsaid,
         held: answer.held,
-        let_go_ids,
+        let_go_ids: let_go_ids.into_iter().collect(),
+        admitted_ids: admitted_ids.into_iter().collect(),
+        corrects,
         heavy_news: answer.heavy_news,
         reluctance: answer.reluctance,
     })
@@ -629,6 +691,7 @@ enum PreparedContext {
         prior_held_revisions: BTreeMap<Uuid, i32>,
         prior_context_revisions: BTreeMap<i64, String>,
         source_turn_id: Option<Uuid>,
+        named: Named,
         input_json: String,
     },
     Withdrawn,
@@ -658,6 +721,56 @@ fn build_held_inputs(notes: &[InnerNoteRecord]) -> (Vec<HeldLineInput>, BTreeMap
     (lines, revs)
 }
 
+/// The latest let-go lines, which the agent may still admit once in its own words.
+fn let_go_inputs(notes: &[InnerNoteRecord], limit: usize) -> Vec<HeldLineInput> {
+    notes
+        .iter()
+        .filter(|note| note.state == InnerState::Released && !note.held.trim().is_empty())
+        .take(limit)
+        .map(|note| HeldLineInput {
+            note_id: note.note_id,
+            held: note.held.clone(),
+        })
+        .collect()
+}
+
+/// The latest messages the agent already read something into, each under a ref an answer can name.
+async fn earlier_readings(
+    tx: &crate::store::Transaction<'_>,
+    notes: &[InnerNoteRecord],
+    source: &InnerSource,
+    limit: usize,
+) -> Result<(Vec<EarlierReadingInput>, BTreeMap<String, i64>), StoreError> {
+    let read: Vec<(i64, &str)> = notes
+        .iter()
+        .filter(|note| note.state != InnerState::Withdrawn && note.source != *source)
+        .filter_map(|note| match note.source {
+            InnerSource::Message { message_id, .. } => Some((message_id, note.felt.as_str())),
+            InnerSource::Goal(_) | InnerSource::Timer(_) => None,
+        })
+        .take(limit)
+        .collect();
+    let ids: Vec<i64> = read.iter().map(|(id, _)| *id).collect();
+    let said: BTreeMap<i64, String> = records::owner_messages_by_ids(tx, &ids)
+        .await?
+        .into_iter()
+        .map(|message| (message.message_id, message.content))
+        .collect();
+    let mut inputs = Vec::new();
+    let mut refs = BTreeMap::new();
+    for (id, felt) in read {
+        let Some(text) = said.get(&id) else { continue };
+        let name = format!("r{}", inputs.len() + 1);
+        refs.insert(name.clone(), id);
+        inputs.push(EarlierReadingInput {
+            name,
+            said: text.clone(),
+            felt: felt.to_owned(),
+        });
+    }
+    Ok((inputs, refs))
+}
+
 fn held_note_revisions(notes: &[InnerNoteRecord], exclude: Option<Uuid>) -> BTreeMap<Uuid, i32> {
     notes
         .iter()
@@ -680,6 +793,9 @@ async fn prepare_context(
             let bond_state = bonds::read(tx, agent, person_id, now).await?;
             let notes = inner::list_for_person(tx, person_id).await?;
             let (held_notes, prior_held_revisions) = build_held_inputs(&notes);
+            let let_go_notes = let_go_inputs(&notes, config.earlier_items);
+            let (earlier_readings, earlier) =
+                earlier_readings(tx, &notes, &job.source, config.earlier_items).await?;
 
             let (source_turn_id, prior_context_revisions, recent_messages, event) =
                 match &job.source {
@@ -735,13 +851,26 @@ async fn prepare_context(
                             ctx_revs.insert(id, rev);
                             recent.push(item);
                         }
+                        let mut reply = Vec::new();
+                        for part in records::replies_of(tx, msg.turn_id).await? {
+                            ctx_revs.insert(part.message_id, part.revision);
+                            reply.push(part.content);
+                        }
+                        let occurred_at = DateTime::<Utc>::from(msg.occurred_at);
+                        let first_after_gap = records::last_owner_message(tx, Some(*message_id))
+                            .await?
+                            .is_none_or(|(_, before)| {
+                                occurred_at - before >= TimeDelta::hours(config.gap_hours)
+                            });
                         let event = EventInput {
                             source_kind: "message",
                             source_ref: format!("msg:{message_id}@{revision}"),
                             event_kind: job.event_kind.as_str(),
-                            occurred_at: DateTime::<Utc>::from(msg.occurred_at).to_rfc3339(),
+                            occurred_at: occurred_at.to_rfc3339(),
                             speaker: Some(msg.speaker),
                             text: msg.content,
+                            reply: (!reply.is_empty()).then(|| reply.join("\n\n")),
+                            first_after_gap,
                         };
                         (Some(msg.turn_id), ctx_revs, recent, event)
                     }
@@ -755,7 +884,12 @@ async fn prepare_context(
                             event_kind: job.event_kind.as_str(),
                             occurred_at: job.occurred_at.to_rfc3339(),
                             speaker: None,
-                            text: format!("goal ended: {}", job.episode_key),
+                            text: goals::goal_title(tx, *goal_id).await?.map_or_else(
+                                || "A goal ended.".to_owned(),
+                                |title| format!("A goal ended: {title}"),
+                            ),
+                            reply: None,
+                            first_after_gap: false,
                         },
                     ),
                     InnerSource::Timer(timer_key) => (
@@ -769,14 +903,23 @@ async fn prepare_context(
                             occurred_at: job.occurred_at.to_rfc3339(),
                             speaker: None,
                             text: format!("scheduled event: {}", job.event_kind.as_str()),
+                            reply: None,
+                            first_after_gap: false,
                         },
                     ),
                 };
 
+            let named = Named {
+                held: prior_held_revisions.keys().copied().collect(),
+                let_go: let_go_notes.iter().map(|note| note.note_id).collect(),
+                earlier,
+            };
             let payload = AppraisalPayload {
                 persona_summary: persona,
                 bond_state: bonds::render_bond_state(&bond_state, None, false, false, false),
                 held_notes,
+                let_go_notes,
+                earlier_readings,
                 recent_messages,
                 event,
             };
@@ -788,6 +931,7 @@ async fn prepare_context(
                 prior_held_revisions,
                 prior_context_revisions,
                 source_turn_id,
+                named,
                 input_json,
             })
         })
@@ -821,6 +965,7 @@ pub async fn run_once(
         prior_held_revisions,
         prior_context_revisions,
         source_turn_id,
+        named,
         input_json,
     ) = match prepare_context(store, agent, person_id, &job, now, config).await? {
         PreparedContext::Withdrawn => {
@@ -831,16 +976,17 @@ pub async fn run_once(
             prior_held_revisions,
             prior_context_revisions,
             source_turn_id,
+            named,
             input_json,
         } => (
             prior_bond_revision,
             prior_held_revisions,
             prior_context_revisions,
             source_turn_id,
+            named,
             input_json,
         ),
     };
-    let held_ids: BTreeSet<Uuid> = prior_held_revisions.keys().copied().collect();
 
     let system = appraisal_system_prompt();
     let answer = client
@@ -879,7 +1025,7 @@ pub async fn run_once(
         }
     };
 
-    let validated = match parse_and_validate_answer(&completion.text, &held_ids) {
+    let validated = match parse_and_validate_answer(&completion.text, &named) {
         Ok(ok) => ok,
         Err(err) => {
             let reason = err.to_string();
@@ -922,6 +1068,7 @@ pub async fn run_once(
             {
                 let mut lock_ids: BTreeSet<i64> = prior_context_revisions.keys().copied().collect();
                 lock_ids.insert(*message_id);
+                lock_ids.extend(validated.corrects);
                 let ids: Vec<i64> = lock_ids.into_iter().collect();
                 let current = records::lock_context_messages(tx, &ids).await?;
                 if current.get(message_id).and_then(Option::as_deref) != Some(revision.as_str()) {
@@ -963,6 +1110,7 @@ pub async fn run_once(
                     }));
                 }
             };
+            inner::set_facts(tx, note_id, validated.heavy_news, validated.reluctance).await?;
 
             // Acquire the bond advisory lock and validate both prior bond revision and held-note
             // revisions unconditionally (including null-kind appraisals, whose correction leaves
@@ -986,6 +1134,38 @@ pub async fn run_once(
                     return Ok(Err(CommitAbort::Retry {
                         reason: "held inner note changed before release".to_owned(),
                     }));
+                }
+            }
+
+            // The reply that said the line is already stored, so its claim is used up at once.
+            for admitted_id in &validated.admitted_ids {
+                let Some(turn_id) = source_turn_id else {
+                    return Ok(Err(CommitAbort::Retry {
+                        reason: "only a reply can admit a held line".to_owned(),
+                    }));
+                };
+                let claimed = inner::claim_admission(tx, *admitted_id, turn_id, Some(now)).await?;
+                let confirmed = match claimed {
+                    Some(token) => {
+                        inner::confirm_admission(tx, *admitted_id, token, Some(now)).await?
+                    }
+                    None => false,
+                };
+                if !confirmed {
+                    return Ok(Err(CommitAbort::Retry {
+                        reason: "a held line changed before its admission".to_owned(),
+                    }));
+                }
+            }
+
+            if let Some(misread) = validated.corrects {
+                match withdraw_reading(tx, person_id, misread, now).await? {
+                    CorrectionOutcome::Withdrawn { .. } => {}
+                    CorrectionOutcome::NoEventNamed | CorrectionOutcome::NotVisible => {
+                        return Ok(Err(CommitAbort::Retry {
+                            reason: "the corrected message is no longer there".to_owned(),
+                        }));
+                    }
                 }
             }
 
@@ -1111,34 +1291,47 @@ pub async fn withdraw_for_correction(
     };
     store
         .scoped_attempt(agent, async |tx| {
-            // Acquire source-message FOR UPDATE and bond-pair lock (179) BEFORE updating
-            // memory.inner_notes so lock order matches run_once and talk.messages triggers.
-            let bond_events =
-                match bonds::withdraw_for_correction(tx, person_id, message_id, at).await {
-                    Ok(count) => count,
-                    Err(StoreError::Postgres(ref pg))
-                        if pg.code() == Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION) =>
-                    {
-                        return Ok(Err(CorrectionOutcome::NotVisible));
-                    }
-                    Err(err) => return Err(err),
-                };
-            let inner_res =
-                inner_deriver::withdraw_for_correction(tx, person_id, message_id, at).await?;
-            if !inner_res.visible {
-                return Ok(Err(CorrectionOutcome::NotVisible));
-            }
-            Ok(Ok(CorrectionOutcome::Withdrawn {
-                notes: inner_res.withdrawn_notes,
-                jobs: inner_res.withdrawn_jobs,
-                timers: inner_res.cancelled_timers,
-                bond_events,
-            }))
+            Ok(
+                match withdraw_reading(tx, person_id, message_id, at).await? {
+                    withdrawn @ CorrectionOutcome::Withdrawn { .. } => Ok(withdrawn),
+                    nothing => Err(nothing),
+                },
+            )
         })
         .await
         .map(|res| match res {
             Ok(outcome) | Err(outcome) => outcome,
         })
+}
+
+/// Withdraws what the agent read into `message_id`. The caller rolls back when the message is not visible.
+async fn withdraw_reading(
+    tx: &crate::store::Transaction<'_>,
+    person_id: &str,
+    message_id: i64,
+    at: DateTime<Utc>,
+) -> Result<CorrectionOutcome, StoreError> {
+    // Acquire source-message FOR UPDATE and bond-pair lock (179) BEFORE updating
+    // memory.inner_notes so lock order matches run_once and talk.messages triggers.
+    let bond_events = match bonds::withdraw_for_correction(tx, person_id, message_id, at).await {
+        Ok(count) => count,
+        Err(StoreError::Postgres(ref pg))
+            if pg.code() == Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION) =>
+        {
+            return Ok(CorrectionOutcome::NotVisible);
+        }
+        Err(err) => return Err(err),
+    };
+    let inner_res = inner_deriver::withdraw_for_correction(tx, person_id, message_id, at).await?;
+    if !inner_res.visible {
+        return Ok(CorrectionOutcome::NotVisible);
+    }
+    Ok(CorrectionOutcome::Withdrawn {
+        notes: inner_res.withdrawn_notes,
+        jobs: inner_res.withdrawn_jobs,
+        timers: inner_res.cancelled_timers,
+        bond_events,
+    })
 }
 
 #[cfg(test)]
@@ -1163,7 +1356,12 @@ mod tests {
     fn parse_and_validate_accepts_valid_reading_and_refuses_bad_shapes_kinds_and_record_facts() {
         let held_id = Uuid::new_v4();
         let other_id = Uuid::new_v4();
-        let held: BTreeSet<Uuid> = [held_id].into_iter().collect();
+        let let_go_id = Uuid::new_v4();
+        let held = Named {
+            held: [held_id].into_iter().collect(),
+            let_go: [let_go_id].into_iter().collect(),
+            earlier: [("r1".to_owned(), 41)].into_iter().collect(),
+        };
 
         let ok = parse_and_validate_answer(
             &format!(
@@ -1246,6 +1444,37 @@ mod tests {
         assert!(matches!(
             parse_and_validate_answer(&bad_release, &held),
             Err(DeriverError::InvalidLetGoId(_))
+        ));
+
+        // An answer admits only listed lines, and corrects only a listed earlier message, with no kind beside it.
+        let read = |rest: &str| {
+            parse_and_validate_answer(
+                &format!(r#"{{"felt":"calm","plain_unsaid":"u",{rest}}}"#),
+                &held,
+            )
+        };
+        let named = read(&format!(
+            r#""kind":null,"admitted_ids":["{held_id}","{let_go_id}"],"corrects":"r1""#
+        ))
+        .unwrap();
+        assert_eq!(named.admitted_ids.len(), 2);
+        assert_eq!(named.corrects, Some(41));
+        for bad in [
+            format!(r#""kind":null,"admitted_ids":["{other_id}"]"#),
+            format!(r#""kind":null,"admitted_ids":["{held_id}"],"let_go_ids":["{held_id}"]"#),
+        ] {
+            assert!(matches!(
+                read(&bad),
+                Err(DeriverError::InvalidAdmittedId(_))
+            ));
+        }
+        assert!(matches!(
+            read(r#""kind":null,"corrects":"r2""#),
+            Err(DeriverError::UnknownCorrection(_))
+        ));
+        assert!(matches!(
+            read(r#""kind":"teasing","corrects":"r1""#),
+            Err(DeriverError::CorrectionWithKind)
         ));
     }
 

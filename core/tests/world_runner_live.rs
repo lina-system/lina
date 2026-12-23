@@ -120,6 +120,7 @@ async fn real_model_world_runner_pair_group_day_and_speech_boundaries() {
         WorldModels {
             cheap: model.clone(),
             strong: model.clone(),
+            cheap_effort: None,
         },
     ));
     let runner = WorldRunner::new(owner_store.clone(), app_store.clone(), client);

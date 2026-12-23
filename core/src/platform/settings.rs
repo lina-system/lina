@@ -194,6 +194,15 @@ pub(crate) async fn judge_model(tx: &Transaction<'_>) -> Result<Option<ModelChoi
     Ok(serde_json::from_value(judge.clone()).ok())
 }
 
+/// The model that appraises what an agent lived through. With no row, only recorded facts and time move how it feels.
+pub(crate) async fn appraisal_model(
+    tx: &Transaction<'_>,
+) -> Result<Option<ModelChoice>, StoreError> {
+    let current = newest(tx).await?;
+    let appraisal = &current.settings["model_uses"]["appraisal"];
+    Ok(serde_json::from_value(appraisal.clone()).ok())
+}
+
 pub(crate) async fn subagent_models(
     tx: &Transaction<'_>,
 ) -> Result<BTreeMap<String, ModelChoice>, StoreError> {

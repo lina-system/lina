@@ -126,6 +126,8 @@ impl WorldStep {
 pub struct WorldModels {
     pub cheap: String,
     pub strong: String,
+    /// The effort the settings name for the cheap model; the table's when there is none.
+    pub cheap_effort: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,14 +140,17 @@ pub struct ResolvedModel<'a> {
 impl WorldModels {
     pub fn resolve(&self, step: WorldStep) -> ResolvedModel<'_> {
         let spec = step.spec();
-        let model = match spec.tier {
-            ModelTier::Cheap => self.cheap.as_str(),
-            ModelTier::Strong => self.strong.as_str(),
+        let (model, effort) = match spec.tier {
+            ModelTier::Cheap => (
+                self.cheap.as_str(),
+                self.cheap_effort.as_deref().unwrap_or(spec.effort),
+            ),
+            ModelTier::Strong => (self.strong.as_str(), spec.effort),
         };
         ResolvedModel {
             step,
             model,
-            effort: spec.effort,
+            effort,
         }
     }
 }
@@ -159,6 +164,7 @@ mod tests {
         let models = WorldModels {
             cheap: "cheap-model".into(),
             strong: "strong-model".into(),
+            cheap_effort: None,
         };
         for step in WorldStep::ALL {
             let spec = step.spec();
