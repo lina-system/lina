@@ -28,7 +28,7 @@ function menu() {
     <nav>${top.map(link).join('')}</nav>${mobile.matches && !m4 ? '' : `<h4>대화</h4><div class="rail">${agents.map(([name, topic, line, status], a) => btn('talk:' + a, `<span class="portrait">${portrait(a)}<i class="dot d${a}"></i></span><span class="grow"><span class="inline">${name}<small>${status}</small></span><small>${mobile.matches ? esc(messages[a].at(-1)?.text || line) : topic + '<br>' + esc(messages[a].at(-1)?.text || line)}</small></span>`, 'person ' + (page === 'talk' && agent === a ? 'active' : ''))).join('')}</div>`}
     <div class="base"><footer>${link('settings')}${link('nodes')}</footer>${profileButton(profileName, 'person user')}</div>`
 }
-// Do-not-disturb and the scheme are set only in the profile menu. Its button carries a mark only while quiet is on.
+// Do-not-disturb and the scheme are set only in the profile menu. Its button shows the quiet mark in place of the presence dot while quiet is on.
 const profileName = '김서연'
 function profileButton(label, cls = '') {
   return btn(
