@@ -179,7 +179,8 @@ pub struct Behind {
 }
 
 /// The keys of one owner that a rotation replaces, and the live envelopes they wrap. An envelope wrapped by a key of another
-/// kind is not one of them: a root key sealed under its recovery key stays out of `behind` and `retire_others`. What a method did is durable when it returns, and each can be repeated.
+/// kind is not one of them: a root key sealed under its recovery key stays out of `behind` and `retire_others`. What a
+/// method did is durable when it returns, and each can be repeated.
 pub trait Rotating: Keys + Sync {
     type Error: From<Error> + Send;
 
@@ -710,7 +711,9 @@ mod tests {
         }
 
         fn assert_readable(&self) {
-            for (object, envelope) in &self.disk.lock().unwrap().rows.clone() {
+            // Copied first: opening takes the lock again.
+            let rows = self.disk.lock().unwrap().rows.clone();
+            for (object, envelope) in &rows {
                 let opened = open(self, place(object), envelope).unwrap();
                 assert_eq!(opened.as_bytes(), BODY);
             }
