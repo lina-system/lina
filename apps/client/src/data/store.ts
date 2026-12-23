@@ -91,6 +91,8 @@ export class Store {
   private lists = (): Want => [["items"], ["items", finalItems(this.finalLimit)], ["agents"]];
   get<N extends RouteName>(name: N, id?: string): Routes[N] | undefined { return this.entries.get(this.key(name, id))?.data as Routes[N] | undefined; }
   status(name: RouteName, id?: string): Status { return this.entries.get(this.key(name, id))?.status ?? "pending"; }
+  /** When this device got the route's last answer, by its own clock. */
+  receivedAt(name: RouteName, id?: string): number | undefined { return this.entries.get(this.key(name, id))?.receivedAt; }
   subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   notify(): void { for (const listener of this.listeners) listener(); }
 
@@ -106,6 +108,12 @@ export class Store {
     switch (result.kind) {
       case "data": this.entries.set(key, { data: result.data, receivedAt: result.at, status: "ok" }); return true;
       case "unchanged":
+        // The core leaves the reading's time out of its ETag, and a node's silence is judged by that time.
+        if (name === "devices" && before?.data !== undefined) {
+          const held = before.data as Routes["devices"], passed = Math.max(0, result.at - (before.receivedAt ?? result.at));
+          this.entries.set(key, { data: { ...held, at: held.at + passed }, receivedAt: result.at, status: "ok" });
+          return true;
+        }
         if (before?.status === "ok") return false;
         this.entries.set(key, { ...before, status: before?.data === undefined ? "pending" : "ok" });
         return before?.data !== undefined;

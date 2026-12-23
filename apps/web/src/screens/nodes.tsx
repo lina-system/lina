@@ -97,7 +97,7 @@ function NodeRow({ name, load, assigned = "", state, alert = false, live }: { na
 
 type Live = NonNullable<RecordNode["live"]>;
 /** Running tasks hold space until they end, so a shortage beside them is a wait and no fault of the disk. */
-export const shortage = (live: Live) => (live.disk_mib && live.build_runs ? W.nodePressure.backpressure : W.nodeDisk);
+export const shortage = (live: Live) => (live.pressure === "drain" ? W.nodePressure.drain : live.disk_mib && live.build_runs ? W.nodePressure.backpressure : W.nodeDisk);
 export function roomPill(live: Live): PillState {
   if (lacksSpace(live)) return { text: shortage(live), tone: "waiting" };
   if (live.pressure !== "ok") return { text: W.nodePressure[live.pressure], tone: "waiting" };
@@ -106,7 +106,19 @@ export function roomPill(live: Live): PillState {
 const NODES_REFRESH_MS = 60_000;
 /** A node's ordinary reports, and its silence, send no event. */
 export function useFreshNodes(store: Store) {
-  useEffect(() => { const timer = setInterval(() => void store.invalidate([["devices"]]), NODES_REFRESH_MS); return () => clearInterval(timer); }, [store]);
+  useEffect(() => {
+    let reading = false;
+    const read = () => {
+      if (reading || document.visibilityState === "hidden") return;
+      reading = true;
+      void store.invalidate([["devices"]]).finally(() => { reading = false; });
+    };
+    const catchUp = () => { const at = store.receivedAt("devices"); if (at !== undefined && Date.now() - at * 1000 >= NODES_REFRESH_MS) read(); };
+    catchUp();
+    const timer = setInterval(read, NODES_REFRESH_MS);
+    document.addEventListener("visibilitychange", catchUp);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", catchUp); };
+  }, [store]);
 }
 export const roomLine = (live: NonNullable<RecordNode["live"]>) => [W.memoryGb(gib(live.avail_memory_mib)), W.cpuCount(Number(live.avail_cpus.toFixed(2))), W.gpuCount(live.free_gpus.length)].join(SEP);
 

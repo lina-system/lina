@@ -173,38 +173,114 @@ describe("a node's state and measured facts", () => {
 
   describe("a page left open", () => {
     afterEach(() => { vi.useRealTimers(); });
-    test.each([
-      ["keeps the last contact of a node that goes on reporting", true, "연결됨 · 마지막 확인 방금"],
-      ["shows that a node went silent", false, "연결 끊김 · 마지막 확인 20분 전"],
-    ])("%s", async (_, reporting, status) => {
+    const NODE = "모래톱", seconds = () => Math.floor(Date.now() / 1000);
+    let visibility: DocumentVisibilityState = "visible";
+    afterEach(() => { visibility = "visible"; Reflect.deleteProperty(document, "visibilityState"); });
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const go = async (hash: string) => {
+      const arrived = new Promise((resolve) => window.addEventListener("hashchange", resolve, { once: true }));
+      await act(async () => { window.location.hash = hash; await arrived; });
+      await pass(1000);
+    };
+    const show = (state: DocumentVisibilityState) => act(async () => { visibility = state; document.dispatchEvent(new Event("visibilitychange")); });
+
+    /** Answers as the core does: "unchanged" while no node's record differs, however much time has passed. */
+    function coreLike(reporting: readonly string[] = []) {
       vi.useFakeTimers(FAKE_TIMERS);
-      const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), node = source.scene.devices.nodes.find((n) => n.name === "모래톱")!, read = source.read.bind(source);
-      node.seenAt = Math.floor(Date.now() / 1000);
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+      const source = new SyntheticSource({ now: seconds() }), read = source.read.bind(source), devices = source.scene.devices, core = { source, reads: 0, held: null as Promise<void> | null };
+      // A stream that reopens where it stopped brings no node news.
+      source.changes = (_since, handlers) => {
+        void Promise.resolve().then(() => handlers.message({ cursor: "1", events: [] }));
+        return { close: () => undefined };
+      };
+      let answered = "";
+      for (const node of devices.nodes) node.seenAt = seconds();
       source.read = (async (...asked: Parameters<typeof read>) => {
-        const answer = await read(...asked), at = Math.floor(Date.now() / 1000);
-        return asked[0] === "devices" ? { kind: "data", at, data: { ...structuredClone(source.scene.devices), at, nodes: source.scene.devices.nodes.map((n) => (n.name === "모래톱" && reporting ? { ...n, seenAt: at } : { ...n })) } } : answer;
+        if (asked[0] !== "devices") return read(...asked);
+        core.reads += 1;
+        if (core.held) await core.held;
+        const at = seconds();
+        for (const node of devices.nodes) if (reporting.includes(node.name)) node.seenAt = at;
+        const nodes = JSON.stringify(devices.nodes);
+        if (nodes === answered) return { kind: "unchanged", at };
+        answered = nodes;
+        return { kind: "data", at, data: { ...devices, at, nodes: JSON.parse(nodes) } };
       }) as typeof source.read;
-      const view = await openApp("#/settings/device/" + encodeURIComponent("모래톱"), { source });
+      return core;
+    }
+
+    test.each([
+      ["keeps the last contact of a node that goes on reporting", [NODE], "연결됨 · 마지막 확인 방금"],
+      ["shows that a node went silent while another reports", ["솔방울"], "연결 끊김 · 마지막 확인 20분 전"],
+      ["shows that a node went silent when no node reports", [], "연결 끊김 · 마지막 확인 20분 전"],
+    ])("%s", async (_, reporting, status) => {
+      const view = await openApp(device(NODE), { source: coreLike(reporting).source });
       await waitFor(() => expect(view.getByTestId("node-status").textContent).toBe("연결됨 · 마지막 확인 방금"));
-      await act(async () => { await vi.advanceTimersByTimeAsync(20 * 60_000); });
+      await pass(20 * 60_000);
       expect(view.getByTestId("node-status").textContent).toBe(status);
-      expect(view.getByTestId("device-page").textContent?.includes("사용 가능")).toBe(reporting);
+      expect(view.getByTestId("device-page").textContent?.includes("사용 가능")).toBe(reporting.includes(NODE));
     });
 
-    test("the node list also shows that a node went silent", async () => {
-      vi.useFakeTimers(FAKE_TIMERS);
-      const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), read = source.read.bind(source);
-      source.scene.devices.nodes.find((n) => n.name === "모래톱")!.seenAt = Math.floor(Date.now() / 1000);
-      source.read = (async (...asked: Parameters<typeof read>) => {
-        const at = Math.floor(Date.now() / 1000);
-        return asked[0] === "devices" ? { kind: "data", at, data: { ...structuredClone(source.scene.devices), at } } : read(...asked);
-      }) as typeof source.read;
-      const view = await openApp("#/nodes", { source }), line = () => view.getAllByTestId("node-health").find((row) => row.textContent?.includes("모래톱"))!.textContent;
-      await waitFor(() => expect(line()).toContain("사용 가능"));
-      await act(async () => { await vi.advanceTimersByTimeAsync(20 * 60_000); });
+    test.each([["#/nodes", "node-health"], ["#/settings/devices", "devices-work"]])("%s also shows that a node went silent", async (hash, testid) => {
+      const view = await openApp(hash, { source: coreLike().source }), line = () => view.getAllByTestId(testid).find((row) => row.textContent?.includes(NODE))?.textContent;
+      await waitFor(() => expect(line()).toBeTruthy());
+      expect(line()).not.toContain("연결 끊김");
+      await pass(20 * 60_000);
       expect(line()).toContain("연결 끊김");
       expect(line()).not.toContain("사용 가능");
     });
+
+    test("a page opened on an old reading reads at once", async () => {
+      const view = await openApp(device(NODE), { source: coreLike().source });
+      await waitFor(() => expect(view.getByTestId("node-status").textContent).toBe("연결됨 · 마지막 확인 방금"));
+      await go("#/settings/history");
+      await pass(20 * 60_000);
+      await go(device(NODE));
+      expect(view.getByTestId("node-status").textContent).toBe("연결 끊김 · 마지막 확인 20분 전");
+    });
+
+    test("a page shown again after a sleep reads at once", async () => {
+      const view = await openApp(device(NODE), { source: coreLike().source });
+      await waitFor(() => expect(view.getByTestId("node-status").textContent).toBe("연결됨 · 마지막 확인 방금"));
+      await pass(1000);
+      await show("hidden");
+      vi.setSystemTime(Date.now() + 3 * 3_600_000);
+      await show("visible");
+      await pass(1000);
+      expect(view.getByTestId("node-status").textContent).toBe("연결 끊김 · 마지막 확인 3시간 전");
+    });
+
+    test("it reads once a minute, and not while hidden, while a read hangs or after it is left", async () => {
+      const core = coreLike(), view = await openApp(device(NODE), { source: core.source });
+      await waitFor(() => expect(view.getByTestId("node-status").textContent).toBe("연결됨 · 마지막 확인 방금"));
+      await pass(1000);
+      const readsIn = async (minutes: number) => { const before = core.reads; await pass(minutes * 60_000); return core.reads - before; };
+      expect(await readsIn(5)).toBe(5);
+      await show("hidden");
+      expect(await readsIn(5)).toBe(0);
+      await show("visible");
+      await go("#/settings/history");
+      expect(await readsIn(5)).toBe(0);
+      const before = core.reads;
+      let release = () => {};
+      core.held = new Promise((resolve) => { release = resolve; });
+      await go(device(NODE));
+      expect(core.reads).toBe(before + 1);
+      expect(await readsIn(5)).toBe(0);
+      release();
+      await pass(1000);
+      expect(core.reads).toBe(before + 1);
+    });
+  });
+
+  test("a node being emptied says so, and a node that is gone waits for nothing", async () => {
+    const short = { ...live(2 * 1024), build_runs: 3 };
+    const emptied = await openWith("모래톱", (node) => { node.live = { ...short, pressure: "drain" }; });
+    expect([rowsOf(emptied, "node-facts")["여유 공간"], emptied.getByTestId("device-room").querySelector(".settings-pill")?.textContent]).toEqual(["2 GB | 배정 중단", "배정 중단"]);
+    await act(async () => cleanup());
+    const gone = await openWith("물레방아", (node) => { node.live = short; });
+    expect(rowsOf(gone, "node-facts")["여유 공간"]).toBe("2 GB | 디스크 공간 확인 필요");
   });
 
   // Under 16 GiB the core gives a node no work, and a failed measurement arrives as zero.

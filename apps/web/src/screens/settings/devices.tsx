@@ -33,6 +33,7 @@ function Summary({ rows }: { rows: readonly DeviceRow[] }) {
 
 export function DevicesPage() {
   const { settings, store } = useSettings(), devices = store.get("devices"), rows = devicesOf(settings, devices);
+  useFreshNodes(store);
   const groups = [{ title: W.workMachines, role: "work", testid: "devices-work" }, { title: W.fileMachines, role: "files", testid: "devices-files" }, { title: W.myDevices, role: "person", testid: "devices-mine" }];
   return (
     <>
@@ -81,7 +82,7 @@ function Room({ row, node }: NodeProps) {
 
 function FreeSpace({ row, node: { live } }: NodeProps) {
   if (live?.disk_mib === undefined) return <SettingRow title={S.freeSpace} value={S.notMeasured} />;
-  const pill: PillState | undefined = lacksSpace(live) ? { text: shortage(live), tone: "waiting" } : row?.connected ? { text: W.nodePressure.ok, tone: "done" } : undefined;
+  const pill: PillState | undefined = lacksSpace(live) ? { text: row?.connected ? shortage(live) : W.nodeDisk, tone: "waiting" } : row?.connected ? { text: W.nodePressure.ok, tone: "done" } : undefined;
   return <SettingRow title={S.freeSpace} value={live.disk_mib === 0 ? undefined : `${freeGib(live.disk_mib)} GB`} pill={pill} />;
 }
 
