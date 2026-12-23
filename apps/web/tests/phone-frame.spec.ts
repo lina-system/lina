@@ -409,7 +409,7 @@ test("phone controls and compact rows keep their gaps and empty labels align", a
   await gotoSynthetic(page, "#/me?page=profile");
   await gap(".phone-page .navbar", ".profile-top", 12);
   await gotoSynthetic(page, "#/talk/ag-1/automations");
-  await gap(".phone-page .navbar", ".agent-work .rows", 12);
+  await gap(".phone-page .navbar", ".agent-work > :first-child", 16);
   await gotoSynthetic(page, "#/desk");
   await gap(".navbar", ".desk-search input", 12);
   await gotoSynthetic(page, "#/desk/inbox/quote.pdf");
