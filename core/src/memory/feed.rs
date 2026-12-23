@@ -18,6 +18,13 @@ use crate::store::{StoreError, Transaction};
 
 const CONTRIBUTE: &str = "SELECT outcome, contribution_id, detail
     FROM memory.feed_contribute($1, $2, $3, $4, $5, $6, $7, $8, $9::text::date, $10, $11, $12, $13, $14, $15, $16)";
+/// The sources of a turn, each with every address its reads led to.
+const PAGES_READ: &str = "SELECT p.source_id, p.asked, p.landed, ARRAY(SELECT r.final_url
+        FROM memory.source_reads AS r WHERE r.source_id = p.source_id AND r.final_url IS NOT NULL) AS moved
+    FROM memory.feed_pages_read($1, $2) AS p";
+/// Where the reads of a source led, the latest last. One page may be reached by several redirects.
+const LANDED: &str = "SELECT final_url FROM memory.source_reads
+    WHERE source_id = $1 AND final_url IS NOT NULL ORDER BY read_id";
 const QUOTED: &str = "SELECT n, link FROM memory.feed_entries_quoted($1, $2, $3)";
 /// The feeds the agent of this scope read for the person, each with its first read, the earliest first.
 const FEEDS_READ: &str = "SELECT min(read_id), address, final_url FROM memory.source_reads
@@ -298,20 +305,18 @@ pub async fn page_read(
     passage: &str,
 ) -> Result<i64, Error> {
     let page = compared(page);
-    tx.query(
-        "SELECT source_id, asked, landed FROM memory.feed_pages_read($1, $2)",
-        &[&turn, &passage],
-    )
-    .await?
-    .iter()
-    .find(|row| {
-        compared(row.get("asked")) == page
-            || row
-                .get::<_, Option<&str>>("landed")
-                .is_some_and(|landed| compared(landed) == page)
-    })
-    .map(|row| row.get("source_id"))
-    .ok_or(Error::UnknownSource)
+    tx.query(PAGES_READ, &[&turn, &passage])
+        .await?
+        .iter()
+        .find(|row| {
+            [row.get("asked"), row.get::<_, Option<&str>>("landed")]
+                .into_iter()
+                .flatten()
+                .chain(row.get::<_, Vec<&str>>("moved"))
+                .any(|address| compared(address) == page)
+        })
+        .map(|row| row.get("source_id"))
+        .ok_or(Error::UnknownSource)
 }
 
 pub async fn contribute(
@@ -340,7 +345,10 @@ pub async fn contribute(
         )
         .await?
         .get(0);
-    let addresses = addresses.ok_or(Error::UnknownSource)?;
+    let mut addresses = addresses.ok_or(Error::UnknownSource)?;
+    for row in tx.query(LANDED, &[&source]).await? {
+        addresses.push(row.get(0));
+    }
     if !addresses.iter().all(|address| allowed(address)) {
         return Err(Error::NotOutside);
     }
@@ -368,11 +376,15 @@ pub async fn contribute(
         // The address asked for: a redirect may lead elsewhere the next time.
         None => Some(compared(&addresses[0])),
     };
-    let sources: Vec<String> = addresses
+    let places: Vec<String> = addresses
         .iter()
         .map(String::as_str)
         .chain(link)
         .filter_map(place)
+        .collect();
+    let named: Vec<String> = places
+        .iter()
+        .cloned()
         .chain(preferences::compared(Target::Source, proposal.publisher))
         .collect();
     let topics: Vec<String> = proposal
@@ -405,14 +417,16 @@ pub async fn contribute(
                 &first_read,
                 &NEW_FEED_DAYS,
                 &topics,
-                &sources,
+                &named,
             ],
         )
         .await?;
     Err(match row.get::<_, &str>("outcome") {
         "added" => {
-            place_contributions(tx).await?;
-            return Ok(Contributed::Added(row.get("contribution_id")));
+            let added: i64 = row.get("contribution_id");
+            // Without a link of its own the item links to the page, whose address is among these.
+            tx.execute(PLACE, &[&added, &places]).await?;
+            return Ok(Contributed::Added(added));
         }
         "repeated" => return Ok(Contributed::Repeated(row.get("contribution_id"))),
         "unknown_source" => Error::UnknownSource,

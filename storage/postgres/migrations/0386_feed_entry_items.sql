@@ -2,13 +2,10 @@
 -- memory.feed_contributions.entry names the feed entry an item rests on; its identifier, revision and dates are those of
 -- memory.source_entries. Existing rows keep every value and name no entry: they rest on a page.
 -- memory.feed_contribute gets its body of 0380 again, with parameters for the entry and for what the item is about.
--- talk.web_page_read gets its body of 0380 again and takes the address after a redirect from memory.source_reads, which
--- has one for each address of a call.
--- Rollback, after both functions got their text of 0380 back:
+-- Rollback, after memory.feed_contribute got its text of 0380 back:
 --   DROP FUNCTION memory.feed_contribute(uuid, bigint, text, text, text, text, text, text, date, text, text, integer,
 --       bigint, integer, text[], text[]);
---   DROP FUNCTION memory.feed_coverage(uuid), memory.feed_entries_quoted(bigint, text, integer),
---       memory.source_landed(bigint);
+--   DROP FUNCTION memory.feed_coverage(uuid), memory.feed_entries_quoted(bigint, text, integer);
 --   DROP INDEX memory.source_reads_feeds;
 --   ALTER TABLE memory.feed_contributions DROP COLUMN entry;
 
@@ -20,29 +17,6 @@ ALTER TABLE memory.feed_contributions
 
 -- For the first read of a feed.
 CREATE INDEX source_reads_feeds ON memory.source_reads (agent_id, holder, address) WHERE entries_total IS NOT NULL;
-
--- Where the last `read` that brought *p_source* was after redirects.
-CREATE FUNCTION memory.source_landed(p_source bigint) RETURNS text
-    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT r.final_url
-    FROM memory.source_reads AS r
-    WHERE r.source_id = p_source AND r.final_url IS NOT NULL
-    ORDER BY r.read_id DESC
-    LIMIT 1;
-$$;
-
--- As in 0380, and *landed* is also known for a call that read several addresses.
-CREATE OR REPLACE FUNCTION talk.web_page_read(p_turn uuid, p_message bigint, p_source bigint)
-    RETURNS TABLE (standing boolean, vouched boolean, landed text)
-    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT coalesce(bool_or(m.message_id = p_message), false), coalesce(bool_or(m.tool_name = 'read'), false),
-        coalesce(memory.source_landed(p_source),
-                 max(m.native #>> '{found,pages,0,url}') FILTER (WHERE m.tool_name = 'read'))
-    FROM talk.messages AS m
-    WHERE m.turn_id = p_turn AND m.role = 'tool' AND m.forgotten_at IS NULL
-        AND (m.message_id = p_message
-             OR (m.tool_name = 'read' AND m.native -> 'repeated_sources' @> to_jsonb(p_source)));
-$$;
 
 -- The entries of the caller's *p_source* that say *p_passage* in their title or their quoted words; with *p_entry* only
 -- that one. What the reader wrote around them, such as "Undated" or "Read more", is no one's statement. *shown* is the
@@ -318,7 +292,7 @@ CREATE FUNCTION memory.feed_coverage(p_turn uuid) RETURNS jsonb
         AND (public.lina_current_agent() IS NULL OR r.agent_id = public.lina_current_agent());
 $$;
 
-REVOKE ALL ON FUNCTION memory.source_landed(bigint), memory.feed_entries_quoted(bigint, text, integer),
+REVOKE ALL ON FUNCTION memory.feed_entries_quoted(bigint, text, integer),
     memory.feed_contribute(uuid, bigint, text, text, text, text, text, text, date, text, text, integer, bigint, integer,
                            text[], text[]),
     memory.feed_coverage(uuid) FROM PUBLIC, lina_app;

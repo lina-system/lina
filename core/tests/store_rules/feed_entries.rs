@@ -73,7 +73,7 @@ impl World {
         entries: &[Entry<'_>],
     ) -> i64 {
         let mut text = format!(
-            "# Harbor Hall\n\nShowing {0} of {0} entries.",
+            "# 항구 소식 🎪\n\nShowing {0} of {0} entries.",
             entries.len()
         );
         let mut ranges = Vec::new();
@@ -700,4 +700,56 @@ async fn partial_coverage_is_told_apart_from_no_changes() {
         .await
         .unwrap();
     assert_eq!((theirs.outcome, theirs.added), (Outcome::NothingRead, 0));
+}
+
+#[tokio::test]
+async fn a_page_reached_by_two_redirects_comes_from_both() {
+    let w = World::new("feed_two_landings").await;
+    let turn = w.turn("alpha", "owner").await;
+    let unlinked = Proposal {
+        link: None,
+        ..festival()
+    };
+    let source = w.page(turn, "https://example.com/moved", PAGE).await;
+    let landed = ["https://example.org/a", "https://example.net/a"];
+    for landed in landed {
+        w.answered(
+            "alpha",
+            turn,
+            "https://example.com/moved",
+            Some(landed),
+            Some(source),
+            None,
+            None,
+        )
+        .await;
+    }
+    for page in landed {
+        let found = w
+            .store
+            .scoped(&AgentId::new("alpha"), async |tx| {
+                Ok(feed::page_read(tx, turn, page, OPENING).await.ok())
+            })
+            .await
+            .unwrap();
+        assert_eq!(found, Some(source), "{page}");
+    }
+    for site in ["example.org", "example.net"] {
+        let id = w.exclude(Target::Source, site).await;
+        assert!(
+            matches!(
+                w.propose("alpha", turn, source, &unlinked).await,
+                Err(Error::Excluded)
+            ),
+            "{site}"
+        );
+        w.include(id).await;
+    }
+    let item = w.added("alpha", turn, source, &unlinked).await;
+    for site in ["example.org", "example.net"] {
+        assert_eq!(w.ids("owner").await, [item]);
+        let id = w.exclude(Target::Source, site).await;
+        assert_eq!(w.ids("owner").await, Vec::<i64>::new(), "{site}");
+        w.include(id).await;
+    }
 }
