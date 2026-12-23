@@ -398,8 +398,8 @@ describe("change lines as the core records them, one per field and without an em
   });
 
   test("a device with a dot in its name is not taken for another one added or removed", () => {
-    const before = mergePatch(start, { devices: { nodes: { "mini.local": { host: "h", off: true } } } }), after = mergePatch(before, { devices: { nodes: { "mini.local": { off: null } } } }), lines = recorded(before, after);
-    for (const label of labels([...changedValues(lines, after, scene.models), ...undoValues(lines, after, scene.models)])) expect([W.added("mini"), W.remove("mini")]).not.toContain(label);
+    const before = mergePatch(start, { devices: { nodes: { "새.노드": { host: "h", off: true } } } }), after = mergePatch(before, { devices: { nodes: { "새.노드": { off: null } } } }), lines = recorded(before, after);
+    for (const label of labels([...changedValues(lines, after, scene.models), ...undoValues(lines, after, scene.models)])) expect([W.added("새"), W.remove("새")]).not.toContain(label);
   });
 
   test("a removed device is one line, and its undo adds it", () => {
