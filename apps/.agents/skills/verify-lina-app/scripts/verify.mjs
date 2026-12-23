@@ -1335,15 +1335,32 @@ const drivers = {
       await bell.waitFor();
       return "opened, closed and opened again";
     });
-    await step("turn every device's notifications off and on in the profile menu", async () => {
-      const toggle = page.getByTestId("profile-menu").getByTestId("notification-switch");
-      for (const [on, word] of [[false, "꺼짐"], [true, "켜짐"]]) {
-        await toggle.click();
-        await page.locator('[data-testid="profile-menu"] [data-testid="notification-switch"][aria-checked="' + on + '"]').waitFor();
-        check((await toggle.innerText()).includes(word), "the switch does not say " + word);
-        check((await page.getByRole("dialog").count()) === (page.viewportSize().width > 900 ? 1 : 0), "the switch opened another dialog");
-      }
-      return "off, then on";
+    await step("turn every device's notifications off in the profile menu and on again on Me; both always show the same", async () => {
+      const wide = page.viewportSize().width > 900, menu = page.getByTestId("profile-menu"), me = page.getByTestId("me-quick");
+      const press = async (from, before, after, on) => {
+        // The keyboard passes from the notices to the switch and on to the scheme.
+        await before.focus();
+        await page.keyboard.press("Tab");
+        const toggle = from.getByTestId("notification-switch"), word = on ? "켜짐" : "꺼짐";
+        check(await toggle.evaluate((element) => element === document.activeElement), "Tab did not go from the notices to the switch");
+        await page.keyboard.press("Space");
+        for (const place of [menu, me]) {
+          if (!await place.count()) continue;
+          // A phone's profile page covers Me, so its switch is read without being seen.
+          await place.locator('[data-testid="notification-switch"][aria-checked="' + on + '"]').waitFor({ state: "attached" });
+          check((await place.getByTestId("notification-switch").textContent()).includes(word), "a switch does not say " + word);
+        }
+        check(await page.getByRole("dialog").count() === (wide && from === menu ? 1 : 0), "the switch opened another dialog");
+        await page.keyboard.press("Tab");
+        check(await after.evaluate((element) => element === document.activeElement), "Tab did not go from the switch to the scheme");
+      };
+      await press(menu, menu.getByTestId("bell"), page.getByTestId("theme-light"), false);
+      if (wide) await page.keyboard.press("Escape"); else await page.goBack();
+      await menu.waitFor({ state: "detached" });
+      await press(me, page.getByTestId("me-bell"), page.getByTestId("me-theme-light"), true);
+      await page.getByTestId("person").click();
+      check(await menu.getByTestId("notification-switch").getAttribute("aria-checked") === "true", "the menu does not show what was chosen on Me");
+      return "off in the menu, on again on Me";
     });
     await step("choose each scheme in the same menu; Me shows the choice, a reload keeps it and the system scheme stores none", async () => {
       const chosen = () => page.evaluate(() => [document.documentElement.dataset.theme ?? null, localStorage.getItem("lina-app:theme")]);
