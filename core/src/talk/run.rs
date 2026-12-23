@@ -2234,6 +2234,13 @@ async fn scrub_racy_tool_result(
     scrub_session_lines: bool,
 ) -> Result<(), Failure> {
     turn.scoped(store, async |tx| {
+        // A forget holds this lock from before its first message row to its end, so neither ever waits for the other
+        // half way. The events lock would not do: a forget locks the rows of a pass before it takes that one.
+        tx.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
+            &[],
+        )
+        .await?;
         scrub_racy_tool_result_in_tx(
             tx,
             turn.agent.as_str(),
