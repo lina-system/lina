@@ -543,7 +543,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .desk-file .picture-head .file-path { margin: 0; }
 .picture-save { flex: none; }
 .picture-save > .choice { border: var(--line) solid var(--field-line); background: none; color: var(--label); }
-.picture-save > .choice:disabled { opacity: 0.5; }
+:is(.picture-save > .choice, .run-pictures .file-actions > button):disabled { opacity: 0.5; color: var(--label); }
 .picture-stage { display: flex; flex-direction: column; gap: var(--inset); box-sizing: border-box; width: 100%; min-width: 0; padding: 16px 20px 20px; border-radius: var(--r-item); background: var(--picture-stage); box-shadow: var(--picture-shadow); color: var(--on-toast); touch-action: pan-y pinch-zoom; }
 .picture-stage button { color: var(--on-toast); }
 .picture-stage button:focus-visible { outline-color: var(--on-toast); }

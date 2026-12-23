@@ -3370,6 +3370,9 @@ main:has(> .fileDetail > .deskSide) {
   font-weight: 600;
   text-decoration: none;
 }
+:is(.deskFileHead, .deskFileBody) .actions button:disabled {
+  opacity: 0.5;
+}
 :is(.deskFileHead, .deskFileBody) .actions .primary {
   border-color: var(--accent-fill);
   background: var(--accent-fill);
