@@ -227,7 +227,11 @@ test('a run counts for a model only if that model made the last attempt of every
   assert.equal(candidates[0].ignored[0].why, 'synthetic/cedar@1 and synthetic/birch@2 answered, not synthetic/birch@2');
 
   // A part that the asked model finished itself counts, whoever tried it before.
-  for (const pass of [1, 2]) candidate(pass).routing = [fallback, { ...asked, move: 'lead', reason: 'failed_check' }, { ...asked, part: 'p2' }];
+  for (const pass of [1, 2]) candidate(pass).routing = [
+    { ...fallback, assigned: 'synthetic/cedar@1', move: 'none', reason: null },
+    { ...asked, assigned: 'synthetic/cedar@1', move: 'lead', reason: 'failed_check' },
+    { ...asked, part: 'p2' },
+  ];
   assert.equal(decided(recheck, 'hours-final').outcome, 'switch');
 });
 
@@ -237,6 +241,27 @@ test('a run without recorded routing is no evidence for any model', () => {
   const { outcome, candidates } = decided(recheck, 'hours-final');
   assert.equal(outcome, 'unverified');
   assert.deepEqual(candidates[0].ignored.map((one) => one.why), ['no recorded model answered, not synthetic/alder@1']);
+});
+
+/** What the second pass of an otherwise winning candidate is refused for after `spoil`. */
+function refusedFor(spoil) {
+  const recheck = load('birch-2');
+  spoil(run(recheck, 2, 'hours-final', 'birch-script'));
+  const { outcome, choice, candidates } = decided(recheck, 'hours-final');
+  assert.deepEqual([outcome, choice], ['unverified', 'alder-script']);
+  return candidates[0].ignored.map((one) => one.why);
+}
+
+test('a run on another version of the kit does not count', () => {
+  assert.deepEqual(refusedFor(({ side }) => { side.started_runtime.kit = 'script-kit@0'; }), ['it used script-kit@0, not script-kit@1']);
+});
+
+test('a run from another representation does not count', () => {
+  assert.deepEqual(refusedFor(({ side }) => { side.representation = 'picture'; }), ['it worked from picture, not null']);
+});
+
+test('a run whose check or review could not run does not count as a failure of the model', () => {
+  assert.deepEqual(refusedFor(({ graded }) => { graded.verdict = 'scenario_fault'; }), ['the check or the review could not run']);
 });
 
 test('a dismissed approach gets its small trial again, and the trial decides if the full review counts', () => {
@@ -300,6 +325,12 @@ test('the command prints the tokens and seconds of each counted run, outside the
   assert.doesNotMatch(JSON.stringify(decisions), /tokens|seconds/);
 });
 
+test('the command says what differs from the earlier run of each counted run', () => {
+  const { since } = printed('birch-2');
+  assert.deepEqual(since.find((one) => one.run === 'birch-2-1-sign-up-note-birch-note'),
+    { run: 'birch-2-1-sign-up-note-birch-note', earlier: 'base-1-sign-up-note-birch-note', changed: ['model'] });
+});
+
 test('a proposal keeps the earlier evidence and the replaced choice, and leaves the choices it was given alone', () => {
   const { data, change, results } = load('birch-2');
   const before = structuredClone(data.choices);
@@ -329,6 +360,22 @@ test('records that contradict themselves are refused', (t) => {
   refused('results/artifacts/hours-no-break.mjs', (text) => `${text}\n`, /is not the file/);
   refused('set/materials/opening-hours.json', (text) => text.replace('12:30', '12:00'), /raise its version/);
   refused('set/checks/hours.mjs', (text) => text.replace("['wed', '12:45', false], ", ''), /raise its version/);
+});
+
+test('a setup with a kit that its case does not allow is refused', (t) => {
+  const copy = spoiled(t, 'choices.json', edited(({ choices }) => choices[0].alternatives.push('birch-script')));
+  assert.throws(() => readData(copy), /birch-script uses script-kit, which sign-up-note does not allow/);
+});
+
+test('a recorded run without a grade is refused, so a bad result cannot be left out', (t) => {
+  const copy = spoiled(t, 'results/birch-fast/2.grades.json', edited(({ goals }) => goals[0].runs.pop()));
+  assert.throws(() => readResults(copy, 'birch-fast', readData(copy)), /not graded: birch-fast-2-hours-final-birch-script/);
+});
+
+test('one run graded in two passes is refused', (t) => {
+  const first = JSON.parse(readFileSync(join(root, 'results/birch-2/1.grades.json'), 'utf8'));
+  const copy = spoiled(t, 'results/birch-2/2.grades.json', edited((grades) => { grades.goals = first.goals; }));
+  assert.throws(() => readResults(copy, 'birch-2', readData(copy)), /is graded twice/);
 });
 
 test('a case edited under the same version is refused once a recorded run of that version is read', () => {
