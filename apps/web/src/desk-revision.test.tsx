@@ -97,13 +97,19 @@ test("a version the reader may no longer open shows no content and never the cur
   refused.mockRestore();
 });
 
-test("a result card in chat names its version and a newer one, and opens the version its run delivered", async () => {
+// A run's one commit covers all its files, so for a file it left unchanged the commit is in no history of that file.
+test.each([
+  ["its own commit", null, 1, true, null], ["a commit that left the file unchanged", 1, 1, true, null],
+  ["a commit with the file as it is now", 0, 2, false, null], ["a commit that can be compared with the newest version only", 1, null, true, 1],
+] as const)("a result card in chat and its page name the version of %s, and a newer one", async (_, same, number, older, unread) => {
   const source = new SyntheticSource({ deskVersions: true, cards: true }), file = { repo: "inbox", path: "G9/changes.md" };
   const versions = new SyntheticVersions({ "inbox/G9/changes.md": ["delivered text", "newer text"] }, () => Math.floor(Date.now() / 1000));
   const task = source.scene.rows.find((row) => row.id === "k-204");
   if (task?.kind !== "task") throw new Error("the fixture task is missing");
   task.task.runs[0].artifacts = ["changes.md"];
-  const { run } = task.task.runs[0], delivered = versions.first(file.repo, file.path)!.commit, read = source.read.bind(source);
+  const listed = (await versions.history(file)) as { data: { versions: { commit: string }[] } }, known = listed.data.versions.map((version) => version.commit);
+  const { run } = task.task.runs[0], delivered = same === null ? versions.first(file.repo, file.path)!.commit : "elsewhere", read = source.read.bind(source), diff = versions.diff.bind(versions);
+  versions.diff = async (at, from, to) => unread !== null && to === known[unread] ? { kind: "failed", offline: false, at: 1 } : diff(at, from === "elsewhere" ? known[same!] : from, to);
   Object.assign(source, { deskVersions: versions });
   source.read = (async (name, id) => {
     const answer = await read(name, id);
@@ -116,10 +122,13 @@ test("a result card in chat names its version and a newer one, and opens the ver
   source.runFile = async () => { const blob = new Blob(["delivered text"], { type: "text/markdown" }); return { ok: true, kind: "bytes", size: blob.size, blob }; };
   const app = await openApp("#/talk/ag-1", { source, wide: false });
   const card = () => app.container.querySelector<HTMLButtonElement>("[data-testid=item-card][data-item=G9] .item-card-file")!;
-  await waitFor(() => expect(card().textContent).toMatch(/changes\.md.*v1.*새 버전 있음/));
+  const words = [number && `v${number}`, older && "새 버전 있음"].filter(Boolean).join(" · ");
+  await waitFor(() => expect(card().textContent).toBe(`changes.md${words}`));
   fireEvent.click(card());
   const opened = within(await app.findByTestId("screen-file"));
-  expect((await opened.findByTestId("version-line")).textContent).toMatch(/^v1 · /);
+  if (number) expect((await opened.findByTestId("version-line")).textContent).toMatch(new RegExp(`^v${number} · `));
+  if (older) await opened.findByRole("link", button("최신 보기"));
+  else expect(opened.queryByRole("link", button("최신 보기"))).toBeNull();
   await opened.findByText("delivered text");
   expect(opened.queryByText("newer text")).toBeNull();
 });
@@ -159,7 +168,7 @@ test("a delivered version leads through its sources to the correction and the ne
   cleanup();
 
   expect(await source.deskVersions!.save(file, texts.get("run-second")!, { kind: "edit", etag: newer })).toMatchObject({ ok: true });
-  expect(await commits(source, file)).toEqual([expect.any(String), newer, delivered]);
+  expect(await commits(source, file)).toEqual([newer, delivered]);
   await original();
 });
 

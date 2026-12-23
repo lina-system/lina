@@ -43,8 +43,11 @@ export class SyntheticVersions implements VersionSource {
   first(repo: string, path: string): Saved | undefined { return this.files.get(key({ repo, path }))?.at(-1); }
 
   private add(file: Address, text: string): WriteResult<{ commit: string }> {
+    const versions = this.files.get(key(file)) ?? [];
+    // Like the core, equal bytes make no new version.
+    if (versions[0]?.text === text) return { ok: true, data: { commit: versions[0].commit } };
     const commit = `${key(file)}+${this.saves += 1}`;
-    this.files.get(key(file))?.unshift({ commit, at: this.now(), message: "", author: { kind: "person", name: "Owner" }, text });
+    versions.unshift({ commit, at: this.now(), message: "", author: { kind: "person", name: "Owner" }, text });
     return { ok: true, data: { commit } };
   }
 
