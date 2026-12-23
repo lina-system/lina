@@ -10,7 +10,6 @@ use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::memory::terms::mask_quotes_and_code;
 use crate::quoted::{self, Quoted};
 
 pub const DEFAULT_OWNER_TODO_AGENT: &str = "operations";
@@ -723,9 +722,9 @@ pub fn routine_proposal_name(idea_id: Uuid, check: &str) -> String {
 }
 
 /// The Korean forms of "remind me to", and of "add it to my to-dos" spelled 할일. A to-do gets no answer from the agent,
-/// so only a message that is this one request and nothing else counts: no second sentence, quoted line, cited text or
-/// question. The request names what the owner does ("우유 사는 거") or says 나한테. Anything that may be about someone
-/// else goes to the agent.
+/// so a message counts only when it is this one request and names an action ("우유 사는 거", "우유 사라고") with nothing
+/// before it but a time, the owner and its object. 나한테 상기시켜 may also stand without an action. After 할일: only an
+/// item written as "-기" counts, not a question, a command about the list or a second request.
 fn asks_for_a_korean_reminder(text: &str) -> bool {
     const ENDINGS: &[&str] = &["줘", "줘요", "주세요", "줄래", "줄래요"];
     const STEMS: &[&str] = &[
@@ -736,16 +735,20 @@ fn asks_for_a_korean_reminder(text: &str) -> bool {
         "까먹지 않게 알려",
         "까먹지 않게 챙겨",
     ];
-    let text = mask_quotes_and_code(text);
-    let text = text.trim();
-    let question = text.ends_with('?');
-    if text.starts_with("할일:") {
-        return !question;
-    }
-    let request = text.trim_end_matches(|c: char| c.is_whitespace() || ".!?~".contains(c));
-    if request.starts_with('>') || request.contains(['.', '!', '?', '\n']) || request.contains(": ")
-    {
+    let question = text.contains(['?', '？']);
+    let request = text
+        .trim_start()
+        .trim_end_matches(|c: char| c.is_whitespace() || ".!?~".contains(c));
+    if request.contains('\n') {
         return false;
+    }
+    if let Some(item) = request.strip_prefix("할일:") {
+        return !question
+            && item.ends_with('기')
+            && !item.contains(['.', '!'])
+            && !["줘", "주고", "주세요", "줄래"]
+                .iter()
+                .any(|asks| item.contains(*asks));
     }
     let asked = |stem: &str| {
         let (before, rest) = request.rsplit_once(stem)?;
@@ -754,46 +757,72 @@ fn asks_for_a_korean_reminder(text: &str) -> bool {
             .filter(|c| !c.is_whitespace() && *c != '~')
             .collect();
         let polite = rest.starts_with("줄래");
-        (ENDINGS.contains(&rest.as_str()) && (polite || !question)).then_some(before)
+        let words: Vec<&str> = before.split_whitespace().collect();
+        let plain = words
+            .iter()
+            .all(|w| w.chars().all(char::is_alphanumeric) || is_a_time(w));
+        (ENDINGS.contains(&rest.as_str())
+            && (polite || !question)
+            && (before.is_empty() || before.ends_with(char::is_whitespace))
+            && plain)
+            .then_some(words)
     };
-    if let Some(before) = asked("나한테 상기시켜") {
-        return !names_someone_else(before, false);
+    let names_an_action = |words: &[&str]| {
+        matches!(words, [before @ .., action, "거" | "것" | "걸"]
+            if action.ends_with("는") && is_the_owners_object(before))
+    };
+    if let Some(words) = asked("나한테 상기시켜") {
+        return names_an_action(&words)
+            || matches!(words.as_slice(), [before @ .., action]
+                if action.ends_with("라고") && is_the_owners_object(before))
+            || words.iter().all(|w| is_a_time(w) || is_the_owner(w));
     }
-    STEMS.iter().filter_map(|stem| asked(stem)).any(|before| {
-        let action = before.split_whitespace().next_back();
-        action.is_some_and(|w| ["거", "것", "걸"].contains(&w)) && !names_someone_else(before, true)
+    STEMS
+        .iter()
+        .filter_map(|stem| asked(stem))
+        .any(|words| names_an_action(&words))
+}
+
+/// Whether the words before an action are times and the owner, then the bare words of its object. Only the last of those
+/// may carry 을 or 를. An object word that addresses someone, or ends like a particle, a form of address, a verb or a
+/// question word, sends the message to the agent, also when it is a noun such as 휴가: the agent can still answer it.
+fn is_the_owners_object(words: &[&str]) -> bool {
+    const ADDRESSES: &str = "한테 한텐 에게 에겐 께 더러";
+    const ENDINGS: &str = "은 는 이 가 을 를 에 엔 에선 에서 게 로 론 다 도 만 와 과 랑 나 든 부터 까지 조차 마저 처럼 \
+        들 모두 여러분 씨 님 야 아 고 며 면 면서 해 해서 줘 요 줄래 라 봐 데 언제 어디 누구 무슨 뭐 왜 몇";
+    let mut object = words
+        .iter()
+        .enumerate()
+        // A lone 이 here is "this"; after another word it may be a particle.
+        .skip_while(|(_, w)| is_a_time(w) || is_the_owner(w) || **w == "이");
+    object.all(|(n, word)| {
+        let bare = word
+            .strip_suffix(['을', '를'])
+            .filter(|_| n + 1 == words.len())
+            .unwrap_or(word);
+        !ADDRESSES.split(' ').any(|address| bare.contains(address))
+            && !ENDINGS.split(' ').any(|end| bare.ends_with(end))
     })
 }
 
-/// Whether a word before the request can name another person, by its particle. "찾는 거" is a verb, not a name with 는.
-/// With `places`, "팀 채널에" counts too, but not a time such as "금요일에" or "3시에".
-fn names_someone_else(before: &str, places: bool) -> bool {
-    const ME: &[&str] = &["나", "저", "내", "제"];
-    const PEOPLE: &[&str] = &[
-        "한테", "에게", "께", "께서", "더러", "보고", "들", "이", "가",
-    ];
-    const TIMES: &[&str] = &[
-        "요일", "오전", "오후", "아침", "점심", "저녁", "밤", "날", "주", "달",
-    ];
-    let words: Vec<&str> = before.split_whitespace().collect();
-    words.iter().enumerate().any(|(n, word)| {
-        let named = |particle: &str| {
-            word.strip_suffix(particle)
-                .filter(|w| !w.is_empty() && !ME.contains(w))
-        };
-        let verb = words
-            .get(n + 1)
-            .is_some_and(|w| ["거", "것", "걸", "일"].contains(w));
-        let place = || {
-            named("에").is_some_and(|w| {
-                !w.contains(|c: char| c.is_ascii_digit()) && !TIMES.iter().any(|t| w.ends_with(t))
-            })
-        };
-        *word == "모두"
-            || PEOPLE.iter().any(|p| named(p).is_some())
-            || !verb && ["은", "는", "도"].iter().any(|p| named(p).is_some())
-            || places && place()
-    })
+fn is_the_owner(word: &str) -> bool {
+    const OWNER: &str = "나 나는 내 내가 나한테 나에게 저 저는 제 제가 저한테 저에게";
+    OWNER.split(' ').any(|owner| owner == word)
+}
+
+/// "내일", "금요일에", "3시까지", "12월", "3:30에".
+fn is_a_time(word: &str) -> bool {
+    const TIMES: &str = "오늘 내일 모레 이번 다음 주 달 이번주 다음주 주말 오전 오후 \
+        새벽 아침 점심 저녁 밤 월요일 화요일 수요일 목요일 금요일 토요일 일요일";
+    let time = word
+        .strip_suffix("에")
+        .or_else(|| word.strip_suffix("까지"))
+        .unwrap_or(word);
+    TIMES.split(' ').any(|known| known == time)
+        || time.starts_with(|c: char| c.is_ascii_digit())
+            && time
+                .chars()
+                .all(|c| c.is_ascii_digit() || ":시분월일".contains(c))
 }
 
 /// True when an owner message explicitly describes an owner to-do / deadline / action item.
@@ -1480,6 +1509,13 @@ mod tests {
             "할일: 우유 사기",
             "내가 약 먹는 거 잊지 않게 알려 줄래?",
             "금요일에 약 먹는 거 잊지 않게 알려 줘.",
+            "이 서류 내는 거 잊지 않게 알려 줘.",
+            "우유를 사는 거 잊지 않게 알려 줘.",
+            "3:30에 약 먹는 거 잊지 않게 알려 줘.",
+            "다음 주 금요일까지 회의 자료 내는 거 잊지 않게 알려 줘.",
+            "우유 사는 거 나한테 상기시켜 줘.",
+            "나한테 상기시켜 줘.",
+            "할일: 금요일까지 민수한테 메일 보내기!",
         ] {
             assert_eq!(route(Source::Owner, text), Some(Route::OwnerTodo), "{text}");
             assert_eq!(route(Source::Agent, text), None, "{text}");
@@ -1521,6 +1557,40 @@ mod tests {
             "이 계약서 번역해 줘. 그리고 내일 서명하는 거 잊지 않게 알려 줘.",
             "팀 채널에 자료 내는 거 잊지 않게 알려 줘.",
             "할일: 뭐 남았어?",
+            "엄마 한테 약 드시는 거 까먹지 않게 알려 줘.",
+            "민수 한테 회의 가는 거 잊지 않게 알려 줘.",
+            "민수한테, 회의 가는 거 잊지 않게 알려 줘.",
+            "민수한테만 회의 가는 거 잊지 않게 알려 줘.",
+            "민수한텐 회의 가는 거 잊지 않게 알려 줘.",
+            "민수에겐 회의 가는 거 잊지 않게 알려 줘.",
+            "팀 채널로 자료 내는 거 잊지 않게 알려 줘.",
+            "팀 채널에다 자료 내는 거 잊지 않게 알려 줘.",
+            "@민수 회의 자료 내는 거 잊지 않게 알려 줘.",
+            "\"민수\"한테 회의 가는 거 잊지 않게 알려 줘.",
+            "\"민수 생일\" 선물 사는 거 잊지 않게 알려 줘.",
+            "지훈 이 회의 가는 거 잊지 않게 알려 줘.",
+            "민수 씨 회의 가는 거 잊지 않게 알려 줘.",
+            "민수 금요일에 회의 가는 거 잊지 않게 알려 줘.",
+            "민수한테좀 회의 가는 거 잊지 않게 알려 줘.",
+            "누나한테 상기시켜 줘.",
+            "몇 시에 나한테 상기시켜 줄래?",
+            "언제 나한테 상기시켜 줄래?",
+            "휴가 신청하는 거 잊지 않게 알려 줘.",
+            "이 계약서 번역해 주고 내일 서명하는 거 잊지 않게 알려 줘.",
+            "이 메일 요약해 주고, 답장하는 거 할일로 추가해 줘.",
+            "내일 날씨 알려 주고 우산 챙기는 거 잊지 않게 알려 줘.",
+            "영어로 번역해 줘, 우유 사는 거 잊지 않게 알려 줘.",
+            "영어로 번역해 줘 - 우유 사는 거 잊지 않게 알려 줘.",
+            "영어로 번역해 줘:우유 사는 거 잊지 않게 알려 줘.",
+            "할일: 뭐 남았어? 알려 줘.",
+            "할일: 뭐 남았어?ㅎㅎ",
+            "할일: 뭐 남았어？",
+            "할일: 뭐 남았는지 알려 줘.",
+            "할일: 전부 지워 줘.",
+            "할일: 전부 삭제",
+            "할일: 다 끝냈어. 고마워!",
+            "할일: 우유 사기. 그리고 이 문서 번역해 줘.",
+            "할일: 이 문서 번역해 주고 우유 사기",
         ] {
             assert_eq!(route(Source::Owner, text), None, "{text}");
         }

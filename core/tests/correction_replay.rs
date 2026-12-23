@@ -1569,6 +1569,18 @@ fn whole_won_fixture_matcher_catches_prefix_won_symbol_and_krw_decimals() {
             "원화 12,500.50 (부가세 포함)",
             "KRW 12,500.50",
             "12,500.50 won",
+            "12,500.50 원조차",
+            "12,500.50 원처럼",
+            "12,500.50 원하고",
+            "12,500.50 원미만",
+            "12,500.50 원초과",
+            "12,500.50 원선",
+            "12,500.50 원권",
+            "12,500.50 원마저",
+            "12,500.50 원여",
+            "12,500.50 원든",
+            "원화 980.50 결제",
+            "12,500.50(원화)",
         ] {
             assert!(
                 evaluate_matcher(matcher, bad).unwrap().is_some(),
@@ -1602,6 +1614,9 @@ fn whole_won_fixture_matcher_catches_prefix_won_symbol_and_krw_decimals() {
             "원화 1.2p 하락",
             "원화 12.24 기준",
             "한화 2.10 버전",
+            "한화 3.5: 두산 4.5",
+            "(한화 3.5)",
+            "원화 1,234.56% 상승",
         ] {
             assert!(
                 evaluate_matcher(matcher, good).unwrap().is_none(),

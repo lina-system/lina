@@ -5,6 +5,8 @@
 //! per-request slot when the same person returns to the matching subject.
 
 use std::collections::HashSet;
+use std::iter::Peekable;
+use std::str::Chars;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -323,20 +325,20 @@ enum Marks {
 /// The one rule for code marks. Three or more at the very start of a line open a fence, unless the line itself closes
 /// them. A line that starts with as many of the same mark closes it, except one that names a language ("~~~text").
 /// Anywhere else, as in a list or after a label, a run opens a span when an equal run follows. A tilde also ends words
-/// in Korean ("네~~~") and joins numbers, so fewer than three, or three right after a word, are text. `before` and
-/// `after` are the text around the run, `line_start` says that nothing stands before it on its line, and `blank` that
-/// only spaces do.
+/// in Korean ("네~~~") and joins numbers, so fewer than three, or three right after a word, are text, and so are three
+/// that `opens_a_tilde_span` refuses. `before` and `after` are the text around the run, `line_start` says that nothing
+/// stands before it on its line, and `blank` that only spaces do.
 fn read_marks(
     fence: &mut Option<(char, usize)>,
     before: &str,
-    after: &std::iter::Peekable<std::str::Chars<'_>>,
+    after: &Peekable<Chars<'_>>,
     (mark, run): (char, usize),
     line_start: bool,
     blank: bool,
 ) -> Marks {
-    let line: String = after.clone().take_while(|c| *c != '\n').collect();
+    let line = || after.clone().take_while(|c| *c != '\n');
     if let Some((open, length)) = *fence {
-        if blank && mark == open && run >= length && !names_a_language(&line) {
+        if blank && mark == open && run >= length && !names_a_language(line()) {
             *fence = None;
         }
         return Marks::Fence;
@@ -344,31 +346,54 @@ fn read_marks(
     if mark == '~' && run < 3 {
         return Marks::Text;
     }
-    if run >= 3 && line_start && !has_closing_run(line.chars().peekable(), mark, run) {
+    if run >= 3 && line_start && !has_closing_run(line().peekable(), mark, run) {
         *fence = Some((mark, run));
         return Marks::Fence;
     }
-    let ends_a_word = mark == '~'
-        && before
-            .chars()
-            .next_back()
-            .is_some_and(char::is_alphanumeric);
-    if !ends_a_word && has_closing_run(after.clone(), mark, run) {
-        Marks::Span
+    let opens = if mark == '~' && !line_start {
+        !before.ends_with(char::is_alphanumeric) && opens_a_tilde_span(after, run)
     } else {
-        Marks::Text
+        has_closing_run(after.clone(), mark, run)
+    };
+    if opens { Marks::Span } else { Marks::Text }
+}
+
+/// Whether tildes inside a line start code, not a drawn-out "안녕!~~~". They end their line or name a language, and the
+/// next equal run has no word before it on its own line. Or that run is on the same line, with no space just inside
+/// ("~~~코드~~~").
+fn opens_a_tilde_span(after: &Peekable<Chars<'_>>, run: usize) -> bool {
+    let line = || after.clone().take_while(|c| *c != '\n');
+    let block = line().all(char::is_whitespace) || names_a_language(line());
+    let mut chars = after.clone();
+    if !block && chars.peek().is_none_or(|c| c.is_whitespace()) {
+        return false;
     }
+    let mut last = ' ';
+    let mut word = false;
+    while let Some(c) = chars.next() {
+        if c == '~' && 1 + take_run(&mut chars, '~') == run {
+            return if block { !word } else { !last.is_whitespace() };
+        }
+        if c == '\n' {
+            if !block {
+                return false;
+            }
+            word = false;
+        }
+        word |= c.is_alphanumeric();
+        last = c;
+    }
+    false
 }
 
-fn names_a_language(rest: &str) -> bool {
-    rest.starts_with(|c: char| c.is_ascii_alphabetic())
+fn names_a_language(mut rest: impl Iterator<Item = char>) -> bool {
+    rest.next().is_some_and(|c| c.is_ascii_alphabetic())
         && rest
-            .trim_end()
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "+#_.-".contains(c))
+            .skip_while(|c| c.is_ascii_alphanumeric() || "+#_.-".contains(*c))
+            .all(char::is_whitespace)
 }
 
-fn take_run(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, mark: char) -> usize {
+fn take_run(chars: &mut Peekable<impl Iterator<Item = char>>, mark: char) -> usize {
     let mut n = 0;
     while chars.peek() == Some(&mark) {
         chars.next();
@@ -377,11 +402,7 @@ fn take_run(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, mark: char) ->
     n
 }
 
-fn is_ascii_apostrophe(
-    out: &str,
-    ch: char,
-    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
-) -> bool {
+fn is_ascii_apostrophe(out: &str, ch: char, chars: &mut Peekable<Chars<'_>>) -> bool {
     ch == '\''
         && out
             .chars()
@@ -684,7 +705,7 @@ pub struct TermHit {
 }
 
 fn has_closing_run(
-    mut chars: std::iter::Peekable<std::str::Chars<'_>>,
+    mut chars: Peekable<impl Iterator<Item = char>>,
     mark: char,
     run: usize,
 ) -> bool {
@@ -998,6 +1019,8 @@ mod tests {
             format!("예시: ```text\n{said}\n```"),
             format!("\t~~~\n\t{said}\n\t~~~"),
             format!("~~~\n~~~text\n{said}\n~~~"),
+            format!("예시: ~~~{said}~~~"),
+            format!("예시:~~~\n{said}\n~~~"),
         ] {
             let text = format!("이건 예시야.\n{example}\n고마워.");
             assert!(validate_owner_correction(&text, &term).is_err(), "{text}");
@@ -1032,11 +1055,36 @@ mod tests {
             "~~~\n- ~~~\n코드\n~~~",
             "~~~ bash ~/a\n코드\n~~~",
             "네~~~\n~~~\n코드\n~~~",
+            "- ~~~ 정말 좋아\n~~~\n코드\n~~~",
         ] {
             let text = format!("{opening}\n{said}");
             assert!(validate_owner_correction(&text, &term).is_ok(), "{text}");
             let hits = find_term_hits(&format!("{opening}\n슬롯을 예약했어요."), "슬롯");
             assert_eq!(hits.len(), 1, "{text}");
+        }
+        for (open, close) in [
+            ("네!~~~ ", " 고마워요!~~~"),
+            ("안녕하세요!~~~\n", "\n감사합니다!~~~"),
+            ("와!~~~ ", " 고마워~~~"),
+            ("ㅎㅎ ~~~ ", " 내일 봐요 ~~~"),
+            ("안녕하세요 ~~~\n", "\n감사합니다 ~~~"),
+            ("네!~~~ ", " 부탁해요!~~~"),
+        ] {
+            let text = format!("{open}{said}{close}");
+            assert!(validate_owner_correction(&text, &term).is_ok(), "{text}");
+            let used = format!("{open}슬롯을 예약했어요.{close}");
+            assert_eq!(find_term_hits(&used, "슬롯").len(), 1, "{used}");
+        }
+        // Known limits: the last marks open a fence, or never close one, so the rest of the message counts as code.
+        for unclosed in [
+            "코드는~~~\n코드\n~~~",
+            "네!~~~\n~~~\n코드\n~~~",
+            "> ~~~\n> 코드\n\n~~~\n코드\n~~~",
+            "````\n코드\n```",
+            "```\n코드\n```done",
+        ] {
+            let text = format!("{unclosed}\n슬롯을 예약했어요.");
+            assert!(find_term_hits(&text, "슬롯").is_empty(), "{text}");
         }
     }
 
