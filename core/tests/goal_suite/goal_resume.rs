@@ -46,23 +46,25 @@ async fn only_an_approval_from_an_owner_device_resumes_a_stopped_goal() {
     let (db, s, goal, _) = stopped_setup("resume_device").await;
     let card = ask(&s, goal).await;
     let m = keyed(vec![]);
-    let no_owner = Core::start_with_args(&db, &m, NO_OWNER);
-    let core = owner_core(&db, &m, "resume-device", false);
-    let shown = item(&core, card.0).await;
-    assert_eq!(shown["on_person"], true);
-    assert_eq!(shown["todo"]["options"], json!(["reject", "approve"]));
-    for (core, from) in [
-        (&no_owner, Some(OWNER_ADDRESS)),
-        (&core, None),
-        (&core, Some(OTHER_ADDRESS)),
-    ] {
+    let refuses = async |core: &Core, from: Option<&str>| {
         for option in ["approve", "reject"] {
             let refused = tap(core, card, option, from).await;
             assert_eq!(code(&refused), (403, Some("not_owner_device")));
         }
         assert_eq!(resume_cards(&s, goal).await, [card]);
         assert_eq!(goal_state(&s, goal).await, "stopped");
+    };
+    // One core at a time serves a database.
+    {
+        let no_owner = Core::start_with_args(&db, &m, NO_OWNER);
+        refuses(&no_owner, Some(OWNER_ADDRESS)).await;
     }
+    let core = owner_core(&db, &m, "resume-device", false);
+    let shown = item(&core, card.0).await;
+    assert_eq!(shown["on_person"], true);
+    assert_eq!(shown["todo"]["options"], json!(["reject", "approve"]));
+    refuses(&core, None).await;
+    refuses(&core, Some(OTHER_ADDRESS)).await;
 
     let (status, said) = tap(&core, card, "approve", Some(OWNER_ADDRESS)).await;
     assert_eq!(status, 200, "{said}");
