@@ -499,8 +499,8 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
 test.describe("reading more of the activity by keyboard", () => {
   test.use({ serviceWorkers: "block" });
 
-  /** The activity over all time, focus on its button for more. The agent has a question on record unless `asked` is false. The finished list holds `others` goals of another agent, then `mine`. With `old`, everything of the agent is from before this week and the other goals are from now. Each further page waits for `answer`. */
-  async function readingMore(page: Page, { others, mine = true, asked = true, old = false }: { others: number; mine?: boolean; asked?: boolean; old?: boolean }) {
+  /** The activity over all time, focus on its button for more. The agent has a question on record unless `asked` is false. The finished list holds `others` goals of another agent, then `mine`, then with `finished` the agent's running goal G1 as done. With `old`, everything of the agent is from before this week and the other goals are from now. Each further page waits for `answer`. */
+  async function readingMore(page: Page, { others, mine = true, finished = false, asked = true, old = false }: { others: number; mine?: boolean; finished?: boolean; asked?: boolean; old?: boolean }) {
     const pages: number[] = [], now = Math.floor(Date.now() / 1000);
     let answer = (_ok: boolean) => {};
     // The page counts its week from the same moment as the rows, also when a week begins while the test runs.
@@ -512,7 +512,7 @@ test.describe("reading more of the activity by keyboard", () => {
     await serveCore(page, { prepare, onApi: async (route, url, source) => {
       if (url.pathname !== ITEMS_PATH || url.searchParams.get("final") !== "true" || url.searchParams.has("agent")) return false;
       const limit = Number(url.searchParams.get("limit")), goal = source.scene.rows.find((row) => row.id === "G4")!;
-      const items = [...Array.from({ length: others }, (_, n) => ({ ...goal, id: `other-${n}`, agent: "ag-2", since: old ? now : goal.since + 1 })), ...(mine ? [goal] : [])];
+      const items = [...Array.from({ length: others }, (_, n) => ({ ...goal, id: `other-${n}`, agent: "ag-2", since: old ? now : goal.since + 1 })), ...(mine ? [goal] : []), ...(finished ? [{ ...source.scene.rows.find((row) => row.id === "G1")!, state: goal.state }] : [])];
       const ok = limit === FINAL_LIMIT || await new Promise<boolean>((done) => { answer = done; pages.push(limit); });
       await route.fulfill(ok ? { json: { items: items.slice(0, limit) } } : { status: 500, json: { detail: "" } });
       return true;
@@ -582,6 +582,14 @@ test.describe("reading more of the activity by keyboard", () => {
     await button("불러오는 중").focus();
     answer();
     await expect(activity.locator(`[data-id=other-${FINAL_LIMIT}]`).getByRole("button")).toBeFocused();
+  });
+
+  test("the last page moves focus to a goal that finished during the read", async ({ page }) => {
+    const { activity, press, answer } = await readingMore(page, { others: FINAL_LIMIT + 1, mine: false, finished: true });
+    await expect(activity.locator("[data-testid=side-goal][data-id=G1]")).toBeVisible();
+    await press();
+    answer();
+    await expect(activity.locator("[data-testid=side-record][data-id=G1]").getByRole("button")).toBeFocused();
   });
 
   test("a failed read leaves focus on the button", async ({ page }) => {

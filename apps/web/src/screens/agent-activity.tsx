@@ -36,7 +36,7 @@ function Records({ rows, scope, period }: { rows: readonly Item[]; scope: "week"
   const held = button.current !== null && button.current === document.activeElement;
   const readMore = async () => {
     if (reading) return;
-    before.current = [...model.items.values()].map((item) => item.id);
+    before.current = [...model.items.values()].filter((item) => isRecord(item, item.agent)).map((item) => item.id);
     setReading(true); setFailed(false);
     const read = await store.readMoreFinal();
     setReading(false); setFailed(!read);
