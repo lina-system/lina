@@ -162,7 +162,7 @@ const goalSidebar = (() => {
   }
   const rowOf = (id) => layer.querySelector(`[data-g="show:${id}"]`)
   const menuOf = () => layer.querySelector('.g-menu:not([hidden])')
-  // Holding a goal's row, or Shift+F10 on it, opens its menu over the list's edge.
+  // A right-click on a goal's row, or Shift+F10 on it, opens its menu over the list's edge.
   function openMenu(id) {
     const menu = layer.querySelector('.g-menu')
     menu.innerHTML = `<b>${goals[id].title}</b>${[
@@ -175,6 +175,7 @@ const goalSidebar = (() => {
     menu.setAttribute('aria-label', goals[id].title)
     menu.dataset.for = id
     menu.hidden = false
+    rowOf(id).closest('.g-item').classList.add('g-open')
     menu.style.top = Math.max(16, Math.min(rowOf(id).closest('.g-item').getBoundingClientRect().top + 3, innerHeight - menu.offsetHeight - 16)) + 'px'
     menu.querySelector('button').focus({ preventScroll: true })
   }
@@ -182,6 +183,7 @@ const goalSidebar = (() => {
     const menu = menuOf()
     if (!menu) return
     menu.hidden = true
+    layer.querySelector('.g-open')?.classList.remove('g-open')
     if (refocus) rowOf(menu.dataset.for)?.focus({ preventScroll: true })
   }
   function rename(id) {

@@ -66,7 +66,7 @@ export function goalProgress(item: GoalLine["item"]) {
 type Held = { readonly id: string; readonly low: boolean };
 const heldAt = (id: string, row: Element): Held => ({ id, low: row.getBoundingClientRect().top > window.innerHeight / 2 });
 
-function Row({ goal, decision, active, related, preview, openMenu }: { goal: GoalLine; decision: boolean; active: boolean; related: boolean; preview: (held: Held | null) => void; openMenu: (id: string) => void }) {
+function Row({ goal, decision, active, related, menu, preview, openMenu }: { goal: GoalLine; decision: boolean; active: boolean; related: boolean; menu: boolean; preview: (held: Held | null) => void; openMenu: (id: string) => void }) {
   const { wide } = useApp(), { solo, setSolo } = useGoals(), { id, agent, title, item } = goal;
   const linked = solo === id, focus = () => setSolo(linked ? null : id);
   const relatedButton = useRef<HTMLButtonElement>(null);
@@ -77,7 +77,7 @@ function Row({ goal, decision, active, related, preview, openMenu }: { goal: Goa
     window.addEventListener("blur", cancel);
     return () => { cancel(); window.removeEventListener("blur", cancel); };
   }, []);
-  return <div class="goal-row" data-goal={id} data-related={related || undefined}>
+  return <div class="goal-row" data-goal={id} data-related={related || undefined} data-menu={menu || undefined}>
     <a href={href({ name: "thread", id, agent })} aria-current={active ? "page" : undefined} title={title}
       aria-haspopup={wide ? "menu" : undefined} aria-keyshortcuts={wide ? "Shift+F10" : undefined}
       onPointerDown={e => {
@@ -352,7 +352,7 @@ export function GoalList({ route }: { route: Route }) {
               <TalkPreview agent={id} unseen={model.unseen.has(id)} />
             </a>
           </div>
-          {!folded && <div class="goal-branch">{rows.map(goal => goal.id === renaming?.id ? <RenameRow key={goal.id} goal={goal} typed={renaming.text} onText={text => setRenaming({ id: goal.id, text })} onClose={refocus => { if (refocus) renamed.current = goal.id; setRenaming(null); }} /> : <Row key={goal.id} goal={goal} preview={setPreview} openMenu={setMenu} related={!!links && links.has(goal.id)} decision={decision(goal)} active={route.name === "thread" && route.id === goal.id && route.agent === id} />)}</div>}
+          {!folded && <div class="goal-branch">{rows.map(goal => goal.id === renaming?.id ? <RenameRow key={goal.id} goal={goal} typed={renaming.text} onText={text => setRenaming({ id: goal.id, text })} onClose={refocus => { if (refocus) renamed.current = goal.id; setRenaming(null); }} /> : <Row key={goal.id} goal={goal} preview={setPreview} openMenu={setMenu} menu={menu === goal.id} related={!!links && links.has(goal.id)} decision={decision(goal)} active={route.name === "thread" && route.id === goal.id && route.agent === id} />)}</div>}
         </section>;
       })}
       {!shown.length && <p class="empty">{store.status("items") === "pending" ? W.loading : store.status("items") !== "ok" ? W.historyFailed : T.noGoal}</p>}

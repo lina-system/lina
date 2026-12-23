@@ -147,13 +147,17 @@
 .goal-row:not(:last-child)::after { height: calc(100% + 4px); }
 .goal-row a { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; align-content: center; flex: 1; min-width: 0; gap: var(--gap); min-height: 40px; padding: 9px 12px 9px var(--row-start); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-row); touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .goal-row .state-pill { margin-block: -1px; }
-.split .goal-row:is(:hover, :focus-within, :has(> button[aria-pressed=true])) a { padding-right: 42px; }
+.split .goal-row:not([data-menu]):is(:hover, :focus-within) a { padding-right: 42px; }
 .goal-row > button { position: absolute; top: 3px; right: 6px; width: 30px; opacity: 0; pointer-events: none; transition: opacity var(--motion); }
 /* The chosen goal: the flat tint over the whole row, its related-work button in the same ink. */
 .goal-row:has(> [aria-current]) { color: var(--flat-ink); background: var(--flat-select); }
 .goal-row:has(> [aria-current]) button { color: inherit; }
 .goal-row > a[aria-current] > span { font-weight: var(--w-strong); }
 .goal-row > a[aria-current] > .state-pill:is(:not([data-tone]), [data-tone=wait]) { background: var(--fill); color: inherit; }
+/* The row whose menu or related work is open is the chosen one. */
+.split .goal-row:is([data-menu], :has(> button[aria-pressed=true])) { color: var(--flat-ink); background: var(--flat-select); }
+.split .goal-row:is([data-menu], :has(> button[aria-pressed=true])) > a > span { color: inherit; }
+.split .goal-row:is([data-menu], :has(> button[aria-pressed=true])) > a > .state-pill:is(:not([data-tone]), [data-tone=wait]) { background: var(--fill); color: inherit; }
 .goal-row > button[aria-pressed=true], .goal-row:has(> [aria-current]) > button[aria-pressed=true] { color: var(--on-accent); background: var(--accent-fill); }
 /* Open related work marks the goals it links by their ink alone. */
 .goal-row[data-related]:not(:has(> [aria-current])) span { color: var(--accent); }
@@ -162,7 +166,7 @@
   .goal-row > button[aria-pressed=false]:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
 }
 /* The link owns the whole row until hover, keyboard focus or a held press reveals related work. */
-.split .goal-row:is(:hover, :focus-within) > button, .stack .goal-row > button:is(:focus, :active) { opacity: 1; pointer-events: auto; }
+.split .goal-row:not([data-menu]):is(:hover, :focus-within) > button, .stack .goal-row > button:is(:focus, :active) { opacity: 1; pointer-events: auto; }
 
 /* Related work on a wide window stands beside its row at the list's edge, with a tail that points at the row. Holding
    Space on a row shows the same panel until release. The body scrolls, so the tail outside it is not cut. */

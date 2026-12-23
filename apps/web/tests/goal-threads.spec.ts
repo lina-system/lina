@@ -612,6 +612,19 @@ test("on a wide window a right-click on a goal or Shift+F10 opens its menu, whos
   const row = goal(page, "G1"), menu = page.getByRole("menu", { name: "릴리스 노트 정리" }), entries = menu.getByRole("menuitem"), panel = list(page).getByTestId("goal-solo");
   const before = page.url();
   await row.click({ button: "right" });
+  // The row is marked as the chosen one, and its state keeps the room the link button takes on hover.
+  const whole = list(page).locator('[data-goal="G1"]');
+  await expect(whole.getByRole("button", { includeHidden: true })).toHaveCSS("opacity", "0");
+  const line = (await row.boundingBox())!, pill = (await row.locator(".state-pill").boundingBox())!;
+  expect(line.x + line.width - pill.x - pill.width).toBeCloseTo(12, 0);
+  const tint = await page.evaluate(() => {
+    const probe = document.body.appendChild(document.createElement("i"));
+    probe.style.background = "var(--flat-select)";
+    const color = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return color;
+  });
+  await expect(whole).toHaveCSS("background-color", tint);
   await expect(entries).toHaveText(["관련 작업 보기", "대화에 인용", "이름 바꾸기"]);
   await expect(page).toHaveURL(before);
   await expect(entries.nth(0)).toBeFocused();

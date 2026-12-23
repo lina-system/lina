@@ -121,7 +121,8 @@ body:has(#goal-board) .workspace > header {
 #goal-board :is(.g-mini, .g-item) button:is(.active, [aria-pressed='true']),
 #goal-board .g-mine.active,
 .g-grouphead:has(.active),
-.g-item.chosen {
+.g-item.chosen,
+#goal-board .g-item.g-open {
   background: var(--flat-select);
   color: var(--flat-ink);
   box-shadow: none;
@@ -769,6 +770,12 @@ body:has(#goal-board) .workspace > header {
   line-height: 16px;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+#goal-board .g-item.g-open .g-row {
+  color: var(--flat-ink);
+}
+#goal-board .g-item.g-open .g-icon {
+  opacity: 0;
 }
 #goal-layer .g-menu > button {
   justify-content: flex-start;
