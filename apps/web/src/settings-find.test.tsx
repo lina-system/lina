@@ -314,7 +314,7 @@ describe("an address of a removed model page", () => {
     await view.findByTestId("screen-settings");
     expect([window.location.hash, view.queryByTestId("setting-page")]).toEqual(["#/settings", null]);
   };
-  const former = ["#/settings/models", "#/settings/models/goal", "#/settings/models?from=chat", "#/settings/fallback", "#/settings/runner/codex/model", "#/settings/runner/codex/fallback"];
+  const former = ["#/settings/models", "#/settings/models/goal", "#/settings/models?from=chat", "#/settings/fallback", "#/settings/runner/codex/model", "#/settings/runner/codex/fallback", "#/settings/runner/a%2Fb/model", "#/settings/runner/a%2Fb/fallback"];
 
   test.each(former.flatMap((hash) => [[hash, true], [hash, false]] as const))("%s opens Settings (wide %s)", async (hash, wide) => {
     await settled(await openApp(hash, { source: makeSrc(), wide }));
