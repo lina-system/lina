@@ -75,6 +75,7 @@ The caller asks and the helper answers. The caller decides from the facts of `sc
 - `screen.outline` takes `max_depth` (64) and `max_nodes` (2000) from the policy. `truncated` says that nodes may be missing, because of a limit or because the app did not give them.
 - `pages` lists every page found in the window: its `address` (`null` when it gives no web address) and `embedded`, which is `true` for a frame inside another page. `screen.next` names one address only, so look at `pages` before you use the content: a second entry that is not `embedded` is a page beside the one you decided on. A truncated outline may lack pages. The ids for `screen.values` come from that outline, and are refused when the address of a page they are in has changed since. A page whose `address` is `null` cannot be told from another such page.
 - The checks are made before and after a read, not during it. `screen.values` checks what is above a node once per request, and `screen.text` does not see a page that came and went while the picture was taken.
+- The helper does not recognise payment fields, or a password field that lacks the secure role. The caller has to leave them out. Do not grant `screen.values` to a caller before a test shows that it does (lina#23, lina#49).
 - Labels are content: they hold the window title and visible text of the page. A label can include the text next to a field, so the caller can recognise a password field that lacks the secure role.
 
 A read that cannot be made fails with one of these codes, never with an empty result:
