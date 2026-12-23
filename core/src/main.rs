@@ -464,8 +464,11 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             Some(id) => eprintln!(
                 "lina-core: only a local proxy of user id {id} may name an owner device (--local-proxy)"
             ),
-            None => eprintln!(
+            None if cfg!(target_os = "linux") => eprintln!(
                 "lina-core: no local proxy may name an owner device: give its user id with --local-proxy"
+            ),
+            None => eprintln!(
+                "lina-core: no local proxy may name an owner device: this system does not show who sent a request, so --local-proxy takes only the core's own user id and then every local program is believed"
             ),
         }
     }
