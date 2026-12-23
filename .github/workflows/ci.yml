@@ -161,7 +161,7 @@ jobs:
       - name: Coding skills stay in toolbox/skills once
         run: python3 scripts/ci/check_skill_homes.py
 
-      - name: No old name comes back
+      - name: No old name comes back, and "channel" means a messenger
         run: python3 scripts/ci/check_old_names.py
 
       - name: Anti-slop lint checks

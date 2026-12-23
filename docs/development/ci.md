@@ -35,7 +35,7 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 
 | Check | Source | Green when |
 | --- | --- | --- |
-| **Lint** | `ci.yml` | `check_migration_numbers.py`, `check_migration_data.py`, `check_scenarios.py` (official scenario IDs and versions against the base commit), `check_domain_boundaries.py` (known crossings in `.github/domain-boundary-allowlist.txt`; [Domain boundaries](#domain-boundaries)), `check_release_migrations.py`, `check_agent_text.sh`, `check_arch_doc_links.py`, `check_ported_notices.py`, `check_skill_homes.py`, `check_old_names.py`, `check_anti_slop.py`, `check_action_pins.sh`, `check_core_loop_stays_deleted.sh`, `check_changelog.py` (edits to `CHANGELOG.md` require a change to `[workspace.package] version` in `Cargo.toml`), `check_frame_drift.py`, `check_blob_size.py` (500 KiB cap; exceptions in `.github/blob-size-allowlist.txt`), `check_rust_toolchain_pin.sh`, the supply-chain diff audit, `ruff check .`, and `check-clean-worktree` (blocking) pass. |
+| **Lint** | `ci.yml` | `check_migration_numbers.py`, `check_migration_data.py`, `check_scenarios.py` (official scenario IDs and versions against the base commit), `check_domain_boundaries.py` (known crossings in `.github/domain-boundary-allowlist.txt`; [Domain boundaries](#domain-boundaries)), `check_release_migrations.py`, `check_agent_text.sh`, `check_arch_doc_links.py`, `check_ported_notices.py`, `check_skill_homes.py`, `check_old_names.py` (also [the word `channel`](#the-word-channel)), `check_anti_slop.py`, `check_action_pins.sh`, `check_core_loop_stays_deleted.sh`, `check_changelog.py` (edits to `CHANGELOG.md` require a change to `[workspace.package] version` in `Cargo.toml`), `check_frame_drift.py`, `check_blob_size.py` (500 KiB cap; exceptions in `.github/blob-size-allowlist.txt`), `check_rust_toolchain_pin.sh`, the supply-chain diff audit, `ruff check .`, and `check-clean-worktree` (blocking) pass. |
 | **Rust tests (Linux)** | `ci.yml` | Every queue entry needs a Linux result. Pull requests follow the core lane. All three workspace partitions must pass, including `core/tests/prompt_contract.rs` and `services/node` prompt checks. The first runs doc tests and the second runs formatting and Clippy with warnings denied. The prompt contract compares the fixed parts of two turns byte for byte and holds each part it recognises in the tested prompts to its own size budget. A section it does not recognise is counted with a neighbouring part, so give a new prompt section its own part and budget there. |
 | **Rust tests (macOS)** | `ci.yml` | Builds `lina-node` (with `lina-node/test-tools`) and `lina-telegram`, then runs `scripts/ci/cargo_test_parallel.py --jobs 2 --workspace --features lina-node/test-tools` on macOS (Homebrew Postgres with pgvector, no locale) for [selected queue paths](#macos-jobs-run-in-the-merge-queue), repair PRs, manual runs and every [nightly run](#nightly-run). |
 | **CI script tests** | `ci.yml` | `pytest tests/ci` passes when `tests/ci/`, `scripts/ci/`, `.github/`, `core/tests/`, `core/Cargo.toml`, `storage/Cargo.toml`, `cognition-engine/Cargo.toml`, `services/node/Cargo.toml`, or `services/telegram/Cargo.toml` change. |
@@ -184,6 +184,18 @@ Not checked, and why:
 - Whether a migration statement ran. SQL strings are matched against everything a migration creates, renames or moves into a domain schema, read from the migration text whether or not it ran. A name that never existed only widens that list; the list only tells SQL from prose such as `talk.md`.
 - SQL assembled at run time, and test code (`#[cfg(test)]` items, `tests.rs`, `tests/` folders). The core sets no `search_path`, so its SQL names every schema.
 - A domain that reaches another through a module outside the domains that re-exports it.
+
+## The word `channel`
+
+In docs, OpenAPI descriptions and comments, `channel` names only an outside messenger of the [`channels` domain](../core/channels.md). `scripts/ci/check_old_names.py` holds this with word lists; it does not understand meaning:
+
+- **Known misuses** (`CHANNEL_MISUSE`), such as `notification channel`, `event channel` or `channel bridges`, fail in every file it reads.
+- **Any other use** must match a listed form (`CHANNEL_FORMS`), such as `channel message`, `Slack channel` or `public channels`. The domain's own files (`CHANNEL_HOMES`: a path containing `channel`, and `core/src/memory/readers`) may also use the bare word.
+- **Exceptions** (`CHANNEL_EXCEPTIONS`) are path prefixes with a reason: the forked `agent-runtime/`, a test about CSS colours, and the `recall` skill. Migrations up to `0379` never change once applied. The changelog, release notes, the architecture and the manifesto are left out like for the old names.
+
+Name the thing itself ("messenger bridges", "the stop sender"), or say `outside channel`. Add a form only when it always means a messenger. Names in code, code spans, code fences and string literals are not read, so `mpsc::channel()` passes but a comment about `the event channel` written without code marks fails.
+
+It misses prose between an unpaired backtick and the next one in the same paragraph, prose after a fence that is never closed, a misuse worded like a listed form, a bare `channel` about something else in the domain's own files, file types without a comment pattern in `COMMENTS`, and other languages, including Korean docs.
 
 ## Anti-slop lint rules
 
