@@ -92,15 +92,27 @@ impl Api {
     /// Sends a message. The core took it once the stream gives [`TalkEvent::Accepted`](crate::TalkEvent::Accepted).
     ///
     /// # Errors
-    /// Any [`ApiError`]. The message was not posted, unless it is [`ApiError::Unreachable`]; then send the same value
-    /// again.
+    /// Any [`ApiError`], and [`ApiError::Unreachable`] when the core gives no whole answer in time.
     pub async fn send(&self, to: &ConversationKey, message: &OutgoingMessage) -> Result<TalkStream, ApiError> {
         let request = self.request(Method::POST, &talk_path(to)).json(message);
-        let response = tokio::time::timeout(ANSWER, request.send())
-            .await
+        // The body of a refusal counts too. Only the stream of a message that was let in has its own limit.
+        let answer = async { accept(request.send().await.map_err(ApiError::unreachable)?).await };
+        let answer = tokio::time::timeout(ANSWER, answer).await;
+        answer
             .map_err(|silence| ApiError::Unreachable(Box::new(silence)))?
-            .map_err(ApiError::unreachable)?;
-        accept(response).await.map(TalkStream::new)
+            .map(TalkStream::new)
+    }
+
+    /// Whether the history of a conversation holds a message, however old. The very first message of a conversation
+    /// reads as not held, because nothing comes before it.
+    ///
+    /// # Errors
+    /// Any [`ApiError`].
+    pub async fn holds(&self, conversation: &ConversationKey, message: &MessageId) -> Result<bool, ApiError> {
+        // The core answers with an empty page when it does not know the message a page is asked for with.
+        let request = self.get(&talk_path(conversation)).query(&[("limit", "1")]);
+        let page: TalkPage = read(request.query(&[("before", message.as_str())])).await?;
+        Ok(!page.messages.is_empty())
     }
 
     /// Adds a to-do of the owner.

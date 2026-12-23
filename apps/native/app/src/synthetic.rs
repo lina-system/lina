@@ -4,7 +4,11 @@
 use std::{cell::RefCell, future::ready, rc::Rc};
 
 #[cfg(test)]
-use futures::channel::oneshot;
+use futures::{
+    FutureExt,
+    channel::oneshot,
+    future::{LocalBoxFuture, Shared, join_all},
+};
 
 use futures::{
     StreamExt,
@@ -13,8 +17,11 @@ use futures::{
 };
 use gpui::SharedString;
 
+#[cfg(test)]
+use crate::source::NotSent;
+
 use crate::source::{
-    Author, Conversation, ConversationId, ConversationSource, Message, MessageId, NotSent, Outgoing, Sent,
+    Author, Conversation, ConversationId, ConversationSource, Message, MessageId, Outgoing, Sent, Taken,
 };
 
 /// A message that was posted and waits for the test to answer it.
@@ -22,7 +29,7 @@ use crate::source::{
 pub struct Posted {
     pub id: MessageId,
     pub text: SharedString,
-    pub answer: oneshot::Sender<Result<(), NotSent>>,
+    pub answer: oneshot::Sender<Result<Taken, NotSent>>,
 }
 
 /// Clones share one state, so a test keeps a handle to the source it gave to the screens.
@@ -32,11 +39,14 @@ pub struct SyntheticSource(Rc<RefCell<State>>);
 struct State {
     threads: Vec<Thread>,
     next_id: usize,
-    /// Why sending fails, while it does.
-    refusal: Option<SharedString>,
     /// While set, posted messages wait here and nothing takes them.
     #[cfg(test)]
     posted: Option<Vec<Posted>>,
+    #[cfg(test)]
+    on_their_way: Vec<Shared<Sent>>,
+    /// Messages the history holds further back than it was read.
+    #[cfg(test)]
+    further_back: Vec<MessageId>,
     changed: UnboundedSender<()>,
     changes: Option<UnboundedReceiver<()>>,
 }
@@ -53,9 +63,12 @@ impl Default for SyntheticSource {
         let source = Self(Rc::new(RefCell::new(State {
             threads: Vec::new(),
             next_id: 0,
-            refusal: None,
             #[cfg(test)]
             posted: None,
+            #[cfg(test)]
+            on_their_way: Vec::new(),
+            #[cfg(test)]
+            further_back: Vec::new(),
             changed,
             changes: Some(changes),
         })));
@@ -125,16 +138,21 @@ impl SyntheticSource {
 
     fn post(&self, conversation: &ConversationId, id: MessageId, text: SharedString) -> Sent {
         #[cfg(test)]
-        if let Some(posted) = &mut self.0.borrow_mut().posted {
+        if let State {
+            posted: Some(posted),
+            on_their_way,
+            ..
+        } = &mut *self.0.borrow_mut()
+        {
             let (answer, answered) = oneshot::channel();
             posted.push(Posted { id, text, answer });
-            return Box::pin(async { answered.await.expect("the test answers") });
+            let sent: Sent = Box::pin(async { answered.await.expect("the test answers") });
+            let sent = sent.shared();
+            on_their_way.push(sent.clone());
+            return Box::pin(sent);
         }
-        let refusal = self.0.borrow().refusal.clone();
-        if refusal.is_none() {
-            self.take(conversation, id, text);
-        }
-        Box::pin(ready(refusal.map_or(Ok(()), |reason| Err(NotSent(reason)))))
+        self.take(conversation, id, text);
+        Box::pin(ready(Ok(Taken::InHistory)))
     }
 
     /// A live update: one new message at the end.
@@ -164,10 +182,19 @@ impl SyntheticSource {
         });
     }
 
-    /// Makes sending fail for this reason, or work again.
+    /// Puts other messages in place of the ones held, as after a gap larger than a page.
     #[cfg(test)]
-    pub fn refuse(&self, reason: Option<&'static str>) {
-        self.0.borrow_mut().refusal = reason.map(Into::into);
+    pub fn jump(&self, conversation: &ConversationId, texts: &[&'static str]) {
+        self.edit(conversation, |messages, message| {
+            messages.clear();
+            messages.extend(texts.iter().map(|&text| message(Author::Agent, text.into())));
+        });
+    }
+
+    /// The history holds this message, but further back than it was read.
+    #[cfg(test)]
+    pub fn hold_further_back(&self, id: MessageId) {
+        self.0.borrow_mut().further_back.push(id);
     }
 
     fn edit(
@@ -239,8 +266,21 @@ impl ConversationSource for SyntheticSource {
         Outgoing {
             id: id.clone(),
             text: text.clone(),
+            #[cfg(test)]
+            arrived: Rc::new({
+                let (source, id) = (source.clone(), id.clone());
+                move || Box::pin(ready(source.0.borrow().further_back.contains(&id)))
+            }),
+            #[cfg(not(test))]
+            arrived: Rc::new(|| Box::pin(ready(false))),
             post: Rc::new(move || source.post(&conversation, id.clone(), text.clone())),
         }
+    }
+
+    #[cfg(test)]
+    fn all_sent(&self) -> LocalBoxFuture<'static, ()> {
+        let sent = join_all(self.0.borrow().on_their_way.clone());
+        Box::pin(sent.map(|_| ()))
     }
 
     fn changes(&mut self) -> LocalBoxStream<'static, ()> {

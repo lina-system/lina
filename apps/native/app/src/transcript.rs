@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use crate::source::Message;
+use crate::source::MessageId;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Change {
@@ -14,8 +14,8 @@ pub struct Change {
     pub resized: Vec<usize>,
 }
 
-pub fn compare(old: &[Message], new: &[Message]) -> Change {
-    let same_id = |(old, new): &(&Message, &Message)| old.id == new.id;
+pub fn compare<T: AsRef<MessageId> + PartialEq>(old: &[T], new: &[T]) -> Change {
+    let same_id = |(old, new): &(&T, &T)| old.as_ref() == new.as_ref();
     let head = old.iter().zip(new).take_while(same_id).count();
     let tail = old[head..]
         .iter()
@@ -48,7 +48,7 @@ pub fn compare(old: &[Message], new: &[Message]) -> Change {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::{Author, MessageId};
+    use crate::source::{Author, Message};
 
     fn messages(ids_and_texts: &[(&'static str, &'static str)]) -> Vec<Message> {
         ids_and_texts

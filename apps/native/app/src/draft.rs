@@ -119,6 +119,13 @@ impl Draft {
         Some(message)
     }
 
+    /// Puts the words of an earlier message back, in front of what was written since.
+    pub fn put_back(&mut self, words: &str) {
+        let gap = if self.text.is_empty() { "" } else { " " };
+        self.text.insert_str(0, &format!("{words}{gap}"));
+        self.move_caret(Motion::End, false);
+    }
+
     pub fn backspace(&mut self) {
         let range = if self.selection.is_empty() {
             self.boundary_before(self.selection.start)..self.selection.start

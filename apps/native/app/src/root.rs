@@ -48,11 +48,11 @@ impl Root {
         }
     }
 
-    fn thread(&mut self, conversation: &Conversation, cx: &mut Context<Self>) -> Entity<Thread> {
+    fn thread(&mut self, conversation: &Conversation, window: &Window, cx: &mut Context<Self>) -> Entity<Thread> {
         let feed = &self.feed;
         self.threads
             .entry(conversation.id.clone())
-            .or_insert_with(|| cx.new(|cx| Thread::new(conversation, feed.clone(), cx)))
+            .or_insert_with(|| cx.new(|cx| Thread::new(conversation, feed.clone(), window, cx)))
             .clone()
     }
 
@@ -60,7 +60,7 @@ impl Root {
         self.open = Some(conversation.id.clone());
         // On a phone the focus would raise the keyboard over the messages.
         if !is_narrow(window) {
-            let thread = self.thread(conversation, cx);
+            let thread = self.thread(conversation, window, cx);
             thread.update(cx, |thread, cx| thread.focus_field(window, cx));
         }
         cx.notify();
@@ -194,7 +194,7 @@ impl Root {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let thread = self.thread(conversation, cx);
+        let thread = self.thread(conversation, window, cx);
         self.feed.update(cx, |feed, _| feed.open(&conversation.id));
         let theme = Theme::of(cx);
         let narrow = is_narrow(window);

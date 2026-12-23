@@ -66,6 +66,8 @@ pub enum TalkEvent {
         /// When a usage limit resets, in Unix seconds.
         resets_at: Option<f64>,
     },
+    /// The turn was stopped.
+    Cancelled,
     /// The turn ended.
     Done,
     /// An event only named here, such as `tool.started`.
@@ -107,10 +109,13 @@ impl TalkStream {
         }
     }
 
+    /// Waits as long as the core says it is there: a message for a running turn is accepted when that turn takes it.
     pub(crate) async fn accepted(mut self) -> Result<Accepted, ApiError> {
         while let Some(event) = self.next().await? {
-            if let TalkEvent::Accepted(accepted) = event {
-                return Ok(accepted);
+            match event {
+                TalkEvent::Accepted(accepted) => return Ok(accepted),
+                TalkEvent::Failed { .. } | TalkEvent::Cancelled => return Err(ApiError::GivenUp),
+                TalkEvent::Delta { .. } | TalkEvent::Completed { .. } | TalkEvent::Done | TalkEvent::Other(_) => {}
             }
         }
         Err(ApiError::contract("the stream ended before talk.started"))
@@ -154,6 +159,7 @@ impl SseFrame {
                 let Failed { cause, resets_at } = self.data()?;
                 TalkEvent::Failed { cause, resets_at }
             }
+            "run.cancelled" => TalkEvent::Cancelled,
             "done" => TalkEvent::Done,
             _ => TalkEvent::Other(self.event),
         })

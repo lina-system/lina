@@ -54,10 +54,11 @@ impl Shared {
         }
     }
 
-    pub(super) async fn drop_cache(&self) {
-        if let Some(cache) = self.cache.clone() {
-            let dropped = tokio::task::spawn_blocking(move || cache.invalidate()).await;
-            if let Ok(Err(error)) = dropped.map_err(not_a_panic) {
+    /// Deletes the file before it returns. In a task of its own the deletion could outlive the session's loops and
+    /// take the file that `close` writes last.
+    pub(super) fn drop_cache(&self) {
+        if let Some(cache) = &self.cache {
+            if let Err(error) = cache.invalidate() {
                 report("deleting", &error);
             }
             self.reads.notify_one();

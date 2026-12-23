@@ -37,6 +37,7 @@ pub struct Palette {
     pub accent_fill: Rgba,
     pub on_accent: Rgba,
     pub accent_soft: Rgba,
+    pub error_text: Rgba,
     pub placeholder: Rgba,
     pub field_line: Rgba,
 }

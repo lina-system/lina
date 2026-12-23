@@ -4,15 +4,22 @@
 
 use std::{io, rc::Rc, sync::Arc};
 
-use futures::{StreamExt, stream, stream::LocalBoxStream};
+use futures::{
+    StreamExt,
+    future::LocalBoxFuture,
+    stream::{self, LocalBoxStream},
+};
 use gpui::SharedString;
 use jiff::{Timestamp, Zoned, tz::TimeZone};
 use lina_native_client::{
-    AgentId, Api, ApiError, Cache, Connection, ConversationKey, LoadStatus, OutgoingMessage, Role, Session, Timing,
+    Accepted, AgentId, Api, ApiError, Cache, Connection, ConversationKey, Delivery, LoadStatus, OutgoingMessage, Role,
+    Session, Timing,
 };
 use tokio::runtime::{Builder, Runtime};
 
-use crate::source::{Author, Conversation, ConversationId, ConversationSource, Message, MessageId, NotSent, Outgoing};
+use crate::source::{
+    Author, Conversation, ConversationId, ConversationSource, Message, MessageId, NotSent, Outgoing, Sent, Taken,
+};
 
 pub struct LiveSource {
     session: Arc<Session>,
@@ -99,21 +106,37 @@ impl ConversationSource for LiveSource {
     }
 
     fn compose(&self, conversation: &ConversationId, text: String) -> Outgoing {
-        let session = Arc::clone(&self.session);
-        let to = key(conversation);
         let message = OutgoingMessage::new(text.as_str());
         let id = message.id_in_history(&AgentId::new(conversation.0.as_ref()));
+        let shown_id = MessageId(id.as_str().to_owned().into());
+        let (session, to) = (Arc::clone(&self.session), key(conversation));
+        let post = Rc::new({
+            let (session, to) = (Arc::clone(&session), to.clone());
+            move || -> Sent {
+                // Sent here and not when the future is first polled, so `all_sent` counts it from now on.
+                let sent = session.send(to.clone(), message.clone());
+                Box::pin(async move { sent.await.map(taken).map_err(not_sent) })
+            }
+        });
+        let arrived = Rc::new(move || -> LocalBoxFuture<'static, bool> {
+            let (to, id) = (to.clone(), id.clone());
+            let session = Arc::clone(&session);
+            // Without an answer the message stays marked, and sending it again is safe.
+            Box::pin(async move {
+                let held = session.call(async move |api| api.holds(&to, &id).await);
+                held.await.unwrap_or(false)
+            })
+        });
         Outgoing {
-            id: MessageId(id.as_str().to_owned().into()),
+            id: shown_id,
             text: text.into(),
-            post: Rc::new(move || {
-                let (session, to, message) = (Arc::clone(&session), to.clone(), message.clone());
-                Box::pin(async move {
-                    let sent = session.send(to, message).await;
-                    sent.map(|_| ()).map_err(|error| NotSent(reason(&error).into()))
-                })
-            }),
+            post,
+            arrived,
         }
+    }
+
+    fn all_sent(&self) -> LocalBoxFuture<'static, ()> {
+        Box::pin(self.session.all_sent())
     }
 
     fn changes(&mut self) -> LocalBoxStream<'static, ()> {
@@ -130,13 +153,23 @@ fn key(conversation: &ConversationId) -> ConversationKey {
     ConversationKey::Agent(AgentId::new(conversation.0.as_ref()))
 }
 
-fn reason(error: &ApiError) -> &'static str {
-    match error {
-        ApiError::Unauthorized => "이 기기의 연결이 해제되어 보내지 못했습니다.",
-        ApiError::Unreachable(_) => "LINA가 응답하지 않아 보냈는지 확인하지 못했습니다.",
-        ApiError::Refused { .. } => "LINA가 이 메시지를 받지 않았습니다.",
-        ApiError::Contract(_) => "LINA의 답을 읽지 못해 보냈는지 확인하지 못했습니다.",
+fn taken(accepted: Accepted) -> Taken {
+    match accepted.delivery {
+        None | Some(Delivery::Steered | Delivery::Queued) => Taken::InHistory,
+        // The core also calls a repeat of a routed message a duplicate.
+        Some(Delivery::Routed | Delivery::Duplicate | Delivery::Other) => Taken::Elsewhere,
     }
+}
+
+fn not_sent(error: ApiError) -> NotSent {
+    let reason = match error {
+        ApiError::Unauthorized => "이 기기의 연결이 해제되어 보내지 못했습니다.",
+        ApiError::Refused { code, .. } if !code.is_empty() => "LINA가 이 메시지를 받지 않았습니다.",
+        ApiError::GivenUp => "LINA가 이 메시지를 처리하지 않고 멈췄습니다.",
+        // Something in front of the core refused, and the core may have the message.
+        ApiError::Refused { .. } | ApiError::Unreachable(_) | ApiError::Contract(_) => return NotSent::Unanswered,
+    };
+    NotSent::Refused(reason.into())
 }
 
 /// The time of day in this device's time zone, and the day too when it is not today's.
@@ -151,4 +184,22 @@ fn clock(seconds: Option<f64>, now: &Zoned) -> SharedString {
         "%-m월 %-d일 %H:%M"
     };
     time.strftime(format).to_string().into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_refusal_by_the_core_says_that_it_does_not_have_the_message() {
+        let refused = |code: &str| {
+            not_sent(ApiError::Refused {
+                status: 502,
+                code: code.into(),
+                message: String::new(),
+            })
+        };
+        assert!(matches!(refused("goal_unavailable"), NotSent::Refused(_)));
+        assert_eq!(refused(""), NotSent::Unanswered, "a proxy in front of it");
+    }
 }

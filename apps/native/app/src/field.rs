@@ -58,9 +58,14 @@ impl MessageField {
         self.edited(message, window, cx);
     }
 
-    #[cfg(test)]
     pub fn text(&self) -> &str {
         self.draft.text()
+    }
+
+    /// Puts the words of an earlier message back, in front of what was written since.
+    pub fn put_back(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft.put_back(words);
+        self.edited(None, window, cx);
     }
 
     /// While held, the field takes text but sends nothing.

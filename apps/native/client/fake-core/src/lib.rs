@@ -47,6 +47,8 @@ struct Records {
     talk: HashMap<String, Vec<Value>>,
     refuse_sends: bool,
     lose_answers: bool,
+    route_sends: bool,
+    give_up_sends: bool,
     requests: Vec<String>,
 }
 
@@ -72,6 +74,9 @@ struct Core {
     records: Mutex<Records>,
     signal: watch::Sender<Signal>,
     reads_held: watch::Sender<bool>,
+    sends_held: watch::Sender<bool>,
+    /// How many messages reached the core.
+    sends: watch::Sender<u32>,
     opened: mpsc::UnboundedSender<Option<String>>,
 }
 
@@ -95,6 +100,8 @@ impl FakeCore {
             records: Mutex::default(),
             signal: watch::Sender::default(),
             reads_held: watch::Sender::default(),
+            sends_held: watch::Sender::default(),
+            sends: watch::Sender::default(),
             opened: sender,
         });
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await.unwrap();
@@ -154,6 +161,28 @@ impl FakeCore {
     /// While set, a message is taken but its sender is not told.
     pub fn lose_answers(&self, lose: bool) {
         self.core.records().lose_answers = lose;
+    }
+
+    /// From now on a message goes to a to-do, and its conversation never shows it.
+    pub fn route_sends(&self) {
+        self.core.records().route_sends = true;
+    }
+
+    /// From now on a message is let in, and then the turn it was to join is stopped.
+    pub fn give_up_sends(&self) {
+        self.core.records().give_up_sends = true;
+    }
+
+    /// While set, a message that reached the core is not stored. The core forgets it when its sender goes away.
+    pub fn hold_sends(&self, hold: bool) {
+        self.core.sends_held.send_replace(hold);
+    }
+
+    /// Waits until this many messages reached the core.
+    pub async fn reached(&self, sends: u32) {
+        let mut reached = self.core.sends.subscribe();
+        let reached = timeout(LIMIT, reached.wait_for(|reached| *reached >= sends)).await;
+        reached.expect("the message reaches the core").unwrap();
     }
 
     /// While set, no read is answered. The events socket goes on.
@@ -373,9 +402,19 @@ async fn talk(
     names_client(&headers)?;
     let id = format!("agent:{agent}:{}", sent["id"].as_str().unwrap().replace('-', ""));
     let mut started = json!({"agent": agent, "session_id": "s1", "message_id": id});
+    core.sends.send_modify(|sends| *sends += 1);
+    let mut held = core.sends_held.subscribe();
+    held.wait_for(|held| !held).await.unwrap();
     let mut records = core.records();
     if records.refuse_sends {
         return Err(refusal(StatusCode::CONFLICT, "goal_unavailable"));
+    }
+    if records.give_up_sends {
+        return Ok(event_stream(format!("event: run.cancelled\ndata: {started}\n\n")));
+    }
+    if records.route_sends {
+        started["delivery"] = json!("routed");
+        return Ok(event_stream(format!("event: talk.started\ndata: {started}\n\n")));
     }
     let messages = records.talk.entry(agent.clone()).or_default();
     if messages.iter().any(|message| message["id"] == id.as_str()) {
@@ -389,10 +428,15 @@ async fn talk(
     drop(records);
     core.signal.send_modify(|signal| signal.changes += 1);
     if lost {
-        return Ok(([(header::CONTENT_TYPE, "text/event-stream")], ": keepalive\n\n").into_response());
+        return Ok(event_stream(": keepalive\n\n".to_owned()));
     }
-    let body = format!(": keepalive\n\nevent: talk.started\ndata: {started}\n\nevent: done\ndata: {{}}\n\n");
-    Ok(([(header::CONTENT_TYPE, "text/event-stream")], body).into_response())
+    Ok(event_stream(format!(
+        ": keepalive\n\nevent: talk.started\ndata: {started}\n\nevent: done\ndata: {{}}\n\n"
+    )))
+}
+
+fn event_stream(events: String) -> Response {
+    ([(header::CONTENT_TYPE, "text/event-stream")], events).into_response()
 }
 
 async fn pair(Json(body): Json<Value>) -> Response {

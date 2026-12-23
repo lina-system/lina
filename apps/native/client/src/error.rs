@@ -23,6 +23,9 @@ pub enum ApiError {
         /// The core's sentence about it.
         message: String,
     },
+    /// The core let the message in but did not keep it: the turn it was to join was stopped or failed.
+    #[error("the core gave the message up")]
+    GivenUp,
     /// The answer does not follow the contract this build was made for.
     #[error("this build cannot read the core's answer")]
     Contract(#[source] Box<dyn Error + Send + Sync>),

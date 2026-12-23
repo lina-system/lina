@@ -8,7 +8,7 @@ use futures::{StreamExt, stream::LocalBoxStream};
 use lina_native_fake_core::{FakeCore, QUICK};
 use lina_ui::{
     live::LiveSource,
-    source::{ConversationId, ConversationSource},
+    source::{ConversationId, ConversationSource, NotSent, Taken},
 };
 use tokio::{runtime::Runtime, time::timeout};
 
@@ -65,9 +65,9 @@ fn a_message_whose_answer_was_lost_is_posted_once_and_live_ones_follow() {
 
         let message = source.compose(&alpha(), "good morning".into());
         core.lose_answers(true);
-        assert!((message.post)().await.is_err());
+        assert_eq!((message.post)().await, Err(NotSent::Unanswered));
         core.lose_answers(false);
-        assert_eq!((message.post)().await, Ok(()));
+        assert!((message.post)().await.is_ok());
         core.write("alpha", "m2", "news");
         until(&source, &mut changes, "the live message", |source| {
             texts(source) == ["hello", "good morning", "news"]
@@ -91,15 +91,15 @@ fn the_same_words_are_a_new_message_each_time_they_are_written() {
         core.lose_answers(true);
         let lost = [(); 2].map(|()| source.compose(&alpha(), "네".into()));
         for message in &lost {
-            assert!((message.post)().await.is_err());
+            assert_eq!((message.post)().await, Err(NotSent::Unanswered));
         }
         core.lose_answers(false);
         for message in &lost {
-            assert_eq!((message.post)().await, Ok(()));
+            assert!((message.post)().await.is_ok());
         }
         core.write("alpha", "m2", "another question?");
         let reply = source.compose(&alpha(), "네".into());
-        assert_eq!((reply.post)().await, Ok(()));
+        assert_eq!((reply.post)().await, Ok(Taken::InHistory));
         let all = ["hello", "네", "네", "another question?", "네"];
         assert_eq!(core.texts("alpha"), all);
 
@@ -138,4 +138,80 @@ fn a_notice_says_so_while_messages_from_before_a_resync_are_shown() {
         })
         .await;
     });
+}
+
+#[test]
+fn a_reopened_conversation_from_before_a_resync_has_the_notice_too() {
+    let runtime = Runtime::new().unwrap();
+    let core = runtime.block_on(FakeCore::start());
+    core.add_agent("beta");
+    core.write("beta", "b1", "from beta");
+    let mut source = LiveSource::start(core.api(), None, QUICK).unwrap();
+    let mut changes = source.changes();
+    let beta = ConversationId("beta".into());
+    let outdated = |source: &LiveSource| source.notice().is_some_and(|notice| notice.contains("다시 불러오는"));
+    source.open(&alpha());
+    runtime.block_on(async {
+        until(&source, &mut changes, "alpha", |source| texts(source) == ["hello"]).await;
+        source.open(&beta);
+        until(&source, &mut changes, "beta", |source| {
+            source.notice().is_none() && source.messages(&beta).is_some()
+        })
+        .await;
+        core.replace_history("alpha", "m9", "after the restart");
+        core.hold_reads(true);
+        core.restart();
+        until(&source, &mut changes, "the resync", outdated).await;
+        core.hold_reads(false);
+        until(&source, &mut changes, "beta again", |source| source.notice().is_none()).await;
+
+        core.hold_reads(true);
+        source.open(&alpha());
+        assert!(source.messages(&alpha()).is_none(), "what is on screen stays");
+        assert!(outdated(&source));
+        core.hold_reads(false);
+        until(&source, &mut changes, "the new history", |source| {
+            source.notice().is_none() && texts(source) == ["after the restart"]
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_message_says_where_it_went_and_who_refused_it() {
+    let runtime = Runtime::new().unwrap();
+    let core = runtime.block_on(FakeCore::start());
+    let source = LiveSource::start(core.api(), None, QUICK).unwrap();
+    runtime.block_on(async {
+        let message = source.compose(&alpha(), "good morning".into());
+        assert!(!(message.arrived)().await);
+        assert_eq!((message.post)().await, Ok(Taken::InHistory));
+        assert!((message.arrived)().await);
+        core.route_sends();
+        let routed = source.compose(&alpha(), "remind me to renew the pass".into());
+        assert_eq!((routed.post)().await, Ok(Taken::Elsewhere));
+        assert_eq!(core.texts("alpha"), ["hello", "good morning"]);
+        core.give_up_sends();
+        assert!(matches!((message.post)().await, Err(NotSent::Refused(_))));
+        core.refuse_sends();
+        assert!(matches!((message.post)().await, Err(NotSent::Refused(_))));
+    });
+}
+
+#[test]
+fn a_message_reaches_the_core_when_quitting_waits_for_it() {
+    let runtime = Runtime::new().unwrap();
+    let core = runtime.block_on(FakeCore::start());
+    let source = LiveSource::start(core.api(), None, QUICK).unwrap();
+    core.hold_sends(true);
+    // The window is gone, so nobody waits for the answer itself.
+    drop((source.compose(&alpha(), "goodbye".into()).post)());
+    let all_sent = source.all_sent();
+    runtime.block_on(async {
+        core.reached(1).await;
+        core.hold_sends(false);
+        timeout(LIMIT, all_sent).await.expect("all are sent");
+    });
+    drop(source);
+    assert_eq!(core.texts("alpha"), ["hello", "goodbye"]);
 }

@@ -6,6 +6,7 @@ mod draft;
 mod field;
 #[cfg(not(target_family = "wasm"))]
 pub mod live;
+mod outbox;
 mod root;
 pub mod source;
 #[cfg(not(target_family = "wasm"))]
@@ -15,9 +16,12 @@ mod theme;
 mod thread;
 mod transcript;
 
+use std::time::Duration;
+
+use futures::future::{Either, select};
 use gpui::{
-    App, KeyBinding, Menu, MenuItem, Pixels, SharedString, Size, TitlebarOptions, WindowBounds, WindowOptions, actions,
-    prelude::*, px, size,
+    App, Entity, KeyBinding, Menu, MenuItem, Pixels, SharedString, Size, Task, TitlebarOptions, WindowBounds,
+    WindowOptions, actions, prelude::*, px, size,
 };
 
 use crate::{
@@ -25,6 +29,9 @@ use crate::{
     source::{ConversationId, ConversationSource, Feed},
     theme::Theme,
 };
+
+/// The longest a message on its way holds up quitting.
+const LAST_ANSWER: Duration = Duration::from_secs(5);
 
 pub struct LaunchOptions {
     pub source: Box<dyn ConversationSource>,
@@ -48,12 +55,26 @@ pub fn launch(cx: &mut App, options: LaunchOptions) {
     cx.set_global(Theme::from_tokens());
     field::bind_keys(cx);
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    // Outlives the window, and the messages on their way with it.
+    let feed = cx.new(|cx| Feed::new(options.source, cx));
+    cx.on_action({
+        let feed = feed.clone();
+        move |_: &Quit, cx| quit(&feed, cx)
+    });
     cx.set_menus([Menu::new("LINA").items([MenuItem::action("LINA 종료", Quit)])]);
-    cx.on_window_closed(|cx, _| {
-        if cx.windows().is_empty() {
-            cx.quit();
+    cx.on_window_closed({
+        let feed = feed.clone();
+        move |cx, _| {
+            if cx.windows().is_empty() {
+                quit(&feed, cx);
+            }
         }
+    })
+    .detach();
+    // When the system ends the app, GPUI gives this a moment only.
+    cx.on_app_quit({
+        let feed = feed.clone();
+        move |cx| feed.read(cx).all_sent()
     })
     .detach();
 
@@ -70,8 +91,80 @@ pub fn launch(cx: &mut App, options: LaunchOptions) {
         ..Default::default()
     };
     cx.open_window(window_options, |_, cx| {
-        let feed = cx.new(|cx| Feed::new(options.source, cx));
         cx.new(|cx| Root::new(feed, options.open, options.font_family, cx))
     })
     .detach_and_log_err(cx);
+}
+
+fn quit(feed: &Entity<Feed>, cx: &mut App) {
+    let sent = all_sent(feed, cx);
+    cx.spawn(async move |cx| {
+        sent.await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+/// Ends once no message is on its way, or after [`LAST_ANSWER`]. The core drops a message whose sender is gone before
+/// it was stored.
+fn all_sent(feed: &Entity<Feed>, cx: &App) -> Task<()> {
+    let sent = feed.read(cx).all_sent();
+    let limit = cx.background_executor().timer(LAST_ANSWER);
+    cx.foreground_executor().spawn(async move {
+        match select(sent, limit).await {
+            Either::Left(_) | Either::Right(_) => {}
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::{source::Taken, synthetic::SyntheticSource};
+
+    #[gpui::test]
+    fn quitting_waits_for_a_message_on_its_way_but_not_for_long(cx: &mut TestAppContext) {
+        let source = SyntheticSource::default();
+        source.hold_posts();
+        let feed = cx.new(|cx| Feed::new(Box::new(source.clone()), cx));
+        let start_to_quit = |cx: &mut TestAppContext| {
+            let ready = Rc::new(Cell::new(false));
+            let sent = cx.update(|cx| all_sent(&feed, cx));
+            let told = Rc::clone(&ready);
+            cx.foreground_executor
+                .spawn(async move {
+                    sent.await;
+                    told.set(true);
+                })
+                .detach();
+            cx.run_until_parked();
+            ready
+        };
+        assert!(start_to_quit(cx).get(), "nothing is on its way");
+
+        let message = source.compose(&ConversationId("garden".into()), "goodbye".into());
+        let _answer = (message.post)();
+        let ready = start_to_quit(cx);
+        assert!(!ready.get());
+        source
+            .take_posted()
+            .pop()
+            .unwrap()
+            .answer
+            .send(Ok(Taken::InHistory))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(ready.get());
+
+        let _never_answered = (message.post)();
+        let ready = start_to_quit(cx);
+        assert!(!ready.get());
+        cx.executor().advance_clock(LAST_ANSWER);
+        cx.run_until_parked();
+        assert!(ready.get());
+    }
 }

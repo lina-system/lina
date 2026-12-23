@@ -13,7 +13,7 @@ use lina_native_state::{
     Change, ChangeMessage, ClientState, Connection, ConversationKey, Payload, ReadFailure, ReadId, ReadRequest,
 };
 use tokio::runtime::Handle;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::{Instant, sleep, sleep_until};
 
@@ -46,6 +46,24 @@ struct Shared {
     settled: Notify,
     /// The app is about to quit.
     closing: Notify,
+    /// How many messages are on their way.
+    sending: watch::Sender<usize>,
+}
+
+/// Counts one message as on its way while it lives.
+struct OnItsWay(Arc<Shared>);
+
+impl OnItsWay {
+    fn new(shared: &Arc<Shared>) -> Self {
+        shared.sending.send_modify(|count| *count += 1);
+        Self(Arc::clone(shared))
+    }
+}
+
+impl Drop for OnItsWay {
+    fn drop(&mut self) {
+        self.0.sending.send_modify(|count| *count -= 1);
+    }
 }
 
 /// The core refused the token, which ends both loops.
@@ -67,6 +85,7 @@ impl Session {
             changes: Notify::new(),
             settled: Notify::new(),
             closing: Notify::new(),
+            sending: watch::Sender::new(0),
         });
         let task = runtime.spawn(Arc::clone(&shared).run());
         Self {
@@ -117,21 +136,36 @@ impl Session {
         self.shared.update(ClientState::request_older);
     }
 
-    /// Sends a message and returns once the core has it. The reply arrives in the conversation.
+    /// Sends a message. The future ends once the core has it, which can take as long as a running turn does. The reply
+    /// arrives in the conversation.
     ///
-    /// Dropping the future does not take the message back.
+    /// The message is on its way when this returns, and dropping the future does not take it back.
     ///
     /// # Errors
-    /// Any [`ApiError`]. Keep the draft then. After [`ApiError::Unreachable`], send the same value again: the core
-    /// takes it once.
-    pub async fn send(&self, to: ConversationKey, message: OutgoingMessage) -> Result<Accepted, ApiError> {
-        let shared = Arc::clone(&self.shared);
-        self.call(async move |api| {
+    /// Any [`ApiError`]. Keep the message then. When it does not say that the core refused the message or gave it up,
+    /// send the same value again: the core takes it once.
+    pub fn send(
+        &self,
+        to: ConversationKey,
+        message: OutgoingMessage,
+    ) -> impl Future<Output = Result<Accepted, ApiError>> + use<> {
+        let api = self.shared.api.clone();
+        let on_its_way = OnItsWay::new(&self.shared);
+        self.spawn(async move {
             let accepted = api.send(&to, &message).await?.accepted().await?;
-            shared.update(|state| state.refresh_conversation(&to));
+            on_its_way.0.update(|state| state.refresh_conversation(&to));
             Ok(accepted)
         })
-        .await
+    }
+
+    /// Ends once no message is on its way. Await it before the app quits, with a time limit: the core drops a message
+    /// whose sender is gone before it was stored.
+    pub fn all_sent(&self) -> impl Future<Output = ()> + use<> {
+        let mut sending = self.shared.sending.subscribe();
+        async move {
+            // An error means the session is gone, and its messages with it.
+            sending.wait_for(|count| *count == 0).await.ok();
+        }
     }
 
     /// Runs any other call of the [`Api`] on the session's runtime.
@@ -143,9 +177,20 @@ impl Session {
         T: Send + 'static,
         F: Future<Output = Result<T, ApiError>> + Send + 'static,
     {
-        match self.runtime.spawn(work(self.shared.api.clone())).await {
-            Ok(result) => result,
-            Err(ended) => Err(ApiError::Unreachable(Box::new(not_a_panic(ended)))),
+        self.spawn(work(self.shared.api.clone())).await
+    }
+
+    fn spawn<T, F>(&self, work: F) -> impl Future<Output = Result<T, ApiError>> + use<T, F>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, ApiError>> + Send + 'static,
+    {
+        let running = self.runtime.spawn(work);
+        async move {
+            match running.await {
+                Ok(result) => result,
+                Err(ended) => Err(ApiError::Unreachable(Box::new(not_a_panic(ended)))),
+            }
         }
     }
 
@@ -174,7 +219,7 @@ impl Shared {
         };
         if let Some(Refused) = refused {
             // A device that was removed keeps nothing of the owner's: not the file, and with `Refused` not the state.
-            self.drop_cache().await;
+            self.drop_cache();
             self.update(|state| state.set_connection(Connection::Refused));
         } else {
             writes.finish_one().await;
@@ -192,21 +237,23 @@ impl Shared {
                     match socket.next().await {
                         Ok(message) => {
                             backoff.reset();
-                            self.receive(message).await;
+                            self.receive(message);
                         }
                         Err(Closed::Refused) => return Refused,
                         Err(Closed::Lost) => break,
                     }
                 },
                 Err(ApiError::Unauthorized) => return Refused,
-                Err(ApiError::Unreachable(_) | ApiError::Refused { .. } | ApiError::Contract(_)) => {}
+                Err(
+                    ApiError::Unreachable(_) | ApiError::Refused { .. } | ApiError::GivenUp | ApiError::Contract(_),
+                ) => {}
             }
             self.update(|state| state.set_connection(Connection::Offline));
             sleep(backoff.next()).await;
         }
     }
 
-    async fn receive(&self, message: ChangeMessage) {
+    fn receive(&self, message: ChangeMessage) {
         let resync = matches!(message, ChangeMessage::Resync { .. });
         self.update(|state| {
             if state.connection() != Connection::Online {
@@ -217,7 +264,7 @@ impl Shared {
         });
         // After the state took the resync, so nothing from before it can be stamped with the new generation.
         if resync {
-            self.drop_cache().await;
+            self.drop_cache();
         }
     }
 
@@ -289,9 +336,11 @@ async fn answer(api: Api, id: ReadId, request: ReadRequest) -> (ReadId, Result<P
 fn failure(error: &ApiError) -> ReadFailure {
     match error {
         ApiError::Refused { status: 404, .. } => ReadFailure::Missing,
-        ApiError::Unauthorized | ApiError::Unreachable(_) | ApiError::Refused { .. } | ApiError::Contract(_) => {
-            ReadFailure::Unavailable
-        }
+        ApiError::Unauthorized
+        | ApiError::Unreachable(_)
+        | ApiError::Refused { .. }
+        | ApiError::GivenUp
+        | ApiError::Contract(_) => ReadFailure::Unavailable,
     }
 }
 

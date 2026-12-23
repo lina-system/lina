@@ -2,7 +2,7 @@
 //! What the screens read. The shared client library plugs in by implementing
 //! [`ConversationSource`]; the screens never see a request, a socket or a cache.
 
-use std::rc::Rc;
+use std::{future::ready, rc::Rc};
 
 use futures::{StreamExt, future::LocalBoxFuture, stream, stream::LocalBoxStream};
 use gpui::{Context, SharedString, Task};
@@ -21,6 +21,12 @@ pub struct Conversation {
     pub time: SharedString,
 }
 
+impl AsRef<MessageId> for Message {
+    fn as_ref(&self) -> &MessageId {
+        &self.id
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Author {
     Owner,
@@ -35,12 +41,26 @@ pub struct Message {
     pub time: SharedString,
 }
 
-/// Why a message was not sent, in words for the owner.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NotSent(pub SharedString);
+/// Where a message is that the core took.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// In the history, which shows it now or with its next read.
+    InHistory,
+    /// Somewhere else, such as a new to-do. The history may never show it.
+    Elsewhere,
+}
 
-/// Ends once the message was taken.
-pub type Sent = LocalBoxFuture<'static, Result<(), NotSent>>;
+/// Why a message was not taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotSent {
+    /// Nobody answered, so the core may have it all the same.
+    Unanswered,
+    /// The core does not have it and says so. The reason is in words for the owner.
+    Refused(SharedString),
+}
+
+/// Ends once the message was answered, or once nobody will.
+pub type Sent = LocalBoxFuture<'static, Result<Taken, NotSent>>;
 
 /// One message of the owner. Posting it again after a failure never adds a second one, while the same
 /// words composed again are another message.
@@ -50,6 +70,8 @@ pub struct Outgoing {
     pub id: MessageId,
     pub text: SharedString,
     pub post: Rc<dyn Fn() -> Sent>,
+    /// Asks whether the history holds it, also further back than the messages held here.
+    pub arrived: Rc<dyn Fn() -> LocalBoxFuture<'static, bool>>,
 }
 
 pub trait ConversationSource {
@@ -68,6 +90,11 @@ pub trait ConversationSource {
 
     /// Makes a message to a conversation. Nothing is sent before it is posted.
     fn compose(&self, conversation: &ConversationId, text: String) -> Outgoing;
+
+    /// Ends once no posted message is on its way.
+    fn all_sent(&self) -> LocalBoxFuture<'static, ()> {
+        Box::pin(ready(()))
+    }
 
     /// Yields each time something above changed. The screens take it once and then read again.
     fn changes(&mut self) -> LocalBoxStream<'static, ()>;
@@ -92,11 +119,12 @@ impl ConversationSource for NoSource {
     }
 
     fn compose(&self, _: &ConversationId, text: String) -> Outgoing {
-        let reason = NotSent(self.0.clone());
+        let refused = NotSent::Refused(self.0.clone());
         Outgoing {
             id: MessageId(SharedString::default()),
             text: text.into(),
-            post: Rc::new(move || Box::pin(std::future::ready(Err(reason.clone())))),
+            post: Rc::new(move || Box::pin(ready(Err(refused.clone())))),
+            arrived: Rc::new(|| Box::pin(ready(false))),
         }
     }
 
@@ -142,5 +170,9 @@ impl Feed {
 
     pub fn compose(&self, conversation: &ConversationId, text: String) -> Outgoing {
         self.source.compose(conversation, text)
+    }
+
+    pub fn all_sent(&self) -> LocalBoxFuture<'static, ()> {
+        self.source.all_sent()
     }
 }

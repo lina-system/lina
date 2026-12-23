@@ -11,8 +11,9 @@ use lina_native_client::{
 use lina_native_fake_core::{CODE, FakeCore, QUICK, TOKEN, settled, texts, until};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::runtime::Handle;
-use tokio::time::timeout;
+use tokio::runtime::{Builder, Handle};
+use tokio::sync::oneshot;
+use tokio::time::{pause, timeout};
 
 fn alpha() -> ConversationKey {
     ConversationKey::Agent(AgentId::new("alpha"))
@@ -51,6 +52,26 @@ async fn answers(head: String, body: &'static str) -> ServerUrl {
         }
     });
     ServerUrl::parse(&format!("http://{address}")).unwrap()
+}
+
+/// Something that reads one request, writes this and then nothing more. Tells when it has.
+async fn stalls(answer: &'static str) -> (Api, oneshot::Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (written, stalled) = oneshot::channel();
+    tokio::spawn(async move {
+        let (mut connection, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(connection.read_u8().await.unwrap());
+        }
+        connection.write_all(answer.as_bytes()).await.unwrap();
+        written.send(()).unwrap();
+        std::future::pending::<()>().await;
+    });
+    let server = ServerUrl::parse(&format!("http://{address}")).unwrap();
+    let api = Api::new(server, ClientName::Desktop, Token::new(TOKEN).unwrap()).unwrap();
+    (api, stalled)
 }
 
 #[tokio::test]
@@ -234,6 +255,79 @@ async fn a_refused_message_says_why_and_is_not_shown() {
 }
 
 #[tokio::test]
+async fn a_message_the_core_lets_in_and_then_drops_is_told_apart_from_a_lost_answer() {
+    let mut core = FakeCore::start().await;
+    let session = on_screen(&mut core, None).await;
+    core.lose_answers(true);
+    let lost = session.send(alpha(), OutgoingMessage::new("lost")).await;
+    assert!(matches!(lost, Err(ApiError::Contract(_))), "{lost:?}");
+    core.give_up_sends();
+    let dropped = session.send(alpha(), OutgoingMessage::new("dropped")).await;
+    assert!(matches!(dropped, Err(ApiError::GivenUp)), "{dropped:?}");
+}
+
+// The clock stands still until nothing is left to do but wait, so these take no time.
+
+#[tokio::test]
+async fn an_answer_that_does_not_come_or_stops_half_way_is_given_up() {
+    let half = "HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n";
+    for answer in ["", half] {
+        let (api, stalled) = stalls(answer).await;
+        let sent = tokio::spawn(async move { api.send(&alpha(), &OutgoingMessage::new("hi")).await.map(|_| ()) });
+        stalled.await.unwrap();
+        pause();
+        let ended = timeout(Duration::from_secs(31), sent).await.expect("given up").unwrap();
+        assert!(matches!(ended, Err(ApiError::Unreachable(_))), "{ended:?}");
+        tokio::time::resume();
+    }
+}
+
+#[tokio::test]
+async fn a_stream_that_falls_silent_is_given_up() {
+    let (api, _stalled) =
+        stalls("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n").await;
+    let mut stream = api.send(&alpha(), &OutgoingMessage::new("hi")).await.unwrap();
+    pause();
+    let ended = timeout(Duration::from_secs(31), stream.next()).await.expect("given up");
+    assert!(matches!(ended, Err(ApiError::Unreachable(_))), "{ended:?}");
+}
+
+#[tokio::test]
+async fn a_message_is_on_its_way_until_the_core_has_it() {
+    let mut core = FakeCore::start().await;
+    let session = on_screen(&mut core, None).await;
+    core.hold_sends(true);
+    drop(session.send(alpha(), OutgoingMessage::new("goodbye")));
+    let mut all_sent = Box::pin(session.all_sent());
+    core.reached(1).await;
+    tokio::select! {
+        biased;
+        () = &mut all_sent => panic!("the core has not stored it yet"),
+        () = std::future::ready(()) => {}
+    }
+    core.hold_sends(false);
+    timeout(Duration::from_secs(20), all_sent).await.expect("all are sent");
+    drop(session);
+    assert_eq!(core.texts("alpha"), ["hello", "goodbye"]);
+}
+
+#[tokio::test]
+async fn the_core_knows_a_message_that_is_further_back_than_the_newest_page() {
+    let mut core = FakeCore::start().await;
+    let session = on_screen(&mut core, None).await;
+    let sent = OutgoingMessage::new("good morning");
+    session.send(alpha(), sent.clone()).await.unwrap();
+    for n in 0..60 {
+        core.write("alpha", &format!("n{n}"), "news");
+    }
+    for (message, held) in [(sent, true), (OutgoingMessage::new("good morning"), false)] {
+        let id = message.id_in_history(&AgentId::new("alpha"));
+        let answer = session.call(async move |api| api.holds(&alpha(), &id).await).await;
+        assert_eq!(answer.unwrap(), held);
+    }
+}
+
+#[tokio::test]
 async fn older_pages_join_in_front_and_stay_while_new_messages_arrive() {
     let mut core = FakeCore::start().await;
     for n in 2..=120 {
@@ -348,6 +442,32 @@ async fn a_resync_replaces_what_the_cache_held() {
     session.close().await;
     let kept = std::fs::read_to_string(&path).unwrap();
     assert!(kept.contains("after the restart") && !kept.contains("hello"));
+}
+
+#[test]
+fn a_resync_has_deleted_the_cache_before_the_app_hears_of_it() {
+    // One thread for the session and one for blocking work, which is kept busy: a deletion left to it would wait.
+    let mut runtime = Builder::new_current_thread();
+    let runtime = runtime.enable_all().max_blocking_threads(1).build().unwrap();
+    runtime.block_on(async {
+        let mut core = FakeCore::start().await;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("cache.json");
+        on_screen(&mut core, Some(&path)).await.close().await;
+        assert!(path.exists());
+        let (_busy, ends) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || ends.recv());
+
+        core.restart();
+        core.hold_reads(true);
+        let cache = Cache::new(&path, &core.server);
+        let session = Session::start(&Handle::current(), core.api(), Some(cache), QUICK);
+        until(&session, "the resync", |state| {
+            state.agents_status() == LoadStatus::Outdated
+        })
+        .await;
+        assert!(!path.exists());
+    });
 }
 
 #[tokio::test]
