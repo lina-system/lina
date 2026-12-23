@@ -66,6 +66,8 @@ flowchart TB
 
 The core owns owner and agent identities, initial personas and settings, access grants, originals and provenance, goal state, and verification results.
 
+The core owns standing duty records. The scheduler supplies only the times to check them.
+
 - **Single commit boundary.** Only the core commits work facts, grants, and completion. With the world switched off, the same owner keeps working with the same agent.
 - **Prompt assembly and write boundaries.** Keep the content and order of stable instructions and the initial persona identical on every call, appending changing context at the end. Base rules change only through deployment, and owner rules and the initial persona change only through direct settings or explicit instruction and approval. Experience never overwrites higher rules, authority, or obligations.
 - **One-shot judgment bound.** At each judgment point, the core makes at most one tool-free model judgment and records the evidence, result, and usage. A judgment suggests candidates and ordering only and never commits facts, grants, approvals, or completion. Stop commands apply immediately without waiting for a judgment.
