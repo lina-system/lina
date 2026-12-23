@@ -3,9 +3,9 @@
 
 use std::time::SystemTime;
 
-use sha2::{Digest, Sha256};
 use tokio_postgres::Client;
 
+use crate::permissions::redact;
 use crate::store::{StoreError, Transaction};
 
 use super::IntakeError;
@@ -14,25 +14,44 @@ use super::intake::{self, Earlier, Intake};
 /// Most messages one transaction takes in, which bounds the time it holds the intake lock.
 pub(crate) const BATCH: i64 = 500;
 
+/// Every name the collector may store for the connected account `a`: its key, for KakaoTalk also the SHA-256 of its key,
+/// and the names the owner gave it. A given name that is another connected account's key or hash is that account's.
+macro_rules! names {
+    () => {
+        "ARRAY(SELECT a.key
+            UNION SELECT encode(sha256(convert_to(a.key, 'UTF8')), 'hex') WHERE a.channel = 'kakao'
+            UNION SELECT n.name FROM channels.collector_names AS n WHERE n.account_id = a.account_id
+                AND NOT EXISTS (SELECT FROM channels.accounts AS other
+                    WHERE other.channel = a.channel AND other.account_id <> a.account_id
+                        AND other.read_since IS NOT NULL AND (other.key = n.name OR other.channel = 'kakao'
+                            AND encode(sha256(convert_to(other.key, 'UTF8')), 'hex') = n.name)))"
+    };
+}
+
 /// The unfinished account whose place is latest, so all accounts advance newest first together.
-const NEXT: &str = "SELECT a.account_id, a.channel, a.key, a.read_since, coalesce(b.through, 0),
-        coalesce(b.upto, $1), b.at, b.id,
-        ARRAY(SELECT n.name FROM channels.collector_names AS n WHERE n.account_id = a.account_id)
-    FROM channels.accounts AS a LEFT JOIN channels.backfills AS b USING (account_id)
+const NEXT: &str = concat!(
+    "SELECT a.account_id, a.channel, a.key, a.read_since, coalesce(b.through, 0),
+        coalesce(b.upto, $1), b.at, b.id, ",
+    names!(),
+    " FROM channels.accounts AS a LEFT JOIN channels.backfills AS b USING (account_id)
     WHERE a.read_since IS NOT NULL AND (b.upto IS NOT NULL OR $1 > coalesce(b.through, 0))
-    ORDER BY b.at DESC NULLS FIRST, a.account_id LIMIT 1";
+    ORDER BY b.at DESC NULLS FIRST, a.account_id LIMIT 1"
+);
 const REACHED: &str = "INSERT INTO channels.backfills (account_id, through, upto, at, id) VALUES ($1, $2, $3, $4, $5)
     ON CONFLICT (account_id) DO UPDATE SET through = EXCLUDED.through, upto = EXCLUDED.upto, at = EXCLUDED.at,
         id = EXCLUDED.id";
-const CONNECTED: &str = "SELECT a.channel, a.key,
-        ARRAY(SELECT n.name FROM channels.collector_names AS n WHERE n.account_id = a.account_id)
-    FROM channels.accounts AS a WHERE a.read_since IS NOT NULL";
-/// A name that is itself the key of a connected account stays that account's.
+const CONNECTED: &str = concat!(
+    "SELECT a.channel, unnest(",
+    names!(),
+    ") FROM channels.accounts AS a WHERE a.read_since IS NOT NULL"
+);
 const NAME: &str = "INSERT INTO channels.collector_names (channel, name, account_id)
     SELECT a.channel, $3, a.account_id FROM channels.accounts AS a
     WHERE a.channel = $1 AND a.key = $2 AND a.read_since IS NOT NULL AND NOT EXISTS (
         SELECT FROM channels.accounts AS other
-        WHERE other.channel = $1 AND other.key = $3 AND other.read_since IS NOT NULL)
+        WHERE other.channel = $1 AND other.account_id <> a.account_id AND other.read_since IS NOT NULL
+            AND (other.key = $3
+                OR other.channel = 'kakao' AND encode(sha256(convert_to(other.key, 'UTF8')), 'hex') = $3))
     ON CONFLICT (channel, name) DO UPDATE SET name = EXCLUDED.name
         WHERE collector_names.account_id = EXCLUDED.account_id
     RETURNING account_id";
@@ -50,6 +69,7 @@ const WAITING: &str = "SELECT count(*) FROM (SELECT FROM channels.rooms AS r
 pub(crate) struct Scan {
     pub account_id: i64,
     pub channel: String,
+    pub key: String,
     /// The names the collector may store for the account.
     pub names: Vec<String>,
     pub read_since: SystemTime,
@@ -71,7 +91,8 @@ pub(crate) async fn next(tx: &Transaction<'_>, newest: i64) -> Result<Option<Sca
     Ok(tx.query_opt(NEXT, &[&newest]).await?.map(|r| Scan {
         account_id: r.get(0),
         channel: r.get(1),
-        names: names(r.get(1), r.get(2), r.get(8)),
+        key: r.get(2),
+        names: r.get(8),
         read_since: r.get(3),
         through: r.get(4),
         upto: r.get(5),
@@ -79,27 +100,10 @@ pub(crate) async fn next(tx: &Transaction<'_>, newest: i64) -> Result<Option<Sca
     }))
 }
 
-/// How the collector may name an account: by its key, for KakaoTalk also by the SHA-256 of its key, or by a name the
-/// owner gave it.
-fn names(channel: &str, key: String, mut given: Vec<String>) -> Vec<String> {
-    if channel == "kakao" {
-        given.push(base16ct::lower::encode_string(&Sha256::digest(&key)));
-    }
-    given.push(key);
-    given
-}
-
 /// The channel of each connected account with each name the collector may store for it.
 pub(crate) async fn connected(tx: &Transaction<'_>) -> Result<Vec<(String, String)>, StoreError> {
     let rows = tx.query(CONNECTED, &[]).await?;
-    Ok(rows
-        .iter()
-        .flat_map(|r| {
-            names(r.get(0), r.get(1), r.get(2))
-                .into_iter()
-                .map(move |name| (r.get(0), name))
-        })
-        .collect())
+    Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
 }
 
 /// Says that the collector's `name` is the connected account `account`, for the next import.
@@ -109,16 +113,17 @@ pub async fn name(
     account: &str,
     name: &str,
 ) -> Result<(), IntakeError> {
+    let [channel, account, name] = [channel, account, name].map(redact::stored);
     let tx = client.transaction().await?;
     tx.execute(intake::LOCK, &[]).await?;
     let Some(row) = tx.query_opt(NAME, &[&channel, &account, &name]).await? else {
-        return Err(IntakeError::Name {
-            channel: channel.to_owned(),
-            account: account.to_owned(),
-        });
+        return Err(IntakeError::Name { channel, account });
     };
     tx.execute(AGAIN, &[&row.get::<_, i64>(0)]).await?;
     tx.commit().await?;
+    println!(
+        "lina-core: {name} is the {channel} account {account}; the next import scans its messages again"
+    );
     Ok(())
 }
 
@@ -137,17 +142,31 @@ pub(crate) async fn waiting(tx: &Transaction<'_>, most: i64) -> Result<i64, Stor
     Ok(tx.query_one(WAITING, &[&most]).await?.get(0))
 }
 
-/// Stores a batch and the place it reached. `last` says the scan found nothing older.
+/// Stores a batch until `room` messages are written, and the place it reached. `last` says the scan found nothing older
+/// than the batch.
 pub(crate) async fn store(
     tx: &Transaction<'_>,
     scan: &Scan,
     batch: Vec<Earlier>,
+    room: i64,
     last: bool,
 ) -> Result<Wrote, IntakeError> {
-    let place = batch.last().map(|m| (m.at, m.id));
+    let mut place = scan.place;
+    let mut left = batch.len();
+    let room = u64::try_from(room).unwrap_or(0);
     let mut intake = Intake::history(tx).await?;
     let mut wrote = Wrote::default();
-    for message in batch {
+    for mut message in batch {
+        if wrote.messages >= room {
+            break;
+        }
+        left -= 1;
+        place = Some((message.at, message.id));
+        // For Messages the collector writes "me" as the owner's id and name; a reader hands in the account's key.
+        if scan.channel == "messages" && message.sender.as_deref() == Some("me") {
+            message.sender = Some(scan.key.clone());
+            message.sender_name = None;
+        }
         if !has_room(&scan.channel, &message) {
             wrote.refused += 1;
             continue;
@@ -160,7 +179,7 @@ pub(crate) async fn store(
             None => wrote.refused += 1,
         }
     }
-    let (through, upto, place) = if last {
+    let (through, upto, place) = if last && left == 0 {
         (scan.upto, None, None)
     } else {
         (scan.through, Some(scan.upto), place)

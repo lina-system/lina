@@ -11,7 +11,7 @@
 -- Rollback: move the tables, indexes, sequences, the reinsert trigger and four functions back to memory under their channel_
 -- names; recreate the functions restated below from 0172, 0207, 0281, 0282, 0283, 0292, 0308, 0321, 0347 and 0351; then drop
 -- every function made below with CREATE FUNCTION, channels.backfills, channels.collector_names, talk.messages_collected, messages_history,
--- messages_sender and messages.history_read. Imported messages stay; to apply this again, set history_read from
+-- messages_sender and messages.history_read. The names the owner gave the collector's accounts are lost. Imported messages stay; to apply this again, set history_read from
 -- memory.extraction_jobs first.
 
 ALTER TABLE memory.channel_accounts SET SCHEMA channels;
@@ -414,7 +414,8 @@ BEGIN ATOMIC
                 ) AS ch
                 JOIN channels.included_messages() AS cm ON cm.message_id = ch.message_id
                 WHERE 'owner' = ANY (public.lina_current_holders())
-                    -- The collector's original of an imported message is the same statement, not a second source.
+                    -- A collector's message with the text of a channel message counts as its copy, by the rule confirmation uses,
+                    -- not as a second source. That also joins separate messages with one text: the count errs low.
                     AND NOT EXISTS (
                         SELECT FROM memory.line_sources AS ls
                         JOIN talk.messages AS m ON m.message_id = ls.message_id

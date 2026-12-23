@@ -57,7 +57,7 @@ impl fmt::Display for Backfilled {
         if self.refused > 0 {
             write!(
                 f,
-                "; {} have no room, id or sender and stay out",
+                "; {} have no usable room, id or sender and stay out",
                 self.refused
             )?;
         }
@@ -84,10 +84,9 @@ pub async fn import(owner: &OwnerStore) -> Result<Backfilled, BackfillError> {
             done.paused = true;
             break;
         }
-        let take = room.min(backfill::BATCH);
-        let batch = keep::earlier(&tx, &scan, take).await?;
-        let last = i64::try_from(batch.len()).is_ok_and(|n| n < take);
-        let wrote = backfill::store(&tx, &scan, batch, last).await?;
+        let batch = keep::earlier(&tx, &scan, backfill::BATCH).await?;
+        let last = i64::try_from(batch.len()).is_ok_and(|n| n < backfill::BATCH);
+        let wrote = backfill::store(&tx, &scan, batch, room, last).await?;
         tx.commit().await?;
         done.wrote += wrote.messages;
         done.refused += wrote.refused;

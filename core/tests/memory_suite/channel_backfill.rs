@@ -226,12 +226,15 @@ async fn a_served_core_without_a_spool_runs_one_import_at_a_time_itself() {
     tokio::spawn(serve::serve(listener, core));
     let waiting = "pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0";
     wait_for(&c, &format!("SELECT EXISTS (SELECT FROM {waiting})")).await;
-    batch!(c, due);
-    wait_for(
-        &c,
-        "SELECT next_due > now() FROM public.routines WHERE job = 'keep'",
-    )
-    .await;
+    // By the time the core looks at its jobs a second time, a second import would long hold the other connection.
+    for _ in 0..2 {
+        batch!(c, due);
+        wait_for(
+            &c,
+            "SELECT next_due > now() FROM public.routines WHERE job = 'keep'",
+        )
+        .await;
+    }
     let free = tokio::time::timeout(Duration::from_secs(5), owner_store.client()).await;
     drop(
         free.expect("a second import holds the last owner connection")
@@ -393,7 +396,7 @@ async fn an_import_takes_only_the_names_that_provably_or_by_the_owners_word_are_
         let line = format!("1 stored {source} messages name the account {name}, which");
         ok! { said.contains(&line), "{said}" };
     }
-    ok! { said.contains("; 1 have no room, id or sender"), "{said}" };
+    ok! { said.contains("; 1 have no usable room, id or sender"), "{said}" };
     ok! { !imported(&c).await.contains(&"named".to_owned()) };
 
     db.lina_core(&["keep", "channels", "collector-name", "kakao", OWN, "home"]);
@@ -404,18 +407,80 @@ async fn an_import_takes_only_the_names_that_provably_or_by_the_owners_word_are_
     eq! { keys, ["hashed", "in-channel", "named", "twice"] };
     ok! { backfill(&db).contains("brought in 0 earlier messages") };
 
-    // A sender and an unknown account are not connected, so neither takes a name.
-    for (channel, account) in [("kakao", "mira"), ("line", OWN)] {
-        let args = [
-            "keep",
-            "channels",
-            "collector-name",
-            channel,
-            account,
-            "home",
-        ];
-        ok! { !owner_cli(&db, &args).status.success(), "{channel} {account}" };
+    // Once a second connected account has a given name as its key, the name is that account's.
+    db.lina_core(&["keep", "channels", "collector-name", "kakao", OWN, "second"]);
+    batch!(
+        c,
+        "INSERT INTO channels.accounts (channel, key, read_since) VALUES ('kakao', 'second', now())"
+    );
+    let message = collected("kakao", Some("second"), "s", "for-second", "mira", 8);
+    keep(&db, &spool("backfill_names_second", &[message]));
+    backfill(&db);
+    let owners: Vec<String> = rows! { c, "SELECT a.key FROM channels.messages AS m JOIN channels.rooms AS r USING (room_id)
+    JOIN channels.accounts AS a ON a.account_id = r.account_id WHERE m.key = 'for-second'" };
+    eq! { owners, ["second"] };
+
+    // A sender and an unknown account are not connected; a name stays with its account, and so do a key and its hash.
+    let second = base16ct::lower::encode_string(&Sha256::digest("second"));
+    for (channel, account, name) in [
+        ("kakao", "mira", "free"),
+        ("line", OWN, "free"),
+        ("kakao", "second", "home"),
+        ("kakao", "second", OWN),
+        ("kakao", OWN, second.as_str()),
+    ] {
+        let args = ["keep", "channels", "collector-name", channel, account, name];
+        ok! { !owner_cli(&db, &args).status.success(), "{channel} {account} {name}" };
     }
+}
+
+/// For Messages the collector writes "me" as the owner's id and name; the other collectors write the plain author id.
+#[tokio::test]
+async fn the_owners_earlier_words_are_the_connected_accounts() {
+    let db = support::database("backfill_authors");
+    let hashed = base16ct::lower::encode_string(&Sha256::digest(OWN));
+    let mut own = collected("imessage", Some(OWN), "sms", "own-sms", "me", 1);
+    own["author_name"] = json!("me");
+    let messages = [
+        own,
+        collected("imessage", Some(OWN), "sms", "their-sms", "mira", 2),
+        collected("kakao", Some(&hashed), "r", "own-kakao", OWN, 3),
+        collected("discord", Some(OWN), "501", "someone-called-me", "me", 4),
+    ];
+    keep(&db, &spool("backfill_authors", &messages));
+    connect(&db, "backfill_authors_sms", "messages", "sms", "mira");
+    connect(&db, "backfill_authors_kakao", "kakao", "r", "mira");
+    connect(&db, "backfill_authors_discord", "discord", "501", "mira");
+    let c = owner(&db).await;
+    backfill(&db);
+    let senders: Vec<String> = rows! { c, "SELECT concat_ws(' ', m.key, a.key, a.name, a.read_since IS NOT NULL)
+    FROM channels.messages AS m JOIN channels.accounts AS a ON a.account_id = m.sender WHERE NOT m.live ORDER BY m.ts" };
+    eq! { senders, [
+        format!("own-sms {OWN} t"),
+        "their-sms mira f".to_owned(),
+        format!("own-kakao {OWN} t"),
+        "someone-called-me me f".to_owned(),
+    ] };
+    // The refiner reads the rooms the owner wrote in, newest first, and not the Discord room.
+    let mut queued = Vec::new();
+    while let Some(row) = c
+        .query_opt(
+            "SELECT m.message_id, m.key FROM channels.extract_history_next('UTC') AS n
+            JOIN channels.messages AS m USING (message_id)",
+            &[],
+        )
+        .await
+        .unwrap()
+    {
+        queued.push(row.get::<_, String>(1));
+        c.execute(
+            "UPDATE channels.messages SET history_read = true WHERE message_id = $1",
+            &[&row.get::<_, i64>(0)],
+        )
+        .await
+        .unwrap();
+    }
+    eq! { queued, ["own-kakao", "their-sms", "own-sms"] };
 }
 
 #[tokio::test]
