@@ -121,7 +121,7 @@
 .desk-art:is([data-kind=image], [data-kind=video], [data-kind=audio]) { --kind-ink: var(--agent-5); }
 .desk-art[data-kind=slides] { --kind-ink: var(--agent-4); }
 .desk-art > b { position: absolute; z-index: 1; left: 12px; top: 12px; padding: 3px 7px; border-radius: var(--r-row); background: var(--kind-ink); color: var(--on-fill); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
-.desk-art > i { position: absolute; inset: 28px 19% 0; border-radius: var(--r-row) var(--r-row) 0 0; background:
+.desk-art > i { position: absolute; inset: 28px 19% 0; border-top-left-radius: var(--r-row); border-top-right-radius: var(--r-row); background:
   linear-gradient(color-mix(in srgb, var(--kind-ink) 60%, var(--on-fill)) 0 0) 16px 18px / 55% 10px no-repeat,
   repeating-linear-gradient(transparent 0 11px, color-mix(in srgb, var(--kind-ink) 25%, var(--on-fill)) 11px 18px) 16px 26px / calc(100% - 32px) 90px no-repeat,
   var(--on-fill); }
@@ -218,4 +218,4 @@
 .desk-sheet { display: grid; grid-template-columns: minmax(0, 1fr); max-width: 800px; min-height: 320px; margin-inline: auto; align-content: start; border: var(--line) solid var(--edge); border-radius: var(--r-item); background: var(--raised); box-shadow: var(--card-shadow); }
 .desk-sheet > .desk-segments { justify-self: end; margin: 12px 16px; }
 .desk-sheet > .report-body { padding: 20px 28px 32px; border-top: var(--line) solid var(--separator); }
-.desk-sheet > .code-block { max-width: none; border-width: var(--line) 0 0; border-radius: 0 0 var(--r-item) var(--r-item); }
+.desk-sheet > .code-block { max-width: none; border-width: var(--line) 0 0; border-radius: 0; border-bottom-left-radius: var(--r-item); border-bottom-right-radius: var(--r-item); }
