@@ -10,8 +10,7 @@
 .view-label > span { color: var(--accent); font-size: var(--t-label); line-height: var(--lh-label); font-variant-numeric: tabular-nums; }
 .view-state { margin: 0; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .view-part .write-error { margin: 0; }
-.view-unread .empty { padding: 0; }
-.empty + .view-unread .empty { padding: 0 var(--inset); }
+.view > .view-unread .empty { padding: 0; }
 
 .view-input { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--gap); padding: 20px; border: var(--line) solid var(--edge); border-radius: var(--r-item); background: var(--raised); }
 .view-field { display: grid; gap: 6px; min-width: 0; color: var(--label); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }

@@ -62,8 +62,9 @@ export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
     if (ticket !== sequence.current) return null;
     reading.current = false;
     if (!result?.ok) {
-      setUnread(!result || result.code === "failed");
-      if (!shownOnce.current || (result && result.code !== "failed")) setGone(result?.code === "not_allowed" ? VIEW_WORD.noAccess : VIEW_WORD.gone);
+      const code = result?.code ?? "failed", retry = code === "failed" || (code === "unreadable" && shownOnce.current);
+      setUnread(retry);
+      if (!retry) setGone(code === "not_allowed" ? VIEW_WORD.noAccess : VIEW_WORD.gone);
       return null;
     }
     shownOnce.current = true;
@@ -83,8 +84,8 @@ export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
     return () => { sequence.current++; stop?.(); };
   }, [id, io]);
   const failure = unread ? <div class="view-unread" role="status" data-testid="view-unread"><RetryPreview.Provider value={() => void refresh()}><PreviewStatus state="failed" /></RetryPreview.Provider></div> : null;
-  if (gone) return <><p class="empty" data-testid="view-gone">{gone}</p>{failure}</>;
-  if (!view) return <p class="empty">{W.loading}</p>;
+  if (gone) return <p class="empty" data-testid="view-gone">{gone}</p>;
+  if (!view) return failure ?? <p class="empty">{W.loading}</p>;
   const def = view.definition, hidden = hiddenSources(def);
   const setData = (name: string, data: SourceData) => setView((v) => (v ? { ...v, sources: { ...v.sources, [name]: data } } : v));
   const draft = (slot: string) => DRAFTS.get(`${id}/${slot}`);

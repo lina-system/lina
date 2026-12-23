@@ -38,13 +38,32 @@ describe("reading a view", () => {
     const core = new SyntheticViews().put(QUEUE);
     let offline = true;
     render(<ViewScreen id={QUEUE.id} io={host(core, { open: async (id) => { if (offline) throw new Error("offline"); return core.open(id); } })} />);
+    const retry = await screen.findByRole("button", { name: W.retry });
+    expect(screen.queryByTestId("view-gone")).toBeNull();
     offline = false;
-    fireEvent.click(await screen.findByRole("button", { name: W.retry }));
+    fireEvent.click(retry);
     await screen.findByRole("heading", { name: QUEUE.title });
     cleanup();
     render(<ViewScreen id="view_000000000000" io={host(core)} />);
     expect((await screen.findByTestId("view-gone")).textContent).toBe(VIEW_WORD.gone);
     expect(screen.queryByRole("button", { name: W.retry })).toBeNull();
+  });
+
+  test("a view the core cannot read does not open, and one already open keeps its rows", async () => {
+    const core = new SyntheticViews().put(QUEUE);
+    core.other(QUEUE.id, "items", { add: { values: { title: "Lease" } } });
+    let refresh = () => {}, broken = true;
+    const io = host(core, { open: async (id) => (broken ? { ok: false, code: "unreadable" } : core.open(id)), watch: (listener) => { refresh = () => listener(true); return () => {}; } });
+    render(<ViewScreen id={QUEUE.id} io={io} />);
+    expect((await screen.findByTestId("view-gone")).textContent).toBe(VIEW_WORD.gone);
+    expect(screen.queryByTestId("view-unread")).toBeNull();
+    broken = false;
+    act(() => refresh());
+    await screen.findByRole("heading", { name: QUEUE.title });
+    broken = true;
+    act(() => refresh());
+    await screen.findByTestId("view-unread");
+    expect(within(part("queue")).getByText("Lease")).toBeTruthy();
   });
 
   test("a part keeps the name its definition gives it, also when its source cannot be read", async () => {
