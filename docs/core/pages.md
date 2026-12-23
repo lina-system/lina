@@ -54,6 +54,8 @@ The local checks recognize common English and Korean command and date forms. The
 
 `core/src/memory/admission.rs` applies the same check to `remember` and to the person refiner. A word that appears only in forwarded text or in the agent's preceding reply is refused, and a bare acknowledgement states nothing.
 
+A word also counts as the person's when they used one that states the same thing: after "I reside in Paris", a line may say "lives in Paris" even if forwarded text says "I live in Lyon". `core/src/memory/admission/senses.rs` lists these groups in English and Korean, and only words that can replace each other without changing the claim share one. "Live" and "work", or "like" and "love", do not. The list is finite: a paraphrase outside it whose word also appears in the outside text is still refused, and the agent can keep the fact in the person's own words.
+
 A bare yes or no is an answer, not an acknowledgement, when the preceding reply closes on its only question and that question asks directly for a fact about the person ("Do you have a dog?", "강아지 키우세요?"). The line must then restate the whole question, affirmed after a yes and denied after a no. A yes to an offer, a proposal, a request for consent or the agent's own reading ("So you love pottery?") stays an acknowledgement. The question forms are a fixed English and Korean list; a form outside it is treated as an acknowledgement.
 
 ## Reading reactions (proposal)

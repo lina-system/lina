@@ -52,3 +52,47 @@ async fn bare_answer_to_a_factual_question_is_kept_and_a_yes_to_a_suggestion_is_
     .await;
     assert_eq!(stored, [DOG, NO_CAT]);
 }
+
+#[tokio::test]
+async fn paraphrase_is_kept_beside_forwarded_text_that_shares_its_verb() {
+    let c = TurnCtx::new("remember_paraphrase").await;
+    let texts = [
+        "The person lives in Lyon.",
+        "The person lives in Paris.",
+        "주인은 리옹에 살아요.",
+        "주인은 파리에 살아요.",
+    ];
+    for (n, (own, forwarded)) in [
+        ("I reside in Paris.", "I live in Lyon."),
+        ("저는 파리에 거주해요.", "저는 리옹에 살아요."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ids = [2 * n, 2 * n + 1].map(|i| format!("p{i}"));
+        let mut frames = Vec::new();
+        for (id, text) in ids.iter().zip(&texts[2 * n..]) {
+            frames.push(tool_call(id, "remember", json!({"text": text})));
+            frames.push(json!({"type":"wait", "for":"tool_result"}));
+        }
+        frames.push(answer_frame(&format!("end-{n}"), None, "Noted."));
+        c.stand_in.next(&frames);
+        let parts = json!({"parts": [
+            {"type": "text", "text": own},
+            {"type": "forwarded", "text": forwarded, "from": "telegram user Ann Lee (@ann)", "date": "2026-03-04T05:06:07Z"},
+        ]});
+        post_body(c.core.agents.clone(), parts).await;
+        let [outside, paraphrase] = ids.map(|id| -> Value {
+            serde_json::from_str(c.answer(&id)["text"].as_str().unwrap()).unwrap()
+        });
+        assert_eq!(outside["reason"], "forwarded", "{outside}");
+        assert!(paraphrase["kept"].is_string(), "{paraphrase}");
+    }
+    let stored: Vec<String> = col(
+        &c.owner,
+        "SELECT text FROM memory.lines ORDER BY line_id",
+        &[],
+    )
+    .await;
+    assert_eq!(stored, [texts[1], texts[3]]);
+}

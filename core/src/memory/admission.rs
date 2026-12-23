@@ -1,4 +1,5 @@
 mod answers;
+mod senses;
 
 use std::sync::LazyLock;
 
@@ -169,10 +170,17 @@ pub(crate) fn borrowed_from_context(text: &str, own_words: &str, context: &[&str
     if context_tokens.is_empty() {
         return false;
     }
-    let own_tokens = content_tokens(own_words);
+    borrowed(text, &context_tokens, &content_tokens(own_words))
+}
+
+/// True when a word of `text` is in `context` and `own` holds neither it nor a word that states the
+/// same thing. The match with `context` stays literal: a sense only ever speaks for the person.
+fn borrowed(text: &str, context: &[String], own: &[String]) -> bool {
     content_tokens(text).iter().any(|token| {
-        context_tokens.iter().any(|c| same_word(token, c))
-            && !own_tokens.iter().any(|o| same_word(token, o))
+        context.iter().any(|c| same_word(token, c))
+            && !own
+                .iter()
+                .any(|o| same_word(token, o) || senses::same_sense(token, o))
     })
 }
 
@@ -195,10 +203,7 @@ pub(crate) fn borrowed_from_replies(text: &str, messages: &[(&str, &str)]) -> bo
             allowed.extend(referent_tokens(reply, own));
         }
     }
-    content_tokens(text).iter().any(|token| {
-        context_tokens.iter().any(|c| same_word(token, c))
-            && !allowed.iter().any(|o| same_word(token, o))
-    })
+    borrowed(text, &context_tokens, &allowed)
 }
 
 fn referent_tokens(reply: &str, own_words: &str) -> Vec<String> {
@@ -654,6 +659,92 @@ Shall I email the studio for the $85 non-refundable deposit and note pottery as 
                     .and_then(|v| v["reason"].as_str().map(str::to_owned)),
                 Some("suggestion".to_owned()),
                 "{unagreed}"
+            );
+        }
+    }
+    #[test]
+    fn a_paraphrase_of_the_persons_words_is_theirs_and_an_outside_detail_is_not() {
+        for (text, own, outside) in [
+            (
+                "The person lives in Paris.",
+                "I reside in Paris.",
+                "I live in Lyon.",
+            ),
+            (
+                "The person resides in Paris.",
+                "I live in Paris.",
+                "Ann resides in Lyon.",
+            ),
+            (
+                "The person bought a car.",
+                "I purchased a car.",
+                "Ann bought a boat.",
+            ),
+            (
+                "주인은 파리에 살아요.",
+                "저는 파리에 거주해요.",
+                "저는 리옹에 살아요.",
+            ),
+            (
+                "주인은 노트북을 구매했다.",
+                "노트북을 샀어요.",
+                "앤은 카메라를 구매했다.",
+            ),
+        ] {
+            assert!(!borrowed_from_context(text, own, &[outside]), "{text}");
+            assert!(!borrowed_from_replies(text, &[(own, outside)]), "{text}");
+        }
+        for (text, own, outside) in [
+            // The outside detail itself, next to a paraphrased verb.
+            (
+                "The person lives in Lyon.",
+                "I reside in Paris.",
+                "I live in Lyon.",
+            ),
+            (
+                "The person bought a boat.",
+                "I purchased a car.",
+                "Ann bought a boat.",
+            ),
+            (
+                "주인은 리옹에 살아요.",
+                "저는 파리에 거주해요.",
+                "저는 리옹에 살아요.",
+            ),
+            // A different claim in the same place of the sentence.
+            (
+                "The person lives in Paris.",
+                "I work in Paris.",
+                "I live in Lyon.",
+            ),
+            (
+                "The person loves pottery.",
+                "I hate pottery.",
+                "Ann loves jazz.",
+            ),
+            (
+                "The person loves pottery.",
+                "I like pottery.",
+                "Ann loves jazz.",
+            ),
+            (
+                "The person adopted a dog.",
+                "I adopted a cat.",
+                "Ann has a dog.",
+            ),
+            (
+                "주인은 파리에 살아요.",
+                "저는 파리에서 근무해요.",
+                "저는 리옹에 살아요.",
+            ),
+        ] {
+            assert!(
+                borrowed_from_context(text, own, &[outside]),
+                "{text} / {own}"
+            );
+            assert!(
+                borrowed_from_replies(text, &[(own, outside)]),
+                "{text} / {own}"
             );
         }
     }
