@@ -2558,8 +2558,16 @@ async fn a_hold_stops_a_goal_that_went_ahead_through_a_restart_until_the_persons
     );
 }
 
+/// The to-dos whose notification the person is still owed, once for each notification.
+async fn owed(s: &Store) -> Vec<String> {
+    let sql = "SELECT item_id FROM public.outgoing
+        WHERE item_kind = 'todo' AND state <> 'dropped' AND resolved_at IS NULL ORDER BY item_id";
+    q_all(s, sql, &[], |r| r.get(0)).await
+}
+
 #[tokio::test]
-async fn a_decision_on_hold_asked_for_another_task_or_goal_waits_there_too_and_notifies_nobody() {
+async fn a_decision_on_hold_asked_for_another_task_or_goal_waits_there_too_and_only_new_cards_notify()
+ {
     let (db, s) = store("todo_hold_same").await;
     let parts = [one_task("Cut the legs"), one_task("Cut the lid")];
     let (goal, _, tasks) = desk(&s, &parts).await;
@@ -2619,12 +2627,13 @@ async fn a_decision_on_hold_asked_for_another_task_or_goal_waits_there_too_and_n
         panic!()
     };
     assert!(again == first && lid != first && board != first);
-    let owed =
-        "SELECT count(*) FROM public.outgoing WHERE item_kind = 'todo' AND state <> 'dropped'";
+    // The person has not seen the new cards, so each notifies them once. The card asked again adds nothing.
+    let mut new_cards = vec![lid.0.to_string(), board.0.to_string()];
+    new_cards.sort();
     assert_eq!(
-        scalar::<i64>(&s, owed).await,
-        0,
-        "a question on hold notifies the person"
+        owed(&s).await,
+        new_cards,
+        "exactly the new cards notify the person"
     );
 
     // Each card has its own hold. Once the first is lifted, the person still sees the others on hold and waiting for them,
@@ -2647,6 +2656,107 @@ async fn a_decision_on_hold_asked_for_another_task_or_goal_waits_there_too_and_n
     for todo in [lid, board] {
         assert_eq!(read_item(&c, todo.0).await["todo"]["answer"], "Pine");
     }
+}
+
+#[tokio::test]
+async fn words_the_agent_records_on_one_card_of_a_decision_leave_the_other_on_hold() {
+    let (db, s) = store("todo_hold_one_card").await;
+    let parts = [one_task("Cut the legs"), one_task("Cut the lid")];
+    let (goal, _, tasks) = desk(&s, &parts).await;
+    let woods = ["Oak".to_owned(), "Pine".to_owned()];
+    let wood = |task, what| NewTodo {
+        why: "The order waits on it.",
+        recommend: "Oak",
+        ..new_todo(Some(goal), Some(task), what, &woods)
+    };
+    let legs = insert_todo(&s, wood(tasks[0], "Which wood?")).await;
+    let lid = shared(&s, async |tx| {
+        goals::went_ahead(tx, goal, legs, "Which wood?", "Oak").await?;
+        goals::todo_hold(tx, legs, true).await?;
+        let new = wood(tasks[1], "Which wood for the lid?");
+        goals::todo_same(tx, &AgentId::new(AGENT), legs, new).await
+    })
+    .await;
+    let Same::Opened(lid) = lid else {
+        panic!("{lid:?}")
+    };
+    let close = json!({"todo": legs.0, "answer": "The legs are pine.", "source": "this_turn"});
+    let replies = vec![
+        ("goal", call("call-close", "todo_close", close)),
+        says("Pine for the legs."),
+    ];
+    let m = Magpie::keyed(session, replies);
+    let c = Core::start(&db, &m);
+    post_goal(&c, goal, "Pine for the legs, then.").await;
+    let closed = tool_result(asked(&m, "goal").last().unwrap(), "call-close");
+    assert_eq!(closed["closed"], json!(legs.0), "{closed}");
+    let item = read_item(&c, lid.0).await;
+    assert_eq!(
+        (&item["state"], &item["todo"]["on_hold"]),
+        (&json!("waiting"), &json!(true)),
+        "words recorded on one card ended the other: {item}"
+    );
+}
+
+#[tokio::test]
+async fn a_question_on_hold_asked_again_as_a_judgement_is_off_hold_and_notifies_the_person() {
+    let (db, s) = store("todo_hold_judgement").await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    let woods = ["Oak".to_owned(), "Pine".to_owned()];
+    let mut wood = new_todo(Some(goal), None, "Which wood?", &woods);
+    (wood.why, wood.recommend) = ("The order waits on it.", "Oak");
+    let todo = insert_todo(&s, wood).await;
+    let set = shared(&s, async |tx| {
+        goals::went_ahead(tx, goal, todo, "Which wood?", "Oak").await?;
+        goals::todo_hold(tx, todo, true).await
+    })
+    .await;
+    assert_eq!(set, HoldSet::Changed(Some(goal)));
+    assert!(owed(&s).await.is_empty());
+
+    let judged = json!({"what": "Which wood?", "why": "Walnut costs twice as much.", "options": ["Oak", "Walnut"], "judgement": true});
+    let replies = vec![
+        ("goal", call("call-judged", "todo_open", judged)),
+        says("Waiting."),
+    ];
+    let m = Magpie::keyed(session, replies);
+    let c = Core::start(&db, &m);
+    post_goal(&c, goal, "What do you need from me?").await;
+    let out = tool_result(asked(&m, "goal").last().unwrap(), "call-judged");
+    assert_eq!(out["todo"], json!(todo.0), "{out}");
+    assert!(
+        out.get("on_hold").is_none() && out.get("go_on_with").is_none(),
+        "the agent is told to wait for a lifted hold: {out}"
+    );
+    let item = read_item(&c, todo.0).await;
+    assert!(item["todo"].get("on_hold").is_none(), "{item}");
+    assert_eq!(owed(&s).await, [todo.0.to_string()]);
+}
+
+#[tokio::test]
+async fn a_question_on_hold_merged_into_a_judgement_is_off_hold() {
+    let (_db, s) = store("todo_hold_merged").await;
+    let woods = ["Oak".to_owned(), "Pine".to_owned()];
+    let mut wood = new_todo(None, None, "Which wood?", &woods);
+    (wood.why, wood.recommend) = ("The cut waits on it.", "Oak");
+    let todo = insert_todo(&s, wood).await;
+    let mut judged = new_todo(None, None, "Which wood, then?", &woods);
+    (judged.why, judged.judgement) = ("It is the person's money.", true);
+    let merged = shared(&s, async |tx| {
+        goals::todo_wait(tx, todo, SystemTime::now() + Duration::from_secs(300)).await?;
+        assert_eq!(
+            goals::todo_hold(tx, todo, true).await?,
+            HoldSet::Changed(None)
+        );
+        goals::todo_same(tx, &AgentId::new(AGENT), todo, judged).await
+    })
+    .await;
+    assert_eq!(merged, Same::Merged(todo));
+    let row = "SELECT judgement AND on_hold_since IS NULL AND auto_at IS NULL FROM goals.todos WHERE todo_id = $1";
+    assert!(
+        one_id::<bool>(&s, row, todo.0).await,
+        "the judgement is still on hold"
+    );
 }
 
 #[tokio::test]

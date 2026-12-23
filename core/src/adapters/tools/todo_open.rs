@@ -25,7 +25,8 @@ const BUDGET: usize = 1_000;
 /// The result of a decision the person already answered (lina#766).
 const ANSWERED_BEFORE: &str =
     "The person already answered this decision, and no to-do was opened: go on with their answer.";
-/// The result of a question that the person put on hold, asked again or for another task or goal (lina#607).
+/// The result for a question on hold (lina#607): one asked again, which does not notify the person, or a new card for the
+/// same decision, which notifies them once like any new card.
 const ON_HOLD: &str = "The person put this question on hold: do not go on with your recommendation. Wait until they answer or \
 lift the hold.";
 const KEPT_ASK: &str = "SELECT coalesce(recommend, ''), judgement, what, on_hold_since IS NOT NULL
@@ -339,8 +340,10 @@ async fn open(
         out["go_on_with"] = json!(recommend);
     }
     if on_hold {
-        // The person already said to wait, so asking does not notify them.
-        crate::outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
+        if again {
+            // A card notifies the person once, when it opens.
+            crate::outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
+        }
         out["on_hold"] = json!(ON_HOLD);
     }
     Ok(out)

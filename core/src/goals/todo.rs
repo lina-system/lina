@@ -153,8 +153,10 @@ const REOPEN: &str = "UPDATE goals.todos SET state = 'open', answer = NULL, note
 const ROW: &str = "SELECT state FROM goals.todos WHERE todo_id = $1";
 const PLANNED: &str = "SELECT EXISTS (SELECT FROM goals.todos w JOIN goals.tasks t USING (task_id)
     WHERE w.todo_id = $1 AND t.state = 'planned')";
+/// A question that loses its recommendation loses its wait and its hold too: it never goes ahead by itself any more.
 const REVISE: &str = "UPDATE goals.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
-        auto_at = CASE WHEN $4 = '' THEN NULL ELSE auto_at END, state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
+        auto_at = CASE WHEN $4 = '' THEN NULL ELSE auto_at END,
+        on_hold_since = CASE WHEN $4 = '' THEN NULL ELSE on_hold_since END, state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
     WHERE todo_id = $1 RETURNING goal_id, keeper, to_char(due, 'YYYY-MM-DD')";
 /// A card that asks for a write outside a task's folder (lina#403) holds an approval and is never asked again in place.
 const ASKED: &str = "SELECT todo_id FROM goals.todos
@@ -675,8 +677,8 @@ pub async fn todo_same(
     {
         emit(tx, Kind::Todo, same_as.0, goal).await?;
     }
-    // A question merged into a judgement loses its recommendation, its wait and the recommended choice of its push
-    // (lina#114): a judgement waits for the person's own answer.
+    // A question merged into a judgement loses its recommendation, its wait, its hold and the recommended choice of its
+    // push (lina#114): a judgement waits for the person's own answer.
     if new.judgement && !row.get::<_, bool>(3) {
         let revision = Revision {
             what: row.get(4),
