@@ -1184,6 +1184,112 @@ async fn a_displaced_mood_keeps_its_phrases_only_until_it_is_back_forgotten_or_o
 }
 
 #[tokio::test]
+async fn a_mood_that_easing_ended_keeps_its_phrases_until_it_would_have_ended_by_itself() {
+    const KEPT: &str = "SELECT count(*) FROM world.bond_displaced_phrases WHERE agent_id = $1";
+    let (db, owner) = open_owner("world_bonds_eased_phrases").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let t0 = ts("2026-12-01T10:00:00Z");
+    // Advice passed over starts moderate, so at the steady pace it ends by itself after 24 hours.
+    let own_end = t0 + TimeDelta::hours(24);
+    for name in ["corrected", "forgotten", "over"] {
+        seed_agent(&owner, name, "Speaks calmly.").await;
+        let id = AgentId::new(name);
+        let (conv, turn) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut messages = Vec::new();
+        for (n, said) in [
+            "I did it my way.",
+            "You had warned me.",
+            "I should have listened.",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            messages.push(insert_msg(&owner, name, conv, turn, &format!("{name}-{n}"), said).await);
+        }
+        let mut cause =
+            BondEventInput::record_fact(EventKind::AdvicePassedOver, "advice", t0.date_naive(), t0);
+        cause.message_id = Some(messages[0].0);
+        cause.source_revision = Some(messages[0].1.clone());
+        cause.about_phrase = Some("the warning went unheard".to_owned());
+        cause.expected_phrase = Some("a second look".to_owned());
+        let mut events = vec![cause];
+        for (hour, (message, revision)) in (1..).zip(&messages[1..]) {
+            let at = t0 + TimeDelta::hours(hour);
+            let mut ease = BondEventInput::deriver_reading(
+                EventKind::Acknowledgement,
+                format!("ease-{hour}"),
+                at.date_naive(),
+                at,
+            );
+            ease.message_id = Some(*message);
+            ease.source_revision = Some(revision.clone());
+            events.push(ease);
+        }
+        let last = store
+            .scoped(&id, async |tx| {
+                let mut last = None;
+                for event in &events {
+                    last = Some(bonds::apply(tx, event).await.unwrap());
+                }
+                Ok(last.unwrap())
+            })
+            .await
+            .unwrap();
+        assert_eq!(last.mood_name, None, "two acknowledgements ended it");
+        assert_eq!(count_of(&owner, KEPT, &[&name]).await, 1, "{name}");
+        let drop_at = async |at| {
+            store
+                .scoped(&id, async |tx| bonds::drop_ended_phrases(tx, at).await)
+                .await
+                .unwrap();
+        };
+        match name {
+            "corrected" => {
+                // Past the end the first acknowledgement alone would have left it.
+                let at = t0 + TimeDelta::hours(13);
+                drop_at(at).await;
+                let mood = store
+                    .scoped(&id, async |tx| {
+                        for (message, _) in &messages[1..] {
+                            bonds::withdraw_for_correction(tx, OWNER_PERSON_ID, *message, at)
+                                .await?;
+                        }
+                        bonds::read(tx, &id, OWNER_PERSON_ID, at).await
+                    })
+                    .await
+                    .unwrap()
+                    .mood
+                    .unwrap();
+                assert_eq!(
+                    (mood.name, mood.strength),
+                    (MoodName::Annoyed, MoodStrength::Mild)
+                );
+                assert_eq!(mood.about.as_deref(), Some("the warning went unheard"));
+                assert_eq!(mood.expected.as_deref(), Some("a second look"));
+            }
+            "forgotten" => {
+                owner
+                    .execute(
+                        "UPDATE talk.messages SET forgotten_at = $2 WHERE message_id = $1",
+                        &[
+                            &messages[0].0,
+                            &std::time::SystemTime::from(t0 + TimeDelta::hours(3)),
+                        ],
+                    )
+                    .await
+                    .unwrap();
+            }
+            _ => {
+                drop_at(own_end - TimeDelta::minutes(1)).await;
+                assert_eq!(count_of(&owner, KEPT, &[&name]).await, 1, "still kept");
+                drop_at(own_end).await;
+            }
+        }
+        assert_eq!(count_of(&owner, KEPT, &[&name]).await, 0, "{name}");
+    }
+}
+
+#[tokio::test]
 async fn habituation_and_recovery_apply_across_every_kind_without_shifting_affection() {
     let (db, owner) = open_owner("world_bonds_habituation_all").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
