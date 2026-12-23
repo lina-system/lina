@@ -222,6 +222,18 @@ A to-do has two fields besides its keeper, the agent that asked (lina#60). Both 
 - **An act the person owns.** An act that spends money, reaches people or services outside the person's machines, or cannot be undone is not done for the person: the record names it in `needs`.
 - **Lists.** `work_list` also returns the open to-dos assigned to the calling agent that another agent keeps, marked `Kept by <agent>, assigned to you.`. A to-do the agent keeps and assigned to another ends with `Assigned to <agent>.` and, when a record exists, `Prepared: <line>`. The to-do's own text is cut at 180 characters as before; the assignment and the prepared line follow it in up to 180 characters of their own, so a long title, choice list or goal never removes them.
 
+## Items of an external tracker
+
+`POST /goals/items` takes what an external tracker says of an item beside its text (lina#1138, `core/src/goals/import.rs`), and every read returns it under `todo`: `external_ref`, `external_state` (`open` or `closed`), `external_revision`, `milestone`, `labels` and `once_key`.
+
+- **One to-do for each key.** `once_key` names the item among the ones its agent keeps, open or closed. Build it from the connection, the tracker and the id of the object there, so a rename keeps it and the same object on a second connection is another item. The first request answers `201`, every later one of the key `200` with the same to-do.
+- **Only a newer revision changes it.** A request with a higher `external_revision` replaces the text and the fields above. An equal or older one, or one without a revision, changes nothing. For a source that does not order its deliveries, read the item there first and send the time of that read.
+- **Local edits stay.** A due day moved in LINA is kept, and so is a to-do the person ended or opened again.
+- **Closed items.** `external_state: closed` puts the to-do in the archive at once (`answered_by: core`, no answer). It opens again when a newer revision says `open`, unless the person ended it. A to-do with [evidence](../design/cards.md#questions-and-approvals) is left to the person. The state of the source is never a verdict: it ends no goal, task, check or approval.
+- **The key is only data.** It is stored as `goals.todos.import_key`, unique for each keeper across all states. The internal `once_key` column, which names the [act](#outward-acts-goalsacts) or approval an answer settles, stays unset on every imported row, and the store refuses a row that holds both.
+
+A code task on the Forge has an issue number of its own ([storage.md](storage.md#current-storage-layout)).
+
 ## Held judgements and linked goals
 
 - **Held judgements.** Non-urgent goal `judgement` to-dos stay held (`shown_at IS NULL`, dependent tasks parked) while the goal still has active work, releasing up to the daily ceiling (`todos.ceiling`) at configured times (`todos.times`) or immediately once no other work remains.
