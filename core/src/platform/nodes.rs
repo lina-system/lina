@@ -445,7 +445,8 @@ pub(crate) async fn machine_report(
     lock(tx).await?;
     let facts = serde_json::to_value(facts).expect("facts are strings, numbers and booleans");
     tx.execute(SEEN, &[&machine.0, &tools, &legacy]).await?;
-    // A renewed machine can report identical facts, and so can one refused after an upgrade. Clients still need a refresh.
+    // A renewed machine can report identical facts, and so can one that gets no new work after an upgrade. Clients
+    // still need a refresh.
     if tx.execute(FACTS, &[&machine.0, &facts]).await? > 0 || news {
         event(tx, machine.0).await?;
     }
@@ -989,7 +990,7 @@ pub struct Machine {
     /// When true, the node accepts only tasks whose joined needs explicitly require its OS.
     #[serde(rename = "osOnly")]
     pub os_only: bool,
-    /// Why the core refused the node's version when it last joined or polled (`window`).
+    /// Why the node gets no new work, by the version it last joined or polled with (`window`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
 }

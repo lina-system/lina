@@ -149,8 +149,8 @@ async fn poll_as(base: &str, build: &str) -> reqwest::Response {
 }
 
 #[tokio::test]
-async fn a_node_refused_for_its_version_ends_its_check_and_gets_no_other() {
-    let mut c = Ctx::setup("refused").await;
+async fn a_node_that_gets_no_new_work_ends_its_check_and_offers_for_no_other() {
+    let mut c = Ctx::setup("limited").await;
     let tip = c.push_branch("origin/main", "main", "forge-checks.json", POLICY);
     let (run, _) = c.worker_push(&tip, "change", "new").await;
     c.accept(run).await;
@@ -173,6 +173,21 @@ async fn a_node_refused_for_its_version_ends_its_check_and_gets_no_other() {
             .await
             .unwrap()
     };
+    // The Forge waits for a node that offered lately, so an offer that gets no check must not count.
+    let offered = async || {
+        c.shared(async |tx| {
+            let sql = "SELECT seen_at FROM goals.forge_offers WHERE node_id = $1";
+            Ok(tx
+                .query_one(sql, &[&c.machine.0])
+                .await?
+                .get::<_, std::time::SystemTime>(0))
+        })
+        .await
+    };
+    let before = offered().await;
+    // After a start the core knows no version until the node polls.
+    assert!(check(&offer()).await.is_null());
+    assert_eq!(offered().await, before);
     let refused = poll_as(base, "0.0.1-alpha.1").await;
     assert_eq!(refused.status(), StatusCode::UPGRADE_REQUIRED);
     let end = Request::End {
@@ -182,8 +197,12 @@ async fn a_node_refused_for_its_version_ends_its_check_and_gets_no_other() {
     };
     assert!(check(&end).await.is_null());
     assert!(check(&offer()).await.is_null());
+    let older = poll_as(base, &releases::previous()).await;
+    assert_eq!(older.status(), StatusCode::OK);
+    assert!(check(&offer()).await.is_null());
+    assert_eq!(offered().await, before);
 
-    // The ended check waits again, and the node gets it once its version is taken.
+    // The ended check waits again, and the node gets it once it is upgraded.
     assert!(
         poll_as(base, lina_core::VERSION)
             .await
@@ -191,6 +210,7 @@ async fn a_node_refused_for_its_version_ends_its_check_and_gets_no_other() {
             .is_success()
     );
     assert_eq!(check(&offer()).await["tree"], serde_json::json!(job.tree));
+    assert!(offered().await > before);
 }
 
 #[tokio::test]
@@ -228,7 +248,7 @@ async fn queued_agent_reclaims_the_check_even_when_no_memory_is_free() {
     assert!(response["prepare"].is_null());
     assert_eq!(response["reclaim_check"], true, "{response}");
     let older = poll_as(base, &releases::previous()).await;
-    assert_eq!(older.json::<Value>().await.unwrap()["reclaim_check"], true);
+    assert!(older.json::<Value>().await.unwrap()["reclaim_check"].is_null());
     c.shared(async |tx| {
         tx.execute(
             "WITH hold AS (INSERT INTO goals.todos(todo_id,keeper,task_id,what,opened_by,state)

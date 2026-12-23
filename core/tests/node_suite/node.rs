@@ -3038,11 +3038,7 @@ async fn runtime652_upgrade_keeps_the_committed_pair_and_drops_revoked_access() 
         "{report}"
     );
     let (_, _, next) = h.queue_one("new", opts()).await;
-    // New work goes to either release, and starts only on the one it was offered to.
-    let offered = post(poll(node_a)).await["prepare"].clone();
-    assert_eq!(offered["run"], json!(next.0));
-    let swapped = start(&offered, lina_core::VERSION, "engine-B", 1, 'b');
-    assert!(post(swapped).await["run"].is_null());
+    assert!(post(poll(node_a)).await["prepare"].is_null());
     let new = post(poll(lina_core::VERSION)).await;
     let receipt = post(start(
         &new["prepare"],

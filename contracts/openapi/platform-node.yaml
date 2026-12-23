@@ -5,7 +5,7 @@ paths:
   /join:
     post:
       operationId: nodeJoin
-      description: Send the node's version as build. A node whose version is outside the upgrade promise gets 426 and its code stays unused. A request without build joins, and the first poll decides.
+      description: Send the node's version as build. A node more than one release behind the core, or ahead of it, gets 426 and its code stays unused. A node one release behind joins and gets no new work until it is upgraded. A request without build joins, and the first poll decides.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/JoinRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/JoinAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '426': {$ref: '#/components/responses/NodeVersion'}, '500': {$ref: '#/components/responses/StoreError'}}
   /kept:
@@ -520,7 +520,7 @@ components:
         - required: [room]
         - required: [live]
       properties:
-        build: {type: string, description: 'Version of the node, offered for new work. A regular poll without it is refused as from a node too old to report one.'}
+        build: {type: string, description: 'Version of the node. One release behind the core, the poll is answered 200 and offers no new work, only runs that started on this version. A regular poll without it is refused as from a node too old to report one.'}
         accepts_wait: {type: boolean, default: false, description: Request a queue epoch when offering capacity.}
         accepts_device_sign_in: {type: boolean, default: false}
         accepts_sign_in: {type: boolean, default: false}

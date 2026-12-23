@@ -173,8 +173,9 @@ newer release of `main`.
 
 - Each release is tested upgrading from the release just before it (`0.0.1-alpha.1.1` before `0.1.0-alpha.1`, then
   `0.1.0-alpha.1` before `0.1.0-alpha.2`), with a database backup first and the way back restored from it.
-- A node works with a core of its own release or one release ahead: upgrade the core first, then the nodes. The core
-  refuses any other node and says which side to upgrade ([Versions a core works with](../core/nodes.md#versions-a-core-works-with)).
+- A node works with a core of its own release or one release ahead: upgrade the core first, then the nodes. With a core
+  one release ahead a node finishes the work it has and gets no new work until it is upgraded. The core refuses any
+  other node and says which side to upgrade ([Versions a core works with](../core/nodes.md#versions-a-core-works-with)).
   A build that is not a release counts as the last release it is built on, so every development build after
   `0.1.0-alpha.2` counts as `0.1.0-alpha.2`. The core counts the releases between the two versions from the files of
   `docs/releases` it was built with, so `0.1.0` works with the last alpha only, and `0.2.0` with the last `0.1.P` only.

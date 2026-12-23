@@ -185,12 +185,25 @@ A node polls when it starts, again as soon as a proof changes the tools it offer
 
 ### Versions a core works with
 
-A node sends its version as `build` when it joins and on every regular poll. The core works with nodes of its own release and of the one before it ([the upgrade promise](../development/versioning.md#the-upgrade-promise)), and one rule (`core/src/platform/nodes/window.rs`) decides for joining, polling and handing out work, Forge checks included. It counts releases by the notes in `docs/releases` that the core was built with. A run that already started still resumes only on the version it started on.
+A node sends its version as `build` when it joins and on every regular poll. One rule (`core/src/platform/nodes/window.rs`) decides for joining, polling and handing out work, Forge checks included ([the upgrade promise](../development/versioning.md#the-upgrade-promise)). It counts releases by the notes in `docs/releases` that the core was built with.
 
-Any other node is refused with `426 node_version`: a node two or more releases behind is told to upgrade the node, a node ahead of the core to upgrade the core.
+| Release of the node | Joins and polls | New runs and Forge checks |
+| --- | --- | --- |
+| The core's own | Yes | Yes |
+| The one before the core's | Yes | None until the node is upgraded |
+| Older, or ahead of the core | Refused with `426 node_version` | None |
+
+A node of the previous release finishes the runs and the check it has, and the core accepts its reports. It takes over no silent run. The owner's tool probe and sign-in still work on it.
+
+A started run resumes only on a node of the version it started on, not necessarily the same node. So a run that waits for a usage limit can still continue on a node of the previous release, but no longer once every node of that version is upgraded.
+
+A run with an approved write waits for the one node the approval names, so it starts after that node's upgrade.
+
+A refused node that is two or more releases behind is told to upgrade the node, a node ahead of the core to upgrade the core.
 
 - **At the node.** `lina-node join` ends with the reason, and its code stays unused for a retry within its ten minutes. `lina-node run` prints the reason and asks again every five seconds, so it works again once the core is upgraded. Releases up to `0.1.0-alpha.2` print only `the core answered 426 Upgrade Required`. They join without sending a version, so their first poll decides.
-- **At the core.** The node's row in `GET /nodes` carries the reason as `refused`, and the core logs it once each time it changes.
+- **At the core.** The node's row in `GET /nodes` carries the reason as `refused`, and the core logs it once each time it changes. A node of the previous release has a reason there too, although its polls are answered as usual, so `lina-node` prints nothing about it.
+- **After a core restart.** The core knows a node's version again from its first poll. Until then it gives the node no Forge check.
 - **Runs it holds.** A node that falls out of the window while it works keeps its claims until those runs end. It gets no new work and no new Forge check, and the refusal follows on its first poll without a claim.
 
 ### Early polls

@@ -1,5 +1,6 @@
 //! Which nodes this core works with (docs/development/versioning.md, "The upgrade promise"): those of its own release
-//! and of the release before it. Joining, polling and handing out work all ask here.
+//! get work, and those of the release before it only finish what they have. Joining, polling and handing out work all
+//! ask here.
 
 use semver::{Prerelease, Version};
 
@@ -10,25 +11,44 @@ const RELEASES: &[&str] = &include!(concat!(env!("OUT_DIR"), "/releases.rs"));
 /// Longer than any version LINA builds; a refusal repeats the version in logs and in the node list.
 const LONGEST: usize = 64;
 
-/// Whether a node of `build` gets new work from this core.
-pub(crate) fn takes(build: &str) -> bool {
-    refusal(Some(build)).is_none()
+/// Why a node gets no new work from this core, and what to upgrade.
+#[derive(Debug)]
+pub(crate) struct Limit {
+    pub reason: String,
+    /// The node may not join or poll either. Otherwise it is one release behind.
+    pub refused: bool,
 }
 
-/// Why this core refuses a node of `build`, and what to upgrade. A node older than `0.1.0-alpha.1` polls with no build.
+/// Whether a node of `build` gets new work from this core.
+pub(crate) fn takes(build: &str) -> bool {
+    limit(Some(build)).is_none()
+}
+
+/// Why this core refuses a node of `build`.
 pub(crate) fn refusal(build: Option<&str>) -> Option<String> {
+    limit(build).filter(|l| l.refused).map(|l| l.reason)
+}
+
+/// What holds a node of `build` back. A node older than `0.1.0-alpha.1` polls with no build.
+pub(crate) fn limit(build: Option<&str>) -> Option<Limit> {
     against(crate::VERSION, RELEASES, build)
 }
 
-fn against(core: &str, releases: &[&str], build: Option<&str>) -> Option<String> {
+fn against(core: &str, releases: &[&str], build: Option<&str>) -> Option<Limit> {
+    let refused = |reason| {
+        Some(Limit {
+            reason,
+            refused: true,
+        })
+    };
     let Some(build) = build else {
-        return Some(format!(
+        return refused(format!(
             "the node reports no version, so it is too old for this core ({core}). Upgrade the node to the core's release"
         ));
     };
     let known = Version::parse(build).ok();
     let Some(node) = known.filter(|_| build.len() <= LONGEST) else {
-        return Some(format!(
+        return refused(format!(
             "the node reports a version this core ({core}) does not know. Install the core's release on the node"
         ));
     };
@@ -37,14 +57,22 @@ fn against(core: &str, releases: &[&str], build: Option<&str>) -> Option<String>
         let made = |release: &&&str| version(release).cmp_precedence(build).is_le();
         releases.iter().filter(made).count()
     };
+    let (here_made, node_made) = (made_by(&here), made_by(&node));
     if last_release(&node).cmp_precedence(&here).is_gt() {
-        Some(format!(
+        refused(format!(
             "the node ({build}) is ahead of the core ({core}). Upgrade the core first, then the nodes"
         ))
-    } else if made_by(&here) > made_by(&node) + 1 {
-        Some(format!(
+    } else if here_made > node_made + 1 {
+        refused(format!(
             "the node ({build}) is more than one release behind the core ({core}). Upgrade the node to the core's release"
         ))
+    } else if here_made > node_made {
+        Some(Limit {
+            reason: format!(
+                "the node ({build}) is one release behind the core ({core}). It gets no new work until it is upgraded to the core's release"
+            ),
+            refused: false,
+        })
     } else {
         None
     }
@@ -77,7 +105,7 @@ fn last_release(build: &Version) -> Version {
 
 #[cfg(test)]
 mod tests {
-    use super::{RELEASES, against, refusal, version};
+    use super::{RELEASES, against, takes, version};
 
     const HISTORY: [&str; 19] = [
         "0.0.1-alpha.1",
@@ -102,45 +130,50 @@ mod tests {
     ];
 
     #[test]
-    fn a_core_works_with_its_own_release_and_the_one_before() {
+    fn a_core_gives_work_to_its_own_release_and_refuses_all_but_the_one_before() {
         let (node, core) = ("Upgrade the node", "Upgrade the core");
+        let last = "no new work until it is upgraded";
         for (here, build, upgrade) in [
             ("0.1.0-alpha.3", "0.1.0-alpha.3", None),
-            ("0.1.0-alpha.3", "0.1.0-alpha.2", None),
+            ("0.1.0-alpha.3", "0.1.0-alpha.2", Some(last)),
             ("0.1.0-alpha.3", "0.1.0-alpha.1", Some(node)),
             ("0.1.0-alpha.3", "0.1.0-alpha.4", Some(core)),
             // A build that is not a release counts as the last release it is built on.
             ("0.1.0-alpha.3", "0.1.0-alpha.3.dev.4400+abc", None),
-            ("0.1.0-alpha.3", "0.1.0-alpha.2.nightly.20261220", None),
+            (
+                "0.1.0-alpha.3",
+                "0.1.0-alpha.2.nightly.20261220",
+                Some(last),
+            ),
             ("0.1.0-alpha.3", "0.1.0-alpha.1.dev.4400+abc", Some(node)),
             ("0.1.0-alpha.3.dev.9+a", "0.1.0-alpha.3.dev.10+b", None),
-            ("0.1.0-alpha.3.dev.9+a", "0.1.0-alpha.2", None),
+            ("0.1.0-alpha.3.dev.9+a", "0.1.0-alpha.2", Some(last)),
             ("0.1.0-alpha.3.dev.9+a", "0.1.0-alpha.4", Some(core)),
             // The first alpha of 0.1.0 follows the 0.0.1 alphas.
-            ("0.1.0-alpha.1", "0.0.1-alpha.1.1", None),
-            ("0.1.0-alpha.1", "0.1.0-alpha.0.dev.4310+abc", None),
+            ("0.1.0-alpha.1", "0.0.1-alpha.1.1", Some(last)),
+            ("0.1.0-alpha.1", "0.1.0-alpha.0.dev.4310+abc", Some(last)),
             ("0.1.0-alpha.2", "0.0.1-alpha.1.1", Some(node)),
             // Across lines only the last release of the line before is one release behind.
-            ("0.1.0", "0.1.0-alpha.9", None),
-            ("0.1.0", "0.1.0-alpha.9.dev.4900+abc", None),
+            ("0.1.0", "0.1.0-alpha.9", Some(last)),
+            ("0.1.0", "0.1.0-alpha.9.dev.4900+abc", Some(last)),
             ("0.1.0", "0.1.0-alpha.8", Some(node)),
             ("0.1.0", "0.1.0-alpha.1", Some(node)),
             ("0.1.0", "0.0.1-alpha.1.1", Some(node)),
-            ("0.1.1", "0.1.0", None),
+            ("0.1.1", "0.1.0", Some(last)),
             ("0.1.1", "0.1.0-alpha.9", Some(node)),
-            ("0.2.0", "0.1.3", None),
+            ("0.2.0", "0.1.3", Some(last)),
             ("0.2.0", "0.1.2", Some(node)),
             ("0.2.0", "0.1.1", Some(node)),
             ("0.2.0", "0.1.0", Some(node)),
             ("0.2.0", "0.1.0-alpha.9", Some(node)),
             ("0.2.2", "0.2.0", Some(node)),
             ("0.2.0", "0.2.1", Some(core)),
-            ("0.2.0", "0.2.0-rc.1", None),
+            ("0.2.0", "0.2.0-rc.1", Some(last)),
             ("0.2.0-rc.1", "0.2.0", Some(core)),
             ("0.1.2", "0.2.0-dev.5000+abc", None),
             ("0.2.1", "0.2.0-dev.5000+abc", Some(node)),
             ("0.2.1-dev.5000+abc", "0.2.0", None),
-            ("0.3.0-dev.5000+abc", "0.2.1", None),
+            ("0.3.0-dev.5000+abc", "0.2.1", Some(last)),
             ("0.3.0-dev.5000+abc", "0.2.0", Some(node)),
             // A fix release made after this build is not in its list.
             ("0.3.0-dev.5000+abc", "0.2.4", None),
@@ -151,15 +184,23 @@ mod tests {
             let releases: Vec<&str> = HISTORY.into_iter().filter(made).collect();
             let said = against(here, &releases, Some(build));
             assert_eq!(said.is_some(), upgrade.is_some(), "{here} {build} {said:?}");
-            assert!(
-                said.unwrap_or_default().contains(upgrade.unwrap_or("")),
-                "{here} {build}"
-            );
+            if let (Some(said), Some(upgrade)) = (said, upgrade) {
+                assert!(said.reason.contains(upgrade), "{here} {build} {said:?}");
+                assert_eq!(said.refused, upgrade != last, "{here} {build} {said:?}");
+            }
         }
         let alphas = ["0.1.0-alpha.8", "0.1.0-alpha.9", "0.1.0-alpha.10"];
-        assert!(against(alphas[2], &alphas, Some(alphas[1])).is_none());
-        assert!(against(alphas[2], &alphas, Some(alphas[0])).is_some());
-        assert!(refusal(Some(crate::VERSION)).is_none());
+        assert!(
+            !against(alphas[2], &alphas, Some(alphas[1]))
+                .unwrap()
+                .refused
+        );
+        assert!(
+            against(alphas[2], &alphas, Some(alphas[0]))
+                .unwrap()
+                .refused
+        );
+        assert!(takes(crate::VERSION));
     }
 
     /// During the alpha `Cargo.toml` holds the last release, so a release without notes would shift the window.
@@ -177,7 +218,11 @@ mod tests {
 
     #[test]
     fn a_version_that_cannot_be_placed_is_refused_and_not_repeated() {
-        let said = |build| against("0.1.0-alpha.3", &HISTORY[..5], build).unwrap();
+        let said = |build| {
+            let limit = against("0.1.0-alpha.3", &HISTORY[..5], build).unwrap();
+            assert!(limit.refused, "{limit:?}");
+            limit.reason
+        };
         for build in ["", "obsolete", "0.1", "0.1.0\n"] {
             assert!(said(Some(build)).contains("does not know"), "{build:?}");
         }

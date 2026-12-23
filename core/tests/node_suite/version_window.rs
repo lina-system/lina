@@ -1,5 +1,6 @@
 //! The upgrade promise (docs/development/versioning.md) between a core and nodes of other releases (lina#2046): the real
-//! `lina-node`, reporting another release's version, joins and works one release behind and is refused further away.
+//! `lina-node`, reporting another release's version, joins one release behind but gets no new work, and is refused further
+//! away.
 
 use std::path::Path;
 use std::time::Duration;
@@ -10,7 +11,7 @@ use tokio::time::timeout;
 
 use super::{api, gated, listed, press};
 use crate::{
-    Harness, JoinedChild, LEASE, ScriptedRunner, TaskOpts, lina_node, node_command, reaches,
+    Harness, JoinedChild, LEASE, ScriptedRunner, TaskOpts, eventually, lina_node, node_command,
     releases,
 };
 
@@ -41,7 +42,7 @@ async fn poll(node: &ScriptedRunner, build: Option<&str>, claims: Value) -> (Sta
 }
 
 #[tokio::test]
-async fn a_node_of_the_previous_release_joins_and_finishes_a_new_run() {
+async fn a_node_of_the_previous_release_joins_and_gets_no_new_run() {
     let (h, _gate) = gated("window_previous", &["--lease", LEASE]).await;
     let previous = releases::previous();
     assert_ne!(previous, lina_core::VERSION);
@@ -49,7 +50,6 @@ async fn a_node_of_the_previous_release_joins_and_finishes_a_new_run() {
         .queue_one(
             "ship",
             TaskOpts {
-                brief: "exit 7\n",
                 needs: crate::Needs {
                     memory: Some(128),
                     ..Default::default()
@@ -65,16 +65,93 @@ async fn a_node_of_the_previous_release_joins_and_finishes_a_new_run() {
             .spawn()
             .unwrap(),
     );
-    let (_, exit, ..) = reaches(&h.store, run, "unverified").await;
-    assert_eq!(exit, Some(7));
-    let started: Value = h
-        .shared(async |tx| {
-            let sql = "SELECT started_runtime FROM goals.runs WHERE run_id = $1";
-            Ok(tx.query_one(sql, &[&run.0]).await?.get(0))
+    // The poll that offers a proven tool is also the one that would be given the run.
+    let shown = eventually("the node shows no reason with a proven tool", async || {
+        let shown = listed(&h, "box").await?;
+        let proven = shown["tools"].as_array().unwrap();
+        let offers = proven.iter().any(|t| t["state"] == "passing");
+        (offers && shown["refused"].is_string()).then_some(shown)
+    })
+    .await;
+    let reason = shown["refused"].as_str().unwrap();
+    assert!(
+        reason.contains(&previous) && reason.contains("no new work until it is upgraded"),
+        "{reason}"
+    );
+    assert_eq!(h.run_state(run).await, "queued");
+
+    let current = h.scripted(&h.join("current").await.1);
+    let given = current.poll(1, &[]).await;
+    assert_eq!(given["run"]["run"], json!(run.0));
+    assert!(
+        listed(&h, "current")
+            .await
+            .unwrap()
+            .get("refused")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_node_of_the_previous_release_finishes_the_run_it_holds() {
+    let (h, _gate) = gated("window_holds", &["--lease", "90"]).await;
+    let (_, token) = h.join("box").await;
+    let node = h.scripted(&token);
+    let (_, _, held) = h.queue_one("held", TaskOpts::default()).await;
+    let given = node.poll(1, &[]).await["run"].clone();
+    assert_eq!(given["run"], json!(held.0));
+    let (_, _, waiting) = h.queue_one("waiting", TaskOpts::default()).await;
+
+    let previous = releases::previous();
+    let claims = json!([{"run": given["run"], "claim": given["claim"]}]);
+    for claims in [claims, json!([])] {
+        let (status, answer) = poll(&node, Some(&previous), claims).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            (&answer["stop"], &answer["prepare"]),
+            (&json!([]), &Value::Null)
+        );
+    }
+    let (id, claim) = (
+        given["run"].as_str().unwrap(),
+        given["claim"].as_str().unwrap(),
+    );
+    assert_eq!(node.end(id, claim, "shipped").await, StatusCode::NO_CONTENT);
+    let (_, _, result, _) = h.reaches(held, "unverified").await;
+    assert_eq!(result.as_deref(), Some("shipped"));
+    assert_eq!(h.run_state(waiting).await, "queued");
+}
+
+#[tokio::test]
+async fn a_node_of_the_previous_release_does_not_end_a_lost_run_to_take_it_over() {
+    let (h, _gate) = gated("window_lost", &["--lease", LEASE, "--hold", "0"]).await;
+    let silent = h.scripted(&h.join("silent").await.1);
+    let other = h.scripted(&h.join("other").await.1);
+    let (_, task, lost) = h.queue_one("lost", TaskOpts::default()).await;
+    assert_eq!(
+        silent.poll(1, &[]).await["run"]["run"],
+        json!(lost.0),
+        "the run was not given"
+    );
+    eventually("the lease did not end", async || {
+        h.shared(async |tx| {
+            let sql = "SELECT lease_until < now() FROM goals.runs WHERE run_id = $1";
+            Ok(tx.query_one(sql, &[&lost.0]).await?.get::<_, bool>(0))
         })
-        .await;
-    assert_eq!(started["node"], json!(previous));
-    assert!(listed(&h, "box").await.unwrap().get("refused").is_none());
+        .await
+        .then_some(())
+    })
+    .await;
+
+    let (status, answer) = poll(&other, Some(&releases::previous()), json!([])).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(answer["prepare"].is_null(), "{answer}");
+    assert_eq!(h.run_state(lost).await, "running");
+
+    // The run could be taken over all the time: a node of the core's release gets its next attempt at once.
+    let taken = other.poll(1, &[]).await;
+    assert_eq!(taken["run"]["task"], json!(task.0));
+    assert_eq!(h.run_state(lost).await, "cancelled");
 }
 
 #[tokio::test]

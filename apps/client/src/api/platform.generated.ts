@@ -1432,7 +1432,7 @@ export interface components {
             osOnly: boolean;
             /** @description Unix seconds of the last passing probe. A failed or timed-out probe sets it to null. */
             provenAt: number | null;
-            /** @description Why the core refused the version of the node when it last joined or polled, and which side to upgrade. Absent when the version is supported, and after a core restart until the node asks again. */
+            /** @description Why the node gets no new work because of the version it last joined or polled with, and which side to upgrade. A node one release behind the core still joins, polls and finishes its runs; any other version named here is refused. Absent when the node has the release of the core, and after a core restart until the node asks again. */
             refused?: string;
             /** @description The current registration has reported. A renewed node can retain a historical seenAt before its first report. */
             reported: boolean;

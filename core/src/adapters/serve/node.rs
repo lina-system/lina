@@ -1305,7 +1305,8 @@ async fn forge_check(
     if let crate::forge::jobs::Request::Offer { live, .. } = &request {
         live.validate()?;
         // A check is new work. The offer names no version, so the last poll decides; a running check can still end.
-        if app.reports.lock().await.refuses(machine) {
+        // The offer is not recorded either: the Forge reads it as a node that serves this platform.
+        if !app.reports.lock().await.takes(machine) {
             return Ok(Json(None));
         }
     }
@@ -1360,7 +1361,7 @@ async fn join(State(app): AppState, Json(join): Json<Join>) -> JsonRes<Joined> {
             .shared(async |tx| nodes::machine_join_refused(tx, &join.code).await)
             .await?
             .ok_or_else(bad_code)?;
-        reports.refuse(machine, Some(&reason));
+        reports.limit(machine, Some(&reason));
         return Err(refused(reason));
     }
     let machine = app
@@ -1507,10 +1508,12 @@ async fn poll(
         RequestPoll::Regular(poll) => reports.offer(machine, received, app.lease, poll),
         _ => None,
     };
-    let refusal = match &request {
-        RequestPoll::Regular(poll) => nodes::window::refusal(poll.build.as_deref()),
+    let limit = match &request {
+        RequestPoll::Regular(poll) => nodes::window::limit(poll.build.as_deref()),
         _ => None,
     };
+    let limited = limit.as_ref().map(|l| l.reason.as_str());
+    let is_refused = limit.as_ref().is_some_and(|l| l.refused);
     let mut displaced = None;
     let (stop, notes, run, prepare, probe, sign_in, active_sign_ins) = app
         .shared(async |tx| {
@@ -1600,7 +1603,7 @@ async fn poll(
                 &poll.tools,
                 &poll.facts,
                 poll.live.is_none(),
-                !reports.has_report(machine) || reports.changes(machine, refusal.as_deref()),
+                !reports.has_report(machine) || reports.changes(machine, limited),
             )
             .await?;
             for report in &poll.reclaims {
@@ -1615,7 +1618,7 @@ async fn poll(
                 .await?;
             }
             // A refused node finishes the runs it holds. After them its poll answers the refusal, which can carry nothing.
-            if refusal.is_some() && poll.claims.is_empty() {
+            if is_refused && poll.claims.is_empty() {
                 return Ok(Some((Vec::new(), Vec::new(), None, None, None, None, None)));
             }
             let probe = nodes::probe_give(tx, machine).await?;
@@ -1674,7 +1677,7 @@ async fn poll(
                         && (live.avail_cpus > 0.0 || !live.free_gpus.is_empty())
                 })
                 && !poll.tools.is_empty()
-                && refusal.is_none()
+                && !is_refused
             {
                 let (tools, free, lease) = (
                     &poll.tools,
@@ -1712,13 +1715,16 @@ async fn poll(
                     reclaim_check = Some(true);
                 }
                 // Wait one lease after start before taking silent runs; unread skills also skip taking so
-                // skill runs do not fail immediately with `skills: ...`.
-                if may_take(
-                    allows_take,
-                    claimed.is_some(),
-                    app.started.elapsed(),
-                    app.lease,
-                ) {
+                // skill runs do not fail immediately with `skills: ...`. Taking ends the silent run before its next
+                // attempt is claimed, so a node that takes no new work must not get here.
+                if limit.is_none()
+                    && may_take(
+                        allows_take,
+                        claimed.is_some(),
+                        app.started.elapsed(),
+                        app.lease,
+                    )
+                {
                     let mut contacts = reports.contacts();
                     contacts.insert(machine.0, (received, poll.live.is_some()));
                     claimed = goals::take_with_contacts(
@@ -1795,9 +1801,9 @@ async fn poll(
     if let RequestPoll::Regular(poll) = &request {
         reports.record_reclaims(machine, &poll.reclaims);
         reports.record(machine, received, offer);
-        reports.refuse(machine, refusal.as_deref());
-        if let Some(reason) = refusal.filter(|_| poll.claims.is_empty()) {
-            return Err(refused(reason));
+        reports.limit(machine, limited);
+        if let Some(limit) = limit.filter(|l| l.refused && poll.claims.is_empty()) {
+            return Err(refused(limit.reason));
         }
     }
     let queue_epoch = idle.map(|idle| idle.register(&mut reports));
