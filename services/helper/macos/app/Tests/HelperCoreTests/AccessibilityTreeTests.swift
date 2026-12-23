@@ -11,6 +11,7 @@ final class FakeElement: AccessibilityElement {
     var requestedChildren = 0
     var valueReads = 0
     var unreadable: Set<String> = []
+    var address: String?
     var failsToCount = false, failsToFetch = false
     var countError: HelperError?
     var onSnapshot: () -> Void = {}
@@ -27,6 +28,7 @@ final class FakeElement: AccessibilityElement {
     }
     func value() throws -> String? { valueReads += 1; return text }
     func label(_ snapshot: [String: JSONValue]) throws -> String? { "label of " + role }
+    func pageAddress() throws -> String? { address }
     func childCount() throws -> Int? {
         if let countError { throw countError }
         return failsToCount ? nil : children.count

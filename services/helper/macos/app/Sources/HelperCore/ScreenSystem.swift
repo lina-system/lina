@@ -20,7 +20,9 @@ enum Browser {
     private static let marks = ["incognito", "inprivate", "private browsing", "(private)", "시크릿", "사생활 보호", "개인정보 보호"]
 
     static func isBrowser(_ bundleID: String, opensWebLinks: Bool) -> Bool {
-        opensWebLinks || normalEnding[bundleID] != nil || others.contains(bundleID)
+        // A website installed as an app has an id made from the browser's: com.google.Chrome.app.<id>.
+        let browser = bundleID.components(separatedBy: ".app.")[0]
+        return opensWebLinks || normalEnding[browser] != nil || others.contains(browser) || bundleID.hasPrefix("com.apple.Safari.WebApp")
     }
     /// No list names every browser, but each one registers for web links.
     static func opensWebLinks(_ bundleID: String) -> Bool {
@@ -83,8 +85,8 @@ extension ScreenDependencies {
         if address == nil, isBrowser {
             _ = try AccessibilityTree.walk(root, depth: 16, maxNodes: 400, context: context) { element, snapshot, _, _ in
                 guard address == nil else { return false }
-                guard snapshot["role"] == .string("AXWebArea"), let page = element as? SystemAccessibilityElement else { return true }
-                address = Browser.address((try page.attribute(kAXURLAttribute) as? URL)?.absoluteString)
+                guard ScreenActions.isPage(snapshot, in: frame) else { return true }
+                address = try element.pageAddress()
                 return false
             }
         }

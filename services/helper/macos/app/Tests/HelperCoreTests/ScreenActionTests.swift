@@ -245,6 +245,39 @@ final class ScreenActionTests: XCTestCase {
         assertHelperError(.badRequest) { _ = try f.actions.outline.run(testContext(["address": .number(1)])) }
     }
 
+    func testNoContentOfABrowserPageWithoutAnAddress() throws {
+        let f = ScreenFixture()
+        f.address = nil
+        f.root.children = [FakeElement("AXStaticText", frame: box)]
+        assertHelperError(.protectedContent) { _ = try f.outline() }
+        XCTAssertEqual(f.root.requestedChildren, 0)
+        f.isBrowser = false
+        let ids = nodes(try f.outline()).compactMap { $0["id"]?.string }
+        f.isBrowser = true
+        assertHelperError(.protectedContent) { _ = try f.values(ids) }
+        XCTAssertEqual(f.root.valueReads, 0)
+    }
+
+    func testEveryPageOfTheWindowIsNamed() throws {
+        func page(_ address: String?, x: CGFloat = 0, _ children: [FakeElement] = []) -> FakeElement {
+            let page = FakeElement("AXWebArea", frame: box.offsetBy(dx: x, dy: 0), children)
+            page.address = address
+            return page
+        }
+        func named(_ address: JSONValue, embedded: Bool) -> JSONValue { .object(["address": address, "embedded": .bool(embedded)]) }
+        let f = ScreenFixture()
+        let approved = page(f.address, [FakeElement("AXGroup", [page("https://ads.example.com")])])
+        f.root.children = [FakeElement("AXGroup", [approved]), page("https://hidden.example.com", x: 500)]
+        let one = [named(.string("https://example.com/a"), embedded: false), named(.string("https://ads.example.com"), embedded: true)]
+        XCTAssertEqual(try f.outline()["pages"], .array(one))
+        XCTAssertEqual(try f.text()["pages"], .array(one))
+        // A second page beside the approved one, which opens while the picture is taken.
+        f.onPicture = { f.root.children.append(FakeElement("AXGroup", [page("https://bank.example.com")])) }
+        let two = one + [named(.string("https://bank.example.com"), embedded: false)]
+        XCTAssertEqual(try f.text()["pages"], .array(two))
+        XCTAssertEqual(try f.outline()["pages"], .array(two))
+    }
+
     func testLabelOfASecureFieldIsNotReturned() throws {
         let f = ScreenFixture()
         f.root.children = [FakeElement("AXTextField", subrole: "AXSecureTextField", frame: box), FakeElement("AXTextField", frame: box)]
@@ -283,6 +316,15 @@ final class ScreenActionTests: XCTestCase {
         XCTAssertEqual(field.valueReads, 1)
     }
 
+    func testValuesRefuseAPageThatChangedDuringTheRead() throws {
+        let f = ScreenFixture()
+        let text = FakeElement("AXStaticText", frame: box)
+        f.root.children = [text]
+        let ids = nodes(try f.outline()).compactMap { $0["id"]?.string }
+        text.onSnapshot = { f.address = "https://bank.example.com/account" }
+        assertHelperError(.windowChanged) { _ = try f.values(ids) }
+    }
+
     func testValuesRefuseAnotherWindowPageOrOutline() throws {
         let f = ScreenFixture()
         let old = try XCTUnwrap(nodes(try f.outline()).first?["id"]?.string)
@@ -300,7 +342,7 @@ final class ScreenActionTests: XCTestCase {
 
     func testTextIsRefusedForASecureFieldOrAChangedWindow() throws {
         let f = ScreenFixture()
-        XCTAssertEqual(try f.text(), ["window": .number(7), "text": .string("한글\ntext")])
+        XCTAssertEqual(try f.text(), ["window": .number(7), "pages": .array([]), "text": .string("한글\ntext")])
         XCTAssertEqual(f.pictures, [7])
 
         let password = FakeElement("AXTextField", subrole: "AXSecureTextField")
@@ -376,6 +418,9 @@ final class ScreenActionTests: XCTestCase {
         // Browsers that no list, or only ours, names; and an app that does not say what it is.
         XCTAssertNil(isPrivate("org.torproject.torbrowser", "Page"))
         XCTAssertNil(isPrivate("com.example.Browser", "Page", opensWebLinks: true))
+        // A website installed as an app shows pages too.
+        XCTAssertNil(isPrivate("com.google.Chrome.app.abcdef", "Page"))
+        XCTAssertNil(isPrivate("com.apple.Safari.WebApp.ABCDEF", "Page"))
         XCTAssertNil(isPrivate(nil, "Page"))
         XCTAssertNil(isPrivate("com.apple.Safari", "Page"))
         XCTAssertNil(isPrivate("com.example.Browser", "Page", "https://example.com"))

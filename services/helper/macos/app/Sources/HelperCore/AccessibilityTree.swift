@@ -10,6 +10,8 @@ protocol AccessibilityElement {
     func snapshot() throws -> [String: JSONValue]
     func value() throws -> String?
     func label(_ snapshot: [String: JSONValue]) throws -> String?
+    /// nil when the page gives no web address.
+    func pageAddress() throws -> String?
     /// nil when the children could not be counted, which is not the same as having none.
     func childCount() throws -> Int?
     func child(at index: Int) throws -> (any AccessibilityElement)?
@@ -166,6 +168,7 @@ struct SystemAccessibilityElement: AccessibilityElement {
         return Self(element: value as! AXUIElement, calls: calls)
     }
     func value() throws -> String? { try text(kAXValueAttribute) }
+    func pageAddress() throws -> String? { Browser.address((try attribute(kAXURLAttribute) as? URL)?.absoluteString) }
     func label(_ snapshot: [String: JSONValue]) throws -> String? {
         var parts = [snapshot["title"]?.string, try text(kAXDescriptionAttribute)]
         if let role = snapshot["role"]?.string, [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role) {

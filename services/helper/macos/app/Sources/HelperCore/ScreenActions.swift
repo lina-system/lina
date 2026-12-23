@@ -147,7 +147,9 @@ final class ScreenActions: Sendable {
             var nodes: [JSONValue] = []
             var branch: [Int] = []
             var clips: [CGRect] = []
+            var pages = Pages()
             let complete = try AccessibilityTree.walk(window.root, depth: depth, maxNodes: maxNodes, context: context) { element, snapshot, _, level in
+                try pages.visit(element, snapshot, level: level, in: window)
                 branch.removeSubrange(level...)
                 visited.append((element, branch.last))
                 branch.append(visited.count - 1)
@@ -170,7 +172,7 @@ final class ScreenActions: Sendable {
             // The page could have changed during the walk.
             _ = try frontWindow(context, id: window.id, address: window.address)
             latest.withLock { $0 = Outline(window: window.id, address: window.address, visited: visited, ids: ids) }
-            return ["window": .number(Double(window.id)), "address": Self.text(window.address),
+            return ["window": .number(Double(window.id)), "address": Self.text(window.address), "pages": .array(pages.list),
                     "nodes": .array(nodes), "truncated": .bool(!complete)]
         }
     }
@@ -218,15 +220,12 @@ final class ScreenActions: Sendable {
             try ActionArguments.grant("accessibility", probe: probe)
             try ActionArguments.keys(context, ["window", "address"])
             let window = try approvedWindow(context)
-            guard window.address != nil || !window.isBrowser else {
-                throw HelperError(.protectedContent, "the address of the page cannot be read")
-            }
-            try refuseSecureField(window, context)
+            let before = try pagesUnlessSecure(window, context)
             let lines = try deps.recognize(window.id, context)
             // The window could have changed between the check and the picture.
             let after = try frontWindow(context, id: window.id, address: window.address)
-            try refuseSecureField(after, context)
-            return ["window": .number(Double(window.id)), "text": .string(lines.joined(separator: "\n"))]
+            let pages = before + (try pagesUnlessSecure(after, context)).filter { !before.contains($0) }
+            return ["window": .number(Double(window.id)), "pages": .array(pages), "text": .string(lines.joined(separator: "\n"))]
         }
     }
 
@@ -246,18 +245,42 @@ final class ScreenActions: Sendable {
         guard address == window.address else {
             throw HelperError(.windowChanged, "another page is in front, or its address was not given")
         }
+        guard window.address != nil || !window.isBrowser else {
+            throw HelperError(.protectedContent, "the address of the page cannot be read")
+        }
         return window
     }
 
-    private func refuseSecureField(_ window: ScreenWindow, _ context: ActionContext) throws {
-        let complete = try AccessibilityTree.walk(window.root, depth: 64, maxNodes: 10000, context: context) { _, snapshot, _, _ in
+    /// The caller decided on one address. A window can show a second page beside it, which the caller must see.
+    private struct Pages {
+        private(set) var list: [JSONValue] = []
+        /// The level of the page the walk is in. Pages below it are frames embedded in it.
+        private var outer: Int?
+
+        mutating func visit(_ element: any AccessibilityElement, _ snapshot: [String: JSONValue], level: Int, in window: ScreenWindow) throws {
+            if let page = outer, level <= page { outer = nil }
+            guard ScreenActions.isPage(snapshot, in: window.frame) else { return }
+            list.append(.object(["address": ScreenActions.text(try element.pageAddress()), "embedded": .bool(outer != nil)]))
+            outer = outer ?? level
+        }
+    }
+
+    private func pagesUnlessSecure(_ window: ScreenWindow, _ context: ActionContext) throws -> [JSONValue] {
+        var pages = Pages()
+        let complete = try AccessibilityTree.walk(window.root, depth: 64, maxNodes: 10000, context: context) { element, snapshot, _, level in
+            try pages.visit(element, snapshot, level: level, in: window)
             guard !AccessibilityTree.isSecure(snapshot) else { throw HelperError(.protectedContent, "window has a secure field, or a field that cannot be checked") }
             return true
         }
         guard complete else { throw HelperError(.protectedContent, "window could not be fully checked for secure fields") }
+        return pages.list
     }
 
     private static func text(_ value: String?) -> JSONValue { value.map(JSONValue.string) ?? .null }
+    /// A page without a frame counts too, as it could be visible.
+    static func isPage(_ snapshot: [String: JSONValue], in window: CGRect) -> Bool {
+        snapshot["role"] == .string("AXWebArea") && rect(snapshot["frame"]).map { !$0.isEmpty && $0.intersects(window) } ?? true
+    }
     static func rect(_ value: JSONValue?) -> CGRect? {
         guard let frame = value?.object, case .number(let x) = frame["x"], case .number(let y) = frame["y"],
               case .number(let width) = frame["width"], case .number(let height) = frame["height"] else { return nil }
