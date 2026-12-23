@@ -33,6 +33,7 @@ final class CaptureServiceTests: XCTestCase {
             XCTAssertEqual(field.contentReads, 0, item.name)
             XCTAssertEqual(rig.clipboard.reads, 0, item.name)
             XCTAssertEqual(rig.desk.state.withLock { $0.titleReads }, 0, item.name)
+            XCTAssertEqual(field.state.withLock { $0.titleReads }, 0, item.name)
             XCTAssertEqual(rig.screen.reads.withLock { $0 }, 0, item.name)
             for stream in all { XCTAssertEqual(rig.service.state(of: stream), item.state, item.name) }
             if item.state != .on { XCTAssertEqual(rig.tap.state.withLock { $0.installs }, 0, item.name) }
@@ -55,6 +56,47 @@ final class CaptureServiceTests: XCTestCase {
         rig.advance(2)
         XCTAssertEqual(rig.events.count, 1)
         XCTAssertEqual(rig.texts, ["after"])
+    }
+
+    func testACopyMadeWhileCaptureWasHeldIsNeverCollected() throws {
+        typealias Case = (name: String, hold: (CaptureRig) throws -> Void, release: (CaptureRig) -> Void)
+        let cases: [Case] = [
+            ("pause", { try $0.service.pause(for: 900) }, { $0.elapse(900) }),
+            ("lease", { $0.driven.withLock { $0 = true }; $0.leases.withLock { $0 += 1 }; $0.tick() },
+             { $0.driven.withLock { $0 = false } }),
+            ("lease between two ticks", { $0.leases.withLock { $0 += 1 } }, { _ in }),
+            ("grant", { $0.policy.withLock { $0 = .observe }; $0.tick() }, { $0.policy.withLock { $0 = CaptureRig.granted } }),
+            ("permission", { $0.missing.withLock { $0 = ["pasteboard"] }; $0.tick() }, { $0.missing.withLock { $0 = [] } }),
+        ]
+        for item in cases {
+            let rig = try CaptureRig(home: makeTempDir())
+            try item.hold(rig)
+            rig.clipboard.copy("private")
+            item.release(rig)
+            // No tick has come since the release.
+            rig.switchTo(browser)
+            rig.tick()
+            XCTAssertEqual(rig.clipboardTexts, [], item.name)
+            XCTAssertEqual(rig.clipboard.reads, 0, item.name)
+            rig.clipboard.copy("later"); rig.tick()
+            XCTAssertEqual(rig.clipboardTexts, ["later"], item.name)
+        }
+    }
+
+    func testWhatLINATypesInAShortLeaseIsNotTheOwnersText() throws {
+        let field = FakeField(1)
+        let rig = try CaptureRig(home: makeTempDir(), field: field)
+        rig.leases.withLock { $0 += 1 }
+        rig.type("by LINA ", in: field)
+        rig.tick()
+        rig.type("mine", in: field)
+        rig.advance(2)
+        XCTAssertEqual(rig.texts, ["mine"])
+        // Nor is a window LINA brings forward before the next tick notices the lease.
+        rig.driven.withLock { $0 = true }
+        rig.desk.state.withLock { $0.windows[101] = (9, .known("other.txt")) }
+        rig.change(.focus)
+        XCTAssertEqual(rig.count(.windowFocus), 0)
     }
 
     func testTypedTextOffLeavesOtherStreamsRunning() throws {
@@ -128,6 +170,12 @@ final class CaptureServiceTests: XCTestCase {
         XCTAssertEqual(rig.events.map(\.content), [.click])
         XCTAssertEqual(rig.events.first?.app, browser)
 
+        // The event names its window, so the app below a closed popup does not get the click.
+        rig.desk.state.withLock { $0.windowOwners = [42: editor] }
+        rig.tap.post(.leftMouseDown, window: 42)
+        rig.tap.post(.leftMouseDown, window: 43)
+        XCTAssertEqual(rig.events.map(\.app), [browser, editor])
+
         func window(_ pid: Int32, _ frame: CGRect, alpha: Double = 1) -> [String: Any] {
             [kCGWindowOwnerPID as String: pid, kCGWindowAlpha as String: alpha,
              kCGWindowBounds as String: frame.dictionaryRepresentation]
@@ -177,6 +225,11 @@ final class CaptureServiceTests: XCTestCase {
             XCTAssertTrue(rig.tap.state.withLock { $0.enabled })
             XCTAssertEqual(rig.service.status()["event_tap"], .object(["installed": .bool(true), "reenabled": .number(Double(expected))]))
         }
+        // macOS can also disable it without a notice.
+        rig.tap.state.withLock { $0.enabled = false }
+        rig.tick()
+        XCTAssertTrue(rig.tap.state.withLock { $0.enabled })
+        XCTAssertEqual(rig.service.status()["event_tap"], .object(["installed": .bool(true), "reenabled": .number(3)]))
         gate.signal(); gate.signal()
         XCTAssertEqual(rig.count(.appSwitch), 2)
         rig.type("abc", in: field)
@@ -251,10 +304,25 @@ final class CaptureServiceTests: XCTestCase {
         }
     }
 
+    func testTheCallbackTakesOnlyReturnAsAFactAndNothingFromANotice() throws {
+        // Made here and never posted.
+        let press = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true))
+        press.flags = .maskShift
+        XCTAssertTrue(TapInput(.keyDown, press).isReturn)
+        XCTAssertTrue(TapInput(.keyDown, press).flags.contains(.maskShift))
+        let notice = TapInput(.tapDisabledByTimeout, press)
+        XCTAssertFalse(notice.isReturn)
+        XCTAssertEqual(notice.flags, [])
+        let letter = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true))
+        XCTAssertFalse(TapInput(.keyDown, letter).isReturn)
+    }
+
     func testSiteOfWebContentIsKnownOrRefused() {
         let cases: [(String, CaptureSite)] = [
             ("https://Mail.Test/inbox", .host("mail.test")), ("vscode-file://app/index.html", .notWeb),
             ("about:srcdoc", .unknown), ("data:text/html,x", .unknown),
+            ("chrome-extension://abc/popup.html", .unknown), ("moz-extension://abc/popup.html", .unknown),
+            ("safari-web-extension://abc/popup.html", .unknown), ("chrome://password-manager/passwords", .unknown),
         ]
         for (url, site) in cases { XCTAssertEqual(SystemCaptureField.site(of: URL(string: url)!), site, url) }
     }

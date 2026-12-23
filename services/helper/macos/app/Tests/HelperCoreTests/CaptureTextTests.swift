@@ -103,8 +103,9 @@ final class CaptureTextTests: XCTestCase {
 
         // The key that sends also commits the last syllable and empties the field.
         rig.key(field, "")
+        rig.key(field, "안", .marked(NSRange(location: 0, length: 1)))
         rig.key(field, "안녕", .marked(NSRange(location: 1, length: 1)))
-        rig.key(field, "")
+        rig.key(field, "", isReturn: true)
         XCTAssertEqual(rig.texts.last, "안녕")
         rig.advance(2)
         XCTAssertEqual(rig.texts.count, 2)
@@ -140,6 +141,7 @@ final class CaptureTextTests: XCTestCase {
         for (name, field) in protected + [("card by identifier", identified), ("unreadable", unreadable)] {
             let rig = try CaptureRig(home: makeTempDir(), field: field)
             let before = rig.service.status()
+            XCTAssertNil(rig.service.tap.focus.field, name)
             rig.type("1234", in: field)
             rig.advance(3)
             rig.desk.state.withLock { $0.fields[101] = nil }
@@ -151,14 +153,271 @@ final class CaptureTextTests: XCTestCase {
         }
     }
 
+    func testNamesOfPasswordCodeAndPaymentFieldsAreRecognized() {
+        func kind(_ label: String) -> FieldMetadata.Kind {
+            FieldMetadata(role: "AXTextField", subrole: nil, labels: [label], site: .host("shop.test")).kind
+        }
+        for name in ["Enter the 6-digit code", "Recovery code", "Seed phrase", "Private key", "Social Security number",
+                     "MM / YY", "MM/YY", "One-time code", "핀번호", "일회용 번호", "외국인등록번호", "주민등록번호", "비밀 번호",
+                     "newpassword", "confirmpassword", "CVVCode", "cardNumber", "cc-number", "accountNo", "API key",
+                     "Passwort", "Mot de passe", "Contraseña", "Contrasen\u{303}a", "パスワード", "密码"] {
+            XCTAssertEqual(kind(name), .protected, name)
+        }
+        for name in ["Subject", "Search", "Message", "Shipping address", "Discard reason", "Company", "Description", "제목", "메시지 입력"] {
+            XCTAssertEqual(kind(name), .eligible(CaptureField(role: "AXTextField", name: name, site: .host("shop.test"))), name)
+        }
+    }
+
+    func testTheLastLetterBeforeASwitchByShortcutIsKept() throws {
+        let field = FakeField(1)
+        let rig = try CaptureRig(home: makeTempDir(), field: field)
+        rig.type("ab", in: field)
+        rig.tap.post(.keyDown)
+        field.state.withLock { $0.content?.value = "abc" }
+        rig.tap.post(.keyDown, flags: .maskCommand)
+        rig.switchTo(browser)
+        XCTAssertEqual(rig.texts, ["abc"])
+    }
+
+    // MARK: Window titles
+
+    func testTextGoesOutUnderTheTitleItWasTypedUnder() throws {
+        let field = FakeField(1)
+        let rig = try CaptureRig(home: makeTempDir(), field: field)
+        rig.type("hello", in: field)
+        rig.rename(field, "other.txt")
+        rig.type("!!", in: field)
+        rig.advance(2)
+        XCTAssertEqual(rig.texts, ["hello", "!!"])
+        XCTAssertEqual(rig.events.filter { $0.stream == .typedText }.map(\.windowTitle), [.known("notes.txt"), .known("other.txt")])
+    }
+
+    func testAnExcludedTitleCountsAlsoWhileTheFieldStays() throws {
+        for sees in ["key", "tick", "change"] {
+            let field = FakeField(1)
+            let rig = try CaptureRig(home: makeTempDir(), field: field) {
+                $0.decisions.rule.withLock { $0 = { $0.windowTitle != .known("Dr. Kim") } }
+            }
+            rig.type("hello", in: field)
+            let reads = field.contentReads
+            rig.rename(field, "Dr. Kim")
+            switch sees {
+            case "tick": rig.tick()
+            case "change": rig.set(field, "hello, private")
+            default: break
+            }
+            rig.type("private", in: field)
+            rig.advance(3)
+            rig.switchTo(browser)
+            // Also "hello" stays here: the window it would come from is excluded at the hand-over.
+            XCTAssertEqual(rig.texts, [], sees)
+            XCTAssertEqual(field.contentReads, reads, sees)
+        }
+    }
+
+    func testContentReadAcrossARenameIsNotRecorded() throws {
+        let field = FakeField(1)
+        let rig = try CaptureRig(home: makeTempDir(), field: field)
+        rig.type("one", in: field)
+        field.state.withLock { $0.renamedByRead = .known("Dr. Kim") }
+        rig.key(field, "oneX")
+        rig.advance(3)
+        XCTAssertFalse(rig.texts.joined().contains("X"))
+        XCTAssertFalse(rig.events.contains { $0.stream == .typedText && $0.windowTitle != .known("notes.txt") })
+    }
+
+    // MARK: Erased and sent text
+
+    func testErasedTextIsNotRecordedAndSentTextIs() throws {
+        typealias Case = (name: String, end: (CaptureRig, FakeField) -> Void, texts: [String])
+        let cases: [Case] = [
+            ("select all and delete", { rig, field in
+                rig.key(field, "hunter2", flags: .maskCommand)
+                rig.key(field, "")
+            }, []),
+            ("delete the line", { $0.key($1, "", flags: .maskCommand) }, []),
+            ("cut from the menu", { rig, field in rig.tap.post(.leftMouseDown); rig.set(field, "") }, []),
+            ("delete after a Return", { rig, field in
+                rig.key(field, "hunter2", isReturn: true)
+                rig.key(field, "")
+            }, []),
+            ("replace all with a new line", { rig, field in
+                rig.key(field, "hunter2", flags: .maskCommand)
+                rig.key(field, "\n", isReturn: true)
+            }, []),
+            ("line break", { $0.key($1, "", flags: .maskShift, isReturn: true) }, []),
+            ("Return", { $0.key($1, "", isReturn: true) }, ["hunter2"]),
+        ]
+        for item in cases {
+            let field = FakeField(1)
+            let rig = try CaptureRig(home: makeTempDir(), field: field)
+            rig.type("hunter2", in: field)
+            item.end(rig, field)
+            rig.advance(3)
+            XCTAssertEqual(rig.texts, item.texts, item.name)
+        }
+    }
+
+    func testTextThatMayHaveBeenErasedSinceTheLastLookIsNotRecorded() throws {
+        typealias Case = (name: String, press: (CaptureRig) -> Void, texts: [String])
+        let cases: [Case] = [
+            ("select all and delete", { $0.tap.post(.keyDown, flags: .maskCommand); $0.tap.post(.keyDown) }, []),
+            ("cut", { $0.tap.post(.keyDown, flags: .maskCommand) }, []),
+            ("Return", { $0.tap.post(.keyDown, isReturn: true) }, ["hunter2"]),
+        ]
+        for item in cases {
+            let field = FakeField(1)
+            let rig = try CaptureRig(home: makeTempDir(), field: field)
+            rig.type("hunter2", in: field)
+            // The window closes before anyone could look at the field again.
+            item.press(rig)
+            field.state.withLock { $0.content = nil; $0.title = .unavailable }
+            rig.switchTo(browser)
+            XCTAssertEqual(rig.texts, item.texts, item.name)
+            let dropped: [String: JSONValue] = item.texts.isEmpty ? ["text_unverified": .number(1)] : [:]
+            XCTAssertEqual(rig.service.status()["dropped"], .object(dropped), item.name)
+        }
+    }
+
+    func testAMessageSentRightAfterAPasteKeepsItsTypedPart() throws {
+        let field = FakeField(1)
+        let rig = try CaptureRig(home: makeTempDir(), field: field)
+        rig.type("see ", in: field)
+        rig.key(field, "see LINK", flags: .maskCommand)
+        // The app has already sent the message when the key signal is handled.
+        field.state.withLock { $0.content?.value = "" }
+        rig.key(field, "", isReturn: true)
+        XCTAssertEqual(rig.texts, ["see "])
+    }
+
+    // MARK: Text the app writes
+
+    func testTextTheAppWritesAfterAKeyIsNotTyped() throws {
+        typealias Case = (name: String, act: (CaptureRig, FakeField) -> Void, texts: [String])
+        let cases: [Case] = [
+            ("terminal output", { rig, field in
+                rig.type("cat .env", in: field)
+                rig.key(field, "cat .env\nTOKEN=abc\n$ ", isReturn: true)
+            }, ["cat .env"]),
+            ("completion", { rig, field in
+                rig.type("Dear M", in: field)
+                rig.key(field, "Dear Morgan, thank you for your letter")
+            }, ["Dear M"]),
+            ("recalled message", { rig, field in
+                rig.type("ok", in: field)
+                rig.key(field, "an older message")
+            }, []),
+            ("a second part of the output", { rig, field in
+                rig.type("ls", in: field)
+                rig.tap.post(.keyDown); rig.tap.post(.keyDown); rig.tap.post(.keyDown)
+                rig.set(field, "ls and a lot more")
+                rig.set(field, "ls and a lot more!")
+            }, ["ls"]),
+            ("long after an arrow key", { rig, field in
+                rig.type("a", in: field)
+                rig.key(field, "a")
+                rig.advance(1)
+                rig.set(field, "ab")
+            }, ["a"]),
+            ("draft put back after sending", { rig, field in
+                rig.type("sent", in: field)
+                rig.key(field, "", isReturn: true)
+                rig.set(field, "draft ")
+                rig.type("x", in: field)
+            }, ["sent", "x"]),
+        ]
+        for item in cases {
+            let field = FakeField(1)
+            let rig = try CaptureRig(home: makeTempDir(), field: field)
+            item.act(rig, field)
+            rig.advance(3)
+            XCTAssertEqual(rig.texts, item.texts, item.name)
+        }
+    }
+
+    func testComposedTextIsTypedHoweverItIsCommitted() throws {
+        func open(_ at: Int, _ length: Int = 1) -> FieldContent.Composition { .marked(NSRange(location: at, length: length)) }
+        typealias Case = (name: String, act: (CaptureRig, FakeField) -> Void, texts: [String])
+        let cases: [Case] = [
+            ("syllable that splits", { rig, field in
+                rig.key(field, "ㄱ", open(0)); rig.key(field, "가", open(0)); rig.key(field, "간", open(0))
+                rig.key(field, "가나", open(1)); rig.key(field, "가나 ")
+            }, ["가나 "]),
+            ("two notifications for one key", { rig, field in
+                rig.key(field, "안", open(0))
+                rig.key(field, "안")
+                rig.set(field, "안ㄴ", open(1))
+                rig.key(field, "안녕", open(1)); rig.key(field, "안녕!")
+            }, ["안녕!"]),
+            ("commit by clicking elsewhere", { rig, field in
+                rig.key(field, "하", open(0))
+                rig.tap.post(.leftMouseDown)
+                rig.set(field, "하")
+            }, ["하"]),
+            ("kana and back from kanji", { rig, field in
+                for step in ["ｎ", "に", "にｈ", "にほ", "にほｎ", "にほん"] {
+                    rig.key(field, step, open(0, step.count))
+                }
+                rig.key(field, "日本", open(0, 2)); rig.key(field, "にほん", open(0, 3)); rig.key(field, "日本", open(0, 2))
+                rig.key(field, "日本", isReturn: true)
+            }, ["日本"]),
+            ("pinyin with spaces", { rig, field in
+                rig.key(field, "n", open(0)); rig.key(field, "ni", open(0, 2)); rig.key(field, "ni h", open(0, 4))
+                rig.key(field, "ni ha", open(0, 5)); rig.key(field, "ni hao", open(0, 6)); rig.key(field, "你好")
+            }, ["你好"]),
+            ("prediction taken over", { rig, field in
+                rig.key(field, "meeting", open(1, 6)); rig.key(field, "meeting", open(2, 5))
+                rig.key(field, "meeting ")
+            }, ["me\n "]),
+            ("syllable that splits in an app that hides composition", { rig, field in
+                rig.key(field, "ㄱ", .unknown); rig.key(field, "가", .unknown); rig.key(field, "간", .unknown)
+                rig.key(field, "가나", .unknown)
+                rig.switchTo(browser)
+            }, ["가나"]),
+        ]
+        for item in cases {
+            let field = FakeField(1)
+            let rig = try CaptureRig(home: makeTempDir(), field: field)
+            item.act(rig, field)
+            rig.advance(3)
+            XCTAssertEqual(rig.texts, item.texts, item.name)
+        }
+    }
+
+    func testASyllableComposedDuringAPauseIsNotRecordedAfterIt() throws {
+        let field = FakeField(1)
+        let rig = try CaptureRig(home: makeTempDir(), field: field)
+        try rig.service.pause(for: 900)
+        rig.set(field, "비", .marked(NSRange(location: 0, length: 1)))
+        rig.advance(900)
+        rig.key(field, "비ㄱ", .marked(NSRange(location: 1, length: 1)))
+        rig.key(field, "비가", .marked(NSRange(location: 1, length: 1)))
+        rig.key(field, "비가!")
+        rig.advance(2)
+        XCTAssertEqual(rig.texts, ["가!"])
+    }
+
+    func testAKeyForTheNextFieldLeavesNoTime() throws {
+        let field = FakeField(1)
+        let rig = try CaptureRig(home: makeTempDir(), field: field)
+        let started = rig.clock.withLock { $0 }
+        rig.type("casey", in: field)
+        // Tab and the first keys of a password arrive before the app reports the new focus.
+        for _ in 0..<3 { rig.elapse(0.1); rig.tap.post(.keyDown) }
+        rig.desk.state.withLock { $0.fields[101] = FakeField(2, role: "AXTextField", subrole: "AXSecureTextField") }
+        rig.change(.focus)
+        guard case .typedText("casey", _, let ended)? = rig.events.last?.content else { return XCTFail("no text event") }
+        XCTAssertEqual(ended, started)
+    }
+
     func testAKeyPressInAProtectedFieldEndsInTheCallback() {
         let received = Locked<[InputSignal]>([])
         let queue = DispatchQueue(label: "test.tap")
         let tap = InputTap(port: FakeTapPort(), queue: queue) { signal, _ in received.withLock { $0.append(signal) } }
         tap.share(InputFocus(field: nil))
-        tap.handle(.keyDown, flags: [], at: .zero)
+        tap.handle(.keyDown, TapInput())
         tap.share(InputFocus(field: 4))
-        tap.handle(.keyDown, flags: [], at: .zero)
+        tap.handle(.keyDown, TapInput())
         queue.sync {}
         XCTAssertEqual(received.withLock { $0 }, [.key(field: 4)])
     }

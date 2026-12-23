@@ -11,7 +11,8 @@ extension CaptureService {
         self.init(environment: Environment(
             policy: { Policy.load(path: policyPath) },
             hasPermission: SystemCapturePermissions.granted,
-            isDriven: { cua.lease.status() != .null }
+            isDriven: { cua.lease.status() != .null },
+            leases: { cua.lease.grants }
         ), control: CaptureControl(home: home), desk: SystemCaptureDesk(), clipboard: SystemCaptureClipboard(),
                   tapPort: SystemInputTapPort(), decisions: decisions, sink: sink, screen: screen)
     }
@@ -52,15 +53,21 @@ enum WindowHit {
                   let bounds = window[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
             return frame.contains(point)
-        }?[kCGWindowOwnerPID as String] as? Int32
+        }.flatMap(pid)
     }
+
+    static func pid(of window: [String: Any]) -> Int32? { window[kCGWindowOwnerPID as String] as? Int32 }
 }
 
 /// Reads one attribute. Unlike the tree reader, a failed read is not "no value": a field whose
 /// role or label cannot be read may be a password field.
 private enum AXAttribute {
     case value(CFTypeRef), absent, failed
+    /// An app that hangs must not stall the capture queue. The limit is set on each element, because
+    /// setting it for the whole process would also shorten the Helper's own screen actions.
+    static let messagingTimeout: Float = 0.25
     static func read(_ element: AXUIElement, _ name: String) -> AXAttribute {
+        AXUIElementSetMessagingTimeout(element, messagingTimeout)
         var value: CFTypeRef?
         switch AXUIElementCopyAttributeValue(element, name as CFString, &value) {
         case .success: return value.map(AXAttribute.value) ?? .absent
@@ -72,18 +79,26 @@ private enum AXAttribute {
         guard case .value(let value) = read(element, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return (value as! AXUIElement)
     }
+    static func title(ofWindow window: AXUIElement?) -> CaptureTitle {
+        guard let window, case .value(let value) = read(window, kAXTitleAttribute),
+              let title = value as? String else { return .unavailable }
+        return .known(title)
+    }
 }
 
 final class SystemCaptureField: CaptureFieldSource, @unchecked Sendable {
     let id: Int
     let element: AXUIElement
+    private let application: AXUIElement
     private let usesInputMethod: @Sendable () -> Bool
-    // An element does not move between documents, so its site is read once.
-    private lazy var site: CaptureSite = Self.site(of: element)
+    // An element does not move between documents, so its site is read once. Used only on the capture queue.
+    private var knownSite: CaptureSite?
 
-    init(id: Int, element: AXUIElement, usesInputMethod: @escaping @Sendable () -> Bool) {
-        self.id = id; self.element = element; self.usesInputMethod = usesInputMethod
+    init(id: Int, element: AXUIElement, application: AXUIElement, usesInputMethod: @escaping @Sendable () -> Bool) {
+        self.id = id; self.element = element; self.application = application; self.usesInputMethod = usesInputMethod
     }
+
+    func title() -> CaptureTitle { AXAttribute.title(ofWindow: AXAttribute.element(element, kAXWindowAttribute)) }
 
     func metadata() -> FieldMetadata? {
         func texts(_ names: [String]) -> [String]? {
@@ -107,12 +122,20 @@ final class SystemCaptureField: CaptureFieldSource, @unchecked Sendable {
         case .value(let value):
             guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
             for name in [kAXValueAttribute, kAXTitleAttribute] {
-                if case .value(let text) = AXAttribute.read(value as! AXUIElement, name), let text = text as? String {
-                    labels.append(text)
+                switch AXAttribute.read(value as! AXUIElement, name) {
+                case .value(let text): if let text = text as? String { labels.append(text) }
+                case .absent: break
+                case .failed: return nil
                 }
             }
         }
-        return FieldMetadata(role: role, subrole: subrole.first, labels: labels, identifiers: identifiers, site: site)
+        if knownSite == nil {
+            // A read that failed once may work the next time.
+            let found = readSite()
+            if found != .unknown { knownSite = found }
+        }
+        return FieldMetadata(role: role, subrole: subrole.first, labels: labels, identifiers: identifiers,
+                             site: knownSite ?? .unknown)
     }
 
     func content() -> FieldContent? {
@@ -141,15 +164,18 @@ final class SystemCaptureField: CaptureFieldSource, @unchecked Sendable {
         }
     }
 
-    private static func site(of element: AXUIElement) -> CaptureSite {
+    /// Stops at the window and never asks the application for its role: that question alone turns on
+    /// accessibility in Chromium browsers.
+    private func readSite() -> CaptureSite {
         var current = element
         for _ in 0..<100 {
+            if CFEqual(current, application) { return .notWeb }
             guard case .value(let role) = AXAttribute.read(current, kAXRoleAttribute) else { return .unknown }
             if role as? String == "AXWebArea" {
                 guard case .value(let value) = AXAttribute.read(current, kAXURLAttribute), let url = value as? URL else { return .unknown }
-                return site(of: url)
+                return Self.site(of: url)
             }
-            if role as? String == kAXApplicationRole { return .notWeb }
+            if role as? String == kAXWindowRole { return .notWeb }
             guard let parent = AXAttribute.element(current, kAXParentAttribute) else { return .unknown }
             current = parent
         }
@@ -160,6 +186,9 @@ final class SystemCaptureField: CaptureFieldSource, @unchecked Sendable {
         switch url.scheme?.lowercased() {
         case "http", "https": return url.host.map { .host($0.lowercased()) } ?? .unknown
         case nil, "about", "data", "blob", "javascript": return .unknown
+        // A browser's own pages and its extensions, which may be a password manager: no rule could name them.
+        case "chrome", "edge": return .unknown
+        case let scheme? where scheme.hasSuffix("extension"): return .unknown
         default: return .notWeb // An app's own bundled pages, as in Electron.
         }
     }
@@ -169,7 +198,6 @@ final class SystemCaptureField: CaptureFieldSource, @unchecked Sendable {
 /// Accessibility notifications. It sets no attribute on any app: turning on an app's accessibility
 /// mode makes Chromium apps repeat typed letters.
 final class SystemCaptureDesk: CaptureDesk, @unchecked Sendable {
-    private static let messagingTimeout: Float = 0.25
     private let changed = Locked<(@Sendable (DeskChange, Date) -> Void)?>(nil)
     private let usesInputMethod = Locked(true)
     private var observers: [(NotificationCenter, any NSObjectProtocol)] = []
@@ -220,7 +248,8 @@ final class SystemCaptureDesk: CaptureDesk, @unchecked Sendable {
 
     private func application(_ app: CaptureApp) -> AXUIElement {
         let element = AXUIElementCreateApplication(app.pid)
-        AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
+        // Also for the notifications added on it, which are no attribute reads.
+        AXUIElementSetMessagingTimeout(element, AXAttribute.messagingTimeout)
         return element
     }
 
@@ -235,24 +264,24 @@ final class SystemCaptureDesk: CaptureDesk, @unchecked Sendable {
     }
 
     func title(of app: CaptureApp) -> CaptureTitle {
-        guard let window = AXAttribute.element(application(app), kAXFocusedWindowAttribute),
-              case .value(let value) = AXAttribute.read(window, kAXTitleAttribute),
-              let title = value as? String else { return .unavailable }
-        return .known(title)
+        AXAttribute.title(ofWindow: AXAttribute.element(application(app), kAXFocusedWindowAttribute))
     }
 
     func focusedField(of app: CaptureApp) -> (any CaptureFieldSource)? {
-        guard let element = AXAttribute.element(application(app), kAXFocusedUIElementAttribute) else { return nil }
+        let owner = application(app)
+        guard let element = AXAttribute.element(owner, kAXFocusedUIElementAttribute),
+              !CFEqual(element, owner) else { return nil }
         if let lastField, CFEqual(lastField.element, element) { return lastField }
-        AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
-        let field = SystemCaptureField(id: number(), element: element) { [usesInputMethod] in usesInputMethod.withLock { $0 } }
+        let field = SystemCaptureField(id: number(), element: element, application: owner) { [usesInputMethod] in usesInputMethod.withLock { $0 } }
         lastField = field
         return field
     }
 
-    func app(at point: CGPoint) -> CaptureApp? {
-        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]],
-              let pid = WindowHit.owner(at: point, in: windows) else { return nil }
+    func app(at point: CGPoint, window: UInt32) -> CaptureApp? {
+        let list: CGWindowListOption = window == 0 ? [.optionOnScreenOnly] : [.optionIncludingWindow]
+        guard let windows = CGWindowListCopyWindowInfo(list, window) as? [[String: Any]],
+              let pid = window == 0 ? WindowHit.owner(at: point, in: windows) : windows.first.flatMap(WindowHit.pid)
+        else { return nil }
         return NSRunningApplication(processIdentifier: pid).map(Self.describe)
     }
 

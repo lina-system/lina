@@ -9,7 +9,11 @@ final class FakeField: CaptureFieldSource {
     struct State {
         var metadata: FieldMetadata?
         var content: FieldContent?
+        var title = CaptureTitle.known("notes.txt")
+        var titleReads = 0
         var contentReads = 0
+        /// The title the window gets while the content is being read.
+        var renamedByRead: CaptureTitle?
     }
     let id: Int
     let state: Locked<State>
@@ -19,8 +23,15 @@ final class FakeField: CaptureFieldSource {
         state = Locked(State(metadata: FieldMetadata(role: role, subrole: subrole, labels: labels, site: site),
                              content: FieldContent(value: value, composition: .none)))
     }
+    func title() -> CaptureTitle { state.withLock { $0.titleReads += 1; return $0.title } }
     func metadata() -> FieldMetadata? { state.withLock { $0.metadata } }
-    func content() -> FieldContent? { state.withLock { $0.contentReads += 1; return $0.content } }
+    func content() -> FieldContent? {
+        state.withLock {
+            $0.contentReads += 1
+            if let title = $0.renamedByRead { $0.title = title }
+            return $0.content
+        }
+    }
     var contentReads: Int { state.withLock { $0.contentReads } }
 }
 
@@ -30,6 +41,7 @@ final class FakeDesk: CaptureDesk {
         var windows: [Int32: (id: Int, title: CaptureTitle)] = [101: (1, .known("notes.txt")), 102: (2, .known("Home"))]
         var fields: [Int32: FakeField] = [:]
         var underPointer: CaptureApp?
+        var windowOwners: [UInt32: CaptureApp] = [:]
         var secureInput = false
         var titleReads = 0
         var changed: (@Sendable (DeskChange, Date) -> Void)?
@@ -43,7 +55,9 @@ final class FakeDesk: CaptureDesk {
         state.withLock { $0.titleReads += 1; return $0.windows[app.pid]?.title ?? .unavailable }
     }
     func focusedField(of app: CaptureApp) -> (any CaptureFieldSource)? { state.withLock { $0.fields[app.pid] } }
-    func app(at point: CGPoint) -> CaptureApp? { state.withLock { $0.underPointer } }
+    func app(at point: CGPoint, window: UInt32) -> CaptureApp? {
+        state.withLock { window == 0 ? $0.underPointer : $0.windowOwners[window] }
+    }
     func secureInputActive() -> Bool { state.withLock { $0.secureInput } }
     func watch(_ app: CaptureApp?, field: (any CaptureFieldSource)?) {}
 }
@@ -61,19 +75,20 @@ final class FakeClipboard: CaptureClipboard {
 
 final class FakeTapPort: InputTapPort {
     struct State {
-        var handle: (@Sendable (CGEventType, CGEventFlags, CGPoint) -> Void)?
+        var handle: (@Sendable (CGEventType, TapInput) -> Void)?
         var enabled = false
         var installs = 0
     }
     let state = Locked(State())
-    func install(_ handle: @escaping @Sendable (CGEventType, CGEventFlags, CGPoint) -> Void) -> Bool {
+    func install(_ handle: @escaping @Sendable (CGEventType, TapInput) -> Void) -> Bool {
         state.withLock { $0.handle = handle; $0.enabled = true; $0.installs += 1 }
         return true
     }
+    func isEnabled() -> Bool { state.withLock { $0.enabled } }
     func enable() { state.withLock { $0.enabled = true } }
     func remove() { state.withLock { $0.handle = nil; $0.enabled = false } }
-    func post(_ type: CGEventType, flags: CGEventFlags = [], at point: CGPoint = .zero) {
-        state.withLock { $0.handle }?(type, flags, point)
+    func post(_ type: CGEventType, flags: CGEventFlags = [], isReturn: Bool = false, at point: CGPoint = .zero, window: UInt32 = 0) {
+        state.withLock { $0.handle }?(type, TapInput(flags: flags, isReturn: isReturn, point: point, window: window))
     }
 }
 
@@ -115,15 +130,17 @@ final class CaptureRig {
     let policy = Locked(CaptureRig.granted)
     let missing = Locked<Set<String>>([])
     let driven = Locked(false)
+    let leases = Locked(0)
     let service: CaptureService
 
     init(home: URL, field: FakeField? = nil, on: [CaptureStream] = CaptureStream.allCases,
          connected: Bool = true, configure: (CaptureRig) -> Void = { _ in }) throws {
-        let clock = clock, policy = policy, missing = missing, driven = driven
+        let clock = clock, policy = policy, missing = missing, driven = driven, leases = leases
         service = CaptureService(environment: .init(
             policy: { policy.withLock { $0 } },
             hasPermission: { name in missing.withLock { !$0.contains(name) } },
             isDriven: { driven.withLock { $0 } },
+            leases: { leases.withLock { $0 } },
             now: { clock.withLock { $0 } },
             uptime: { clock.withLock { $0.timeIntervalSince1970 } }
         ), control: CaptureControl(home: home.path), desk: desk, clipboard: clipboard, tapPort: tap,
@@ -158,8 +175,9 @@ final class CaptureRig {
         change(.value(field: field.id))
     }
     /// One key press, then the value the field shows after it.
-    func key(_ field: FakeField, _ value: String, _ composition: FieldContent.Composition = .none, flags: CGEventFlags = []) {
-        tap.post(.keyDown, flags: flags)
+    func key(_ field: FakeField, _ value: String, _ composition: FieldContent.Composition = .none, flags: CGEventFlags = [],
+             isReturn: Bool = false) {
+        tap.post(.keyDown, flags: flags, isReturn: isReturn)
         service.queue.sync {}
         set(field, value, composition)
     }
@@ -172,7 +190,14 @@ final class CaptureRig {
         clock.withLock { $0 += seconds }
         tick()
     }
+    /// Time passes and the next tick has not come yet.
+    func elapse(_ seconds: TimeInterval) { clock.withLock { $0 += seconds } }
     func tick() { service.queue.sync { service.tick() } }
+    /// The window gets another title while the field keeps the focus. No notification says so.
+    func rename(_ field: FakeField, _ title: String) {
+        field.state.withLock { $0.title = .known(title) }
+        desk.state.withLock { $0.windows[editor.pid]?.title = .known(title) }
+    }
     func switchTo(_ app: CaptureApp) {
         desk.state.withLock { $0.front = app }
         change(.app(app))

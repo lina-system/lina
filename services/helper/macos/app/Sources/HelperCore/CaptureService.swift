@@ -3,6 +3,8 @@ import Foundation
 /// One focused text element. The same element keeps its `id` while it stays focused.
 protocol CaptureFieldSource: Sendable {
     var id: Int { get }
+    /// The title its window has right now. An app can change it while the field keeps the focus.
+    func title() -> CaptureTitle
     /// Nil when any part of it could not be read.
     func metadata() -> FieldMetadata?
     func content() -> FieldContent?
@@ -22,8 +24,8 @@ protocol CaptureDesk: AnyObject, Sendable {
     func focusedWindow(of app: CaptureApp) -> Int?
     func title(of app: CaptureApp) -> CaptureTitle
     func focusedField(of app: CaptureApp) -> (any CaptureFieldSource)?
-    /// The owner of the topmost window at a screen point.
-    func app(at point: CGPoint) -> CaptureApp?
+    /// The owner of the clicked window, or of the topmost one at that point when its number is 0.
+    func app(at point: CGPoint, window: UInt32) -> CaptureApp?
     func secureInputActive() -> Bool
     func watch(_ app: CaptureApp?, field: (any CaptureFieldSource)?)
 }
@@ -57,23 +59,40 @@ public final class CaptureService: @unchecked Sendable {
         var policy: @Sendable () -> Policy
         var hasPermission: @Sendable (String) -> Bool
         var isDriven: @Sendable () -> Bool = { false }
+        /// How often LINA's computer use took the input lease so far.
+        var leases: @Sendable () -> Int = { 0 }
         var now: @Sendable () -> Date = { Date() }
         var uptime: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     }
 
     private struct Live {
-        enum Input { case none, key, other(Date) }
+        enum Input: Equatable { case key, returnKey, other(Date) }
         let source: any CaptureFieldSource
         let app: CaptureApp
         let title: CaptureTitle
         var field: CaptureField
         var tracker: TypedTextTracker
         var composition: FieldContent.Composition
-        var input = Input.none
-        var startedAt: Date?
+        var lastInput = Input.key
+        /// When the keys went down that have not changed the field yet. They never leave the service:
+        /// some may belong to the next field, whose focus the app has not reported yet.
+        var keys: [Date] = []
+        /// The first and the last key that changed the field.
+        var burst: (startedAt: Date, endedAt: Date)?
         var lastKeyAt = Date.distantPast
+        var isOpen: Bool { burst != nil || !keys.isEmpty }
+        /// Whether the text may have changed or been erased since the last look. Return alone sends it.
+        var isUnsettled: Bool {
+            if case .other = lastInput { return true }
+            return keys.count > (lastInput == .returnKey ? 1 : 0)
+        }
     }
-    private enum Reading { case content(CaptureField, FieldContent), gone, refused }
+    private enum Reading {
+        case content(CaptureTitle, CaptureField, FieldContent)
+        /// The window has another title than the text was typed under. The field was not looked at.
+        case renamed
+        case gone, refused
+    }
 
     private let environment: Environment
     private let control: CaptureControl
@@ -86,7 +105,7 @@ public final class CaptureService: @unchecked Sendable {
     let delivery = DispatchQueue(label: "app.lina-os.helper.capture.delivery")
     private let counts = Locked<[String: Int]>([:])
     private let pendingEvents = Locked(0)
-    private var tap: InputTap!
+    private(set) var tap: InputTap!
 
     // Accessed only on queue.
     private var timer: DispatchSourceTimer?
@@ -96,6 +115,7 @@ public final class CaptureService: @unchecked Sendable {
     private var window: Int?
     private var live: Live?
     private var clipboardCount: Int?
+    private var leases = 0
     private var lastScreenRead = -TimeInterval.infinity
 
     init(environment: Environment, control: CaptureControl, desk: any CaptureDesk, clipboard: any CaptureClipboard,
@@ -116,7 +136,7 @@ public final class CaptureService: @unchecked Sendable {
             guard !running else { return }
             running = true
             desk.start { [weak self] change, at in
-                self?.queue.async { self?.changed(change, at: at) }
+                self?.queue.async { [weak self] in self?.changed(change, at: at) }
             }
             app = desk.frontmost()
             reconcile()
@@ -202,8 +222,11 @@ public final class CaptureService: @unchecked Sendable {
     /// Starts and stops collection to match the current grants, switches, pause and permissions.
     private func reconcile() {
         guard running else { return }
+        // A lease that came and went since the last check hides what happened then, like any other.
+        let leases = environment.leases(), interrupted = leases != self.leases
+        self.leases = leases
         let next = Set(CaptureStream.allCases.filter { state(of: $0) == .on })
-        let started = next.subtracting(active), stopped = active.subtracting(next)
+        let started = next.subtracting(interrupted ? [] : active), stopped = active.subtracting(interrupted ? [] : next)
         active = next
         tap.setInstalled(next.contains(.typedText) || next.contains(.clicks))
         if stopped.contains(.typedText) { dropLive() }
@@ -220,6 +243,8 @@ public final class CaptureService: @unchecked Sendable {
         guard running else { return }
         switch change {
         case .app(let next):
+            // A pause or lease may have ended since the last tick, and what was copied in it stays out.
+            reconcile()
             guard next.pid != app?.pid else { return focusMoved(at: at) }
             // A copy made just before the switch belongs to the app it was made in.
             pollClipboard(at: at)
@@ -230,7 +255,9 @@ public final class CaptureService: @unchecked Sendable {
             emitWindow(.appSwitch, at: at)
             attachField()
             watch()
-        case .focus: focusMoved(at: at)
+        case .focus:
+            reconcile()
+            focusMoved(at: at)
         case .value(let field):
             guard live?.source.id == field else { return }
             syncField()
@@ -245,7 +272,7 @@ public final class CaptureService: @unchecked Sendable {
         if windowChanged || field?.id != live?.source.id {
             finishBurst(leaving: true)
             dropLive()
-        }
+        } else { followTitle() }
         if windowChanged {
             window = nextWindow
             emitWindow(.windowFocus, at: at)
@@ -268,9 +295,9 @@ public final class CaptureService: @unchecked Sendable {
 
     private func attachField() {
         defer { shareFocus() }
-        guard active.contains(.typedText), let app, let title = permittedTitle(.stream(.typedText), app),
-              case .known = title, let source = desk.focusedField(of: app),
-              case .content(let field, let content) = read(source, app: app, title: title) else { return }
+        guard active.contains(.typedText), let app, allows(.stream(.typedText), .beforeRead, app, .notRead),
+              let source = desk.focusedField(of: app),
+              case .content(let title, let field, let content) = read(source, app: app) else { return }
         live = Live(source: source, app: app, title: title, field: field,
                     tracker: TypedTextTracker(content), composition: content.composition)
     }
@@ -289,84 +316,137 @@ public final class CaptureService: @unchecked Sendable {
         desk.watch(watched ? app : nil, field: live?.source)
     }
 
-    private func read(_ source: any CaptureFieldSource, app: CaptureApp, title: CaptureTitle) -> Reading {
-        guard state(of: .typedText) == .on, !desk.secureInputActive() else { return .refused }
+    private var mayReadText: Bool {
+        state(of: .typedText) == .on && environment.leases() == leases && !desk.secureInputActive()
+    }
+
+    /// Decides on the title the window has now, before anything else of the field is read.
+    /// `expected` is the title that stood when the text in it was typed.
+    private func read(_ source: any CaptureFieldSource, app: CaptureApp, expected: CaptureTitle? = nil) -> Reading {
+        guard mayReadText, allows(.stream(.typedText), .beforeRead, app, .notRead) else { return .refused }
+        let title = source.title()
+        guard case .known = title else { return .gone }
+        if let expected, title != expected { return .renamed }
+        guard allows(.stream(.typedText), .beforeRead, app, title) else { return .refused }
         guard let metadata = source.metadata() else { return .gone }
         guard case .eligible(let field) = metadata.kind,
               allows(.stream(.typedText), .beforeRead, app, title, field) else { return .refused }
         guard let content = source.content() else { return .gone }
+        // The content may already belong to a title nobody was asked about.
+        guard source.title() == title else { return .renamed }
         guard content.value.utf16.count <= Self.maximumFieldCharacters else {
             count("field_too_large")
             return .refused
         }
-        return .content(field, content)
+        return .content(title, field, content)
+    }
+
+    /// Settles the burst when the window got another title while the field kept the focus.
+    private func followTitle() {
+        guard let current = live, mayReadText,
+              allows(.stream(.typedText), .beforeRead, current.app, .notRead) else { return }
+        let title = current.source.title()
+        if case .known = title, title != current.title { syncField() }
     }
 
     /// Returns false when the field could not be read again.
     @discardableResult
     private func syncField() -> Bool {
         guard var current = live else { return false }
-        switch read(current.source, app: current.app, title: current.title) {
+        switch read(current.source, app: current.app, expected: current.title) {
         case .refused:
             dropLive()
             return false
         case .gone: return false
-        case .content(let field, let content):
+        case .renamed:
+            endBurst(readAgain: false)
+            dropLive()
+            attachField()
+            return false
+        case .content(_, let field, let content):
             current.field = field
             current.composition = content.composition
-            let finished = current.tracker.takeText(clearedBy: content)
-            var origin = TypedTextTracker.Origin.other
-            if case .key = current.input { origin = .typed }
-            let changed = current.tracker.update(content, origin: origin)
+            // Only Return sends. A field emptied in any other way was erased.
+            let sent = current.lastInput == .returnKey && content.value.isEmpty ? current.tracker.takeSentText() : nil
+            var keys = current.keys.count
+            if case .other = current.lastInput { keys = 0 }
+            let change = current.tracker.update(content, keys: keys)
+            if let used = change.keys, let first = current.keys.first {
+                let last = current.keys[max(1, used) - 1]
+                current.burst = (current.burst?.startedAt ?? first, last)
+                current.keys.removeFirst(used)
+            } else if change.keys == nil, change.committed {
+                // The app wrote this, so these keys vouch for nothing that follows either.
+                current.keys = []
+            }
             live = current
-            if let finished { deliverText(finished) }
-            if changed, origin == .typed { requestScreenRead(app: current.app, title: current.title) }
+            if let sent {
+                live?.lastInput = .key
+                deliverText(sent)
+            }
+            if change.committed, change.keys != nil { requestScreenRead(app: current.app, title: current.title) }
             return true
         }
     }
 
     private func finishBurst(leaving: Bool) {
-        guard live?.startedAt != nil else { return }
+        guard live?.isOpen == true else { return }
         let readAgain = syncField()
-        guard var current = live, current.startedAt != nil else { return }
+        guard let current = live, current.isOpen else { return }
         // Leaving a field commits what is being composed, so only then can an app that does not
         // report composition be trusted to hold finished text.
-        if !leaving, current.composition != .none { return }
-        if leaving, !readAgain, current.composition == .unknown {
-            count("composition_unverified")
+        if !leaving, current.composition != .none || !readAgain { return }
+        endBurst(readAgain: readAgain)
+    }
+
+    /// Hands over the finished text. Without a last look at the field it is the text of the look
+    /// before, unless input since then may have changed or erased it, or it may be unfinished.
+    private func endBurst(readAgain: Bool) {
+        guard var current = live, current.isOpen else { return }
+        if !readAgain, current.composition == .unknown || current.isUnsettled {
+            count("text_unverified")
             return
         }
         let text = current.tracker.takeText()
-        current.input = .none
+        current.keys = []
+        current.lastInput = .key
         live = current
-        if let text { deliverText(text) } else { live?.startedAt = nil }
+        if let text { deliverText(text) } else { live?.burst = nil }
     }
 
     private func deliverText(_ text: String) {
-        guard let current = live else { return }
-        live?.startedAt = nil
-        deliver(.typedText(text: text, field: current.field, endedAt: current.lastKeyAt),
-                at: current.startedAt ?? current.lastKeyAt, app: current.app, title: current.title)
+        guard let current = live, let burst = current.burst else { return }
+        live?.burst = nil
+        deliver(.typedText(text: text, field: current.field, endedAt: burst.endedAt),
+                at: burst.startedAt, app: current.app, title: current.title, source: current.source)
     }
 
     private func receive(_ signal: InputSignal, at: Date) {
         guard running else { return }
         switch signal {
-        case .key(let field):
-            guard live?.source.id == field else { return }
-            // Settle what a shortcut just before this key changed, so a paste is not typed text.
-            if case .other? = live?.input { syncField() }
-            live?.input = .key
-            live?.lastKeyAt = at
-            if live?.startedAt == nil { live?.startedAt = at }
+        case .key(let field): pressed(.key, field: field, at: at)
+        case .returnKey(let field): pressed(.returnKey, field: field, at: at)
         case .otherInput(let field):
             guard live?.source.id == field else { return }
-            live?.input = .other(at)
-        case .click(let point):
-            guard state(of: .clicks) == .on, let app = desk.app(at: point),
+            // Settle the keys before it: the last letter before a switch by shortcut was still typed.
+            if live?.keys.isEmpty == false, syncField() { live?.keys = [] }
+            live?.lastInput = .other(at)
+        case .click(let point, let window):
+            guard state(of: .clicks) == .on, let app = desk.app(at: point, window: window),
                   allows(.stream(.clicks), .beforeRead, app, .unavailable) else { return }
             deliver(.click, at: at, app: app, title: .unavailable)
         }
+    }
+
+    private func pressed(_ input: Live.Input, field: Int, at: Date) {
+        guard live?.source.id == field else { return }
+        // Settle what came before this key: a paste, a sent message, or another title. Not before
+        // Return: the field may be empty by now, and only with Return noted does that mean "sent".
+        if input == .returnKey || live?.lastInput == .key { followTitle() } else { syncField() }
+        guard live?.source.id == field else { return }
+        live?.lastInput = input
+        live?.lastKeyAt = at
+        live?.keys.append(at)
     }
 
     // MARK: Clock
@@ -374,20 +454,29 @@ public final class CaptureService: @unchecked Sendable {
     func tick() {
         guard running else { return }
         reconcile()
-        let now = environment.now()
-        if case .other(let at)? = live?.input, now.timeIntervalSince(at) >= Self.tickInterval {
-            syncField()
-            live?.input = .none
-        }
-        if let current = live, current.startedAt != nil, now.timeIntervalSince(current.lastKeyAt) >= Self.burstPause {
+        tap.check()
+        let now = environment.now(), settled = now.addingTimeInterval(-Self.tickInterval)
+        followTitle()
+        settleInput(before: settled)
+        if let current = live, current.isOpen, now.timeIntervalSince(current.lastKeyAt) >= Self.burstPause {
             finishBurst(leaving: false)
         }
         if active.contains(.typedText), live == nil { attachField(); watch() }
         pollClipboard(at: now)
     }
 
+    /// A shortcut or key that changed nothing by now does not explain what the app writes later.
+    private func settleInput(before: Date) {
+        guard let current = live else { return }
+        var otherIsOld = false
+        if case .other(let at) = current.lastInput { otherIsOld = at <= before }
+        guard otherIsOld || current.keys.contains(where: { $0 <= before }), syncField() else { return }
+        live?.keys.removeAll { $0 <= before }
+        if otherIsOld { live?.lastInput = .key }
+    }
+
     private func pollClipboard(at: Date) {
-        guard state(of: .clipboard) == .on, let last = clipboardCount else { return }
+        guard active.contains(.clipboard), state(of: .clipboard) == .on, let last = clipboardCount else { return }
         let current = clipboard.changeCount
         guard current != last else { return }
         clipboardCount = current
@@ -434,7 +523,8 @@ public final class CaptureService: @unchecked Sendable {
         return allows(purpose, .beforeRead, app, title) ? title : nil
     }
 
-    private func deliver(_ content: CaptureEvent.Content, at: Date, app: CaptureApp, title: CaptureTitle) {
+    private func deliver(_ content: CaptureEvent.Content, at: Date, app: CaptureApp, title: CaptureTitle,
+                         source: (any CaptureFieldSource)? = nil) {
         guard let sink else { return }
         guard pendingEvents.withLock({ pending in
             guard pending < Self.maximumPendingEvents else { return false }
@@ -455,6 +545,9 @@ public final class CaptureService: @unchecked Sendable {
             // Decided last, right before the hand-over: a pause or rule may have come meanwhile.
             guard [.on, .drivenByLINA].contains(state(of: event.stream)),
                   allows(.stream(event.stream), .beforeHandOver, app, title, field) else { return }
+            // The window of typed text may have another title by now. A rule against that one counts too.
+            if let current = source?.title(), case .known = current, current != title,
+               !allows(.stream(event.stream), .beforeHandOver, app, current, field) { return }
             do { try sink.accept(event) } catch { count("delivery_failed") }
         }
     }

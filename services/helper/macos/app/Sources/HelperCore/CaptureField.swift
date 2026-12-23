@@ -23,18 +23,42 @@ struct FieldMetadata: Equatable, Sendable {
         return .eligible(CaptureField(role: role, name: names.first, site: site))
     }
 
-    private static let protectedWords = #"(?:^|[^a-z])(?:pass(?:word|wd|code|phrase)?|pwd|pw|pin|otp|totp|cvv2?|cvc2?|csc|iban|bic|swift|ssn|cc|card|credit|debit|payment|billing|expiry|expiration|exp|account ?(?:number|no)|routing|sort ?code|(?:security|verification|one ?time) ?code|secret|api ?key)(?:$|[^a-z])"#
-        + #"|비밀 ?번호|비번|암호|패스워드|인증 ?(?:번호|코드)|보안 ?코드|카드|유효 ?기간|계좌|결제|주민(?:등록)? ?번호"#
+    // English and Korean names, and the word for "password" in five more languages. A field named in
+    // any other language is not recognized. A space also matches where the name is written without it.
+
+    /// Matched as whole words, because they also stand inside ordinary words.
+    private static let protectedWords = [
+        // Passwords and codes
+        "pass", "pwd", "pw", "pin", "otp", "totp", "secret", "api key", "private key",
+        "security code", "verification code", "one time code", "digit code", "recovery code", "backup code",
+        "seed phrase", "recovery phrase",
+        // Cards, accounts and payment
+        "cc", "card", "credit", "debit", "cvv", "cvc", "csc", "payment", "billing",
+        "exp", "expiry", "expiration", "mm / yy", "mm / yyyy",
+        "account number", "account no", "routing", "sort code", "iban", "bic", "swift",
+        // National ID numbers
+        "ssn", "social security",
+    ]
+    /// Matched anywhere, also inside an identifier in one case such as `newpassword`.
+    private static let protectedParts = [
+        "password", "passwd", "passcode", "passphrase",
+        "cardnumber", "cardno", "creditcard", "accountnumber", "accountno", "apikey",
+        "비밀 번호", "비번", "암호", "패스워드", "핀 번호", "인증 번호", "인증 코드", "일회용 번호", "일회용 코드", "보안 코드",
+        "카드", "유효 기간", "계좌", "결제", "주민 번호", "주민 등록 번호", "외국인 등록 번호",
+        "passwort", "mot de passe", "contraseña", "パスワード", "密码",
+    ]
+    private static let protectedPattern: String = {
+        func either(_ names: [String]) -> String { names.joined(separator: "|").replacingOccurrences(of: " ", with: " ?") }
+        return "(?:^|[^a-z])(?:\(either(protectedWords)))(?:$|[^a-z])|\(either(protectedParts))"
+    }()
 
     private static func namesProtectedField(_ name: String) -> Bool {
-        // Split `cardNumber`, `card_number` and `cc-number` into words before matching.
-        let words = name
-            .replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression)
-            .replacingOccurrences(of: "[-_.0-9]+", with: " ", options: .regularExpression)
+        // Split `cardNumber`, `CVVCode`, `card_number` and `cc-number` into words before matching.
+        name.precomposedStringWithCanonicalMapping
+            .replacingOccurrences(of: "([a-z])([A-Z])|([A-Z])(?=[A-Z][a-z])", with: "$1$3 $2", options: .regularExpression)
+            .replacingOccurrences(of: "[-_.0-9 ]+", with: " ", options: .regularExpression)
             .lowercased()
-        let joined = ["cardnumber", "cardno", "creditcard", "accountnumber", "accountno", "apikey"]
-        return words.range(of: protectedWords, options: .regularExpression) != nil
-            || joined.contains { words.contains($0) }
+            .range(of: protectedPattern, options: .regularExpression) != nil
     }
 }
 
@@ -59,37 +83,68 @@ struct FieldContent: Equatable, Sendable {
 
 /// Follows which characters of one field the person typed. It keeps the field's current text and
 /// the typed ranges in it, so no history of edits exists at any point.
+///
+/// Keys vouch for text by number only: the composed text they commit, a character each, and one more,
+/// as for a closing bracket or a Hangul syllable that splits in two. The app wrote a longer
+/// insertion, as with a terminal's output or a completion.
 struct TypedTextTracker {
-    enum Origin: Equatable { case typed, other }
+    struct Change: Equatable {
+        /// The committed text is different.
+        var committed = false
+        /// How many of the given keys the change accounts for. Nil when they do not explain it.
+        var keys: Int?
+    }
+    /// Who wrote the text that is still being composed.
+    private enum Composer { case person, app, unknown }
+
     private(set) var characters: [Character]
     private var marked: [Character]
     private var markedAt: Int
+    /// Text that was open before anyone watched the field was typed while nothing may be recorded.
+    private var composer = Composer.unknown
+    /// Keys spent on the open composition. A conversion may lengthen it again, up to this number.
+    private var composedKeys = 0
     private var typed: [Range<Int>] = []
 
     init(_ content: FieldContent) { (characters, marked, markedAt) = content.parts }
 
-    /// Returns whether the committed text changed.
+    /// `keys` is the number of key presses that have not explained a change yet.
     @discardableResult
-    mutating func update(_ content: FieldContent, origin: Origin) -> Bool {
+    mutating func update(_ content: FieldContent, keys: Int) -> Change {
         let next = content.parts
-        let changed = next.committed != characters
-        replace(with: next.committed, origin: origin)
+        let committed = next.committed != characters
+        guard committed || next.marked != marked else {
+            markedAt = next.markedAt
+            return Change()
+        }
+        let used = replace(with: next.committed, keys: keys)
+        let left = keys - (used ?? keys)
+        var composed = 0
+        if next.marked.isEmpty {
+            composedKeys = 0
+        } else if next.marked != marked {
+            // An input method may put spaces between the syllables it composes.
+            let letters = next.marked.filter { !$0.isWhitespace }.count
+            composed = min(left, max(1, letters - composedKeys))
+            composedKeys += composed
+            if letters > composedKeys { composer = .app } else if committed || marked.isEmpty { composer = .person }
+        }
         (marked, markedAt) = (next.marked, next.markedAt)
-        return changed
+        guard let used else { return Change(committed: committed) }
+        // Ending a composition without a commit, as Delete does, also took a key.
+        return Change(committed: committed, keys: committed ? used + composed : max(composed, min(keys, 1)))
     }
 
-    /// Emptying a field in one step, as on sending a message, finishes the text that stood in it.
-    /// The key press that sends also commits the syllable still being composed.
-    mutating func takeText(clearedBy content: FieldContent) -> String? {
-        guard content.value.isEmpty, characters.count + marked.count > 1 else { return nil }
-        if !marked.isEmpty {
-            replace(with: Array(characters[..<markedAt]) + marked + characters[markedAt...], origin: .typed)
-        }
+    /// The text of a message that the Return key just sent, which emptied the field. That key also
+    /// commits the syllable still being composed.
+    mutating func takeSentText() -> String? {
+        if !marked.isEmpty { _ = replace(with: Array(characters[..<markedAt]) + marked + characters[markedAt...], keys: 0) }
         return takeText()
     }
 
-    private mutating func replace(with next: [Character], origin: Origin) {
-        guard next != characters else { return }
+    /// Returns how many keys the change of the committed text needed, or nil when `keys` cannot explain it.
+    private mutating func replace(with next: [Character], keys: Int) -> Int? {
+        guard next != characters else { return 0 }
         let shared = min(characters.count, next.count)
         var prefix = 0
         while prefix < shared, characters[prefix] == next[prefix] { prefix += 1 }
@@ -105,16 +160,24 @@ struct TypedTextTracker {
             if !before.isEmpty { ranges.append(before) }
             if !after.isEmpty { ranges.append(after.lowerBound + shift..<after.upperBound + shift) }
         }
-        // A paste or a click may commit the composed syllable: that part was still typed.
-        let count = origin == .typed ? inserted.count
-            : (!marked.isEmpty && next[inserted].starts(with: marked) ? marked.count : 0)
-        if count > 0 { ranges.append(prefix..<prefix + count) }
+        // The insertion starts with the composed text, or with what the input method turned it into.
+        let commits = !marked.isEmpty && next[inserted].starts(with: marked)
+        let converts = !marked.isEmpty && composer != .app && prefix == markedAt && keys > 0
+        let composed = commits || converts ? min(marked.count, inserted.count) : 0
+        let rest = inserted.count - composed
+        let explained = rest <= (keys > 0 ? keys + 1 : 0)
+        // A paste or a click may commit the composed text: that part was still typed.
+        let from = composer == .person ? 0 : composed
+        let count = explained ? inserted.count : (commits ? composed : 0)
+        if count > from { ranges.append(prefix + from..<prefix + count) }
         typed = ranges.sorted { $0.lowerBound < $1.lowerBound }.reduce(into: []) { merged, range in
             if let last = merged.last, last.upperBound == range.lowerBound {
                 merged[merged.count - 1] = last.lowerBound..<range.upperBound
             } else { merged.append(range) }
         }
+        composedKeys = max(0, composedKeys - inserted.count)
         characters = next
+        return explained ? min(keys, inserted.isEmpty ? 1 : rest) : nil
     }
 
     /// The finished text, masked by its context in the field, and a clean start for the next burst.
