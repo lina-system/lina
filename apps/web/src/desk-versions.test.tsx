@@ -283,3 +283,14 @@ test("a history or a compare that is read again says so, and the focus stays in 
   await view.findByTestId("version-diff");
   await waitFor(() => expect(document.activeElement?.textContent).toBe("v1"));
 });
+
+test("a history refused after a retry keeps the focus on its line", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), api = source.deskVersions!;
+  vi.spyOn(api, "history").mockResolvedValueOnce({ kind: "failed", offline: false, at: 0 }).mockResolvedValue({ kind: "failed", denied: true, offline: false, at: 0 });
+  const view = render(<VersionPanel repo="studio" path="notes/mix/take-1.txt" file={file} etag={etag} source={source} api={api} onChanged={vi.fn()} />);
+  const press = await view.findByRole("button", button("다시 시도"));
+  press.focus();
+  fireEvent.click(press);
+  await waitFor(() => expect(view.queryByRole("button", button("다시 시도"))).toBeNull());
+  expect(document.activeElement).toBe(view.getByRole("status"));
+});

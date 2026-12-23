@@ -197,8 +197,8 @@ function SavePicture({ content, name, framed }: { content: Content | null; name:
   const save = async (from: Content) => {
     setState("busy");
     try {
-      const read = await fetchContent(from), link = document.createElement("a");
-      link.href = URL.createObjectURL(read instanceof Blob ? read : await read.blob());
+      const blob = await fetchContent(from, async (r) => r instanceof Response ? r.blob() : r), link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
       link.download = name;
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 0);

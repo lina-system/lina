@@ -102,7 +102,7 @@ function ExternalDownload({ url, name, label }: { url: string; name: string; lab
     if (state !== "loading") return;
     const controller = new AbortController();
     const { signal } = controller;
-    void download(url, { signal }).then((response) => response.blob()).then((blob) => {
+    void download(url, (response) => response.blob(), { signal }).then((blob) => {
       if (signal.aborted) return;
       const link = document.createElement("a");
       link.href = URL.createObjectURL(blob);
@@ -152,7 +152,7 @@ function TextPreview({ content, markdown, sheet }: { content: Content; markdown:
   const [read, setRead] = useState<{ text: string } | { state: "loading" | ReturnType<typeof readFailure> }>({ state: "loading" });
   useEffect(() => {
     let live = true;
-    void fetchContent(content).then((r) => r.text()).then(
+    void fetchContent(content, (r) => r.text()).then(
       (text) => live && setRead({ text }),
       (error: unknown) => live && setRead({ state: readFailure(error) }),
     );
