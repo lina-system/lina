@@ -1,4 +1,4 @@
-import { readFeed, readTimeline, readScenarios, readScenario } from "../api/unbuilt";
+import { readCitedPassage, readFeed, readTimeline, readScenarios, readScenario, sourceLink } from "../api/unbuilt";
 import {
   agentPath, notebookPath, type NotebookDetail, type NotebookEntries, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_CHECK_PATH, ITEMS_PATH,
   noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, runActivityPath, runCancelPath, takeOverPath, handBackPath, reportImagePath,
@@ -48,6 +48,8 @@ export class HttpSource implements Source {
   readonly readTimeline = readTimeline;
   readonly readScenarios = readScenarios;
   readonly readScenario = readScenario;
+  readonly sourceLink = sourceLink;
+  readonly citedPassage = readCitedPassage;
   readonly deskVersions;
   private readonly etags = new Map<string, string>();
   private readonly fetchImpl: typeof fetch;

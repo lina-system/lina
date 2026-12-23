@@ -9,6 +9,8 @@ export type SideItem =
   /** A goal, a to-do, or a card: the one item screen. */
   | { readonly kind: "item"; readonly id: string }
   | { readonly kind: "report"; readonly id: string; readonly version?: number }
+  /** The passage an answer cites, by its span. */
+  | { readonly kind: "source"; readonly id: string }
   /** A file a run uploaded. */
   | { readonly kind: "result"; readonly run: string; readonly path: string };
 
@@ -21,6 +23,7 @@ export function sameSide(a: SideItem | undefined, b: SideItem | undefined): bool
   switch (a.kind) {
     case "entry":
     case "automation":
+    case "source":
     case "item":
       return b.kind === a.kind && a.id === b.id;
     case "report":

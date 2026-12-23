@@ -962,7 +962,9 @@ main,
   border: var(--border);
   border-radius: var(--r-card);
 }
-.ask > span {
+:is(.ask, .ask.settled > div) > span {
+  display: block;
+  overflow-wrap: anywhere;
   color: var(--label-2);
   font-size: 13px;
 }
@@ -2616,4 +2618,179 @@ aside h4 {
   max-width: 600px;
   margin: auto;
   padding: 12px;
+}
+/* The agent's state: a panel beside the chat on a desktop, a page on a phone. */
+.agent-panel {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 380px;
+  min-height: 0;
+  border-left: var(--border);
+  background: var(--bg-2);
+}
+.agent-panel h2 {
+  font-size: 17px;
+}
+.agent-panel > .agent-state {
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.agent-state {
+  padding: 0 16px 24px;
+}
+.state-group h3 {
+  margin: 16px 0 8px;
+  color: var(--label-2);
+  font-size: 13px;
+  font-weight: 650;
+}
+.state-group > div {
+  padding-inline: 16px;
+  border-radius: var(--r-item);
+  background: var(--card-raised);
+  box-shadow: var(--card-shadow);
+}
+.person-card {
+  display: grid;
+  gap: 16px;
+  margin-top: 16px;
+  padding: 22px;
+  border-radius: var(--r-item);
+  background: var(--card-raised);
+  box-shadow: var(--card-shadow);
+}
+.person-card .face {
+  width: 56px;
+  height: 56px;
+}
+.person-card strong {
+  font-size: 17px;
+}
+.person-card small {
+  display: block;
+}
+.state-now {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: var(--r-block);
+  background: var(--bg-2);
+  font-size: 13px;
+  text-align: left;
+}
+.state-now::before {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--label-2);
+  content: '';
+}
+.state-now.going::before {
+  background: var(--accent);
+}
+.routine-group h3 {
+  margin: 16px 0 4px;
+  color: var(--label-2);
+  font-size: 13px;
+  font-weight: 650;
+}
+.routine > small {
+  display: block;
+  padding: 12px 0;
+}
+.routine .set-row {
+  padding-inline: 0;
+}
+.state-group .set-row {
+  padding-inline: 0;
+  font-size: 14px;
+}
+.state-group .set-row:last-child {
+  border-bottom: 0;
+}
+/* Beside the goal list there is no room for the chat's 360 px and the panel, so the panel takes the chat's place. */
+@media (min-width: 901px) and (max-width: 1081px) {
+  .workspace:has(+ .agent-panel) {
+    display: none;
+  }
+  .agent-panel {
+    flex: 1;
+    width: auto;
+    border-left: 0;
+  }
+}
+
+/* The one document an answer rests on, under its words. */
+.source-line {
+  display: flex;
+  justify-self: start;
+  align-items: center;
+  gap: var(--group-inset);
+  min-width: 0;
+  max-width: 100%;
+  min-height: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--accent);
+  font-size: var(--t-sub);
+  font-weight: var(--w-regular);
+  line-height: var(--lh-body);
+  text-decoration: underline;
+  text-underline-offset: 0.23em;
+}
+.source-line > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.source-line > time {
+  flex: none;
+}
+.side-source {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: var(--list-width);
+  overflow: auto;
+  border-left: var(--border);
+  background: var(--raised);
+}
+.passage {
+  display: grid;
+  gap: var(--heading-after);
+  padding: var(--inset);
+}
+.passage h2,
+.passage blockquote {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.passage h2 {
+  font-size: var(--t-title);
+  line-height: var(--lh-title);
+}
+.passage time {
+  color: var(--label-2);
+  font-size: var(--t-meta);
+  line-height: var(--lh-meta);
+}
+.passage blockquote {
+  margin-top: var(--heading-after);
+  padding-left: var(--inset);
+  border-left: var(--ring-width) solid var(--accent-fill);
+  font-size: var(--t-title);
+  line-height: var(--lh-body);
+  white-space: pre-wrap;
+}
+@media (max-width: 900px) {
+  .source-line {
+    min-height: var(--touch-min);
+  }
 }

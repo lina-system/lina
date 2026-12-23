@@ -458,11 +458,14 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
     const date = new Date(at * 1000);
     return `${date.getMonth() + 1}월 ${date.getDate()}일 ${date.toTimeString().slice(0, 5)}`;
   }), [Math.min(...[routine, monitor].flatMap((each) => each.next_run ?? [])), routine.fires[0].at, monitor.fires[0].at, crossed.fires[0].at]);
-  const state = routine.state === "on" ? "정기 실행 · 사용 중" : "정기 실행 · 일시 중지됨";
+  const next = await page.evaluate((at) => {
+    const date = new Date(at * 1000);
+    return `${date.getMonth() + 1}월 ${date.getDate()}일 (${"일월화수목금토"[date.getDay()]}) ${date.toTimeString().slice(0, 5)}`;
+  }, routine.next_run!);
   const surfaceLabels: Readonly<Record<string, readonly string[]>> = {
     search: ["에이전트", ...new SyntheticSource({ now }).scene.agents.agents.map((each) => `목표 · ${each.name}`)],
-    agent: ["기록과 설정", "반복 작업", `사용 중 2 · 다음 실행 ${stamps[0]}`, "실험 노트"],
-    routines: ["반복 작업", routine.name, state, monitor.name, monitor.when, "모니터 · 사용 중", crossed.name, crossed.when, "모니터 · 조건 도달", "매일 08:00 Asia/Seoul", ...stamps.slice(1).map((at) => `최근 실행 · ${at}`)],
+    agent: ["메시지", "취향", "짧은 목록을 좋아해요.", "기록과 설정", "반복 작업", `사용 중 2 · 다음 실행 ${stamps[0]}`, "실험 노트", "3개 · 진행 중 1", "이름 · 얼굴 색 · 모델 · 시간대"],
+    routines: ["반복 작업", `사용 중 2 · 다음 실행 ${stamps[0]}`, "정기 실행", "모니터", routine.name, monitor.name, "사용 중", "다음 실행", next, `매일 08:00 Asia/Seoul · 최근 실행 ${stamps[1]}`, `${monitor.when} · 최근 실행 ${stamps[2]} · 실패`, crossed.name, "조건 도달", `${crossed.measure} ${crossed.threshold} ${crossed.unit} 미만 · 최근 실행 ${stamps[3]}`],
   };
   const data = new Set([...raw, "도윤", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "금요일까지 정리해서 올릴게요."]);
   const head = await visibleLines(page.locator(phone ? ".navbar" : ".toolbar"));
@@ -472,7 +475,7 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
   await expect(routinesRow).toContainText(stamps[0]);
   const agent = await visibleLines(side(page));
   await routinesRow.click();
-  await expect(side(page).getByRole("list", { name: "반복 작업", exact: true })).toContainText(routine.name);
+  await expect(side(page).getByRole("list", { name: "정기 실행", exact: true })).toContainText(routine.name);
   const routines = await visibleLines(side(page));
   await sideId(page, "side-close").click();
   await byId(page, "doing-line").click();

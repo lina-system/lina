@@ -32,12 +32,18 @@ function references(k) {
         .join('')
 }
 const messages = agents.map(() => [])
+const sourceDate = (s) => (s.date ? `<time datetime="${s.date}">${s.date.replaceAll('-', '.')}</time>` : '')
+const sourceLine = (a) =>
+  sources[a] ? btn('source:' + a, `<span>${esc(sources[a].name)}</span>${sourceDate(sources[a])}`, 'source-line') : ''
+const passage = (s) =>
+  `<article class="passage"><h2>${esc(s.name)}</h2>${sourceDate(s)}<blockquote>${esc(s.text)}</blockquote></article>`
 const taskRow = (t, i) =>
   `<div id="task${i}" class="task ${t.done ? 'done' : ''}">${t.kind === 'todo' ? check(t, i) : icon('goal')}<div class="grow"><strong>${esc(t.title)}</strong><small>${esc(t.note)}</small></div></div>`
 function askCard(t, i) {
+  const note = t.note ? `<span>${esc(t.note)}</span>` : ''
   return t.done
-    ? `<div id="task${i}" class="ask settled">${icon('check')}<div><strong>${esc(t.title)}</strong><small>${esc(t.done)}</small></div></div>`
-    : `<div id="task${i}" class="ask ${t.kind}"><small>${askWord[t.kind]} · ${names[t.a]} · ${t.goal}</small><strong>${esc(t.title)}</strong><span>${esc(t.note)}</span><div class="options">${decisions(t, i)}</div></div>`
+    ? `<div id="task${i}" class="ask settled">${icon('check')}<div><strong>${esc(t.title)}</strong>${t.kind === 'ask' ? note : ''}<small>${esc(t.done)}</small></div></div>`
+    : `<div id="task${i}" class="ask ${t.kind}"><small>${askWord[t.kind]} · ${names[t.a]} · ${t.goal}</small><strong>${esc(t.title)}</strong><div class="options">${decisions(t, i)}</div>${note}</div>`
 }
 const monitorCard = (m) =>
   btn(
@@ -55,7 +61,7 @@ function conversation() {
   const draw = (asks, as) => mine.filter(([t]) => Boolean(askWord[t.kind]) === asks).map(([t, i]) => as(t, i)).join('')
   return `<div class="page chat"><div class="wait">${btn('wait', `${names[agent]}${[1, 4].includes(agent) ? '이' : '가'} 기다리는 것 ${w.length}<span class="grow cut">${esc(w[0]?.title)}</span>${icon('down')}`, 'row')}${pinned ? w.map((t) => btn('jump:' + tasks.indexOf(t), esc(t.title), 'row')).join('') : ''}</div>
     <div class="date">오늘 · 12월 15일</div><div class="mine">${agents[agent][1]} 어디까지 됐어?</div>
-    <div class="turn"><div class="by">${portrait(agent)}<b>${names[agent]}</b><small>16:20</small>${replyMark()}<i class="grow"></i>${btn('cite', '인용', 'subtle')}</div><p>${agents[agent][2]}</p>
+    <div class="turn"><div class="by">${portrait(agent)}<b>${names[agent]}</b><small>16:20</small>${replyMark()}<i class="grow"></i>${btn('cite', '인용', 'subtle')}</div><p>${agents[agent][2]}</p>${sourceLine(agent)}
     ${results
       .filter((r) => r.a === agent)
       .map(({ file }) =>

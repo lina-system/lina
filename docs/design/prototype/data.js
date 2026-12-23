@@ -7,6 +7,36 @@ const agents = [
   ['유리', '사진 사용권', '표지 사용 범위를 확인했어요.', '온라인'],
 ]
 const names = agents.map((a) => a[0])
+const agentStates = [
+  {
+    day: '아침에 항구 옆 빵집에 들러 갓 구운 빵을 샀어요.',
+    lately: '요즘은 원고 첫 문장을 함께 고르는 시간이 많았어요.',
+    tastes: '이른 아침 산책과 짧은 문장을 좋아해요.',
+  },
+  { day: '전시장에서 오래된 포스터를 한참 봤어요.', tastes: '여백이 넓은 표지를 좋아해요.' },
+  {
+    day: '골목 끝 찻집에서 비가 그치기를 기다렸어요.',
+    lately: '취재 동선을 같이 그리면서 이야기를 자주 나눴어요.',
+    tastes: '조용한 길과 종이 지도를 좋아해요.',
+  },
+  {},
+  { lately: '설문 답변을 함께 읽으며 분류 기준을 맞췄어요.' },
+  { tastes: '필름 사진과 손으로 쓴 메모를 좋아해요.' },
+]
+const routines = [
+  { a: 0, name: '아침 기사 선별', when: '매일 07:00', on: true },
+  { a: 0, watch: true, own: true, name: '배편 시간표', when: '첫 배 시간이 바뀔 때', on: true },
+  { a: 2, own: true, name: '내일 동선', when: '매일 18:00', on: false },
+  { a: 4, watch: true, name: '새 설문 응답', when: '응답이 새로 들어올 때', on: true },
+]
+// The one outside document an agent's answer rests on. The date is the day it was published.
+const sources = {
+  2: {
+    name: '겨울철 여객선 운항표',
+    date: '2026-12-01',
+    text: '평일 첫 배는 07:30에 떠난다.\n풍랑주의보가 내리면 첫 배부터 쉬고, 운항을 다시 시작하는 시각은 두 시간 전에 알린다.',
+  },
+}
 const tasks = [
   ['todo', 0, '교정본 읽기', '겨울호', '첫 문단과 마지막 배편 시간 확인', '오늘', '오늘'],
   ['ask', 1, '표지 제목 위치', '표지', '세로 화면 기준 두 가지 배치', null, null, ['위쪽', '아래쪽']],
@@ -16,6 +46,7 @@ const tasks = [
   ['work', 0, '겨울 바다 특집 발행', '겨울호', '교정 2/3'],
   ['work', 4, '설문 응답 분류', '설문', '86건 중 53건'],
   ['work', 2, '취재 동선 정리', '취재', '항구에서 숲까지 3.2km'],
+  ['ask', 4, '설문 마감일', '설문', '', null, null, ['금요일', '일요일']],
 ].map(([kind, a, title, goal, note, when, due, options]) => ({
   kind,
   a,

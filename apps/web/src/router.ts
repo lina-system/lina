@@ -66,6 +66,7 @@ function sideOf(rest: readonly string[], query: URLSearchParams): SideItem | und
   if (rest[0] === "automations" && rest.length === 1) return { kind: "automations" };
   if (rest.length === 2 && rest[0] === "automations") return { kind: "automation", id: rest[1] };
   if (rest.length === 2 && rest[0] === "items") return { kind: "item", id: rest[1] };
+  if (rest.length === 2 && rest[0] === "sources") return { kind: "source", id: rest[1] };
   if (rest.length === 2 && rest[0] === "reports") return { kind: "report", id: rest[1], ...versionOf(query) };
   if (rest.length >= 3 && rest[0] === "runs") return { kind: "result", run: rest[1], path: rest.slice(2).join("/") };
   return undefined;
@@ -84,6 +85,7 @@ function sidePath(side: SideItem): { path: string; query: Record<string, string>
   if (side.kind === "activity") return { path: "/activity", query: {} };
   if (side.kind === "automations") return { path: "/automations", query: {} };
   if (side.kind === "automation") return { path: `/automations/${encodeURIComponent(side.id)}`, query: {} };
+  if (side.kind === "source") return { path: `/sources/${encodeURIComponent(side.id)}`, query: {} };
   if (side.kind === "item") return { path: `/items/${encodeURIComponent(side.id)}`, query: {} };
   if (side.kind === "report") return { path: `/reports/${encodeURIComponent(side.id)}`, query: side.version ? { v: String(side.version) } : {} };
   return { path: `/runs/${segs(side.run, ...side.path.split("/"))}`, query: {} };

@@ -955,6 +955,57 @@ const drivers = {
     });
   },
 
+  // lina#1982: what the agent's page says about the agent, from the records the other screens read.
+  async "agent-panel"(page, step) {
+    const side = page.getByTestId("side-panel");
+    const list = (name) => side.getByRole("list", { name, exact: true });
+    const button = (name) => side.getByRole("button", { name, exact: true });
+    const open = async (hash) => {
+      await openApp(page, hash);
+      await side.getByTestId("side-agent").waitFor();
+    };
+    await step("the panel button shows the running goal and the tastes, with no number or gauge", async () => {
+      await openApp(page, "#/talk/ag-1");
+      await page.getByTestId("talk-panel").click();
+      await list("취향").waitFor();
+      const now = await text(side.getByTestId("agent-now")), tastes = await text(list("취향"));
+      check(now.includes("릴리스 노트 정리") && now.includes("진행 중"), "now reads " + now);
+      check(tastes === "짧은 목록을 좋아해요.", "tastes read " + tastes);
+      check(!/\d/.test(now + tastes) && (await side.locator("meter, progress, [role=meter], [role=progressbar]").count()) === 0, "the agent's state holds a number or a gauge");
+      check((await side.getByText("요즘 사이").count()) === 0, "the page shows the fixed relationship line");
+      return `${now}; ${tastes}`;
+    });
+    await step("the goal it works on opens above the page", async () => {
+      await side.getByTestId("agent-now").getByRole("button").click();
+      await waitHash(page, "#/talk/ag-1/items/G1", "the goal opened " + hashOf(page));
+      await side.getByTestId("side-back").click();
+      await side.getByTestId("side-agent").waitFor();
+      return "items/G1 and back";
+    });
+    await step("a pause in the list shows on the routine's page, and a resume there shows in the list", async () => {
+      const toggle = (checked) => side.getByRole("switch", { name: "아침 요약 사용 중", exact: true, checked });
+      await side.getByRole("button", { name: /^반복 작업/ }).click();
+      await toggle(true).click();
+      await toggle(false).waitFor();
+      await list("정기 실행").getByRole("button", { name: /아침 요약.*일시 중지됨/ }).click();
+      await button("재개").click();
+      await button("일시 중지").waitFor();
+      await side.getByTestId("side-back").click();
+      await toggle(true).waitFor();
+      await side.getByTestId("side-back").click();
+      return "paused in the list, resumed on the routine's page";
+    });
+    await step("an agent without tastes has no section for them, and no routine to list", async () => {
+      await open("#/talk/ag-2/me");
+      await side.getByRole("button", { name: /^반복 작업.*없음/ }).waitFor();
+      check((await list("취향").count()) === 0, "an empty section is drawn");
+      const shown = await side.getByRole("heading", { level: 3 }).allInnerTexts();
+      await open("#/talk/ag-1/me");
+      await list("취향").waitFor();
+      return shown.join(", ");
+    });
+  },
+
   // lina-app#514: the agent's sidebar, a stack of what the chat opened, beside the chat or on its own page, and the
   // chat list's order and dot. The first agent's chat holds goal cards and a report card (`&cards=demo&reports=demo`).
   async sidebar(page, step) {
@@ -988,8 +1039,8 @@ const drivers = {
       const settings = async () => {
         await panel().click();
         await side().getByRole("button", { name: "에이전트 설정" }).click();
-        await side().getByText("짧은 목록을 좋아해요.").waitFor();
         await side().getByText("요즘 함께 계획을 짜고 있어요.").waitFor();
+        check(await side().getByText("취향").count() === 0, "the settings show the tastes");
       };
       await settings();
       const edits = { 이름: "Elm", "다른 색": "#325680", 역할: "Notes", "기본 모델": "example", "생각 깊이": "low", 시간대: "Asia/Seoul" };
@@ -1030,7 +1081,6 @@ const drivers = {
       await field.fill("");
       await openApp(page, "#/talk/ag-2/settings", QUERY);
       await side().getByText("아직 관계 기록이 없어요.").waitFor();
-      check(await side().getByText("취향").count() === 0, "empty tastes section");
     });
     await step("the agent's page has one way back to chat; a card's item has back and close; back returns; closing clears the stack", async () => {
       await openChat();
@@ -1082,7 +1132,7 @@ const drivers = {
       await pause.waitFor();
       await side().getByTestId("side-back").click();
       await side().getByRole("button", { name: /아침 요약.*사용 중/ }).waitFor();
-      await side().getByRole("button", { name: /Stock below 10/ }).click();
+      await side().getByRole("button", { name: /^Inventory/ }).click();
       await fires.nth(1).getByText(/사전 확인으로 건너뜀/).waitFor();
       const history = await fires.allTextContents();
       check(history[0].includes("Inventory unavailable") && history[2].includes("변경 없음"), "monitor history out of order");
@@ -1098,7 +1148,7 @@ const drivers = {
       await side().getByTestId("automation-detail").getByText("Paper stock", { exact: true }).waitFor();
       check((await text(side().getByTestId("side-title"))) === "반복 작업", "the head reads " + (await text(side().getByTestId("side-title"))));
       await side().getByTestId("side-back").click();
-      await side().getByRole("list", { name: "반복 작업" }).waitFor();
+      await side().getByRole("list", { name: "모니터" }).waitFor();
       await side().getByTestId("side-back").click();
       await side().getByTestId("side-agent").waitFor();
       return opened + " -> recurring work -> the agent's page";
@@ -1890,6 +1940,24 @@ const drivers = {
       check((await field.inputValue()) === "Earlier draft" && (await mine.count()) === before, "cancel changed the draft or posted a message");
       return origin;
     });
+    await step("open the passage an answer cites, then take its source back", async () => {
+      await openApp(page, "#/talk/ag-1", "&cited=demo");
+      const lines = box().getByTestId("source-line"), panel = page.getByTestId("side-panel");
+      await lines.first().waitFor();
+      check((await lines.count()) === 2, "source lines: " + (await lines.count()));
+      const line = await lines.first().textContent();
+      check(line === "Release checklist for small teams · 2026.12.12", "the line reads " + line);
+      await page.screenshot({ path: path.join(evidenceRoot, "talk-tab", `source-line-${page.viewportSize().width}.png`) });
+      await lines.first().click();
+      await panel.getByTestId("cited-passage").waitFor();
+      await settled(page);
+      await page.screenshot({ path: path.join(evidenceRoot, "talk-tab", `source-passage-${page.viewportSize().width}.png`) });
+      await page.evaluate(() => window.__linaCited.revoke("ag-1", "span-checklist"));
+      await panel.getByTestId("cited-problem").waitFor();
+      check((await panel.getByTestId("cited-passage").count()) === 0, "the passage outlived its source");
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="source-line"]').length === 1, null, { timeout: 5_000 });
+      return line;
+    });
     await step("the chat list: the agents by newest message, each with its first line, its running mark and its wait dot", async () => {
       await openApp(page, "#/talk");
       await rows.first().waitFor();
@@ -2371,7 +2439,7 @@ const drivers = {
       check(JSON.stringify(marks.chevrons) === JSON.stringify(["monitor-card"]) && marks.timed.length === 0, `chevrons on ${JSON.stringify(marks.chevrons)}; faces with a time: ${JSON.stringify(marks.timed)}`);
       return JSON.stringify(marks);
     });
-    await step("read the questions: the kind line, round chips in a row, the recommended one first, filled and starred, pictures two in a row over the same chips, the rest control", async () => {
+    await step("read the questions: the kind line, the reason under the options, round chips in a row, the recommended one first, filled and starred, pictures two in a row over the same chips, the rest control", async () => {
       const asks = await page.evaluate(() => {
         const of = (id) => document.querySelector(`[data-testid=item-card][data-item="${id}"]`);
         const style = (node) => getComputedStyle(node);
@@ -2395,6 +2463,10 @@ const drivers = {
           aboveTitle: ["c-ask-1", "c-ask-3"].every((id) => of(id).querySelector(".item-card-above").getBoundingClientRect().bottom <= of(id).querySelector(".item-card-title").getBoundingClientRect().top),
           frame: `${style(of("c-ask-1")).borderLeftWidth} ${style(of("c-ask-1")).borderLeftStyle} ${style(of("c-ask-1")).borderTopLeftRadius}`,
           titleCut: title.scrollHeight > title.clientHeight + 1 || style(title).whiteSpace === "nowrap",
+          reasons: ["c-ask-1", "c-ask-3"].map((id) => {
+            const reason = of(id).querySelector(".item-card-reason"), box = reason.getBoundingClientRect();
+            return { text: reason.innerText.trim(), size: style(reason).fontSize, whole: reason.scrollWidth <= reason.clientWidth + 1 && box.right <= of(id).getBoundingClientRect().right, placed: tiles(id).every((tile) => box.top >= tile.getBoundingClientRect().bottom) };
+          }),
           fields: document.querySelectorAll("[data-testid=agent-talk] .talk-card input, [data-testid=agent-talk] .talk-card textarea").length,
         };
       });
@@ -2405,6 +2477,7 @@ const drivers = {
       check(asks.tall.every((tall) => tall === (page.viewportSize().width < 900 ? 44 : 36)), "the chips are " + JSON.stringify(asks.tall) + " px tall");
       const name = asks.status.split(" · ")[1];
       check(/^(오늘|\d+월 \d+일) · \S+/.test(asks.status) && JSON.stringify(asks.above) === JSON.stringify([`질문 · ${name} · 가족 사진첩 정리`, `질문 · ${name}`]) && asks.aboveTitle && asks.frame === "0px none 16px", "the kind lines read " + JSON.stringify(asks));
+      check(JSON.stringify(asks.reasons.map((reason) => reason.text)) === JSON.stringify(["아이 사진이 많아요. 가족만 열어 두면 나중에 넓히기 쉬워요.", "두 날 모두 비어 있어요."]) && asks.reasons.every((reason) => reason.size === (phone ? "14px" : "13px") && reason.whole && reason.placed), "the reasons read " + JSON.stringify(asks.reasons));
       check(!asks.titleCut && asks.fields === 0, `the question's title is cut: ${asks.titleCut}; answer fields: ${asks.fields}`);
       return JSON.stringify(asks);
     });
@@ -2437,11 +2510,11 @@ const drivers = {
       check(later.state === "done", "the to-do reopened: " + later.state);
       return `at 1.8 s ${before.state}; then ${after.state} with answer ""; the mark a ${look.mark} check, the title struck, the same card in place; a second later still ${later.state}`;
     });
-    await step("answer the text question by a tile: it folds in place to one line with the check", async () => {
+    await step("answer the text question by a tile: it folds in place, keeping its reason, with the check", async () => {
       await card("c-ask-1").getByRole("button", { name: "친구까지", exact: true }).click();
       const look = await folded("c-ask-1");
       const record = await row("c-ask-1");
-      check(record.todo.answer === "친구까지" && look.folded && look.check && look.size === labelSize && look.text === "가족 앨범을 누구까지 볼 수 있게 할까요? 친구까지", `the record answers ${record.todo.answer}; the card reads ${JSON.stringify(look)}`);
+      check(record.todo.answer === "친구까지" && look.folded && look.check && look.size === labelSize && look.text === "가족 앨범을 누구까지 볼 수 있게 할까요? 아이 사진이 많아요. 가족만 열어 두면 나중에 넓히기 쉬워요. 친구까지", `the record answers ${record.todo.answer}; the card reads ${JSON.stringify(look)}`);
       check((await card("c-ask-2").getByRole("button", { name: "나머지는 추천대로" }).count()) === 0, "the rest control stays with one question left on the goal");
       return `answer ${record.todo.answer}; ${JSON.stringify(look)}`;
     });
@@ -2458,7 +2531,7 @@ const drivers = {
       await card("c-ask-2").getByRole("button", { name: "산", exact: true }).click();
       const look = await folded("c-ask-2");
       const record = await row("c-ask-2");
-      check(record.todo.answer.startsWith("![산](") && look.text.endsWith("? 산") && look.folded, `the record answers ${record.todo.answer.slice(0, 12)}…; the card reads ${JSON.stringify(look)}`);
+      check(record.todo.answer.startsWith("![산](") && look.text.endsWith("? 바다 사진이 가장 많이 나온 여행이에요. 산") && look.folded, `the record answers ${record.todo.answer.slice(0, 12)}…; the card reads ${JSON.stringify(look)}`);
       return `answer ${record.todo.answer.slice(0, 12)}…; ${look.text}`;
     });
     await step("tap a goal's title: its detail opens in the agent's sidebar, and the browser's back closes it", async () => {
@@ -2551,7 +2624,7 @@ const drivers = {
       const [one, two] = [await folded("c-ask-1"), await folded("c-ask-2")];
       const [first, second, third] = [await row("c-ask-1"), await row("c-ask-2"), await row("c-ask-3")];
       check(first.todo.answer === "가족만" && second.todo.answer.startsWith("![바다](") && third.state === "waiting" && (await card("c-ask-3").getByRole("group").count()) === 1, `answers ${first.todo.answer}, ${second.todo.answer.slice(0, 12)}…, c-ask-3 ${third.state}`);
-      check(one.folded && two.folded && two.text.endsWith("? 바다"), `the cards read ${one.text} and ${two.text}`);
+      check(one.folded && two.folded && two.text.endsWith("? 바다 사진이 가장 많이 나온 여행이에요. 바다"), `the cards read ${one.text} and ${two.text}`);
       const options = card("c-ask-3").getByRole("group").getByRole("button");
       check(await options.count() === 2 && await options.first().isEnabled() && await options.last().isEnabled(), "the question without a recommendation lost its options");
       check(await page.getByRole("button", { name: "나머지는 추천대로" }).count() === 0, "the bulk button remains after the answers");
