@@ -2,7 +2,7 @@
 // Chromium and WebKit, used by keyboard on the Mac and by touch on the phone. Captures go to captures/view-*.png.
 import { mkdirSync } from "node:fs";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import { deskFilePath, viewPath } from "../../client/src/api/client";
+import { deskFilePath, VIEWS_PATH, viewPath } from "../../client/src/api/client";
 import { SyntheticViews, VIEW_EXAMPLES } from "../src/data/synthetic-views";
 import { gotoSynthetic, LIST_ROUTES, phoneViewport, serveCore, settledAnimations } from "./helpers";
 
@@ -125,6 +125,40 @@ test.describe("a comparison over HTTP", () => {
       return [...text.getClientRects()].flatMap((line) => [line.left - box.left, box.right - line.right].flatMap((x) => [line.top - box.top, box.bottom - line.bottom].map((y) => (x < radius && y < radius ? Math.hypot(radius - x, radius - y) - radius : 0))));
     }));
     expect(Math.max(...past)).toBeLessThanOrEqual(0);
+  });
+
+  test("beside a goal in a narrow window the title stays readable and sharing stays inside the pane", async ({ page }, info) => {
+    test.skip(phoneViewport(page), "a phone shows one pane at a time");
+    const queue = { ...VIEW_EXAMPLES.queue, goal: "G1" }, core = new SyntheticViews().put(queue);
+    await serveCore(page, {
+      routes: [...LIST_ROUTES, ["desk"], ["item", "G1"]],
+      onApi: async (route, url) => {
+        if (url.pathname === VIEWS_PATH) { await route.fulfill({ json: { views: core.list() } }); return true; }
+        if (`${url.pathname}${url.search}` !== viewPath(queue.id)) return false;
+        const read = await core.open(queue.id);
+        if (read.ok) await route.fulfill({ json: read.view });
+        return read.ok;
+      },
+    });
+    await page.goto("/app/#/threads/ag-1/G1");
+    await page.getByTestId("thread-detail").click();
+    await page.getByRole("tab", { name: "결과물", exact: true }).click();
+    await page.getByTestId("goal-views").getByText(queue.title).click();
+    const sharing = page.getByTestId("view-sharing");
+    await sharing.locator("summary").click();
+    await expect(sharing.getByTestId("share-file").first()).toBeVisible();
+    await expect(page.getByTestId("goal-list")).toBeVisible();
+    for (const width of [900, 1024, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      await shot(page, `share-beside-goal-${width}`, info);
+      const pane = (await page.getByTestId("detail-pane").boundingBox())!, title = (await page.getByRole("heading", { name: queue.title }).boundingBox())!;
+      expect.soft(title.height, `title lines at ${width}`).toBeLessThan(30);
+      for (const control of await sharing.locator("select, input, button").all()) {
+        const box = (await control.boundingBox())!;
+        expect.soft(box.x, `left edge at ${width}`).toBeGreaterThanOrEqual(pane.x);
+        expect.soft(box.x + box.width, `right edge at ${width}`).toBeLessThanOrEqual(pane.x + pane.width);
+      }
+    }
   });
 
   test("a take plays from its file: its length, its place and its waveform come from the decoded sound", async ({ page }) => {
