@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { checkBrief, compareBriefs, load } from './check.mjs';
-import { answerKey, compareReadings, packets } from './readings.mjs';
+import { answerKey, checkReadings, packets } from './readings.mjs';
 
 const read = (name) => load(new URL(`cases/${name}.json`, import.meta.url));
 const found = (problems) => problems.map(({ code, at }) => `${code} ${at}`);
@@ -107,14 +111,54 @@ const READINGS = [
   ['a rejection for the wrong reason', ['readers-differ example X4', 'not-the-brief example X4'], (a) => { a.examples.X4.breaks = ['KA']; }],
   ['both readers take a suggestion for a requirement', ['not-the-brief statement PL', 'not-the-brief statement PL'], (a, b) => { a.statements.PL = b.statements.PL = 'required'; }],
   ['one reader leaves a line out', ['readers-differ statement SO', 'not-answered statement SO'], (a) => { delete a.statements.SO; }],
+  ['one reader gives no example answer', ['readers-differ example X1', 'not-answered example X1'], (a) => { a.examples.X1 = null; }],
+  ['readers differ on what is wanted', ['readers-differ wants', 'not-the-brief wants'], (a) => { a.wants = 'finished'; }],
+  ['readers differ on whether production may start', ['readers-differ production', 'not-the-brief production'], (a) => { a.production = 'yes'; }],
+  ['one goal is blank and one is missing', ['not-answered goal', 'not-answered goal'], (a, b) => { a.goal = ' '; delete b.goal; }],
+  ['a goal still holds the text of the empty form', ['not-answered goal'], (a) => { a.goal = 'one sentence in your own words'; }],
+  ['a reader adds a field', ['not-in-form limit'], (a) => { a.limit = 'Every gap is at most half a second.'; }],
+  ['a reader adds a statement', ['not-in-form statements.ZZ'], (a) => { a.statements.ZZ = 'required'; }],
+  ['a reader adds an example', ['not-in-form examples.X9'], (a) => { a.examples.X9 = { verdict: 'accept', breaks: [] }; }],
+  ['a reader adds a remark to an example', ['not-in-form examples.X1.unless'], (a) => { a.examples.X1.unless = 'it is too fast'; }],
 ];
 for (const [name, expected, change] of READINGS) {
   test(`readings: ${name}`, () => {
-    const [a, b] = [answerKey(), answerKey()];
+    const [a, b] = [{ goal: 'Shorter gaps.', ...answerKey() }, { goal: 'Less waiting.', ...answerKey() }];
     change(a, b);
-    assert.deepEqual(found(compareReadings(a, b)), expected);
+    assert.deepEqual(found(checkReadings(JSON.stringify(a), JSON.stringify(b))), expected);
   });
 }
+
+test('readings: one file given as both readers is refused', () => {
+  const one = JSON.stringify({ goal: 'Shorter gaps.', ...answerKey() });
+  assert.deepEqual(found(checkReadings(one, one)), ['same-file readings']);
+});
+
+test('readings: a key answered twice is refused, even when the last answer is right', () => {
+  const one = JSON.stringify({ goal: 'Shorter "KA": gaps.', ...answerKey() });
+  const other = JSON.stringify({ goal: 'Less waiting.', ...answerKey() });
+  assert.deepEqual(found(checkReadings(one.replace('"KA":', '"KA":"open","KA" :'), other)), ['repeated-key KA']);
+});
+
+test('readings: the command shows both goals and leaves their meaning to a person', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'brief-readings-'));
+  try {
+    const files = ['Make every gap longer.', 'Cut the talking.'].map((goal, at) => {
+      const file = join(folder, `${at}.json`);
+      writeFileSync(file, JSON.stringify({ goal, ...answerKey() }));
+      return file;
+    });
+    const script = fileURLToPath(new URL('readings.mjs', import.meta.url));
+    const { status, stdout } = spawnSync(process.execPath, [script, 'check', ...files], { encoding: 'utf8' });
+    assert.equal(status, 0);
+    assert.match(stdout, /Make every gap longer\./);
+    assert.match(stdout, /Cut the talking\./);
+    assert.match(stdout, /^goals: not compared/m);
+    assert.doesNotMatch(stdout, /^readings: ok/m);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+});
 
 test('the committed packets are the ones this brief makes', () => {
   for (const [path, text] of Object.entries(packets())) assert.equal(readFileSync(new URL(path, import.meta.url), 'utf8'), text, path);

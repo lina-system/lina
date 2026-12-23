@@ -1,10 +1,11 @@
 // Writes the packets for fresh readers and checks the readings they return.
 // Usage: node readings.mjs packets
 //        node readings.mjs check <reading-a.json> <reading-b.json>
-// Exit codes: 0 written, or both readings agree with each other and the brief; 1 they do not; 2 usage.
-import { writeFileSync } from 'node:fs';
+// Exit codes: 0 written, or every listed answer agrees with the other reader and the brief; 1 one does not,
+// or a form is not filled in as given; 2 usage. The goals are printed for a person to compare, never judged.
+import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { itemsOf, load, report } from './check.mjs';
+import { isBlank, itemsOf, load, repeatedKeys, report } from './check.mjs';
 import { GAPS, SPARED, brokenBy } from './pauses.mjs';
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
@@ -37,16 +38,40 @@ export function answerKey() {
   };
 }
 
+const GOAL = 'one sentence in your own words';
+
 const flat = (reading) => new Map([
   ['wants', reading.wants],
   ['production', reading.production],
   ...Object.entries(reading.statements ?? {}).map(([id, kind]) => [`statement ${id}`, kind]),
-  ...Object.entries(reading.examples ?? {}).map(([id, { verdict, breaks = [] }]) => [`example ${id}`, [verdict, ...[...breaks].sort()].join(' ')]),
+  ...Object.entries(reading.examples ?? {}).map(([id, given]) => [`example ${id}`, given ? [given.verdict, ...[given.breaks ?? []].flat().sort()].join(' ') : undefined]),
 ]);
 
-export function compareReadings(a, b, key = answerKey()) {
-  const [first, second, right] = [a, b, key].map(flat);
+// What a reader wrote that the form has no place for. Nobody would compare it.
+function notInForm(reading, form) {
+  const extra = (given, known, at) => Object.keys(given ?? {}).filter((key) => !Object.hasOwn(known, key)).map((key) => at + key);
+  return [
+    ...extra(reading, { goal: '', ...form }, ''),
+    ...extra(reading.statements, form.statements, 'statements.'),
+    ...extra(reading.examples, form.examples, 'examples.'),
+    ...Object.entries(form.examples).flatMap(([id, example]) => extra(reading.examples?.[id], example, `examples.${id}.`)),
+  ];
+}
+
+// Takes the text of both files, because parsing drops a repeated key. Does not compare the goals.
+export function checkReadings(...texts) {
+  const key = answerKey();
+  const readings = texts.map((text) => JSON.parse(text));
   const problems = [];
+  // The two packets list the lines in opposite order, so two forms are never the same text.
+  if (texts[0] === texts[1]) problems.push({ code: 'same-file', at: 'readings', why: 'both readers gave the same text' });
+  readings.forEach((reading, at) => {
+    const reader = `reader ${'AB'[at]}`;
+    problems.push(...repeatedKeys(texts[at]).map((problem) => ({ ...problem, why: `${reader}: ${problem.why}` })));
+    if (isBlank(reading.goal) || reading.goal === GOAL) problems.push({ code: 'not-answered', at: 'goal', why: `${reader} gave no answer` });
+    for (const extra of notInForm(reading, key)) problems.push({ code: 'not-in-form', at: extra, why: `${reader} added it, and nothing compares it` });
+  });
+  const [first, second, right] = [...readings, key].map(flat);
   for (const [at, answer] of right) {
     const given = [first.get(at), second.get(at)];
     if (given[0] !== given[1]) problems.push({ code: 'readers-differ', at, why: `${given[0]} and ${given[1]}` });
@@ -112,7 +137,7 @@ const RULE = 'Use only this page. Do not open other files, search, or ask anyone
 
 export function readerPacket(statements, examples) {
   const blank = {
-    goal: 'one sentence in your own words',
+    goal: GOAL,
     wants: 'inspiration | trial | finished',
     production: 'yes | no',
     statements: Object.fromEntries(statements.map(({ id }) => [id, ''])),
@@ -179,9 +204,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (command === 'packets' && !files.length) {
     for (const [path, text] of Object.entries(packets())) writeFileSync(here(path), text);
   } else if (command === 'check' && files.length === 2) {
-    const readings = files.map(load);
-    readings.forEach(({ goal }, at) => console.log(`reader ${'AB'[at]}, goal in their words: ${goal}`));
-    report('readings', compareReadings(...readings));
+    const texts = files.map((file) => readFileSync(file, 'utf8'));
+    texts.forEach((text, at) => console.log(`reader ${'AB'[at]}, goal in their words: ${JSON.parse(text).goal}`));
+    console.log('goals: not compared. A person reads both and judges whether they mean the same.');
+    report('listed answers', checkReadings(...texts));
   } else {
     console.error('usage: node readings.mjs packets | check <reading-a.json> <reading-b.json>');
     process.exitCode = 2;

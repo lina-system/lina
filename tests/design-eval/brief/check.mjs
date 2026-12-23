@@ -7,6 +7,25 @@ import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 export const load = (path) => JSON.parse(readFileSync(path, 'utf8'));
+export const isBlank = (text) => typeof text !== 'string' || !text.trim();
+
+// Keys written twice in one object of valid JSON. Parsing keeps only the last value and says nothing.
+export function repeatedKeys(text) {
+  const left = new Map([['', -1]]); // the reviver also visits the whole value, under an empty key
+  JSON.parse(text, function (key, value) {
+    if (!Array.isArray(this)) left.set(key, (left.get(key) ?? 0) + 1);
+    return value;
+  });
+  const repeated = new Set();
+  // In valid JSON a string is a key exactly when a colon follows it.
+  for (const [, string, colon] of text.matchAll(/("(?:[^"\\]|\\.)*")\s*(:?)/g)) {
+    if (!colon) continue;
+    const key = JSON.parse(string);
+    left.set(key, (left.get(key) ?? 0) - 1);
+    if (left.get(key) < 0) repeated.add(key);
+  }
+  return [...repeated].map((key) => ({ code: 'repeated-key', at: key, why: 'it is written twice, and only the last value would count' }));
+}
 
 const TEXTS = ['title', 'success', 'wants', 'opens'];
 const LISTS = ['said', 'required', 'exceptions', 'references', 'techniques', 'open', 'unknown', 'checked', 'terms', 'questions'];
