@@ -1918,3 +1918,50 @@ fn sweep_keeps_entries_whose_runtime_cannot_be_asked_or_told() {
     assert!(sweep().errors.is_empty());
     assert!(left().is_empty());
 }
+
+/// Docker is installed but not running, and the node uses Podman (lina#2344).
+#[test]
+fn an_old_entry_the_used_runtime_holds_does_not_wait_for_a_stopped_one() {
+    let scratch = Scratch::new("reclaim_stopped_runtime");
+    let docker_state = install_runtime(&scratch.0, &scratch.0, "docker");
+    let podman_state = install_runtime(&scratch.0, &scratch.0, "podman");
+    fs::write(docker_state.join("down"), "").unwrap();
+    let node_dir = scratch.0.join("node");
+    fs::create_dir_all(&node_dir).unwrap();
+    let runtimes = OciRuntimes {
+        in_use: vec![Runtime::new(scratch.0.join("podman"))],
+        other: vec![Runtime::new(scratch.0.join("docker"))],
+    };
+    let node_id = node_id_for_folder(&node_dir);
+    let ledger = Ledger::in_folder(&node_dir);
+    let now = unix_now();
+    let run = Uuid::new_v4();
+    let owner = Owner::new(run, Some(Uuid::new_v4()), now + 3600)
+        .unwrap()
+        .with_node(node_id.clone())
+        .with_claim_generation(1);
+    for name in ["held", "gone"] {
+        ledger.record(ObjectKind::Volume, name, &owner).unwrap();
+    }
+    fs::write(
+        podman_state.join("held.volume"),
+        format!("held\t{run}\t{}\t{node_id}\t1\n", owner.expires),
+    )
+    .unwrap();
+
+    let report =
+        sweep_once_with_assignments(&node_dir, &runtimes, &|_, _| false, &OsProcessTable, now);
+    assert_eq!(report.removed_volumes, ["held"], "{report:?}");
+    assert!(!podman_state.join("held.volume").exists());
+    let left: Vec<String> = ledger
+        .read_all()
+        .unwrap()
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(
+        left,
+        ["gone"],
+        "Docker may still hold what Podman does not have"
+    );
+}
