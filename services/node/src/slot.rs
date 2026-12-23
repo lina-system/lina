@@ -1242,7 +1242,10 @@ where
             layer_runtime.clone(),
         );
         touched_keys.insert(entry_key.clone());
-        outcomes.entry(key).or_default();
+        // A folder known only by its name has no expiry, and no generation to report on unless it is removed.
+        if expires != 0 {
+            outcomes.entry(key).or_default();
+        }
         let safe_dir = match crate::owner::owned_run_temp_dir(node_folder, &dir) {
             Ok(Some(safe)) => safe,
             Ok(None) => {
@@ -1257,7 +1260,7 @@ where
             }
         };
         // Ask the ledger now, not when the sweep began: a run may have created this folder since.
-        match ledger.has_live_temp_dir(&safe_dir, |owner| {
+        let _lock = match ledger.lock_dead_temp_dir(&safe_dir, |owner| {
             !should_reclaim_assignment(
                 owner.run,
                 owner.claim_generation,
@@ -1266,8 +1269,8 @@ where
                 now,
             )
         }) {
-            Ok(false) => {}
-            Ok(true) => {
+            Ok(Some(lock)) => lock,
+            Ok(None) => {
                 reclaimed_keys.insert(entry_key);
                 continue;
             }
@@ -1282,7 +1285,7 @@ where
                 );
                 continue;
             }
-        }
+        };
         // Protect a reassigned live generation that now owns this per-run path.
         if let Ok(disk_owner) = RunTemp::read_owner(&safe_dir)
             && !should_reclaim_assignment(
@@ -2647,6 +2650,11 @@ esac
             run_dir.exists(),
             "active gen1 temp dir must survive before owner.json is written"
         );
+        assert!(
+            report.reports.is_empty(),
+            "nothing of the live run was reclaimed: {:?}",
+            report.reports
+        );
         assert_eq!(ledger.read_all().unwrap().len(), 1);
 
         // Stale gen1 ledger entry must retire without removing active gen2's unlabelled temp dir.
@@ -2718,5 +2726,21 @@ esac
             assert!(kept.iter().any(|e| e.owner.run == run));
             assert!(kept.iter().all(|e| e.owner.claim_generation == 2));
         }
+    }
+
+    #[test]
+    fn sweep_once_keeps_a_run_dir_reassigned_at_any_point() {
+        let temp = TestDir::new("slot_sweep_reassigned");
+        crate::owner::tests::reassign_at_every_check(temp.path(), |node, is_active| {
+            let active = |run, claim_generation| is_active(run, claim_generation);
+            let report = sweep_once_with_assignments(
+                node,
+                &OciRuntimes::default(),
+                &active,
+                &OsProcessTable,
+                unix_now(),
+            );
+            assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        });
     }
 }

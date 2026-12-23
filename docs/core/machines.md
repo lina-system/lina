@@ -41,7 +41,7 @@ One installation cleaned up its machines by hand over one day ([#1018](https://g
 
 | Role | What it is for | What LINA runs there | Node mode | Must not be there |
 | --- | --- | --- | --- | --- |
-| **User computer** | The computer the person works on | The owner client, the helper, local model access. No worker runs: a daily device never runs `lina-node` ([ARCHITECTURE.md](../ARCHITECTURE.md#services)). | Not a node | Services other machines depend on, `lina-node` |
+| **User computer** | The computer the person works on | Owner-initiated local work, client access, optional local inference and permission-scoped screen assistance through the helper. No worker capacity, even when idle: a daily device never runs `lina-node` ([ARCHITECTURE.md](../ARCHITECTURE.md#services)). | Not a node | Services other machines depend on, `lina-node` |
 | **Linux build server** | Development, builds and tests | LINA Worker runs: agents, builds, tests, each in its own container slot | Container slots | State outside slots: databases, services or files left by finished runs |
 | **Mac build machine** | Work that needs Apple platforms: building, signing, simulators | LINA Worker runs on the host | Whole device | The same, and the person's personal accounts |
 | **GPU server** | Accelerator work, and build work if it has room | GPU runs, each holding one whole physical GPU, plus Linux build runs | Container slots | The same as a Linux build server |
@@ -60,9 +60,33 @@ Precedence, highest first: **main core**, **user computer**, **GPU server**, **L
 5. Extra reserve: subtract the memory the person set aside for their own local work (`extra_reserve_mib`, default 0).
 6. Build roles: live capacity from what is left.
 
-Where two roles' items conflict, the higher role wins. A user computer permits local work the person starts and helper assistance within its permissions (#2123). It offers no worker capacity even when idle, so it never combines with a build role or the GPU server role. The sole-computer exception in step 3 applies only to the colocated node's share of the core's capacity.
+Where two roles' items conflict, the higher role wins. A user computer cannot take a build or GPU server role. Only when the owner's sole computer also hosts the main core may the colocated node use spare core capacity for builds while the owner is away.
+
+A person who is recording is not away. They can record for minutes without touching the keyboard, so neither a quiet keyboard nor a charging battery shows that the person left. An active recording keeps new builds off the machine, and missing or unclear evidence counts as present. The node does not read recording activity yet ([#2324](https://github.com/lina-system/lina/issues/2324)). The recording rule applies only to the sole computer that hosts the core. Any other user computer takes no queued work at any time.
 
 A laptop that holds the main core and the user computer roles runs the core and serves its person. Its build runs come from the node colocated with the server, only from what the core leaves, and only while the person is away.
+
+### Where a step runs
+
+The boundary is who starts the work and who owns its stop, retry and cleanup, not how heavy the work is. Work that LINA takes on and must finish on its own goes to a node. An app or command that the owner opens is the owner's, even a long transcode or a local model. For each step (collect, transform or check, publish), the first matching row decides.
+
+| Order | The step | Where it runs |
+| ---: | --- | --- |
+| 1 | Has an outside effect: a payment, a send, a publication or a production change | Draft anywhere. Execute only after confirmation on an authenticated owner device. Never retry automatically. |
+| 2 | Needs the owner's apps, accounts or screen | The owner's computer directly, or the helper within its grant. The helper yields on owner input. It never runs arbitrary commands or hands over browser profiles. A run that was granted a site account goes to an approved host instead ([signed-in runs](browser.md#signed-in-runs-accounts-leases-and-runtime)). |
+| 3 | Is short work the owner is doing now | The owner's computer |
+| 4 | Reads large inputs | A node, when the inputs are in the canonical store. When they exist only on the owner's computer, the [interim rule](storage.md#until-originals-move) applies. |
+| 5 | Is independent work that LINA owns end to end | A node of the matching kind, in a container or in the Mac isolation described [below](#fixed-host-disposable-work) |
+
+When a step that goes to a node needs a GPU, and no owned card fits it or can finish it by its deadline, it may run on a rented GPU instead, only with the export, the spending and the teardown approved.
+
+A shortage of nodes never changes the role of an owner's computer.
+
+These checks accept the boundary. Each needs its own test where the behavior is built.
+
+- With a full queue, an idle user computer that does not host the core takes nothing.
+- Owner input during screen assistance stops the assistance.
+- The [large input checks](storage.md#acceptance-checks) pass.
 
 ### Add-ons
 
