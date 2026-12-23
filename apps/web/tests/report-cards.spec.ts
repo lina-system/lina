@@ -13,7 +13,8 @@ import { serveCore, withToken } from "./helpers";
  * without a request, long enough for the second round of reads that follows the first; `settledMs` leaves that wait out.
  * A plain reconnect missed no event. The core asks for a resync only when it cannot replay what was missed: after a
  * restart, for a cursor it does not know or past 500 events (docs/core/events.md). `openedMs` runs inside the page, from
- * the click or the start of a direct link to the report's first line in the window; a phone's report is still sliding in.
+ * the click or the start of a direct link to the report's first line in the window. After a click on a phone the report is
+ * still sliding in then with 10 and 50 cards; with 150 the slide has ended.
  * LINA_REPORT_CARDS=1 runs it, after `npm run build`.
  */
 test.skip(process.env.LINA_REPORT_CARDS !== "1", "A measurement, run on request with LINA_REPORT_CARDS=1");
