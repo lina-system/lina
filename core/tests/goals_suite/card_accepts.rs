@@ -6,14 +6,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use lina_core::goals::spend::Proposal;
-use lina_core::goals::{self as cg, GoalId, NewTodo, OpenedBy, QuestionCard, TodoId};
+use lina_core::goals::{self as cg, Ending, GoalId, NewTodo, OpenedBy, QuestionCard, TodoId};
 use lina_core::store::{AgentId, Store};
 use reqwest::Method;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::deadline::assert_item_schema;
-use crate::events::{next_json, ws_from};
+use crate::events::{Socket, next_json, ws_from};
 use crate::magpie::Magpie;
 use crate::server::{Core, NO_OWNER, OTHER_ADDRESS, OWNER_ADDRESS};
 use crate::spend::propose;
@@ -78,9 +78,27 @@ async fn accepts(core: &Core, todo: TodoId, from: &str) -> Value {
 }
 
 async fn answer(core: &Core, todo: TodoId, from: &str, option: &str) -> (u16, Value) {
+    send(core, todo, from, &json!({"option": option})).await
+}
+
+async fn send(core: &Core, todo: TodoId, from: &str, body: &Value) -> (u16, Value) {
     let path = format!("/goals/items/{}/answer", todo.0);
-    let body = json!({"option": option});
-    api_json(core, Method::POST, &path, Some(from), Some(&body)).await
+    api_json(core, Method::POST, &path, Some(from), Some(body)).await
+}
+
+/// The next `resync` of a socket that stays open. Its device is looked at every 15 seconds.
+async fn told(open: &mut Socket) -> Value {
+    let told = async {
+        loop {
+            let frame = next_json(open).await;
+            if frame["resync"] == json!(true) {
+                return frame;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), told)
+        .await
+        .expect("the socket that stayed open is told too")
 }
 
 fn replace_script(folder: &Path, text: &str) {
@@ -111,6 +129,18 @@ async fn a_card_reads_the_answers_the_route_takes_from_the_device_that_asks() {
         .await,
         asked(&s, "bb", &json!({"target": "Send"})).await,
         on_goal(&s, goal, &both, Some(json!({"target": "/srv/file"}))).await,
+        // The key alone closes a card for an outward act, also when no approval is set on it.
+        open_todo(
+            &s,
+            "alpha",
+            NewTodo {
+                options: &both,
+                once_key: Some("outward:no-approval"),
+                ..new_todo(None, None, "Send the letter")
+            },
+        )
+        .await
+        .unwrap(),
     ];
     let question = on_goal(&s, goal, &drinks, None).await;
     let every = json!({"options": both, "reason": null});
@@ -164,8 +194,10 @@ async fn a_card_reads_the_answers_the_route_takes_from_the_device_that_asks() {
         (gated[0], OWNER_ADDRESS, "reject"),
         (gated[3], OWNER_ADDRESS, "reject"),
     ] {
+        let before = asked_times();
         let (status, ended) = answer(&core, card, from, option).await;
         eq! { status, 200, "{ended}" };
+        eq! { asked_times() - before, usize::from(card != question), "only a gated card asks" };
         let over = json!({"options": [], "reason": "not_open"});
         eq! { ended["items"][0]["todo"]["accepts"], over, "{ended}" };
     }
@@ -195,17 +227,134 @@ async fn an_open_card_follows_a_change_of_the_devices_rights_through_a_resync() 
     let mut again = ws_from(&core, tail["cursor"].as_str(), Some(OTHER_ADDRESS)).await;
     let first = next_json(&mut again).await;
     eq! { first["resync"], json!(true), "a socket opened again: {first}" };
-    let told = async {
-        loop {
-            let frame = next_json(&mut open).await;
-            if frame["resync"] == json!(true) {
-                return frame;
-            }
-        }
-    };
-    let told = tokio::time::timeout(Duration::from_secs(60), told)
-        .await
-        .expect("the socket that stayed open is told too");
-    eq! { told["cursor"], first["cursor"] };
+    eq! { told(&mut open).await["cursor"], first["cursor"] };
     eq! { accepts(&core, card, OTHER_ADDRESS).await, json!({"options": ["reject", "approve"], "reason": null}) };
+}
+
+#[tokio::test]
+async fn a_failed_device_lookup_keeps_a_card_closed_until_a_resync_opens_it() {
+    let db = db_init("card_lookup", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, folder) = start_gated(&db, &m, "card-lookup");
+    let s = store(&db, 2).await;
+    let goal = open_goal(&s, "alpha", "Album", None).await;
+    let card = spending(&s, goal).await;
+    let question = on_goal(&s, goal, &["tea".to_owned()], None).await;
+    let open_to_owner = json!({"options": ["reject", "approve"], "reason": null});
+    eq! { accepts(&core, card, OWNER_ADDRESS).await, open_to_owner };
+    let mut open = ws_from(&core, None, Some(OWNER_ADDRESS)).await;
+    let tail = next_json(&mut open).await;
+
+    let whois = fs::read_to_string(folder.join("tailscale")).unwrap();
+    let unknown = json!({"options": [], "reason": "device_unknown"});
+    // One lookup fails at once, one never ends.
+    for broken in ["#!/bin/sh\nexit 1\n", "#!/bin/sh\nexec sleep 600\n"] {
+        replace_script(&folder, broken);
+        eq! { accepts(&core, card, OWNER_ADDRESS).await, unknown };
+    }
+    replace_script(&folder, "#!/bin/sh\nexit 1\n");
+    let (status, refused) = answer(&core, card, OWNER_ADDRESS, "approve").await;
+    eq! { (status, &refused["error"]["code"]), (403, &json!("not_owner_device")), "{refused}" };
+    eq! { answer(&core, question, OWNER_ADDRESS, "tea").await.0, 200 };
+    replace_script(&folder, &whois);
+
+    let mut again = ws_from(&core, tail["cursor"].as_str(), Some(OWNER_ADDRESS)).await;
+    let first = next_json(&mut again).await;
+    eq! { first["resync"], json!(true), "a socket opened again: {first}" };
+    told(&mut open).await;
+    eq! { accepts(&core, card, OWNER_ADDRESS).await, open_to_owner };
+}
+
+#[tokio::test]
+async fn an_approval_without_options_reads_as_taking_no_answer() {
+    let db = db_init("card_no_answer", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, _folder) = start_gated(&db, &m, "card-no-answer");
+    let s = store(&db, 2).await;
+    // As goals::open_proposal_cards opens it.
+    let new = NewTodo {
+        once_key: Some("learn_proposal:one"),
+        judgement: true,
+        opened_by: OpenedBy::Agent,
+        ..new_todo(None, None, "Post a library proposal issue")
+    };
+    let card = open_todo(&s, "alpha", new).await.unwrap();
+    let approval = json!({"target": "example/library", "code": "post_publish", "data": {}});
+    sh! { &s, |tx| cg::todo_approval(tx, card, &approval).await };
+
+    for (from, status) in [(OWNER_ADDRESS, 400), (OTHER_ADDRESS, 403)] {
+        let none = json!({"options": [], "reason": "no_answer"});
+        eq! { accepts(&core, card, from).await, none, "{from}" };
+        for body in [
+            json!({"option": "approve"}),
+            json!({"option": "reject"}),
+            json!({"text": "approve"}),
+            json!({"text": ""}),
+            json!({"rest": "as_recommended"}),
+        ] {
+            let (got, refused) = send(&core, card, from, &body).await;
+            eq! { got, status, "{from} {body}: {refused}" };
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_question_that_went_ahead_by_default_still_takes_an_answer_from_every_device() {
+    let db = db_init("card_defaulted", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, _folder) = start_gated(&db, &m, "card-defaulted");
+    let s = store(&db, 2).await;
+    let drinks = ["tea", "coffee"].map(str::to_owned);
+    for from in [OWNER_ADDRESS, OTHER_ADDRESS] {
+        let new = NewTodo {
+            options: &drinks,
+            recommend: "tea",
+            opened_by: OpenedBy::Agent,
+            ..new_todo(None, None, "Tea or coffee")
+        };
+        let question = open_todo(&s, "alpha", new).await.unwrap();
+        let ended = sh! { &s, |tx| cg::todo_default(tx, question, Ending::Heard).await };
+        eq! { ended, Some(None), "it went ahead" };
+        let any = json!({"options": drinks, "reason": null});
+        eq! { accepts(&core, question, from).await, any, "{from}" };
+        let (status, items) = answer(&core, question, from, "coffee").await;
+        eq! { status, 200, "{items}" };
+        eq! { accepts(&core, question, from).await["reason"], "not_open" };
+    }
+}
+
+#[tokio::test]
+async fn as_recommended_never_ends_an_approval() {
+    let db = db_init("card_rest", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, _folder) = start_gated(&db, &m, "card-rest");
+    let s = store(&db, 2).await;
+    let goal = open_goal(&s, "alpha", "Album", None).await;
+    let (both, drinks) = (approve_reject(), ["tea".to_owned()]);
+    let recommended = |what, options, recommend| NewTodo {
+        options,
+        recommend,
+        opened_by: OpenedBy::Agent,
+        ..new_todo(Some(goal), None, what)
+    };
+    let write = recommended("Write a file", &both, "approve");
+    let approval = open_todo(&s, "alpha", write).await.unwrap();
+    let target = json!({"target": "/srv/file"});
+    sh! { &s, |tx| cg::todo_approval(tx, approval, &target).await };
+    let tea = recommended("Which drink", &drinks, "tea");
+    let question = open_todo(&s, "alpha", tea).await.unwrap();
+
+    let rest = json!({"rest": "as_recommended"});
+    let (status, ended) = send(&core, question, OTHER_ADDRESS, &rest).await;
+    eq! { status, 200, "{ended}" };
+    let ids: Vec<&Value> = ended["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["id"])
+        .collect();
+    eq! { ids, [&json!(question.0)], "only the question ends" };
+    let (status, refused) = send(&core, approval, OWNER_ADDRESS, &rest).await;
+    eq! { (status, &refused["error"]["code"]), (400, &json!("not_an_option")), "{refused}" };
+    eq! { accepts(&core, approval, OWNER_ADDRESS).await, json!({"options": both, "reason": null}) };
 }

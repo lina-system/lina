@@ -241,7 +241,8 @@ macro_rules! item_select {
                                   ELSE '{}'::jsonb END
                           || jsonb_build_object('gate', jsonb_build_object('once_key', w.once_key,
                               'spending', EXISTS (SELECT FROM goals.spend_cards c WHERE c.todo_id = w.todo_id),
-                              'open', w.state = 'open' OR ", super::todo::defaulted!("w."), "))
+                              'open', w.state = 'open' OR ", super::todo::defaulted!("w."), ",
+                              'answerable', NOT (", super::todo::approval!("w."), " AND cardinality(w.options) = 0)))
                           || coalesce((SELECT jsonb_build_object('evidence',
                                            jsonb_build_object('kind', e.kind, 'line', e.line))
                                        FROM goals.todo_evidence_shown(w.todo_id) e), '{}'::jsonb))::json
@@ -375,6 +376,8 @@ pub struct Item {
 pub(crate) struct Card {
     pub gate: AnswerGate,
     pub open: bool,
+    /// False for an approval without options: it ends only on one of them, so nobody can answer it.
+    pub answerable: bool,
 }
 
 impl Item {
@@ -528,6 +531,7 @@ impl Item {
                         gate["once_key"].as_str(),
                     ),
                     open: gate["open"] == true,
+                    answerable: gate["answerable"] == true,
                 })
             });
         // An approval to-do carries its words, so every client shows the same line (lina#323).

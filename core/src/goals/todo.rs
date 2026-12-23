@@ -167,13 +167,26 @@ macro_rules! defaulted {
     };
 }
 pub(super) use defaulted;
+/// The to-do asks for an approval, so only the person's own choice of one of its options ends it.
+macro_rules! approval {
+    ($row:literal) => {
+        concat!(
+            "(",
+            $row,
+            "approval IS NOT NULL OR coalesce(",
+            $row,
+            "once_key LIKE 'question:%:approval:%', false))"
+        )
+    };
+}
+pub(super) use approval;
 /// Read the clock after acquiring the card. A wait for the row can outlast the request.
 const STATE: &str = concat!("WITH card AS MATERIALIZED (
-        SELECT state, options, recommend, goal_id, judgement, ended_by, answer, once_key,
-            approval IS NOT NULL AS is_approval, approval #> '{data,valid_until}' AS deadline
+        SELECT state, options, recommend, goal_id, judgement, ended_by, answer,
+            ", approval!(""), " AS is_approval, approval #> '{data,valid_until}' AS deadline
         FROM goals.todos WHERE todo_id = $1 FOR UPDATE
     ) SELECT state, options, recommend, goal_id, judgement, ", defaulted!(""), ",
-        is_approval OR coalesce(once_key LIKE 'question:%:approval:%', false),
+        is_approval,
         CASE WHEN deadline IS NULL THEN false
              WHEN jsonb_typeof(deadline) = 'number' THEN deadline::numeric <= extract(epoch FROM clock_timestamp())
              ELSE true END
@@ -186,9 +199,12 @@ const UNDEFAULT: &str =
 const NO_WAIT: &str = "UPDATE goals.todos SET auto_at = NULL WHERE todo_id = $1";
 const CORRECTED: &str = "UPDATE goals.todos SET note = $2 WHERE todo_id = $1 AND goal_id IS NULL";
 const IS_ITEM: &str = "SELECT EXISTS (SELECT FROM goals.items WHERE item_id = $1)";
-const RECOMMENDED: &str = "SELECT todo_id, recommend FROM goals.todos
-    WHERE goal_id = $1 AND todo_id <> $2 AND state = 'open' AND recommend <> '' AND NOT judgement
-    ORDER BY created_at, todo_id";
+const RECOMMENDED: &str = concat!(
+    "SELECT todo_id, recommend FROM goals.todos
+    WHERE goal_id = $1 AND todo_id <> $2 AND state = 'open' AND recommend <> '' AND NOT judgement AND NOT ",
+    approval!(""),
+    " ORDER BY created_at, todo_id"
+);
 const HELD: &str = "SELECT w.todo_id, w.what, w.goal_id, g.title, t.n
     FROM goals.todos w LEFT JOIN goals.goals g ON g.goal_id = w.goal_id LEFT JOIN goals.tasks t ON t.task_id = w.task_id
     WHERE w.keeper = $1 AND w.state = 'open' AND w.once_key IS NULL AND w.opened_by = 'agent'
@@ -1328,6 +1344,7 @@ pub async fn todo_answer(
         }
         Answer::Rest if row.get(4) => return Ok(Answered::Judgement),
         Answer::Rest if recommend.is_empty() => return Ok(Answered::NoRecommendation),
+        Answer::Rest if row.get(6) => return Ok(Answered::NotAnOption),
         Answer::Option(words) | Answer::Text(words) => words,
         Answer::Rest => recommend,
     };

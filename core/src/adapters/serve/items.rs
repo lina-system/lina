@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use super::{
     App, AppState, JsonRes, Refusal, Res,
-    gate::{Asker, Device, refusal},
+    gate::{Asker, Device, Lookup, refusal},
     json_trimmed, parse_uuid, query, tagged, talk,
 };
 use crate::{
@@ -46,6 +46,7 @@ use crate::{
 
 const FINISHED: i64 = 50;
 const NOT_OPEN: &str = "not_open";
+const NO_ANSWER: &str = "no_answer";
 
 macro_rules! report_summary {
     () => {
@@ -187,14 +188,16 @@ async fn for_the_person(app: &App, items: &mut [Item]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Says on each to-do which answers `device`, the owner's device that asks if it is one, may give (lina#1770).
-fn accepts(device: Option<&Device>, items: &mut [Item]) {
+/// Says on each to-do which answers the device that asks may give (lina#1770).
+fn accepts(asking: &Lookup, items: &mut [Item]) {
     for item in items {
         let Some(card) = item.card() else { continue };
-        item.set_accepts(if card.open {
-            refusal(card.gate, device).map(|r| r.code)
-        } else {
+        item.set_accepts(if !card.open {
             Some(NOT_OPEN)
+        } else if !card.answerable {
+            Some(NO_ANSWER)
+        } else {
+            refusal(card.gate, asking).and(asking.reason())
         });
     }
 }
@@ -204,13 +207,13 @@ async fn accepts_from(app: &App, asker: &Asker, items: &mut [Item]) {
     let gated = items
         .iter()
         .filter_map(Item::card)
-        .any(|card| card.open && card.gate != AnswerGate::Anyone);
-    let device = if gated {
+        .any(|card| card.open && card.answerable && card.gate != AnswerGate::Anyone);
+    let asking = if gated {
         asker.device(&app.owner).await
     } else {
-        None
+        Lookup::Unknown
     };
-    accepts(device.as_ref(), items);
+    accepts(&asking, items);
 }
 
 async fn agents(State(app): AppState, headers: HeaderMap) -> Res {
@@ -576,14 +579,14 @@ async fn budget(
             Ok(Ok(load_item(tx, todo.0, app.hold).await?))
         })
         .await??;
-    accepts(Some(&device), std::slice::from_mut(&mut card));
+    accepts(&Lookup::Owner(device), std::slice::from_mut(&mut card));
     Ok(Json(card))
 }
 
 async fn answer(
     State(app): AppState,
     client: Client,
-    device: Option<Device>,
+    asker: Asker,
     Path(id): Path<String>,
     body: Bytes,
 ) -> JsonRes {
@@ -640,13 +643,18 @@ async fn answer(
         .shared(async |tx| goals::item(tx, id, app.hold).await)
         .await?;
     let card = found.as_ref().and_then(Item::card);
-    if let Some(refusal) = card.and_then(|c| refusal(c.gate, device.as_ref())) {
+    let asking = if card.is_some_and(|c| c.gate != AnswerGate::Anyone) {
+        asker.device(&app.owner).await
+    } else {
+        Lookup::Unknown
+    };
+    if let Some(refusal) = card.and_then(|c| refusal(c.gate, &asking)) {
         return Err(refusal);
     }
     let spend = card.is_some_and(|c| c.gate == AnswerGate::Spending);
     let keeper = found.filter(|_| card.is_some() && !spend);
     if let Some(keeper) = keeper.and_then(|item| item.agent()) {
-        return answer_todo(&app, todo, given, expected, &keeper, client, device).await;
+        return answer_todo(&app, todo, given, expected, &keeper, client, asking).await;
     }
     if expected.any() {
         return Err(Refusal::conflict(
@@ -666,7 +674,7 @@ async fn answer(
             Ok(Ok(load_items(tx, &todos, app.hold).await?))
         })
         .await??;
-    accepts(device.as_ref(), &mut items);
+    accepts(&asking, &mut items);
     Ok(Json(json!({"items": items})))
 }
 
@@ -1085,7 +1093,7 @@ async fn answer_todo(
     expected: ExpectedBinding,
     keeper: &AgentId,
     client: Client,
-    device: Option<Device>,
+    asking: Lookup,
 ) -> JsonRes {
     let Given {
         kept: answer,
@@ -1203,7 +1211,7 @@ async fn answer_todo(
                     let (request_turn, forget) = crate::talk::approval::origin(tx, *conversation, todo.0, content_version).await?;
                     let forget = forget || told.approval.as_ref().and_then(|a| a.pointer("/data/action")).and_then(Value::as_str) == Some("forget");
                     let id = grant::record(tx, *conversation, choice, json!({
-                        "card": todo.0, "version": content_version, "by": device.as_ref().map(Device::by),
+                        "card": todo.0, "version": content_version, "by": asking.device().map(Device::by),
                         "method": "button", "request_turn": request_turn, "forget": forget
                     })).await?;
                     reply["approval_answer_id"] = json!(id);
@@ -1325,7 +1333,7 @@ async fn answer_todo(
         talk::push_quiet(app, &mut waiting, turn);
     }
     installed?;
-    accepts(device.as_ref(), &mut items);
+    accepts(&asking, &mut items);
     Ok(Json(json!({"items": items})))
 }
 

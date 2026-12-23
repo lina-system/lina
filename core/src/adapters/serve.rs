@@ -751,7 +751,7 @@ async fn changes(
             revoked,
             || {
                 let app = Arc::clone(&app);
-                async move { asker.device(&app.owner).await.is_some() }
+                async move { asker.rights(&app.owner).await }
             },
         )
         .await

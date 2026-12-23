@@ -291,7 +291,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. A spending, connection or approval card takes an answer only from an owner device, else 403 `not_owner_device`; `todo.accepts` says so before one is sent. With no owner devices set, no device can answer one. */
+        /** @description An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. A spending, connection or approval card takes an answer only from an owner device, else 403 `not_owner_device`; `todo.accepts` says so before one is sent. With no owner devices set, no device can answer one. `rest` never ends an approval card: it leaves the goal's open ones alone, and sent to one it is refused with 400. */
         post: operations["answerItem"];
         delete?: never;
         options?: never;
@@ -670,15 +670,15 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /** @description Specific to the device that asks. A device whose rights change gets a `resync` on `/events` and reads its items again. */
+        /** @description Specific to the device that asks. A device whose rights change gets a `resync` on `/events` and reads its items again, and so does a device whose lookup failed, once it works. */
         AcceptedAnswers: {
             /** @description The entries of `todo.options` this device may answer with: all of them when `reason` is null, else none. */
             options: string[];
             /**
-             * @description Why the core takes no answer to this to-do, typed text included. `not_owner_device`: only an owner device answers it, and the answer route refuses with 403 and the same code. `not_open`: it has ended. Null when the device may answer, also when the to-do has no options. It does not follow `approval.data.valid_until`: after that time an approve is refused with 409.
+             * @description Why the core takes no answer to this to-do, typed text included. `not_owner_device`: only an owner device answers it, and the answer route refuses with 403 and the same code. `device_unknown`: only an owner device answers it, and the core could not find out whether this is one; the answer route refuses with 403 `not_owner_device` while that lasts. `no_answer`: an approval that offers no options, which no device can answer. `not_open`: it has ended. Null when the device may answer, also when an ordinary to-do has no options. It does not follow `approval.data.valid_until`: after that time an approve is refused with 409.
              * @enum {string|null}
              */
-            reason: "not_owner_device" | "not_open" | null;
+            reason: "not_owner_device" | "device_unknown" | "no_answer" | "not_open" | null;
         };
         /**
          * Format: int64

@@ -1,10 +1,11 @@
 //! The owner-device gate and browser CORS layer: who may write through the app (`Device`) and one browser `Origin`
 //! allowed on talk and events routes. Who may write is a flag of `lina-core serve`, never a setting.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, FromRequestParts, OptionalFromRequestParts, Request, State};
@@ -28,6 +29,9 @@ pub struct Owner {
     devices: Vec<String>,
     login: String,
     tailscale: String,
+    /// How many lookups failed for each address. What such a request read may be wrong, so `/events` tells that address
+    /// to read again once a lookup works.
+    failed: Mutex<HashMap<IpAddr, u64>>,
 }
 
 /// `--owner-login` without `--owner-devices`, or the other way round: a gate that would admit nobody or anybody. It
@@ -43,6 +47,7 @@ impl Owner {
             devices: Vec::new(),
             login: String::new(),
             tailscale: "tailscale".into(),
+            failed: Mutex::default(),
         }
     }
 
@@ -55,6 +60,7 @@ impl Owner {
             devices,
             login,
             tailscale,
+            failed: Mutex::default(),
         })
     }
 
@@ -67,22 +73,51 @@ impl Owner {
     }
 }
 
-/// Why a card behind `gate` takes no answer from `device`, the owner's device that asks if it is one. Item reads and
-/// the answer route both ask here. With no owner devices set no device is the owner's, so only ordinary cards are answered.
-pub(super) fn refusal(gate: AnswerGate, device: Option<&Device>) -> Option<Refusal> {
+/// What a lookup says of the device that asks.
+pub(super) enum Lookup {
+    Owner(Device),
+    NotOwner,
+    /// The lookup failed, or nothing needed one. It opens no gate.
+    Unknown,
+}
+
+impl Lookup {
+    pub(super) fn device(&self) -> Option<&Device> {
+        match self {
+            Self::Owner(device) => Some(device),
+            Self::NotOwner | Self::Unknown => None,
+        }
+    }
+
+    /// Why a card behind a gate is closed to this device, as `todo.accepts` names it.
+    pub(super) fn reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Owner(_) => None,
+            Self::NotOwner => Some(NOT_OWNER_DEVICE),
+            Self::Unknown => Some("device_unknown"),
+        }
+    }
+}
+
+/// Why a card behind `gate` takes no answer from the device that asks. Item reads and the answer route both ask here.
+/// With no owner devices set no device is the owner's, so only ordinary cards are answered.
+pub(super) fn refusal(gate: AnswerGate, asking: &Lookup) -> Option<Refusal> {
     let request = match gate {
         AnswerGate::Anyone => return None,
         AnswerGate::Approval => "an approval",
         AnswerGate::Connection => "a connection",
         AnswerGate::Spending => "a spending",
     };
-    device.is_none().then(|| {
-        Refusal::new(
-            StatusCode::FORBIDDEN,
-            NOT_OWNER_DEVICE,
-            format!("Only an owner device can answer {request} request."),
-        )
-    })
+    let but = match asking {
+        Lookup::Owner(_) => return None,
+        Lookup::NotOwner => "",
+        Lookup::Unknown => " The core could not find out which device this is.",
+    };
+    Some(Refusal::new(
+        StatusCode::FORBIDDEN,
+        NOT_OWNER_DEVICE,
+        format!("Only an owner device can answer {request} request.{but}"),
+    ))
 }
 
 pub(crate) struct Device {
@@ -128,6 +163,7 @@ fn address(parts: &Parts) -> Option<IpAddr> {
     Some(forwarded.unwrap_or(peer))
 }
 
+/// None when the lookup failed or took too long.
 async fn whois(tailscale: &str, address: IpAddr) -> Option<(String, String)> {
     let mut cmd = Command::new(tailscale);
     cmd.args(["whois", "--json", &address.to_string()])
@@ -159,13 +195,45 @@ async fn whois(tailscale: &str, address: IpAddr) -> Option<(String, String)> {
 pub(super) struct Asker(Option<IpAddr>);
 
 impl Asker {
-    /// The owner's device at this address. Each call runs whois, and none runs with no owner devices set.
-    pub(super) async fn device(&self, owner: &Owner) -> Option<Device> {
-        let address = self.0.filter(|_| owner.anybody())?;
-        whois(&owner.tailscale, address)
-            .await
-            .filter(|(login, device)| owner.admits(login, device))
-            .map(|(login, name)| Device { login, name })
+    /// The device at this address. Each call runs whois, and none runs with no owner devices set.
+    pub(super) async fn device(&self, owner: &Owner) -> Lookup {
+        if !owner.anybody() {
+            return Lookup::NotOwner;
+        }
+        let Some(address) = self.0 else {
+            return Lookup::Unknown;
+        };
+        match whois(&owner.tailscale, address).await {
+            Some((login, name)) if owner.admits(&login, &name) => {
+                Lookup::Owner(Device { login, name })
+            }
+            Some(_) => Lookup::NotOwner,
+            None => {
+                let mut failed = owner.failed.lock().expect("failed lookups");
+                *failed.entry(address).or_default() += 1;
+                Lookup::Unknown
+            }
+        }
+    }
+
+    /// What this device's reads depend on, as text that changes when they have to be made again: whether it is the
+    /// owner's, and how many of its lookups failed before this one. None while the lookup fails.
+    pub(super) async fn rights(&self, owner: &Owner) -> Option<String> {
+        // Counted before the lookup, so a read that fails during it still changes the next text.
+        let failed = self.0.and_then(|a| {
+            owner
+                .failed
+                .lock()
+                .expect("failed lookups")
+                .get(&a)
+                .copied()
+        });
+        let device = match self.device(owner).await {
+            Lookup::Owner(_) => "-owner",
+            Lookup::NotOwner => "",
+            Lookup::Unknown => return None,
+        };
+        Some(failed.map_or_else(|| device.to_owned(), |n| format!("{device}-{n}")))
     }
 }
 
@@ -184,7 +252,10 @@ impl OptionalFromRequestParts<Arc<App>> for Device {
         parts: &mut Parts,
         app: &Arc<App>,
     ) -> Result<Option<Self>, Infallible> {
-        Ok(Asker(address(parts)).device(&app.owner).await)
+        Ok(match Asker(address(parts)).device(&app.owner).await {
+            Lookup::Owner(device) => Some(device),
+            Lookup::NotOwner | Lookup::Unknown => None,
+        })
     }
 }
 
