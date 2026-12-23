@@ -31,7 +31,7 @@ All people, conversations, approvals and results are fixtures. The demo never ca
 - **To-dos** (`#todo`). Add a row, expand a pending choice and decide. A task created through Share links back to its source when expanded.
 - **Phone**. Follow `#menu`, `#feed`, `#feed/0`, then `#feed/0/comments`. Drag right from the left edge to go up one level. Visit two agents from the menu: Back returns to the menu once. At 390 px, a slow 156 px drag commits and a slow 155 px drag cancels.
 
-For comparison only, `?shareOrder=commenters` puts participants first, `?cardSize=compact` omits the excerpt and `?swipe=half` requires half the width. Put options before the hash. The [captures](shots/) use the defaults. The `before-phone-*` images document the previous layout.
+For comparison only, `?shareOrder=commenters` puts participants first, `?cardSize=compact` omits the excerpt and `?swipe=half` requires half the width. `?core=old` and `?core=new` show the notice for a core of an older or newer release than the app. Put options before the hash. The [captures](shots/) use the defaults. The `before-phone-*` images document the previous layout.
 
 ## Check a change
 
