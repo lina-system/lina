@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use lina_core::goals::{self, TaskKind};
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use super::lina_node::{self, Runner, Scratch};
@@ -748,6 +749,64 @@ read -r _close || exit 0
 }
 
 #[cfg(target_os = "linux")]
+/// The code kernel (lina#2002) is held by the run's container, so a run without one gets no kernel. An engine script
+/// keeps the `open` frame it was sent.
+#[tokio::test]
+async fn only_a_run_in_a_container_slot_opens_with_a_code_kernel_of_half_the_slots_memory() {
+    let h = Harness::with_args("slot_kernel", &["--lease", LEASE]).await;
+    h.install(
+        "lina-agent-runtime",
+        r#"#!/bin/sh
+case "${1:-}" in
+  --version) echo "lina-agent-runtime/test"; exit 0 ;;
+  lina) ;;
+  *) exit 1 ;;
+esac
+echo '{"type":"hello","version":1,"build":"test"}'
+read -r open || exit 0
+read -r _say || exit 0
+printf '%s\n' "$open" > open.json
+printf 'result: done\nstands: opened\nnext: none\nartifacts: open.json\n\nOpened.\n' > RESULT.md
+echo '{"type":"settled","says":1,"outcome":"completed"}'
+read -r _close || exit 0
+"#,
+    );
+    let scratch = Scratch::new("slot_kernel_rt");
+    let rt_bin = fake_container_runtime(
+        &scratch.0,
+        &scratch.0.join("rt_state"),
+        &scratch.0.join("rt.log"),
+    );
+    let rt_str = rt_bin.to_string_lossy().into_owned();
+    let slot = [
+        "--container-image",
+        "lina-slot:test",
+        "--container-runtime",
+        &rt_str,
+        "--slot-memory",
+        "4096",
+    ];
+    let kernel = json!({"memory_mib": 2048, "cpu_seconds": 14400, "detach_ms": 30000});
+    for (name, flags, expected) in [
+        ("kernel-slot", &slot[..], Some(&kernel)),
+        ("kernel-device", &[][..], None),
+    ] {
+        let (_, token) = h.join(name).await;
+        let _runner = h.runner(name, &token, 1, flags);
+        let opts = TaskOpts {
+            kind: TaskKind::Other { doer: None },
+            done_when: r#"{"nonempty_files": ["open.json"]}"#,
+            tool: Some("lina-engine"),
+            ..Default::default()
+        };
+        let (_, task, run) = h.queue_one(name, opts).await;
+        wait_proven(&h, &h.dir(name), run, task).await;
+        let open = fs::read_to_string(h.task_dir(name, task).join("work/open.json")).unwrap();
+        let open: Value = serde_json::from_str(&open).unwrap();
+        assert_eq!(open.get("code_kernel"), expected, "{name}");
+    }
+}
+
 #[tokio::test]
 async fn container_slot_passes_amd_rocm_devices_and_env_while_preserving_nvidia() {
     use lina_core::goals::Needs;
