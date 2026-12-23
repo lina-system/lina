@@ -31,9 +31,11 @@ const COMMANDS: usize = 16 * 1024;
 /// so a push made again after a lost connection still gets its turn.
 const PUSH_STALL: Duration = Duration::from_secs(60);
 /// The branch moves inside a transaction that holds the goals lock, so git has much less time for it than elsewhere.
-/// The whole step ends within this and twice [`STOP_GRACE`], 14 seconds: git's end, then the look at the branch.
+/// The whole step ends within this and three times [`STOP_GRACE`], 16 seconds: git told to stop, then killed, then the
+/// look at the branch.
 const LAND_LIMIT: Duration = Duration::from_secs(10);
-/// How long a git that was told to stop has to remove its lock files, before it is killed.
+/// How long a git that was told to stop has to remove its lock files, before it is killed; then how long a killed one
+/// is waited for.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,8 +254,9 @@ async fn git_until(
     let mut output = pin!(child.wait_with_output());
     let Ok(output) = timeout_at(by, &mut output).await else {
         let _ = kill_process_group(group, Signal::TERM);
-        if timeout(STOP_GRACE, output).await.is_err() {
+        if timeout(STOP_GRACE, &mut output).await.is_err() {
             kill_trees(&[group]);
+            let _ = timeout(STOP_GRACE, output).await;
         }
         return Ok(None);
     };
@@ -351,35 +354,32 @@ impl Git {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
-        let run = async {
+        let by = Instant::now() + GIT_LIMIT;
+        let late = || ForgeError::Timeout(NAME.to_owned());
+        let stand_in = async {
             let to = quarantine.0.to_string_lossy();
             let clone = ["clone", "--quiet", "--bare", "--shared", "--template="];
             git(folder, &[&clone[..], &["--", ".", &to]].concat()).await?;
-            let before = tip(&quarantine.0, branch).await?;
-            let args = [
-                "-c",
-                "receive.denyNonFastForwards=true",
-                "-c",
-                "receive.denyDeletes=true",
-                // One pack, whatever it holds.
-                "-c",
-                "receive.unpackLimit=1",
-                "-c",
-                "receive.autogc=false",
-                NAME,
-                "--stateless-rpc",
-                ".",
-            ];
-            let output = command(&quarantine.0, &args).stdin(push.request).output();
-            let output = output.await?;
-            if !output.status.success() {
-                return Err(ForgeError::Git(NAME.to_owned(), trim_lossy(&output.stderr)));
-            }
-            Ok((before, output.stdout))
+            tip(&quarantine.0, branch).await
         };
-        let (before, answer) = timeout(GIT_LIMIT, run)
-            .await
-            .map_err(|_| ForgeError::Timeout(NAME.to_owned()))??;
+        let before = timeout_at(by, stand_in).await.map_err(|_| late())??;
+        let args = [
+            "-c",
+            "receive.denyNonFastForwards=true",
+            "-c",
+            "receive.denyDeletes=true",
+            // One pack, whatever it holds.
+            "-c",
+            "receive.unpackLimit=1",
+            "-c",
+            "receive.autogc=false",
+            NAME,
+            "--stateless-rpc",
+            ".",
+        ];
+        let mut receive = command(&quarantine.0, &args);
+        receive.stdin(push.request);
+        let answer = git_until(NAME, receive, by).await?.ok_or_else(late)?;
         let Move { from, to } = &push.moves;
         let unborn = from.bytes().all(|b| b == b'0');
         let expected = if unborn { "" } else { from };
@@ -440,12 +440,18 @@ impl Git {
 #[cfg(test)]
 mod tests {
     use std::io;
+    use std::os::fd::OwnedFd;
+    use std::process::Command;
     use std::time::Duration;
 
     use futures_util::{StreamExt as _, stream};
-    use tokio::time::timeout;
+    use tokio::io::AsyncWriteExt as _;
+    use tokio::net::unix::pipe::Sender;
+    use tokio::time::{pause, resume, timeout};
+    use uuid::Uuid;
 
-    use super::{Git, Move, PushError, moves};
+    use super::{ForgeError, Git, Move, Push, PushError, ScratchDir, moves};
+    use crate::forge::Forge as _;
 
     const OLD: &str = "0000000000000000000000000000000000000000";
     const NEW: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -508,5 +514,50 @@ mod tests {
         std::fs::remove_dir_all(&home).unwrap();
         assert!(matches!(read, Ok(Err(PushError::Interrupted))));
         assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn a_git_that_takes_a_pack_for_too_long_ends_with_all_it_started() {
+        let home = std::env::temp_dir().join(format!("lina-push-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let bytes = std::iter::repeat_with(Uuid::new_v4).take(1 << 16);
+        let bytes: Vec<u8> = bytes.flat_map(Uuid::into_bytes).collect();
+        std::fs::write(home.join("blob"), bytes).unwrap();
+        let made = "git init -q --bare && git hash-object -w blob | git pack-objects -q --stdout";
+        let mut sh = Command::new("sh");
+        let made = sh.args(["-c", made]).current_dir(&home).output().unwrap();
+        assert!(made.status.success());
+        let pack = made.stdout;
+        let (begun, rest) = pack.split_at(pack.len() / 2);
+
+        // The push comes through a pipe that stops half way, where git's index-pack reads it.
+        let (request, send) = io::pipe().unwrap();
+        let mut send = Sender::from_owned_fd(send.into()).unwrap();
+        let forge = Git::new("file:///nowhere/{repo}.git", &home);
+        let push = Push {
+            moves: Move {
+                from: OLD.into(),
+                to: NEW.into(),
+            },
+            request: OwnedFd::from(request).into(),
+            _scratch: ScratchDir::new(&forge.scratch).await.unwrap(),
+        };
+        let writes = forge.lock().await;
+        let half = async {
+            let command = command(OLD, NEW, &format!("refs/heads/{BRANCH}")) + "0000";
+            send.write_all(command.as_bytes()).await.unwrap();
+            // More than a pipe holds, so index-pack has read of it once all is written.
+            send.write_all(begun).await.unwrap();
+            pause();
+        };
+        let (taken, ()) = tokio::join!(forge.check_push(&writes, &home, BRANCH, push), half);
+        resume();
+        let taken_on = timeout(Duration::from_secs(60), send.write_all(rest)).await;
+        let left = home.join("lina-push").exists();
+        std::fs::remove_dir_all(&home).unwrap();
+        assert!(matches!(taken, Err(ForgeError::Timeout(_))));
+        let error = taken_on.unwrap().expect_err("index-pack still reads");
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert!(!left);
     }
 }
