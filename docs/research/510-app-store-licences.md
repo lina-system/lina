@@ -17,10 +17,11 @@ One of these three, for TestFlight and for the App Store separately:
 
 ## Licences in the iPhone binary (provisional)
 
-The app in `apps/native/` is still a skeleton with no outside crates. Its first real build is planned on `gpui` 0.3.0
-and `gpui_platform` 0.3.0. This list comes from an empty project with only those two crates, default features, a fresh
-lockfile and the target `aarch64-apple-ios`. The real app will add crates, so the list must be made again from its
-lockfile before the review closes.
+The app in `apps/native/` is still a skeleton with no outside crates. The open work on #35, not yet on `main`, plans
+its first real build on `gpui` 0.3.0 and `gpui_platform` 0.3.0. This list comes from an empty project with only those
+two crates, default features, a fresh lockfile and the target `aarch64-apple-ios`. The #35 work turns the default
+features off and adds other crates, so the list must be made again from the real app's lockfile before the review
+closes.
 
 | Set | Crates | Not under MIT, Apache-2.0, BSD, ISC, Zlib, Unicode or CC0 |
 | --- | --- | --- |
@@ -46,6 +47,9 @@ For the second row, replace `normal,no-proc-macro` with `normal,build`.
 
 ## Who holds the copyright of the app code
 
+This section is about LINA's own code. The web app also holds other people's code under MIT and Apache-2.0, listed in
+the "Chat parts" row of [licences and notices](../licenses.md). None of it is in the native app.
+
 - **Named licensor.** [`LICENSE`](../../LICENSE) and [`apps/LICENSE`](../../apps/LICENSE) are the same text and say
   "Copyright (c) 2026 LINA". The repository does not say whether LINA is a legal entity or which person or company
   stands behind the name.
@@ -68,7 +72,8 @@ For the second row, replace `normal,no-proc-macro` with `normal,build`.
 - No file under `apps/native/` names the AGPL today, and no crate in the provisional list does.
 - One sentence in [`apps/README.md`](../../apps/README.md) still says the web app is under the AGPL. It disagrees with
   `apps/LICENSE` and should be corrected.
-- The tags `v0.0.1-alpha.1` and `v0.0.1-alpha.1.1` carry the AGPL text. No release archive holds the native app.
+- The public tags `legacy-import`, `v0.0.1-alpha.1` and `v0.0.1-alpha.1.1` carry the AGPL text. No release archive holds
+  the native app.
 
 *Interpretation:* the tree shows no third-party AGPL code in the app build. Whether the earlier AGPL offer still matters
 is question 7.
@@ -78,19 +83,24 @@ is question 7.
 **[Apple Developer Program License Agreement][dpla]** (version of 2026-10-29)
 
 - 3.3.4(A)(v): "If Your Application or Your Corresponding Product includes any FOSS, You agree to comply with all
-  applicable FOSS licensing terms." The definition of FOSS includes software whose terms require it "to be
-  redistributed free of charge".
+  applicable FOSS licensing terms." It also bars using FOSS in a way "that would cause the non-FOSS portions of the
+  Apple Software to be subject to any FOSS licensing terms or obligations". The definition of FOSS includes software
+  whose terms require it "to be redistributed free of charge".
 - 5.1: the licensing terms of the app and of third-party code "will be consistent with and not conflict with the digital
   signing or content protection aspects of the Program or any of the terms, conditions or requirements of the Program or
-  this Agreement".
+  this Agreement". In particular, they "will not purport to require Apple (or its agents) to disclose or make available
+  any of the keys, authorization codes, methods, procedures, data or other information related to" signing and content
+  protection. In a conflict, Apple "may immediately cease distribution".
 - 6.5: to reach testers outside the company or organization, "You must first submit Your Application to Apple for
   review".
 - 7.4: external TestFlight distribution is "solely for their testing and evaluation", and "You may not charge Your Beta
   Testers fees of any kind".
 - Schedule 1 (free apps), 1.1: the developer appoints Apple as "Your agent for the marketing and delivery of the
   Licensed Applications to end users"; in some regions the word is commissionaire.
-- Schedule 1, 4.1: "You have the right to enter into this Agreement, to reproduce and distribute each of the Licensed
+- Schedule 1, 4.1(a): "You have the right to enter into this Agreement, to reproduce and distribute each of the Licensed
   Applications, and to authorize Apple to permit end users to download and use each of the Licensed Applications".
+- Schedule 1, 4.1(b): the apps do not infringe the rights "of any other person, firm, corporation or other entity", and
+  "You are not submitting the Licensed Applications to Apple on behalf of one or more third parties".
 
 **[Standard EULA][eula]** (no version date on the page)
 
@@ -99,12 +109,21 @@ is question 7.
 - "You may not transfer, redistribute or sublicense the Licensed Application". Copying and modifying are also barred,
   with exceptions. One is what "the licensing terms governing use of any open-sourced components" permit.
 
+**Usage Rules** ([Apple Media Services Terms][ams], section F, US version, last updated 2026-09-14)
+
+- "You may use the Services and Content only for personal, noncommercial purposes (except as set forth in the App Store
+  Content section below or as otherwise specified by Apple)."
+- The App Store Content section adds: "Individuals acting on behalf of a commercial enterprise, governmental
+  organization or educational institution (an "Enterprise") may download and sync non-Arcade Apps" for use on devices
+  that the Enterprise owns or controls.
+
 **Custom EULA**
 
 - [App Store Connect help][custom]: "If you don’t provide a custom EULA, the standard EULA is applied to your app".
 - [Schedule 1][dpla], 3.2: a custom EULA "must include and may not be inconsistent with the minimum terms and conditions
   specified on Exhibit B". Exhibit B, 2 limits it to "a non-transferable license to use the Licensed Application on any
-  Apple-branded Products that the end user owns or controls". Exhibit B, 8 asks for the developer's name and address.
+  Apple-branded Products that the end user owns or controls and as permitted by the Usage Rules". Exhibit B, 8 asks for
+  the developer's name and address.
 
 **[App Review Guidelines][guidelines]** (last updated 2026-10-16)
 
@@ -120,6 +139,12 @@ is question 7.
 - The tester may not "make any copy of or otherwise reproduce any Beta App" or "distribute, transmit, or otherwise
   transfer any Beta App".
 
+**TestFlight licence agreement of the app**
+
+- Apart from those terms, [each app][beta-licence] "has a single beta license agreement. You can edit the agreement
+  text." [Apple describes it][beta-licence-object] as "The custom terms and conditions presented to TestFlight testers
+  before they begin testing an app."
+
 ## Questions for the legal review
 
 Each question applies to TestFlight and to the App Store unless it says otherwise. The middle column names the headings
@@ -127,11 +152,11 @@ of the [SUL](../../LICENSE) that the question touches.
 
 | # | Question | SUL clause | Apple source |
 | --- | --- | --- | --- |
-| 1 | Who is the licensor "LINA" in law, and is it the same person or entity as the Apple developer account? If not, what must it grant to the account holder? | Definitions ("licensor", "you"); Copyright License | Agreement, Schedule 1, 4.1; Guidelines 5.2.1 |
+| 1 | Who is the licensor "LINA" in law, and is it the same person or entity as the Apple developer account? If not, may that account holder submit the app at all, given that it must not submit "on behalf of one or more third parties"? If it may, what must LINA grant to it? | Definitions ("licensor", "you"); Copyright License | Agreement, Schedule 1, 4.1(a) and (b); Guidelines 5.2.1 |
 | 2 | If the copyright holder submits the app, do the SUL limits bind the holder at all, or only others who receive the software? | Acceptance; Copyright License; Definitions ("you") | Schedule 1, 4.1 |
 | 3 | Is the evidence of ownership enough, given the history before the import, the bot commits and the co-author lines? Would a later outside contribution, received under the SUL only, block a store build or a second licence? | Copyright License ("non-sublicensable, non-transferable"); No Other Rights | Schedule 1, 4.1; Guidelines 5.2.1 |
 | 4 | Does delivery through Apple as agent fit "free of charge for non-commercial purposes"? Does the answer change if the app is free but a paid service, or business use, stands behind it? | Limitations (distribution) | Schedule 1, 1.1; for TestFlight, 7.4 |
-| 5 | Which terms govern the copy a user or tester gets? The SUL lets them copy, modify and distribute within limits; the standard EULA and the TestFlight terms do not. The SUL also limits the purpose of use; the standard EULA text does not state that limit. Is a second licence for the store build, a custom EULA, or both needed? TestFlight has its own terms, so would a custom EULA help there? | Copyright License; Limitations (use); Notices; Termination | Standard EULA; Schedule 1, 3.2 and Exhibit B; TestFlight terms |
+| 5 | Which terms govern the copy a user or tester gets? The SUL lets them copy, modify and distribute within limits; the standard EULA and the TestFlight terms do not. Both sides also limit the purpose of use: the SUL to "your own internal business purposes" or "non-commercial or personal use", and Apple's Usage Rules to "personal, noncommercial purposes", with an exception for an Enterprise. Do these limits fit together? Is a second licence for the store build, a custom EULA, or both needed? For TestFlight, can the app's beta licence agreement carry such a condition, and how does it rank against the TestFlight Terms of Service? | Copyright License; Limitations (use); Notices; Termination | Standard EULA; Usage Rules; Schedule 1, 3.2 and Exhibit B; TestFlight terms; beta licence agreement |
 | 6 | Is the SUL "FOSS" as Apple defines it, and are its terms "consistent with" Apple's signing and content protection? | Limitations (distribution, notices); Copyright License | Agreement, FOSS definition, 3.3.4(A)(v), 5.1 |
 | 7 | Does the earlier AGPL offer of the same code affect a store build made after the change to the SUL? Does the stale sentence in `apps/README.md` matter? | Definitions ("software"); No Other Rights | Agreement, 5.1 |
 | 8 | What must the app show or offer for `option-ext`, for the permissive crates and for the SUL itself? The [MPL-2.0][mpl], 3.2, asks that recipients learn how to get the source and that other terms do not "limit or alter the recipients' rights in the Source Code Form". Is a notices screen with a source link enough? Does `cbindgen`, a build tool, add any duty? | Notices; Limitations (notices) | Agreement, 3.3.4(A)(v), 5.1; standard EULA, open-source exception |
@@ -146,7 +171,10 @@ app lockfile it was based on. A new crate under another licence, or an outside c
 
 [dpla]: https://developer.apple.com/support/terms/apple-developer-program-license-agreement/
 [eula]: https://www.apple.com/legal/internet-services/itunes/dev/stdeula/
+[ams]: https://www.apple.com/legal/internet-services/itunes/us/terms.html
 [custom]: https://developer.apple.com/help/app-store-connect/manage-app-information/provide-a-custom-license-agreement/
 [guidelines]: https://developer.apple.com/app-store/review/guidelines/
 [testflight]: https://www.apple.com/legal/internet-services/itunes/testflight/us/terms.html
+[beta-licence]: https://developer.apple.com/documentation/appstoreconnectapi/beta-license-agreements
+[beta-licence-object]: https://developer.apple.com/documentation/appstoreconnectapi/betalicenseagreement
 [mpl]: https://www.mozilla.org/en-US/MPL/2.0/
