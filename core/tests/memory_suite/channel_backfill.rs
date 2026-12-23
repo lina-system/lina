@@ -180,7 +180,7 @@ async fn a_killed_import_resumes_newest_first_without_a_duplicate_and_leaves_the
 
 /// The program that serves the core here is this test, so an import started as a second process would never happen.
 #[tokio::test]
-async fn a_served_core_without_a_spool_runs_the_import_itself() {
+async fn a_served_core_without_a_spool_runs_one_import_at_a_time_itself() {
     let db = support::database("backfill_served");
     let messages: Vec<Value> = (0..3)
         .map(|n| collected("kakao", Some(OWN), "r", &format!("m-{n}"), "mira", n))
@@ -188,10 +188,14 @@ async fn a_served_core_without_a_spool_runs_the_import_itself() {
     keep(&db, &spool("backfill_served", &messages));
     connect(&db, "backfill_served_live", "kakao", "r", "mira");
     let c = owner(&db).await;
-    batch!(
-        c,
-        "UPDATE public.routines SET state = 'on', next_due = now() WHERE job = 'keep'"
-    );
+    let due = "UPDATE public.routines SET state = 'on', next_due = now() WHERE job = 'keep'";
+    batch!(c, due);
+    // Another writer holds the intake lock, so the first import still runs when the job is due again.
+    let blocker = owner(&db).await;
+    batch!(blocker, "SELECT pg_advisory_lock(4210019)");
+    let owner_store = OwnerStore::connect(db.owner_dsn().parse().unwrap(), 2)
+        .await
+        .unwrap();
     let model = Magpie::start(vec![]);
     let home = tmp_dir("backfill_served_home");
     let core = serve::Core {
@@ -208,9 +212,7 @@ async fn a_served_core_without_a_spool_runs_the_import_itself() {
         lease: Duration::from_secs(90),
         model: lina_core::model::Magpie::new(&model.base_url(), "synthetic-magpie-key").unwrap(),
         owner: serve::Owner::local(),
-        owner_store: OwnerStore::connect(db.owner_dsn().parse().unwrap(), 2)
-            .await
-            .unwrap(),
+        owner_store: owner_store.clone(),
         secrets: None,
         spool: None,
         stall: lina_core::goals::STALL,
@@ -222,6 +224,21 @@ async fn a_served_core_without_a_spool_runs_the_import_itself() {
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     tokio::spawn(serve::serve(listener, core));
+    let waiting = "pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0";
+    wait_for(&c, &format!("SELECT EXISTS (SELECT FROM {waiting})")).await;
+    batch!(c, due);
+    wait_for(
+        &c,
+        "SELECT next_due > now() FROM public.routines WHERE job = 'keep'",
+    )
+    .await;
+    let free = tokio::time::timeout(Duration::from_secs(5), owner_store.client()).await;
+    drop(
+        free.expect("a second import holds the last owner connection")
+            .unwrap(),
+    );
+    eq! { cnt!(c, waiting), 1 };
+    batch!(blocker, "SELECT pg_advisory_unlock(4210019)");
     wait_for(
         &c,
         "SELECT count(*) = 3 FROM channels.messages WHERE NOT live",
@@ -322,6 +339,7 @@ async fn an_import_takes_its_own_account_into_included_rooms_and_nothing_forgott
         gone,
         collected("imessage", Some(OWN), "sms", "text", "mira", 7),
         collected("slack", Some(OWN), "new", "not-connected", "mira", 8),
+        collected(mail, Some(OWN), "live", "live", "mira", 9),
     ];
     keep(&db, &spool("backfill_scope", &messages));
     connect(&db, "backfill_scope_out", mail, "out", "mira");
@@ -337,6 +355,9 @@ async fn an_import_takes_its_own_account_into_included_rooms_and_nothing_forgott
     let mut keys = imported(&c).await;
     keys.sort();
     eq! { keys, ["first-seen", "text"] };
+    let held: Vec<String> = rows! { c, "SELECT m.text FROM channels.messages AS m JOIN channels.rooms AS r USING (room_id)
+    WHERE r.key = 'live' AND m.key = 'live'" };
+    eq! { held, ["The message live."] };
     let out: Vec<(String, bool)> = rows! { c, "SELECT r.key, r.left_out FROM channels.rooms AS r ORDER BY r.key" => |r| (r.get(0), r.get(1)) };
     let expected = [
         ("live", false),

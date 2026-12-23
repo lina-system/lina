@@ -22,8 +22,13 @@ const REACHED: &str = "INSERT INTO channels.backfills (account_id, through, upto
         id = EXCLUDED.id";
 const CONNECTED: &str = "SELECT coalesce(array_agg(channel), '{}'), coalesce(array_agg(key), '{}')
     FROM channels.accounts WHERE read_since IS NOT NULL";
-const WAITING: &str = "SELECT count(*) FROM (SELECT FROM channels.included_messages() AS m
-    WHERE NOT m.live AND NOT m.history_read AND m.taken_part LIMIT $1) AS waiting";
+/// Starts from the rooms, like `channels.extract_history_next`: messages of rooms the owner never wrote in stay unread.
+const WAITING: &str = "SELECT count(*) FROM (SELECT FROM channels.rooms AS r
+    CROSS JOIN LATERAL (SELECT FROM channels.messages AS m
+        WHERE m.room_id = r.room_id AND NOT m.live AND NOT m.history_read LIMIT $1) AS unread
+    WHERE NOT r.left_out
+        AND EXISTS (SELECT FROM channels.messages AS mine WHERE mine.room_id = r.room_id AND mine.sender = r.account_id)
+    LIMIT $1) AS waiting";
 
 /// One account's scan of the messages the collector stored with ids above `through` and up to `upto`.
 pub(crate) struct Scan {

@@ -1893,8 +1893,15 @@ async fn intake_eval(flags: &[&str]) -> Result<(), Error> {
 }
 
 async fn channels_backfill() -> Result<(), Error> {
-    let mut owner = owner_store().await?;
-    print!("{}", backfill::import(&mut owner).await?);
+    let owner = OwnerStore::connect(owner_config()?, 1).await?;
+    println!("lina-core: {}", backfill::import(&owner).await?);
+    let (other, none) = backfill::unclaimed(&owner).await?;
+    if other + none > 0 {
+        println!(
+            "lina-core: {other} stored messages name an account that is not connected and {none} name none; \
+             they stay out"
+        );
+    }
     Ok(())
 }
 

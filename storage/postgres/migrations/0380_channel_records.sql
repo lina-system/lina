@@ -8,9 +8,11 @@
 -- takes them from a queue of their own, newest first. No stored row is written here, so a data report taken before
 -- still matches.
 --
--- Rollback: recreate the functions below from 0207, 0254, 0281, 0282, 0283, 0285, 0292, 0308, 0321, 0347 and 0351, drop
--- channels.backfills, talk.messages_collected, messages_history, messages_sender and messages.history_read, and move
--- the tables, indexes, sequences and four functions back to memory under their channel_ names.
+-- Rollback: move the tables, indexes, sequences, the reinsert trigger and four functions back to memory under their channel_
+-- names; recreate the functions restated below from 0172, 0207, 0281, 0282, 0283, 0292, 0308, 0321, 0347 and 0351; then drop
+-- every function made below with CREATE FUNCTION, channels.backfills, talk.messages_collected, messages_history,
+-- messages_sender and messages.history_read. Imported messages stay; to apply this again, set history_read from
+-- memory.extraction_jobs first.
 
 ALTER TABLE memory.channel_accounts SET SCHEMA channels;
 ALTER TABLE memory.channel_rooms SET SCHEMA channels;
@@ -52,7 +54,7 @@ ALTER FUNCTION channels.channel_messages_prevent_forgotten_reinsert() RENAME TO 
 -- Whether the extract refiner is done with a message that is not live. Live messages use the refiner's mark; earlier
 -- ones are stored after newer ones, so no mark over ids can order them.
 ALTER TABLE channels.messages ADD COLUMN history_read boolean NOT NULL DEFAULT false;
-CREATE INDEX messages_history ON channels.messages (ts DESC, message_id DESC) WHERE NOT live AND NOT history_read;
+CREATE INDEX messages_history ON channels.messages (room_id, ts DESC, message_id DESC) WHERE NOT live AND NOT history_read;
 CREATE INDEX messages_sender ON channels.messages (room_id, sender);
 -- The import reads the collector's stored messages of one account, newest first.
 CREATE INDEX messages_collected ON talk.messages
@@ -177,24 +179,34 @@ BEGIN ATOMIC
     LIMIT 1;
 END;
 
--- The next earlier message for it, newest first.
+-- The next earlier message for it, newest first. It starts from the rooms the owner wrote in, because the messages of the
+-- others stay unread and can be many.
 CREATE FUNCTION channels.extract_history_next(zone text)
     RETURNS TABLE (message_id bigint, text text, date text, origin text)
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 BEGIN ATOMIC
     SELECT m.message_id, m.text, to_char(m.ts AT TIME ZONE extract_history_next.zone, 'YYYY-MM-DD'), m.origin
-    FROM channels.included_messages() AS m
-    WHERE NOT m.live AND NOT m.history_read AND m.taken_part
-    ORDER BY m.ts DESC, m.message_id DESC
-    LIMIT 1;
+    FROM (
+        SELECT unread.message_id
+        FROM channels.rooms AS r
+        CROSS JOIN LATERAL (
+            SELECT e.message_id, e.ts FROM channels.messages AS e
+            WHERE e.room_id = r.room_id AND NOT e.live AND NOT e.history_read
+            ORDER BY e.ts DESC, e.message_id DESC LIMIT 1
+        ) AS unread
+        WHERE NOT r.left_out AND EXISTS (
+            SELECT FROM channels.messages AS mine WHERE mine.room_id = r.room_id AND mine.sender = r.account_id)
+        ORDER BY unread.ts DESC, unread.message_id DESC LIMIT 1
+    ) AS newest
+    JOIN channels.included_messages() AS m ON m.message_id = newest.message_id;
 END;
 
--- The text of an earlier message the refiner still has to finish; no row once it is read, forgotten or left out.
-CREATE FUNCTION channels.history_unread(target bigint) RETURNS SETOF text
+-- Whether the refiner still has to finish an earlier message with this text; false once it is read, forgotten or left out.
+CREATE FUNCTION channels.history_unread(target bigint, body text) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 BEGIN ATOMIC
-    SELECT m.text FROM channels.included_messages() AS m
-    WHERE m.message_id = target AND NOT m.live AND NOT m.history_read;
+    SELECT EXISTS (SELECT FROM channels.included_messages() AS m
+        WHERE m.message_id = target AND NOT m.live AND NOT m.history_read AND m.taken_part AND m.text = body);
 END;
 
 CREATE FUNCTION channels.history_done(target bigint) RETURNS void
@@ -392,6 +404,12 @@ BEGIN ATOMIC
                 ) AS ch
                 JOIN channels.included_messages() AS cm ON cm.message_id = ch.message_id
                 WHERE 'owner' = ANY (public.lina_current_holders())
+                    -- The collector's original of an imported message is the same statement, not a second source.
+                    AND NOT EXISTS (
+                        SELECT FROM memory.line_sources AS ls
+                        JOIN talk.messages AS m ON m.message_id = ls.message_id
+                        WHERE ls.line_id = l.line_id AND m.source = 'messages' AND m.forgotten_at IS NULL
+                            AND m.holder = l.holder AND memory.copied_evidence(m.content, cm.text))
             ) AS distinct_sources
         ) AS independent_sources
     FROM memory.lines AS l
@@ -961,8 +979,8 @@ $$;
 REVOKE ALL ON FUNCTION channels.included_messages(), channels.known_accounts(), channels.pass_state(text, text),
     channels.newest_message(), channels.hold_message(bigint), channels.lock_message(bigint),
     channels.message_for_update(bigint), channels.delete_message(bigint), channels.shown(bigint),
-    channels.extract_history_next(text), channels.history_unread(bigint), channels.history_done(bigint),
+    channels.extract_history_next(text), channels.history_unread(bigint, text), channels.history_done(bigint),
     channels.history_sent_before(bigint, timestamptz), memory.extract_mark(text),
     memory.message_key_forgotten(bigint, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION channels.extract_history_next(text), channels.history_unread(bigint),
+GRANT EXECUTE ON FUNCTION channels.extract_history_next(text), channels.history_unread(bigint, text),
     channels.history_done(bigint), channels.history_sent_before(bigint, timestamptz) TO lina_app;

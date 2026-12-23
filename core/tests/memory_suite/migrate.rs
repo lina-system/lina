@@ -90,6 +90,8 @@ async fn left(c: &Client) -> Vec<String> {
         UNION ALL SELECT 'function ' || oid::regprocedure FROM pg_proc WHERE proname ~ 'rule_offer'
         UNION ALL SELECT 'relation memory.' || relname FROM pg_class WHERE relnamespace = 'memory'::regnamespace AND relname ~ '^channel_'
         UNION ALL SELECT 'function ' || oid::regprocedure FROM pg_proc WHERE pronamespace = 'memory'::regnamespace AND proname ~ '^(channel_|add_channel_line$)'
+        UNION ALL SELECT 'in channels ' || relname FROM pg_class WHERE relnamespace = 'channels'::regnamespace AND relname ~ '^channel_'
+        UNION ALL SELECT 'in channels ' || proname FROM pg_proc WHERE pronamespace = 'channels'::regnamespace AND proname ~ '^channel_'
         UNION ALL SELECT 'body of ' || oid::regprocedure FROM pg_proc WHERE prosrc ~ 'memory\\.(channel_|add_channel_line\\M)'
         ORDER BY 1", dropped }
 }
