@@ -531,7 +531,8 @@ pub struct ResumeGate {
     pub person_answered_since: bool,
 }
 
-/// Returns the stop timestamp, goal conversation, and whether the person answered a to-do of this goal since it stopped.
+/// Returns the stop timestamp, goal conversation, and whether the person answered a to-do of this goal
+/// from an owner device since it stopped.
 pub(crate) async fn goal_resume_gate(
     tx: &Transaction<'_>,
     goal: GoalId,
@@ -542,6 +543,7 @@ pub(crate) async fn goal_resume_gate(
                 WHERE w.goal_id = g.goal_id
                   AND w.state = 'done'
                   AND w.ended_by = 'person'
+                  AND w.owner_device
                   AND w.state_at >= g.state_at
             )
         FROM goals.goals g

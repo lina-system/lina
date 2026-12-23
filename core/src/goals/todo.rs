@@ -1274,6 +1274,22 @@ pub async fn todo_ask_again(
     Ok(Some(todo))
 }
 
+/// Keeps whether the person ended these to-dos from an owner device.
+pub async fn todos_answered_from(
+    tx: &Transaction<'_>,
+    todos: &[TodoId],
+    owner_device: bool,
+) -> Result<(), StoreError> {
+    let ids: Vec<Uuid> = todos.iter().map(|todo| todo.0).collect();
+    exec(
+        tx,
+        "UPDATE goals.todos SET owner_device = $2 WHERE todo_id = ANY($1)",
+        &[&ids, &owner_device],
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn todo_answer(
     tx: &Transaction<'_>,
     todo: TodoId,

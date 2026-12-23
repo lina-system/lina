@@ -626,6 +626,7 @@ async fn answer(
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
             };
+            goals::todos_answered_from(tx, &todos, device.is_some()).await?;
             if spend && todos.contains(&todo) {
                 goals::spend::answered(tx, todo).await?;
                 if let (Some(keeper), Answer::Option(choice @ (APPROVE | REJECT))) =
@@ -1177,6 +1178,7 @@ async fn answer_todo(
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
             };
+            goals::todos_answered_from(tx, &todos, device.is_some()).await?;
             // A chat's approval is recorded below with the turn that asked for it.
             if let (Some(told), Answer::Option(choice @ (APPROVE | REJECT))) = (&pre_told, answer)
                 && told.approval.is_some()

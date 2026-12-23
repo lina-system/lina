@@ -1021,9 +1021,11 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
         ("goal", call("goal_set", json!({"state": "open"}))),
         ("goal", text("It goes on.")),
     ]);
-    let core = driver(&db, &m);
+    let core = owner_core(&db, &m, "goal-limit-answer", true);
     reads(&s, goal, Reading::Stopped, &[why]).await;
-    answer_item(&core, todo.0, "Go on.").await;
+    let path = format!("/goals/items/{}/answer", todo.0);
+    let (status, said) = post_json(&core, &path, Some(&json!({"text": "Go on."})), true).await;
+    assert_eq!(status, 200, "{said}");
 
     reads(&s, goal, Reading::Waiting, &[QUEUED_VENDORS]).await;
     let exp = [
@@ -1031,6 +1033,32 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
         "Why you are woken: a to-do of this goal, which is stopped, was answered",
     ];
     assert_contains_all(&wake_msg(&m, 0), &exp);
+}
+
+#[tokio::test]
+async fn an_answer_from_no_owner_device_leaves_a_goal_stopped() {
+    let why = "it used its 40 runs";
+    let (db, s, goal, conv) = stopped_setup("goal_answer_no_device").await;
+    let nt = NewTodo {
+        why,
+        recommend: "Say whether it should go on",
+        once_key: Some("limit"),
+        ..new_todo(Some(goal), "Find chair vendors stopped")
+    };
+    let todo = open_todo(&s, "alpha", nt).await;
+    let m = keyed(vec![
+        ("goal", call("goal_set", json!({"state": "open"}))),
+        ("goal", text("It waits for the owner's device.")),
+    ]);
+    let core = owner_core(&db, &m, "goal-answer-no-device", true);
+    reads(&s, goal, Reading::Stopped, &[why]).await;
+    answer_item(&core, todo.0, "Go on.").await;
+
+    wait_asked(&m, "goal", 2).await;
+    let refusal = content(messages(&asked(&m, "goal")[1]).last().unwrap());
+    assert!(refusal.contains("from an owner device"), "{refusal}");
+    wait_settled(&s, conv).await;
+    assert_eq!(goal_state(&s, goal).await, "stopped");
 }
 
 #[tokio::test]
@@ -1692,6 +1720,8 @@ async fn goal_set_refuses_to_resume_without_the_owners_word_and_allows_it_after_
         ("goal", call("goal_set", json!({"state": "open"}))),
         ("goal", text("I could not resume without the owner.")),
         ("goal", call("goal_set", json!({"state": "open"}))),
+        ("goal", text("Those words came from no owner device.")),
+        ("goal", call("goal_set", json!({"state": "open"}))),
         ("goal", text("Resumed on the owner's word.")),
     ]);
     let _core = driver(&db, &m);
@@ -1740,40 +1770,48 @@ async fn goal_set_refuses_to_resume_without_the_owners_word_and_allows_it_after_
     );
     assert_eq!(goal_state(&s, goal).await, "stopped");
 
-    // Wait for the refused turn to finish before delivering the owner's resume message.
-    wait_settled(&s, gconv).await;
-    // Once the owner writes about the stopped goal after state_at, drive delivers it (`native.told`)
-    // and goal_set(state="open") succeeds.
-    scoped(&s, "alpha", async |tx| {
-        let app_conv: Uuid = Uuid::new_v4();
-        tx.execute(
-            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
-             VALUES ($1, 'alpha', 'app', '', '[]'::jsonb)
-             ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING",
-            &[&app_conv],
-        )
-        .await?;
-        let conv_id: Uuid = tx
-            .query_one(
-                "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'alpha' AND kind = 'app'",
-                &[],
+    // Once the owner writes about the stopped goal after state_at, drive delivers it (`native.told`). Then
+    // goal_set(state="open") succeeds, but only when the words came from an owner device.
+    for (uid, owner_device) in [("post-stop-elsewhere", false), ("post-stop-owner", true)] {
+        // The refused turn ends before the next message is delivered.
+        wait_settled(&s, gconv).await;
+        scoped(&s, "alpha", async |tx| {
+            let app_conv: Uuid = Uuid::new_v4();
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
+                 VALUES ($1, 'alpha', 'app', '', '[]'::jsonb)
+                 ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING",
+                &[&app_conv],
             )
-            .await?
-            .get(0);
-        tx.execute(
-            "UPDATE goals.goals SET state_at = now() - interval '1 second' WHERE goal_id = $1",
-            &[&goal.0],
-        )
-        .await?;
-        tx.execute(
-            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, speaker, scope, content, content_sha256, ts, native)
-             VALUES ('post-stop-owner', 'app', 'alpha', $1, $1, 'user', 'owner', 'agent', 'Please resume now.', 'sha', now(), $2)",
-            &[&conv_id.to_string(), &json!({"ref": {"id": goal.0.to_string()}})],
-        )
-        .await?;
-        Ok(())
-    })
-    .await;
+            .await?;
+            let conv_id: Uuid = tx
+                .query_one(
+                    "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'alpha' AND kind = 'app'",
+                    &[],
+                )
+                .await?
+                .get(0);
+            tx.execute(
+                "UPDATE goals.goals SET state_at = now() - interval '1 second' WHERE goal_id = $1",
+                &[&goal.0],
+            )
+            .await?;
+            tx.execute(
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, speaker, scope, content, content_sha256, ts, native)
+                 VALUES ($3, 'app', 'alpha', $1, $1, 'user', 'owner', 'agent', 'Please resume now.', 'sha', now(), $2)",
+                &[&conv_id.to_string(), &json!({"ref": {"id": goal.0.to_string()}, "owner_device": owner_device}), &uid],
+            )
+            .await?;
+            Ok(())
+        })
+        .await;
+        if !owner_device {
+            wait_asked(&m, "goal", 4).await;
+            let refusal = content(messages(&asked(&m, "goal")[3]).last().unwrap());
+            assert!(refusal.contains("from an owner device"), "{refusal}");
+            assert_eq!(goal_state(&s, goal).await, "stopped");
+        }
+    }
     until("goal did not resume after owner message", async || {
         goal_state(&s, goal).await == "open"
     })

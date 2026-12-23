@@ -264,7 +264,7 @@ async fn set(
                 .await?;
             ensure!(
                 authorized,
-                "only the person can resume a stopped goal; wait for their word or answer"
+                "only the person can resume a stopped goal, from an owner device; wait for their word or answer"
             );
             let intake_cfg = crate::intake::load_config(tx).await?;
             if let crate::intake::GroundsCheck::Invalid { reason, .. } =
