@@ -469,6 +469,25 @@ async fn a_claim_that_does_not_hold_the_run_reaches_nothing_and_a_push_it_began_
     assert_eq!(hold.statuses().await, STALE, "an ended run");
 }
 
+/// A node reports the builds it keeps warm under the area's name, the only one it knows the repository by.
+#[tokio::test]
+async fn a_build_kept_warm_for_an_area_draws_the_task_that_names_the_area_s_address() {
+    let area = Area::new("area_warm").await;
+    let warm = area.h.scripted(&area.h.join("warm").await.1);
+    let cold = area.h.scripted(&area.h.join("cold").await.1);
+    let mut small = live::capacity(8192);
+    let mut large = live::capacity(32000);
+    small["live"]["warm"] = json!([{"repo": AREA, "base": "main", "commit": "a".repeat(40)}]);
+    large["live"]["warm"] = json!([{"repo": AREA, "base": "other", "commit": "b".repeat(40)}]);
+    assert!(Taken::post(&warm, &small).await["prepare"].is_null());
+    let address = format!("file://{}", area.bare().display());
+    let (_, run) = area.queue(&address, SCRIPT).await;
+    assert!(Taken::post(&cold, &large).await["prepare"].is_null());
+    let prepare = Taken::post(&warm, &small).await["prepare"].take();
+    assert_eq!(prepare["run"], json!(run.0));
+    assert_eq!(prepare["repo"], AREA);
+}
+
 #[tokio::test]
 async fn a_task_s_repository_that_is_no_area_s_or_leads_out_of_the_forge_is_not_served() {
     let area = Area::new("area_names").await;
