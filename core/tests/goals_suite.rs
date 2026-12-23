@@ -76,6 +76,8 @@ mod handoff;
 mod home;
 #[path = "goals_suite/image_kit.rs"]
 mod image_kit;
+#[path = "goals_suite/incidents.rs"]
+mod incidents;
 #[path = "goals_suite/judge_calls.rs"]
 mod judge_calls;
 #[path = "goals_suite/mcp_oauth.rs"]
