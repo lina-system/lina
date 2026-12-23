@@ -2561,12 +2561,24 @@ aside h4 {
 }
 .deskSearch input {
   padding-left: 42px;
-  border-color: var(--separator);
+  border-color: transparent;
   border-radius: var(--r-box);
   background: var(--bg-2);
 }
-.deskPill,
-.deskFilters select {
+.deskSearch kbd {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  padding: 2px 6px;
+  transform: translateY(-50%);
+  border: var(--border);
+  border-radius: var(--r-row);
+  background: var(--raised);
+  color: var(--label-2);
+  font: inherit;
+  font-size: 12px;
+}
+.deskPill {
   min-height: 32px;
   padding: 4px 14px;
   border: var(--border);
@@ -2587,8 +2599,57 @@ aside h4 {
   transform: translateY(2px) rotate(225deg);
 }
 .deskPill.isOn {
+  border-color: transparent;
   background: var(--flat-select);
   color: var(--flat-ink);
+}
+.deskPill[aria-expanded='true'] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.deskPill .icon {
+  width: 15px;
+  height: 15px;
+}
+.deskMenu {
+  position: absolute;
+  z-index: 3;
+  left: 0;
+  top: calc(100% + 8px);
+  width: 220px;
+  margin: 0;
+  padding: 6px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-box);
+  background: var(--raised);
+  box-shadow: var(--shadow-float);
+  list-style: none;
+}
+.deskMenu li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: var(--r-ctl);
+}
+.deskMenu li > span {
+  display: flex;
+  width: 16px;
+  color: var(--accent);
+}
+.deskMenu .icon {
+  width: 16px;
+  height: 16px;
+}
+.deskMenu .isActive,
+.deskMenu li:hover {
+  background: var(--hover);
+}
+.deskClear {
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
 }
 .deskPill b {
   min-width: 18px;
@@ -2599,6 +2660,9 @@ aside h4 {
   text-align: center;
 }
 .deskUpload {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   position: relative;
   margin: 0 0 0 auto;
   padding: 10px 16px;
@@ -2606,6 +2670,11 @@ aside h4 {
   border-radius: var(--r-block);
   background: var(--raised);
   font-weight: 600;
+}
+.deskUpload .icon,
+:is(.deskFileHead, .deskFileBody) .actions .icon {
+  width: 16px;
+  height: 16px;
 }
 .deskUpload input {
   position: absolute;
@@ -2617,12 +2686,14 @@ aside h4 {
   outline: 3px solid var(--ring);
 }
 .deskFilters {
-  margin-top: 12px;
+  gap: 24px;
+  margin-top: 14px;
 }
-.deskFilters label {
+.deskField {
+  position: relative;
   display: flex;
   align-items: center;
-  margin: 0;
+  gap: 8px;
   color: var(--label-2);
   font-size: 13px;
 }
@@ -2648,7 +2719,7 @@ aside h4 {
   padding: 0 0 12px;
   overflow: hidden;
   border: 1px solid var(--edge);
-  border-radius: var(--r-item);
+  border-radius: var(--r-bubble);
   background: var(--raised);
   color: var(--label);
   box-shadow: var(--card-shadow);
@@ -2663,44 +2734,51 @@ aside h4 {
   display: block;
   margin-top: 12px;
 }
-/* A page drawn in one ink: the kind sets the colour, and paper stays white in both schemes. */
+/* The kind sets the ground and the ink. Paper and its grey lines stay the same in both schemes. */
 .deskArt {
-  --ink: var(--agent-1);
+  --ground: var(--info-soft);
+  --ink: var(--info-text);
   position: relative;
-  display: block;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
   height: 168px;
   overflow: hidden;
-  background: color-mix(in srgb, var(--ink) 12%, var(--on-fill));
+  border-bottom: var(--border);
+  background: var(--ground);
 }
 .deskArt[data-kind='page'] {
-  --ink: var(--red-fill);
+  --ground: var(--danger-soft);
+  --ink: var(--red-text);
 }
 .deskArt[data-kind='grid'] {
-  --ink: var(--agent-3);
+  --ground: var(--soft);
+  --ink: var(--flat-ink);
 }
-.deskArt[data-kind='images'] {
-  --ink: var(--agent-5);
+.deskArt[data-kind='images'],
+.deskMark {
+  --ground: color-mix(in srgb, var(--agent-5) 14%, var(--raised));
+  --ink: color-mix(in srgb, var(--agent-5) 65%, var(--label));
 }
 .deskArt b {
   position: absolute;
-  z-index: 1;
   left: 12px;
   top: 12px;
   padding: 2px 7px;
   border-radius: var(--r-row);
   background: var(--ink);
-  color: var(--on-fill);
+  color: var(--raised);
   font-size: 12px;
 }
-.deskArt i {
-  position: absolute;
-  inset: 28px 19% 0;
-  border-radius: 6px 6px 0 0;
-  background:
-    linear-gradient(color-mix(in srgb, var(--ink) 60%, var(--on-fill)) 0 0) 16px 18px / 55% 10px no-repeat,
-    repeating-linear-gradient(transparent 0 11px, color-mix(in srgb, var(--ink) 25%, var(--on-fill)) 11px 18px) 16px 26px /
-      calc(100% - 32px) 90px no-repeat,
-    var(--on-fill);
+.deskArt svg {
+  flex: none;
+  fill: color-mix(in srgb, color-mix(in srgb, var(--agent-3), var(--agent-4)) 29%, var(--on-fill));
+}
+.deskArt .paper {
+  fill: var(--on-fill);
+}
+.deskArt .ink {
+  fill: color-mix(in srgb, var(--ink) 60%, var(--on-fill));
 }
 .deskCrumb {
   margin: 14px 0;
@@ -2720,8 +2798,9 @@ aside h4 {
 .deskRow {
   display: grid;
   grid-template-columns: 3fr 1.5fr 1.5fr 1fr 1fr;
+  gap: 0 24px;
   width: 100%;
-  padding: 0 48px 0 0;
+  padding: 0 60px 0 12px;
 }
 .deskCols {
   border-block: var(--border);
@@ -2729,21 +2808,33 @@ aside h4 {
 .deskCols button,
 .deskRow > * {
   justify-content: flex-start;
-  padding: 0 12px;
+  padding: 0;
 }
 .deskCols button {
+  gap: 4px;
   min-height: 40px;
   color: var(--label-2);
-  font-size: 13px;
+  font-size: 12px;
+  font-weight: 600;
 }
 .deskCols .isSorted {
   color: var(--label);
 }
-.deskCols i {
-  font-style: normal;
+.deskCols .icon {
+  width: 14px;
+  height: 14px;
+  opacity: 0.6;
+}
+.deskCols .isSorted .icon {
+  color: var(--accent);
+  opacity: 1;
 }
 .deskTable h3 {
-  margin: 16px 12px 6px;
+  display: flex;
+  align-items: flex-end;
+  min-height: 34px;
+  margin: 0;
+  padding: 0 12px 6px;
   color: var(--label-2);
   font-size: 13px;
 }
@@ -2765,12 +2856,15 @@ aside h4 {
   font-size: 13px;
 }
 .deskRow > :first-child {
-  padding-left: calc(12px + var(--depth, 0) * 20px);
+  padding-left: calc(8px + var(--depth, 0) * 20px);
   color: var(--label);
   font-size: 14px;
 }
 .deskFolder > :first-child {
   font-weight: 600;
+}
+.deskFolder > :nth-child(2) {
+  padding-left: 27px;
 }
 .deskRow .icon,
 .deskLeaf .icon {
@@ -2788,7 +2882,21 @@ aside h4 {
   padding: 0;
   color: var(--label-2);
 }
-:is(.deskRow, .deskLeaf).isOpen {
+.deskStar .icon {
+  width: 16px;
+  height: 16px;
+}
+.deskStar.isOn {
+  color: var(--accent);
+}
+.deskStar.isOn .icon {
+  fill: currentColor;
+}
+.deskRow.isOpen {
+  background: color-mix(in srgb, var(--accent-fill) 7%, transparent);
+  box-shadow: inset 3px 0 0 var(--accent-fill);
+}
+.deskLeaf.isOpen {
   background: var(--flat-select);
   color: var(--flat-ink);
 }
@@ -2818,7 +2926,7 @@ main:has(> .fileDetail > .deskSide) {
   margin-top: 8px;
   padding: 0 10px 10px;
   border: 1px solid var(--edge);
-  border-radius: var(--r-item);
+  border-radius: var(--r-box);
   background: var(--raised);
 }
 .deskTree h2 {
@@ -2925,6 +3033,10 @@ main:has(> .fileDetail > .deskSide) {
   color: var(--label-2);
   font-size: 13px;
 }
+.deskSegments .icon {
+  width: 14px;
+  height: 14px;
+}
 .deskSegments .isOpen {
   background: var(--raised);
   color: var(--label);
@@ -2936,7 +3048,40 @@ main:has(> .fileDetail > .deskSide) {
   padding: 20px 24px;
   border: 1px solid var(--edge);
   border-radius: var(--r-item);
-  background: var(--bg-2);
+  background: var(--raised);
+}
+.deskSheet:has(> header) {
+  overflow: hidden;
+  padding: 0;
+}
+.deskSheet > header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding: 0 12px 0 18px;
+  border-bottom: var(--border);
+}
+.deskSheet > header :is(b, small) {
+  display: block;
+}
+.deskSheet > header .icon {
+  width: 17px;
+  height: 17px;
+}
+.deskMark {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-ctl);
+  background: var(--ground);
+  color: var(--ink);
+}
+.deskSheet > header ~ * {
+  margin: 0;
+  padding: 20px 60px;
+  white-space: pre-wrap;
 }
 .deskSheet .paper {
   max-width: min(100%, 560px);
@@ -2945,8 +3090,44 @@ main:has(> .fileDetail > .deskSide) {
   color: var(--label-2);
   font-size: 13px;
 }
+.deskSum .icon {
+  width: 16px;
+  height: 16px;
+  margin-right: 8px;
+  vertical-align: -3px;
+}
 .deskSum b {
+  margin-right: 10px;
   color: var(--label);
+}
+.deskCounts {
+  display: flex;
+  gap: 8px;
+}
+.deskCounts b {
+  color: var(--flat-ink);
+}
+.deskCounts b + b {
+  color: var(--red-text);
+}
+.deskDiff > header {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-bottom: var(--border);
+  background: var(--bg-2);
+  font-size: 13px;
+}
+.deskDiff > header .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--label-2);
+}
+.deskDiff > header .grow {
+  font-family: var(--font-mono);
 }
 .deskDiff,
 .deskPair {
@@ -2958,12 +3139,12 @@ main:has(> .fileDetail > .deskSide) {
   border-radius: var(--r-item);
 }
 .deskDiff > strong {
-  padding: 8px 16px;
+  padding: 6px 16px;
   border-bottom: var(--border);
   color: var(--label-2);
   font-size: 13px;
 }
-.deskDiff > :nth-child(even) {
+.deskDiff > :nth-child(odd):not(header) {
   border-left: var(--border);
 }
 .deskDiff > div {
@@ -3005,7 +3186,9 @@ main:has(> .fileDetail > .deskSide) {
   flex: none;
 }
 .deskEdit textarea {
-  min-height: 260px;
+  field-sizing: content;
+  min-height: 176px;
+  max-height: 60vh;
 }
 .deskEdit .actions {
   padding-top: 25px;
@@ -3014,14 +3197,22 @@ main:has(> .fileDetail > .deskSide) {
   display: flex;
   align-items: center;
   gap: 14px;
-  min-height: 52px;
+  min-height: 60px;
   padding: 6px 12px;
   border-bottom: var(--border);
 }
 .deskHistory > .isOpen {
-  border-radius: var(--r-box);
-  background: var(--bg-2);
+  border-radius: var(--r-block);
+  background: color-mix(in srgb, var(--accent-fill) 6%, transparent);
   color: var(--label);
+}
+.deskHistory .icon {
+  width: 14px;
+  height: 14px;
+}
+.deskHistory > .isOpen > b {
+  background: var(--accent-fill);
+  color: var(--on-accent);
 }
 .deskHistory > .isOpen > strong {
   color: var(--accent);
