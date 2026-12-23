@@ -90,9 +90,11 @@ test("a pending request and a change of screen leave the original conversation i
   const position = (region = turns) => region.evaluate((el) => {
     const edge = el.getBoundingClientRect().top;
     const first = [...el.querySelectorAll("ol.talk > li")].find((row) => row.getBoundingClientRect().bottom > edge + 1)!;
-    return { text: first.textContent, offset: Math.round(first.getBoundingClientRect().top - edge) };
+    return { key: first.getAttribute("data-thread-key"), title: first.querySelector(".item-card-title")?.textContent, text: first.textContent, offset: Math.round(first.getBoundingClientRect().top - edge) };
   });
   const before = await position();
+  expect(before.key).toBeTruthy();
+  expect(before.title).toBeTruthy();
   await agent("Quenna").click();
   await expect(page.getByTestId("agent-talk-name")).toHaveText("Quenna");
   await expect(field).toHaveValue("");
@@ -115,7 +117,8 @@ test("a pending request and a change of screen leave the original conversation i
   await expect(photo).toHaveAttribute("src", source);
   await expect(page.getByTestId("talk-jump")).toBeVisible();
   await settledAnimations(page);
-  await expect.poll(() => position(page.locator(".phone-main"))).toEqual(before);
+  // A phone words a to-do's due day and agent in its own way, so there the row's key and title say it is the same one.
+  await expect.poll(() => position(page.locator(".phone-main"))).toEqual({ ...before, text: expect.stringContaining(before.title!) });
   await page.setViewportSize(desktop);
   await expect(agent("Pesk")).toHaveAttribute("aria-current", "page");
   await expect(page.getByTestId("talk-jump")).toBeVisible();
