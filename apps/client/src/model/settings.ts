@@ -315,10 +315,11 @@ function changeValue(change: Line, settings: Settings): ChangedValue {
   if (place?.table === "devices.nodes") {
     const { name, field = "", hidden } = place;
     if (field === "off") return both(`${name} ${W.takesWork}`, flag(true, true));
-    if (hidden) return changed(`${name} ${field}`);
-    if (field === "cap" || field === "named_cap") return both(`${name} ${W.concurrency}`, plainWord(String(CAP_MIN)));
     if (field === "no_repo") return both(`${name} ${W.repoWork}`, flag(true, true));
     if (field === "fast") return both(`${name} ${W.fastMachine}`, flag(false));
+    // A switch or a number names no model and no command, so it is said even where only the path tells the device.
+    if ((field === "cap" || field === "named_cap") && (!hidden || [change.from, change.to].every((v) => v == null || typeof v === "number"))) return both(`${name} ${W.concurrency}`, plainWord(String(CAP_MIN)));
+    if (hidden) return changed(`${name} ${field}`);
     if (field === "model_check") return changed(`${name} ${S.modelCheck}`);
     if (!DEVICE_FIELDS.includes(field)) return changed(`${name} ${field}`);
   }
