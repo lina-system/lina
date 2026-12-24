@@ -854,7 +854,7 @@ mod tests {
 
     #[test]
     fn mcp_approval_redaction_and_truncation() {
-        let servers = BTreeMap::from([("shut".into(), Access { session: None, secrets: vec!["plum-orchard-42".into()] })]);
+        let servers = BTreeMap::from([("shut".into(), Access { session: None, entry: String::new(), account: None, sign_in: None, secrets: vec!["plum-orchard-42".into()] })]);
         let mut ask = asked("task", json!({"text": "x".repeat(5_000)}), Tier::Read, None);
         assert!(matches!(served(&ask, "shut", &servers), Rule::Allow(AllowRule::McpRead)));
         assert!(blocked(served(&ask, "other", &servers)).contains("MCP server 'other'"));

@@ -1,3 +1,4 @@
+use super::relay::offered_revocation;
 use super::ssrf::{SystemDnsResolver, check_oauth_endpoint, is_public_mcp_url, pinned_client};
 use crate::permissions::{ask::Question, redact};
 use crate::quoted::{self, Quoted};
@@ -24,9 +25,12 @@ struct Provider {
     authorization_endpoint: String,
     token_endpoint: String,
     registration_endpoint: String,
+    /// Left out when there is none, so a card that was opened before this field existed still matches its approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revocation_endpoint: Option<String>,
 }
 
-fn endpoint(text: &str) -> Result<Url, &'static str> {
+pub(super) fn endpoint(text: &str) -> Result<Url, &'static str> {
     let url = Url::parse(text).map_err(|_| INVALID)?;
     if text.len() > 512
         || url.host().is_none()
@@ -109,7 +113,7 @@ impl Registration {
         if local && issuer.origin() != resource.origin() {
             return Err(INVALID);
         }
-        let provider = metadata(&resource, &issuer, "oauth-authorization-server").await?;
+        let mut provider = metadata(&resource, &issuer, "oauth-authorization-server").await?;
         if provider["issuer"]
             .as_str()
             .and_then(|s| Url::parse(s).ok())
@@ -118,7 +122,9 @@ impl Registration {
         {
             return Err(INVALID);
         }
-        let oauth: Provider = serde_json::from_value(provider).map_err(|_| INVALID)?;
+        // Taken out first, because a value that is no address must not refuse the server.
+        let offered = provider["revocation_endpoint"].take();
+        let mut oauth: Provider = serde_json::from_value(provider).map_err(|_| INVALID)?;
         for text in [
             &oauth.authorization_endpoint,
             &oauth.registration_endpoint,
@@ -133,6 +139,8 @@ impl Registration {
                 .await
                 .map_err(|_| INVALID)?;
         }
+        oauth.revocation_endpoint =
+            offered_revocation(resource.as_str(), &offered, &SystemDnsResolver).await;
         let scopes: Vec<String> = details
             .get("scopes_supported")
             .map(|v| serde_json::from_value(v.clone()))
@@ -259,12 +267,27 @@ pub(crate) async fn revoke(
     if !removal_order(words, key, url) {
         return Ok(None);
     }
+    end(tx, &key.agent, &key.route, Some((&key.account, url, at))).await
+}
+
+/// Ends the registration under which `agent` has the server `route`. With `named`, only one for that account and address
+/// that was saved by then.
+pub(crate) async fn end(
+    tx: &Transaction<'_>,
+    agent: &str,
+    route: &str,
+    named: Option<(&str, &str, std::time::SystemTime)>,
+) -> Result<Option<uuid::Uuid>, StoreError> {
+    let (account, url, at) = named.map_or((None, None, None), |(account, url, at)| {
+        (Some(account), Some(url), Some(at))
+    });
     Ok(tx
         .query_opt(
             "UPDATE permissions.mcp_registrations SET revoked_at=clock_timestamp()
-        WHERE agent_id=$1 AND route=$2 AND account=$3 AND url=$4 AND registered_at<=$5
-          AND revoked_at IS NULL RETURNING registration_id",
-            &[&key.agent, &key.route, &key.account, &url, &at],
+        WHERE agent_id=$1 AND route=$2 AND revoked_at IS NULL
+          AND ($3::text IS NULL OR (account=$3 AND url=$4 AND registered_at<=$5))
+        RETURNING registration_id",
+            &[&agent, &route, &account, &url, &at],
         )
         .await?
         .map(|row| row.get(0)))

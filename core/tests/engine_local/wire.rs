@@ -181,6 +181,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
         FromEngine::Subagent(_) => "subagent",
         FromEngine::SubagentProgress(_) => "subagent_progress",
         FromEngine::Retry(_) => "retry",
+        FromEngine::McpListed(_) => "mcp_listed",
         FromEngine::CommandDeclared { .. } => "command_declared",
         FromEngine::CommandStarted { .. } => "command_started",
         FromEngine::DetachTask(_) => "detach_task",

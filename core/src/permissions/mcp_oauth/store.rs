@@ -10,6 +10,9 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::ending::Ended;
+use super::proxy::now_epoch_secs;
+
 /// Opaque, unique grant identifier assigned by core.
 pub type GrantId = Uuid;
 
@@ -56,13 +59,32 @@ pub struct GrantRecord {
     pub upstream_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_endpoint: Option<String>,
+    /// Where the provider takes a revocation; None when it offered no address the core may ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revocation_endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<String>,
+    /// The flow that signed this account in. A refresh keeps it and a new sign-in replaces it, unlike `generation`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<Uuid>,
     pub generation: u64,
     pub tokens: TokenPair,
     pub active: bool,
+    /// Set while the account's last sign-in is ended and no new one replaced it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Ended>,
+}
+
+impl GrantRecord {
+    /// Whether both sign-ins were made as the same client of the same provider. A provider that takes back one of the
+    /// two can end the other with it.
+    pub(crate) fn same_client(&self, other: &Self) -> bool {
+        self.client_id.is_some()
+            && self.token_endpoint.is_some()
+            && (&self.client_id, &self.token_endpoint) == (&other.client_id, &other.token_endpoint)
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -85,6 +107,11 @@ pub struct GrantStore {
     grants_dir: PathBuf,
     index_lock: Mutex<()>,
     write_hook: Mutex<Option<WriteHook>>,
+}
+
+/// Whether the owner switched this entry of `mcp.json` off: no turn gets it and no one signs in to it.
+pub(crate) fn switched_off(entry: &serde_json::Value) -> bool {
+    entry["disabled"] == true || entry["enabled"] == false
 }
 
 pub(crate) enum Source {
@@ -153,7 +180,7 @@ impl GrantStore {
         self.manual(&key.route)
     }
 
-    pub(super) fn manual_file(&self) -> io::Result<serde_json::Value> {
+    pub(crate) fn manual_file(&self) -> io::Result<serde_json::Value> {
         let path = self
             .grants_dir
             .parent()
@@ -173,11 +200,8 @@ impl GrantStore {
     pub(super) fn manual(&self, route: &str) -> Option<serde_json::Value> {
         let file = self.manual_file().ok()?;
         let item = file.get("mcpServers")?.get(route)?;
-        (item["auth"] == "oauth"
-            && item["disabled"] != true
-            && item["enabled"] != false
-            && item.get("command").is_none())
-        .then(|| item.clone())
+        (item["auth"] == "oauth" && !switched_off(item) && item.get("command").is_none())
+            .then(|| item.clone())
     }
     pub(super) async fn active_config(&self, record: &GrantRecord) -> Option<serde_json::Value> {
         self.config(&record.key).await.filter(|c| {
@@ -223,6 +247,21 @@ impl GrantStore {
             .iter()
             .find(|e| &e.key == key)
             .map(|e| e.grant_id))
+    }
+
+    /// The IDs of all grants with such a key, also of an account whose first sign-in has not ended.
+    pub(crate) fn members(
+        &self,
+        such: impl Fn(&GrantKey) -> bool,
+    ) -> io::Result<BTreeMap<GrantId, GrantKey>> {
+        let _guard = self.index_lock.lock().expect("index lock");
+        let index = self.read_index_locked()?;
+        Ok(index
+            .entries
+            .into_iter()
+            .filter(|entry| such(&entry.key))
+            .map(|entry| (entry.grant_id, entry.key))
+            .collect())
     }
 
     pub fn get_by_id(&self, grant_id: GrantId) -> io::Result<Option<GrantRecord>> {
@@ -307,9 +346,7 @@ impl GrantStore {
             }
         }
 
-        let payload = serde_json::to_vec_pretty(record)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        self.atomic_write_0600(&self.grant_path(record.grant_id), &payload)
+        self.write(record)
     }
 
     /// Proves that a grant as large as `record` can be stored now, and leaves the stored one alone. The trial file holds
@@ -332,8 +369,10 @@ impl GrantStore {
             key: entry.key,
             upstream_url: String::new(),
             token_endpoint: None,
+            revocation_endpoint: None,
             client_id: None,
             client_secret: None,
+            sign_in: None,
             generation: 0,
             tokens: TokenPair {
                 access_token: String::new(),
@@ -341,15 +380,31 @@ impl GrantStore {
                 expires_at: None,
             },
             active: false,
+            ended: None,
         }))
     }
 
     /// Marks a grant inactive on disk so it cannot be reused after restart. An account that is not signed in yet gets
     /// an inactive grant too, so a first sign-in that ends later finds that it was signed out.
     pub fn revoke(&self, grant_id: GrantId) -> io::Result<bool> {
+        Ok(self.end(grant_id, Uuid::new_v4())?.is_some())
+    }
+
+    /// [`Self::revoke`] as part of the ending `id`. Returns the grant as it is stored then. One that was not active
+    /// keeps the ending it has.
+    pub(super) fn end(&self, grant_id: GrantId, id: Uuid) -> io::Result<Option<GrantRecord>> {
         let Some(mut record) = self.known(grant_id)? else {
-            return Ok(false);
+            return Ok(None);
         };
+        if record.active {
+            record.ended = Some(Ended {
+                id,
+                at: now_epoch_secs(),
+                access_expires_at: record.tokens.expires_at,
+                revoke: None,
+                check: None,
+            });
+        }
         record.active = false;
         record.client_secret = None;
         record.generation = record.generation.saturating_add(1);
@@ -358,10 +413,37 @@ impl GrantStore {
             refresh_token: None,
             expires_at: None,
         };
-        let payload = serde_json::to_vec_pretty(&record)
+        self.write(&record)?;
+        Ok(Some(record))
+    }
+
+    /// Changes what is kept of the ending `id` of the sign-in `old`. A grant that was signed in again since then stays
+    /// as it is, also when that sign-in has ended as part of the same ending.
+    pub(super) fn amend(
+        &self,
+        id: Uuid,
+        old: &GrantRecord,
+        change: impl FnOnce(&mut Ended),
+    ) -> io::Result<()> {
+        let stored = self.get_by_id(old.grant_id)?;
+        let Some(mut record) = stored.filter(|r| !r.active && r.sign_in == old.sign_in) else {
+            return Ok(());
+        };
+        let Some(ended) = record.ended.as_mut().filter(|ended| ended.id == id) else {
+            return Ok(());
+        };
+        let before = ended.clone();
+        change(ended);
+        if *ended == before {
+            return Ok(());
+        }
+        self.write(&record)
+    }
+
+    fn write(&self, record: &GrantRecord) -> io::Result<()> {
+        let payload = serde_json::to_vec_pretty(record)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        self.atomic_write_0600(&self.grant_path(grant_id), &payload)?;
-        Ok(true)
+        self.atomic_write_0600(&self.grant_path(record.grant_id), &payload)
     }
 
     fn grant_path(&self, grant_id: GrantId) -> PathBuf {
@@ -483,8 +565,10 @@ mod tests {
             key: key.clone(),
             upstream_url: "https://mcp.example.test/mail".into(),
             token_endpoint: Some("https://auth.example.test/token".into()),
+            revocation_endpoint: None,
             client_id: Some("cid".into()),
             client_secret: None,
+            sign_in: None,
             generation: 1,
             tokens: TokenPair {
                 access_token: "acc-gen-1".into(),
@@ -492,6 +576,7 @@ mod tests {
                 expires_at: None,
             },
             active: true,
+            ended: None,
         };
         store.commit(&initial).unwrap();
 
@@ -536,8 +621,10 @@ mod tests {
             key,
             upstream_url: "https://mcp.example.test/mail".into(),
             token_endpoint: None,
+            revocation_endpoint: None,
             client_id: None,
             client_secret: None,
+            sign_in: None,
             generation: 1,
             tokens: TokenPair {
                 access_token: "sample-access".into(),
@@ -545,6 +632,7 @@ mod tests {
                 expires_at: None,
             },
             active: true,
+            ended: None,
         };
         store.commit(&record).unwrap();
         let files = || {
@@ -608,8 +696,10 @@ mod tests {
                     key: key.clone(),
                     upstream_url: "https://mcp.example.test/mail".into(),
                     token_endpoint: None,
+                    revocation_endpoint: None,
                     client_id: None,
                     client_secret: None,
+                    sign_in: None,
                     generation: 1,
                     tokens: TokenPair {
                         access_token: tok.into(),
@@ -617,6 +707,7 @@ mod tests {
                         expires_at: None,
                     },
                     active: true,
+                    ended: None,
                 })
                 .unwrap();
         }

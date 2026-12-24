@@ -238,6 +238,46 @@ async fn mcp_servers_trust_approval_timeout_scoping_and_seeded_web() {
 }
 
 #[tokio::test]
+async fn a_check_counts_only_for_the_agent_and_the_server_entry_it_was_made_with() {
+    let id = "mcp_facts";
+    let entry =
+        |key: &str| json!({"fixture": fixture(id, "fixture", json!({"env": {"KEY": key}}))});
+    let replies = rs! { call1("look", "mcp__fixture_look", json!({"text": "one"})), says("Read.") };
+    let (db, _m, core, home) = setup_mcp(id, entry("first-sample"), replies, true);
+    db.lina_core(&[
+        "agent",
+        "set",
+        "beta",
+        "--model",
+        "test-model",
+        "--mcp-servers",
+        "fixture",
+    ]);
+    say_ok(&core, "Read one.").await;
+    assert_eq!(called(id, "fixture"), ["look"]);
+    let checks = async || {
+        let view = get_json(&core, "/mcp/connections").await;
+        let rows = arr(&view["connections"]);
+        assert_eq!(rows.len(), 2, "{view}");
+        [("alpha", &rows[0]), ("beta", &rows[1])].map(|(agent, row)| {
+            assert_eq!(row["agent"], agent);
+            assert_eq!(row["route"], "fixture");
+            (row["tools"]["ok"].clone(), row["read"]["ok"].clone())
+        })
+    };
+    let good = (json!(true), json!(true));
+    let none = (Value::Null, Value::Null);
+    assert_eq!(checks().await, [good.clone(), none.clone()]);
+    let config = home.join("mcp.json");
+    let first = fs::read(&config).unwrap();
+    let other_key = json!({"mcpServers": entry("second-sample")});
+    fs::write(&config, other_key.to_string()).unwrap();
+    assert_eq!(checks().await, [none.clone(), none.clone()]);
+    fs::write(&config, first).unwrap();
+    assert_eq!(checks().await, [good, none]);
+}
+
+#[tokio::test]
 async fn an_external_tool_named_tool_search_still_requires_approval() {
     let id = "mcp_lookup_name";
     let srv = json!({"fixture": fixture(id, "fixture", json!({}))});
@@ -463,9 +503,27 @@ async fn open_page(core: &Core, path: &str, from: &str) -> reqwest::Response {
         .unwrap()
 }
 
+/// How the mock server of [`registration_chat`] behaves now.
+#[derive(Default)]
+struct Upstream {
+    /// A tool call answers with a tool error.
+    failing: std::sync::atomic::AtomicBool,
+    /// The access token is refused, and so is its refresh.
+    revoked: std::sync::atomic::AtomicBool,
+    /// A tool call says it started and waits for `release`.
+    holding: std::sync::atomic::AtomicBool,
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
 async fn registration_chat(name: &str, reply: RegistrationCase) {
     use crate::server::{OTHER_ADDRESS, OWNER_ADDRESS, owner_args};
-    use axum::{Json, Router, http::HeaderMap, routing::post as route};
+    use axum::{
+        Json, Router,
+        http::{HeaderMap, StatusCode},
+        response::IntoResponse,
+        routing::post as route,
+    };
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering::SeqCst},
@@ -480,6 +538,8 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
     let meta = base.clone();
     let auth = base.clone();
     let reads = Arc::new(AtomicUsize::new(0));
+    let upstream = Arc::new(Upstream::default());
+    let mocked = upstream.clone();
     let anonymous = |headers: &HeaderMap| {
         for name in ["authorization", "cookie", "x-lina-token"] {
             assert!(!headers.contains_key(name));
@@ -501,14 +561,24 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             anonymous(&headers);
             Json(json!({
                 "issuer":auth, "authorization_endpoint":"https://example.invalid/authorize",
-                "registration_endpoint":format!("{auth}/register"), "token_endpoint":format!("{auth}/token")
+                "registration_endpoint":format!("{auth}/register"), "token_endpoint":format!("{auth}/token"),
+                // No address, so it counts as not offered and the server still connects.
+                "revocation_endpoint":7
             }))
         }))
         .route("/register",route(move || async move { clients.fetch_add(1,SeqCst); Json(json!({"client_id":"test"})) }))
-        .route("/token", route(|| async { Json(json!({"access_token":"fixture-grant-16"})) }))
+        .route("/token", route(|body: String| async move {
+            if body.contains("grant_type=refresh_token") {
+                return (StatusCode::FORBIDDEN, Json(json!({"error":"invalid_grant"})));
+            }
+            (StatusCode::OK, Json(json!({"access_token":"fixture-grant-16","refresh_token":"fixture-renewal-16"})))
+        }))
         .route("/mcp", route(move |headers: HeaderMap, Json(msg): Json<Value>| {
-            let seen = seen.clone();
+            let (seen, upstream) = (seen.clone(), mocked.clone());
             async move {
+                if upstream.revoked.load(SeqCst) {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
                 assert_eq!(headers["authorization"], "Bearer fixture-grant-16");
                 let result = match msg["method"].as_str() {
                     Some("initialize") => json!({"protocolVersion":msg["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}),
@@ -516,11 +586,15 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                     Some("tools/call") => {
                         assert_eq!(msg["params"]["name"], "look");
                         seen.fetch_add(1, SeqCst);
-                        json!({"content":[{"type":"text","text":"sample-row-16"}]})
+                        if upstream.holding.load(SeqCst) {
+                            upstream.started.notify_one();
+                            upstream.release.notified().await;
+                        }
+                        json!({"content":[{"type":"text","text":"sample-row-16"}], "isError":upstream.failing.load(SeqCst)})
                     }
                     _ => json!({}),
                 };
-                Json(json!({"jsonrpc":"2.0","id":msg["id"],"result":result}))
+                Json(json!({"jsonrpc":"2.0","id":msg["id"],"result":result})).into_response()
             }
         }));
     let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
@@ -583,6 +657,16 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
         search("after16"), call1("look16", tool, json!({})), says("Read."),
         search("other16"), says("Unavailable."),
     };
+    if matches!(reply, RegistrationCase::SecondDevice) {
+        replies.truncate(replies.len() - 2);
+        replies.extend([
+            call1("look17", tool, json!({})),
+            says("It failed."),
+            says("Not available."),
+            call1("look18", tool, json!({})),
+            says("Interrupted."),
+        ]);
+    }
     for i in 0..refused.len() {
         replies.extend([remove(&format!("denied{i}")), says("Unchanged.")]);
     }
@@ -733,6 +817,7 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             "alpha만 사용",
             "계정 default",
             "OAuth 로그인 필요",
+            "기능은 로그인 뒤에 확인",
             "신뢰하지 않음",
             "지원 권한 rows.read",
             "요청 권한 미지정",
@@ -1013,6 +1098,18 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 refused(&denied, OTHER_ADDRESS).await,
                 (400, "oauth_error".into())
             );
+            // Added, signed in, seen with tools and read from are separate facts.
+            let facts = async || {
+                let rows = get_json(&core, "/mcp/connections").await["connections"].clone();
+                assert_eq!(arr(&rows).len(), 1, "{rows}");
+                assert_eq!(rows[0]["registration_id"], json!(approved));
+                rows[0].clone()
+            };
+            let unverified = |row: &Value, sign_in: &str| {
+                assert_eq!(row["sign_in"], sign_in, "{row}");
+                assert!(row["tools"].is_null() && row["read"].is_null(), "{row}");
+            };
+            unverified(&facts().await, "needed");
             let grants = || fs::read_dir(dir.join("mcp-tokens/grants")).into_iter().flatten();
             assert!(
                 !grants().any(|file| fs::read_to_string(file.unwrap().path())
@@ -1025,9 +1122,61 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             assert_eq!(done.status(), 303);
             assert_eq!(done.headers()["location"], "/oauth/done");
             assert_eq!(calls.load(SeqCst), 0);
+            unverified(&facts().await, "signed_in");
             say_ok(&core, "Read one sample.").await;
             assert!(result(&m, "look16").contains("> sample-row-16"));
             assert_eq!(calls.load(SeqCst), 1);
+            let row = facts().await;
+            assert_eq!(row["tools"]["ok"], true, "{row}");
+            assert_eq!(
+                row["tools"]["items"],
+                json!([{"name":"look","access":"runs"}])
+            );
+            assert_eq!((&row["read"]["ok"], &row["read"]["tool"]), (&json!(true), &json!(tool)));
+            // A failed read is not a check, and the time of the last good one stays.
+            upstream.failing.store(true, SeqCst);
+            say_ok(&core, "Read it again.").await;
+            assert_eq!(calls.load(SeqCst), 2);
+            let failed = facts().await;
+            assert_eq!(failed["read"]["ok"], false, "{failed}");
+            assert_eq!(failed["read"]["ok_at"], row["read"]["ok_at"]);
+            // Once the provider refuses the refresh, the account is signed out, whatever worked before.
+            upstream.revoked.store(true, SeqCst);
+            say_ok(&core, "Read it once more.").await;
+            unverified(&facts().await, "needed");
+            upstream.revoked.store(false, SeqCst);
+            // A new sign-in may be another account, so it starts unverified.
+            let sign_in_again = async || {
+                let again = sign_in().await;
+                let accepted = format!("/oauth/callback?state={again}&code=sample-code-16");
+                let done = open_page(&core, &accepted, OTHER_ADDRESS).await;
+                assert_eq!(done.status(), 303);
+            };
+            sign_in_again().await;
+            unverified(&facts().await, "signed_in");
+            // A read that ends after a newer sign-in leaves that one's check alone.
+            upstream.holding.store(true, SeqCst);
+            let newer = async {
+                tokio::time::timeout(WAIT, upstream.started.notified())
+                    .await
+                    .expect("the read reaches the server");
+                sign_in_again().await;
+                let current = grants()
+                    .map(|file| fs::read(file.unwrap().path()).unwrap())
+                    .find_map(|bytes| {
+                        let grant: Value = serde_json::from_slice(&bytes).unwrap();
+                        grant["sign_in"].as_str().map(str::to_owned)
+                    })
+                    .unwrap();
+                let good = format!(
+                    "UPDATE permissions.mcp_checks SET sign_in='{current}', ok=true, ok_at=clock_timestamp() WHERE kind='read'"
+                );
+                db_batch(&db, &good).await;
+                upstream.release.notify_one();
+            };
+            tokio::join!(say_ok(&core, "Read it slowly."), newer);
+            assert_eq!(calls.load(SeqCst), 3);
+            assert_eq!(facts().await["read"]["ok"], true);
             // A server taken off the agent's list cannot be signed in to again.
             db_batch(&db, "UPDATE world.agents SET mcp_servers='{}' WHERE agent_id='alpha'").await;
             assert_eq!(
@@ -1043,7 +1192,7 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             );
             let sent = m.requests().iter().map(|r| r.body.to_string()).collect::<String>();
             let shown = sent + &core.stderr().join("\n") + &hist(&core).await.to_string();
-            for secret in ["fixture-grant-16", "sample-code-16", &state] {
+            for secret in ["fixture-grant-16", "fixture-renewal-16", "sample-code-16", &state] {
                 assert!(!shown.contains(secret), "{secret}");
             }
             server.abort();

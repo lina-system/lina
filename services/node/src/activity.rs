@@ -282,6 +282,7 @@ impl Reducer {
             }
             Event::CommandStarted { call, until } => self.command_started(call, *until, now),
             Event::ReportCard(_)
+            | Event::McpListed(_)
             | Event::DetachTask(_)
             | Event::BackgroundDelivered(_)
             | Event::Settled { .. }

@@ -88,6 +88,10 @@ const PROTECTED_WORK: &str = "SELECT EXISTS (
 )";
 const GOAL_WORK: &str = "This call did not run: a goal session never does the work itself. Hand the work to a worker \
                          with plan.";
+/// A worker gets no MCP server, so `plan` cannot take over a send through one.
+const GOAL_SEND: &str = "This call did not run: a goal session only reads through a connection, and a worker has none. \
+                         Tell the person what you would send, and ask them to have you send it in your own \
+                         conversation, where they can approve it.";
 pub(super) const NO_OWN_TOOLS: &str = "This tool is not available here.";
 const READ_ROW: &str = "SELECT message_id FROM talk.messages
     WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = $2 ORDER BY message_id DESC LIMIT 1";
@@ -1029,6 +1033,7 @@ pub async fn run(
                 settling: std::sync::Mutex::default(),
                 staged_asks: std::sync::Mutex::default(),
                 mutations_blocked: std::sync::atomic::AtomicBool::new(false),
+                saves: Default::default(),
             };
             let mut c = Conversing {
                 services,
@@ -1154,6 +1159,13 @@ pub async fn run(
             }
             if stopped {
                 c.stream.stop();
+            }
+            // `converse` has dropped the turn's calls, so none of them holds a lock a save needs. A stop waits no
+            // longer than for a line: the save goes on without the turn.
+            if stopped {
+                let _ = tokio::time::timeout(kept::STOPPED_KEEP, host.saved()).await;
+            } else {
+                host.saved().await;
             }
             let defer_settle = held_commit
                 .as_ref()
@@ -1423,18 +1435,17 @@ async fn start(
             held_outputs: held_outputs.clone(),
         })
     };
-    let granted = match setup.kind {
-        Kind::App if setup.reset_reply => Granted::default(),
-        Kind::App => {
-            servers::read_for_agent(
-                &services.home,
-                turn.agent.as_str(),
-                &setup.mcp,
-                services.mcp_oauth.as_deref(),
-            )
-            .await
-        }
-        Kind::Goal => Granted::default(),
+    // A goal session gets its agent's servers too, and may only read through them (`GOAL_SEND`). A worker's run gets none.
+    let granted = if setup.reset_reply || setup.final_record {
+        Granted::default()
+    } else {
+        servers::read_for_agent(
+            &services.home,
+            turn.agent.as_str(),
+            &setup.mcp,
+            services.mcp_oauth.as_deref(),
+        )
+        .await
     };
     setup.servers = granted.servers;
     let (handle, reports) =
@@ -2808,7 +2819,8 @@ impl<'a> Conversing<'a, '_> {
                             (Kind::App, AppTools::All) => None,
                             (Kind::App, AppTools::Cards) => Some(NO_OWN_TOOLS),
                             // `task` starts a subagent, whose own calls are asked here as the session's are and held to reads.
-                            (Kind::Goal, _) => (ask.tier != Tier::Read && ask.tool != "task").then_some(GOAL_WORK),
+                            (Kind::Goal, _) if ask.tier == Tier::Read || ask.tool == "task" => None,
+                            (Kind::Goal, _) => Some(if ask.server.is_some() { GOAL_SEND } else { GOAL_WORK }),
                         };
                         // Only a subagent asks about a host tool, which its `tool_call` holds to its own rules.
                         let hosted = host.tools.hosts(&ask.tool);
@@ -3074,6 +3086,7 @@ impl<'a> Conversing<'a, '_> {
                                 .push((delivered.ids, delivered.delivered_at));
                         }
                     }
+                    Some(Report::Event(Event::McpListed(listed))) => host.listed(&listed),
                     // A turn opens without `worker_activity`: the node is what keeps a part's moves (lina#166).
                     Some(Report::Event(Event::Noted { .. } | Event::Steered { .. } | Event::Subagent(_) | Event::SubagentProgress(_) | Event::Retry(_) | Event::CommandDeclared { .. } | Event::CommandStarted { .. })) => {}
                     Some(Report::Event(Event::Held)) => {

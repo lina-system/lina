@@ -42,6 +42,7 @@ paths:
   /oauth/grants/{grant_id}/revoke:
     post:
       operationId: oauthRevoke
+      description: 'Signs one agent out of one account in LINA and asks the provider for nothing. To end the access of every agent, use `POST /mcp/connections/disconnect` (lina#856).'
       parameters: [{name: grant_id, in: path, required: true, schema: {type: string, format: uuid}}]
       responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/OAuthRevoked'}}}}
@@ -76,6 +77,29 @@ paths:
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/ApprovalCheckResult'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
   /connections:
     get: {operationId: getConnections, responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/ConnectionsView'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}}
+  /mcp/connections:
+    get:
+      operationId: getMcpConnections
+      description: 'Each agent with each MCP server on its list (lina#856). Sign-in, tools seen and a read that worked are separate facts. A check made before the current sign-in, or with another version of the server''s entry, is null. The account is the owner''s label: a provider does not say which account was used. If `mcp.json` or a saved sign-in cannot be read, the answer is 500 `connections_unreadable`. `ended` names each sign-in that was ended, until its agent is signed in to that account again or 30 days have passed.'
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/McpConnectionsView'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
+  /mcp/connections/impact:
+    get:
+      operationId: getMcpImpact
+      description: 'What ending the access through a server would stop, one row for each connection that matches (lina#856). It changes nothing. LINA does not know which routines use a connection. Codes: missing_route (400), unknown_connection (404).'
+      parameters: [{name: route, in: query, required: true, schema: {type: string}}, {name: account, in: query, required: false, schema: {type: string}}, {name: agent, in: query, required: false, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/McpImpactView'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
+  /mcp/connections/remove:
+    post:
+      operationId: removeMcpConnection
+      description: 'Takes a server from one agent, from an owner device: its sign-ins and its place on the agent''s list, and the registration of a connection made in chat (lina#856). Other agents, `mcp.json`, the consent at the provider and everything the agent already received stay. The next request through the connection is refused. One that was already sent can still take effect at the server, and only its answer is dropped. A repeat changes nothing. Codes: unknown_connection (404); grant_not_cleared (500), when the access is closed but old tokens may still be on disk and could work after a restart: try again.'
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/McpRemove'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/McpRemoved'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
+  /mcp/connections/disconnect:
+    post:
+      operationId: disconnectMcpAccount
+      description: 'Ends the sign-in of every agent to one account of a server, from an owner device, also a sign-in that has not finished (lina#856). The server stays on the agents'' lists, so a new sign-in connects again. The other accounts, `mcp.json`, the consent at the provider and everything the agents already received stay. The next request through the connection is refused. One that was already sent can still take effect at the server, and only its answer is dropped. A repeat also ends a sign-in begun since. Codes: unknown_connection (404); grant_not_cleared (500), when the access is closed but the old tokens of the agents it names may still be on disk and could work after a restart: try again.'
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/McpDisconnect'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/McpDisconnected'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
   /pairings:
     get:
       operationId: getPairings
@@ -113,6 +137,18 @@ paths:
       description: 'The owner takes back what an agent was allowed at a path, from an owner device. What an agent reads as the keeper of a goal is no allowance and stays.'
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DeskRevoke'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskRevoked'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /mcp/ended/{id}/check:
+    post:
+      operationId: checkMcpEnded
+      description: 'Tries once more whether the old access of an ended sign-in still works, from an owner device (lina#856). The core does so by itself after each ending and holds the old access in memory for this, for ten minutes at most. The check asks the server what it is with the old access token. It calls no tool and reads no data of the account, and it does not try the refresh token. It answers when the check has ended. Codes: unknown_ending (404), when there is no such ending or its accounts were signed in again; access_gone (409), when the core no longer holds the old access, because nothing was left to do with it, ten minutes passed or the core restarted, or when a check has settled it already.'
+      parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/McpChecked'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
+  /mcp/ended/{id}/revoke:
+    post:
+      operationId: revokeMcpEnded
+      description: 'Asks the provider to revoke the old access of an ended sign-in, from an owner device (lina#856). The core never does so by itself. It sends one request for each sign-in the ending covers, as the client that got the tokens, and tries the old access once more after it. It answers when both have ended, which can take a minute or more. `revoke` says what the provider answered, and `remaining` what is left. A sign-in with the answer taken or refused is not asked about again. The provider can end other access of the same client too, so nothing is sent for the whole ending once one of its accounts, or another one of the same client, was signed in again. A connection that was removed and made again in chat is a new one, so its sign-in counts only if it is of the same client. Nothing is sent either when tokens of a sign-in that finished after the ending are of a client that is signed in elsewhere, or when the core could not read the stored sign-ins then. Codes: unknown_ending (404); signed_in_again (409); not_offered (409), when the provider offers no revocation; access_gone (409), when the core no longer holds the old access, because ten minutes passed, the core restarted or an account of the ending was signed in again meanwhile.'
+      parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/McpRevoked'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
 components:
   parameters:
     IfNoneMatch: {name: If-None-Match, in: header, required: false, schema: {type: string}}
@@ -139,7 +175,7 @@ components:
         redirect_candidates: {type: array, items: {type: string}}
         expires_at: {type: integer}
         status: {type: string, enum: [pending]}
-    OAuthStatus: {type: object, required: [flow_id, grant_id, agent, route, account, status, expires_at], properties: {flow_id: {type: string}, grant_id: {type: string}, agent: {type: string}, route: {type: string}, account: {type: string}, status: {type: string, enum: [pending, completed, cancelled, expired, failed]}, expires_at: {type: integer}, generation: {type: integer}, error: {type: string}}}
+    OAuthStatus: {type: object, required: [flow_id, grant_id, agent, route, account, status, expires_at], properties: {flow_id: {type: string}, grant_id: {type: string}, agent: {type: string}, route: {type: string}, account: {type: string}, status: {type: string, enum: [pending, completed, cancelled, expired, failed]}, expires_at: {type: integer}, generation: {type: integer}, error: {type: string}, error_code: {type: string, enum: [declined, connection_changed, account_changed, exchange_failed, not_saved], description: 'Why a failed sign-in failed. declined: the provider sent the browser back with an error, as it does when you decline. connection_changed: the server left the agent''s list or its entry changed. account_changed: the account was signed in to or out of since the sign-in began. exchange_failed: the provider gave no usable token. not_saved: the core could not store the sign-in. An expired sign-in has the status expired instead.'}}}
     OAuthCompleted: {type: object, required: [flow_id, status, grant_id, generation], properties: {flow_id: {type: string}, status: {type: string, enum: [completed]}, grant_id: {type: string}, generation: {type: integer}}}
     OAuthCancelled: {type: object, required: [flow_id, status], properties: {flow_id: {type: string}, status: {type: string}}}
     OAuthRevoked: {type: object, required: [grant_id, revoked], properties: {grant_id: {type: string}, revoked: {type: boolean}}}
@@ -197,6 +233,95 @@ components:
     PairRequest: {type: object, required: [code], properties: {code: {type: string}}}
     Paired: {type: object, additionalProperties: false, required: [token, id, name], properties: {token: {type: string}, id: {type: string, format: uuid}, name: {type: string}}}
     Pairing: {type: object, additionalProperties: false, required: [id, name, paired_at], properties: {id: {type: string, format: uuid}, name: {type: string}, paired_at: {type: integer}}}
+    McpConnectionsView: {type: object, additionalProperties: false, required: [connections, ended], properties: {connections: {type: array, items: {$ref: '#/components/schemas/McpConnection'}}, ended: {type: array, items: {$ref: '#/components/schemas/McpEnded'}}}}
+    McpEnded:
+      type: object
+      additionalProperties: false
+      required: [id, agent, route, account, registration_id, at, access_expires_at, revocation_offered, revoke, check, remaining, only_provider]
+      properties:
+        id: {type: string, format: uuid, description: 'The ending this sign-in is part of. All sign-ins that one act ends get the same new ID, unless the core still holds old access that an earlier ending left of a sign-in the act covers. That sign-in then gets the ID of its earlier ending again, and the others get the ID of one such ending. A sign-in that had already ended keeps its ID.'}
+        agent: {type: string}
+        route: {type: string}
+        account: {type: string}
+        registration_id: {type: string, format: uuid, nullable: true}
+        at: {type: integer}
+        access_expires_at: {type: integer, nullable: true, description: 'When the old access expires at the provider. Null when the provider gave no lifetime.'}
+        revocation_offered: {type: boolean, description: 'Whether the provider offers an address for a revocation that the core may ask.'}
+        revoke:
+          type: object
+          nullable: true
+          description: 'What the provider answered when it was asked to revoke the old access. Null when it was not asked, or not about a sign-in that came in since.'
+          additionalProperties: false
+          required: [at, outcome]
+          properties:
+            at: {type: integer}
+            outcome: {type: string, enum: [taken, refused, failed], description: 'taken: the provider accepted the request, which it also does for a token it does not know. refused: it did not, and the same request cannot succeed later. failed: it did not decide or could not be asked, so the request can be repeated.'}
+        check:
+          type: object
+          nullable: true
+          description: 'What came of trying the old access token at the server. Null until the first check has ended.'
+          additionalProperties: false
+          required: [at, outcome, why, expired]
+          properties:
+            at: {type: integer}
+            outcome: {type: string, enum: [refused, accepted, unchecked], description: 'refused: the server no longer takes the token. accepted: it still does, or it answers without looking at the token. unchecked: nothing was found out.'}
+            why: {type: string, nullable: true, enum: [entry_changed, unreachable, blocked, unclear, null], description: 'For unchecked. entry_changed: refused, but the core could not use the headers of the server''s entry, so the request lacked them. blocked: the core may not ask this address. unclear: the answer says nothing about the token.'}
+            expired: {type: boolean, nullable: true, description: 'For refused: whether the token had expired by then anyway. Null when the provider gave no lifetime.'}
+        remaining: {type: array, description: 'What is left to do. revoke: have the provider revoke the old access. check: try the old access again. at_provider: end the consent on the provider''s own page. Empty only when the provider took the revocation and the server then refused a token that had not expired.', items: {type: string, enum: [revoke, check, at_provider]}}
+        only_provider: {type: array, description: 'What only the provider can show or end. LINA did not look at any of it. consent: what you allowed LINA there. other_grants: access of other agents, cores and apps. sessions: those opened before. exported: data already copied or sent.', items: {type: string, enum: [consent, other_grants, sessions, exported]}}
+    McpImpactView: {type: object, additionalProperties: false, required: [connections], properties: {connections: {type: array, items: {$ref: '#/components/schemas/McpImpact'}}}}
+    McpImpact:
+      type: object
+      additionalProperties: false
+      required: [agent, account, sign_in, tools, waiting_steps, revocation_offered, shares_client_with]
+      properties:
+        agent: {type: string}
+        account: {type: string, nullable: true}
+        sign_in: {type: string, enum: [not_needed, needed, signed_in]}
+        tools: {$ref: '#/components/schemas/McpTools'}
+        waiting_steps: {type: array, description: 'The open to-dos of goal steps that wait for this connection. They go on waiting.', items: {type: string, format: uuid}}
+        revocation_offered: {type: boolean, description: 'Whether the provider can be asked to revoke this access after it is ended here.'}
+        shares_client_with: {type: array, description: 'Other sign-ins made as the same client of the same provider. If the provider takes back this access, it can end those too.', items: {type: object, additionalProperties: false, required: [agent, route, account], properties: {agent: {type: string}, route: {type: string}, account: {type: string}}}}
+    McpRemove: {type: object, additionalProperties: false, required: [agent, route], properties: {agent: {type: string}, route: {type: string}}}
+    McpRemoved:
+      type: object
+      additionalProperties: false
+      required: [removed, ended]
+      properties:
+        removed: {type: boolean, description: 'False when the server was not on the agent''s list any more.'}
+        ended: {type: array, description: 'The agent''s ended sign-ins to the server. Those that an earlier act ended are included, each with its own `at`.', items: {$ref: '#/components/schemas/McpEnded'}}
+    McpDisconnect: {type: object, additionalProperties: false, required: [route, account], properties: {route: {type: string}, account: {type: string}}}
+    McpDisconnected: {type: object, additionalProperties: false, required: [ended], properties: {ended: {type: array, description: 'One for each agent whose sign-in to the account is ended. Those that an earlier act ended are included, each with its own `at`.', items: {$ref: '#/components/schemas/McpEnded'}}}}
+    McpChecked: {type: object, additionalProperties: false, required: [ended], properties: {ended: {type: array, description: 'The sign-ins of this ending that were not made again since, also those whose old access was not tried this time.', items: {$ref: '#/components/schemas/McpEnded'}}}}
+    McpRevoked: {type: object, additionalProperties: false, required: [ended], properties: {ended: {type: array, description: 'The sign-ins of this ending, each with the last answer of the provider.', items: {$ref: '#/components/schemas/McpEnded'}}}}
+    McpConnection:
+      type: object
+      additionalProperties: false
+      required: [agent, route, account, host, source, transport, registration_id, grant_id, unusable, sign_in, tools, read]
+      properties:
+        agent: {type: string}
+        route: {type: string}
+        account: {type: string, nullable: true}
+        host: {type: string, nullable: true}
+        source: {type: string, enum: [chat, file]}
+        transport: {type: string, enum: [http, stdio]}
+        registration_id: {type: string, format: uuid, nullable: true}
+        grant_id: {type: string, format: uuid, nullable: true}
+        unusable: {type: string, nullable: true, enum: [not_defined, disabled, malformed, null]}
+        sign_in: {type: string, enum: [not_needed, needed, signed_in]}
+        tools: {$ref: '#/components/schemas/McpTools'}
+        read:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [ok, at, ok_at, tool]
+          properties: {ok: {type: boolean}, at: {type: integer}, ok_at: {type: integer, nullable: true}, tool: {type: string, description: 'The name the agent calls the tool by, such as `mcp__fixture_look`. It is not the name in `tools`.'}}
+    McpTools:
+      type: object
+      nullable: true
+      additionalProperties: false
+      required: [ok, at, items]
+      properties: {ok: {type: boolean}, at: {type: integer}, items: {type: array, items: {type: object, additionalProperties: false, required: [name, access], properties: {name: {type: string, description: 'The server''s own name for the tool, such as `look`.'}, access: {type: string, enum: [runs, asks]}}}}}
     ConnectionsView: {type: object, additionalProperties: false, required: [connections], properties: {connections: {type: array, items: {$ref: '#/components/schemas/Connection'}}}}
     Connection: {type: object, additionalProperties: false, required: [name, vault, ok, at, error], properties: {name: {type: string}, vault: {type: string}, ok: {type: boolean}, at: {type: integer}, error: {type: string, nullable: true}}}
     PairingsView: {type: object, additionalProperties: false, required: [version, at, pairings], properties: {version: {type: integer}, at: {type: number}, pairings: {type: array, items: {$ref: '#/components/schemas/Pairing'}}}}

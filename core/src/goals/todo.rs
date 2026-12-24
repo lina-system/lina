@@ -111,6 +111,7 @@ const CLOSE: &str = "UPDATE goals.todos SET state = 'done', answer = $2, note = 
         state_at = CASE WHEN $3 = 'person' THEN clock_timestamp() ELSE now() END
     WHERE todo_id = $1 AND state = 'open'
         AND (NOT starts_with(coalesce(once_key, ''), 'spend:') OR ($3 = 'person' AND public.lina_current_agent() IS NULL))
+        AND (NOT starts_with(coalesce(once_key, ''), 'connection:') OR $3 = 'core')
         AND (NOT starts_with(coalesce(once_key, ''), 'resume:') OR $3 = 'core' OR ($3 = 'person' AND public.lina_current_agent() IS NULL))
     RETURNING goal_id, what, judgement, once_key, created_at, state_at";
 const ONCE_KEY: &str = "SELECT once_key FROM goals.todos WHERE todo_id = $1";
@@ -164,7 +165,8 @@ const STATE: &str = "WITH card AS MATERIALIZED (
         is_approval OR coalesce(once_key LIKE 'question:%:approval:%', false),
         CASE WHEN deadline IS NULL THEN false
              WHEN jsonb_typeof(deadline) = 'number' THEN deadline::numeric <= extract(epoch FROM clock_timestamp())
-             ELSE true END
+             ELSE true END,
+        starts_with(coalesce(once_key, ''), 'connection:')
     FROM card";
 /// A question that went ahead by default stays answerable on its card: the answer reopens it to end it again.
 const UNDEFAULT: &str =
@@ -255,6 +257,8 @@ pub enum Answered {
     NoRecommendation,
     Judgement,
     NotEndable,
+    /// A goal step waits for a connection, and only the agent's own read ends that.
+    WaitsForRead,
     Refused(String),
 }
 
@@ -1297,6 +1301,9 @@ pub async fn todo_answer(
     let defaulted: bool = row.get(5);
     if row.get::<_, &str>(0) != "open" && !(defaulted && !matches!(answer, Answer::Rest)) {
         return Ok(Answered::NotOpen);
+    }
+    if row.get::<_, bool>(8) {
+        return Ok(Answered::WaitsForRead);
     }
     if row.get::<_, bool>(7)
         && matches!(
