@@ -6,7 +6,7 @@ Run the viewer from the repository root with Git and Bun 1.4.5. It uses Bun's bu
 bun scripts/docs-viewer/build.mjs
 ```
 
-Open `docs-viewer/index.html` in a browser. Search by path, file name, or title. Paired editions open in Korean. Use **English** for the other edition and **Markdown** for the source. Use **문단 링크** to copy a passage link into the conversation. The recipient needs access to the same output. A link to an unchanged passage survives insertions above it. Identical passages use their order within the document.
+Open `docs-viewer/index.html` in a browser. Search by path, file name, or title. Paired editions open in Korean. Use **English** for the other edition and **Markdown** for the source. Use **문단 링크** to copy a passage link into the conversation. The recipient needs access to the same output. A link to an unchanged passage survives insertions above it. Identical passages use their order within the document. A link to a comparison follows its edit by the old and new text, also when a neighbouring edit joins it. Repeated text is told apart by its place in the base, except for an added passage whose text was unique when its link was copied: that link can open a later edit that adds the same text. The link reports a missing target when no edit holds that text. A joined edit has one link, which follows its longest old and its longest new passage. If those belong to two edits, the link reports a missing target once either is withdrawn or reworded, even while the other remains.
 
 ## Compare versions
 
