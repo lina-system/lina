@@ -130,8 +130,8 @@ needs no app and no account:
    restored: /mnt/backup/lina/2026-12-23 of 2026-12-23T16:49:11.317670Z into the store lina and /srv/lina-server
    ```
 
-   If the list shows an earlier set of that day, such as `<date>.1`, it has a file that the later one lacks: restore it by
-   that name, or copy the file from it.
+   If the list shows an earlier set of that day, such as `<date>.1`, it has something that the later one lacks: restore it
+   by that name, or copy what is missing from it.
 
    A damaged or missing file ends the restore with exit `1` and a line that names it, and the store stays closed. Choose
    another day of `storage list`, or put the file back and run the same command again.

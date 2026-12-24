@@ -21,6 +21,7 @@ use super::backup;
 use crate::memory::forget::ForgetError;
 use crate::memory::forget::withdrawn::{self, Forgotten};
 use crate::memory::keep::channels::{self, Room};
+use crate::permissions::PairingId;
 use crate::permissions::withdrawn::{self as access, Revoked, revoke_again, revoked};
 use crate::platform::nodes::withdrawn::{self as nodes, Nodes};
 use crate::store::{StoreError, Transaction};
@@ -143,7 +144,12 @@ pub async fn sync(client: &mut ClientWrapper, folder: &Path) -> Result<Withdrawa
 
 /// Read the store only after this: of two writers, the later one then always knows what the earlier one wrote.
 pub(super) fn open(folder: &Path) -> Result<Beside, Error> {
-    let lock = File::create(folder.join(LOCK))?;
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(folder.join(LOCK))?;
     lock.lock()?;
     Ok(Beside {
         folder: folder.to_owned(),
@@ -270,6 +276,8 @@ impl Withdrawals {
         let mut approvals = kept.revoked.approvals;
         approvals.retain(|one| recent(&one["ended_at"], since));
         union(&mut self.revoked.approvals, approvals);
+        let writes = access::writes_kept(tx, kept.revoked.writes).await?;
+        self.revoked.writes.extend(writes);
         union(&mut self.nodes.removed, kept.nodes.removed);
         union(&mut self.nodes.tokens_sha256, kept.nodes.tokens_sha256);
         Ok(())
@@ -289,6 +297,10 @@ impl Withdrawals {
         }
         let revoked = revoke_again(&tx, &self.revoked).await?
             + nodes::withdraw_again(&tx, &self.nodes).await?;
+        // Also of a device that was removed before the backup already.
+        for pairing in &self.revoked.pairings {
+            crate::push::push_remove_pairing(&tx, PairingId(*pairing)).await?;
+        }
         tx.commit().await?;
         Ok(Applied {
             forgotten,

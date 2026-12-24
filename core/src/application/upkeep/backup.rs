@@ -418,7 +418,7 @@ async fn tell_lost(tx: &Transaction<'_>, id: i64, lost: &[String]) -> Result<(),
     named.truncate(LOST_NAMED);
     let named: Vec<_> = named.iter().map(|line| line.replace('\t', " ")).collect();
     let why = format!(
-        "The store names them and nothing holds them: {}{}.",
+        "The store or an earlier backup names them and nothing holds them: {}{}.",
         named.join("; "),
         if more == 0 {
             String::new()
@@ -426,7 +426,10 @@ async fn tell_lost(tx: &Transaction<'_>, id: i64, lost: &[String]) -> Result<(),
             format!(" and {more} more, which `lina-core storage backup` prints")
         }
     );
-    let what = format!("Files are lost and not in the backup: {}", lost.len());
+    let what = format!(
+        "Files or repositories are lost and not in the backup: {}",
+        lost.len()
+    );
     cards::open_backup(tx, Backup::Lost, &id.to_string(), &what, &why).await?;
     Ok(())
 }

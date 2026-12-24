@@ -6,9 +6,10 @@
 
 use std::fs::{self, File};
 use std::io::{self, Write as _};
-use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::path::{self, Path, PathBuf};
 use std::process::Stdio;
+use std::time::SystemTime;
 
 use deadpool_postgres::ClientWrapper;
 use lina_core::backup::REPLACED;
@@ -24,7 +25,8 @@ use tokio_postgres::{Client, Config, IsolationLevel};
 use super::storage_check::{Places, inspect};
 use super::storage_set::{self, Manifest, Repository, payload};
 use super::storage_tool::{
-    absent_is_removed, failed, finish, git, ident, literal, postgres, remove, run_postgres,
+    absent_is_removed, failed, finish, git, ident, literal, name_to_disk, postgres, remove,
+    run_postgres, to_disk,
 };
 use super::{data_report, storage_rights};
 use crate::{
@@ -47,14 +49,33 @@ struct Made {
     /// meanwhile, so they go only when they are empty.
     #[serde(default)]
     folders: Vec<PathBuf>,
-    /// Each file and repository with the place it gets, from just before the first one moves. One that is still where it
-    /// was made has not moved, so what is in its place then is somebody else's.
+    /// The place of each file and repository, and which one gets it, from just before the first one moves. Anything else
+    /// in that place is somebody else's.
     #[serde(default)]
-    moves: Vec<(PathBuf, PathBuf)>,
+    moves: Vec<(PathBuf, Option<Mark>)>,
     /// Set just before the database gets its name. From then on a missing staging database means that the restore was
     /// finished, and that `paths` are the files of a store in use.
     #[serde(default)]
     opening: bool,
+}
+
+/// Which file or folder it is: this stays through a rename. The number of a removed one goes to a new one soon, so its
+/// time of birth counts too. The disk's own number is left out, because it can change when the machine starts again.
+#[derive(Deserialize, PartialEq, Serialize)]
+struct Mark {
+    inode: u64,
+    born: SystemTime,
+}
+
+impl Mark {
+    /// `None` when nothing is there, or on a disk that keeps no time of birth.
+    fn of(path: &Path) -> Option<Self> {
+        let found = fs::symlink_metadata(path).ok()?;
+        Some(Self {
+            inode: found.ino(),
+            born: found.created().ok()?,
+        })
+    }
 }
 
 struct Restore<'a> {
@@ -312,25 +333,23 @@ impl Restore<'_> {
             }
             other => other?,
         };
-        let mut made: Made = serde_json::from_str(&text)
+        let made: Made = serde_json::from_str(&text)
             .map_err(|e| Error::Storage(format!("{}: {e}", list.display())))?;
         if made.opening && !self.exists(server, &self.staging).await? {
             // The folder check speaks for the files.
             return self.clear_stage();
         }
         println!("starting over a restore that stopped half way");
-        // Written down before anything goes: without the one that was made, a place would look like the restore's.
-        for (from, to) in std::mem::take(&mut made.moves) {
-            if fs::symlink_metadata(from).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
-                made.paths.push(to);
-            }
-        }
-        self.write_made(&made)?;
         let staging = ident(&self.staging);
         let drop = format!("DROP DATABASE IF EXISTS {staging} WITH (FORCE)");
         server.batch_execute(&drop).await?;
         for path in &made.paths {
             remove(path)?;
+        }
+        for (place, mark) in &made.moves {
+            if mark.is_some() && Mark::of(place) == *mark {
+                remove(place)?;
+            }
         }
         for folder in &made.folders {
             match fs::remove_dir(folder) {
@@ -381,7 +400,12 @@ impl Restore<'_> {
 
     fn to_make(&self) -> Result<Made, Error> {
         // Before the list, so that the list never names the folder it is in: starting over removes what it names.
-        fs::create_dir_all(&self.home)?;
+        let home = path::absolute(&self.home)?;
+        let new: Vec<_> = home.ancestors().take_while(|path| !path.exists()).collect();
+        fs::create_dir_all(&home)?;
+        for path in new {
+            name_to_disk(path)?;
+        }
         let mut made = Made::default();
         for repo in &self.manifest.repositories {
             let folder = self.folder_of(&self.staged_forge(), &repo.name)?;
@@ -597,17 +621,19 @@ impl Restore<'_> {
 
     /// Gives everything its name, the database last: until then nothing can open the store.
     async fn publish(&self, server: &Client, files: &Path, made: &mut Made) -> Result<(), Error> {
+        let mut moves = Vec::new();
         for repo in &self.manifest.repositories {
             let from = self.folder_of(&self.staged_forge(), &repo.name)?;
-            let to = self.folder_of(self.forge, &repo.name)?;
-            made.moves.push((from, to));
+            moves.push((from, self.folder_of(self.forge, &repo.name)?));
         }
         let tops = self
             .tops()
             .map(|top| (files.join(top), self.home.join(top)));
-        made.moves.extend(tops);
+        moves.extend(tops);
+        let marked = moves.iter().map(|(from, to)| (to.clone(), Mark::of(from)));
+        made.moves = marked.collect();
         self.write_made(made)?;
-        for (from, to) in &made.moves {
+        for (from, to) in &moves {
             let failed = |why: &str| {
                 let (to, name) = (to.display(), &self.database);
                 Error::Storage(format!("{to} {why}, so {name} was not opened"))
@@ -619,6 +645,14 @@ impl Restore<'_> {
             fs::rename(from, to).map_err(|e| failed(&format!("could not be put in place: {e}")))?;
         }
         self.manifest.set_folders(&self.home, 0)?;
+        // The database is on the disk once it has its name, so what it names has to be there first.
+        for (_, to) in &moves {
+            to_disk(to)?;
+            name_to_disk(to)?;
+        }
+        for folder in &made.folders {
+            name_to_disk(folder)?;
+        }
         // Somebody may have started an install here since the first look.
         self.check_store(server).await?;
         let (name, staging) = (ident(&self.database), ident(&self.staging));

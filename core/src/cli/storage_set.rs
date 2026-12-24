@@ -148,16 +148,34 @@ pub fn read(set: &Path) -> Result<Option<Manifest>, Error> {
     }
 }
 
+/// Starts the line of a repository that the last set had and that is gone.
+const GONE: &str = "repository\t";
+
+/// The repositories a set has with their commits.
+fn bundled(repositories: &[Repository]) -> impl Iterator<Item = &str> {
+    let with = repositories.iter().filter(|r| r.bundle.is_some());
+    with.map(|r| r.name.as_str())
+}
+
 /// Whether `new` can take the place of the earlier set in `folder`: it can be restored if that one can, and it lacks no
-/// file that one did not lack. A manifest that cannot be read promises nothing.
+/// file or repository that one did not lack. A manifest that cannot be read promises nothing.
 pub fn covers(new: Option<&Manifest>, folder: &Path) -> bool {
     let Ok(Some(had)) = read(folder) else {
         return true;
     };
     let known = had.lost_before.as_deref().unwrap_or_default();
-    new.is_some_and(|new| match &new.lost_before {
-        Some(lost) => lost.iter().all(|line| known.contains(line)),
-        None => had.lost_before.is_none(),
+    new.is_some_and(|new| {
+        let (repositories, files): (HashSet<_>, HashSet<_>) = (
+            bundled(&new.repositories).collect(),
+            new.installed().collect(),
+        );
+        let no_new_loss = match &new.lost_before {
+            Some(lost) => lost.iter().all(|line| known.contains(line)),
+            None => had.lost_before.is_none(),
+        };
+        no_new_loss
+            && bundled(&had.repositories).all(|name| repositories.contains(name))
+            && had.installed().all(|path| files.contains(path))
     })
 }
 
@@ -212,7 +230,20 @@ impl io::Write for HashWriter<'_> {
 pub struct Earlier {
     folder: PathBuf,
     files: BTreeMap<String, (u32, Payload)>,
+    repositories: Vec<String>,
     pub lost: Vec<String>,
+}
+
+impl Earlier {
+    /// A line for each repository this set had, or named as gone already, that `now` lacks. No repository but the inbox
+    /// and those of today's goals has to be there, so nothing else would tell.
+    pub fn gone(&self, now: &[Repository]) -> Vec<String> {
+        let before = self.lost.iter().filter_map(|line| line.strip_prefix(GONE));
+        let had = self.repositories.iter().map(String::as_str).chain(before);
+        had.filter(|name| bundled(now).all(|is| is != *name))
+            .map(|name| format!("{GONE}{name}"))
+            .collect()
+    }
 }
 
 pub fn earlier(folder: &Path) -> Result<Option<Earlier>, Error> {
@@ -225,6 +256,7 @@ pub fn earlier(folder: &Path) -> Result<Option<Earlier>, Error> {
             None
         });
         if let Some(manifest) = manifest {
+            let repositories = bundled(&manifest.repositories).map(str::to_owned).collect();
             let files = manifest.files.into_iter().filter_map(|e| match e.is {
                 Is::File(payload) => Some((e.path, (e.mode, payload))),
                 Is::Folder | Is::Link(_) => None,
@@ -232,6 +264,7 @@ pub fn earlier(folder: &Path) -> Result<Option<Earlier>, Error> {
             return Ok(Some(Earlier {
                 folder: set.join(FILES),
                 files: files.collect(),
+                repositories,
                 lost: manifest.lost_before.unwrap_or_default(),
             }));
         }
@@ -459,6 +492,15 @@ impl Manifest {
         None
     }
 
+    /// The files of the installation and the person. Uploads and large files come and go as a matter of course, and
+    /// `lost_before` tells of those the store still names.
+    fn installed(&self) -> impl Iterator<Item = &Path> {
+        let files = self.files.iter().filter(|e| !matches!(e.is, Is::Folder));
+        files
+            .map(|e| Path::new(&e.path))
+            .filter(|p| !p.starts_with(large_files::FOLDER) && !p.starts_with("artifacts"))
+    }
+
     /// Every payload the set should hold and does not, or holds with another size. Reads no contents.
     pub fn missing(&self, set: &Path) -> Vec<String> {
         let bundles = self
@@ -536,9 +578,17 @@ pub fn list(folder: &Path) -> Result<(), Error> {
             Ok(Some(m)) => match m.missing(&set).as_slice() {
                 [] => format!(
                     "{}: {} rows, {} repositories, {} files of {} bytes, taken {} by lina-core {}",
-                    match m.lost_before.as_ref().map_or(0, Vec::len) {
-                        0 => "whole".to_owned(),
-                        lost => format!("whole but for {lost} files that were already lost"),
+                    match m.lost_before.as_deref().unwrap_or_default() {
+                        [] => "whole".to_owned(),
+                        lost => format!(
+                            "whole but for {} {} that were already lost",
+                            lost.len(),
+                            if lost.iter().any(|line| line.starts_with(GONE)) {
+                                "files or repositories"
+                            } else {
+                                "files"
+                            }
+                        ),
                     },
                     m.database.rows(),
                     m.repositories.len(),

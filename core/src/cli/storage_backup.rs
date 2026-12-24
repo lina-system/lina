@@ -20,7 +20,9 @@ use super::storage_set::{
     self, Earlier, FILES, FORMAT, MANIFEST, Manifest, Repository, copy_home, known_repository,
     payload,
 };
-use super::storage_tool::{absent_is_removed, failed, finish, git, postgres, run_postgres};
+use super::storage_tool::{
+    absent_is_removed, failed, finish, git, postgres, run_postgres, to_disk,
+};
 use super::{data_report, storage_rights};
 use crate::{
     DEFAULT_LARGE_FILES_REGION, Error, MIGRATIONS, area_repos, large_files, owner_client,
@@ -80,7 +82,10 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
         None => {
             empty(&partial)?;
             source.dump(&partial, None).await?;
-            source.bundles(&owner_client().await?, &partial).await?;
+            let made = source.bundles(&owner_client().await?, &partial).await?;
+            if let Some(earlier) = storage_set::earlier(folder)? {
+                tell_lost(&earlier.gone(&made));
+            }
             absent_is_removed(fs::remove_dir_all(partial.join(CLONES)))?;
             eprintln!(
                 "lina-core: LINA_HOME is not set: this backup holds the database and the repositories, and no large \
@@ -90,6 +95,7 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
         }
     };
 
+    // A set replaces an older one only once a power loss cannot take its contents.
     to_disk(&partial)?;
     publish(folder, &partial, today)?;
     prune(folder, today, keep)?;
@@ -98,6 +104,14 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
         withdrawals::sync(&mut owner_store().await?, folder).await?;
     }
     Ok(())
+}
+
+/// The core reads these lines for its notice.
+fn tell_lost(lost: &[String]) {
+    for line in lost {
+        eprintln!("lina-core: lost, nothing holds it: {line}");
+        println!("{LOST}{line}");
+    }
 }
 
 fn private(options: &mut fs::OpenOptions, file: &Path) -> io::Result<File> {
@@ -118,20 +132,6 @@ fn alone(folder: &Path) -> io::Result<File> {
         Err(TryLockError::Error(error)) => return Err(error),
     }
     Ok(lock)
-}
-
-/// A set replaces an older one only once a power loss cannot take its contents.
-fn to_disk(path: &Path) -> io::Result<()> {
-    let found = fs::symlink_metadata(path)?;
-    if found.is_dir() {
-        for entry in fs::read_dir(path)? {
-            to_disk(&entry?.path())?;
-        }
-    } else if !found.is_file() {
-        return Ok(());
-    }
-    // A folder too: it holds the names.
-    File::open(path)?.sync_all()
 }
 
 /// Gives the finished set its day's name. An earlier set of that day keeps a name [`days`] knows until then, so a stop
@@ -213,17 +213,18 @@ impl Source<'_> {
                 .read_only(true)
                 .start()
                 .await?;
-            let manifest = self
+            let mut manifest = self
                 .take(&tx, home, partial, earlier.as_ref(), (&schema, current))
                 .await?;
             tx.commit().await?;
-            let lost = manifest.lost_before.clone().unwrap_or_default();
+            let mut lost = manifest.lost_before.clone().unwrap_or_default();
+            if let Some(earlier) = &earlier {
+                lost.extend(earlier.gone(&manifest.repositories));
+            }
+            manifest.lost_before = manifest.lost_before.map(|_| lost.clone());
             let known = earlier.iter().flat_map(|e| &e.lost).collect::<Vec<_>>();
             if lost.iter().all(|l| known.contains(&l)) || before.as_ref() == Some(&lost) {
-                for line in &lost {
-                    eprintln!("lina-core: the store names it and nothing holds it: {line}");
-                    println!("{LOST}{line}");
-                }
+                tell_lost(&lost);
                 absent_is_removed(fs::remove_dir_all(partial.join(CLONES)))?;
                 let json = serde_json::to_vec_pretty(&manifest).map_err(io::Error::other)?;
                 fs::write(partial.join(MANIFEST), json)?;

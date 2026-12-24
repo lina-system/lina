@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::store::{StoreError, Transaction};
 
 /// Paired devices that were removed, allowances on Desk files and tool servers that were revoked, and approvals of one
-/// act that were revoked or used: a used one must not allow the same act a second time.
+/// act or of one write that were taken back or used: a used one must not allow the same a second time.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct Revoked {
     pub pairings: Vec<Uuid>,
@@ -20,6 +20,10 @@ pub struct Revoked {
     /// Each with its conversation, the digest of the call it approved and when it ended. The person can
     /// approve the same call again later, and that approval stays.
     pub approvals: Vec<Value>,
+    /// The cards whose write is not allowed any more or not yet, each with the store's clock at that look. The person can
+    /// approve the same card again later, and that approval stays.
+    #[serde(default)]
+    pub writes: Vec<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -52,13 +56,28 @@ const REVOKE_APPROVALS: &str = "UPDATE permissions.call_grants AS g SET revoked_
     WHERE g.conversation_id = w.conversation
         AND encode(sha256(convert_to(g.content_version, 'UTF8')), 'hex') = w.call_sha256
         AND g.granted_at <= w.ended_at AND g.used_at IS NULL AND g.revoked_at IS NULL";
-/// Every kind of row above changes one of these when it is revoked or used.
+/// A card that is reopened keeps no time, so the time of the look stands for it.
+const WRITES: &str =
+    "SELECT jsonb_build_object('card', todo_id, 'through', now()) FROM permissions.write_grants
+    WHERE granted_at IS NULL OR run_id IS NOT NULL ORDER BY todo_id";
+/// Of an earlier list, the cards [`WRITES`] does not name although no later approval allows them again: a store restored
+/// by hand has the approval of before.
+const WRITES_KEPT: &str =
+    "SELECT to_jsonb(w) FROM jsonb_to_recordset($1) AS w(card uuid, through timestamptz)
+    WHERE NOT EXISTS (SELECT FROM permissions.write_grants AS g WHERE g.todo_id = w.card
+        AND (g.granted_at IS NULL OR g.run_id IS NOT NULL OR g.granted_at > w.through))";
+const REVOKE_WRITES: &str = "UPDATE permissions.write_grants AS g SET granted_at = NULL
+    FROM jsonb_to_recordset($1) AS w(card uuid, through timestamptz)
+    WHERE g.todo_id = w.card AND g.run_id IS NULL AND g.granted_at <= w.through";
+/// Every kind of row above changes one of these when it is revoked or used. A write that is allowed and reopened between
+/// two looks leaves its row as it was, so the version of each row counts.
 const MARK: &str = "SELECT concat_ws(' ',
     (SELECT count(*) FROM permissions.pairings WHERE removed_at IS NOT NULL),
     (SELECT count(*) FROM permissions.desk_grants WHERE revoked_at IS NOT NULL),
     (SELECT count(*) FROM permissions.mcp_registrations WHERE revoked_at IS NOT NULL),
     (SELECT count(*) || ':' || max(coalesce(revoked_at, used_at)) FROM permissions.call_grants
-        WHERE coalesce(revoked_at, used_at) IS NOT NULL))";
+        WHERE coalesce(revoked_at, used_at) IS NOT NULL),
+    (SELECT md5(string_agg(xmin::text, ' ' ORDER BY todo_id)) FROM permissions.write_grants))";
 
 /// A value that differs whenever something was revoked or an approval was used.
 pub(crate) async fn mark(tx: &Transaction<'_>) -> Result<String, StoreError> {
@@ -85,13 +104,20 @@ pub(crate) async fn revoked(
             })
             .collect(),
         mcp_registrations: ids(MCP).await?,
-        approvals: tx
-            .query(APPROVALS, &[&since])
-            .await?
-            .iter()
-            .map(|r| r.get(0))
-            .collect(),
+        approvals: values(tx.query(APPROVALS, &[&since]).await?),
+        writes: values(tx.query(WRITES, &[]).await?),
     })
+}
+
+fn values(rows: Vec<tokio_postgres::Row>) -> Vec<Value> {
+    rows.iter().map(|r| r.get(0)).collect()
+}
+
+pub(crate) async fn writes_kept(
+    tx: &Transaction<'_>,
+    earlier: Vec<Value>,
+) -> Result<Vec<Value>, StoreError> {
+    Ok(values(tx.query(WRITES_KEPT, &[&Json(earlier)]).await?))
 }
 
 /// Answers how many were still in force.
@@ -103,7 +129,8 @@ pub(crate) async fn revoke_again(
         + tx.execute(REVOKE_MCP, &[&revoked.mcp_registrations])
             .await?
         + tx.execute(REVOKE_APPROVALS, &[&Json(&revoked.approvals)])
-            .await?;
+            .await?
+        + tx.execute(REVOKE_WRITES, &[&Json(&revoked.writes)]).await?;
     for grant in &revoked.desk_grants {
         applied += tx
             .execute(REVOKE_DESK_GRANT, &[&grant.id, &grant.by])

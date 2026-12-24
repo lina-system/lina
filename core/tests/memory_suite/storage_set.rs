@@ -229,3 +229,67 @@ async fn a_worse_backup_of_the_same_day_leaves_the_better_one() {
     cli_ok(&r.backup());
     eq! { shown(), [format!("{day}\twhole")] };
 }
+
+#[tokio::test]
+async fn a_backup_without_a_repository_or_a_file_of_the_earlier_one_leaves_the_earlier_one() {
+    let r = Rig::new("set_lacks").await;
+    let (repo, away) = (r.dir.join("repos/brain.git"), r.dir.join("away"));
+    let kept = |n: u32| r.backups().join(format!("{}.{n}", today()));
+    let names = || {
+        let found = fs::read_dir(r.backups()).unwrap();
+        let mut names: Vec<_> = found
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with(&today()))
+            .collect();
+        names.sort();
+        names
+    };
+    let backup = || {
+        let out = r.backup();
+        cli_ok(&out);
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let lost = "lost\trepository\tbrain\n";
+
+    // The references of a store that is not migrated yet are not checked, so only the two sets tell.
+    let newest: String = q1!(r.c, "SELECT max(version) FROM public.schema_migrations");
+    let rename = "UPDATE public.schema_migrations SET version = $2 WHERE version = $1";
+    ex! { r.c, rename, newest, "0000-later" };
+    eq! { backup(), "" };
+    fs::rename(&repo, &away).unwrap();
+    eq! { backup(), lost };
+    ok! { kept(1).join("brain.bundle").is_file() && !r.set().join("brain.bundle").exists() };
+    fs::remove_dir_all(r.backups()).unwrap();
+    ex! { r.c, rename, "0000-later", newest };
+
+    // A server that never had a Brain has lost none.
+    eq! { backup(), "" };
+    fs::rename(&away, &repo).unwrap();
+    eq! { backup(), "" };
+    eq! { names(), [today()] };
+
+    // Each backup names it until it is back, and the set that has it stays.
+    fs::rename(&repo, &away).unwrap();
+    for _ in 0..2 {
+        eq! { backup(), lost };
+        eq! { names(), [today(), format!("{}.1", today())] };
+        ok! { kept(1).join("brain.bundle").is_file() };
+    }
+    let listed = list(&r);
+    ok! { listed.contains("\twhole but for 1 files or repositories that were already lost: "), "{listed}" };
+    fs::rename(&away, &repo).unwrap();
+    eq! { backup(), "" };
+    eq! { names(), [today()] };
+
+    // The store does not name an installation file, so that it is gone is no loss to tell of.
+    let skill = "skills/standup/SKILL.md";
+    fs::remove_file(r.dir.join("home").join(skill)).unwrap();
+    for _ in 0..2 {
+        eq! { backup(), "" };
+        eq! { names(), [today(), format!("{}.1", today())] };
+        ok! { kept(1).join("files").join(skill).is_file() };
+    }
+    fs::write(r.dir.join("home").join(skill), "stand up").unwrap();
+    eq! { backup(), "" };
+    eq! { names(), [today()] };
+}

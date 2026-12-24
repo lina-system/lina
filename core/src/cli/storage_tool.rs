@@ -137,6 +137,26 @@ pub fn absent_is_removed(removed: io::Result<()>) -> io::Result<()> {
     }
 }
 
+/// Returns once a power loss cannot take what `path` holds.
+pub fn to_disk(path: &Path) -> io::Result<()> {
+    let found = fs::symlink_metadata(path)?;
+    if found.is_dir() {
+        for entry in fs::read_dir(path)? {
+            to_disk(&entry?.path())?;
+        }
+    } else if !found.is_file() {
+        return Ok(());
+    }
+    // A folder too: it holds the names.
+    fs::File::open(path)?.sync_all()
+}
+
+/// Returns once a power loss cannot take the name of `path`.
+pub fn name_to_disk(path: &Path) -> io::Result<()> {
+    path.parent()
+        .map_or(Ok(()), |folder| fs::File::open(folder)?.sync_all())
+}
+
 /// Removes what a restore made, read-only folders of the set included.
 pub fn remove(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {

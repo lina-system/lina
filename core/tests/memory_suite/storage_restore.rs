@@ -15,7 +15,9 @@ use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::keep::channels::{self, ChannelMessage};
 use lina_core::memory::pages;
 use lina_core::nodes::{self, INVITE_LIFE, NodeChange};
+use lina_core::permissions::write_grant::{self, Write};
 use lina_core::store::{AgentId, OwnerStore, Store};
+use lina_core::withdrawals;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use tokio_postgres::Client;
@@ -168,6 +170,32 @@ impl Rig {
     }
     pub fn restore(&self) -> Output {
         self.restore_set(&today())
+    }
+    /// A restore that runs `first` when it starts to fill the database.
+    fn restore_after(&self, first: &str) -> Command {
+        let (bin, path) = (self.dir.join("bin"), std::env::var("PATH").unwrap());
+        fs::create_dir_all(&bin).unwrap();
+        let tool = bin.join("pg_restore");
+        let script = format!("#!/bin/sh\nPATH='{path}'\n{first}\nexec pg_restore \"$@\"\n");
+        fs::write(&tool, script).unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = self.restore_command(&today());
+        command.env("PATH", format!("{}:{path}", bin.display()));
+        command
+    }
+    /// Runs a restore that stops after its last rename, because a store came to be meanwhile, which then goes again.
+    async fn stop_a_restore(&self) {
+        let first = format!(
+            "psql '{}' -qc 'CREATE DATABASE lina' >&2 && psql '{}' -qc 'CREATE TABLE theirs ()' >&2 || exit 1",
+            self.target.owner_dsn("postgres"),
+            self.target.owner_dsn("lina")
+        );
+        let said = cli_err(&self.restore_after(&first).output().unwrap());
+        ok! { said.contains("already holds data"), "{said}" };
+        let left = |p: &str| self.new_home().join(p).exists();
+        ok! { left("env") && left("skills/standup") && left("repos/inbox.git") };
+        let server = connect_pg(&self.target.owner_dsn("postgres")).await;
+        batch! { server, "DROP DATABASE lina" };
     }
     pub async fn restored(&self) -> Client {
         connect_pg(&self.target.owner_dsn("lina")).await
@@ -555,6 +583,9 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
         .await
         .unwrap();
     ex! { r.c, "INSERT INTO permissions.pairings (pairing_id, name, token_sha256, paired_at) VALUES (gen_random_uuid(), 'phone', '\\x01', now()), (gen_random_uuid(), 'tablet', '\\x02', now())" };
+    ex! { r.c, "INSERT INTO permissions.pairings (pairing_id, name, paired_at, removed_at) VALUES (gen_random_uuid(), 'old', now(), now())" };
+    ex! { r.c, "INSERT INTO public.push_subscriptions (subscription_id, endpoint, p256dh, auth, pairing_id)
+    SELECT md5(name), 'https://push.example.invalid/' || name, decode(repeat('00', 65), 'hex'), decode(repeat('00', 16), 'hex'), pairing_id FROM permissions.pairings" };
     ex! { r.c, "INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary) SELECT 'alpha', $1, 'act:' || act, act FROM unnest(ARRAY['mail', 'pay', 'post']) AS act", r.conversation };
     ex! { r.c, "INSERT INTO permissions.desk_grants (agent_id, repo, path, born, can, granted_by) SELECT 'alpha', 'films', path, 'x', 'read', '{}' FROM unnest(ARRAY['cast.md', 'plot.md']) AS path" };
     ex! { r.c, "WITH asked AS (INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, shown_at)
@@ -623,6 +654,9 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
     eq! { texts, ["Hello from kept."] };
     let paired: Vec<String> = rows! { c, "SELECT name FROM permissions.pairings WHERE removed_at IS NULL AND token_sha256 IS NOT NULL" };
     eq! { paired, ["tablet"] };
+    // No notice goes to a device that was removed, before the backup or after it.
+    let pushed: Vec<String> = rows! { c, "SELECT endpoint FROM public.push_subscriptions" };
+    eq! { pushed, ["https://push.example.invalid/tablet"] };
     let approved: Vec<String> = rows! { c, "SELECT summary FROM permissions.call_grants WHERE revoked_at IS NULL AND used_at IS NULL" };
     let shared: Vec<String> =
         rows! { c, "SELECT path FROM permissions.desk_grants WHERE revoked_at IS NULL" };
@@ -776,28 +810,9 @@ async fn a_restore_that_starts_over_removes_only_what_a_restore_made() {
     ok! { !left(".restoring") && !left("repos/inbox.git.restoring") };
     fs::remove_dir_all(&home).unwrap();
 
-    // A store that comes to be meanwhile stops the restore after its last rename.
-    let (bin, path) = (r.dir.join("bin"), std::env::var("PATH").unwrap());
-    fs::create_dir(&bin).unwrap();
-    let script = format!(
-        "#!/bin/sh\nPATH='{path}'\npsql '{}' -qc 'CREATE DATABASE lina' >&2 && psql '{}' -qc 'CREATE TABLE theirs ()' >&2 || exit 1\nexec pg_restore \"$@\"\n",
-        r.target.owner_dsn("postgres"),
-        r.target.owner_dsn("lina")
-    );
-    fs::write(bin.join("pg_restore"), script).unwrap();
-    mode(&bin.join("pg_restore"), 0o755);
-    let server = connect_pg(&r.target.owner_dsn("postgres")).await;
-    let stopped = async || {
-        let mut command = r.restore_command(&today());
-        command.env("PATH", format!("{}:{path}", bin.display()));
-        let said = cli_err(&command.output().unwrap());
-        ok! { said.contains("already holds data"), "{said}" };
-        ok! { left("env") && left("skills/standup") && left("repos/inbox.git") };
-        batch! { server, "DROP DATABASE lina" };
-    };
-    stopped().await;
+    r.stop_a_restore().await;
     // All of it is the restore's, a read-only folder too, so it starts over.
-    stopped().await;
+    r.stop_a_restore().await;
 
     // As if it was killed before it moved the skills and the environment, whose places somebody took since.
     let stage = home.join(".restoring/home");
@@ -821,4 +836,123 @@ async fn a_restore_that_starts_over_removes_only_what_a_restore_made() {
     eq! { fs::metadata(&skills).unwrap().permissions().mode() & 0o777, 0o555 };
     ok! { skills.join("standup/SKILL.md").exists() };
     mode(&skills, 0o755);
+}
+
+#[tokio::test]
+async fn a_restore_neither_takes_nor_removes_the_place_of_another() {
+    let r = Rig::new("restore_place").await;
+    cli_ok(&r.backup());
+    let home = r.new_home();
+    let left = |p: &str| home.join(p).exists();
+    let live = ["env", "skills/mine/SKILL.md"].map(|p| home.join(p));
+    let still = || {
+        live.iter()
+            .filter(|p| fs::read_to_string(p).is_ok_and(|text| text == "live"))
+            .count()
+    };
+
+    // Somebody writes an environment while the restore runs.
+    let first = format!("printf live > '{}'", live[0].display());
+    let said = cli_err(&r.restore_after(&first).output().unwrap());
+    ok! { said.contains("env came to be while the restore ran") && !r.opened().await, "{said}" };
+    eq! { still(), 1 };
+    let said = cli_err(&r.restore());
+    ok! { said.contains("is not empty") && still() == 1 && !left("repos"), "{said}" };
+    fs::remove_dir_all(&home).unwrap();
+
+    // A restore stopped after its renames. Somebody removed what they saw of it and set a new server up there.
+    r.stop_a_restore().await;
+    fs::remove_file(&live[0]).unwrap();
+    fs::remove_dir_all(home.join("skills")).unwrap();
+    for path in &live {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "live").unwrap();
+    }
+    ok! { left(".restoring/made.json") };
+    let said = cli_err(&r.restore());
+    ok! { said.contains("is not empty") && still() == 2, "{said}" };
+    ok! { !left(".restoring") && !left("repos") && !left("large-files") };
+}
+
+#[tokio::test]
+async fn a_write_that_was_taken_back_or_used_after_the_backup_is_not_allowed_in_the_restored_store()
+{
+    let r = Rig::new("restore_writes").await;
+    let (s, alpha) = (store(&r.db, 2).await, AgentId::new("alpha"));
+    let node: Uuid = q1!(
+        r.c,
+        "INSERT INTO public.nodes (node_id, name, keeper) VALUES (gen_random_uuid(), 'web', 'alpha') RETURNING node_id"
+    );
+    let run: Uuid = q1!(r.c, "SELECT run_id FROM goals.runs");
+    let names = ["reopened", "revoked", "taken", "again", "same"];
+    ex! { r.c, "INSERT INTO goals.tasks SELECT (jsonb_populate_record(t, jsonb_build_object('task_id', md5(name)::uuid, 'n', t.n + i, 'title', name))).*
+    FROM goals.tasks AS t, unnest($1::text[]) WITH ORDINALITY AS c(name, i)", names.map(str::to_owned).to_vec() };
+    let mut asked = Vec::new();
+    for name in names {
+        let (card, task): (Uuid, Uuid) = (
+            q1!(r.c, "INSERT INTO goals.todos (todo_id, keeper, goal_id, task_id, what, why, opened_by, shown_at)
+                SELECT gen_random_uuid(), 'alpha', goal_id, task_id, title, '', 'agent', now() FROM goals.tasks WHERE title = $1 RETURNING todo_id", name),
+            q1!(r.c, "SELECT task_id FROM goals.tasks WHERE title = $1", name),
+        );
+        let write = Write {
+            node,
+            target: format!("/srv/site/{name}"),
+        };
+        sh! { &s, |tx| write_grant::ask(tx, &alpha, card, task, &write).await };
+        sh! { &s, |tx| write_grant::card_ended(tx, card, true).await };
+        asked.push((card, task));
+    }
+    let [reopened, revoked, taken, again, _] = asked[..] else {
+        panic!("five cards")
+    };
+    let allowed_at = "SELECT granted_at FROM permissions.write_grants WHERE todo_id = $1";
+    let before: SystemTime = q1!(r.c, allowed_at, reopened.0);
+    let folder = r.backups();
+    fs::create_dir(&folder).unwrap();
+    cli_ok(&r.storage(&["storage", "schedule", folder.to_str().unwrap()]));
+    cli_ok(&r.backup());
+
+    // The running core notices each of them and writes it down, by its card only.
+    let owner = OwnerStore::connect(r.db.owner_dsn().parse().unwrap(), 1)
+        .await
+        .unwrap();
+    let (mut disk, mut kept) = (Disk::default(), None);
+    let list = folder.join("withdrawals.json");
+    let mut listed = async |card: Uuid| {
+        backup::keep_withdrawals(&s, &owner, &mut disk, &mut kept)
+            .await
+            .unwrap();
+        let text = fs::read_to_string(&list).unwrap();
+        ok! { !text.contains("/srv/site"), "{text}" };
+        text.contains(&card.to_string())
+    };
+    ok! { !listed(reopened.0).await };
+    for card in [reopened.0, again.0] {
+        sh! { &s, |tx| write_grant::reopened(tx, card).await };
+        ok! { listed(card).await };
+    }
+    sh! { &s, |tx| write_grant::revoke_untaken(tx, &[revoked.1]).await };
+    ok! { listed(revoked.0).await };
+    ok! { sh! { &s, |tx| write_grant::take(tx, taken.1, run, node).await }.is_some() };
+    ok! { listed(taken.0).await };
+    // Approved once more, it is allowed as before.
+    sh! { &s, |tx| write_grant::card_ended(tx, again.0, true).await };
+    ok! { !listed(again.0).await };
+    // A store brought back by hand has the approval of before, and only the list knows that it was taken back.
+    ex! { r.c, "UPDATE permissions.write_grants SET ended_at = $2, granted_at = $2 WHERE todo_id = $1", reopened.0, before };
+    ok! { listed(reopened.0).await };
+
+    // A list written before it named these cards can still be read.
+    let (mut earlier, aside) = (read_json(&list), r.dir.join("earlier"));
+    ok! { earlier["revoked"].as_object_mut().unwrap().remove("writes").is_some() };
+    fs::create_dir(&aside).unwrap();
+    fs::write(aside.join("withdrawals.json"), earlier.to_string()).unwrap();
+    ok! { withdrawals::read(&aside).unwrap().is_some() };
+
+    let said = cli_ok(&r.restore());
+    ok! { said.contains(" 3 access revoked"), "{said}" };
+    let c = r.restored().await;
+    let allowed: Vec<String> = rows! { c, "SELECT t.title FROM permissions.write_grants JOIN goals.tasks AS t USING (task_id)
+    WHERE granted_at IS NOT NULL AND run_id IS NULL ORDER BY 1" };
+    eq! { allowed, ["again", "same"] };
 }

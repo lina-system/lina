@@ -14,7 +14,9 @@ use lina_core::store::{OwnerStore, Store};
 
 use crate::magpie::Magpie;
 use crate::server::{Core, TOKEN};
-use crate::{cli_err, cli_ok, db_init, lina_cli, owner, store, support, tmp_dir};
+use crate::{
+    cli_err, cli_ok, db_init, lina_cli, owner, owner_cli, read_json, store, support, tmp_dir,
+};
 
 fn schedule(db: &support::Database, args: &[&str]) -> std::process::Output {
     lina_cli(
@@ -345,4 +347,63 @@ async fn a_folder_that_hangs_is_not_asked_again_until_it_answers() {
     ok! { disk.ask(folder, move || held.recv()).await.is_none() };
     tokio::time::resume();
     eq! { disk.ask(Path::new("/works"), || 1).await, Some(1) };
+}
+
+#[tokio::test]
+async fn the_advice_of_the_open_notice_follows_the_cause_of_the_outage() {
+    let t = set("schedule_advice").await;
+    let (target, away) = (t.target.to_str().unwrap(), t.dir.join("away"));
+    cli_ok(&schedule(&t.db, &[target]));
+    // The folder is another copy's.
+    cli_ok(&owner_cli(&t.db, &["storage", "withdrawals", target]));
+    let list = t.target.join("withdrawals.json");
+    let mut kept = read_json(&list);
+    kept["copy"] = uuid::Uuid::new_v4().to_string().into();
+    fs::write(&list, kept.to_string()).unwrap();
+
+    let (launch, mut disk) = (program(&t.dir, "exit 0"), Disk::default());
+    let mut now = t.s.shared(settings::backup).await.unwrap().unwrap().since;
+    let mut open = async || {
+        backup::pass(&t.s, &launch, &mut disk, now).await.unwrap();
+        now += backup::RETRY;
+        let open: Vec<String> = sh! { &t.s, |tx| Ok(tx.query("SELECT recommend FROM goals.todos WHERE state = 'open' AND starts_with(once_key, 'backup:')", &[]).await?.iter().map(|r| r.get(0)).collect()) };
+        let first = |text: &String| text.split_whitespace().next().unwrap().to_owned();
+        open.iter().map(first).collect::<Vec<_>>()
+    };
+    eq! { open().await, ["Choose"] };
+    fs::rename(&t.target, &away).unwrap();
+    eq! { open().await, ["Check"] };
+    fs::rename(&away, &t.target).unwrap();
+    for _ in 0..2 {
+        eq! { open().await, ["Choose"] };
+    }
+    // The person closed it, and nothing has changed since.
+    let c = owner(&t.db).await;
+    eq! { ex!(c, "UPDATE goals.todos SET state = 'done', ended_by = 'person' WHERE state = 'open'"), 1 };
+    ok! { open().await.is_empty() };
+    eq! { calls(&t.dir), 0 };
+}
+
+#[test]
+fn the_lock_beside_the_withdrawals_is_open_to_its_owner_only() {
+    let (db, folder) = (
+        db_init("schedule_lock", &["alpha"]),
+        tmp_dir("schedule_lock"),
+    );
+    let out = Command::new("sh")
+        .args(["-c", "umask 000; exec \"$@\"", "sh"])
+        .args([env!("CARGO_BIN_EXE_lina-core"), "storage", "withdrawals"])
+        .arg(&folder)
+        .env("LINA_STORE_OWNER_DSN", db.owner_dsn())
+        .output()
+        .unwrap();
+    cli_ok(&out);
+    let mode = |name: &str| {
+        fs::metadata(folder.join(name))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    eq! { (mode(".withdrawals.lock"), mode("withdrawals.json")), (0o600, 0o600) };
 }

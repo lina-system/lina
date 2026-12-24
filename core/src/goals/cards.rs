@@ -36,8 +36,8 @@ impl Backup {
                  run `lina-core storage backup` into this folder once: that replaces its set of today."
             }
             Self::Lost => {
-                "Look for them in an earlier backup (`lina-core storage list`) and copy them back. Each backup keeps \
-                 its files for 30 days at most."
+                "Look for them in an earlier backup (`lina-core storage list`) and copy them back. A repository is there \
+                 as `<name>.bundle`. Each backup keeps its files for 30 days at most."
             }
         }
     }
@@ -94,8 +94,13 @@ pub(crate) async fn update_identity(
     Ok(())
 }
 
-/// Tells the person about the backups, once for each `case`, in place of an open notice of that kind about an earlier
-/// one. Answers whether it is new.
+/// The notice of a kind that is open, or else the last one.
+const LAST_BACKUP: &str =
+    "SELECT FROM (SELECT once_key FROM goals.todos WHERE starts_with(once_key, $2)
+    ORDER BY state = 'open' DESC, created_at DESC LIMIT 1) AS last WHERE once_key = $1";
+
+/// Tells the person about the backups, once until the `case` changes, in place of an open notice of that kind about
+/// another one. Answers whether it is new.
 pub(crate) async fn open_backup(
     tx: &Transaction<'_>,
     kind: Backup,
@@ -107,7 +112,7 @@ pub(crate) async fn open_backup(
     let Some(keeper) = keeper(tx).await? else {
         return Ok(false);
     };
-    if super::exists(tx, "SELECT FROM goals.todos WHERE once_key = $1", &[&key]).await? {
+    if super::exists(tx, LAST_BACKUP, &[&key, &kind.key()]).await? {
         return Ok(false);
     }
     settle_backup(tx, kind).await?;
