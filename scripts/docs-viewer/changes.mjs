@@ -109,7 +109,8 @@ export function checkedHunks({ base, review, hunks, path }) {
       const start = line - 1;
       if (!Number.isSafeInteger(line) || start < cursor || start > lines.length || typeof part !== 'string')
         invalid();
-      const unchanged = lines.slice(cursor, start).join('\n').trim();
+      // An inserted or removed passage shifts blank lines, but leading spaces can turn text into code.
+      const unchanged = lines.slice(cursor, start).join('\n').replace(/^\s*\n/, '').trimEnd();
       cursor = start + (part ? part.split('\n').length : 0);
       if (lines.slice(start, cursor).join('\n') !== part) invalid();
       return unchanged;
