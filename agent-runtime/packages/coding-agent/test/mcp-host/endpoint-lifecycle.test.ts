@@ -301,6 +301,24 @@ describe("McpEndpoint upstream lifecycle", () => {
 		expect(upstreams.peers).toHaveLength(2);
 	});
 
+	it("lets a drained upstream finish what it runs while the next request starts another", async () => {
+		const finish = Promise.withResolvers<Record<string, unknown>>();
+		upstreams.handler = (_method, params) => (params.name === "slow" ? finish.promise : undefined);
+		const link = attachLink(unit({ era: "legacy" }));
+		link.request(1, "tools/call", { name: "slow" });
+		await callsUpstream(1);
+		const first = upstreams.last;
+
+		link.notify(MCP_RESTART_METHOD, { drain: true });
+		await link.call(2, "tools/call", { name: "alpha" });
+		expect(upstreams.last).not.toBe(first);
+		expect(first.closeReasons).toEqual([]);
+
+		finish.resolve({ content: [] });
+		expect(await link.response(1)).toMatchObject({ result: { content: [] } });
+		await until(() => first.gone, "drained upstream closed");
+	});
+
 	it("cancels the upstream request of a link that disconnects, leaving other links' requests alone", async () => {
 		scriptCrashAndSlow();
 		const endpoint = unit();
