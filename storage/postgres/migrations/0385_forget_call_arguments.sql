@@ -659,8 +659,8 @@ BEGIN
 
             IF msg_row.tool_name = ANY(keeping_tools) THEN
                 PERFORM talk.empty_call(talk.calling_message(msg_row.message_id), msg_row.tool_call_id);
-                emptied_turns := array_append(emptied_turns, msg_row.turn_id);
             END IF;
+            emptied_turns := array_append(emptied_turns, msg_row.turn_id);
 
             -- Requeue every content revision so copies pick up cumulative spans from later passes.
             IF NOT (('msg:' || msg_row.uid) = ANY(new_msgs)) THEN
@@ -727,7 +727,7 @@ BEGIN
         WHERE c.conversation_id = conv_key::uuid;
 
         -- memory.store_summary checks its sources while it holds that row. One that held it before this forget still
-        -- read the arguments, and stored its summary after the ones above were withdrawn.
+        -- read the old arguments and results, and stored its summary after the ones above were withdrawn.
         PERFORM memory.withdraw_summaries_returning(t.turn_id)
         FROM talk.turns AS t
         WHERE t.turn_id = ANY(emptied_turns) AND t.conversation_id = conv_key::uuid;

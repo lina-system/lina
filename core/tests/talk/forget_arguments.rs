@@ -1010,17 +1010,10 @@ async fn forget_under_a_summary(name: &str, forget: &str, words: &str) {
     lacks! { &pair(&next, "call_open").1; "The person keeps zither" };
 }
 
-/// A summary made from the arguments is stored after the forget looked for summaries and before it reaches the
-/// conversation's row.
-#[tokio::test]
-async fn a_summary_stored_while_a_line_is_forgotten_does_not_stay() {
-    let (db, _, core) = start_alpha(
-        "talk_forget_args_sum_race",
-        rs! { rcall!("call_keep", remember {"text": ZITHER}), says("Kept.") },
-    );
-    say_ok(&core, "I keep zither strings in the attic.").await;
-    drop(core);
-    let writer = owner(&db).await;
+/// Forgets a line of alpha's while a summary of its first turn is stored: after the forget looked for summaries and before
+/// it reaches the conversation's row. Returns the summaries that stay.
+async fn summaries_after_a_race(db: &Database, words: &str, text: &str) -> Vec<String> {
+    let writer = owner(db).await;
     let turn = writer.query_one("SELECT conversation_id, seq FROM talk.turns ORDER BY seq LIMIT 1", &[]).await.unwrap();
     let (conv, seq): (uuid::Uuid, i64) = (turn.get(0), turn.get(1));
     writer
@@ -1035,20 +1028,51 @@ async fn a_summary_stored_while_a_line_is_forgotten_does_not_stay() {
         .unwrap()
         .get(0);
     assert!(locked);
-    let own = owner(&db).await;
+    let own = owner(db).await;
     let store = async {
         until("the forget to wait for the conversation", || async {
             let waits = "pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%forget_line%'";
-            (db_cnt(&db, waits).await > 0).then_some(())
+            (db_cnt(db, waits).await > 0).then_some(())
         })
         .await;
-        let text = "call remember: the person keeps zither strings in the attic";
         writer.execute("SELECT memory.store_summary($1, 0, $2, $2, $3, $4)", &[&conv, &seq, &inputs, &text]).await.unwrap();
         let kept: i64 = writer.query_one("SELECT count(*) FROM memory.summaries", &[]).await.unwrap().get(0);
         assert_eq!(kept, 1);
         writer.batch_execute("COMMIT").await.unwrap();
     };
-    tokio::join!(forget_as(&own, "alpha", LINE, ZITHER), store);
-    let left: Vec<String> = db_col(&db, "SELECT text FROM memory.summaries").await;
+    tokio::join!(forget_as(&own, "alpha", LINE, words), store);
+    db_col(db, "SELECT text FROM memory.summaries").await
+}
+
+#[tokio::test]
+async fn a_summary_stored_while_a_line_is_forgotten_does_not_stay() {
+    let (db, _, core) = start_alpha(
+        "talk_forget_args_sum_race",
+        rs! { rcall!("call_keep", remember {"text": ZITHER}), says("Kept.") },
+    );
+    say_ok(&core, "I keep zither strings in the attic.").await;
+    drop(core);
+    let text = "call remember: the person keeps zither strings in the attic";
+    let left = summaries_after_a_race(&db, ZITHER, text).await;
     assert_eq!(left, Vec::<String>::new());
+}
+
+/// The turn read the line instead of keeping it, so the summary was made from the result.
+#[tokio::test]
+async fn a_summary_of_a_result_stored_while_its_line_is_forgotten_does_not_stay() {
+    const OARS: &str = "Birch oars hang by the dock.";
+    for tool in ["open", "search"] {
+        let db = alpha_db(&format!("talk_forget_args_sum_race_{tool}"));
+        let dock = dock(&db).await;
+        let read = match tool {
+            "open" => rcall!("call_read", open {"ref": &dock}),
+            _ => rcall!("call_read", search {"query": "birch oars dock"}),
+        };
+        let (m, core) = run(&db, rs! { read, says("Read.") });
+        say_ok(&core, "What hangs by the dock?").await;
+        has! { &pair(&m.requests()[1], "call_read").1; OARS };
+        drop(core);
+        let left = summaries_after_a_race(&db, OARS, "It read: birch oars hang by the dock.").await;
+        assert_eq!(left, Vec::<String>::new(), "{tool}");
+    }
 }
