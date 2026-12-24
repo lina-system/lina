@@ -404,6 +404,32 @@ mod tests {
     }
 
     #[test]
+    fn a_held_message_names_its_recipient_and_shows_no_secret_under_a_secret_name() {
+        let content = json!({"destination": "https://mail.example:443/mail", "body": {"to": "friend@example.com",
+            "text": "Here is the guide.", "pin": 4821, "password": {"ghp_aaaaaaaaaa1": "orchard", "ghp_aaaaaaaaaa2": ["harbor"]}},
+            "request_sha256": "ab"});
+        let kind = KINDS.iter().find(|k| k.as_str() == "mail_send").unwrap();
+        let card = Card::new(Uuid::new_v4(), Uuid::new_v4(), 1, *kind, "k", &content);
+        let approval = card.approval(Uuid::new_v4(), 1);
+        let w = of_approval(&approval).unwrap();
+        assert_eq!(w.about.as_deref(), Some("friend@example.com"));
+        assert!(
+            w.beside.iter().any(|b| b == "Here is the guide."),
+            "{:?}",
+            w.beside
+        );
+        let body = &approval["data"]["draft"]["body"];
+        assert_eq!(body["password"].as_object().unwrap().len(), 2, "{body}");
+        for secret in ["orchard", "harbor", "4821", "ghp_aaaaaaaaaa"] {
+            assert!(!body.to_string().contains(secret), "{secret}: {body}");
+            assert!(
+                !format!("{:?}{}", w.beside, w.text).contains(secret),
+                "{secret}"
+            );
+        }
+    }
+
+    #[test]
     fn a_gated_message_names_everyone_who_receives_it_and_nothing_else_as_where_it_goes() {
         let kind = KINDS.iter().find(|k| k.as_str() == "mail_send").unwrap();
         let mut wrong = Vec::new();
