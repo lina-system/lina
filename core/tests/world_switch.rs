@@ -615,65 +615,78 @@ async fn a_message_about_an_item_waits_for_a_command_that_runs() {
 }
 
 /// The engine may have written its last reply when such a message comes: it settles and does not pause. The person has
-/// been told that the turn took the message, so the turn goes on with it and does not end without an answer (lina#1955).
+/// been told that the turn took the message, so the turn goes on with it and answers it, once (lina#1955).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_message_that_comes_as_the_engine_settles_is_answered_in_that_turn() {
+async fn a_message_that_comes_as_the_engine_settles_is_answered_once_in_that_turn() {
     const REPLY: &str = "The build is green.";
     const ANSWER: &str = "That item is done too.";
-    let db = support::database("world_switch_settled");
-    let own = owner(&db).await;
-    seed_agent(&own, "alpha").await;
-    switch(&own, true).await;
-    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
-    let turn = seed_turn(&own, "alpha", None, "Is the build green?", None).await;
-    let services = services(&store, "settled", Arc::new(presend::Disabled));
-    let (meeting, port) = Meeting::open().await;
-    // The result, the reply and the end come after the core has asked for the pause, as when they were on their way
-    // already: `linger` makes the engine pass the pause over.
-    let steps = [
+    let reply = json!({"do": "say", "text": REPLY, "again": ANSWER});
+    let crossing = vec![
+        // The result, the reply and the end come after the core has asked for the pause, as when they were on their way
+        // already: `linger` makes the engine pass the pause over.
         json!({"do": "linger"}),
         json!({"do": "ask", "tool": "bash", "tier": "exec", "arguments": {"command": "true"}, "until_held": true}),
-        json!({"do": "say", "text": REPLY, "again": ANSWER}),
+        reply.clone(),
     ];
-    let engine = Engine::new("settled", &steps, port);
-    let runs = talk::test_engine(engine.program(), Engine::home("settled-engine"));
-    let (frames, _kept) = mpsc::unbounded_channel();
-    let person = async {
-        let here = meeting.arrived().await;
-        let stopping = talk::test_steer(&services, &turn, "This one.", Uuid::new_v4());
-        (here, stopping)
-    };
-    let running = talk::test_run_turn(
-        &services,
-        &runs,
-        turn.clone(),
-        frames,
-        std::future::pending(),
-    );
-    let whole = async { tokio::join!(running, person) };
-    let _ = tokio::time::timeout(WAIT, whole)
-        .await
-        .expect("the turn ends in time");
-    let played = engine.played();
-    assert_eq!(played.frames.len(), 2, "an engine is given the message");
-    let of = |engine: usize, kind: &str| -> Vec<&Value> {
-        let all = played.frames[engine].iter();
-        all.filter(|frame| frame["type"] == kind).collect()
-    };
-    let said = of(1, "say");
-    assert_eq!(said.len(), 1);
-    assert!(said[0]["text"].as_str().unwrap().contains("This one."));
-    // The real engine has nothing to run again after a whole reply, and would fail the turn.
-    assert!(of(1, "retry").is_empty());
-    assert_eq!(of(0, "open")[0]["takes_over"], Value::Null);
-    assert_eq!(of(1, "open")[0]["takes_over"], true);
-    assert_eq!(of(0, "verdict").len() + of(1, "verdict").len(), 1);
-    for words in [REPLY, ANSWER] {
-        let told = format!("SELECT count(*) FROM talk.messages WHERE content = '{words}'");
-        assert_eq!(count(&own, &told).await, 1, "{words}");
+    // The core has kept the reply and waits for the end.
+    let before = vec![reply, json!({"do": "meet", "once": true})];
+    for (name, steps, passes_the_pause) in [("crossing", crossing, true), ("before", before, false)]
+    {
+        let db = support::database(&format!("world_switch_settled_{name}"));
+        let own = owner(&db).await;
+        seed_agent(&own, "alpha").await;
+        switch(&own, true).await;
+        let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+        let turn = seed_turn(&own, "alpha", None, "Is the build green?", None).await;
+        let label = format!("settled-{name}");
+        let services = services(&store, &label, Arc::new(presend::Disabled));
+        let (meeting, port) = Meeting::open().await;
+        let engine = Engine::new(&label, &steps, port);
+        let runs = talk::test_engine(engine.program(), Engine::home(&format!("{label}-engine")));
+        let (frames, _kept) = mpsc::unbounded_channel();
+        let person = async {
+            let here = meeting.arrived().await;
+            let stopping = talk::test_steer(&services, &turn, "This one.", Uuid::new_v4());
+            (here, stopping)
+        };
+        let running = talk::test_run_turn(
+            &services,
+            &runs,
+            turn.clone(),
+            frames,
+            std::future::pending(),
+        );
+        let whole = async { tokio::join!(running, person) };
+        let _ = tokio::time::timeout(WAIT, whole)
+            .await
+            .expect("the turn ends in time");
+        let played = engine.played();
+        assert_eq!(
+            played.frames.len(),
+            2,
+            "{name}: an engine is given the message"
+        );
+        let of = |engine: usize, kind: &str| -> Vec<&Value> {
+            let all = played.frames[engine].iter();
+            all.filter(|frame| frame["type"] == kind).collect()
+        };
+        assert_eq!(of(0, "say").len(), 1, "{name}");
+        let said = of(1, "say");
+        assert_eq!(said.len(), 1, "{name}");
+        assert!(said[0]["text"].as_str().unwrap().contains("This one."));
+        // The real engine has nothing to run again after a whole reply, and would fail the turn.
+        assert!(of(1, "retry").is_empty(), "{name}");
+        assert_eq!(of(0, "open")[0]["takes_over"], Value::Null);
+        assert_eq!(of(1, "open")[0]["takes_over"] == true, passes_the_pause);
+        let ran = of(0, "verdict").len() + of(1, "verdict").len();
+        assert_eq!(ran, usize::from(passes_the_pause), "{name}");
+        for words in [REPLY, ANSWER] {
+            let told = format!("SELECT count(*) FROM talk.messages WHERE content = '{words}'");
+            assert_eq!(count(&own, &told).await, 1, "{name}: {words}");
+        }
+        let complete = "SELECT count(*) FROM talk.turns WHERE state = 'complete'";
+        assert_eq!(count(&own, complete).await, 1, "{name}");
     }
-    let complete = "SELECT count(*) FROM talk.turns WHERE state = 'complete'";
-    assert_eq!(count(&own, complete).await, 1);
 }
 
 /// Naming a request as work takes World state out of the turn, which starts the model over. A person who stops the turn
