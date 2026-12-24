@@ -12,7 +12,7 @@
 	"bugs": {
 		"url": "https://github.com/can1357/oh-my-pi/issues"
 	},
-	"license": "MIT",
+	"license": "MIT AND LicenseRef-Sustainable-Use-1.0",
 	"author": { "name": "Stencil Labs, Inc.", "url": "https://stencil.so" },
 	"repository": {
 		"type": "git",

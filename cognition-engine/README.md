@@ -12,6 +12,10 @@ Pure cognition logic owned by the `cognition-engine` product module. This crate 
 
 Database-backed memory adapters (`core/src/memory/trust.rs`, `core/src/memory/recall.rs`, `learn.rs`, `notebook.rs`, `refine/`) remain in `core` so core alone commits memory records and checks permissions (`docs/development/modules.md`).
 
+## License
+
+The source files here, and the memory files of `core` that [LICENSES/module-files.txt](../LICENSES/module-files.txt) covers, are under the [LINA Module License 1.0](../LICENSES/LINA-Module-1.0.txt): use as part of LINA only, unless a separate written grant allows more.
+
 ## Verification
 
 - `cargo test --locked -p lina-cognition`

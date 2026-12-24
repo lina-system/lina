@@ -25,6 +25,14 @@ const paths = {
   lock: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',
   pr: 'M6 7v10M8 5a2 2 0 1 1-4 0 2 2 0 1 1 4 0M8 19a2 2 0 1 1-4 0 2 2 0 1 1 4 0M20 19a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 17V9q0-4-4-4h-2l3-3m-3 3 3 3',
   activity: 'M2 12h5l3-8 4 16 3-8h5',
+  panel: 'M4 4h16v16H4zM14 4v16',
+  list: 'M3 7l2 2 4-4M3 17l2 2 4-4M13 5h8M13 12h8M13 19h8',
+  people: 'M2 20v-2a6 6 0 0 1 12 0v2M11.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M15 4a3 3 0 0 1 0 6M16 13a6 6 0 0 1 6 6v1',
+  sound: 'M4 7V4a2 2 0 0 1 2-2h9l5 5v13a2 2 0 0 1-2 2M14 2v6h6M2 19v-3a6 6 0 0 1 12 0v3M2 18h4v4H2zM10 18h4v4h-4z',
+  wave: 'M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3',
+  play: 'M6 4l14 8-14 8z',
+  pause: 'M5 3h5v18H5zM14 3h5v18h-5z',
+  rewind: 'M3 3v5h5M3 8a10 10 0 1 1-1 4',
   clip: 'M7 13l8-8a4 4 0 1 1 6 6L11 21A6 6 0 0 1 3 13L14 2M8 12l-1 1a2 2 0 1 0 3 3l7-7',
 }
 function icon(key) {

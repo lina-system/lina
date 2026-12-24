@@ -4,6 +4,7 @@ mod channel_confirmation;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
+use lina_core::memory::forget::{self, ForgetError, Outcome, Scope, TargetRef};
 use sha2::{Digest, Sha256};
 
 use super::external::{append, extracted, item, keep, message, person_page, spool};
@@ -469,4 +470,190 @@ async fn nightly_validation_and_standing_lines() {
         lacks! { &body; "Fern lives in Lisbon.", "Fern drinks oat milk." };
         assert_eq!(compiled(&db, &gone).await, "");
     }
+}
+
+/// A second night that is about to confirm `RED` by the message that confirmed `BAKERY`, and a running turn that orders a forget.
+struct SecondNight {
+    db: Database,
+    _m: Magpie,
+    core: Core,
+    own: Client,
+    store: Store,
+    turn: uuid::Uuid,
+    refs: Vec<TargetRef>,
+}
+
+const RED: &str = "Juniper Vale's sailboat is red.";
+
+impl SecondNight {
+    /// `refs` picks the targets from the `BAKERY` line and the message. `held_at` is the event on `memory.lines` that stops.
+    async fn new(
+        db_name: &str,
+        refs: impl FnOnce(i64, String) -> Vec<TargetRef>,
+        held_at: &str,
+    ) -> Self {
+        let msgs = [(
+            "room-a",
+            "1",
+            "Heads up from Juniper Vale: the Elm Street bakery shuts its doors in May.",
+        )];
+        let items = rs! { item(&uid("room-a", "1"), "Juniper Vale", "2026-01-02", BAKERY) };
+        let (db, sp, m, s, core) = seed_juniper(db_name, &msgs, items).await;
+        extracted(&db).await;
+        say(
+            &core,
+            "Juniper Vale told me the Elm Street bakery closes in May and that her sailboat is red.",
+        )
+        .await;
+        let q = "SELECT uid FROM talk.messages WHERE agent_id = 'alpha' AND speaker = 'owner'";
+        let said: String = db_one(&db, q).await;
+
+        // The first night confirms one line by the message, and the second is about to confirm another on the same page.
+        pj(&s, K::Pro, json!({"confirm": [{"line": 1, "by": [2]}]}));
+        night(&db, &core).await;
+        assert_eq!(confirmed_by(&db, BAKERY).await, Some(said.clone()));
+        push(
+            &s,
+            K::Ext,
+            &json!({"who": "Juniper Vale", "when": "2026-01-03", "what": RED, "source_id": format!("msg:messages:{}", uid("room-b", "2"))})
+                .to_string(),
+        );
+        append(
+            &sp,
+            2,
+            in_room("room-b", "2", "Saw the boat at the marina, freshly painted."),
+        );
+        keep(&db, &sp);
+        // The turn wakes a pass. It extracts the line now, so the promotion is what meets the forget on the page.
+        say(&core, "Thank you.").await;
+        extracted(&db).await;
+        assert_eq!(line_count(&db, RED).await, 1);
+        pj(&s, K::Pro, json!({"confirm": [{"line": 2, "by": [3]}]}));
+
+        let q = "SELECT line_id FROM memory.lines WHERE text = $1";
+        let refs = refs(q1(&db, q, &[&BAKERY]).await, said);
+        let targets: Vec<_> = refs.iter().map(TargetRef::display).collect();
+        let (turn, order) = (
+            uuid::Uuid::new_v4(),
+            format!("Delete {} from memory.", targets.join(" and ")),
+        );
+        db_exec(
+            &db,
+            "WITH t AS (
+                 INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+                 SELECT $1, agent_id, conversation_id, 'running', model, reasoning_effort
+                 FROM talk.turns WHERE agent_id = 'alpha' ORDER BY seq LIMIT 1
+                 RETURNING conversation_id
+             )
+             INSERT INTO talk.messages (uid, source, agent_id, conversation_id, role, speaker, grade, content, content_sha256, ts, turn_id)
+             SELECT 'alpha:forget-order', 'agent', 'alpha', conversation_id::text, 'user', 'owner', 'owner', $2, 'x', now(), $1 FROM t",
+            &[&turn, &order],
+        )
+        .await;
+        let own = owner(&db).await;
+        own.batch_execute(&format!(
+            "CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN PERFORM pg_advisory_xact_lock(1924); RETURN NEW; END $$;
+             CREATE TRIGGER d_hold {held_at} EXECUTE FUNCTION memory.hold();
+             SELECT pg_advisory_lock(1924);"
+        ))
+        .await
+        .unwrap();
+        let store = store(&db).await;
+        Self {
+            db,
+            _m: m,
+            core,
+            own,
+            store,
+            turn,
+            refs,
+        }
+    }
+
+    async fn forget(&self) -> Result<Outcome, ForgetError> {
+        let alpha = AgentId::new("alpha");
+        forget::run(
+            &self.store,
+            None,
+            &alpha,
+            self.turn,
+            &self.refs,
+            Scope::Item,
+        )
+        .await
+    }
+
+    /// Runs `first` until it stops at the hold, then `second` until it waits for `first`, then lets both end.
+    async fn meet<A, B>(
+        &self,
+        first: impl Future<Output = A>,
+        second: impl Future<Output = B>,
+    ) -> (A, B) {
+        let second = async {
+            held(&self.own).await;
+            let waits = until("the second to wait for the first", || async {
+                let q = "SELECT EXISTS (SELECT FROM pg_stat_activity AS second, unnest(pg_blocking_pids(second.pid)) AS first (pid)
+                    WHERE pg_backend_pid() = ANY (pg_blocking_pids(first.pid)))";
+                let waiting: bool = self.own.query_one(q, &[]).await.unwrap().get(0);
+                waiting.then_some(())
+            });
+            tokio::pin!(second);
+            tokio::select! {
+                _ = &mut second => panic!("the second did not wait for the first"),
+                () = waits => {}
+            }
+            self.own
+                .batch_execute("SELECT pg_advisory_unlock(1924)")
+                .await
+                .unwrap();
+            second.await
+        };
+        let ended = tokio::join!(first, second);
+        // PostgreSQL may cancel either side of a deadlock. The promotion only logs it.
+        lacks! { &self.core.stderr().join("\n"); "the promote refiner stopped" };
+        ended
+    }
+
+    async fn confirmations(&self, text: &str) -> Vec<String> {
+        let q = "SELECT e.kind FROM memory.line_events AS e JOIN memory.lines AS l USING (line_id)
+            WHERE l.text = $1 AND e.kind IN ('confirmed', 'unconfirmed') ORDER BY e.kind";
+        qrows(&self.db, q, &[&text])
+            .await
+            .iter()
+            .map(|r| r.get(0))
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_forget_during_promotion_withdraws_what_the_message_confirms() {
+    // Named to stop the promotion after it locked the page and before it checks the message.
+    let held_at = "BEFORE UPDATE OF confirmed_by ON memory.lines FOR EACH ROW WHEN (NEW.confirmed_by IS NOT NULL)";
+    let refs = |_, said| vec![TargetRef::Message(said)];
+    let n = SecondNight::new("nightly_forget_race", refs, held_at).await;
+    let (_, forgotten) = n.meet(night(&n.db, &n.core), n.forget()).await;
+    forgotten.unwrap();
+    for text in [BAKERY, RED] {
+        assert_eq!(
+            n.confirmations(text).await,
+            ["confirmed", "unconfirmed"],
+            "{text}"
+        );
+        assert_eq!(confirmed_by(&n.db, text).await, None);
+    }
+}
+
+#[tokio::test]
+async fn a_forget_of_a_line_and_its_message_during_promotion_leaves_nothing_confirmed() {
+    // Stops the forget after it locked the page for the line and before it forgets the message.
+    let held_at = "AFTER DELETE ON memory.lines FOR EACH ROW";
+    let refs = |line, said| vec![TargetRef::Line(line), TargetRef::Message(said)];
+    let n = SecondNight::new("nightly_forget_batch", refs, held_at).await;
+    let (forgotten, _) = n.meet(n.forget(), night(&n.db, &n.core)).await;
+    let targets: Vec<_> = n.refs.iter().map(TargetRef::display).collect();
+    assert_eq!(forgotten.unwrap().forgotten, targets);
+    assert_eq!(line_count(&n.db, BAKERY).await, 0);
+    assert!(n.confirmations(RED).await.is_empty());
+    assert_eq!(confirmed_by(&n.db, RED).await, None);
 }
