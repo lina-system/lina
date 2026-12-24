@@ -3481,7 +3481,7 @@ async fn a_cancelled_job_of_a_stopped_turn_records_nothing_once_the_values_are_g
         said: 0,
     };
     let withholds = async |turn: Uuid| -> bool {
-        sc!(s, "a", |tx| {
+        sc!(&s, "a", |tx| {
             Ok(tx
                 .query_one("SELECT talk.withholds($1, 'grep -r QZ4471 .')", &[&turn])
                 .await?
