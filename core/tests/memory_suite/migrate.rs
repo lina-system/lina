@@ -78,7 +78,8 @@ fn moved(table: &str) -> String {
     .to_owned()
 }
 
-/// What must be gone after migrations 0204 to 0206 and is still there.
+/// What must be gone after migrations 0204 to 0206 and the move of tables to `channels` and is still there. A function that
+/// a later migration restates from an old version would still name a moved object in its body.
 async fn left(c: &Client) -> Vec<String> {
     let dropped: Vec<String> = DROPPED.iter().map(|t| (*t).to_owned()).collect();
     rows! { c, "SELECT 'schema ' || nspname FROM pg_namespace WHERE nspname IN ('ctx', 'ltm', 'brain', 'channel', 'reports', 'roster', 'vec', 'work')
@@ -87,6 +88,11 @@ async fn left(c: &Client) -> Vec<String> {
             WHERE n.nspname || '.' || c.relname = ANY ($1)
         UNION ALL SELECT 'column memory.pages.' || attname FROM pg_attribute WHERE attrelid = 'memory.pages'::regclass AND attname = 'root_id' AND NOT attisdropped
         UNION ALL SELECT 'function ' || oid::regprocedure FROM pg_proc WHERE proname ~ 'rule_offer'
+        UNION ALL SELECT 'relation memory.' || relname FROM pg_class WHERE relnamespace = 'memory'::regnamespace AND relname ~ '^channel_'
+        UNION ALL SELECT 'function ' || oid::regprocedure FROM pg_proc WHERE pronamespace = 'memory'::regnamespace AND proname ~ '^(channel_|add_channel_line$)'
+        UNION ALL SELECT 'in channels ' || relname FROM pg_class WHERE relnamespace = 'channels'::regnamespace AND relname ~ '^channel_'
+        UNION ALL SELECT 'in channels ' || proname FROM pg_proc WHERE pronamespace = 'channels'::regnamespace AND proname ~ '^channel_'
+        UNION ALL SELECT 'body of ' || oid::regprocedure FROM pg_proc WHERE prosrc ~ 'memory\\.(channel_|add_channel_line\\M)'
         ORDER BY 1", dropped }
 }
 
@@ -309,7 +315,8 @@ async fn the_assigned_and_prepared_migration_keeps_an_open_to_do_and_reads_it_as
     batch! { c, &format!("INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
         INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, shown_at)
         VALUES ('{OPEN_TODO}', 'alpha', 'Review the draft', 'It waits on it.', 'agent', now())") };
-    let row = "SELECT to_jsonb(w) - 'assigned_agent' - 'prepared' FROM goals.todos w";
+    let row = "SELECT to_jsonb(w) - 'assigned_agent' - 'prepared' - 'external_ref' - 'external_state' - 'external_revision'
+        - 'milestone' - 'labels' - 'import_key' - 'import_due' FROM goals.todos w";
     let before: Value = q1! { c, row };
     old.migrate("lina");
     let after: Value = q1! { c, row };
@@ -340,6 +347,30 @@ async fn the_assigned_and_prepared_migration_keeps_an_open_to_do_and_reads_it_as
     })
     .await;
     eq! { item_read(&migrated, OPEN_TODO).await, item_read(&fresh, todo.unwrap().0).await };
+}
+
+#[tokio::test]
+async fn the_external_items_migration_keeps_to_dos_and_numbers_tasks_by_their_first_pull_request() {
+    let (store, c) = store_below(&number_of("_goal_external_items.sql")).await;
+    batch! { c, &format!("INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO goals.todos (todo_id, keeper, what, once_key, opened_by, shown_at) VALUES ('{OPEN_TODO}', 'alpha', 'Review the draft', 'stuck:a', 'agent', now());
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'goal', 'You drive one goal.');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES ('00000000-0000-0000-0000-0000000000a1', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'Yard', 'd');
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief)
+            SELECT ('00000000-0000-0000-0000-000000000b0' || n)::uuid, '00000000-0000-0000-0000-0000000000a1', n, 'Task ' || n, 'w', 'other', 'b' FROM generate_series(1, 4) n;
+        INSERT INTO goals.pull_requests (pull_request_id, task_id, repo, branch, base, head, opened_at)
+            SELECT gen_random_uuid(), ('00000000-0000-0000-0000-000000000b0' || n)::uuid, repo, branch, 'main', 'h', at::timestamptz
+            FROM (VALUES (1, 'album', 'late', '2026-01-03'), (2, 'album', 'early', '2026-01-01'), (1, 'album', 'later', '2026-01-04'),
+                         (3, 'site', 'only', '2026-01-02')) AS p (n, repo, branch, at)") };
+    let row = "SELECT to_jsonb(w) FROM goals.todos w";
+    let before: Value = q1! { c, row };
+    store.migrate("lina");
+    let after: Value = q1! { c, row };
+    for (field, value) in before.as_object().unwrap() {
+        eq! { &after[field], value, "{field}" };
+    }
+    let numbers: Vec<(String, i32, i32)> = rows! { c, "SELECT i.repo, i.number, t.n FROM goals.forge_issues i JOIN goals.tasks t USING (task_id) ORDER BY 1, 2" => |r| (r.get(0), r.get(1), r.get(2)) };
+    eq! { numbers, [("album".to_owned(), 1, 2), ("album".to_owned(), 2, 1), ("site".to_owned(), 1, 3)] };
 }
 
 #[tokio::test]
@@ -559,7 +590,7 @@ async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_drop
     eq! { left(&c).await, Vec::<String>::new() };
     let schemas: Vec<String> = rows! { c, "SELECT DISTINCT n.nspname::text FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
     WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%' ORDER BY 1" };
-    eq! { schemas, ["goals", "learning", "memory", "permissions", "public", "talk", "world"] };
+    eq! { schemas, ["channels", "goals", "learning", "memory", "permissions", "public", "talk", "world"] };
 }
 
 #[tokio::test]
@@ -780,7 +811,7 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
     };
     eq! { after, stays };
     eq! { (after["talk.messages"], after["memory.pages"], after["public.settings"], after["talk.conversations"], after["public.nodes"]), (2, 2, 2, 2, 1) };
-    eq! { (after["goals.reports"], after["memory.chunks"], after["memory.people"], after["memory.channel_accounts"], after["world.agents"]), (1, 1, 2, 1, 2) };
+    eq! { (after["goals.reports"], after["memory.chunks"], after["memory.people"], after["channels.accounts"], after["world.agents"]), (1, 1, 2, 1, 2) };
     // The settings keep their revisions, and each names the machines as nodes: in the settings and in its changes.
     let settings: Vec<String> = rows! { c, "SELECT jsonb_build_array(settings, changes)::text FROM public.settings ORDER BY rev" };
     eq! { settings, [
@@ -2266,4 +2297,71 @@ async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_r
         ("inner_deriver_jobs".to_owned(), true, true),
         ("inner_deriver_timers".to_owned(), true, true),
     ] };
+}
+
+/// The tables of `channels` with the rows that point at them, by the name each table has before the move from `memory`.
+const CHANNEL_TABLES: [(&str, &str); 5] = [
+    ("memory.channel_accounts", "channels.accounts"),
+    ("memory.channel_rooms", "channels.rooms"),
+    ("memory.channel_messages", "channels.messages"),
+    ("memory.channel_passes", "channels.passes"),
+    ("memory.channel_silences", "channels.silences"),
+];
+
+#[tokio::test]
+async fn the_channel_records_migration_moves_every_row_id_reference_and_rule() {
+    let (store, c) = store_below(&number_of("_channel_records.sql")).await;
+    batch! { c, "
+        INSERT INTO memory.channel_accounts (channel, key, name, read_since) VALUES
+            ('talk', 'rin', 'Rin', '2026-11-01Z'), ('talk', 'mira', 'Mira', NULL), ('talk', 'gone', NULL, NULL);
+        DELETE FROM memory.channel_accounts WHERE key = 'gone';
+        INSERT INTO memory.channel_rooms (account_id, key, name, left_out)
+            SELECT account_id, r.key, 'Room', r.out FROM memory.channel_accounts,
+                (VALUES ('a', false), ('b', true)) AS r(key, out) WHERE channel_accounts.key = 'rin';
+        INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live)
+            SELECT r.room_id, m.key, a.account_id, m.ts::timestamptz, 'The ferry leaves at nine.', m.live
+            FROM memory.channel_rooms r, memory.channel_accounts a,
+                (VALUES ('old', 'mira', '2026-10-01Z', false), ('new', 'rin', '2026-11-02Z', true)) AS m(key, who, ts, live)
+            WHERE r.key = 'a' AND a.key = m.who;
+        INSERT INTO memory.channel_passes (channel, node, good_at, good_messages) VALUES ('talk', 'mac', now(), 2);
+        INSERT INTO memory.channel_silences (channel, since) VALUES ('talk', now());
+        INSERT INTO memory.people (name) VALUES ('Mira');
+        INSERT INTO memory.person_links (account_id, person_id)
+            SELECT account_id, person_id FROM memory.channel_accounts, memory.people
+            WHERE key = 'mira' AND people.name = 'Mira';
+        SELECT memory.add_channel_line(NULL, 'Mira', '2026-11-02', 'The ferry leaves at nine.', message_id)
+            FROM memory.channel_messages WHERE key = 'new'" };
+    let mut before = Vec::new();
+    for (old, _) in CHANNEL_TABLES {
+        let held: Vec<Value> =
+            rows! { c, &format!("SELECT to_jsonb(t) FROM {old} AS t ORDER BY t::text") };
+        ok! { !held.is_empty(), "{old}" };
+        before.push(held);
+    }
+    let points = "SELECT (SELECT account_id FROM memory.person_links), (SELECT message_id FROM memory.line_channel_sources)";
+    let refs = c.query_one(points, &[]).await.unwrap();
+    let refs: (i64, i64) = (refs.get(0), refs.get(1));
+    let rules = "SELECT count(*) FROM pg_constraint WHERE conrelid = ANY (ARRAY[$1, $2, $3, $4, $5]::text[]::regclass[])";
+    let rule_count = async |names: [&str; 5]| -> i64 {
+        q1! { c, rules, names[0], names[1], names[2], names[3], names[4] }
+    };
+    let ruled = rule_count(CHANNEL_TABLES.map(|(old, _)| old)).await;
+
+    store.migrate("lina");
+
+    for ((_, new), held) in CHANNEL_TABLES.iter().zip(before) {
+        let rows: Vec<Value> =
+            rows! { c, &format!("SELECT to_jsonb(t) FROM {new} AS t ORDER BY t::text") };
+        eq! { kept_columns(&held, rows), held, "{new}" };
+    }
+    let now = c.query_one(points, &[]).await.unwrap();
+    eq! { (now.get::<_, i64>(0), now.get::<_, i64>(1)), refs };
+    eq! { rule_count(CHANNEL_TABLES.map(|(_, new)| new)).await, ruled };
+    eq! { left(&c).await, Vec::<String>::new() };
+    let open: Vec<String> = rows! { c, "SELECT relname::text FROM pg_class WHERE relnamespace = 'channels'::regnamespace
+    AND relkind = 'r' AND has_table_privilege('lina_app', oid, 'SELECT, INSERT, UPDATE, DELETE')" };
+    eq! { open, Vec::<String>::new() };
+    // Ids go on after the ones used, a deleted one too.
+    let next: i64 = q1! { c, "INSERT INTO channels.accounts (channel, key) VALUES ('talk', 'next') RETURNING account_id" };
+    eq! { next, 4 };
 }
