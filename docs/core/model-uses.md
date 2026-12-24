@@ -45,6 +45,16 @@ The model must be nonblank. Reasoning effort accepts `none`, `minimal`, `low`, `
 
 A rejected edit changes no entry, even when the request also contains a valid choice.
 
+## The judge model
+
+Set `judge` through the same endpoint to name the model that checks an agent's reply before it is sent.
+
+```json
+{"judge": {"model": "model-a", "reasoning_effort": "low"}}
+```
+
+A `null` judge is the default. No check runs, and agents receive no [private feeling](world.md#per-request-private-state-slot) in their requests.
+
 ## Choose a model for a direct subagent
 
 Use the same endpoint and settings ETag to set one or more sizes. Omitted keys keep their current choices. A patch can also include a goal choice.

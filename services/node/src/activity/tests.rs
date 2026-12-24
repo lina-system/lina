@@ -46,6 +46,7 @@ fn wire(lines: &[Line]) -> String {
 fn engine() -> Session {
     let open = lina_core::wire::frame::Open {
         system_prompt: String::new(),
+        subagent_prompt: None,
         tools: vec![],
         models: vec![],
         model: "m".into(),

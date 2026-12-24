@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 use super::gate::Device;
 use super::passkeys::refused;
 use super::{App, AppState, JsonRes, Refusal, Res, holds, query, stamped};
+use crate::application::relationship_line;
 use crate::goals;
 use crate::model::Embed as _;
 use crate::permissions::passkey::{self, Assertion};
@@ -147,6 +148,7 @@ async fn model_uses(State(app): AppState, device: Option<Device>) -> Res {
         "writable": device.is_some(),
         "uses": {
             "goal": revision.settings["model_uses"]["goal"],
+            "judge": revision.settings["model_uses"]["judge"],
             "subagent": revision.settings["model_uses"]["subagent"].as_object().cloned().unwrap_or_default(),
             "embedding": {"model": app.services.embed.model()},
         },
@@ -172,7 +174,7 @@ async fn patch_model_uses(
     let invalid = || {
         Refusal::bad_request(
             "invalid_model_uses",
-            "send goal or subagent sizes S, M, L with a model and reasoning_effort or null",
+            "send goal, judge or subagent sizes S, M, L with a model and reasoning_effort or null",
         )
     };
     let Json(entries) = Json::<Map<String, Value>>::from_bytes(&body).map_err(|_| invalid())?;
@@ -193,7 +195,7 @@ async fn patch_model_uses(
     }
     for (key, value) in &entries {
         match key.as_str() {
-            "goal" => collect(key.clone(), value)?,
+            "goal" | "judge" => collect(key.clone(), value)?,
             "subagent" => {
                 let sizes = value
                     .as_object()
@@ -622,7 +624,15 @@ async fn agent_settings(
 ) -> JsonRes {
     let id = AgentId::new(agent);
     let view = app
-        .scoped(&id, async |tx| agent::settings_view(tx, &id).await)
+        .scoped(&id, async |tx| {
+            let mut view = agent::settings_view(tx, &id).await?;
+            if let Some(view) = &mut view
+                && let Some(line) = relationship_line::current(tx).await?
+            {
+                view["relationship"] = Value::String(line);
+            }
+            Ok(view)
+        })
         .await?
         .ok_or_else(|| Refusal::unknown_agent(&id))?;
     Ok(Json(view))

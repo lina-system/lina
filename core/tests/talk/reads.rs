@@ -1160,7 +1160,7 @@ async fn stored_inner_notes_never_leak_to_api_settings_notebook_search_or_live_t
     let core = crate::server::Core::launch(&db, &m, &[("LINA_HOME", h.to_str().unwrap())], &owner_refs);
     done(&say(&core, "Hello there.").await);
 
-    // Production serve.rs leaves world_state and presend Disabled: zero inner text reaches the model.
+    // World is off here: zero inner text reaches the model.
     let reqs: Vec<Value> = m.requests().into_iter().map(|r| r.body).collect();
     assert!(!reqs.is_empty());
     let req_dump = serde_json::to_string(&reqs).unwrap();

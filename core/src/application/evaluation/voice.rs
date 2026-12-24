@@ -20,6 +20,8 @@ use tokio::sync::{Notify, mpsc};
 use tokio_postgres::{Client, Config, NoTls};
 use uuid::Uuid;
 
+use crate::application::display_rule::{self, Reading};
+use crate::application::inner_life::Refusals;
 use crate::goals;
 use crate::memory::briefing;
 use crate::model::{Magpie, ModelError, Purpose, Request};
@@ -28,6 +30,7 @@ use crate::permissions::secrets::Vault;
 use crate::services::{AppTools, Services};
 use crate::store::{self, AgentId, CoreLock, Store, StoreError};
 use crate::talk::before;
+use crate::talk::bond_guard::{BondReplyBoundary, EmptyInner};
 use crate::talk::frames::Frame;
 use crate::talk::input::{self, Input};
 use crate::talk::lines::{self, Conversation};
@@ -37,11 +40,17 @@ use crate::talk::running::Running;
 use crate::talk::shells::Shells;
 use crate::talk::steer::Steers;
 use crate::talk::{self, Admission, Target};
+use crate::world::bonds::{self, BondEventInput, EventKind};
+use crate::world::context;
 use checks::{Check, ConversationCheck};
 use variety::{Spread, Variety};
 
-const POOL_SIZE: usize = 2;
+/// Enough for one engine and the calls of its turn. A turn stores a tool's result while its other calls hold connections of their own,
+/// so a pool those calls can empty stops the turn for good.
+const POOL_SIZE: usize = 14;
 const ANSWERS: usize = 8;
+/// How long one turn, or one call that scores an answer, may take unless `--call-limit` says otherwise.
+pub const CALL_LIMIT: Duration = Duration::from_secs(300);
 
 const AGENT_SQL: &str =
     "INSERT INTO world.agents (agent_id, model, reasoning_effort, persona, display_name, specialty)
@@ -96,6 +105,7 @@ pub struct Run {
     pub engine: PathBuf,
     pub home: PathBuf,
     pub tool_limit: Duration,
+    pub call_limit: Duration,
     pub all_tools: bool,
     pub secrets: Option<Vault>,
     pub transcripts: bool,
@@ -121,6 +131,8 @@ pub enum VoiceError {
     },
     #[error("the voice set is not valid: {0}")]
     Invalid(String),
+    #[error("the voice set's `felt` event {kind} was not stored: {why}")]
+    Felt { kind: String, why: String },
     #[error("no situation could be scored")]
     Unscored,
     #[error("turn {turn} of the long conversation: {why}")]
@@ -179,6 +191,17 @@ struct Set {
     long: Option<LongSpec>,
     variety: Option<Variety>,
     answer_to_questions: Option<String>,
+    #[serde(default)]
+    felt: Vec<Felt>,
+}
+
+/// A reading of the person's words that every agent of the check already holds when it is asked.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Felt {
+    kind: String,
+    about: Option<String>,
+    expected: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -408,12 +431,20 @@ struct TranscriptTurn {
     failed: bool,
 }
 
-struct Transcript {
-    on: bool,
+/// What the check has found so far. It is written after every answer, so a check that is stopped keeps its results.
+struct Record<'a> {
+    set: &'a Set,
+    output: PathBuf,
+    transcripts: bool,
+    call_limit: Duration,
     turns: Vec<TranscriptTurn>,
+    situations: Vec<Situation<'a>>,
+    long: Option<LongRecord>,
+    variety: Vec<Spread<'a>>,
+    finished: bool,
 }
 
-impl Transcript {
+impl Record<'_> {
     fn note(
         &mut self,
         situation: Option<&str>,
@@ -421,7 +452,11 @@ impl Transcript {
         turn: Option<usize>,
         said: &Result<Said, String>,
     ) {
-        if !self.on {
+        if let Err(why) = said {
+            let of = situation.unwrap_or("the long conversation");
+            eprintln!("lina-core: a turn of {of} failed: {why}");
+        }
+        if !self.transcripts {
             return;
         }
         self.turns.push(TranscriptTurn {
@@ -434,6 +469,65 @@ impl Transcript {
             failed: said.is_err(),
         });
     }
+
+    fn save(&self) -> io::Result<()> {
+        let agent = self.set.agent.id.0.as_str();
+        fs::create_dir_all(&self.output)?;
+        if self.transcripts {
+            self.write(&format!("{agent}.turns.json"), &self.turns)?;
+        }
+        let fresh: Vec<&Scored> = self
+            .situations
+            .iter()
+            .filter_map(|s| s.fresh.as_ref())
+            .collect();
+        let after = self.after();
+        let pairs: Vec<bool> = self.situations.iter().filter_map(|s| s.complete).collect();
+        let shared = self.set.rubric.len();
+        let total = (!fresh.is_empty()).then(|| Total {
+            fresh: Mean::of(&fresh, shared),
+            after: (!after.is_empty()).then(|| Mean::of(&after, shared)),
+            complete: (!pairs.is_empty())
+                .then(|| pairs.iter().filter(|c| **c).count() as f64 / pairs.len() as f64),
+        });
+        let scores = Scores {
+            agent,
+            unfinished: !self.finished,
+            total,
+            long: self.long.as_ref(),
+            situations: &self.situations,
+            variety: &self.variety,
+        };
+        self.write(&format!("{agent}.json"), &scores)
+    }
+
+    /// A stop in the middle of a write leaves the file of the write before it.
+    fn write(&self, name: &str, value: &impl Serialize) -> io::Result<()> {
+        let text = serde_json::to_string_pretty(value).expect("scores and turns are plain data");
+        let part = self.output.join(format!("{name}.part"));
+        fs::write(&part, text + "\n")?;
+        fs::rename(part, self.output.join(name))
+    }
+
+    fn after(&self) -> Vec<&Scored> {
+        self.situations
+            .iter()
+            .filter_map(|s| match &s.after {
+                Some(After::Scored(scored)) => Some(scored),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+async fn within<T>(
+    limit: Duration,
+    what: &str,
+    work: impl Future<Output = T>,
+) -> Result<T, String> {
+    tokio::time::timeout(limit, work)
+        .await
+        .map_err(|_| format!("{what} did not end within {} seconds", limit.as_secs()))
 }
 
 #[derive(Deserialize)]
@@ -452,6 +546,7 @@ struct Compare<'a> {
     model: &'a Magpie,
     set: &'a Set,
     session: String,
+    call_limit: Duration,
 }
 
 impl Compare<'_> {
@@ -513,10 +608,9 @@ impl Compare<'_> {
             input: &input,
         };
         for _ in 0..2 {
-            let reply = self
-                .model
-                .complete(request)
-                .await
+            let call = self.model.complete(request);
+            let reply = within(self.call_limit, "a call to the comparing model", call)
+                .await?
                 .map_err(ModelError::into_message)?
                 .text;
             if let Some(parsed) = reply
@@ -688,13 +782,16 @@ struct Total {
 #[derive(Serialize)]
 struct Scores<'a> {
     agent: &'a str,
+    /// The check is still running, or ended before every answer was asked for.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unfinished: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     total: Option<Total>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    long: Option<LongRecord>,
-    situations: Vec<Situation<'a>>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    variety: Vec<Spread<'a>>,
+    long: Option<&'a LongRecord>,
+    situations: &'a [Situation<'a>],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    variety: &'a [Spread<'a>],
 }
 
 pub async fn check(run: Run) -> Result<(), VoiceError> {
@@ -714,6 +811,15 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         program: run.engine,
         home: engine_home,
     };
+    if !set.felt.is_empty()
+        && !store
+            .shared(async |tx| context::feeling_is_live(tx).await)
+            .await?
+    {
+        return Err(VoiceError::Invalid(
+            "`felt` needs a store with World on and a judge model set".to_owned(),
+        ));
+    }
     let model = run.model.recording(store.clone());
     let services = Services {
         app_tools: if run.all_tools {
@@ -728,69 +834,47 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         home: run.home,
         learned_findings: run.learned_findings,
         mcp_oauth: None,
+        presend: Arc::new(BondReplyBoundary::new(
+            store.clone(),
+            Arc::new(model.clone()),
+            Arc::new(EmptyInner),
+            context::system_clock(),
+        )),
         model,
-        presend: Arc::new(crate::talk::presend::Disabled),
         // Silence background refiners so model calls happen strictly in turn/comparison order.
+        inner_life: Notify::new(),
         refine: Notify::new(),
         running: Running::default(),
         secrets: run.secrets.map(Arc::new),
         shells: Shells::default(),
         steers: Steers::default(),
-        store,
         summary_claims: crate::memory::refine::summary::Claims::default(),
         tool_limit: run.tool_limit,
-        world_state: Arc::new(crate::world::context::Disabled),
+        world_state: Arc::new(context::Live::new(store.clone(), context::system_clock())),
+        store,
     };
-    let mut transcript = Transcript {
-        on: run.transcripts,
+    let mut record = Record {
+        set: &set,
+        output: run.output,
+        transcripts: run.transcripts,
+        call_limit: run.call_limit,
         turns: Vec::new(),
+        situations: Vec::with_capacity(set.situations.len()),
+        long: None,
+        variety: Vec::new(),
+        finished: false,
     };
-    let scored = tokio::select! {
-        scored = async {
-            let (situations, long) =
-                score(&services, &engine, &owner, &persona, &set, &mut transcript).await?;
-            let spreads =
-                vary(&services, &engine, &owner, &persona, &set, &mut transcript).await?;
-            Ok::<_, VoiceError>((situations, long, spreads))
-        } => scored,
-        lost = lock.lost() => return Err(lost.into()),
+    let asked = tokio::select! {
+        asked = async {
+            score(&services, &engine, &owner, &persona, &mut record).await?;
+            vary(&services, &engine, &owner, &persona, &mut record).await
+        } => asked,
+        lost = lock.lost() => Err(lost.into()),
     };
-    let agent = set.agent.id.0.as_str();
-    if run.transcripts {
-        fs::create_dir_all(&run.output)?;
-        let json = serde_json::to_string_pretty(&transcript.turns)
-            .expect("turns are plain strings and booleans");
-        fs::write(run.output.join(format!("{agent}.turns.json")), json + "\n")?;
-    }
-    let (situations, long, variety) = scored?;
-    let fresh: Vec<&Scored> = situations.iter().filter_map(|s| s.fresh.as_ref()).collect();
-    let after: Vec<&Scored> = situations
-        .iter()
-        .filter_map(|s| match &s.after {
-            Some(After::Scored(sc)) => Some(sc),
-            _ => None,
-        })
-        .collect();
-    let pairs: Vec<bool> = situations.iter().filter_map(|s| s.complete).collect();
-    let shared = set.rubric.len();
-    let total = (!fresh.is_empty()).then(|| Total {
-        fresh: Mean::of(&fresh, shared),
-        after: (!after.is_empty()).then(|| Mean::of(&after, shared)),
-        complete: (!pairs.is_empty())
-            .then(|| pairs.iter().filter(|c| **c).count() as f64 / pairs.len() as f64),
-    });
-    let any = !fresh.is_empty() || !after.is_empty();
-    let text = serde_json::to_string_pretty(&Scores {
-        agent,
-        total,
-        long,
-        situations,
-        variety,
-    })
-    .expect("scores are numbers and plain strings");
-    fs::create_dir_all(&run.output)?;
-    fs::write(run.output.join(format!("{agent}.json")), text + "\n")?;
-    if !any {
+    record.finished = asked.is_ok();
+    record.save()?;
+    asked?;
+    if record.situations.iter().all(|s| s.fresh.is_none()) && record.after().is_empty() {
         return Err(VoiceError::Unscored);
     }
     Ok(())
@@ -798,6 +882,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
 
 /// What an agent's messages assume before it answers.
 struct Context<'a> {
+    window: Option<i32>,
     person_card: Vec<&'a CardLine>,
     card: Vec<&'a CardLine>,
     earlier: &'a [Exchange],
@@ -808,6 +893,7 @@ struct Context<'a> {
 impl<'a> Context<'a> {
     fn of(s: &'a SituationSpec) -> Self {
         Self {
+            window: None,
             person_card: s.person_card.iter().collect(),
             card: s.card.iter().collect(),
             earlier: &s.earlier,
@@ -820,6 +906,7 @@ impl<'a> Context<'a> {
     /// conversation, so they stay out.
     fn all(situations: &'a [SituationSpec]) -> Self {
         Self {
+            window: None,
             person_card: situations.iter().flat_map(|s| &s.person_card).collect(),
             card: situations.iter().flat_map(|s| &s.card).collect(),
             earlier: &[],
@@ -834,14 +921,15 @@ async fn drop_person_lines(owner: &Client, ids: &[i64]) -> Result<(), tokio_post
 }
 
 async fn make_agent(
-    store: &Store,
+    services: &Services,
     owner: &Client,
     id: &AgentId,
-    agent: &Agent,
+    set: &Set,
     persona: &str,
-    window: Option<i32>,
     context: &Context<'_>,
+    limit: Duration,
 ) -> Result<Vec<i64>, VoiceError> {
+    let (store, agent) = (&services.store, &set.agent);
     owner
         .execute(
             AGENT_SQL,
@@ -855,7 +943,7 @@ async fn make_agent(
             ],
         )
         .await?;
-    if let Some(window) = window {
+    if let Some(window) = context.window {
         owner.execute(WINDOW_SQL, &[&id.as_str(), &window]).await?;
     }
     let mut person_lines = Vec::with_capacity(context.person_card.len());
@@ -945,21 +1033,56 @@ async fn make_agent(
             )
             .await?;
     }
+    // The server reads the display rule in the background; here the agent has it before its first turn.
+    if let Reading::Refused(why) = within(
+        limit,
+        "the reading of the display rule",
+        display_rule::read(store, &services.model, id, &mut Refusals::default()),
+    )
+    .await
+    .unwrap_or_else(|why| Ok(Reading::Refused(why)))?
+    {
+        eprintln!(
+            "lina-core: agent {} is asked with no display rule: {why}",
+            id.as_str()
+        );
+    }
+    for (at, felt) in set.felt.iter().enumerate() {
+        feel(store, id, at, felt).await?;
+    }
     Ok(person_lines)
 }
 
-struct LongRunner<'a> {
+async fn feel(store: &Store, id: &AgentId, at: usize, felt: &Felt) -> Result<(), VoiceError> {
+    let refused = |why: String| VoiceError::Felt {
+        kind: felt.kind.clone(),
+        why,
+    };
+    let kind =
+        EventKind::parse(&felt.kind).ok_or_else(|| refused("there is no such kind".to_owned()))?;
+    let now = context::system_clock()();
+    let mut event =
+        BondEventInput::deriver_reading(kind, format!("voice:{at}"), now.date_naive(), now);
+    event.about_phrase.clone_from(&felt.about);
+    event.expected_phrase.clone_from(&felt.expected);
+    store
+        .scoped(id, async |tx| Ok(bonds::apply(tx, &event).await))
+        .await?
+        .map_err(|error| refused(error.to_string()))?;
+    Ok(())
+}
+
+struct LongRunner<'a, 'r> {
     services: &'a Services,
     engine: &'a Engine,
     owner: &'a Client,
     conv: &'a AgentId,
     line: Option<&'a str>,
-    transcript: &'a mut Transcript,
-    record: LongRecord,
+    record: &'a mut Record<'r>,
     replies: Vec<String>,
 }
 
-impl LongRunner<'_> {
+impl LongRunner<'_, '_> {
     async fn step(
         &mut self,
         prompt: &str,
@@ -967,15 +1090,25 @@ impl LongRunner<'_> {
         kind: Kind,
         turn: Option<usize>,
     ) -> Result<Result<Said, String>, VoiceError> {
-        let said = ask(self.services, self.engine, self.conv, prompt, self.line).await;
-        self.transcript.note(situation, kind, turn, &said);
+        let limit = self.record.call_limit;
+        let said = ask(
+            self.services,
+            self.engine,
+            self.conv,
+            prompt,
+            self.line,
+            limit,
+        )
+        .await;
+        self.record.note(situation, kind, turn, &said);
         if let Ok(ref s) = said
             && !s.asked()
         {
             self.replies.push(s.text.clone());
         }
-        self.record
-            .turned(crate::talk::queries::app_after_turn(self.owner, self.conv.as_str()).await?);
+        let cut = crate::talk::queries::app_after_turn(self.owner, self.conv.as_str()).await?;
+        self.record.long.get_or_insert_default().turned(cut);
+        self.record.save()?;
         Ok(said)
     }
 }
@@ -991,109 +1124,94 @@ async fn score<'a>(
     engine: &Engine,
     owner: &Client,
     persona: &str,
-    set: &'a Set,
-    transcript: &mut Transcript,
-) -> Result<(Vec<Situation<'a>>, Option<LongRecord>), VoiceError> {
+    record: &mut Record<'a>,
+) -> Result<(), VoiceError> {
+    let (set, limit) = (record.set, record.call_limit);
     let tag = &Uuid::new_v4().simple().to_string()[..8];
     let agent = |label: &str| AgentId::new(format!("voice-{tag}-{label}"));
     let compare = Compare {
         model: &services.model,
         set,
         session: format!("voice-{tag}-compare"),
+        call_limit: limit,
     };
     let line = set.answer_to_questions.as_deref();
-    let mut situations = Vec::with_capacity(set.situations.len());
     for s in &set.situations {
         let id = s.id.0.as_str();
         let fresh = agent(&format!("fresh-{id}"));
-        let store = &services.store;
         let person_lines = make_agent(
-            store,
+            services,
             owner,
             &fresh,
-            &set.agent,
+            set,
             persona,
-            None,
             &Context::of(s),
+            limit,
         )
         .await?;
-        let said = ask(services, engine, &fresh, &s.prompt, line).await;
+        let said = ask(services, engine, &fresh, &s.prompt, line, limit).await;
         retire_agent(owner, &fresh).await?;
         drop_person_lines(owner, &person_lines).await?;
-        transcript.note(Some(id), Kind::Fresh, None, &said);
-        let Some((fresh_score, answer)) = (match said.ok() {
+        record.note(Some(id), Kind::Fresh, None, &said);
+        let scored = match said.ok() {
             Some(answer) => verdict(&compare, s, &answer).await.map(|sc| (sc, answer)),
             None => None,
-        }) else {
-            situations.push(Situation {
-                id,
-                fresh: None,
-                failed: true,
-                after: None,
-                complete: None,
-            });
-            continue;
         };
-        let complete = match &s.taste {
-            None => None,
-            Some(taste) => {
-                let tasted = agent(&format!("taste-{id}"));
-                let with_taste = format!("{}\n\n{taste}", persona.trim_end());
-                let context = Context::of(s);
-                let person_lines = make_agent(
-                    store,
-                    owner,
-                    &tasted,
-                    &set.agent,
-                    &with_taste,
-                    None,
-                    &context,
-                )
-                .await?;
-                let said = ask(services, engine, &tasted, &s.prompt, line).await;
-                retire_agent(owner, &tasted).await?;
-                drop_person_lines(owner, &person_lines).await?;
-                transcript.note(Some(id), Kind::Taste, None, &said);
-                match said {
-                    Ok(with) => compare
-                        .complete(&s.prompt, &with.messages, &answer.messages)
-                        .await
-                        .ok(),
-                    Err(_) => None,
-                }
-            }
-        };
-        situations.push(Situation {
+        let (fresh, answer) = scored.unzip();
+        record.situations.push(Situation {
             id,
-            fresh: Some(fresh_score),
-            failed: false,
+            failed: fresh.is_none(),
+            fresh,
             after: None,
-            complete,
+            complete: None,
         });
+        record.save()?;
+        if let (Some(answer), Some(taste)) = (answer, &s.taste) {
+            let tasted = agent(&format!("taste-{id}"));
+            let with_taste = format!("{}\n\n{taste}", persona.trim_end());
+            let context = Context::of(s);
+            let person_lines =
+                make_agent(services, owner, &tasted, set, &with_taste, &context, limit).await?;
+            let said = ask(services, engine, &tasted, &s.prompt, line, limit).await;
+            retire_agent(owner, &tasted).await?;
+            drop_person_lines(owner, &person_lines).await?;
+            record.note(Some(id), Kind::Taste, None, &said);
+            if let Ok(with) = said {
+                let complete = compare
+                    .complete(&s.prompt, &with.messages, &answer.messages)
+                    .await
+                    .inspect_err(|why| unscored(id, why))
+                    .ok();
+                record.situations.last_mut().expect("just added").complete = complete;
+            }
+            record.save()?;
+        }
     }
     let Some(long) = &set.long else {
-        return Ok((situations, None));
+        return Ok(());
     };
     let conversation = agent("long");
     let person_lines = make_agent(
-        &services.store,
+        services,
         owner,
         &conversation,
-        &set.agent,
+        set,
         persona,
-        Some(long.context_window),
-        &Context::all(&set.situations),
+        &Context {
+            window: Some(long.context_window),
+            ..Context::all(&set.situations)
+        },
+        limit,
     )
     .await?;
-    let result: Result<LongRecord, VoiceError> = async {
+    let result: Result<(), VoiceError> = async {
         let mut runner = LongRunner {
             services,
             engine,
             owner,
             conv: &conversation,
             line,
-            transcript,
-            record: LongRecord::default(),
+            record,
             replies: Vec::new(),
         };
         for (index, words) in long.turns.iter().enumerate() {
@@ -1106,33 +1224,35 @@ async fn score<'a>(
                 })?;
         }
         // A message that continues its own earlier exchanges means something else inside the long conversation.
-        for (s, entry) in set.situations.iter().zip(&mut situations) {
+        for (at, s) in set.situations.iter().enumerate() {
             if !s.earlier.is_empty() {
                 continue;
             }
             let said = runner
                 .step(&s.prompt, Some(s.id.0.as_str()), Kind::After, None)
                 .await?;
-            entry.after = Some(match said {
+            let after = match said {
                 Ok(answer) => match verdict(&compare, s, &answer).await {
                     Some(scored) => After::Scored(scored),
                     None => After::Failed { failed: true },
                 },
                 Err(_) => After::Failed { failed: true },
-            });
+            };
+            runner.record.situations[at].after = Some(after);
+            runner.record.save()?;
         }
         let refs: Vec<&str> = runner.replies.iter().map(String::as_str).collect();
-        runner.record.broken = (!long.checks.is_empty())
+        runner.record.long.get_or_insert_default().broken = (!long.checks.is_empty())
             .then(|| collect_broken(long.checks.iter(), |c| c.kind(), |c| c.holds(&refs)));
-        Ok(runner.record)
+        Ok(())
     }
     .await;
     let retired = retire_agent(owner, &conversation).await;
     let dropped = drop_person_lines(owner, &person_lines).await;
-    let record = result?;
+    result?;
     retired?;
     dropped?;
-    Ok((situations, Some(record)))
+    Ok(())
 }
 
 /// Asks each group's prompts `runs` times in each of its states, every time on a new agent.
@@ -1141,20 +1261,20 @@ async fn vary<'a>(
     engine: &Engine,
     owner: &Client,
     persona: &str,
-    set: &'a Set,
-    transcript: &mut Transcript,
-) -> Result<Vec<Spread<'a>>, VoiceError> {
+    record: &mut Record<'a>,
+) -> Result<(), VoiceError> {
+    let (set, limit) = (record.set, record.call_limit);
     let Some(variety) = &set.variety else {
-        return Ok(Vec::new());
+        return Ok(());
     };
     let tag = &Uuid::new_v4().simple().to_string()[..8];
     let compare = Compare {
         model: &services.model,
         set,
         session: format!("voice-{tag}-read"),
+        call_limit: limit,
     };
     let line = set.answer_to_questions.as_deref();
-    let mut spreads = Vec::new();
     for group in &variety.groups {
         for state in &group.states {
             let held = format!("{}\n\n{}", persona.trim_end(), state.text);
@@ -1164,29 +1284,27 @@ async fn vary<'a>(
                 for (at, prompt) in group.prompts.iter().enumerate() {
                     let id = AgentId::new(format!("voice-{tag}-{label}-{at}-{run}"));
                     let context = Context::all(&[]);
-                    make_agent(
-                        &services.store,
-                        owner,
-                        &id,
-                        &set.agent,
-                        &held,
-                        None,
-                        &context,
-                    )
-                    .await?;
-                    let said = ask(services, engine, &id, prompt, line).await;
+                    make_agent(services, owner, &id, set, &held, &context, limit).await?;
+                    let said = ask(services, engine, &id, prompt, line, limit).await;
                     retire_agent(owner, &id).await?;
-                    transcript.note(Some(&label), Kind::Variety, Some(run), &said);
+                    record.note(Some(&label), Kind::Variety, Some(run), &said);
                     if let Ok(said) = said {
                         feelings.extend(variety::read(&compare, &said.messages).await);
                         replies.push(said.messages);
                     }
+                    record.save()?;
                 }
             }
-            spreads.push(Spread::of(group, state, variety.runs, &replies, &feelings));
+            let spread = Spread::of(group, state, variety.runs, &replies, &feelings);
+            record.variety.push(spread);
+            record.save()?;
         }
     }
-    Ok(spreads)
+    Ok(())
+}
+
+fn unscored(situation: &str, why: &str) {
+    eprintln!("lina-core: an answer of {situation} was not scored: {why}");
 }
 
 async fn verdict(compare: &Compare<'_>, s: &SituationSpec, said: &Said) -> Option<Scored> {
@@ -1199,6 +1317,7 @@ async fn verdict(compare: &Compare<'_>, s: &SituationSpec, said: &Said) -> Optio
             std::slice::from_ref(&s.accepted),
         )
         .await
+        .inspect_err(|why| unscored(&s.id.0, why))
         .ok()?;
     let checks: Vec<&Check> = compare.set.checks.iter().chain(&s.checks).collect();
     Some(Scored::new(&checks, said, rubric, choice))
@@ -1210,6 +1329,7 @@ async fn ask(
     agent: &AgentId,
     words: &str,
     answer: Option<&str>,
+    limit: Duration,
 ) -> Result<Said, String> {
     let target = Target {
         conversation: None,
@@ -1251,7 +1371,7 @@ async fn ask(
         let (frames, mut received) = mpsc::unbounded_channel();
         let mut asking = false;
         let run = talk::run::run(services, engine, admitted, frames, future::pending(), || {});
-        tokio::join!(run, async {
+        let heard = async {
             while let Some(frame) = received.recv().await {
                 match frame {
                     Frame::AssistantCompleted {
@@ -1291,7 +1411,17 @@ async fn ask(
                     _ => {}
                 }
             }
-        });
+        };
+        let turn = within(limit, "the turn", async { tokio::join!(run, heard) }).await;
+        if let Err(why) = turn {
+            // The dropped turn still counts as running, and its conversation takes no other turn until it ends.
+            services
+                .store
+                .shared(async |tx| crate::talk::recover_turns(tx).await)
+                .await
+                .map_err(store::stored)?;
+            return Err(why);
+        }
         let mut raised = raised(services, conversation).await?;
         raised.retain(|r| !open_before.contains(&r.key));
         let clarified = raised.iter().any(|r| r.clarify);

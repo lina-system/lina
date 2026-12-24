@@ -180,6 +180,9 @@ impl fmt::Debug for Transport {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Open {
     pub system_prompt: String,
+    /// What the session's subagents get in place of `system_prompt`, when it holds something that is not for them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_prompt: Option<String>,
     pub tools: Vec<Tool>,
     pub models: Vec<Model>,
     pub model: String,

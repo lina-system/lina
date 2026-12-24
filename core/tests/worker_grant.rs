@@ -60,6 +60,7 @@ impl Drop for Task {
 fn open(write: Option<&Path>) -> Open {
     Open {
         system_prompt: String::new(),
+        subagent_prompt: None,
         tools: vec![],
         models: vec![],
         model: "scripted".into(),

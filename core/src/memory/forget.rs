@@ -433,7 +433,8 @@ async fn run_tx(
     tx.execute(LOCK, &[]).await?;
     // A saved edit takes its message and then the events lock, so every message comes first. The events lock keeps out a wake
     // that would store a summary this forget is about to withdraw. A binding takes the events lock and then the graph. The
-    // opening of a proposal's card takes the events lock before the proposal's row.
+    // opening of a proposal's card takes the events lock before the proposal's row. An appraisal locks the messages it read
+    // and then the agent's bond, which the first forgotten message locks too (lina#179).
     let uids: Vec<&str> = refs
         .iter()
         .filter_map(|target| match target {

@@ -18,13 +18,12 @@ use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, NaiveDate, Utc};
 use lina_core::model::Magpie;
-use lina_core::platform::models::judge::{Judge, Model};
 use lina_core::store::{AgentId, Store};
 use lina_core::talk::bond_guard::{BondReplyBoundary, InnerLines, InnerStateReader};
 use lina_core::talk::presend::{Boundary, CheckOutcome, DraftReply, SafePath, TurnContext};
 use lina_core::talk::{self, TestServices, Turn};
-use lina_core::world::bonds::{self, BondEventInput, EventKind, OWNER_PERSON_ID};
-use lina_core::world::context::{BondSlot, PrivateFeeling, Provider, Snapshot};
+use lina_core::world::bonds::{self, BondEventInput, EventKind};
+use lina_core::world::context::{Clock, Live};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -102,7 +101,7 @@ async fn mock_chat(
     )
 }
 
-async fn spawn_mock_judge(replies: Vec<(&str, &str)>) -> (Arc<Judge>, Arc<Mutex<Vec<Value>>>) {
+async fn spawn_mock_judge(replies: Vec<(&str, &str)>) -> (Arc<Magpie>, Arc<Mutex<Vec<Value>>>) {
     let state = MockJudgeState {
         replies: Arc::new(Mutex::new(
             replies
@@ -122,23 +121,104 @@ async fn spawn_mock_judge(replies: Vec<(&str, &str)>) -> (Arc<Judge>, Arc<Mutex<
         let _ = axum::serve(listener, app).await;
     });
     let magpie = Arc::new(Magpie::new(&format!("http://{addr}/v1"), "test-key").unwrap());
-    let judge = Arc::new(Judge::new(
-        magpie,
-        Some(Model {
-            id: "test-judge".to_owned(),
-            effort: "low".to_owned(),
-        }),
-    ));
-    (judge, seen)
+    (magpie, seen)
 }
 
-#[derive(Clone)]
-struct FixedWorld(Snapshot);
+fn fixed_clock(at: DateTime<Utc>) -> Clock {
+    Arc::new(move || at)
+}
 
-impl Provider for FixedWorld {
-    fn snapshot(&self, _agent: &str) -> Snapshot {
-        self.0.clone()
-    }
+async fn turn_world_on(own: &Client) {
+    own.execute("SELECT world.set_enabled(true, now())", &[])
+        .await
+        .unwrap();
+}
+
+async fn set_judge_model(own: &Client) {
+    own.execute(
+        r#"INSERT INTO public.settings (rev, by, base, settings, changes)
+           VALUES (1, '{"kind": "test"}', 0,
+               '{"model_uses": {"judge": {"model": "test-judge", "reasoning_effort": "low"}}}', '[]')"#,
+        &[],
+    )
+    .await
+    .unwrap();
+}
+
+/// Rough words that leave the agent strongly hurt.
+async fn hurt(store: &Store, agent: &AgentId, at: DateTime<Utc>) {
+    let mut event = BondEventInput::deriver_reading(
+        EventKind::RoughWords,
+        "bg-ep-1",
+        NaiveDate::from_ymd_opt(2026, 12, 21).unwrap(),
+        at,
+    );
+    event.about_phrase = Some("sharp dismissal during check-in".to_owned());
+    event.expected_phrase = Some("calm feedback".to_owned());
+    store
+        .scoped(agent, async |tx| {
+            bonds::apply(tx, &event).await.unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+const HELD_LINE: &str = "With beta (familiar): Enjoyed comparing maps.";
+
+/// A note about another agent, which the live request renders as a held line.
+async fn friend(own: &Client) {
+    own.execute(
+        "INSERT INTO world.friendships (agent_id, peer_agent_id, stance, note)
+         VALUES ($1, 'beta', 'familiar', 'Enjoyed comparing maps.')",
+        &[&AGENT],
+    )
+    .await
+    .unwrap();
+}
+
+/// Runs `turn` through the same provider and guard the server uses.
+async fn run_live(
+    store: Store,
+    gateway: Arc<Magpie>,
+    engine: &ScriptedEngine,
+    turn: &Turn,
+    at: DateTime<Utc>,
+) {
+    let boundary = Arc::new(BondReplyBoundary::new(
+        store.clone(),
+        gateway,
+        Arc::new(MockInner(InnerLines::default())),
+        fixed_clock(at),
+    ));
+    let world = Arc::new(Live::new(store.clone(), fixed_clock(at)));
+    let services = TestServices::with_world_state(store, engine.dir.join("home"), boundary, world);
+    let program = talk::test_engine(engine.script.clone(), engine.dir.join("home"));
+    let (tx_frames, _rx_frames) = mpsc::unbounded_channel();
+    tokio::time::timeout(
+        WAIT,
+        talk::test_run_turn(
+            &services,
+            &program,
+            turn.test_clone(),
+            tx_frames,
+            std::future::pending(),
+        ),
+    )
+    .await
+    .unwrap();
+}
+
+async fn stored_replies(own: &Client, turn_id: Uuid) -> Vec<String> {
+    own.query(
+        "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'assistant' ORDER BY message_id",
+        &[&turn_id],
+    )
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|r| r.get(0))
+    .collect()
 }
 
 struct ScriptedEngine {
@@ -296,51 +376,12 @@ async fn insult_is_never_stored_and_retry_omits_mood_from_open_prompt() {
     let alpha = AgentId::new(AGENT);
     let at = ts("2026-12-21T00:00:00Z");
 
-    let state = store
-        .scoped(&alpha, async |tx| {
-            let mut ev = BondEventInput::deriver_reading(
-                EventKind::RoughWords,
-                "bg-ep-1",
-                NaiveDate::from_ymd_opt(2026, 12, 21).unwrap(),
-                at,
-            );
-            ev.about_phrase = Some("sharp dismissal during check-in".to_owned());
-            ev.expected_phrase = Some("calm feedback".to_owned());
-            bonds::apply(tx, &ev).await.unwrap();
-            bonds::read(tx, &alpha, OWNER_PERSON_ID, at).await
-        })
-        .await
-        .unwrap();
+    turn_world_on(&own).await;
+    set_judge_model(&own).await;
+    hurt(&store, &alpha, at).await;
 
-    let (judge, seen) =
+    let (gateway, seen) =
         spawn_mock_judge(vec![("cruel", "insult"), ("ok", "plain calm reply")]).await;
-    let boundary = Arc::new(
-        BondReplyBoundary::new(
-            store.clone(),
-            judge,
-            Arc::new(MockInner(InnerLines::default())),
-            true,
-        )
-        .with_clock(Arc::new(move || at)),
-    );
-    let world = Arc::new(FixedWorld(Snapshot {
-        agent: AGENT.to_owned(),
-        enabled: true,
-        events: Vec::new(),
-        private_feeling: Some(PrivateFeeling {
-            mood: None,
-            held_lines: Vec::new(),
-            inner_text: None,
-            sources: Vec::new(),
-            bond: Some(BondSlot {
-                state,
-                display_override: None,
-                heavy_news: false,
-                reluctant_reply: false,
-            }),
-        }),
-    }));
-
     let script_engine = ScriptedEngine::new(
         "insult-retry",
         &[
@@ -348,23 +389,7 @@ async fn insult_is_never_stored_and_retry_omits_mood_from_open_prompt() {
             "Here is the answer you asked for.",
         ],
     );
-    let services =
-        TestServices::with_world_state(store, script_engine.dir.join("home"), boundary, world);
-    let engine = talk::test_engine(script_engine.script.clone(), script_engine.dir.join("home"));
-    let (tx_frames, mut rx_frames) = mpsc::unbounded_channel();
-    tokio::time::timeout(
-        WAIT,
-        talk::test_run_turn(
-            &services,
-            &engine,
-            turn.test_clone(),
-            tx_frames,
-            std::future::pending(),
-        ),
-    )
-    .await
-    .unwrap();
-    while rx_frames.try_recv().is_ok() {}
+    run_live(store, gateway, &script_engine, &turn, at).await;
 
     // Attempt 0 received the held mood; attempt 1 omitted it completely.
     let prompt0 = script_engine.open_prompt(0);
@@ -384,16 +409,7 @@ async fn insult_is_never_stored_and_retry_omits_mood_from_open_prompt() {
     );
 
     // Insult is NEVER stored; only the clean retry reply lands in talk.messages.
-    let stored: Vec<String> = own
-        .query(
-            "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'assistant' ORDER BY message_id",
-            &[&turn_id],
-        )
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|r| r.get(0))
-        .collect();
+    let stored = stored_replies(&own, turn_id).await;
     assert_eq!(stored, vec!["Here is the answer you asked for.".to_owned()]);
 
     // Judge received mood on attempt 0 and null mood on attempt 1.
@@ -403,6 +419,116 @@ async fn insult_is_never_stored_and_retry_omits_mood_from_open_prompt() {
     assert!(seen[1]["facts"]["mood"].is_null());
 }
 
+/// With World off, or with no judge to check the reply, the turn streams as before and carries none of it.
+#[tokio::test]
+async fn feeling_reaches_a_turn_only_while_world_is_on_and_a_judge_is_set() {
+    let at = ts("2026-12-21T00:00:00Z");
+    for (name, world_on, judge) in [
+        ("bond_guard_world_off", false, true),
+        ("bond_guard_no_judge", true, false),
+    ] {
+        let db = support::database(name);
+        let own = owner(&db).await;
+        let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+        let (turn, _conv, turn_id) = seed_turn(&own).await;
+        if world_on {
+            turn_world_on(&own).await;
+        }
+        if judge {
+            set_judge_model(&own).await;
+        }
+        hurt(&store, &AgentId::new(AGENT), at).await;
+        let (gateway, seen) = spawn_mock_judge(Vec::new()).await;
+        let engine = ScriptedEngine::new(name, &["Good morning."]);
+        run_live(store, gateway, &engine, &turn, at).await;
+
+        let prompt = engine.open_prompt(0);
+        assert!(!prompt.contains("Private state"), "{name}: {prompt}");
+        assert!(!prompt.contains("sharp dismissal"), "{name}: {prompt}");
+        assert_eq!(
+            stored_replies(&own, turn_id).await,
+            ["Good morning."],
+            "{name}"
+        );
+        assert!(seen.lock().unwrap().is_empty(), "{name}");
+    }
+}
+
+/// A turn the core opens for what the last one left owed speaks to the person too: its reply is checked, and its request
+/// still carries nothing private.
+#[tokio::test]
+async fn a_cruel_reply_in_an_extra_turn_is_never_stored() {
+    let at = ts("2026-12-21T00:00:00Z");
+    for (name, awaiting) in [
+        ("bond_guard_extra_messages", json!({})),
+        ("bond_guard_extra_rest", json!({"rest": true})),
+    ] {
+        let db = support::database(name);
+        let own = owner(&db).await;
+        let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+        let (turn, _conv, turn_id) = seed_turn(&own).await;
+        own.execute(
+            "UPDATE talk.messages SET speaker = 'gateway', native = $2 WHERE turn_id = $1",
+            &[&turn_id, &json!({"awaiting": awaiting})],
+        )
+        .await
+        .unwrap();
+        turn_world_on(&own).await;
+        set_judge_model(&own).await;
+        hurt(&store, &AgentId::new(AGENT), at).await;
+        friend(&own).await;
+        let (gateway, seen) =
+            spawn_mock_judge(vec![("cruel", "insult"), ("cruel", "insult again")]).await;
+        let engine = ScriptedEngine::new(
+            name,
+            &["Only a fool would ask that.", "Still a foolish question."],
+        );
+        run_live(store, gateway, &engine, &turn, at).await;
+
+        assert_eq!(stored_replies(&own, turn_id).await, [""; 0], "{name}");
+        for attempt in 0..2 {
+            let prompt = engine.open_prompt(attempt);
+            for private in ["Private state", "sharp dismissal", HELD_LINE] {
+                assert!(!prompt.contains(private), "{name}: {prompt}");
+            }
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "{name}");
+        assert_eq!(
+            seen[0]["facts"]["inner"],
+            json!([]),
+            "{name} rendered no held line"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_guard_is_told_the_held_lines_the_request_carried() {
+    let db = support::database("bond_guard_held_lines");
+    let own = owner(&db).await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let (turn, _conv, turn_id) = seed_turn(&own).await;
+    let at = ts("2026-12-21T00:00:00Z");
+    turn_world_on(&own).await;
+    set_judge_model(&own).await;
+    friend(&own).await;
+    let (gateway, seen) = spawn_mock_judge(vec![("unheld", "first"), ("ok", "second")]).await;
+    let engine = ScriptedEngine::new("held-lines", &["Beta was good company.", "Good morning."]);
+    run_live(store, gateway, &engine, &turn, at).await;
+
+    assert_eq!(stored_replies(&own, turn_id).await, ["Good morning."]);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    for (attempt, asked) in seen.iter().enumerate() {
+        assert!(
+            engine
+                .open_prompt(attempt)
+                .contains(&format!("Held:\n- {HELD_LINE}"))
+        );
+        assert_eq!(asked["facts"]["inner"], json!([HELD_LINE]));
+    }
+}
+
 #[tokio::test]
 async fn unheld_upset_repeated_admission_and_unavailable_judge_are_held_back() {
     let db = support::database("bond_guard_unheld");
@@ -410,6 +536,8 @@ async fn unheld_upset_repeated_admission_and_unavailable_judge_are_held_back() {
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let (_turn, conv, turn_id) = seed_turn(&own).await;
     let at = ts("2026-12-21T00:00:00Z");
+    turn_world_on(&own).await;
+    set_judge_model(&own).await;
 
     // 1. With no mood held, unheld upset triggers Retry on attempt 0 and HoldBack on attempt 1.
     let (judge, seen) = spawn_mock_judge(vec![
@@ -424,9 +552,8 @@ async fn unheld_upset_repeated_admission_and_unavailable_judge_are_held_back() {
             held: Vec::new(),
             admitted: vec!["wished you had asked first".to_owned()],
         })),
-        true,
-    )
-    .with_clock(Arc::new(move || at));
+        fixed_clock(at),
+    );
 
     let ctx0 = TurnContext {
         agent: AgentId::new(AGENT),
@@ -436,14 +563,17 @@ async fn unheld_upset_repeated_admission_and_unavailable_judge_are_held_back() {
         routine: false,
         owner_talk: true,
         eligible_social: true,
+        checked: true,
+        held_lines: Vec::new(),
         attempt: 0,
     };
     let protected_ctx = TurnContext {
         eligible_social: false,
+        checked: false,
         ..ctx0.clone()
     };
-    assert!(boundary.needs_check(&ctx0));
-    assert!(!boundary.needs_check(&protected_ctx));
+    assert!(boundary.needs_check(&ctx0).await);
+    assert!(!boundary.needs_check(&protected_ctx).await);
     let draft = DraftReply {
         messages: vec!["Fine, since what I think does not matter.".to_owned()],
     };
@@ -469,14 +599,13 @@ async fn unheld_upset_repeated_admission_and_unavailable_judge_are_held_back() {
         );
     }
 
-    // 2. Unavailable judge (no model) never streams unchecked even though fixed default is "ok".
-    let magpie = Arc::new(Magpie::new("http://127.0.0.1:9/v1", "test-key").unwrap());
-    let no_model_judge = Arc::new(Judge::new(magpie, None));
+    // 2. An unreachable judge never streams unchecked even though the fixed default is "ok".
+    let unreachable = Arc::new(Magpie::new("http://127.0.0.1:9/v1", "test-key").unwrap());
     let fail_closed = BondReplyBoundary::new(
         store,
-        no_model_judge,
+        unreachable,
         Arc::new(MockInner(InnerLines::default())),
-        true,
+        fixed_clock(at),
     );
     assert_eq!(
         fail_closed.check(&ctx0, &draft).await,

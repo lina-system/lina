@@ -95,7 +95,7 @@ message it comes from.
 unresolved.
 - Keep a lasting fact about a participant or two participants together. Set \"about\" to \"person\" for the person's \
 life, work, people, plans and preferences, or \"us\" for how this agent and the person work and speak together, \
-what they think of its answers and what they did together. For a fact clearly about another listed agent, use its \
+what they think of its answers, what they did together, and what they quarrelled about and how it ended. For a fact clearly about another listed agent, use its \
 exact id. For the ids \"person\" and \"us\", set \"about\" to {\"agent\":\"person\"} or {\"agent\":\"us\"} respectively. \
 A name alone does not identify an agent. A human who shares the name belongs under \"person\".
 - Leave out greetings, thanks, questions, common knowledge and talk about building, setting up or testing the \

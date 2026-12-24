@@ -55,6 +55,7 @@ use crate::wire::frame::{
 use crate::wire::pump::{Handle, Launch, Report};
 use crate::wire::servers::{self, Access, Granted};
 use crate::wire::session::{End, Event, STOPPED};
+use crate::world::context::{FeelingScope, Slot};
 
 pub struct Engine {
     pub(crate) engines: std::sync::Arc<Engines>,
@@ -74,7 +75,8 @@ const SETUP: &str = concat!(
         (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
          FROM talk.messages m CROSS JOIN LATERAL
             jsonb_array_elements(m.native#>'{input,parts}') WITH ORDINALITY AS parts(part, n)
-        WHERE m.uid = $2 AND m.speaker = 'owner' AND part->>'type' = 'text')
+        WHERE m.uid = $2 AND m.speaker = 'owner' AND part->>'type' = 'text'),
+        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND native->'awaiting' ? 'rest')
     FROM talk.turns JOIN talk.conversations USING (conversation_id)
         ",
     crate::world::read::join_settings!("turns.agent_id"),
@@ -90,7 +92,7 @@ const OUTSIDE: &str = "UPDATE talk.turns SET outside_tool = $2, outside_call = $
      WHERE turn_id = $1 AND outside_call IS NULL";
 const NOTES: &str = "SELECT content FROM talk.messages
     WHERE turn_id = $1 AND message_id > $2 AND native ?| array['skills', 'note', 'kinds'] ORDER BY message_id";
-const PROTECTED_WORK: &str = "SELECT EXISTS (
+pub(super) const PROTECTED_WORK: &str = "SELECT EXISTS (
     SELECT FROM talk.messages
     WHERE turn_id = $1 AND speaker = 'owner'
       AND (native ? 'ref' OR native ? 'answers' OR native ? 'kind')
@@ -179,7 +181,7 @@ struct WorldRecheck {
     awaiting: bool,
     reset_reply: bool,
     final_record: bool,
-    omit_mood: bool,
+    feeling: FeelingScope,
 }
 
 impl WorldRecheck {
@@ -197,7 +199,7 @@ impl WorldRecheck {
             self.awaiting,
             self.reset_reply,
             self.final_record,
-            self.omit_mood,
+            self.feeling,
         )
         .await
     }
@@ -457,19 +459,25 @@ struct Setup {
     timezone: String,
     talk: bool,
     cut: Cut,
-    /// The turn follows messages no reply has followed, and it ends with no words when nothing needs an answer.
+    /// The core opened the turn for what the last one left owed ([`super::awaiting`]).
     awaiting: bool,
+    /// What is owed is the rest of a reply that promised more.
+    owes_rest: bool,
     reset_reply: bool,
     protected_work: bool,
     digest: Option<Value>,
     notes: String,
     /// Redacted World slot currently loaded into the running engine, if any.
     world_slot_sent: Option<String>,
+    /// The held lines that slot carries.
+    held_lines_sent: Vec<String>,
     /// Content hashes (keyed by message uid) of search/open tool messages delivered to the engine.
     tool_digests: Option<HashMap<String, String>>,
     /// Redacted scoped Korean term slot currently loaded into the running engine, if any.
     term_slot_sent: Option<String>,
     presend_attempt: u32,
+    /// This attempt's reply is held until the pre-send check passes.
+    presend_held: bool,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
     /// Detached background notifications carried by this wake turn's opening message.
@@ -477,7 +485,22 @@ struct Setup {
 }
 
 impl Setup {
+    fn feeling(&self) -> FeelingScope {
+        match (self.presend_held, self.presend_attempt) {
+            (false, _) => FeelingScope::Unchecked,
+            (true, 0) => FeelingScope::Full,
+            (true, _) => FeelingScope::WithoutMood,
+        }
+    }
+
+    /// A routine may find nothing to say, and so may a turn that follows unanswered messages when none needs an answer.
+    /// A turn that owes the rest of a reply must say it.
+    fn may_end_empty(&self, turn: &Turn) -> bool {
+        turn.routine || (self.awaiting && !self.owes_rest)
+    }
+
     fn turn_context(&self, turn: &Turn) -> TurnContext {
+        let review = super::transfer_show::review(turn);
         let eligible_social = crate::world::context::request_kind(
             self.kind == Kind::Goal,
             self.talk,
@@ -485,9 +508,19 @@ impl Setup {
             self.reset_reply,
             self.awaiting,
             self.final_record,
-            super::transfer_show::review(turn),
+            review,
             self.protected_work,
         ) == crate::world::context::RequestKind::EligibleSocial;
+        let checked = crate::world::context::reply_is_checked(
+            self.kind == Kind::Goal,
+            self.talk,
+            turn.routine,
+            self.reset_reply,
+            self.awaiting,
+            self.final_record,
+            review,
+            self.protected_work,
+        );
         TurnContext {
             agent: turn.agent.clone(),
             conversation: turn.conversation,
@@ -496,6 +529,8 @@ impl Setup {
             routine: turn.routine,
             owner_talk: self.talk,
             eligible_social,
+            checked,
+            held_lines: self.held_lines_sent.clone(),
             attempt: self.presend_attempt,
         }
     }
@@ -1018,7 +1053,7 @@ pub async fn run(
             initial_held,
             initial_outputs,
         ))) => {
-            if (setup.awaiting && !setup.reset_reply) || turn.routine {
+            if setup.may_end_empty(&turn) && !setup.reset_reply {
                 handle.may_end_empty();
             }
             handle.say(setup.said.clone(), When::Now, Some(setup.notes.clone()));
@@ -1323,7 +1358,7 @@ pub async fn run(
             {
                 crate::store::report(&error);
             }
-            let last = interrupt(services, &turn).await;
+            let last = interrupt(services, &turn, matches!(ended, Ended::HeldBack)).await;
             end_frames(&frames, Frame::RunCancelled { message_id: last });
         }
     }
@@ -1428,7 +1463,11 @@ async fn start(
             .await
             .map_err(Failure::store)?;
     }
-    let needs_check = services.presend.needs_check(&setup.turn_context(turn));
+    let needs_check = services
+        .presend
+        .needs_check(&setup.turn_context(turn))
+        .await;
+    setup.presend_held = needs_check;
     let held = needs_check.then(kept::Held::new);
     let held_outputs = needs_check.then(|| HeldOutputs::new(true));
     let tools = if setup.final_record || setup.reset_reply || super::transfer_show::review(turn) {
@@ -1543,7 +1582,7 @@ pub(super) async fn assemble_open_prompt(
     reset_reply: bool,
     final_record: bool,
 ) -> Result<(String, Option<String>), Failure> {
-    let (prompt, redacted_slot, _) = assemble_open_prompt_with_slots(
+    let (prompt, slot, _) = assemble_open_prompt_with_slots(
         store,
         world_state,
         turn,
@@ -1553,15 +1592,15 @@ pub(super) async fn assemble_open_prompt(
         awaiting,
         reset_reply,
         final_record,
-        false,
+        FeelingScope::Full,
     )
     .await?;
-    Ok((prompt, redacted_slot))
+    Ok((prompt, slot.map(|slot| slot.text)))
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "turn prompt assembly takes the frozen prompt, independent eligibility flags, and retry mood omission"
+    reason = "turn prompt assembly takes the frozen prompt, independent eligibility flags, and how much private feeling this attempt may carry"
 )]
 async fn assemble_open_prompt_with_slots(
     store: &crate::store::Store,
@@ -1573,8 +1612,8 @@ async fn assemble_open_prompt_with_slots(
     awaiting: bool,
     reset_reply: bool,
     final_record: bool,
-    omit_mood: bool,
-) -> Result<(String, Option<String>, Option<String>), Failure> {
+    feeling: FeelingScope,
+) -> Result<(String, Option<Slot>, Option<String>), Failure> {
     let base = crate::permissions::redact::stored(stored_prompt);
     let slot = world_slot(
         store,
@@ -1585,17 +1624,25 @@ async fn assemble_open_prompt_with_slots(
         awaiting,
         reset_reply,
         final_record,
-        omit_mood,
+        feeling,
     )
-    .await?;
-    let redacted_slot = slot.as_deref().map(crate::permissions::redact::stored);
-    let prompt = crate::world::context::append_slot(&base, redacted_slot.as_deref());
+    .await?
+    .map(|slot| Slot {
+        text: crate::permissions::redact::stored(&slot.text),
+        held_lines: slot
+            .held_lines
+            .iter()
+            .map(|line| crate::permissions::redact::stored(line))
+            .collect(),
+    });
+    let prompt =
+        crate::world::context::append_slot(&base, slot.as_ref().map(|slot| slot.text.as_str()));
     let redacted_terms = term_slot(store, turn, kind, final_record)
         .await?
         .as_deref()
         .map(crate::permissions::redact::stored);
     let prompt = crate::world::context::append_slot(&prompt, redacted_terms.as_deref());
-    Ok((prompt, redacted_slot, redacted_terms))
+    Ok((prompt, slot, redacted_terms))
 }
 
 fn changed_scoped_term(tool: &str, is_error: bool, text: &str) -> bool {
@@ -1678,14 +1725,14 @@ pub(super) async fn world_slot_changed(
         awaiting,
         reset_reply,
         final_record,
-        false,
+        FeelingScope::Full,
     )
     .await
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "mirrors the independent eligibility gates evaluated per request plus retry mood omission"
+    reason = "mirrors the independent eligibility gates evaluated per request plus how much private feeling this attempt may carry"
 )]
 async fn world_slot_changed_for_attempt(
     store: &crate::store::Store,
@@ -1697,7 +1744,7 @@ async fn world_slot_changed_for_attempt(
     awaiting: bool,
     reset_reply: bool,
     final_record: bool,
-    omit_mood: bool,
+    feeling: FeelingScope,
 ) -> Result<bool, Failure> {
     let Some(sent) = sent else {
         return Ok(false);
@@ -1711,11 +1758,10 @@ async fn world_slot_changed_for_attempt(
         awaiting,
         reset_reply,
         final_record,
-        omit_mood,
+        feeling,
     )
     .await?
-    .as_deref()
-    .map(crate::permissions::redact::stored);
+    .map(|slot| crate::permissions::redact::stored(&slot.text));
     Ok(current.as_deref() != Some(sent))
 }
 
@@ -1732,9 +1778,12 @@ async fn world_slot(
     awaiting: bool,
     reset_reply: bool,
     final_record: bool,
-    omit_mood: bool,
-) -> Result<Option<String>, Failure> {
-    let snapshot = world_state.snapshot(turn.agent.as_str());
+    feeling: FeelingScope,
+) -> Result<Option<Slot>, Failure> {
+    let snapshot = world_state
+        .snapshot(&turn.agent)
+        .await
+        .map_err(Failure::store)?;
     if !snapshot.has_candidates() {
         return Ok(None);
     }
@@ -1759,11 +1808,11 @@ async fn world_slot(
             protected_work,
         );
         let live = super::records::live_revisions(tx, &ids).await?;
-        Ok(crate::world::context::render_slot_with_mood(
+        Ok(crate::world::context::render_slot_scoped(
             &snapshot,
             turn.agent.as_str(),
             req_kind,
-            omit_mood,
+            feeling,
             |src| {
                 live.get(&src.message_id)
                     .is_some_and(|rev| rev == &src.revision)
@@ -1795,6 +1844,7 @@ async fn launch(
     }
     let mut open = Open {
         system_prompt: String::new(),
+        subagent_prompt: None,
         tools: tools.engine_tools(setup.kind),
         models,
         model: setup.model.clone(),
@@ -1898,15 +1948,23 @@ async fn launch(
         setup.awaiting,
         setup.reset_reply,
         setup.final_record,
-        setup.presend_attempt > 0,
+        setup.feeling(),
     )
     .await?;
-    setup.world_slot_sent = slot_sent;
+    (setup.world_slot_sent, setup.held_lines_sent) =
+        slot_sent.map_or_else(Default::default, |slot| (Some(slot.text), slot.held_lines));
     if setup.tool_digests.is_none() {
         setup.tool_digests = Some(load_tool_digests(&services.store, turn).await?);
     }
     setup.term_slot_sent = term_sent;
     open.system_prompt = prompt;
+    // A subagent of a conversation works and does not talk with the person: it gets this prompt without the World slot.
+    if setup.kind == Kind::App && setup.world_slot_sent.is_some() {
+        open.subagent_prompt = Some(crate::world::context::append_slot(
+            &crate::permissions::redact::stored(&setup.prompt),
+            setup.term_slot_sent.as_deref(),
+        ));
+    }
     let started = match setup.kind {
         Kind::App => {
             kept::start_held(&services.store, session, Some(rows), open, launch, held).await
@@ -2100,14 +2158,17 @@ async fn setup(
         talk,
         cut: Cut::new(talk, typed.as_deref().unwrap_or_default()),
         awaiting: row.get(11),
+        owes_rest: row.get(14),
         reset_reply: turn.reset_for.is_some(),
         protected_work,
         digest: opening.first().and_then(|message| message.get(3)),
         notes: notes.join("\n\n"),
         world_slot_sent: None,
+        held_lines_sent: Vec::new(),
         tool_digests: None,
         term_slot_sent: None,
         presend_attempt: 0,
+        presend_held: false,
         mcp: row.get(10),
         servers: Vec::new(),
         background_ids,
@@ -3294,7 +3355,7 @@ impl<'a> Conversing<'a, '_> {
             awaiting: self.setup.awaiting,
             reset_reply: self.setup.reset_reply,
             final_record: self.setup.final_record,
-            omit_mood: self.setup.presend_attempt > 0,
+            feeling: self.setup.feeling(),
         }
     }
 
@@ -3722,7 +3783,7 @@ impl<'a> Conversing<'a, '_> {
 
     /// Runs the turn again, on this engine or a fresh one; a turn that may end without a reply still may (lina#599).
     fn retry(&self, without_images: bool) {
-        if self.setup.awaiting || self.turn.routine {
+        if self.setup.may_end_empty(self.turn) {
             self.handle.may_end_empty();
         }
         if without_images {
@@ -3752,7 +3813,7 @@ impl<'a> Conversing<'a, '_> {
                 self.setup.awaiting,
                 self.setup.reset_reply,
                 self.setup.final_record,
-                self.setup.presend_attempt > 0,
+                self.setup.feeling(),
             )
             .await?
             || term_slot_changed(
@@ -3961,10 +4022,15 @@ impl<'a> Conversing<'a, '_> {
                 .await
                 .map_err(Failure::store)?;
         }
-        let needs_check = self
-            .services
-            .presend
-            .needs_check(&self.setup.turn_context(self.turn));
+        // A turn that started without the check stays without it: its tools hold nothing back. Its requests then carry no
+        // private feeling.
+        let needs_check = self.held_outputs.is_some()
+            && self
+                .services
+                .presend
+                .needs_check(&self.setup.turn_context(self.turn))
+                .await;
+        self.setup.presend_held = needs_check;
         self.stream.hold = needs_check;
         if let Some(outputs) = &self.held_outputs {
             outputs.set_active(needs_check);
@@ -3985,7 +4051,7 @@ impl<'a> Conversing<'a, '_> {
         )
         .await?;
         if opening_missing {
-            if self.setup.awaiting || self.turn.routine {
+            if self.setup.may_end_empty(self.turn) {
                 self.handle.may_end_empty();
             }
             let mut said = self.setup.said.clone();
@@ -4041,7 +4107,7 @@ impl<'a> Conversing<'a, '_> {
             self.setup.awaiting,
             self.setup.reset_reply,
             self.setup.final_record,
-            self.setup.presend_attempt > 0,
+            self.setup.feeling(),
         )
         .await;
         let reopen = match world_changed {
@@ -4814,13 +4880,17 @@ fn mended(message: &Value) -> Option<Value> {
     Some(mended)
 }
 
-async fn interrupt(services: &Services, turn: &Turn) -> String {
+async fn interrupt(services: &Services, turn: &Turn, held_back: bool) -> String {
     let res = turn
         .scoped(&services.store, async |tx| {
             // Withdraw opened cards before updating turn state (goals mutations take events lock first).
             crate::talk::tool_calls::withdraw(tx, turn.id).await?;
             super::approval::interrupted(tx, turn.id).await?;
-            super::awaiting::stopped(tx, turn).await?;
+            if held_back {
+                super::awaiting::held_back(tx, turn).await?;
+            } else {
+                super::awaiting::stopped(tx, turn).await?;
+            }
             if super::interrupted(tx, turn).await? {
                 events::append(tx, &turn.agent).await?;
             }

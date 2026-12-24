@@ -1,16 +1,17 @@
 # Persona voice check (`lina-core voice check`)
 
-`lina-core voice check [--briefing none|before|after] [--briefing-cap <chars>] [--transcripts] [--secrets <vault>] --engine <lina-agent-runtime> <set folder> <output folder> [--all-tools on|off]` evaluates an agent's responses against its persona using deterministic checks and a blind second-model judge (`core/tests/fixtures/voice` holds the CI mock set). `--briefing` omits the briefing or places it before (default) or after the persona; `--briefing-cap` sets the combined character cap for the person and relationship cards at the default 3:1 split (default `8,000`).
+`lina-core voice check [--briefing none|before|after] [--briefing-cap <chars>] [--transcripts] [--secrets <vault>] [--call-limit <seconds>] --engine <lina-agent-runtime> <set folder> <output folder> [--all-tools on|off]` evaluates an agent's responses against its persona using deterministic checks and a blind second-model judge (`core/tests/fixtures/voice` holds the CI mock set). `--briefing` omits the briefing or places it before (default) or after the persona; `--briefing-cap` sets the combined character cap for the person and relationship cards at the default 3:1 split (default `8,000`).
 
 ## Running it
 
 - Requires `LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`, `MAGPIE_API_KEY`, `MAGPIE_BASE_URL`, `LINA_HOME`, and the exclusive core database lock. Both `<set folder>` and `<output folder>` must sit outside any Git checkout.
 - Offers `clarify`, `goal_open`, `kind`, `todo_open`, `search`, `open`, and `remember` (plus `secrets` when `--secrets` and `LINA_SECRETS_TOKEN` are set; `--all-tools on` adds engine tools and MCP servers). Does not run background refiners or goal sessions.
+- Takes World from its store, as the server does. With World on and a `judge` model in [`model_uses`](model-uses.md), each agent's display rule is read from its persona before its first turn, the request carries how the agent stands with the person, and the judge checks each reply before it is sent. A reply the judge holds back or answers too late counts as failed. With World off, neither happens.
 - Creates temporary `voice-<tag>-<label>` agent rows (`fresh-<id>`, `taste-<id>`, `long`), drives `talk::admit` and `talk::run` on `--engine <lina-agent-runtime>`, and closes cards immediately. `--transcripts` writes `<agent id>.turns.json` (contains private persona text; keep out of Git).
 
 ## Input set and fixed checks
 
-`<set folder>` contains `persona.md` and `set.json` (`agent`, `compare`, `checks`, `rubric`, `situations`, optional `taste`, `long`, `variety`, `answer_to_questions`). Tastes append temporarily to the persona.
+`<set folder>` contains `persona.md` and `set.json` (`agent`, `compare`, `checks`, `rubric`, `situations`, optional `taste`, `long`, `variety`, `answer_to_questions`, `felt`). Tastes append temporarily to the persona. `felt` lists readings (`kind`, `about`, `expected`) that every agent already holds when it is asked, such as `rough_words`; it needs World on and a judge model.
 
 A situation carries what its expected answer assumes, so a needed question can be told apart from a needless one: a fact of the moment stands in its message, and a record is one of these, each written before the situation's first turn:
 
@@ -109,6 +110,7 @@ The record has one entry for each group and state. `below` lists the counts that
 
 - A blind judge with randomized `a`/`b` labels evaluates `rubric` booleans, picks `choice` (`new` or `accepted`), and compares `taste` completeness (`a|b|same`). Re-prompts once on malformed JSON; exits non-zero only if zero situations scored.
 - `<output folder>/<agent id>.json` records only numeric scores, booleans, IDs, and check failure indexes (never prompt or reply text).
+- Results are written after every answer. `unfinished: true` marks a file whose check is still running or ended early. A turn, or a call that scores an answer, that takes longer than `--call-limit` (default 300 seconds) fails its own situation and the check goes on. Each failure's reason goes to standard error, never into the scores.
 - `asked` marks a situation whose answer was a question card. Count these per agent and per model (`agent.model` in its `set.json`), and compare their `score` with that of the answers without a card. The count moves between runs of the same text, and one agent or model can hold most of it, so a total over all agents is not a pass mark for a change of the base text.
 
 **Proposed long-term evaluation.** Start with the written persona and the engine's initial temperament. Compare voices across situations without prescribing lines or reactions. Hold the model fixed when varying experience and the history fixed when comparing models. Include stable histories, changes within one relationship and substantial changes across relationships over years. Look for evidence in later behavior. A stated intention alone cannot prove growth, and distance from the starting persona alone cannot establish failure. Require neither change nor a reset. Check [work quality and permissions](../AGENT-ROLES.md#check-whether-the-arrangement-helps) separately.

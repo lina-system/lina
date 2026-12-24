@@ -9,6 +9,7 @@ use lina_core::memory::interpretations::{self, NewInterpretation};
 use lina_core::platform::outgoing::dispatch;
 use lina_core::store::{AgentId, OwnerStore, Store, StoreError};
 use lina_core::talk;
+use lina_core::world::bonds::{self, AffectionStep, BondEventInput, MoodName, OWNER_PERSON_ID};
 use lina_core::world::context::{self, FictionOrigin, RequestKind};
 use lina_core::world::events::{
     self, EventCorrection, EventKind, NewEvent, PrivateExchangeOutcome, TrustGrade,
@@ -725,6 +726,44 @@ async fn retelling_counts_once_stays_distinct_from_direct_and_withdraws_atomical
         );
     }
 
+    // The three accounts side by side: gamma sees a repeated account and its own meeting apart, alpha keeps the
+    // original to itself, and only what the person did to alpha moves a bond.
+    let social = context::render_slot(&gamma_snap, "gamma", RequestKind::EligibleSocial, |_| true);
+    assert!(
+        !social
+            .unwrap()
+            .contains("Directly witnessed the map preference.")
+    );
+    let at = DateTime::parse_from_rfc3339("2026-12-02T10:00:00Z")
+        .unwrap()
+        .to_utc();
+    let thanks =
+        BondEventInput::deriver_reading(bonds::EventKind::Thanks, "maps", at.date_naive(), at);
+    app_store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            bonds::apply(tx, &thanks).await.unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for (name, mood) in [
+        ("alpha", Some(MoodName::Glad)),
+        ("beta", None),
+        ("gamma", None),
+    ] {
+        let id = AgentId::new(name);
+        let bond = app_store
+            .scoped(&id, async |tx| {
+                bonds::read(tx, &id, OWNER_PERSON_ID, at).await
+            })
+            .await
+            .unwrap();
+        check! {
+            bond.affection => AffectionStep::Steady;
+            bond.mood.map(|held| held.name) => mood;
+        }
+    }
+
     // Withdrawing E1 atomically scrubs gamma's relayed entries (recomputing from E2 alone) and
     // resets alpha's friendship with beta (built only on E1).
     let otx = oc.transaction().await.unwrap();
@@ -876,6 +915,24 @@ async fn shared_work_and_posts_stay_separate_from_work_records_workers_and_calen
 
     let secret_marker = "PRIVATE_REASON_XYZ_99";
     let (owner_store, app_store) = stores(&db).await;
+    // How each agent stands with the person, which a post and its reading leave as it is.
+    let standing = async || {
+        let mut held = Vec::new();
+        for name in ["alpha", "beta", "gamma"] {
+            let agent = AgentId::new(name);
+            let at = "2026-12-01T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+            held.push(
+                app_store
+                    .scoped(&agent, async |tx| {
+                        bonds::read(tx, &agent, OWNER_PERSON_ID, at).await
+                    })
+                    .await
+                    .unwrap(),
+            );
+        }
+        held
+    };
+    let standing_before = standing().await;
     let mut oc = owner_store.client().await.unwrap();
     let otx = oc.transaction().await.unwrap();
     let state = friendships::set_enabled(&otx, true, Some("2026-12-01T08:30:00Z"))
@@ -985,6 +1042,13 @@ async fn shared_work_and_posts_stay_separate_from_work_records_workers_and_calen
     .await
     .unwrap();
     otx.commit().await.unwrap();
+
+    assert_eq!(standing().await, standing_before);
+    let bond_events: i64 = one(&owner, "SELECT count(*) FROM world.bond_events", &[]).await;
+    assert_eq!(
+        bond_events, 0,
+        "a post or its reading became an event between agent and person"
+    );
 
     // Self-post read is rejected.
     let otx = oc.transaction().await.unwrap();
@@ -1185,8 +1249,8 @@ async fn world_off_restart_keeps_work_and_reminders_identical_and_resumes_withou
         .unwrap();
     struct StaticProvider(context::Snapshot);
     impl context::Provider for StaticProvider {
-        fn snapshot(&self, _agent: &str) -> context::Snapshot {
-            self.0.clone()
+        fn snapshot<'a>(&'a self, _agent: &'a AgentId) -> context::SnapshotFuture<'a> {
+            Box::pin(async { Ok(self.0.clone()) })
         }
     }
     let consult_on = talk::test_assemble_open_prompt(

@@ -966,6 +966,7 @@ impl DetachedHost {
             mcp_oauth: self.mcp_oauth.clone(),
             model: self.model.clone(),
             presend: Arc::clone(&self.presend),
+            inner_life: tokio::sync::Notify::new(),
             refine: tokio::sync::Notify::new(),
             running: Running::default(),
             secrets: self.secrets.clone(),
@@ -1138,6 +1139,7 @@ async fn run_detached(
         .min(subagent::LIMITS.answers);
     let open = Open {
         system_prompt: prompt_parts.join("\n\n"),
+        subagent_prompt: None,
         tools: read_tools,
         models: vec![services.model.engine_model(model_id, window, true)],
         model: model_id.to_owned(),

@@ -8,7 +8,7 @@
 //!   single `world::bonds::KINDS` table, code-only record-fact updates, no-model fallback,
 //!   active-hours `no_answer` scheduling, and atomic commit/correction/forget/delete safety.
 //! - Deferred to Moirai research & `#1954`: prompt and intensity tuning, experience-dependent
-//!   reading (`#2166`), and live conversation wiring (`serve.rs` stays `Disabled`).
+//!   reading (`#2166`), and starting the job in `serve.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -82,7 +82,7 @@ pub fn appraisal_system_prompt() -> String {
 Output raw JSON only with these exact keys and no extra keys:\n\
 - \"kind\": one deriver-reading kind name from the list below, or null\n\
 - \"about\": short plain phrase (no control chars, <= 160 chars) or null\n\
-- \"expected\": short plain phrase (no control chars, <= 160 chars) or null\n\
+- \"expected\": what the agent had expected instead, as a short plain noun phrase (no control chars, <= 160 chars) or null\n\
 - \"felt\": short plain single-line non-imperative phrase describing what the agent felt (no digits, no mechanism words)\n\
 - \"plain_unsaid\": short plain single-line sentence of what the agent would have said plainly\n\
 - \"held\": short plain single-line non-imperative phrase still held, or empty string\n\
@@ -91,7 +91,7 @@ Output raw JSON only with these exact keys and no extra keys:\n\
 - \"reluctance\": boolean (true only when what must be said goes against what feels welcome)\n\n\
 Hard rules:\n\
 - Never choose cover, slip, leak_word, display_rule, mood strength, affection step, or numeric scores.\n\
-- Never output record-fact kinds (advice_passed_over, promise_put_off, no_answer, long_absence, work_done_together); code writes those from records.\n\
+- Never output record-fact kinds (advice_passed_over, promise_put_off, no_answer, first_message_unanswered, long_absence, work_done_together); code writes those from records.\n\
 - Do not repeat or invent another agent's state, taste-derived world episodes, or goal/run data.\n\
 - Keep plain phrasing free of imperatives and cover/slip cues.\n\n\
 Admissible kinds (definitions):\n{definitions}"
@@ -228,17 +228,12 @@ pub enum CorrectionTarget {
     Message { message_id: i64 },
 }
 
-/// Result of attempting to withdraw a misread event after a person correction.
+/// Result of a person correcting how one message was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CorrectionOutcome {
     NoEventNamed,
     NotVisible,
-    Withdrawn {
-        notes: i32,
-        jobs: i32,
-        timers: i32,
-        bond_events: i32,
-    },
+    Withdrawn { notes: i32, jobs: i32, timers: i32 },
 }
 
 /// Result of firing due event-scheduled timers.
@@ -1085,9 +1080,9 @@ pub async fn run_once(
     }
 }
 
-/// Withdraws an appraised event when the person explicitly corrects a misreading (e.g. "I was
-/// joking"). Replays `world.bonds` deterministically from surviving events with no second
-/// appraisal. When `target` is `None` (e.g. "stop being upset"), withdraws nothing.
+/// Withdraws the note, jobs and timers of a message the person says was misread (e.g. "I was joking"). What the agent
+/// came to feel stays: no bond event is taken back. When `target` is `None` (e.g. "stop being upset"), withdraws
+/// nothing.
 pub async fn withdraw_for_correction(
     store: &Store,
     agent: &AgentId,
@@ -1098,36 +1093,20 @@ pub async fn withdraw_for_correction(
     let Some(CorrectionTarget::Message { message_id }) = target else {
         return Ok(CorrectionOutcome::NoEventNamed);
     };
-    store
-        .scoped_attempt(agent, async |tx| {
-            // Acquire source-message FOR UPDATE and bond-pair lock (179) BEFORE updating
-            // memory.inner_notes so lock order matches run_once and talk.messages triggers.
-            let bond_events =
-                match bonds::withdraw_for_correction(tx, person_id, message_id, at).await {
-                    Ok(count) => count,
-                    Err(StoreError::Postgres(ref pg))
-                        if pg.code() == Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION) =>
-                    {
-                        return Ok(Err(CorrectionOutcome::NotVisible));
-                    }
-                    Err(err) => return Err(err),
-                };
-            let inner_res =
-                inner_deriver::withdraw_for_correction(tx, person_id, message_id, at).await?;
-            if !inner_res.visible {
-                return Ok(Err(CorrectionOutcome::NotVisible));
-            }
-            Ok(Ok(CorrectionOutcome::Withdrawn {
-                notes: inner_res.withdrawn_notes,
-                jobs: inner_res.withdrawn_jobs,
-                timers: inner_res.cancelled_timers,
-                bond_events,
-            }))
+    let withdrawn = store
+        .scoped(agent, async |tx| {
+            inner_deriver::withdraw_for_correction(tx, person_id, message_id, at).await
         })
-        .await
-        .map(|res| match res {
-            Ok(outcome) | Err(outcome) => outcome,
-        })
+        .await?;
+    Ok(if withdrawn.visible {
+        CorrectionOutcome::Withdrawn {
+            notes: withdrawn.withdrawn_notes,
+            jobs: withdrawn.withdrawn_jobs,
+            timers: withdrawn.cancelled_timers,
+        }
+    } else {
+        CorrectionOutcome::NotVisible
+    })
 }
 
 #[cfg(test)]
@@ -1196,6 +1175,7 @@ mod tests {
             "advice_passed_over",
             "promise_put_off",
             "no_answer",
+            "first_message_unanswered",
             "long_absence",
             "work_done_together",
         ] {

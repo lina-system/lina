@@ -31,6 +31,7 @@ covered core/src/memory/learn/findings.rs
 covered core/src/memory/notebook.rs
 covered core/src/memory/recall.rs
 covered core/src/memory/reembed.rs
+covered core/src/memory/relationship.rs
 covered core/src/memory/refine.rs
 covered core/src/memory/refine/consolidate.rs
 covered core/src/memory/refine/embed.rs
