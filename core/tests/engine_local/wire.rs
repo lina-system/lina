@@ -142,6 +142,7 @@ fn core_frame(kind: &str) -> ToEngine {
             id: "a1".into(),
             verdict: Verdict::Allow,
             note: Some("Note: this is the third identical `read` call in this turn. A fourth will not run, and a fifth ends the turn.".into()),
+            gate: false,
         },
         "masked" => ToEngine::Masked {
             id: "m1".into(),
