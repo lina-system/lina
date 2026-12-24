@@ -64,6 +64,7 @@ const RECORD: &str = concat!("SELECT g.direction, s.reading, s.detail,
         g.expected, g.how, g.what
     FROM goals.goals g JOIN goals.goal_stand s USING (goal_id) WHERE g.goal_id = $1");
 
+/// The kind keeps PostgreSQL from working out the standing of every goal in the store for a goal's few tasks.
 static TASKS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT t.n, t.title, i.state, t.done_when, t.after, r.attempt, r.state, r.verified_by, r.cause, r.result, t.doer, t.line,
@@ -84,7 +85,7 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
         d.task_id IS NOT NULL,
         CASE WHEN d.due_date IS NOT NULL THEN to_char(d.due_date, 'YYYY-MM-DD')
              WHEN d.due_at IS NOT NULL THEN to_char(d.due_at AT TIME ZONE d.zone, 'YYYY-MM-DD\"T\"HH24:MI:SS') || ' ' || d.zone END
-    FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id LEFT JOIN goals.runs r ON r.task_id = t.task_id
+    FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id AND i.kind = 'task' LEFT JOIN goals.runs r ON r.task_id = t.task_id
         LEFT JOIN goals.task_deadlines d ON d.task_id = t.task_id
         LEFT JOIN goals.pull_requests p ON r.pull_request = '/forge/pulls/' || p.pull_request_id::text
         LEFT JOIN {} m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
@@ -97,12 +98,12 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
 
 const PLANNED_TOOLS: &str = "SELECT DISTINCT tool FROM goals.tasks WHERE goal_id = $1 AND state = 'planned' AND tool IS NOT NULL";
 
-/// Agent's goals, or all goals when `$1` is `watch_agent` (lina#1416, lina#1697). It reads `goals.goal_stand` once and
-/// not `goals.items`, which reads that view too: with both joined, PostgreSQL, which underestimates the goals behind the
-/// row policy, worked out the standing of all goals again for each goal.
+/// Agent's goals, or all goals when `$1` is `watch_agent` (lina#1416, lina#1697).
 const GOALS: &str = concat!(
     "SELECT g.goal_id, g.title, s.reading, s.detail, g.line, coalesce(a.name, g.agent), w.watches
-    FROM goals.goals g JOIN goals.goal_stand s USING (goal_id) ",
+    FROM goals.goals g JOIN ",
+    super::stands!(concat!("WHERE agent = $1 OR ", world::read::watches!("$1"))),
+    " s USING (goal_id) ",
     world::read::join_listed!("g.agent"),
     "
     CROSS JOIN (SELECT ",
@@ -1181,7 +1182,7 @@ pub async fn hear(
 
 async fn changed(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<(String, Value)>, StoreError> {
     let agent = turn.agent.as_str();
-    let rows = tx.query(GOALS, &[&agent]).await?;
+    let rows = goals::query_standing(tx, GOALS, &[&agent]).await?;
     let watches = rows.first().is_some_and(|r| r.get::<_, bool>(6));
     if watches {
         super::drift::check(tx).await?;

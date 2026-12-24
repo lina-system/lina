@@ -10,7 +10,8 @@ use uuid::Uuid;
 
 use super::{
     Content, Decision, GoalId, Kind, Origin, RunId, TaskId, TodoId, decision_add, emit, event,
-    exec, exec_hit, exists, lock, lock_exec_event, query_col, query_map, query_opt_col, touch,
+    exec, exec_hit, exists, lock, lock_exec_event, query_col, query_map, query_opt_col,
+    query_standing, touch,
 };
 use crate::outgoing::{self, Attention, NewOutgoing, OutgoingError, OutgoingSync};
 use crate::permissions::ask::todo::{Key, Kind as QuestionKind, prefix as question_prefix};
@@ -638,7 +639,8 @@ pub(crate) async fn todos_closed(
 }
 
 pub async fn todos_idle(tx: &Transaction<'_>) -> Result<Vec<(TodoId, AgentId)>, StoreError> {
-    query_map(tx, IDLE, &[], kept_row).await
+    let rows = query_standing(tx, IDLE, &[]).await?;
+    Ok(rows.iter().map(kept_row).collect())
 }
 
 pub async fn goal_busy(

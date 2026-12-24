@@ -110,6 +110,8 @@ export interface OpenFrame {
 	compaction: boolean;
 	/** Enable async jobs, shell auto-backgrounding, and core-owned detached subagent handoff. */
 	async_jobs: boolean;
+	/** The session goes on with a turn of an engine that is gone: what that one left running outlives this turn too. */
+	takes_over?: boolean;
 }
 export type RetryReason = "unavailable" | "check_failed" | "low_confidence";
 
@@ -525,6 +527,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 	const browser = parseBrowser(frame);
 	const write = writeTarget(frame);
 	const subagent_prompt = opt(frame, "subagent_prompt", isString, "a string");
+	const takes_over = opt(frame, "takes_over", isBool, "a boolean");
 	return {
 		type: "open",
 		version,
@@ -555,6 +558,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		...(browser && { browser }),
 		...(write !== undefined && { write }),
 		...(subagent_prompt !== undefined && { subagent_prompt }),
+		...(takes_over !== undefined && { takes_over }),
 	};
 }
 

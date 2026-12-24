@@ -2,6 +2,9 @@
 //! them, and only there: they are not the turn's own usage and do not count toward the conversation's length (lina#458).
 //! Their rows say `subagent`, so the session's own requests are the `turn` rows (lina#632).
 
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
 use super::*;
 
 const LEAD_FIRST: (u64, u64) = (1_000, 10);
@@ -386,34 +389,56 @@ async fn work_that_ends_the_check_of_a_reply_leaves_its_subagents_running() {
     }
 }
 
-/// A process that a command leaves behind keeps the engine from pausing. The reply is written again on a new engine, and
-/// the process is neither ended nor started again, as at the end of any turn (lina#181, lina#1953).
+/// What a turn leaves running lives until the next turn of the conversation ends, with World on as with World off, also
+/// when work starts the model over on a new engine (lina#181, lina#1955).
 #[tokio::test]
-async fn writing_a_reply_again_leaves_a_background_process_alone() {
-    const SERVE: &str = r#"nohup sh -c 'echo started >> "$TMPDIR/starts"; until [ -e "$TMPDIR/release" ]; do sleep 0.05; done; touch "$TMPDIR/ended"' >/dev/null 2>&1 &"#;
-    let db = with_world_and_judge("reply_check_background").await;
-    let m = Magpie::answering(|req| {
-        if req.body["tools"].is_null() {
-            says("")
-        } else if results(&req.body).is_empty() {
-            bash("call_serve", SERVE)
-        } else {
-            says("It is running.")
+async fn a_process_a_turn_leaves_running_lives_as_long_with_world_on() {
+    for start in ["nohup", "setsid"] {
+        for world in [false, true] {
+            let name = format!("left_running_{start}_{world}");
+            let db = if world {
+                with_world_and_judge(&name).await
+            } else {
+                alpha_db(&name)
+            };
+            let serve = format!(
+                r#"{start} sh -c 'echo $$ >> "$TMPDIR/pid"; exec sleep 300' >/dev/null 2>&1 &"#
+            );
+            // The process, and whether it still lived when the next turn asked the model: its first turn has ended whole then.
+            let left: Arc<Mutex<(String, Option<bool>)>> = Arc::default();
+            let seen = left.clone();
+            let m = Magpie::answering(move |req| {
+                if req.body["tools"].is_null() {
+                    return says("");
+                }
+                if results(&req.body).is_empty() {
+                    return bash("call_serve", &serve);
+                }
+                if req.body.to_string().contains("And now?") {
+                    let mut left = seen.lock().unwrap();
+                    let alive = Path::new("/proc").join(&left.0).exists();
+                    left.1.get_or_insert(alive);
+                }
+                says("It is running.")
+            });
+            let core = Core::start(&db, &m);
+            say_ok(&core, "How was your morning?").await;
+            let lead = m
+                .requests()
+                .iter()
+                .filter(|req| !req.body["tools"].is_null())
+                .count();
+            // A process of `nohup` keeps the engine from pausing, so the reply behind the call is written twice.
+            let again = usize::from(world && start == "nohup");
+            assert_eq!(lead, 2 + again, "{name}");
+            let said = "SELECT count(*) FROM talk.messages WHERE role = 'assistant' AND content = 'It is running.'";
+            assert_eq!(db_one::<i64>(&db, said).await, 1, "{name}");
+            let pid = fs::read_to_string(written(&core.home, "pid").await).unwrap();
+            assert_eq!(pid.lines().count(), 1, "{name}: started once");
+            left.lock().unwrap().0 = pid.trim().to_owned();
+            say_ok(&core, "And now?").await;
+            assert_eq!(left.lock().unwrap().1, Some(true), "{name}");
+            gone(pid.trim()).await;
         }
-    });
-    let core = Core::start(&db, &m);
-    say_ok(&core, "How was your morning?").await;
-    let starts = written(&core.home, "starts").await;
-    let lead = m
-        .requests()
-        .iter()
-        .filter(|req| !req.body["tools"].is_null())
-        .count();
-    assert_eq!(lead, 3, "the call, the reply behind it, and the reply again");
-    let said = "SELECT count(*) FROM talk.messages WHERE role = 'assistant' AND content = 'It is running.'";
-    assert_eq!(db_one::<i64>(&db, said).await, 1);
-    // Only a process that still lives can answer this.
-    fs::write(starts.with_file_name("release"), "").unwrap();
-    written(&core.home, "ended").await;
-    assert_eq!(fs::read_to_string(&starts).unwrap(), "started\n");
+    }
 }

@@ -87,6 +87,13 @@ impl GrantRecord {
     }
 }
 
+/// A grant that was signed out, with its generation since then. A later sign-in has a higher one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedOut {
+    pub grant: GrantId,
+    pub generation: u64,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct GrantIndex {
     entries: Vec<IndexEntry>,
@@ -393,9 +400,87 @@ impl GrantStore {
     /// [`Self::revoke`] as part of the ending `id`. Returns the grant as it is stored then. One that was not active
     /// keeps the ending it has.
     pub(super) fn end(&self, grant_id: GrantId, id: Uuid) -> io::Result<Option<GrantRecord>> {
-        let Some(mut record) = self.known(grant_id)? else {
+        let Some(record) = self.known(grant_id)? else {
             return Ok(None);
         };
+        self.empty(record, id, 0).map(Some)
+    }
+
+    /// Every grant that is signed out, and which files could not be read: a damaged one hides no other.
+    pub(crate) fn signed_out(&self) -> (Vec<SignedOut>, Vec<String>) {
+        let (mut found, mut unread) = (Vec::new(), Vec::new());
+        // Only the kind of an error: its text can quote the file.
+        let mut failed = |path: &Path, e: &io::Error| {
+            unread.push(format!("{}: {}", path.display(), e.kind()));
+        };
+        let entries = match fs::read_dir(&self.grants_dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                if e.kind() != io::ErrorKind::NotFound {
+                    failed(&self.grants_dir, &e);
+                }
+                return (found, unread);
+            }
+        };
+        for entry in entries {
+            let path = match entry {
+                Ok(entry) => entry.path(),
+                Err(e) => {
+                    failed(&self.grants_dir, &e);
+                    continue;
+                }
+            };
+            let Some(grant) = path
+                .file_name()
+                .and_then(|name| name.to_str()?.strip_suffix(".json")?.parse().ok())
+            else {
+                continue;
+            };
+            match self.get_by_id(grant) {
+                Ok(Some(record)) if !record.active => found.push(SignedOut {
+                    grant,
+                    generation: record.generation,
+                }),
+                Ok(_) => {}
+                Err(e) => failed(&path, &e),
+            }
+        }
+        found.sort_by_key(|one| one.grant);
+        unread.sort();
+        (found, unread)
+    }
+
+    /// Signs these grants out again in files from before that. One that was signed in once more since has a higher
+    /// generation and stays. Answers how many were signed in.
+    pub(crate) fn sign_out_again(&self, ended: &[SignedOut]) -> io::Result<u64> {
+        let mut count = 0;
+        for one in ended {
+            // `known`, as in `revoke`: the account may have been signed out before its first sign-in ended.
+            let record = match self.known(one.grant) {
+                // No server can use a grant it cannot read.
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                    eprintln!(
+                        "lina-core: a sign-in that was ended is damaged: {}",
+                        one.grant
+                    );
+                    continue;
+                }
+                read => read?,
+            };
+            if let Some(record) = record
+                && record.generation <= one.generation
+                && (record.active || record.generation < one.generation)
+            {
+                count += u64::from(record.active);
+                self.empty(record, Uuid::new_v4(), one.generation)?;
+            }
+        }
+        Ok(count)
+    }
+
+    /// Empties the grant. Its generation is then higher than before and at least `generation`, so the next sign-in is
+    /// above every earlier end of this grant. An active one is ended as part of the ending `id`.
+    fn empty(&self, mut record: GrantRecord, id: Uuid, generation: u64) -> io::Result<GrantRecord> {
         if record.active {
             record.ended = Some(Ended {
                 id,
@@ -407,14 +492,14 @@ impl GrantStore {
         }
         record.active = false;
         record.client_secret = None;
-        record.generation = record.generation.saturating_add(1);
+        record.generation = record.generation.saturating_add(1).max(generation);
         record.tokens = TokenPair {
             access_token: String::new(),
             refresh_token: None,
             expires_at: None,
         };
         self.write(&record)?;
-        Ok(Some(record))
+        Ok(record)
     }
 
     /// Changes what is kept of the ending `id` of the sign-in `old`. A grant that was signed in again since then stays

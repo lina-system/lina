@@ -149,7 +149,7 @@ fn commit(work: &Path, name: &str, contents: Option<&str>) -> String {
     git(work, &["rev-parse", "HEAD"])
 }
 
-async fn run_in_films(db: &support::Database, o: &Client) -> RunId {
+pub(super) async fn run_in_films(db: &support::Database, o: &Client) -> RunId {
     let (conv, s, id) = (
         open_conv(o, "alpha", "goal").await,
         store(db, 1).await,
