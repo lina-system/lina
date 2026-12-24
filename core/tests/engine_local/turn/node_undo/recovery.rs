@@ -48,6 +48,12 @@ async fn undo(c: &TurnCtx, decision: i64) -> (u16, Value) {
     .await
 }
 
+fn node_away(body: &Value) -> bool {
+    body["error"]["message"]
+        .as_str()
+        .is_some_and(|why| why.ends_with("the node did not answer"))
+}
+
 async fn report(c: &TurnCtx, inventory: &Inventory) {
     let (status, body) = exchange(
         client()
@@ -150,15 +156,29 @@ async fn lost_finish(case: &str, drop_reply: bool) {
         let row: i64 = c.scalar("INSERT INTO permissions.decisions(agent_id,kind,what,choice,undo) VALUES('alpha','kept',$1,'kept',$2) RETURNING decision_id", &[&name,&handle]).await;
         controls.push((row, target));
     }
+    let (status, body) = undo(&c, decision).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(node_away(&body), "{body}");
     let mut process = reconnect(&mut c, &node).await;
     report(&c, &Inventory::read(&folder)).await;
     report(&c, &Inventory::read(&folder)).await;
-    let (status, body) = undo(&c, decision).await;
+    // The heartbeat can precede the node's first snapshot poll. Only an unanswered request is tried again.
+    let (status, body) = wait_until("undo reached the node", async || {
+        let answer = undo(&c, decision).await;
+        (!node_away(&answer.1)).then_some(answer)
+    })
+    .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(fs::read(&file).unwrap(), b"original");
     assert_eq!(undo(&c, decision).await.0, 409);
-    for (row, target) in controls {
-        assert_eq!(undo(&c, row).await.0, 409);
+    for ((row, target), why) in controls
+        .into_iter()
+        .zip(["changed after the command", "has not ended yet"])
+    {
+        let (status, body) = undo(&c, row).await;
+        assert_eq!(status, 409, "{body}");
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(message.contains(why), "{body}");
         assert_eq!(fs::read(target).unwrap(), b"later");
     }
     process.kill().await.unwrap();

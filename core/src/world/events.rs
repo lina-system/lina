@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Shared World events, per-agent observations, and separate Timeline posts (`docs/core/world.md`).
 //!
 //! Only the World writer (owner role) commits, corrects, or withdraws events, derives observations,

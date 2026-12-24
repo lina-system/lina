@@ -18,7 +18,7 @@ use lina_core::grade::{self, GradeError};
 use lina_core::judge;
 use lina_core::kits::evidence::{Evidence, Ran};
 use lina_core::kits::{self, refs::Library};
-use lina_core::large_files::{self, Address, LargeFiles};
+use lina_core::large_files::{self, Address, LargeFiles, NotThreshold, Threshold};
 use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
 use lina_core::memory::rhythm::{self, RhythmError};
@@ -101,7 +101,7 @@ const USAGE: &str = "usage: lina-core --version
                        [--engine-limit <count>] [--store-pool <connections>]
                        [--app <web app folder>] [--forge <git url with {repo}>]
                        [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
-                       [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
+                       [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--large-files-threshold <bytes>] [--lease <seconds>]
                        [--owner-devices <a,b>] [--owner-login <login>]
                        [--secrets <vault>] [--spool <spool file>] [--stall-wake <seconds>] [--stall-stop <seconds>]
                        [--tailscale <command>]
@@ -149,6 +149,8 @@ enum Error {
     NodeUnproven(String),
     #[error("{0} must be set")]
     Unset(&'static str),
+    #[error("--large-files-threshold")]
+    Threshold(#[from] NotThreshold),
     #[error("{0}")]
     Model(String),
     #[error(
@@ -389,6 +391,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let mut app = None;
     let (mut listen, mut secrets, mut spool) = (None, None, None);
     let (mut goal_driver, mut region) = (true, DEFAULT_LARGE_FILES_REGION);
+    let mut threshold = Threshold::DEFAULT;
     let (mut hold, mut lease) = (Duration::from_secs(1800), Duration::from_secs(90));
     let (mut ticket_life, mut tool_limit) = (Duration::from_secs(30), DEFAULT_TOOL_LIMIT);
     let mut engine_limit = lina_core::serve::DEFAULT_ENGINE_LIMIT;
@@ -423,6 +426,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "--large-files" => lf_addr = Some(Address::parse(value).ok_or(Error::Usage)?),
             "--large-files-app" => lf_app = Some(Address::parse(value).ok_or(Error::Usage)?),
             "--large-files-region" => region = value,
+            "--large-files-threshold" => threshold = value.parse()?,
             "--lease" => {
                 lease = value
                     .parse::<f64>()
@@ -480,7 +484,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             home.join(large_files::FOLDER).display()
         );
     }
-    let large_files = large_files(lf_addr, lf_app, region, &home)?;
+    let large_files = large_files(lf_addr, lf_app, region, &home)?.with_threshold(threshold);
     for (absent, msg) in [
         (
             forge.is_none(),
@@ -496,7 +500,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         ),
         (
             local,
-            "no --owner-login and --owner-devices: the app talks and reads, and every owner-only change is refused",
+            "no --owner-login and --owner-devices: the app talks and reads, and every owner-only change is refused, answers to approval requests included; set both to approve",
         ),
     ] {
         if absent {
