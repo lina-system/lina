@@ -7,7 +7,7 @@
 //!   single `world::bonds::KINDS` table, code-only record-fact updates, no-model fallback,
 //!   active-hours `no_answer` scheduling, and atomic commit/correction/forget/delete safety.
 //! - Deferred to Moirai research & `#1954`: prompt and intensity tuning, experience-dependent
-//!   reading (`#2166`), and live conversation wiring (`serve.rs` stays `Disabled`).
+//!   reading (`#2166`), and starting the job in `serve.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 

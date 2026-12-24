@@ -234,6 +234,17 @@ impl Lived {
             .unwrap()
     }
 
+    async fn revision(&self, message: i64) -> String {
+        self.owner
+            .query_one(
+                "SELECT message_id::text || ':' || xmin::text FROM talk.messages WHERE message_id = $1",
+                &[&message],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    }
+
     async fn edit(&self, message: i64) {
         let edited = self
             .owner
@@ -591,17 +602,7 @@ async fn one_account_counts_once_and_stays_when_its_message_is_edited_and_forgot
     // The same message met in another session, a relayed copy, the agent's own note and a summary of it.
     let mut again = submission(blame, ObservationHow::Witnessed, on(208));
     again.message_id = Some(source);
-    again.source_revision = Some(
-        lived
-            .owner
-            .query_one(
-                "SELECT message_id::text || ':' || xmin::text FROM talk.messages WHERE message_id = $1",
-                &[&source],
-            )
-            .await
-            .unwrap()
-            .get(0),
-    );
+    again.source_revision = Some(lived.revision(source).await);
     let met_again = lived.apply(repeated, &again).await.unwrap();
     assert_eq!(met_again.outcome, ApplyOutcome::Duplicate);
     for o in seed
@@ -644,6 +645,8 @@ async fn one_account_counts_once_and_stays_when_its_message_is_edited_and_forgot
         lived.live(agent, correction, on(correction.day)).await;
     }
     lived.forget(source, on(250)).await;
+    // The copy cites the message as it is now, so only the forgetting can refuse it.
+    again.source_revision = Some(lived.revision(source).await);
     let late = lived.apply(repeated, &again).await.unwrap_err();
     assert!(
         matches!(&late, BondError::Store(StoreError::Postgres(e)) if e.code() == Some(&SqlState::CHECK_VIOLATION)),
