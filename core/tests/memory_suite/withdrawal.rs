@@ -447,7 +447,7 @@ async fn an_erased_digest_loses_its_quotes_and_the_next_one_has_them() {
         c,
         "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'studio room number')"
     );
-    let messages = "SELECT uid || content || native::text FROM talk.messages WHERE speaker = 'owner' ORDER BY uid";
+    let messages = "SELECT concat(uid, content, native) FROM talk.messages WHERE speaker = 'owner' ORDER BY uid";
     let before: Vec<String> = rows!(c, messages);
     let row = "SELECT turn_id, content, native FROM talk.messages WHERE content = $1";
     for (conv, changes) in [(goals_of[0], false), (goals_of[1], true)] {
