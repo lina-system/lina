@@ -263,6 +263,21 @@ test.each(["signOut", "credentialRefused"] as const)("after another tab's %s, an
   expect([kept(), localStorage.getItem(LISTS)]).toEqual(["", null]);
 });
 
+test("after another tab's sign-out, lists asked for before it are not kept, and lists asked for after it are", async () => {
+  const { scene } = await keptByOneVisit(), source = new HeldCore({ scene }), store = new Store(source, { stored: copyOf() }), gate = openGate();
+  await store.refresh(); await store.caughtUp("s.1");
+  const read = source.read.bind(source);
+  vi.spyOn(source, "read").mockImplementation((async (name: Parameters<typeof read>[0], id?: string) => { await gate.promise; return read(name, id); }) as typeof source.read);
+  const lists = store.refresh();
+  await waitFor(() => expect(source.read).toHaveBeenCalledWith("agents", undefined));
+  new Store(new HeldCore({ scene }), { stored: copyOf() }).signOut();
+  gate.open();
+  await lists;
+  expect(localStorage.getItem(LISTS)).toBeNull();
+  await store.refresh();
+  expect(localStorage.getItem(LISTS)).not.toBeNull();
+});
+
 test("a message to a goal, sent while the copy shows, stands after the copy's last message", async () => {
   const options = { now: NOW, todoList: true }, { scene } = await keptByOneVisit("#/talk/ag-1", SAID, options), source = new HeldCore({ scene, todoList: true });
   source.gate = openGate().promise;
