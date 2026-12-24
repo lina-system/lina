@@ -368,7 +368,9 @@ pub async fn read_permissions() -> Permissions {
 }
 
 async fn ask_permissions(mut cmd: Command, limit: Duration) -> Permissions {
-    cmd.args(["permissions", "status", "--json"]).env_clear();
+    // Not `permissions status`: with no daemon to ask, that opens the person's own CuaDriver.app.
+    cmd.args(["call", "check_permissions", r#"{"prompt":false}"#])
+        .env_clear();
     for var in ["HOME", "USER"] {
         if let Some(val) = env::var_os(var) {
             cmd.env(var, val);
@@ -381,6 +383,7 @@ async fn ask_permissions(mut cmd: Command, limit: Duration) -> Permissions {
         )
         .env("CUA_DRIVER_RS_TELEMETRY_ENABLED", "0")
         .env("CUA_DRIVER_CLI_TELEMETRY_CHILD", "1")
+        .env("CUA_DRIVER_RS_UPDATE_CHECK", "false")
         .env("CUA_DRIVER_HOST_BUNDLE_ID", "app.lina-os.helper");
     let Ok(out) = run_timed(cmd, limit, false).await else {
         return Permissions::default();
@@ -388,6 +391,11 @@ async fn ask_permissions(mut cmd: Command, limit: Duration) -> Permissions {
     let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(&out.stdout) else {
         return Permissions::default();
     };
+    // Any other attribution reports the grants of whichever app started that daemon.
+    let attribution = obj.get("source").and_then(|s| s.get("attribution"));
+    if attribution.is_some_and(|a| a != "driver-daemon") {
+        return Permissions::default();
+    }
     let holds = |k| obj.get(k).and_then(Value::as_bool) == Some(true);
     Permissions::new(holds("screen_recording"), holds("accessibility"))
 }
@@ -1021,10 +1029,15 @@ mod tests {
         let one = "printf '%s' '{\"accessibility\": true, \"screen_recording\": false, \"screen_recording_capturable\": true}'\n";
         let both = "printf '%s' '{\"accessibility\": true, \"screen_recording\": true}'\nexit 1\n";
         let neither = "printf '%s' '{\"accessibility\": false}'\n";
+        // Answers only the command that asks a running daemon and never opens an app.
+        let own = "[ \"$1 $2\" = 'call check_permissions' ] && printf '%s' '{\"accessibility\": true, \"source\": {\"attribution\": \"driver-daemon\"}}'\n";
+        let other_app = "printf '%s' '{\"accessibility\": true, \"screen_recording\": true, \"source\": {\"attribution\": \"host\"}}'\n";
         for (name, body, limit, expected) in [
             ("one", one, Duration::from_secs(2), json!(["accessibility"])),
             ("both", both, Duration::from_secs(2), json!(["screen_recording", "accessibility"])),
             ("neither", neither, Duration::from_secs(2), json!([])),
+            ("own", own, Duration::from_secs(2), json!(["accessibility"])),
+            ("other_app", other_app, Duration::from_secs(2), json!([])),
             ("garbage", "printf '%s' 'nope'\n", Duration::from_secs(2), json!([])),
             ("asleep", "exec sleep 30\n", Duration::from_millis(200), json!([])),
         ] {

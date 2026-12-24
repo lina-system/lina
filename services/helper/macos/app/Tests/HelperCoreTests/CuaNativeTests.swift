@@ -88,4 +88,93 @@ final class CuaNativeTests: XCTestCase {
         }
         XCTFail("kernel did not kill the modified executable page")
     }
+
+    /// The driver's own clients open with `session_begin` and `args`, which asks for a stream of tool calls.
+    /// Without the `args`, which the gate removes, they must send single calls that the gate checks one by one.
+    func testDriversOwnClientsSendSingleCallsThroughTheGate() throws {
+        let driver = try binary()
+        let home = try makeSocketHome(prefix: "cn-", privateDir: true)
+        let runtime = RuntimeDirectory(path: home + "/run")
+        // The real peer check: the client is let in by the upstream signature.
+        let gate = try CuaGate(runtime: runtime, audit: try AuditLog(directory: home + "/logs"),
+                               own: CodeIdentity(valid: true, team: "HELPER"))
+        // The helper's own launch, except that HOME is private too.
+        let inPrivateHome: @Sendable (CuaLaunch) -> CuaLaunch = { launch in
+            CuaLaunch(executable: launch.executable, arguments: launch.arguments,
+                      environment: launch.environment.merging(["HOME": home]) { _, new in new })
+        }
+        let events = Locked<[String]>([]), ready = DispatchSemaphore(value: 0)
+        let supervisor = try CuaDriverSupervisor(home: home, runtime: runtime, executable: driver.path, dependencies: CuaDependencies(
+            policy: { parsePolicy(#"{"profile":"operate"}"#) },
+            grants: { CuaGrants(accessibility: false, screenRecording: false) },
+            now: { ProcessInfo.processInfo.systemUptime }, sleep: { Thread.sleep(forTimeInterval: $0) },
+            spawn: { try CuaProcess.spawn(inPrivateHome($0)) }, verify: { try CuaProcess.verify($0) },
+            signal: { _ = kill($0, $1) }, reap: { CuaProcess.reap($0, wait: $1) },
+            socketReady: { CuaProcess.socketReady($0) }, query: { try CuaProcess.query(inPrivateHome($0)) },
+            audit: { event in
+                events.withLock { $0.append(event) }
+                if event.hasPrefix("cua-driver ready") { ready.signal() }
+            }), gate: gate)
+        defer { supervisor.shutdown() }
+        supervisor.startMonitoring()
+        guard ready.wait(timeout: .now() + 15) == .success else {
+            return XCTFail("driver not ready: \(events.withLock { $0 })")
+        }
+
+        let socket = try runtime.socket("cua.sock")
+        let call = try runClient(driver, ["call", "--socket", socket, "get_screen_size", "{}"], home: home)
+        XCTAssertTrue(call.contains("scale_factor"), call)
+        XCTAssertEqual(try gateActions(home, "cua.call:get_screen_size"), [true])
+        XCTAssertEqual(try gateActions(home, "cua.session_begin"), [true])
+        // The client checks replies against its schema, so the filtered list must still fit it.
+        let list = try runClient(driver, ["call", "--socket", socket, "list_windows", "{}"], home: home)
+        XCTAssertTrue(list.contains("\"windows\""), list)
+
+        let mcp = try runClient(driver, ["mcp", "--socket", socket], input: [
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+            #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_screen_size","arguments":{}}}"#,
+            #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_recording_state","arguments":{}}}"#,
+        ], home: home)
+        XCTAssertTrue(mcp.contains("scale_factor"), mcp)
+        XCTAssertTrue(mcp.contains("tool is not allowed"), mcp)
+        XCTAssertEqual(try gateActions(home, "cua.call:get_screen_size"), [true, true])
+        XCTAssertEqual(try gateActions(home, "cua.call:get_recording_state"), [false])
+    }
+
+    /// Runs the driver as a client and returns its output. Input and output go through files, so a client
+    /// that exits early cannot block the test or raise SIGPIPE in it.
+    private func runClient(_ driver: URL, _ arguments: [String], input: [String] = [], home: String) throws -> String {
+        let stdin = URL(fileURLWithPath: home + "/stdin"), stdout = URL(fileURLWithPath: home + "/stdout")
+        try Data(input.map { $0 + "\n" }.joined().utf8).write(to: stdin)
+        try Data().write(to: stdout)
+        let process = Process()
+        process.executableURL = driver
+        process.arguments = arguments
+        process.environment = ["HOME": home, "PATH": "/usr/bin:/bin", "TMPDIR": home, "CUA_DRIVER_EMBEDDED": "1",
+                               "CUA_DRIVER_RS_HOME": home + "/client", "CUA_DRIVER_RS_UPDATE_CHECK": "false",
+                               "CUA_DRIVER_RS_TELEMETRY_ENABLED": "0", "CUA_DRIVER_CLI_TELEMETRY_CHILD": "1"]
+        process.standardInput = try FileHandle(forReadingFrom: stdin)
+        process.standardOutput = try FileHandle(forWritingTo: stdout)
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let pid = process.processIdentifier
+        let limit = DispatchWorkItem { _ = kill(pid, SIGKILL) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 20, execute: limit)
+        process.waitUntilExit()
+        limit.cancel()
+        return try String(contentsOf: stdout, encoding: .utf8)
+    }
+
+    /// Whether the gate let each request with this audit action through, oldest first.
+    private func gateActions(_ home: String, _ action: String) throws -> [Bool] {
+        var allowed: [Bool] = []
+        for file in try FileManager.default.contentsOfDirectory(atPath: home + "/logs").sorted() {
+            for line in try Data(contentsOf: URL(fileURLWithPath: home + "/logs/" + file)).split(separator: 10) {
+                let entry = try JSONDecoder().decode([String: JSONValue].self, from: Data(line))
+                if entry["action"] == .string(action) { allowed.append(entry["ok"] == .bool(true)) }
+            }
+        }
+        return allowed
+    }
 }

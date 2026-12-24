@@ -29,7 +29,10 @@ struct CuaDependencies: Sendable {
 public final class CuaDriverSupervisor: @unchecked Sendable {
     private let queue = DispatchQueue(label: "app.lina-os.helper.cua")
     private let deps: CuaDependencies
-    private let home: String
+    private let driverHome: String
+    private let runtime: RuntimeDirectory
+    private let socket: String
+    private let gateSocket: String
     private let executable: String
     private let gate: CuaGate?
     let lease: CuaInputLease
@@ -48,13 +51,12 @@ public final class CuaDriverSupervisor: @unchecked Sendable {
     private var launches = 0
     private var lastError: String?
     private var permissions: JSONValue = .null
-    private var socket: String { home + "/run/cua-daemon.sock" }
-    private var gateSocket: String { home + "/run/cua.sock" }
 
-    public convenience init(home: String, policyPath: String, audit: AuditLog, development: Bool = false) {
+    public convenience init(configuration: Configuration, audit: AuditLog) throws {
+        let policyPath = configuration.policyPath
         let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/cua-driver").path
         let lease = CuaInputLease()
-        self.init(home: home, executable: executable, dependencies: CuaDependencies(
+        try self.init(home: configuration.home, runtime: configuration.runtime, executable: executable, dependencies: CuaDependencies(
             policy: { Policy.load(path: policyPath) },
             grants: { CuaGrants(accessibility: AXIsProcessTrusted(), screenRecording: CGPreflightScreenCaptureAccess()) },
             now: { ProcessInfo.processInfo.systemUptime }, sleep: { Thread.sleep(forTimeInterval: $0) },
@@ -64,12 +66,15 @@ public final class CuaDriverSupervisor: @unchecked Sendable {
             audit: { event in
                 do { try audit.recordCua(event) }
                 catch { Logger(subsystem: "app.lina-os.helper", category: "cua").error("cua audit write failed") }
-            }), gate: CuaGate(home: home, audit: audit, lease: lease, development: development), lease: lease)
+            }), gate: CuaGate(runtime: configuration.runtime, audit: audit, lease: lease,
+                          development: configuration.development), lease: lease)
     }
 
-    init(home: String, executable: String, dependencies: CuaDependencies, gate: CuaGate? = nil,
-         lease: CuaInputLease = CuaInputLease()) {
-        self.home = home; self.executable = executable; deps = dependencies; self.gate = gate; self.lease = lease
+    init(home: String, runtime: RuntimeDirectory, executable: String, dependencies: CuaDependencies,
+         gate: CuaGate? = nil, lease: CuaInputLease = CuaInputLease()) throws {
+        driverHome = home + "/cua-driver"; self.runtime = runtime
+        socket = try runtime.socket("cua-daemon.sock"); gateSocket = try runtime.socket("cua.sock")
+        self.executable = executable; deps = dependencies; self.gate = gate; self.lease = lease
     }
 
     public func startMonitoring() {
@@ -155,7 +160,8 @@ public final class CuaDriverSupervisor: @unchecked Sendable {
 
     private func spawn() {
         do {
-            try PrivateFiles.directory(home + "/run")
+            try PrivateFiles.directory(runtime.path)
+            try PrivateFiles.directory(driverHome)
             ownsFiles = true
             cleanup()
             let child = try deps.spawn(launch(["serve", "--embedded", "--socket", socket, "--no-permissions-gate",
@@ -177,9 +183,12 @@ public final class CuaDriverSupervisor: @unchecked Sendable {
         let inherited = ProcessInfo.processInfo.environment
         var environment = ["HOME": FileManager.default.homeDirectoryForCurrentUser.path, "USER": NSUserName(),
             "PATH": "/usr/bin:/bin", "TMPDIR": inherited["TMPDIR"] ?? NSTemporaryDirectory(),
-            "CUA_DRIVER_EMBEDDED": "1", "CUA_DRIVER_HOST_BUNDLE_ID": "app.lina-os.helper", "CUA_DRIVER_RS_TELEMETRY_ENABLED": "0"]
+            // Embedded: the daemon stays this process's child, so macOS charges the helper's own grants.
+            "CUA_DRIVER_EMBEDDED": "1", "CUA_DRIVER_HOST_BUNDLE_ID": "app.lina-os.helper",
+            "CUA_DRIVER_RS_HOME": driverHome, "CUA_DRIVER_DISABLE_UNRESTRICTED": "1",
+            "CUA_DRIVER_RS_UPDATE_CHECK": "false", "CUA_DRIVER_RS_TELEMETRY_ENABLED": "0"]
         if !daemon {
-            // v0.38.0 otherwise self-execs finite commands even with telemetry disabled.
+            // cua-driver otherwise self-execs finite commands even with telemetry disabled.
             // Skip that unchecked second exec for our verified, short-lived CLI queries.
             environment["CUA_DRIVER_CLI_TELEMETRY_CHILD"] = "1"
         }

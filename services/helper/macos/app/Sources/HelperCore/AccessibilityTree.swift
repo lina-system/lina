@@ -114,20 +114,24 @@ struct AXCalls: Sendable {
 struct SystemAccessibilityElement: AccessibilityElement {
     let element: AXUIElement
     var calls = AXCalls()
-    static func running(_ app: String, context: ActionContext) throws -> RunningApp {
+    static func running(_ app: String, apps: AppLookup, context: ActionContext) throws -> RunningApp {
         let completion = ActionCompletion<RunningApp>()
         DispatchQueue.main.async {
             do {
                 try context.checkDeadline()
-                let running = app == "frontmost" ? NSWorkspace.shared.frontmostApplication : NSRunningApplication.runningApplications(withBundleIdentifier: app).first
-                guard let running, !running.isTerminated else { throw HelperError(.targetNotFound, "application not running") }
-                completion.finish(.success(RunningApp(pid: running.processIdentifier, bundleID: running.bundleIdentifier, name: running.localizedName)))
+                let pid = app == "frontmost" ? apps.frontmost()
+                    : NSRunningApplication.runningApplications(withBundleIdentifier: app).first(where: { !$0.isTerminated })?.processIdentifier
+                guard let pid else { throw HelperError(.targetNotFound, "application not running") }
+                completion.finish(.success(RunningApp(pid: pid, bundleID: apps.bundleID(pid),
+                                                      name: NSRunningApplication(processIdentifier: pid)?.localizedName)))
             } catch { completion.finish(.failure((error as? HelperError) ?? HelperError(.internalError, "application lookup failed"))) }
         }
         return try completion.wait(context)
     }
-    static func application(_ app: String, context: ActionContext) throws -> SystemAccessibilityElement {
-        application(try running(app, context: context), context: context)
+    static func application(_ app: String, apps: AppLookup, context: ActionContext) throws -> SystemAccessibilityElement {
+        let found = try running(app, apps: apps, context: context)
+        try ExcludedApps.check(found.bundleID)
+        return application(found, context: context)
     }
     static func application(_ app: RunningApp, context: ActionContext) -> SystemAccessibilityElement {
         let root = AXUIElementCreateApplication(app.pid)
