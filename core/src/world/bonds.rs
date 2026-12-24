@@ -884,7 +884,7 @@ pub fn validate_phrase(phrase: &str) -> Result<String, BondError> {
 /// Checks that a slip sentence stands in `persona` as a sentence, a line or the text after a label, copied exactly, and
 /// that the store takes it. Its closing mark may be left out. It cannot tell a sentence end from the dot of "e.g.".
 pub fn validate_slip_sentence(persona: &str, slip: &str) -> bool {
-    const CLOSING: [char; 5] = ['.', '!', '?', '…', '。'];
+    const CLOSING: [char; 7] = ['.', '!', '?', '…', '。', '！', '？'];
     let needle = slip.trim();
     if needle.is_empty()
         || needle.chars().count() > SLIP_SENTENCE_MAX
@@ -892,9 +892,7 @@ pub fn validate_slip_sentence(persona: &str, slip: &str) -> bool {
     {
         return false;
     }
-    // What stands between words inside one sentence; any other mark, a list marker for one, may separate two.
-    let inside =
-        |c: char| (c.is_whitespace() && c != '\n') || matches!(c, ',' | ';' | '-' | '\'' | '’');
+    let parts = |c: char| matches!(c, '\n' | '•') || CLOSING.contains(&c);
     let closed = needle
         .trim_end_matches(|c: char| !c.is_alphanumeric() && !CLOSING.contains(&c))
         .ends_with(CLOSING);
@@ -903,13 +901,17 @@ pub fn validate_slip_sentence(persona: &str, slip: &str) -> bool {
         let lead = &before[before
             .trim_end_matches(|c: char| !c.is_alphanumeric())
             .len()..];
-        let starts = lead.len() == before.len() || lead.contains(|c: char| !inside(c));
+        let line = before[..before.len() - lead.len()].rsplit('\n').next();
+        let numbered = lead.starts_with(')')
+            && line.is_some_and(|l| l.trim().chars().all(|c| c.is_ascii_digit()));
+        let starts =
+            lead.len() == before.len() || numbered || lead.contains(|c| c == ':' || parts(c));
         let rest = after.trim_start_matches(|c: char| !c.is_alphanumeric());
         let tail = &after[..after.len() - rest.len()];
         let ends = if closed {
             !after.starts_with(|c: char| c.is_ascii_digit())
         } else {
-            rest.is_empty() || tail.contains(|c: char| c == '\n' || CLOSING.contains(&c))
+            rest.is_empty() || tail.contains(parts)
         };
         starts && ends
     })
@@ -1619,6 +1621,11 @@ mod tests {
             ("• 속상하면 말이 짧아진다.", "속상하면 말이 짧아진다."),
             ("1) Goes quiet when hurt.", "Goes quiet when hurt."),
             ("## Goes quiet when hurt", "Goes quiet when hurt"),
+            ("Calm.\n2) Goes quiet when hurt.", "Goes quiet when hurt."),
+            (
+                "• Calm • Goes quiet when hurt • Likes tea",
+                "Goes quiet when hurt",
+            ),
             (
                 "차분하다. 속상하면 말끝을 흐린다… 그러다 일한다.",
                 "속상하면 말끝을 흐린다…",
@@ -1659,6 +1666,14 @@ mod tests {
             ("속상하면 말이 짧아진다.", "말이 짧아진다."),
             ("When hurt, she is brief.", "she is brief."),
             ("She waits 1.5 hours when hurt.", "She waits 1."),
+            (
+                "속상하면 \"괜찮아\"라고 말하고 일한다.",
+                "라고 말하고 일한다.",
+            ),
+            ("속상하면 (피곤할 때도) 말이 짧아진다.", "말이 짧아진다."),
+            ("When hurt (or tired) she goes quiet.", "she goes quiet."),
+            ("When hurt — or tired — she goes quiet.", "she goes quiet."),
+            ("When hurt/tired she goes quiet.", "tired she goes quiet."),
         ] {
             assert!(!validate_slip_sentence(persona, part), "{part}");
         }

@@ -13,7 +13,7 @@
 --     ALTER TABLE world.bond_events DROP COLUMN strength_raised; DROP FUNCTION world.bond_moods_start_stronger();
 --     ALTER TABLE world.agents DROP COLUMN minds_unanswered_first, DROP COLUMN moods_start_stronger;
 --     ALTER TABLE world.bond_kinds ADD COLUMN recovery_pace_days integer NOT NULL DEFAULT 7 CHECK (recovery_pace_days > 0),
---     then set the values 0358 lists.
+--     set the values 0358 lists, then ALTER COLUMN recovery_pace_days DROP DEFAULT.
 
 ALTER TABLE world.agents
     ADD COLUMN minds_unanswered_first boolean NOT NULL DEFAULT false,
