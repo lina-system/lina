@@ -5,7 +5,7 @@
 
 use serde_json::json;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 use uuid::Uuid;
 
 use super::{Opener, Said, Turn, queue, words};
@@ -35,6 +35,31 @@ pub(super) async fn defer(tx: &Transaction<'_>, turn: &Turn) -> Result<(), Store
         &[&turn.message, &turn.conversation, &turn.id],
     )
     .await?;
+    Ok(())
+}
+
+/// Marks, with the `carried` that `STOPPED` writes too, the core's messages in the turns a stop `$3` seconds ago reached
+/// before they began: those of conversation `$2`, or of every conversation of the agent. The person's own words are
+/// marked when their turn settles.
+const STOP_QUEUED: &str = "UPDATE talk.messages AS m
+     SET native = coalesce(m.native, '{}'::jsonb) || jsonb_build_object('carried', m.turn_id)
+     FROM talk.turns AS t
+     WHERE t.turn_id = m.turn_id AND t.agent_id = $1 AND t.state = 'queued'
+       AND m.role = 'user' AND m.speaker IS DISTINCT FROM 'owner'
+       AND t.created_at <= statement_timestamp() - make_interval(secs => $3)
+       AND ($2::uuid IS NULL OR t.conversation_id = $2)";
+
+/// Records a stop for the turns still queued behind the reply it ends, so `talk.recover_turns()` does not bring them
+/// back when the core dies before they settle. They stay queued: the core that runs settles them as it does any stop.
+pub(crate) async fn stop_queued(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Option<Uuid>,
+    stopped: Instant,
+) -> Result<(), StoreError> {
+    let ago = stopped.elapsed().as_secs_f64();
+    tx.execute(STOP_QUEUED, &[&agent.as_str(), &conversation, &ago])
+        .await?;
     Ok(())
 }
 
