@@ -309,6 +309,8 @@ struct Holding {
 }
 
 struct Runner {
+    /// Until when the node takes no run, because a disk was full.
+    no_room: Arc<Mutex<Option<std::time::Instant>>>,
     check: Option<forge_check::Active>,
     pressure: pressure::Monitor,
     policy: Option<capacity::Policy>,
@@ -528,6 +530,13 @@ fn try_lock(file: &File) -> io::Result<bool> {
 }
 
 impl Runner {
+    /// Whether an unresolved run, or a disk that was full a short time ago, keeps the node from taking another.
+    fn takes_no_run(&self) -> bool {
+        let no_room = *self.no_room.lock().unwrap_or_else(PoisonError::into_inner);
+        no_room.is_some_and(|until| std::time::Instant::now() < until)
+            || has_blocking_reclaim_hold(&self.reclaiming_holds)
+    }
+
     fn standing(&self) -> (Vec<&'static str>, Vec<Failing>) {
         (
             self.tools
@@ -788,6 +797,7 @@ impl Runner {
         let reclaiming_holds = Arc::clone(&self.reclaiming_holds);
         let pending_reclaims = Arc::clone(&self.pending_reclaims);
         let sweep_gate = Arc::clone(&self.sweep_gate);
+        let no_room = Arc::clone(&self.no_room);
         let claim_generation = given.claim_generation;
         {
             // Serialize run registration with any in-flight sweep so newly started runs cannot be
@@ -819,6 +829,7 @@ impl Runner {
                 let _ = before.await;
             }
             let ties = drive::Ties {
+                no_room: &no_room,
                 warm: warm.as_ref(),
                 accepted: &accepted,
                 led: &led,
@@ -1038,7 +1049,7 @@ impl PollDriver for Runner {
                 }
             })
             .into();
-            if has_blocking_reclaim_hold(&self.reclaiming_holds) {
+            if self.takes_no_run() {
                 if let Some(live) = &mut self.live {
                     live.pressure = Pressure::Backpressure;
                     live.avail_cpus = 0.0;
@@ -1050,7 +1061,7 @@ impl PollDriver for Runner {
                 l.pressure == Pressure::Ok && (l.avail_cpus > 0.0 || !self.facts.gpus.is_empty())
             }));
         }
-        if has_blocking_reclaim_hold(&self.reclaiming_holds) {
+        if self.takes_no_run() {
             return 0;
         }
         let reclaiming_gpus: Vec<Option<u32>> = self
@@ -1732,6 +1743,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         state.capacity,
     )?;
     let runner = Runner {
+        no_room: Arc::default(),
         pressure: pressure::Monitor::default(),
         folder: folder_path,
         policy: state.capacity,
@@ -2317,6 +2329,7 @@ mod tests {
         let (reported, _) = mpsc::unbounded_channel();
         let (tool_notes, _) = mpsc::unbounded_channel();
         let mut runner = Runner {
+            no_room: Arc::default(),
             pressure: pressure::Monitor::default(),
             folder: dir.path().to_owned(),
             policy: None,
@@ -2367,5 +2380,12 @@ mod tests {
         assert!(stopped.try_recv().is_ok());
         assert_eq!((wait, epoch), (Duration::ZERO, None));
         serving.abort();
+
+        assert_eq!(runner.available_room().await, 1);
+        let now = std::time::Instant::now();
+        *runner.no_room.lock().unwrap() = Some(now + Duration::from_secs(60));
+        assert_eq!(runner.available_room().await, 0, "a node whose disk was full takes the run again");
+        *runner.no_room.lock().unwrap() = Some(now);
+        assert_eq!(runner.available_room().await, 1, "the node never takes a run again");
     }
 }

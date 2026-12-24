@@ -30,12 +30,10 @@ impl Drop for Seal {
     fn drop(&mut self) {
         // A git that was killed just now can still finish a write, and a folder that is not empty stays.
         for _ in 0..20 {
-            match fs::remove_dir_all(&self.dir) {
-                Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                _ => break,
+            if fs::remove_dir_all(&self.dir).is_ok() || !self.dir.exists() {
+                break;
             }
+            thread::sleep(Duration::from_millis(10));
         }
     }
 }

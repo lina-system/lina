@@ -275,6 +275,11 @@ impl Dir {
         at::unlinkat(&self.0, name, AtFlags::empty()).map_err(Into::into)
     }
 
+    /// Removes a file or a link, never what a link leads to, and no folder.
+    pub fn unlink(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
+        Ok(at::unlinkat(&self.0, name.as_ref(), AtFlags::empty())?)
+    }
+
     pub fn remove_empty_dir(&self, name: &OsStr) -> io::Result<()> {
         at::unlinkat(&self.0, name, AtFlags::REMOVEDIR).map_err(Into::into)
     }
@@ -612,8 +617,13 @@ impl Folder {
         gate.lock()?;
         let _gate = disk::UnlockOnDrop(gate);
         let root = folder.join("tasks").join(task.to_string());
-        // A run on the host may write all of `tasks`, so a link can lie here. It is not followed.
-        Dir::open(&folder.join("tasks"), "")?.sub(task.to_string())?;
+        // A run on the host may write all of `tasks`, so a link can lie here. It goes, and what it leads to stays.
+        let tasks = Dir::open(&folder.join("tasks"), "")?;
+        let replaced = root.is_symlink();
+        if replaced {
+            tasks.unlink(task.to_string())?;
+        }
+        tasks.sub(task.to_string())?;
         let log = OpenOptions::new()
             .create(true)
             .append(true)
@@ -623,6 +633,12 @@ impl Folder {
         // A prior drive may need the disk gate for fetch before releasing its log.
         if !crate::try_lock(&lock)? {
             return Ok(Err(lock));
+        }
+        if replaced {
+            note(
+                &log,
+                "the task folder was a link; the link is removed and the run starts in a new folder",
+            );
         }
         Ok(Ok(Self {
             node: folder.to_owned(),
@@ -643,9 +659,11 @@ impl Folder {
 
     pub async fn checkout(&self, given: &Given) -> Result<(bool, Option<Checkout>), SetUp> {
         if self.work.is_symlink() {
-            return Err(
-                io::Error::other("the work folder is a link; the run does not start").into(),
+            note(
+                &self.log,
+                "the work folder was a link; the link is removed and the run starts in a new folder",
             );
+            Dir::open(&self.root, "")?.unlink("work")?;
         }
         let mut continued = self.work.exists();
         let checkout = match &given.repo {
@@ -1302,7 +1320,7 @@ exec "$REAL_GIT" "$@"
     }
 
     #[tokio::test]
-    async fn a_run_does_not_start_in_a_work_folder_that_is_a_link() {
+    async fn a_run_starts_in_a_new_folder_when_its_work_folder_is_a_link() {
         let temp = TempDir::new("work-link");
         let given: Given = serde_json::from_value(serde_json::json!({
             "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(),
@@ -1315,7 +1333,9 @@ exec "$REAL_GIT" "$@"
         let other = temp.path().join("other");
         fs::create_dir(&other).unwrap();
         symlink(&other, &folder.work).unwrap();
-        assert!(folder.checkout(&given).await.is_err(), "the run starts where the link leads");
+        assert!(!folder.checkout(&given).await.unwrap().0, "the run goes on where the link leads");
+        assert!(!folder.work.is_symlink() && folder.work.is_dir());
+        assert!(other.is_dir(), "what the link leads to is gone");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1359,13 +1379,14 @@ exec "$REAL_GIT" "$@"
     }
 
     #[test]
-    fn a_task_folder_that_is_a_link_is_not_opened() {
+    fn a_task_folder_that_is_a_link_gives_way_to_a_new_one() {
         let temp = TempDir::new("task-link");
         let (node, other, task) = (temp.path().join("node"), temp.path().join("other"), Uuid::new_v4());
         fs::create_dir_all(node.join("tasks")).unwrap();
         fs::create_dir(&other).unwrap();
         symlink(&other, node.join("tasks").join(task.to_string())).unwrap();
-        assert!(Folder::open(&node, task).is_err(), "the task folder is the one the link leads to");
+        let folder = Folder::open(&node, task).unwrap();
+        assert!(!folder.root.is_symlink(), "the task folder is the one the link leads to");
         assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
     }
 
