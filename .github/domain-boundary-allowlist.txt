@@ -142,15 +142,13 @@ core/src/adapters/tools/goal_set.rs read goals.goals 2
 core/src/adapters/tools/goal_set.rs read goals.runs 2
 core/src/adapters/tools/goal_set.rs read goals.tasks 2
 core/src/adapters/tools/goal_tell.rs read goals.goals 2
-core/src/adapters/tools/open.rs call memory.line_channel_refs
 core/src/adapters/tools/open.rs call memory.open_channel_message
 core/src/adapters/tools/open.rs call memory.read_span
 core/src/adapters/tools/open.rs call memory.span_readable
 core/src/adapters/tools/open.rs read goals.decisions
 core/src/adapters/tools/open.rs read goals.goals 2
 core/src/adapters/tools/open.rs read goals.todos
-core/src/adapters/tools/open.rs read memory.line_sources
-core/src/adapters/tools/open.rs read memory.lines 2
+core/src/adapters/tools/open.rs read memory.lines
 core/src/adapters/tools/open.rs read memory.pages
 core/src/adapters/tools/open.rs read memory.sources
 core/src/adapters/tools/open.rs read memory.spans
@@ -220,10 +218,10 @@ storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.index read t
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.line_readable read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.put_vector read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.record_standing_rule read talk.messages
-storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.search read goals.decisions
-storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.search read goals.goals
-storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.search read goals.todos
-storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.search read talk.messages
+storage/postgres/migrations/0411_open_and_search.sql:memory.search read goals.decisions
+storage/postgres/migrations/0411_open_and_search.sql:memory.search read goals.goals
+storage/postgres/migrations/0411_open_and_search.sql:memory.search read goals.todos
+storage/postgres/migrations/0411_open_and_search.sql:memory.search read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.shared_line_forgotten read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.span_readable read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.write_line read talk.messages
