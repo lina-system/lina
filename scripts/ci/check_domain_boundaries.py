@@ -68,10 +68,11 @@ from domain_sql_tokens import sql_tokens
 ARROWS = {
     "talk": {"goals", "memory", "world", "permissions", "channels"},
     "goals": {"memory", "world", "permissions"},
-    "memory": {"permissions", "channels"},
+    "memory": {"permissions", "channels", "capture"},
     "world": {"permissions"},
     "permissions": set(),
     "channels": {"talk", "memory", "permissions"},  # Only to start forgetting in talk and memory.
+    "capture": {"memory", "permissions"},  # In memory only to start a withdrawal.
 }
 NODE_API = ("goals::contract", "nodes", "wire", "http_client", "large_files",
             "permissions::keep::remote::Inventory", "permissions::keep::remote::Retention",

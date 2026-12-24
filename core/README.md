@@ -6,7 +6,7 @@ Central Rust server (`lina-core`) owning owner and agent identities, access gran
 
 ## Ownership and boundaries
 
-- Domain modules live under `src/`: `talk`, `goals`, `memory`, `world`, `permissions`, and `channels`. Internal support layers live under `src/platform/`, `src/adapters/`, `src/application/`, and `src/cli/` (binary-only subcommands), with crate-root re-exports in `src/lib.rs`.
+- Domain modules live under `src/`: `talk`, `goals`, `memory`, `world`, `permissions`, `channels`, and the placeholder `capture`. Internal support layers live under `src/platform/`, `src/adapters/`, `src/application/`, and `src/cli/` (binary-only subcommands), with crate-root re-exports in `src/lib.rs`.
 - Domain import and SQL ownership rules are checked by `scripts/ci/check_domain_boundaries.py` with `.github/domain-boundary-allowlist.txt`.
 - One-shot, tool-free model judgments stay under `src/platform/models/judge/` and `src/platform/models/model/` (`scripts/ci/check_core_calls.py`).
 - Node (`lina-node`) and Telegram bridge (`lina-telegram`) live as separate crates under `services/node/` and `services/telegram/`.
