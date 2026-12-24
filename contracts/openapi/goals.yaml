@@ -33,9 +33,10 @@ paths:
       responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '304': {}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
     post:
       operationId: addItem
+      description: 'Adds a to-do of the person, or keeps an item of an external tracker as one (lina#1138). With a `once_key` the agent already holds, whatever the state of its to-do, no second one is made: a higher `external_revision` replaces the text, `due`, `external_ref`, `external_state`, `milestone` and `labels` with what this request says, a field left out being empty, and any other request changes nothing. Both answer 200 with the to-do as it is. Name `agent` in every import: a key belongs to one agent, and without a name that is the default agent at that time. A `once_key` is stored and returned as sent, so put no secret in it. A due day moved in LINA stays, and so does an end by the person. The to-do ends when `external_state` turns `closed` and opens again when it turns `open`; a to-do with evidence is left to the person. 400 `invalid_external` for a value out of bounds or an `external_revision` without a `once_key`.'
       parameters: [{$ref: '#/components/parameters/Client'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewItem'}}}}
-      responses: {'201': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '201': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/check:
     post:
       operationId: checkItems
@@ -97,7 +98,7 @@ paths:
   /goals/items/{id}/answer:
     post:
       operationId: answerItem
-      description: "An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`."
+      description: "An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. Only an owner device can answer one: any other caller gets 403 `not_owner_device`."
       parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/Client'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Answer'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
@@ -121,8 +122,9 @@ paths:
   /goals/items/{id}/reopen:
     post:
       operationId: reopenItem
+      description: 'Opens an ended to-do again and takes its answer back. Reopening an approval card, or a question that names an act, also takes back a yes that was not used yet, so only an owner device may do it (403 not_owner_device).'
       parameters: [{$ref: '#/components/parameters/Id'}]
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/undo:
     post:
       operationId: undoGoalDone
@@ -135,6 +137,13 @@ paths:
       description: 'The person takes a code task''s branch over (lina#600): its live run is cancelled, and while the person holds the branch no run is queued for the task and no run may push to it. Every take-over gives the person a new branch name, so no earlier run can write to it. 409 branch_not_held when the task has no repository, is not planned, or the person holds it already.'
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/items/{id}/forge-issue:
+    post:
+      operationId: numberForgeIssue
+      description: 'Owner device only. Gives a code task its issue number in its Forge repository, or keeps the one it has: a task keeps one number through retries, other branches and a change of agent, and a number is never given out again. The task''s first pull request numbers it too. A field left out stays as it is and an empty one is cleared. 409 `not_on_forge` when the task''s repository is not an area repository of the Forge.'
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      requestBody: {required: false, content: {application/json: {schema: {$ref: '#/components/schemas/ForgeIssueEdit'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}, '502': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/hand-back:
     post:
       operationId: handBackBranch
@@ -596,7 +605,21 @@ components:
         versions: {type: array, items: {$ref: '#/components/schemas/ReportVersion'}}
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
     Items: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Item'}}}}
-    NewItem: {type: object, additionalProperties: false, required: [text], properties: {agent: {type: string}, text: {type: string}, due: {type: string, format: date, nullable: true}}}
+    NewItem: {type: object, additionalProperties: false, required: [text], properties: {agent: {type: string}, text: {type: string}, due: {type: string, format: date, nullable: true}, once_key: {type: string, minLength: 1, maxLength: 512, nullable: true, description: 'Names the item among the ones its agent keeps. Build it from the connection, the tracker and the id of the object there, not from its title or number. It is never read as anything else.'}, external_ref: {type: string, maxLength: 2048, nullable: true, description: The address of the item in its tracker or its key there.}, external_state: {type: string, nullable: true, enum: [open, closed, null]}, external_revision: {type: integer, format: int64, nullable: true, description: 'Orders the deliveries of one item, such as the time of its last change. For a source that does not order them, read the item there first and send the time of that read.'}, milestone: {type: string, maxLength: 256, nullable: true}, labels: {type: array, maxItems: 100, nullable: true, items: {type: string, minLength: 1, maxLength: 256}}}}
+    ForgeIssueEdit: {type: object, additionalProperties: false, properties: {external_ref: {type: string, maxLength: 2048, nullable: true, description: 'Where the earlier history of the work is, such as an issue of another tracker. It is a link only: the state there never changes this issue.'}, milestone: {type: string, maxLength: 256, nullable: true}, labels: {type: array, maxItems: 100, nullable: true, items: {type: string, minLength: 1, maxLength: 256}}}}
+    ForgeIssue:
+      type: object
+      additionalProperties: false
+      required: [repo, number, state, external_ref, milestone, labels, relationships]
+      description: 'The issue of a code task in its Forge repository (lina#1138). The number belongs to the repository and is not the task''s number in its goal. The state is the task''s own: open while it is planned.'
+      properties:
+        repo: {type: string}
+        number: {type: integer, minimum: 1}
+        state: {type: string, enum: [open, closed]}
+        external_ref: {type: string, nullable: true}
+        milestone: {type: string, nullable: true}
+        labels: {type: array, items: {type: string}}
+        relationships: {type: array, description: The numbered tasks of the goal that this one comes after or replaces., items: {type: object, additionalProperties: false, required: [kind, task, repo, number], properties: {kind: {type: string, enum: [after, replaces]}, task: {type: string, format: uuid}, repo: {type: string}, number: {type: integer}}}}
     NewShellRun:
       type: object
       additionalProperties: false
@@ -865,7 +888,7 @@ components:
         task_id: {type: string, format: uuid, nullable: true}
         conversation_id: {type: string, format: uuid, nullable: true}
         due: {type: string, format: date, nullable: true}
-        task: {type: object, additionalProperties: false, required: [n, purpose, done_when, after, branch_holder, owner_branch, runs], properties: {n: {type: integer}, purpose: {type: string, nullable: true}, done_when: {type: string}, after: {type: array, items: {type: integer}}, branch_holder: {type: string, enum: [run, owner]}, owner_branch: {$ref: '#/components/schemas/OwnerBranch'}, delivery_check: {description: 'Latest live delivery-time check for a mutable URL task marked at_delivery; null when absent or not applicable.', nullable: true, oneOf: [{$ref: '#/components/schemas/DeliveryCheck'}, {enum: [null]}]}, deadline: {$ref: '#/components/schemas/TaskDeadline', description: 'Optional operational deadline binding and follow-up reminder state; omitted when unbound.'}, runs: {type: array, items: {$ref: '#/components/schemas/Run'}}}}
+        task: {type: object, additionalProperties: false, required: [n, purpose, done_when, after, branch_holder, owner_branch, runs], properties: {n: {type: integer}, purpose: {type: string, nullable: true}, done_when: {type: string}, after: {type: array, items: {type: integer}}, branch_holder: {type: string, enum: [run, owner]}, owner_branch: {$ref: '#/components/schemas/OwnerBranch'}, delivery_check: {description: 'Latest live delivery-time check for a mutable URL task marked at_delivery; null when absent or not applicable.', nullable: true, oneOf: [{$ref: '#/components/schemas/DeliveryCheck'}, {enum: [null]}]}, forge_issue: {description: 'Null when the task has no issue number on the Forge.', nullable: true, oneOf: [{$ref: '#/components/schemas/ForgeIssue'}, {enum: [null]}]}, deadline: {$ref: '#/components/schemas/TaskDeadline', description: 'Optional operational deadline binding and follow-up reminder state; omitted when unbound.'}, runs: {type: array, items: {$ref: '#/components/schemas/Run'}}}}
     TodoItem:
       type: object
       additionalProperties: false
@@ -922,6 +945,12 @@ components:
             endable: {type: boolean}
             assignedAgent: {type: string, nullable: true}
             prepared: {nullable: true, oneOf: [{$ref: '#/components/schemas/Prepared'}, {enum: [null]}]}
+            once_key: {type: string, description: 'The `once_key` the item was imported with. This and the next five fields are absent when the item has none.'}
+            external_ref: {type: string, description: 'The address of the item in its tracker or its key there, as the source gave it. Link it only when it is an http or https address.'}
+            external_state: {type: string, enum: [open, closed], description: 'The status in the tracker. It says nothing of a goal, a task or an approval here, and differs from the state of the to-do when the person ended it or opened it again.'}
+            external_revision: {type: integer, format: int64}
+            milestone: {type: string}
+            labels: {type: array, items: {type: string}}
             decision: {type: integer, format: int64}
             approval: {type: object, additionalProperties: false, required: [target, words], properties: {action: {type: string}, target: {type: string}, revision: {type: string}, decision: {type: object, additionalProperties: false, required: [id, kind, choice], properties: {id: {type: integer, format: int64}, kind: {type: string}, choice: {type: string}}}, code: {type: string}, data: {type: object, additionalProperties: true}, words: {$ref: '#/components/schemas/ApprovalWords'}}}
     # What the agent assigned to a to-do prepared for the person (lina#60). `results` is where the file is: on the Desk once
@@ -1175,7 +1204,7 @@ components:
     DeskTree: {type: object, additionalProperties: false, required: [areas, inbox], properties: {areas: {type: array, items: {$ref: '#/components/schemas/DeskArea'}}, inbox: {$ref: '#/components/schemas/DeskRepo'}, brain: {$ref: '#/components/schemas/DeskRepo'}}}
     DeskVersion: {type: object, additionalProperties: false, required: [commit, at, author, message], properties: {commit: {type: string}, at: {type: integer}, author: {$ref: '#/components/schemas/DeskAuthor'}, message: {type: string}}}
     CommitId: {type: string, pattern: '^[0-9a-f]{40}([0-9a-f]{24})?$', description: 'A full commit id, never an abbreviation.'}
-    PullRequest: {type: object, additionalProperties: false, required: [id, repo, branch, base, head, opened_at, runs, checks, changed_tests, reviews, merges, decisions], description: 'The head is the newest head the pull request has had. Judge one run only by the checks and reviews whose run is that run: they name the head the run pushed.', properties: {id: {type: string, format: uuid}, repo: {type: string}, branch: {type: string}, base: {type: string}, head: {$ref: '#/components/schemas/CommitId'}, opened_at: {type: integer}, runs: {type: array, items: {$ref: '#/components/schemas/PullRequestRun'}}, checks: {type: array, items: {$ref: '#/components/schemas/PullRequestCheck'}}, changed_tests: {type: array, items: {$ref: '#/components/schemas/PullRequestChangedTest'}}, reviews: {type: array, items: {$ref: '#/components/schemas/PullRequestReview'}}, merges: {type: array, items: {$ref: '#/components/schemas/PullRequestMerge'}}, decisions: {type: array, items: {$ref: '#/components/schemas/ForgeDecision'}}}}
+    PullRequest: {type: object, additionalProperties: false, required: [id, repo, branch, base, head, opened_at, issue, runs, checks, changed_tests, reviews, merges, decisions], description: 'The head is the newest head the pull request has had. Judge one run only by the checks and reviews whose run is that run: they name the head the run pushed.', properties: {id: {type: string, format: uuid}, repo: {type: string}, branch: {type: string}, base: {type: string}, head: {$ref: '#/components/schemas/CommitId'}, opened_at: {type: integer}, issue: {type: object, additionalProperties: false, required: [task, number], description: 'The task that owns the pull request and its issue number in the repository. Every pull request of a task names the same one.', properties: {task: {type: string, format: uuid}, number: {type: integer}}}, runs: {type: array, items: {$ref: '#/components/schemas/PullRequestRun'}}, checks: {type: array, items: {$ref: '#/components/schemas/PullRequestCheck'}}, changed_tests: {type: array, items: {$ref: '#/components/schemas/PullRequestChangedTest'}}, reviews: {type: array, items: {$ref: '#/components/schemas/PullRequestReview'}}, merges: {type: array, items: {$ref: '#/components/schemas/PullRequestMerge'}}, decisions: {type: array, items: {$ref: '#/components/schemas/ForgeDecision'}}}}
     PullRequestChangedTest:
       type: object
       additionalProperties: false

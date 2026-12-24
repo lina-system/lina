@@ -6,7 +6,8 @@ import { nowSeconds, type Source, type WriteResult } from "./source";
 import type { StoredCopy, StoredRoute, StoredSnapshot } from "./stored";
 
 type Status = "pending" | "ok" | "missing" | "failed";
-interface Entry { data?: unknown; receivedAt?: number; status: Status; }
+/** `asked` is the place in the order of reads of the one that gave this answer. */
+interface Entry { data?: unknown; receivedAt?: number; status: Status; asked?: number; }
 export type Want = readonly (readonly [RouteName, string?])[];
 export type LiveState = "connecting" | "open" | "down";
 export const LIST_ROUTES: Want = [["items"], ["items", finalItems()], ["agents"]];
@@ -31,7 +32,7 @@ export function nextPaint(): Promise<void> {
 }
 
 export class Store {
-  version = 0; refreshes = 0; lastOk: number | null = null; offline = false; live: LiveState = "connecting";
+  version = 0; refreshes = 0; lastOk: number | null = null; offline = false; live: LiveState = "connecting"; connections = 0; writing = 0;
   boardFailed = false; denied = false; catchingUp = false;
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<() => void>();
@@ -51,6 +52,7 @@ export class Store {
   private readonly reportEvents = new Map<string, number>();
   private reportResyncs = 0; private talkResyncs = 0; private talkTails = 0;
   private reading: Promise<void> = Promise.resolve();
+  private asked = 0;
 
   constructor(readonly source: Source, options: StoreOptions = {}) {
     this.afterPaint = options.afterPaint ?? (() => Promise.resolve());
@@ -78,7 +80,8 @@ export class Store {
     for (const [name, id] of this.lists()) if (this.entries.get(this.key(name, id))?.data === undefined) return;
     const routes: Record<string, StoredRoute> = {};
     for (const [name, id] of [...this.lists(), ["notices"] as const, ...SLOW_ROUTES, ...this.wanted]) {
-      if (name === "settings" || name === "settingsHistory" || name === "modelUses" || name === "agentUsage" || name === "connections") continue;
+      // A kept `status` would name the version of a core that may have been updated since.
+      if (name === "status" || name === "settings" || name === "settingsHistory" || name === "modelUses" || name === "agentUsage" || name === "connections") continue;
       const key = this.key(name, id), entry = this.entries.get(key);
       if (entry?.data !== undefined) routes[key] = { data: entry.data, receivedAt: entry.receivedAt };
     }
@@ -96,15 +99,17 @@ export class Store {
 
   private async load(name: RouteName, id?: string): Promise<boolean> {
     if (WORK_ONLY && AGENT_OPS_ROUTES.has(name)) return false;
-    const key = this.key(name, id), result = await this.source.read(name, id), before = this.entries.get(key);
+    const key = this.key(name, id), asked = ++this.asked, result = await this.source.read(name, id), before = this.entries.get(key);
     if (result.kind === "data" || result.kind === "unchanged") { this.refused = false; this.setDenied(false); }
     else if (result.kind === "failed" && result.denied) this.credentialRefused();
     if (name === "items" && id === undefined) {
       this.offline = result.kind === "failed" && result.offline; this.boardFailed = result.kind === "failed";
       if (result.kind === "data" || result.kind === "unchanged") this.lastOk = result.at;
     }
+    // `readCore` runs beside the queue, so an answer to an older read can arrive last.
+    if (name === "status" && (before?.asked ?? 0) > asked) return false;
     switch (result.kind) {
-      case "data": this.entries.set(key, { data: result.data, receivedAt: result.at, status: "ok" }); return true;
+      case "data": this.entries.set(key, { data: result.data, receivedAt: result.at, status: "ok", asked }); return true;
       case "unchanged":
         if (before?.status === "ok") return false;
         this.entries.set(key, { ...before, status: before?.data === undefined ? "pending" : "ok" });
@@ -136,7 +141,11 @@ export class Store {
   credentialTaken(): void { this.setDenied(false); }
   replaceToken(): void { this.slowReadAt = null; this.credentialTaken(); }
   private setDenied(denied: boolean): void { if (this.denied === denied) return; if (denied) this.forget(); this.denied = denied; this.notify(); }
-  setLive(state: LiveState): void { if (this.live === state) return; this.live = state; this.notify(); }
+  /** A connection that is back before `live` turned down leaves it open, so each one is counted too. */
+  setLive(state: LiveState): void {
+    if (state === "open") this.connections += 1; else if (this.live === state) return;
+    this.live = state; this.notify();
+  }
   private queue(run: () => Promise<void>): Promise<void> { this.reading = this.reading.then(run, run); return this.reading; }
 
   private async fetchRoutes(routes: Want, notifyWhenUnchanged = true, keepAfter = false): Promise<boolean> {
@@ -157,6 +166,23 @@ export class Store {
       }
       await this.fetchRoutes([...keys.values()]);
     });
+  }
+
+  /**
+   * The version of the core on the other end of a stream that has just opened. It waits for the first paint only and
+   * holds no other read back. A failure keeps what is known: no screen but the settings shows this route. A refresh
+   * that follows reads the route itself while a screen shows it. True when the read failed and is to be asked again.
+   */
+  async readCore(refreshing: boolean): Promise<boolean> {
+    if (refreshing && hasRoute(this.wanted, ["status"])) return false;
+    await this.painted;
+    const asked = ++this.asked, result = await this.source.read("status"), before = this.entries.get("status");
+    if ((before?.asked ?? 0) > asked) return false;
+    if (result.kind === "data") this.entries.set("status", { data: result.data, receivedAt: result.at, status: "ok", asked });
+    else if (result.kind === "unchanged" && before?.status === "failed" && before.data !== undefined) this.entries.set("status", { ...before, status: "ok" });
+    else return result.kind === "failed" && !result.denied;
+    this.changed();
+    return false;
   }
 
   caughtUp(cursor: string): Promise<void> {
@@ -207,7 +233,9 @@ export class Store {
   }
 
   async write<T>(send: (source: Source) => Promise<WriteResult<T>>, options: { refresh?: boolean } = {}): Promise<WriteResult<T>> {
-    const result = await send(this.source);
+    let result: WriteResult<T>;
+    this.writing += 1;
+    try { result = await send(this.source); } finally { this.writing -= 1; }
     if (result.ok && options.refresh !== false) await this.refresh();
     return result;
   }

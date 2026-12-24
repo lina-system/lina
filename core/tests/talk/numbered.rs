@@ -178,13 +178,13 @@ async fn answered_by_mail(db: &Database, todo: uuid::Uuid) {
     db_batch(
         db,
         "WITH people AS (
-            INSERT INTO memory.channel_accounts (channel, key, read_since)
+            INSERT INTO channels.accounts (channel, key, read_since)
             VALUES ('mail', 'rin@example.test', '2026-12-01Z'), ('mail', 'vendor@example.test', NULL)
             RETURNING account_id, read_since),
         room AS (
-            INSERT INTO memory.channel_rooms (account_id, key)
+            INSERT INTO channels.rooms (account_id, key)
             SELECT account_id, 'thread-a' FROM people WHERE read_since IS NOT NULL RETURNING room_id)
-        INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live)
+        INSERT INTO channels.messages (room_id, key, sender, ts, text, live)
         SELECT room_id, m.key, account_id, m.ts::timestamptz, m.text, true
         FROM room, people, (VALUES ('ask', '2026-12-02Z', 'Please send the checklist.'),
             ('reply', '2026-12-03Z', '1 done, thank you.')) AS m(key, ts, text)

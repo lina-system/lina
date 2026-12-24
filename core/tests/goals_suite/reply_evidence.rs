@@ -71,9 +71,23 @@ impl Mail {
         text: &str,
         attachments: Value,
     ) -> u64 {
+        let ts = format!("2099-01-01T09:{minute:02}:00Z");
+        self.mail_at(thread, id, sender, &ts, text, attachments)
+            .await
+    }
+
+    async fn mail_at(
+        &self,
+        thread: &str,
+        id: &str,
+        sender: &str,
+        ts: &str,
+        text: &str,
+        attachments: Value,
+    ) -> u64 {
         let message = json!({
             "channel": "mail", "account": PERSON, "room": thread, "id": id, "sender": sender,
-            "ts": format!("2099-01-01T09:{minute:02}:00Z"), "text": text, "attachments": attachments,
+            "ts": ts, "text": text, "attachments": attachments,
         });
         let pass = json!({
             "status": "ok", "channel": "mail", "machine": "mac-a", "at": "2026-12-20T09:00:00Z", "messages": [message],
@@ -178,7 +192,7 @@ async fn a_reply_is_linked_once_to_the_to_do_of_its_thread_and_only_from_those_i
     let key: String = owner(&m.db)
         .await
         .query_one(
-            "SELECT key FROM memory.channel_messages WHERE message_id = $1",
+            "SELECT key FROM channels.messages WHERE message_id = $1",
             &[&source],
         )
         .await
@@ -244,6 +258,34 @@ async fn a_reply_is_linked_in_any_order_of_arrival_and_only_to_a_request_that_is
 }
 
 #[tokio::test]
+async fn messages_from_before_the_account_was_connected_are_linked_like_later_ones() {
+    let m = Mail::new("reply_earlier").await;
+    let mail = async |thread: &str, id: &str, day: u32, text: &str| {
+        let ts = format!("2020-01-{day:02}T09:00:00Z");
+        let wrote = m.mail_at(thread, id, VENDOR, &ts, text, json!([])).await;
+        eq! { wrote, 1, "{thread} {id}" };
+    };
+    mail("before-filing", "ask", 1, ASK).await;
+    mail("before-filing", "reply", 2, "Here it is.").await;
+    let filed_last = m.file("before-filing", "ask", VENDOR).await;
+    eq! { m.replies(filed_last).await, vec![from_vendor("Here it is.")] };
+
+    mail("after-filing", "ask", 1, ASK).await;
+    let filed_first = m.file("after-filing", "ask", VENDOR).await;
+    mail("after-filing", "reply", 2, "Here it is too.").await;
+    eq! { m.replies(filed_first).await, vec![from_vendor("Here it is too.")] };
+
+    let earlier = "SELECT bool_or(live) FROM channels.messages";
+    let any_live: bool = owner(&m.db)
+        .await
+        .query_one(earlier, &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(!any_live, "both threads are from before the connection");
+}
+
+#[tokio::test]
 async fn a_stored_message_delivered_with_a_change_is_matched_again() {
     let m = Mail::new("reply_changed").await;
     let todo = m.asked("thread-a").await;
@@ -299,7 +341,7 @@ async fn a_link_stays_when_the_delete_that_held_its_message_is_rolled_back() {
     m.mail("thread-a", "reply", VENDOR, 2, "Here it is.").await;
     let mut other = owner(&m.db).await;
     let deleting = other.transaction().await.unwrap();
-    let hold = "SELECT FROM memory.channel_messages WHERE key = 'reply' FOR UPDATE";
+    let hold = "SELECT FROM channels.messages WHERE key = 'reply' FOR UPDATE";
     eq! { deleting.query(hold, &[]).await.unwrap().len(), 1 };
     let ask = format!("{ASK} today");
     m.mail("thread-a", "ask", VENDOR, 0, &ask).await;
@@ -434,7 +476,7 @@ async fn a_withdrawn_source_takes_its_excerpt_and_leaves_what_is_still_permitted
     WHERE (to_jsonb(w)::text || coalesce(to_jsonb(e)::text, '')) LIKE '%violet%'" };
     eq! { copies, 0, "a row copies the message" };
 
-    let forgotten = "DELETE FROM memory.channel_messages WHERE key = 'first'";
+    let forgotten = "DELETE FROM channels.messages WHERE key = 'first'";
     eq! { owner(&m.db).await.execute(forgotten, &[]).await.unwrap(), 1 };
     eq! { m.replies(todo).await, vec![second], "the permitted reply stays" };
     eq! { m.replies(other).await, vec![unrelated] };
