@@ -172,7 +172,7 @@ describe("a card that went ahead on its recommendation", () => {
   test("on the glasses it is still the question to answer, though it no longer waits on the person", () => {
     const history: AgentTalkHistory = { agent: "ag-1", session_id: "s", messages: [{ id: "m1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "q-went" } }] };
     const went = question({ id: "q-went", goal_id: "G1", on_person: false, todo: { went_ahead: true } });
-    expect(conversationOf(history, [went]).question).toEqual({ item: went, title: went.title, options: ["월요일", "금요일"], labels: ["월요일", "금요일"] });
+    expect(conversationOf(history, [went]).question).toEqual({ id: "q-went", item: went, title: went.title, options: ["월요일", "금요일"], labels: ["월요일", "금요일"] });
     // One that waits is asked as before; one that neither waits nor went ahead, an approval, and a closed one are not.
     expect(conversationOf(history, [question({ id: "q-went" })]).question?.item.id).toBe("q-went");
     const approval = question({ id: "q-went", on_person: false, title: "secret_share", todo: { options: ["approve", "reject"], recommend: "", approval: approvalOf("secret-share"), went_ahead: true } });

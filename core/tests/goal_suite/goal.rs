@@ -2037,7 +2037,7 @@ async fn settled_todo(name: &str) -> (Database, Store, GoalId, TodoId) {
         .execute(
             "INSERT INTO goals.todo_evidence (todo_id, kind, source, line, agent)
              SELECT $1, 'approval_mail', message_id, 'The report was approved.', 'alpha'
-             FROM memory.channel_messages WHERE key = 'approved'",
+             FROM channels.messages WHERE key = 'approved'",
             &[&todo.0],
         )
         .await
