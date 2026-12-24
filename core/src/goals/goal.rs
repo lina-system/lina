@@ -587,7 +587,7 @@ pub(crate) async fn goal_resume_checked(
     if resumed {
         super::ledger::clear_blocker_for_goal(tx, goal).await?;
         super::resume_card::close(tx, goal).await?;
-        // The goal runs again, so a stop the person was not told of yet is no longer news.
+        // The goal runs again, so the notice of its stop is over, sent or not.
         outgoing::drop_for_item(tx, "goal", &goal.0.to_string()).await?;
     }
     Ok(resumed)

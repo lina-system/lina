@@ -227,6 +227,15 @@ async fn each_stop_of_a_resumed_goal_is_recorded_once() {
     ok!(!sh!(&s, |tx| goals::goal_stop(tx, goal, "Second stop").await));
     let repeated: i64 = q1!(&s, recorded, goal.0.to_string());
     eq!(repeated, 2);
+
+    // A notice already on a device is taken back when the goal runs again.
+    subscribe(&s).await;
+    let digest = dispatch(&s, utc("2099-01-01T09:00:00Z")).await;
+    eq!(titles(&digest), ["Check delivery"]);
+    eq!(pushed(&s).await.len(), 1);
+    ok!(sh!(&s, |tx| goals::goal_resume(tx, goal).await));
+    let owed = sh!(&s, |tx| lina_core::push::push_owed(tx).await);
+    eq!(owed.iter().map(|one| one.close).collect::<Vec<_>>(), [true]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
