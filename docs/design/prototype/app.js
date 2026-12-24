@@ -10,6 +10,21 @@ function notify(s) {
   noticeTimer = setTimeout(() => ($('#notice').textContent = ''), 1800)
 }
 const openTasks = () => tasks.filter((t) => !t.done && t.kind !== 'work').length
+// `?update=1` shows what an open tab offers after a deploy. A notice covers it, and unsaved text holds the reload.
+function offerUpdate() {
+  if (!options.has('update')) return
+  const offer = $('#update')
+  offer.innerHTML = '새 버전' + btn('update', '새로고침')
+  // A phone's lists end above it. A notice that covers it for a moment leaves them where they are.
+  new ResizeObserver(() => {
+    if (offer.offsetHeight) document.documentElement.style.setProperty('--offer-height', offer.offsetHeight + 'px')
+  }).observe(offer)
+}
+function update() {
+  if ($('#add input')?.value.trim()) return notify('저장하지 않은 글 있음')
+  options.delete('update')
+  location.search = options
+}
 function menu() {
   const top = m4
     ? ['search', 'todo', 'desk', 'feed']
@@ -330,6 +345,7 @@ document.addEventListener('click', (e) => {
     input.focus()
     return
   }
+  if (k === 'update') return update()
   const before = current
   actions[k](i, j)
   if (current.sub === 'share' && ['copy', 'store', 'todoLink'].includes(k)) return back()
