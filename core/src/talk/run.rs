@@ -3151,29 +3151,71 @@ impl<'a> Conversing<'a, '_> {
     }
 
     /// Whether the engine may hold words forgotten since it began: `current` is the forget mark now, `None` when it could
-    /// not be read, and `own` the uid and digest of a result just stored. An app turn starts again after any forget, since
-    /// its stored lines lose messages and answers too. A goal's only lose tool results, and starting again cuts its long
-    /// ones, so it does that only when a forget changed one of them.
+    /// not be read, and `own` the uid and digest of a result just stored. The mark also moves for a forget that is
+    /// nothing to this turn, and starting again ends the commands the engine left running, so only a change counts.
     async fn holds_forgotten(
-        &self,
+        &mut self,
         current: Option<ForgetMark>,
         own: Option<(&str, &str)>,
     ) -> bool {
         if current == Some(self.setup.forget_mark) {
             return false;
         }
-        if current.is_none() || self.setup.kind != Kind::Goal {
-            return true;
-        }
-        let Ok((stored, _)) = load_tool_digests_and_mark(&self.services.store, self.turn).await
-        else {
+        let Some(current) = current else {
             return true;
         };
-        self.setup
+        let changed = self.sends_otherwise(own).await.unwrap_or(true);
+        if !changed {
+            self.setup.forget_mark = current;
+        }
+        changed
+    }
+
+    /// Whether a new engine would now send something else than this one: other results, other stored lines, or another
+    /// system prompt. A chat's lines change only together with `stale`, which stays set until the next turn, so after one
+    /// such change every later forget counts as one. A goal's lines are not stored, and lose nothing but results.
+    async fn sends_otherwise(&mut self, own: Option<(&str, &str)>) -> Result<bool, Failure> {
+        let (stored, _) = load_tool_digests_and_mark(&self.services.store, self.turn).await?;
+        let results = self
+            .setup
             .tool_digests
             .as_ref()
             .is_none_or(|held| tool_digests_stale(held, &stored))
-            || own.is_some_and(|(uid, sha)| stored.get(uid).map(String::as_str) != Some(sha))
+            || own.is_some_and(|(uid, sha)| stored.get(uid).map(String::as_str) != Some(sha));
+        Ok(results
+            || (self.setup.kind == Kind::App
+                && compact::stale(self.services, self.turn)
+                    .await
+                    .map_err(Failure::store)?)
+            || self.prompt_changed().await?)
+    }
+
+    /// Renders the system prompt anew when it is stale, and says whether the engine's is another one.
+    async fn prompt_changed(&mut self) -> Result<bool, Failure> {
+        Ok(
+            refresh_setup_prompt(self.services, self.turn, &mut self.setup).await?
+                || world_slot_changed_for_attempt(
+                    &self.services.store,
+                    &*self.services.world_state,
+                    self.turn,
+                    self.setup.world_slot_sent.as_deref(),
+                    self.setup.kind,
+                    self.setup.talk,
+                    self.setup.awaiting,
+                    self.setup.reset_reply,
+                    self.setup.final_record,
+                    self.setup.presend_attempt > 0,
+                )
+                .await?
+                || term_slot_changed(
+                    &self.services.store,
+                    self.turn,
+                    self.setup.term_slot_sent.as_deref(),
+                    self.setup.kind,
+                    self.setup.final_record,
+                )
+                .await?,
+        )
     }
 
     fn held_marks_stale(&self, current: ForgetMark) -> bool {
@@ -3605,30 +3647,7 @@ impl<'a> Conversing<'a, '_> {
         without_images: bool,
     ) -> Result<u32, Failure> {
         let stale_tools = self.tool_results_changed().await?;
-        if stale_tools
-            || refresh_setup_prompt(self.services, self.turn, &mut self.setup).await?
-            || world_slot_changed_for_attempt(
-                &self.services.store,
-                &*self.services.world_state,
-                self.turn,
-                self.setup.world_slot_sent.as_deref(),
-                self.setup.kind,
-                self.setup.talk,
-                self.setup.awaiting,
-                self.setup.reset_reply,
-                self.setup.final_record,
-                self.setup.presend_attempt > 0,
-            )
-            .await?
-            || term_slot_changed(
-                &self.services.store,
-                self.turn,
-                self.setup.term_slot_sent.as_deref(),
-                self.setup.kind,
-                self.setup.final_record,
-            )
-            .await?
-        {
+        if stale_tools || self.prompt_changed().await? {
             if stale_tools {
                 self.shorten().await?;
             } else {
