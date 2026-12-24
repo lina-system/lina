@@ -1395,6 +1395,7 @@ async fn a_mood_is_weaker_by_morning_while_the_held_line_stays_held() {
     assert!(
         inner::render_block(&notes)
             .unwrap()
+            .text
             .contains("kept the sting to myself")
     );
 }
