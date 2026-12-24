@@ -158,9 +158,13 @@ fn folder(task: Uuid, n: i32) -> String {
 /// and the node's log, so it names no part of the address.
 pub const SIGN_IN_REFUSED: &str = "a repository address may hold no sign-in (a user, a password, a query or a fragment), because the task passes it on to its tool: leave the sign-in out of the address and sign the node in to Git instead";
 
-/// The scheme of a URL, and its host with any user and password before it.
+/// The scheme of a URL, and its host with any user and password before it. Git over HTTP takes a further slash after
+/// `://` and still signs in with what follows; after `file://` that slash begins the path.
 fn authority(repo: &str) -> Option<(&str, &str)> {
-    let (scheme, rest) = repo.split_once("://")?;
+    let (scheme, mut rest) = repo.split_once("://")?;
+    if scheme != "file" {
+        rest = rest.trim_start_matches('/');
+    }
     Some((scheme, rest.split_once('/').map_or(rest, |(host, _)| host)))
 }
 
