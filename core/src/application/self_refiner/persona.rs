@@ -13,6 +13,7 @@ use crate::world::agent;
 use crate::world::bonds::{
     self, BondError, CoverWay, DisplayReveal, DisplayRule, DisplayRuleSource, MoodPace,
 };
+use crate::world::friendships;
 
 const SUBJECT: &str = "persona";
 
@@ -169,7 +170,7 @@ impl Refiner for Persona<'_> {
     type Output = Outcome;
 
     async fn next(&self, tx: &Transaction<'_>) -> Result<Option<Batch>, StoreError> {
-        if !agent::self_refining(tx).await? {
+        if !friendships::is_enabled(tx).await? || !agent::self_refining(tx).await? {
             return Ok(None);
         }
         let Some((_, model)) = refine::current_agent(tx).await? else {
@@ -215,8 +216,11 @@ impl Refiner for Persona<'_> {
         batch: Batch,
         outcome: Outcome,
     ) -> Result<(), StoreError> {
-        // The persona changed, a fixed rule was set or the switch went off meanwhile: a later night reads what stands.
-        if !agent::self_refining(tx).await?
+        // Held first and to the end, so World cannot be turned off before the rule is stored.
+        let world_on = friendships::active_since(tx).await?.is_some();
+        // The persona changed, a fixed rule was set or a switch went off meanwhile: a later night reads what stands.
+        if !world_on
+            || !agent::self_refining(tx).await?
             || bonds::unread_persona(tx).await?.as_ref() != Some(&batch.persona)
         {
             return Ok(());

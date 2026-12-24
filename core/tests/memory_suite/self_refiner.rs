@@ -151,7 +151,14 @@ struct Persona {
 }
 
 fn model(rules: Vec<Rule>, personas: Vec<Persona>) -> Magpie {
-    Magpie::answering(move |request| {
+    Magpie::answering(model_answers(rules, personas))
+}
+
+fn model_answers(
+    rules: Vec<Rule>,
+    personas: Vec<Persona>,
+) -> impl FnMut(&Request) -> Reply + Send + 'static {
+    move |request| {
         let system = system(request);
         let persona = || {
             let input = input(request);
@@ -170,7 +177,7 @@ fn model(rules: Vec<Rule>, personas: Vec<Persona>) -> Magpie {
             // The other refiners of the night find nothing.
             says(&json!({"conclusions": [], "confirm": [], "compiled_truth": "Nothing new."}))
         }
-    })
+    }
 }
 
 struct Life {
@@ -2130,6 +2137,7 @@ async fn a_persona_is_read_once_and_its_own_sentences_and_the_persons_rule_win()
             .lina_core(&["agent", "set", agent, "--persona", persona]);
         life.switch(agent, "on");
     }
+    life.world(true, "2026-11-30T00:00:00Z").await;
     let fixed = DisplayRule {
         pace: None,
         reveal: DisplayReveal::High,
@@ -2334,6 +2342,7 @@ async fn a_slip_sentence_too_long_to_keep_costs_only_itself() {
     life.db
         .lina_core(&["agent", "set", "alpha", "--persona", &long]);
     life.switch("alpha", "on");
+    life.world(true, "2026-11-30T00:00:00Z").await;
     life.night().await;
     life.night().await;
     eq!(life.asked(PERSONA).len(), 1);
@@ -2343,4 +2352,60 @@ async fn a_slip_sentence_too_long_to_keep_costs_only_itself() {
     )
     .remove(0);
     eq!(kept, (Some("low".to_owned()), None));
+}
+
+#[tokio::test]
+async fn a_persona_is_read_and_its_reading_kept_only_while_world_is_on() {
+    let personas = vec![Persona {
+        says: "Shows almost nothing",
+        reading: json!({"reveal": "low", "covers": [], "slip_sentence": null}),
+        stated: json!({}),
+    }];
+    let mut night = model_answers(Vec::new(), personas);
+    let (asked, was_asked) = mpsc::channel();
+    let (go, may_go) = mpsc::channel::<()>();
+    let mut first = true;
+    let magpie = Magpie::answering(move |request| {
+        if system(request).starts_with(PERSONA_CHECK) && std::mem::take(&mut first) {
+            asked.send(()).unwrap();
+            may_go.recv_timeout(Duration::from_secs(60)).unwrap();
+        }
+        night(request)
+    });
+    let life = Life::on("self_refiner_persona_off", &["alpha"], magpie).await;
+    life.db.lina_core(&[
+        "agent",
+        "set",
+        "alpha",
+        "--persona",
+        "Shows almost nothing.",
+    ]);
+    life.switch("alpha", "on");
+    let kept = async || -> Option<String> {
+        q1!(
+            life.owner,
+            "SELECT display_reveal FROM world.agents WHERE agent_id = 'alpha'"
+        )
+    };
+
+    life.night().await;
+    eq!((life.asked(PERSONA).len(), kept().await), (0, None));
+
+    life.world(true, "2026-11-30T00:00:00Z").await;
+    let during = async {
+        let heard =
+            tokio::task::spawn_blocking(move || was_asked.recv_timeout(Duration::from_secs(60)));
+        heard.await.unwrap().unwrap();
+        life.world(false, "2026-12-10T00:00:00Z").await;
+        go.send(()).unwrap();
+    };
+    tokio::join!(life.night(), during);
+    eq!((life.asked(PERSONA).len(), kept().await), (1, None));
+
+    life.world(true, "2026-12-11T00:00:00Z").await;
+    life.night().await;
+    eq!(
+        (life.asked(PERSONA).len(), kept().await.as_deref()),
+        (2, Some("low"))
+    );
 }
