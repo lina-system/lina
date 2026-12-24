@@ -36,10 +36,12 @@ pub(crate) async fn cancel(
     agent: &AgentId,
     message: Option<&str>,
 ) -> Result<(), StoreError> {
+    // With both `reset_passed` and `reset_turn` the reset's own wake never started, and the message was handed back.
     let cancelled = tx.execute(
         "UPDATE talk.messages SET native = native || jsonb_build_object('carried', turn_id, 'reset_stopped', true)
          WHERE agent_id = $1 AND ($2::text IS NULL OR uid = $2)
-           AND native ? 'await_reset' AND NOT native ? 'carried' AND NOT native ? 'reset_turn'",
+           AND native ?| array['await_reset','reset_passed'] AND NOT native ? 'carried'
+           AND (native ? 'reset_passed' OR NOT native ? 'reset_turn')",
         &[&agent.as_str(), &message],
     )
     .await?;
@@ -114,11 +116,11 @@ pub(crate) async fn reset(
 /// Owner messages `m` of ended turns `t` of conversation `$1` that the person is still owed a reply to. A turn replied
 /// when it completed with a last assistant row that speaks and calls nothing, or when it put a question to the person:
 /// that is an answer to them. A routine's turn carries nothing, so its reply answers none of the person's messages. Turns are ordered by `seq`: a message queued behind a running turn is stored before
-/// that turn's reply.
+/// that turn's reply. Forgetting a message also clears its `carried` mark, so a forgotten one is left out here.
 macro_rules! owed {
     () => {
         "m.role = 'user' AND m.speaker = 'owner' AND t.state IN ('complete', 'failed', 'interrupted')
-         AND NOT coalesce(m.native ? 'carried', false)
+         AND m.forgotten_at IS NULL AND NOT coalesce(m.native ? 'carried', false)
          AND NOT EXISTS (SELECT 1 FROM talk.queued_edits AS qe WHERE qe.turn_id = t.turn_id AND qe.state = 'held')
          AND t.seq > coalesce((SELECT max(r.seq) FROM talk.turns AS r WHERE r.conversation_id = $1 AND r.state = 'complete'
              AND NOT talk.routine_turn(r.turn_id)
@@ -145,6 +147,27 @@ const OWED: &str = concat!(
              WHERE t.conversation_id = $1 AND ",
     owed!(),
     ")"
+);
+/// The messages `m` that turn `$2` carried. Its own are left alone.
+macro_rules! carried_by {
+    () => {
+        "t.turn_id = m.turn_id AND t.conversation_id = $1 AND t.turn_id <> $2
+      AND m.native ->> 'carried' = $2::uuid::text"
+    };
+}
+const CARRIED: &str = concat!(
+    "SELECT FROM talk.messages AS m, talk.turns AS t WHERE ",
+    carried_by!(),
+    " LIMIT 1"
+);
+/// Hands back what turn `$2` carried. The turn was newer and no routine's, so the limit reset wakes nothing for them
+/// now: `reset_passed` ends the wait history shows and still lets Stop find them.
+const UNCARRY: &str = concat!(
+    "UPDATE talk.messages AS m SET native = CASE WHEN m.native ? 'await_reset'
+        THEN m.native - array['carried','await_reset'] || '{\"reset_passed\":true}'::jsonb
+        ELSE m.native - 'carried' END
+    FROM talk.turns AS t WHERE ",
+    carried_by!()
 );
 /// The turn the person stopped heard them: what they said in it is not owed again.
 const STOPPED: &str = "UPDATE talk.messages SET native = coalesce(native, '{}'::jsonb) || jsonb_build_object('carried', $1::uuid)
@@ -189,6 +212,19 @@ pub(crate) async fn carry(
         blocks.push(parts);
     }
     Ok((!blocks.is_empty()).then(|| blocks.join("\n\n")))
+}
+
+/// `turn` failed before any request went out with what it carried, so the next turn carries it again.
+pub(crate) async fn uncarry(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
+    // Most turns carried nothing. Then the failed turn ends without waiting for a write to the messages.
+    let carried = tx
+        .query_opt(CARRIED, &[&turn.conversation, &turn.id])
+        .await?;
+    if carried.is_some() {
+        tx.execute(UNCARRY, &[&turn.conversation, &turn.id]).await?;
+    }
+    super::request_parts::uncarry(tx, turn).await?;
+    Ok(())
 }
 
 pub(crate) async fn stopped(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {

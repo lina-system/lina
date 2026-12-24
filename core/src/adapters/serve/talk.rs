@@ -20,6 +20,7 @@ use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, Res};
 use crate::goals;
 use crate::goals::drive;
+use crate::panics;
 use crate::scheduler::{self, Automation, Job, Move, RoutineId, tick};
 use crate::store::{AgentId, StoreError};
 use crate::talk::failure::{Cause, Failure};
@@ -124,7 +125,7 @@ pub(crate) fn push(app: &Arc<App>, waiting: &mut Queues, turn: Waiting) {
             // Register before the client can see talk.started.
             app.replies.begin(&turn.0, &turn.2);
             entry.insert(VecDeque::from([turn]));
-            tokio::spawn(work(Arc::clone(app), conversation));
+            panics::spawn("conversation turns", work(Arc::clone(app), conversation));
         }
     }
 }
@@ -157,7 +158,7 @@ pub(super) async fn routines(app: Arc<App>, now: impl Fn() -> SystemTime) {
         }
         drop(waiting);
         for check in batch.checks {
-            tokio::spawn(run_check(Arc::clone(&app), check));
+            panics::spawn("routine check", run_check(Arc::clone(&app), check));
         }
     }
 }
@@ -185,7 +186,7 @@ async fn run_check(app: Arc<App>, check: scheduler::Check) {
 /// Stores what the collector wrote, then brings earlier messages of connected accounts into their rooms.
 fn keep(app: &Arc<App>) {
     let app = Arc::clone(app);
-    tokio::spawn(async move {
+    panics::spawn("keep job", async move {
         if let Some(spool) = &app.spool {
             let ended = match std::env::current_exe() {
                 Ok(core) => Command::new(core).arg("keep").arg(spool).output().await,
@@ -325,11 +326,15 @@ pub(super) async fn goals(app: Arc<App>) {
         drop(driving);
         for say in says {
             let app = Arc::clone(&app);
-            tokio::spawn(async move { drive::phrase(&app.services, say).await });
+            panics::spawn("goal question", async move {
+                drive::phrase(&app.services, say).await
+            });
         }
         for owed in drive::owed(store).await {
             let app = Arc::clone(&app);
-            tokio::spawn(async move { drive::tell(&app.services, owed).await });
+            panics::spawn("goal notice", async move {
+                drive::tell(&app.services, owed).await
+            });
         }
     }
 }

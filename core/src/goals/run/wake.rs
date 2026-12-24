@@ -79,7 +79,7 @@ impl Offer {
                         &run,
                         &skills,
                         &cards,
-                        &(build == crate::VERSION),
+                        &crate::nodes::window::takes(build),
                         &reservation,
                     ],
                 )

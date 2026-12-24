@@ -6,6 +6,7 @@ pub(crate) mod engines;
 pub mod frame;
 pub mod landlock;
 pub mod pump;
+pub mod recipients;
 pub mod run;
 pub mod servers;
 pub mod session;
