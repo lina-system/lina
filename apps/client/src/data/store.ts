@@ -139,7 +139,12 @@ export class Store {
   talkChanged(agents?: readonly string[]): void { if (!agents) this.talkResyncs += 1; else for (const a of agents) this.talks.set(a, (this.talks.get(a) ?? 0) + 1); this.notify(); }
   credentialRefused(): void { this.forget(); this.setDenied(true); }
   credentialTaken(): void { this.setDenied(false); }
-  replaceToken(): void { this.slowReadAt = null; this.credentialTaken(); }
+  /** What could not be read with the old token says nothing about the new one: it counts as not read yet. */
+  replaceToken(): void {
+    this.slowReadAt = null;
+    for (const [key, entry] of this.entries) if (entry.status === "failed" && entry.data === undefined) this.entries.delete(key);
+    this.credentialTaken();
+  }
   private setDenied(denied: boolean): void { if (this.denied === denied) return; if (denied) this.forget(); this.denied = denied; this.notify(); }
   setLive(state: LiveState): void { if (this.live === state) return; this.live = state; this.notify(); }
   private queue(run: () => Promise<void>): Promise<void> { this.reading = this.reading.then(run, run); return this.reading; }

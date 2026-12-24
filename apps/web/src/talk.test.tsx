@@ -154,6 +154,43 @@ test("the start page still opens a chat when the settings cannot be read", async
   expect(view.getByRole("textbox", { name: W.talkField })).toBeTruthy();
 });
 
+test("after a refused token is replaced, the start page waits for the settings again", async () => {
+  setWide(true);
+  const source = new SyntheticSource(), gate = openGate(), read = source.read.bind(source);
+  Object.assign(source.scene.settings, { linaAgent: "ag-2" });
+  let refused = true;
+  vi.spyOn(source, "read").mockImplementation(async (name, id) => {
+    if (refused) return { kind: "failed", offline: false, at: 0, denied: true };
+    if (name === "settings") await gate.promise;
+    return read(name, id);
+  });
+  window.history.replaceState(null, "", "/app/#/talks");
+  const store = new Store(source), view = render(<App store={store} />);
+  await waitFor(() => expect(store.status("settings")).toBe("failed"));
+  refused = false;
+  await act(async () => { store.replaceToken(); void store.refresh(); });
+  await waitFor(() => expect(store.status("agents")).toBe("ok"));
+  await act(async () => store.notify());
+  expect(view.queryByRole("textbox", { name: W.talkField })).toBeNull();
+  await act(async () => { gate.open(); });
+  await waitFor(() => expect(view.getByTestId("agent-talk-name").textContent).toBe(source.scene.agents.agents.find(({ id }) => id === "ag-2")?.name));
+});
+
+test("an address that names only a card draws no other chat while the card is looked up", async () => {
+  setWide(true);
+  const source = new SyntheticSource(), gate = openGate(), read = source.read.bind(source), goal = source.scene.rows.find((row) => row.id === "G2")!;
+  expect(goal.agent).not.toBe(source.scene.agents.agents[0].id);
+  vi.spyOn(source, "read").mockImplementation(async (name, id) => { if (name === "items" || name === "item") await gate.promise; return read(name, id); });
+  window.history.replaceState(null, "", "/app/#/talk?card=G2");
+  const store = new Store(source), view = render(<App store={store} />);
+  await waitFor(() => expect([store.status("agents"), store.status("settings")]).toEqual(["ok", "ok"]));
+  await act(async () => store.notify());
+  expect(view.queryByRole("textbox", { name: W.talkField })).toBeNull();
+  await act(async () => { gate.open(); });
+  await waitFor(() => expect(window.location.hash).toBe(`#/talk/${goal.agent}?card=G2`));
+  expect(view.getByRole("textbox", { name: W.talkField })).toBeTruthy();
+});
+
 test("the chat lists pending work and the composer targets one of this agent's goals without losing text", async () => {
   const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ todoList: true }) });
   const chat = within(view.getByTestId("agent-talk"));

@@ -382,9 +382,10 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
     return () => onStackMotion(null);
   }, [wide]);
   // The start page opens a chat once the settings have said which. That chat stays open, whatever they say later: a field
-  // taken away while the person types loses the focus and the words.
+  // taken away while the person types loses the focus and the words. An address that names only a card opens that card's
+  // chat, so none is drawn before it is found.
   const opened = useRef<string | null>(null), agents = store.get("agents")?.agents ?? [];
-  if (nav.route.name !== "threads" && nav.route.name !== "talks") opened.current = null;
+  if (nav.route.name !== "threads" && (nav.route.name !== "talks" || nav.route.card)) opened.current = null;
   else if (!agents.some((each) => each.id === opened.current)) opened.current = store.status("settings") === "pending" ? null : firstChat({ agents }, store.get("settings")?.lina_agent);
   const initial = opened.current;
   const route: Route = !WORK_ONLY && roomy && (nav.route.name === "threads" || nav.route.name === "talks") && initial ? { name: "talk", id: initial } : nav.route;
