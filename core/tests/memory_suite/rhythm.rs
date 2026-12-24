@@ -155,7 +155,7 @@ async fn a_stopped_machine_is_no_gap_while_another_reads_the_channel() {
     eq! { gaps(&stopped), [vec![false; 9], vec![true]].concat() };
     eq! { stopped["latest"]["coverage"], "gap" };
 
-    // Without a good pass on any machine it starts at the first failure.
+    // Without a good pass on any machine it starts at the oldest failure still stored.
     batch! { o, "UPDATE channels.passes SET good_at = NULL, good_messages = NULL" };
     eq! { gaps(&ask(&o, "room", NOW).await), vec![true; 10] };
 }

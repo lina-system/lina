@@ -94,11 +94,11 @@ static MESSAGES: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// The recorded times without a good pass of at least a day, the span after which an outside channel counts as silent. A
-/// outside channel is stopped only when none of its machines has a good pass since, as for its silence notice. The store keeps
-/// each machine's last good and last failed pass and the last told silence, so an older stop that ended is not here,
-/// nor is a hold that was lifted; append-only coverage (lina#1966) can replace this query. A silence that ended says
-/// only that its first day had no good pass.
+/// The recorded times without a good pass of at least a day, the span after which an outside channel counts as silent. An
+/// outside channel is stopped only when none of its machines has a good pass since. The store keeps each machine's last
+/// good and latest failed pass and the last told silence, and none is told while a machine is held. So an older stop that
+/// ended is not here, nor is one that ended without a told silence; append-only coverage (lina#1966) can replace this
+/// query. A silence that ended says only that its first day had no good pass.
 static GAPS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "WITH channels AS (
