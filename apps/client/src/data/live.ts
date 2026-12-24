@@ -146,6 +146,7 @@ export class Live {
     this.cursor = message.cursor;
     // Desk writes have no event of their own. Even an idle batch can follow a save.
     this.store.refreshViews(opened || "resync" in message);
+    if (opened || "resync" in message) this.store.talksDoubted();
     if ("resync" in message) { this.store.talkChanged(); this.store.reportsChanged(); }
     else if (fromTail || opened) this.store.talkTailed();
     if (opened || "resync" in message) this.store.runsChanged();
@@ -161,7 +162,7 @@ export class Live {
       const routes = routesFor(message.events, this.store), agents = talkAgents(message.events);
       const reports = [...new Set(message.events.filter((e) => e.source === "reports").map((e) => e.id))];
       if (routes.length) void this.store.invalidate(routes);
-      if (agents.length) this.store.talkChanged(agents);
+      if (agents.length) { if (!opened) this.store.talksDoubted(agents); this.store.talkChanged(agents); }
       if (reports.length) this.store.reportsChanged(reports);
       if (opened) this.healNow();
     }
