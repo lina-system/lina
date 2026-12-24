@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Background inner deriver job foundation (`lina#568`).
 //!
 //! Moirai research split (placeholder / foundation only):
