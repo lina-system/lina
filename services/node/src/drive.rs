@@ -2028,6 +2028,7 @@ pub async fn drive(
                 let reason = match &failure {
                     Ok(Err(SetUp::NotHanded { .. })) => Release::NotHanded,
                     Ok(Err(SetUp::Git(_) | SetUp::NotPushed(_))) if given.pinned.is_none() => Release::CheckoutFailed,
+                    Ok(Err(SetUp::Io(e))) if e.kind() == io::ErrorKind::StorageFull => Release::Disk,
                     _ => Release::Unavailable,
                 };
                 match failure {

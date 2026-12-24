@@ -708,7 +708,7 @@ impl Runner {
                 if free < size.disk_mib {
                     return Err(io::ErrorKind::StorageFull.into());
                 }
-                let baseline = disk::size(&folder.join("tasks").join(task.to_string()))?;
+                let baseline = disk::task_size(&folder, task)?;
                 let workspace = disk::Workspace {
                     task,
                     baseline,

@@ -1,6 +1,6 @@
 //! Fetch may run in a separate process. Publish under the disk gate, and keep
 //! the file locked for the lifetime of the grant so a crash releases it too.
-use super::{UnlockOnDrop, entries, present, size, sweep_usage};
+use super::{UnlockOnDrop, entries, present, sweep_usage, task_size};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, hash_map::Entry};
 use std::fs::{self, File};
@@ -148,7 +148,7 @@ impl<'a> Budget<'a> {
         let tree = match self.reserved.entry(path) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let current = size(entry.key())?;
+                let current = task_size(self.folder, task)?;
                 entry.insert(Growth {
                     current,
                     pending: 0,
@@ -275,6 +275,45 @@ mod tests {
         lease.lock.0.unlock().unwrap();
         assert_eq!(left(), Some(250));
         assert!(!lease.path.exists());
+    }
+
+    #[test]
+    fn a_clone_in_the_nodes_folder_counts_once_and_for_its_task() {
+        let dir = TempDir::new("clone-budget");
+        let root = dir.path();
+        disk::gate(root).unwrap();
+        let grant = Workspace {
+            task: Uuid::new_v4(),
+            baseline: 0,
+            bytes: 200,
+            floor: 0,
+            limit: 400,
+        };
+        let idle = root.join("tasks").join(Uuid::new_v4().to_string());
+        fs::create_dir(&idle).unwrap();
+        fs::write(idle.join("output"), [0; 150]).unwrap();
+        let _lease = grant.publish(root).unwrap();
+        let clone = crate::seal::Seal::for_clone(root, grant.task).unwrap();
+        let left = || {
+            let budget = Budget::load(root, 500, 0).unwrap();
+            budget.download(50, true).unwrap()
+        };
+        for size in [0, 100, 200] {
+            fs::write(clone.dir().join("pack"), vec![0; size]).unwrap();
+            assert_eq!(left(), Some(50), "a clone of {size} within its reservation");
+            assert!(
+                idle.exists(),
+                "a clone of {size} cost another task its folder"
+            );
+        }
+        fs::write(clone.dir().join("pack"), [0; 300]).unwrap();
+        assert_eq!(left(), Some(100));
+        assert!(
+            !idle.exists(),
+            "a clone past its reservation is not counted"
+        );
+        drop(clone);
+        assert_eq!(left(), Some(200), "a clone that is gone still counts");
     }
 
     #[test]

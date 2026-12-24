@@ -11,6 +11,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
+use std::time::Duration;
 
 use lina_core::artifacts;
 use lina_core::goals::contract::node_tools::{SHELL, Tool};
@@ -34,6 +35,9 @@ use crate::skills;
 pub const LOG: &str = "log.txt";
 pub const SECRETS: &str = "secrets";
 const OBJECT: &str = "--batch=%(objectname) %(objecttype) %(objectsize) %(rest)";
+
+/// What a clone leaves free on the disk of the node's folder when `tasks` is on another file system.
+const CLONE_KEEPS_FREE: u64 = 1 << 30;
 
 const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -316,7 +320,7 @@ pub struct Folder {
     pub root: PathBuf,
     pub work: PathBuf,
     pub log: File,
-    _lock: File,
+    lock: File,
 }
 
 pub struct Checkout {
@@ -625,7 +629,7 @@ impl Folder {
             work: root.join("work"),
             root,
             log,
-            _lock: lock,
+            lock,
         }))
     }
 
@@ -686,9 +690,24 @@ impl Folder {
                     continued = false;
                 }
                 if !continued {
-                    let new = Seal::create(&self.node)?;
-                    checkout.make(&new, given, &self.log).await?;
-                    new.hand_over(&self.work)?;
+                    let new = Seal::for_clone(&self.node, given.task)?;
+                    let dev = |path: &Path| fs::metadata(path).map(|found| found.dev());
+                    let elsewhere = dev(new.dir())? != dev(&self.root)?;
+                    let made = checkout.make(&new, given, &self.log);
+                    if elsewhere {
+                        while_room(|| disk::free(new.dir()), made).await?;
+                    } else {
+                        made.await?;
+                    }
+                    // Across file systems this copies the checkout. The copy keeps the task locked when the run is
+                    // stopped meanwhile, so that no later run meets it.
+                    let (work, lock) = (self.work.clone(), self.lock.try_clone()?);
+                    tokio::task::spawn_blocking(move || {
+                        let _lock = lock;
+                        new.hand_over(&work)
+                    })
+                    .await
+                    .map_err(io::Error::other)??;
                 }
                 if let Some(pin) = &given.pinned {
                     let base = pin
@@ -769,6 +788,30 @@ impl Folder {
             brief,
             answers_path: answers.path(),
         })
+    }
+}
+
+/// Runs the clone `made` as long as its disk, which no other check looks at, has room as `free` tells.
+async fn while_room(
+    free: impl Fn() -> io::Result<u64>,
+    made: impl Future<Output = Result<(), SetUp>>,
+) -> Result<(), SetUp> {
+    let full = async {
+        loop {
+            match free() {
+                Ok(free) if free > CLONE_KEEPS_FREE => time::sleep(Duration::from_secs(1)).await,
+                Ok(_) => {
+                    let why = "the disk of the node's folder has no room for the clone";
+                    return io::Error::new(io::ErrorKind::StorageFull, why);
+                }
+                Err(error) => return error,
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        error = full => Err(error.into()),
+        done = made => done,
     }
 }
 
@@ -1273,6 +1316,17 @@ exec "$REAL_GIT" "$@"
         fs::create_dir(&other).unwrap();
         symlink(&other, &folder.work).unwrap();
         assert!(folder.checkout(&given).await.is_err(), "the run starts where the link leads");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_clone_on_the_nodes_own_disk_is_given_up_when_the_disk_fills() {
+        let full = |done: Result<(), SetUp>| matches!(done, Err(SetUp::Io(e)) if e.kind() == io::ErrorKind::StorageFull);
+        assert!(full(while_room(|| Ok(CLONE_KEEPS_FREE), async { Ok(()) }).await), "a clone started on a full disk");
+        assert!(while_room(|| Ok(CLONE_KEEPS_FREE + 1), async { Ok(()) }).await.is_ok());
+        let left = std::cell::Cell::new(CLONE_KEEPS_FREE + 3);
+        let filling = || { left.set(left.get() - 1); Ok(left.get()) };
+        assert!(full(while_room(filling, std::future::pending()).await), "the clone fills the disk");
+        assert_eq!(left.get(), CLONE_KEEPS_FREE);
     }
 
     #[test]
