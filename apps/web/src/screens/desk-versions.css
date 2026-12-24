@@ -104,5 +104,5 @@ button.version-end:disabled { opacity: 0.5; }
 .version-end > .icon { width: 14px; height: 14px; }
 /* Two versions without lines to compare, side by side where the pane has room. */
 .version-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: var(--gap); }
-.version-pair > figure { min-width: 0; margin: 0; }
-.version-pair figcaption { margin-bottom: 8px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+.version-pair > div { min-width: 0; }
+.version-side { margin: 0 0 8px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
