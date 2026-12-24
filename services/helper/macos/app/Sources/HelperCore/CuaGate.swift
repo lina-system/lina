@@ -35,14 +35,14 @@ public final class CuaGate: @unchecked Sendable {
     private var source: DispatchSourceRead?
     private var connections: [Int32: GateConnection] = [:]
 
-    init(home: String, audit: AuditLog, lease: CuaInputLease = CuaInputLease(),
+    init(runtime: RuntimeDirectory, audit: AuditLog, lease: CuaInputLease = CuaInputLease(),
          own: CodeIdentity = PeerAuthorization.ownIdentity(),
          development: Bool = false, capacity: Int = 16, readTimeout: TimeInterval = 10,
          relayTimeout: TimeInterval = 120,
          now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          inspect: @escaping @Sendable (Int32) -> Peer = PeerAuthorization.inspect(socket:),
-         connect: @escaping @Sendable (String) throws -> Int32 = Transport.connect(path:)) {
-        path = home + "/run/cua.sock"; daemonPath = home + "/run/cua-daemon.sock"
+         connect: @escaping @Sendable (String) throws -> Int32 = Transport.connect(path:)) throws {
+        path = try runtime.socket("cua.sock"); daemonPath = try runtime.socket("cua-daemon.sock")
         self.audit = audit; self.own = own; self.development = development
         self.lease = lease; self.now = now
         self.capacity = capacity; self.readTimeout = readTimeout; self.relayTimeout = relayTimeout

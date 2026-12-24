@@ -18,7 +18,7 @@ private final class CuaFixture: @unchecked Sendable {
     var supervisor: CuaDriverSupervisor!
     init(home: String = "/tmp/cs-" + UUID().uuidString, gate: CuaGate? = nil) {
         self.home = home
-        supervisor = CuaDriverSupervisor(home: home, executable: "/test/cua-driver", dependencies: CuaDependencies(
+        supervisor = try! CuaDriverSupervisor(home: home, runtime: RuntimeDirectory(path: home + "/run"), executable: "/test/cua-driver", dependencies: CuaDependencies(
             policy: { [self] in policy }, grants: { [self] in grants }, now: { [self] in now },
             sleep: { [self] in now += $0 },
             spawn: { [self] launch in
@@ -77,7 +77,7 @@ final class CuaDriverTests: XCTestCase {
 
     func testGateAbsentDuringObserveAndReadinessWait() throws {
         let home = try makeSocketHome(prefix: "cs-")
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"))
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"))
         let f = CuaFixture(home: home, gate: gate)
         defer { f.close() }
         _ = f.supervisor.checkPolicy()
@@ -93,7 +93,7 @@ final class CuaDriverTests: XCTestCase {
 
     func testGateReadyExitRestartAndObserveLifecycle() throws {
         let home = try makeSocketHome(prefix: "cs-")
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"))
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"))
         let f = CuaFixture(home: home, gate: gate)
         defer { f.close() }
         // Probe only the environment restriction; no assertions are relaxed.

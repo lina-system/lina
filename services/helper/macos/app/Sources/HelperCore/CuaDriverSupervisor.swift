@@ -29,7 +29,10 @@ struct CuaDependencies: Sendable {
 public final class CuaDriverSupervisor: @unchecked Sendable {
     private let queue = DispatchQueue(label: "app.lina-os.helper.cua")
     private let deps: CuaDependencies
-    private let home: String
+    private let driverHome: String
+    private let runtime: RuntimeDirectory
+    private let socket: String
+    private let gateSocket: String
     private let executable: String
     private let gate: CuaGate?
     let lease: CuaInputLease
@@ -48,14 +51,12 @@ public final class CuaDriverSupervisor: @unchecked Sendable {
     private var launches = 0
     private var lastError: String?
     private var permissions: JSONValue = .null
-    private var socket: String { home + "/run/cua-daemon.sock" }
-    private var gateSocket: String { home + "/run/cua.sock" }
-    private var driverHome: String { home + "/cua-driver" }
 
-    public convenience init(home: String, policyPath: String, audit: AuditLog, development: Bool = false) {
+    public convenience init(configuration: Configuration, audit: AuditLog) throws {
+        let policyPath = configuration.policyPath
         let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/cua-driver").path
         let lease = CuaInputLease()
-        self.init(home: home, executable: executable, dependencies: CuaDependencies(
+        try self.init(home: configuration.home, runtime: configuration.runtime, executable: executable, dependencies: CuaDependencies(
             policy: { Policy.load(path: policyPath) },
             grants: { CuaGrants(accessibility: AXIsProcessTrusted(), screenRecording: CGPreflightScreenCaptureAccess()) },
             now: { ProcessInfo.processInfo.systemUptime }, sleep: { Thread.sleep(forTimeInterval: $0) },
@@ -65,12 +66,15 @@ public final class CuaDriverSupervisor: @unchecked Sendable {
             audit: { event in
                 do { try audit.recordCua(event) }
                 catch { Logger(subsystem: "app.lina-os.helper", category: "cua").error("cua audit write failed") }
-            }), gate: CuaGate(home: home, audit: audit, lease: lease, development: development), lease: lease)
+            }), gate: CuaGate(runtime: configuration.runtime, audit: audit, lease: lease,
+                          development: configuration.development), lease: lease)
     }
 
-    init(home: String, executable: String, dependencies: CuaDependencies, gate: CuaGate? = nil,
-         lease: CuaInputLease = CuaInputLease()) {
-        self.home = home; self.executable = executable; deps = dependencies; self.gate = gate; self.lease = lease
+    init(home: String, runtime: RuntimeDirectory, executable: String, dependencies: CuaDependencies,
+         gate: CuaGate? = nil, lease: CuaInputLease = CuaInputLease()) throws {
+        driverHome = home + "/cua-driver"; self.runtime = runtime
+        socket = try runtime.socket("cua-daemon.sock"); gateSocket = try runtime.socket("cua.sock")
+        self.executable = executable; deps = dependencies; self.gate = gate; self.lease = lease
     }
 
     public func startMonitoring() {
@@ -156,7 +160,7 @@ public final class CuaDriverSupervisor: @unchecked Sendable {
 
     private func spawn() {
         do {
-            try PrivateFiles.directory(home + "/run")
+            try PrivateFiles.directory(runtime.path)
             try PrivateFiles.directory(driverHome)
             ownsFiles = true
             cleanup()

@@ -93,7 +93,7 @@ final class CuaGateTests: XCTestCase {
         let lease = CuaInputLease(now: { 0 })
         _ = try lease.grant(holder: "lina-owner")
         let daemon = GateDaemon(reply: Data("{\"ok\":true}\n".utf8))
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), lease: lease,
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), lease: lease,
                            own: own, inspect: { _ in peer }, connect: { _ in try daemon.connect() })
         let inputs = "click double_click right_click drag scroll move_cursor type_text type_text_chars press_key hotkey set_value invoke_menu launch_app bring_to_front kill_app run_steps run_script set_window_frame clipboard_write browser_click browser_type browser_navigate browser_pointer browser_select browser_set_input_files browser_dialog browser_download page replay_trajectory".split(separator: " ")
         let args: JSONValue = .object(["session": .string("lina-other"), "text": .string("secret")])
@@ -126,7 +126,7 @@ final class CuaGateTests: XCTestCase {
         let home = try home(), peer = peer(), clock = Locked<TimeInterval>(0)
         let lease = CuaInputLease(now: { clock.withLock { $0 } })
         let daemon = GateDaemon(reply: Data("{\"ok\":true}\n".utf8))
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), lease: lease,
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), lease: lease,
                            own: own, inspect: { _ in peer }, connect: { _ in try daemon.connect() })
         let anonymous: [String: JSONValue] = ["method": .string("call"), "name": .string("click")]
         XCTAssertEqual(try exchange(gate, anonymous)["ok"], .bool(true))
@@ -151,7 +151,7 @@ final class CuaGateTests: XCTestCase {
         let home = try home(), clock = Locked<TimeInterval>(0), currentPeer = Locked(peer())
         let lease = CuaInputLease(now: { clock.withLock { $0 } })
         let daemon = GateDaemon(reply: Data("{\"ok\":true}\n".utf8))
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), lease: lease,
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), lease: lease,
                            own: own, now: { clock.withLock { $0 } }, inspect: { _ in currentPeer.withLock { $0 } },
                            connect: { _ in try daemon.connect() })
         let input: [String: JSONValue] = ["method": .string("call"), "name": .string("bring_to_front")]
@@ -232,7 +232,7 @@ final class CuaGateTests: XCTestCase {
         let daemon = GateDaemon(reply: reply, beforeRequest: {
             XCTAssertEqual(try Self.readEntries(home).count, 1, "audit must precede forwarding")
         })
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), own: own,
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), own: own,
                            inspect: { _ in peer }, connect: { _ in try daemon.connect() })
         let request = Data(#"{ "method":"call", "name":"type_text", "args":{"text":"private typed text","x":23},"session_id":"s-1" }"#.utf8) + Data([10])
         try pair(gate) { fd in
@@ -259,7 +259,7 @@ final class CuaGateTests: XCTestCase {
     func testPipelinedLinesEachHaveAuditAndFreshDaemonConnection() throws {
         let home = try home(), peer = peer(), reply = Data("{\"ok\":true}\n".utf8)
         let daemon = GateDaemon(reply: reply)
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), own: own,
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), own: own,
                            inspect: { _ in peer }, connect: { _ in try daemon.connect() })
         let requests = [#"{"method":"list"}"#, #"{"method":"metadata"}"#,
                         #"{"method":"session_begin","session_id":"abc"}"#,
@@ -279,7 +279,7 @@ final class CuaGateTests: XCTestCase {
 
     func testRefusedPeerNeverConnectsAndIsAuditedWithoutReading() throws {
         let home = try home()
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), own: own,
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), own: own,
             inspect: { _ in Peer(uid: getuid()) }, connect: { _ in XCTFail("refused peer connected"); return -1 })
         try pair(gate) { fd in
             let response = try JSONDecoder().decode([String: JSONValue].self, from: Transport.readLine(fd))
@@ -295,7 +295,7 @@ final class CuaGateTests: XCTestCase {
         let home = try home(), peer = peer()
         let audit = try AuditLog(directory: home + "/logs")
         try FileManager.default.removeItem(atPath: home + "/logs")
-        let gate = CuaGate(home: home, audit: audit, own: own, inspect: { _ in peer },
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: audit, own: own, inspect: { _ in peer },
                            connect: { _ in XCTFail("unaudited request connected"); return -1 })
         try pair(gate) { fd in
             try Transport.write(Data("{\"method\":\"call\",\"name\":\"click\"}\n".utf8), to: fd)
@@ -308,7 +308,7 @@ final class CuaGateTests: XCTestCase {
         for data in [Data("[]\n".utf8), Data("null\n".utf8), Data("no json\n".utf8), Data([0xff, 10]),
                      Data(repeating: 65, count: 4 * 1024 * 1024)] {
             let home = try home(), peer = peer()
-            let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), own: own,
+            let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), own: own,
                 inspect: { _ in peer }, connect: { _ in XCTFail("invalid request connected"); return -1 })
             try pair(gate) { fd in
                 try Transport.write(data, to: fd)
@@ -322,7 +322,7 @@ final class CuaGateTests: XCTestCase {
 
     func testRequestReadTimeoutIsAudited() throws {
         let home = try home(), peer = peer()
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), own: own,
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), own: own,
                            readTimeout: 0.05, inspect: { _ in peer })
         try pair(gate) { fd in
             try Transport.write(Data("{".utf8), to: fd)
@@ -342,7 +342,7 @@ final class CuaGateTests: XCTestCase {
             var byte: UInt8 = 0
             XCTAssertEqual(recv(fd, &byte, 1, 0), 0)
         })
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), own: own,
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), own: own,
                            inspect: { _ in peer }, connect: { _ in try daemon.connect() })
         try pair(gate) { fd in
             try Transport.write(Data("{\"method\":\"list\"}\n{\"method\":\"metadata\"}\n".utf8), to: fd)
@@ -364,7 +364,7 @@ final class CuaGateTests: XCTestCase {
             var byte: UInt8 = 0
             XCTAssertEqual(recv(fd, &byte, 1, 0), 0)
         })
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), own: own,
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), own: own,
                            inspect: { _ in peer }, connect: { _ in try daemon.connect() })
         try pair(gate) { fd in
             try Transport.write(Data("{\"method\":\"list\"}\n".utf8), to: fd)
@@ -384,7 +384,7 @@ final class CuaGateTests: XCTestCase {
                 Thread.sleep(forTimeInterval: 0.1)
             }
         })
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), own: own,
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), own: own,
                            relayTimeout: 0.3, inspect: { _ in peer }, connect: { _ in try daemon.connect() })
         try pair(gate) { fd in
             try Transport.write(Data("{\"method\":\"list\"}\n".utf8), to: fd)
@@ -403,7 +403,7 @@ final class CuaGateTests: XCTestCase {
             var byte: UInt8 = 0
             XCTAssertEqual(recv(fd, &byte, 1, 0), 0)
         })
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), own: own,
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), own: own,
                            relayTimeout: 0.05, inspect: { _ in peer }, connect: { _ in try daemon.connect() })
         try pair(gate) { fd in
             try Transport.write(Data("{\"method\":\"list\"}\n".utf8), to: fd)
@@ -419,7 +419,7 @@ final class CuaGateTests: XCTestCase {
         let path = home + "/run/cua.sock"
         let data = Data("must survive".utf8)
         try data.write(to: URL(fileURLWithPath: path))
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"))
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"))
         XCTAssertThrowsError(try gate.start())
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), data)
         try FileManager.default.moveItem(atPath: path, toPath: home + "/target")
@@ -435,11 +435,11 @@ final class CuaGateTests: XCTestCase {
         try requireUnixBind(in: home)
         let inspected = DispatchSemaphore(value: 0)
         let audit = try AuditLog(directory: home + "/logs")
-        let gate = CuaGate(home: home, audit: audit, own: own, capacity: 1, inspect: { _ in
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: audit, own: own, capacity: 1, inspect: { _ in
             inspected.signal(); return peer
         })
         try gate.start(); defer { gate.stop() }
-        let other = CuaGate(home: home, audit: audit)
+        let other = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: audit)
         XCTAssertThrowsError(try other.start())
         let first = try Transport.connect(path: home + "/run/cua.sock")
         defer { close(first) }
@@ -470,7 +470,7 @@ final class CuaGateTests: XCTestCase {
                 if fd >= 0 { daemon.serve(fd) }
             } catch { XCTFail("accept: \(error)") }
         }
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), own: own, inspect: { _ in peer })
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), own: own, inspect: { _ in peer })
         XCTAssertFalse(FileManager.default.fileExists(atPath: home + "/run/cua.sock"))
         try gate.start()
         defer { gate.stop() }
