@@ -440,7 +440,7 @@ async fn a_node_keeps_an_end_refused_after_the_lease_until_the_core_takes_it_or_
         })
         .await;
         let state = if cancelled { "cancelled" } else { "unverified" };
-        assert_eq!(h.run_state(run).await, state);
+        h.reaches(run, state).await;
         assert_eq!(
             fs::read_to_string(work.join("work-count")).unwrap(),
             "once\n"

@@ -194,7 +194,7 @@ impl Dir {
         self.put(name, mode, |file| file.write_all(bytes))
     }
 
-    fn put(
+    pub fn put(
         &self,
         name: impl AsRef<OsStr>,
         mode: Mode,
@@ -1294,6 +1294,60 @@ mod tests {
         assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "another commit in the submodule is seen");
         git_at(&folder.work, &["add", "part"]);
         assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "a staged commit of the submodule is seen");
+    }
+
+    /// Changes `name` from "one" to "two" as if within the second in which git put it in the index: its time and size
+    /// are those the index has, and only the index's own time tells git to read the file.
+    fn change_in_the_second_of_the_index(dir: &Path, name: &str) {
+        let (path, index) = (dir.join(name), dir.join(".git/index"));
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let at_that_time = |path: &Path| File::options().write(true).open(path).unwrap().set_modified(then).unwrap();
+        let [one, two] = ["one\n", "two\n"].map(|text| {
+            write(&path, text);
+            let id = crate::test_support::git(dir, &["hash-object", name]);
+            (0..id.len()).step_by(2).map(|i| u8::from_str_radix(&id[i..i + 2], 16).unwrap()).collect::<Vec<_>>()
+        });
+        at_that_time(&path);
+        git_at(dir, &["add", name]);
+        let mut bytes = fs::read(&index).unwrap();
+        let at = bytes.windows(two.len()).position(|part| part == two).unwrap();
+        bytes[at..at + one.len()].copy_from_slice(&one);
+        write(&index, bytes);
+        at_that_time(&index);
+        let seen = crate::test_support::git(dir, &["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"]);
+        assert_eq!(seen, format!("M {name}"), "git itself sees the change");
+    }
+
+    #[tokio::test]
+    async fn a_change_in_the_second_of_the_index_is_unsaved_work() {
+        same_second_change_is_seen("").await;
+    }
+
+    #[tokio::test]
+    async fn a_change_in_the_second_of_a_submodules_index_is_unsaved_work() {
+        same_second_change_is_seen("part").await;
+    }
+
+    async fn same_second_change_is_seen(changed: &str) {
+        let temp = TempDir::new("same-second");
+        let root = temp.path();
+        let (origin, part) = (root.join("origin"), root.join("origin/part"));
+        for (dir, all) in [(&part, &["a.md"][..]), (&origin, &["a.md", "part"])] {
+            write(&dir.join("a.md"), "one\n");
+            git_at(dir, &["init", "-q", "-b", "main"]);
+            git_at(dir, &[&["add"][..], all].concat());
+            git_at(dir, &["commit", "-qm", "one"]);
+        }
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "repo": origin, "base": "main",
+        }))
+        .unwrap();
+        let folder = Folder::open(&root.join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        git_at(&folder.work, &["clone", "-q", part.to_str().unwrap(), "part"]);
+        assert!(checkout.clean_at_push(&folder.log).await.unwrap());
+        change_in_the_second_of_the_index(&folder.work.join(changed), "a.md");
+        assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "unsaved work in {changed:?} is taken for clean");
     }
 
     #[tokio::test]
