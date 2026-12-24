@@ -82,8 +82,8 @@ To name your devices, or to give `lina-core serve` any other flag, put the flags
 LINA_SERVE_FLAGS=--owner-login <your Tailscale login> --owner-devices <device,device>
 ```
 
-Name only devices you hold, never the server itself. The core believes `tailscale serve` when `tailscaled` runs as root;
-if yours runs as another user, add `--local-proxy <its user id>`
+Name only devices you hold, never the server itself. The core believes `tailscale serve` when `tailscaled` runs as root
+and the core does not. Otherwise add `--local-proxy <the user id tailscaled runs as>`
 ([docs/core/README.md](../core/README.md#owner-client-gate)). Without it changes from the app answer `403`.
 Use Tailscale 1.98 or later, and do not make the user that runs the core the Tailscale operator: a command an agent runs
 could then reach the core through `tailscaled`.
@@ -99,6 +99,9 @@ upgrade command with automated rollback is tracked in #554.
 If `LINA_SERVE_FLAGS` in `~/lina-server/env` names no owner device, set both `--owner-login` and `--owner-devices` before
 you upgrade, as shown above. Earlier releases took answers to approval requests without them. Now those answers are
 refused with `403`, so no approval card can be answered until both are set.
+
+If `tailscaled` does not run as root, or the core does, also add `--local-proxy` before you upgrade, as shown above.
+Without it every change from the app answers `403`.
 
 A goal's write outside its task folder that was approved before the upgrade, and that no run has used yet, stays approved
 for one run. To withdraw it, reopen its card. A command or tool call of an agent that was approved on its card also

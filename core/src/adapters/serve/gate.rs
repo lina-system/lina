@@ -466,6 +466,7 @@ mod tests {
         let devices = vec!["phone".into(), "laptop".into()];
         let owner = Owner::new("owner@example.com".into(), devices, "tailscale".into()).unwrap();
         assert!(owner.anybody());
+        assert_eq!(owner.local_proxy, None, "no user is believed unasked");
         for (login, device, admitted) in [
             ("owner@example.com", "phone", true),
             ("owner@example.com", "laptop", true),
