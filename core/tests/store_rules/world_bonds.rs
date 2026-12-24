@@ -1128,8 +1128,8 @@ async fn the_same_silences_move_only_the_agent_whose_persona_minds_them() {
             .unwrap()
     };
 
-    // One or two silences move nothing, the third does. Three more move nothing until seven days after that step.
-    let minded = [Steady, Steady, Guarded, Guarded, Guarded, Guarded, Distant];
+    // One or two silences move nothing, the third does. However many follow, none leads to the lowest step.
+    let minded = [Steady, Steady, Guarded, Guarded, Guarded, Guarded, Guarded];
     for (name, minds, kind, steps) in [
         ("sore", true, "first_message_unanswered", minded),
         ("easygoing", false, "no_answer", [Steady; 7]),
@@ -1171,6 +1171,30 @@ async fn the_same_silences_move_only_the_agent_whose_persona_minds_them() {
         // Silence is neither a time they spoke nor something they lived through together.
         assert_eq!(state.last_spoke_at, None, "{name}");
         assert!(!state.has_shared_history, "{name}");
+    }
+
+    // A long absence is silence too. Three other causes lead to the lowest step, and the silences before give no start.
+    let sore = AgentId::new("sore");
+    for (kind, after_days, step) in [
+        (EventKind::LongAbsence, 20, Guarded),
+        (EventKind::PromisePutOff, 21, Guarded),
+        (EventKind::PromisePutOff, 22, Guarded),
+        (EventKind::PromisePutOff, 23, Distant),
+    ] {
+        let at = start + TimeDelta::days(after_days);
+        let key = format!("day {after_days}");
+        let event = BondEventInput::record_fact(kind, key, at.date_naive(), at);
+        let applied = store
+            .scoped(&sore, async |tx| {
+                Ok(bonds::apply(tx, &event).await.unwrap())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            (applied.outcome, applied.affection),
+            (ApplyOutcome::Applied, step),
+            "day {after_days}"
+        );
     }
 }
 
