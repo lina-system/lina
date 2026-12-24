@@ -787,7 +787,10 @@ async fn a_store_put_back_in_place_drops_what_was_forgotten_and_leaves_a_newer_p
             "intake": {"accept_mode": {"outside": outside}}})
     };
     set_settings(&r.c, &settings(true, "auto")).await;
+    // Approved, and removed before it was saved: the list does not know it.
+    ex! { r.c, "INSERT INTO permissions.mcp_installs (approval_id, answer_id, agent_id, client, proposal) VALUES (gen_random_uuid(), 1, 'alpha', 'web', '{}')" };
     cli_ok(&r.backup());
+    ex! { r.c, "UPDATE permissions.mcp_installs SET pending = false" };
     set_settings(&r.c, &settings(false, "observe")).await;
     let page = TargetRef::Page("ivy".into());
     let order = "Delete page:ivy and all its history.";
@@ -822,9 +825,11 @@ async fn a_store_put_back_in_place_drops_what_was_forgotten_and_leaves_a_newer_p
         command.env("LINA_STORE_OWNER_DSN", place.owner_dsn("lina"));
         cli_ok(&command.output().unwrap())
     };
+    eq! { cnt!(c, "permissions.mcp_installs WHERE pending"), 1 };
     let said = reapply();
     ok! { said.contains("1 forgotten"), "{said}" };
     eq! { cnt!(c, old), 0 };
+    eq! { cnt!(c, "permissions.mcp_installs WHERE pending"), 0, "the first start would save it" };
     let (read, accept) = intake_switches(&c).await;
     eq! { read, Vec::<String>::new() };
     eq! { accept, serde_json::json!({"outside": "observe"}) };
