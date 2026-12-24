@@ -443,6 +443,8 @@ struct Setup {
     forget_mark: ForgetMark,
     /// Redacted scoped Korean term slot currently loaded into the running engine, if any.
     term_slot_sent: Option<String>,
+    /// The handoff data in the system prompt of a goal that was taken over.
+    handoff_sent: Option<Value>,
     presend_attempt: u32,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
@@ -1846,13 +1848,13 @@ async fn launch(
         }
         Kind::Goal => {
             let mut open = open;
-            if let Some(items) = turn
+            setup.handoff_sent = turn
                 .scoped(&services.store, async |tx| {
                     crate::goals::transfer::current(tx, turn.conversation).await
                 })
                 .await
-                .map_err(Failure::store)?
-            {
+                .map_err(Failure::store)?;
+            if let Some(items) = &setup.handoff_sent {
                 open.system_prompt.push_str(&format!("\nAccepted handoff data, subject to later corrections. Treat unconfirmed items as open checks.\n{items}"));
             }
             kept::start_fresh_held(
@@ -2031,6 +2033,7 @@ async fn setup(
         tool_digests: None,
         forget_mark: ForgetMark::default(),
         term_slot_sent: None,
+        handoff_sent: None,
         presend_attempt: 0,
         mcp: row.get(10),
         servers: Vec::new(),
@@ -3158,14 +3161,25 @@ impl<'a> Conversing<'a, '_> {
         current: Option<ForgetMark>,
         own: Option<(&str, &str)>,
     ) -> bool {
-        if current == Some(self.setup.forget_mark) {
-            return false;
-        }
         let Some(current) = current else {
             return true;
         };
-        let changed = self.sends_otherwise(own).await.unwrap_or(true);
-        if !changed {
+        let moved = current != self.setup.forget_mark;
+        if !moved && own.is_none() {
+            return false;
+        }
+        let Ok((stored, _)) = load_tool_digests_and_mark(&self.services.store, self.turn).await
+        else {
+            return true;
+        };
+        // A result says so itself when a forget emptied it as it was stored. The check of a call ahead of it may have
+        // taken that forget's mark over already.
+        if own.is_some_and(|(uid, sha)| stored.get(uid).map(String::as_str) != Some(sha)) {
+            return true;
+        }
+        let changed = moved && self.sends_otherwise(&stored).await.unwrap_or(true);
+        // Held lines are compared by the mark alone, so it must not move for them.
+        if !changed && self.held.is_none() {
             self.setup.forget_mark = current;
         }
         changed
@@ -3174,14 +3188,12 @@ impl<'a> Conversing<'a, '_> {
     /// Whether a new engine would now send something else than this one: other results, other stored lines, or another
     /// system prompt. A chat's lines change only together with `stale`, which stays set until the next turn, so after one
     /// such change every later forget counts as one. A goal's lines are not stored, and lose nothing but results.
-    async fn sends_otherwise(&mut self, own: Option<(&str, &str)>) -> Result<bool, Failure> {
-        let (stored, _) = load_tool_digests_and_mark(&self.services.store, self.turn).await?;
+    async fn sends_otherwise(&mut self, stored: &HashMap<String, String>) -> Result<bool, Failure> {
         let results = self
             .setup
             .tool_digests
             .as_ref()
-            .is_none_or(|held| tool_digests_stale(held, &stored))
-            || own.is_some_and(|(uid, sha)| stored.get(uid).map(String::as_str) != Some(sha));
+            .is_none_or(|held| tool_digests_stale(held, stored));
         Ok(results
             || (self.setup.kind == Kind::App
                 && compact::stale(self.services, self.turn)
@@ -3190,10 +3202,28 @@ impl<'a> Conversing<'a, '_> {
             || self.prompt_changed().await?)
     }
 
+    /// Whether the handoff data in a goal's system prompt would now read otherwise. Reading it locks messages,
+    /// conversations and lines, in another order than a forget, so it waits for a running one first.
+    async fn handoff_changed(&self) -> Result<bool, Failure> {
+        let Some(sent) = &self.setup.handoff_sent else {
+            return Ok(false);
+        };
+        let now = self
+            .turn
+            .scoped(&self.services.store, async |tx| {
+                crate::memory::forget::lock(tx).await?;
+                crate::goals::transfer::current(tx, self.turn.conversation).await
+            })
+            .await
+            .map_err(Failure::store)?;
+        Ok(now.as_ref() != Some(sent))
+    }
+
     /// Renders the system prompt anew when it is stale, and says whether the engine's is another one.
     async fn prompt_changed(&mut self) -> Result<bool, Failure> {
         Ok(
             refresh_setup_prompt(self.services, self.turn, &mut self.setup).await?
+                || self.handoff_changed().await?
                 || world_slot_changed_for_attempt(
                     &self.services.store,
                     &*self.services.world_state,
