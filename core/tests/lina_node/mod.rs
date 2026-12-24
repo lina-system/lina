@@ -238,6 +238,7 @@ struct Passage {
     waiting: watch::Sender<bool>,
     pause_after: std::sync::Mutex<Option<(&'static str, tokio::sync::oneshot::Sender<()>)>>,
     reject_end: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Bytes>>>,
+    held_starts: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<()>>>,
     /// `/push` asks answered 502 before they reach the core, then ones the core answered whose answer is lost.
     lost: std::sync::Mutex<(u32, u32)>,
 }
@@ -253,6 +254,7 @@ impl Gate {
             waiting: watch::Sender::new(false),
             pause_after: std::sync::Mutex::new(None),
             reject_end: std::sync::Mutex::new(None),
+            held_starts: std::sync::Mutex::new(None),
             lost: std::sync::Mutex::new((0, 0)),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -304,6 +306,12 @@ impl Gate {
         *self.passage.reject_end.lock().unwrap() = Some(tx);
         rx
     }
+    /// From now on no request to start a prepared run reaches the core, and none is answered.
+    pub fn hold_starts(&self) -> tokio::sync::mpsc::UnboundedReceiver<()> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        *self.passage.held_starts.lock().unwrap() = Some(tx);
+        rx
+    }
     pub fn open(&self) {
         self.passage.open.send_replace(true);
     }
@@ -346,6 +354,14 @@ async fn pass(
                 Bytes::new(),
             );
         }
+    }
+    let held = p.held_starts.lock().unwrap().clone();
+    if let Some(held) = held
+        && uri.path().ends_with("/poll")
+        && serde_json::from_slice::<serde_json::Value>(&body).unwrap()["start"].is_object()
+    {
+        let _ = held.send(());
+        std::future::pending::<()>().await;
     }
     let mut lost = lose(&p, uri.path());
     let mut answer = None;
@@ -529,6 +545,15 @@ impl Runner {
     pub fn kill(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+    /// Stops the node and returns every line it wrote that [`Self::logged`] did not read.
+    pub async fn stopped(&mut self) -> Vec<String> {
+        self.kill();
+        let mut lines = Vec::new();
+        while let Some(line) = self.log.recv().await {
+            lines.push(line);
+        }
+        lines
     }
     fn start_with(
         folder: &Path,

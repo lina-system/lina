@@ -534,19 +534,19 @@ pub(crate) async fn read_secret(
     cfg: &ChannelReaderConfig,
 ) -> Result<Secret, &'static str> {
     let Some(vault) = vault else {
-        return Err("sign_in_refused");
+        return Err(passes::CREDENTIAL_MISSING);
     };
     let field = cfg.field.as_deref().unwrap_or(DEFAULT_FIELD);
     match vault.r#use(&[(cfg.item.as_str(), field)]).await {
         Ok(mut used) if !used.is_empty() => Ok(used.remove(0).value),
-        Ok(_) => Err("sign_in_refused"),
+        Ok(_) => Err(passes::CREDENTIAL_MISSING),
         Err(
             SecretsError::Off
             | SecretsError::Missing(_)
             | SecretsError::NoField { .. }
             | SecretsError::TooShort(_)
             | SecretsError::Doubled { .. },
-        ) => Err("sign_in_refused"),
+        ) => Err(passes::CREDENTIAL_MISSING),
         Err(_) => Err("vault_error"),
     }
 }

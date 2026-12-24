@@ -181,6 +181,10 @@ async fn only_the_person_can_raise_a_budget_and_an_approved_call_runs_once_acros
     )
     .await;
     assert_eq!(status, 200, "{first}");
+    assert_eq!(
+        first["todo"]["accepts"],
+        json!({"options":["reject","approve"],"reason":null})
+    );
     let t = TodoId(serde_json::from_value(first["id"].clone()).unwrap());
     let duplicate = json!({"kind":"goal","estimate":4*UNIT,"budget":99*UNIT});
     let (_, same) = api_json(

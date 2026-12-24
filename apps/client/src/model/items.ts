@@ -54,7 +54,13 @@ export const itemOpen = (item: Item) => item.state !== "done" && item.state !== 
 export const itemAgent = (item: Item) => item.doer ?? item.agent;
 export const stopResult = (item: Item) =>
   item.kind !== "task" || workState(item.state) !== "stopped" ? null : item.detail[0] ?? (item.line || null) ?? (latestRun(item)?.line || null);
-export const reopenable = (item: Item): item is TodoItem => item.kind === "todo" && item.state === "done" && item.todo.answered_by === "person";
+/** Why the core takes no answer to this to-do from the device that asks, or null. Never worked out from the kind of card (lina#1770). */
+export const answerRefused = (item: Item) => (item.kind === "todo" ? item.todo.accepts.reason : null);
+/** `refused`: another device could open it again. Null when none can, so nothing offers it. */
+export function reopening(item: Item): { readonly refused: "not_owner_device" | "device_unknown" | null } | null {
+  if (item.kind !== "todo" || item.todo.reopen.reason === "not_reopenable") return null;
+  return { refused: item.todo.reopen.reason };
+}
 export const ownTodo = (item: TodoItem) => item.todo.opened_by === "person";
 
 export type Prepared = NonNullable<TodoItem["todo"]["prepared"]>;

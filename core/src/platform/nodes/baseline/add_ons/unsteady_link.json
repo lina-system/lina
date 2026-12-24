@@ -1,0 +1,20 @@
+{
+  "items": [
+    {
+      "id": "link-marks",
+      "why": "Long runs and large transfers go to machines without these marks.",
+      "state": "required",
+      "check": {
+        "needs_join": true,
+        "probe": {
+          "kind": "node_marks",
+          "steady": false,
+          "fast_link": false
+        }
+      },
+      "after": [
+        "node-polling"
+      ]
+    }
+  ]
+}

@@ -15,6 +15,7 @@ use super::{
 use crate::events;
 use crate::forge::Git;
 use crate::goals::browser_profiles;
+use crate::goals::contract::repository;
 use crate::goals::guidance::Task;
 use crate::goals::handoff::{self, Taker};
 use crate::goals::node_tools;
@@ -309,7 +310,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "outward": {"type": "array", "items": {"type": "string", "enum": ["push", "pull_request", "comment"]}, "description": "The outward steps the task allows; none when left out. It allows and approves nothing by itself: the rules of the run and the person's approval still decide each step. Not on a part handed to an agent"},
                     "kind": {"type": "string", "enum": ["code", "research", "operations", "other"], "description": "Use code for a branch checked by its forge, research for a sourced report, operations for a checked change to a running service (requires change.md, health-before.json and health-after.json), other for remaining work including plain file tasks."},
                     "replaces": {"type": "integer", "minimum": 1, "description": "Number of the done or dropped task whose promised result needs fresh proof. Drop pending work in this call. Repeat its purpose. For an owner's file correction cite their decision in this call, use a file condition checking the corrected content, and upload that file."},
-                    "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git'. A bare 'owner/name' is not cloneable"},
+                    "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git'. A bare 'owner/name' is not cloneable. An address with a password, a token or another sign-in is refused: the work machine is signed in to Git by its owner"},
                     "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
                     "paths": {"type": "array", "items": {"type": "string"}, "description": "For a code task: the only files and folders, from the repository root, its branch may change, e.g. 'src/parser/' or 'docs/parser.md'; any when left out. A branch that changes another file, or moves one in or out of them, is rejected and comes back to you"},
                     "at_delivery": {"type": "boolean", "description": "Only with a url done_when check on a direct task: set true when the page is mutable and promised to still match at goal delivery. Leave false or omitted for snapshots, files, commands, and receipts of earlier submissions."},
@@ -1218,6 +1219,7 @@ fn tasks_with_agent(
             return Err(err(format!("a secret's env is a variable name of capital letters, digits and _, and '{}' is not", e.env)));
         }
         let kind = match (&task.kind, &task.repo) {
+            (AddKind::Code, Some(repo)) if repository::carries_sign_in(repo) => return Err(err(repository::SIGN_IN_REFUSED)),
             (AddKind::Code, Some(repo)) => TaskKind::Code { repo: repo.clone(), base: task.base.clone() },
             (AddKind::Code, None) => return Err(err(format!("the code task '{}' needs a repo", task.title))),
             _ => TaskKind::Other { doer: task.agent.as_deref().map(AgentId::new) },

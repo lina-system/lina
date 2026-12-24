@@ -126,8 +126,9 @@ const USAGE: &str = "usage: lina-core --version
                        [--ticket-life <seconds>] [--tool-limit <seconds>] [--cache-life <model>=<seconds>]...
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
                                 [--large-files <S3 endpoint url>/<bucket>] [--large-files-region <name>]
+                                [--record <name>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
-                               [--large-files-region <name>] [--snapshot <name>]
+                               [--large-files-region <name>] [--snapshot <name> | --record <name>]
        lina-core storage list <folder>
        lina-core storage restore <folder> <date> --forge <git url with {repo}> [--store-container <name>]
                                  [--large-files <S3 endpoint url>/<bucket>] [--large-files-region <name>]
@@ -167,6 +168,8 @@ enum Error {
         .0.attempt, .0.run.0, .0.detail.as_deref().unwrap_or("no core has tried to send it yet"), .0.repo, .0.base
     )]
     UnsentOutsideCheck(Box<lina_core::forge::ci::Requested>),
+    #[error("another backup is running in {0}")]
+    BackupRuns(String),
     #[error("no failed turn has the id {0}")]
     NoFailedTurn(String),
     #[error("a node named {0} has already joined")]
@@ -310,6 +313,14 @@ fn parse_pairs<'a>(
         f(flag, value)?;
     }
     Ok(())
+}
+
+fn storage_target(value: &str) -> Result<&str, Error> {
+    if lina_core::storage_results::valid_target(value) {
+        Ok(value)
+    } else {
+        Err(Error::Usage)
+    }
 }
 
 fn switch(value: &str) -> Result<bool, Error> {

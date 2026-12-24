@@ -206,10 +206,10 @@ you go back to one. Without it the new core answers `403` to every owner-only ch
 requests included.
 
 A goal's write outside its task folder that was approved before the upgrade, and that no run has used yet, stays approved
-for one run. To withdraw it, reopen its card. A command or tool call of an agent that was approved on its card also
-stays approved for that one call, until 24 hours after the answer. A yes to an agent's question about one named command or
-tool call has no time limit: whichever device gave it, it stays valid until that call has run once. To withdraw it, reopen
-the question.
+for one run. To withdraw it, reopen its card from an owner device. A command or tool call of an agent that was approved on
+its card also stays approved for that one call, until 24 hours after the answer. A yes to an agent's question about one
+named command or tool call has no time limit: whichever device gave it, it stays valid until that call has run once. To
+withdraw it, reopen the question from an owner device.
 
 1. Confirm no worker run or conversation turn is in flight: check registered nodes with
    `GET /api/lina/nodes` (read-only; it lists nodes and active runs, not chat turns), check open goals with

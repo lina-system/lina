@@ -3,6 +3,7 @@
 //! roster. It owns `public.nodes`, `public.node_asks`, `public.node_probes` and `public.machine_roster`, and reaches a domain only through that domain's code.
 //! Which node a run goes to is goals' dispatch (`goals::run_claim`).
 
+pub mod baseline;
 pub mod copies;
 pub mod outbound;
 mod probe;
@@ -17,6 +18,7 @@ pub use probe::{
 
 use std::time::{Duration, SystemTime};
 
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -26,7 +28,7 @@ use tokio_postgres::types::ToSql;
 use crate::events;
 use crate::goals;
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::talk::{Notice, notice_add};
+use crate::talk::{Notice, incident_known, incident_open, incident_over, notice_add};
 
 const ASKED_OF: &str =
     "SELECT m.node_id, jsonb_typeof(m.tools) = 'object' AND (m.tools ? $2 OR m.failing ? $2)
@@ -108,7 +110,12 @@ const REMOVE: &str = "UPDATE public.nodes
         token_sha256 = NULL, seen_current = false, join_code_sha256 = sha256(convert_to($2, 'UTF8')),
         join_until = CASE WHEN $2 IS NOT NULL THEN now() + make_interval(secs => $3) END,
         removed_at = CASE WHEN $2 IS NULL THEN now() END
-    WHERE name = $1 AND removed_at IS NULL RETURNING node_id";
+    WHERE name = $1 AND removed_at IS NULL RETURNING node_id, seen_at";
+/// The last contact outlives this core, and marks the node as heard under its current token.
+const QUIET: &str = "UPDATE public.nodes SET seen_at = $2, seen_current = true
+    WHERE node_id = $1 AND token_sha256 IS NOT NULL AND removed_at IS NULL
+    RETURNING name, keeper, seen_at";
+const CONTACT: &str = "SELECT seen_at FROM public.nodes WHERE node_id = $1";
 const JOINED: &str = "SELECT node_id FROM public.nodes
     WHERE name = $1 AND token_sha256 IS NOT NULL AND removed_at IS NULL";
 const OWN: &str = "SELECT name, coalesce(facts->>'hostname', ''), node_id FROM public.nodes
@@ -558,13 +565,85 @@ pub(crate) async fn machine_report(
     if !takes {
         stored["no_new_work"] = json!(true);
     }
-    tx.execute(SEEN, &[&machine.0, &tools, &legacy]).await?;
+    let last: Option<SystemTime> = tx.query_one(CONTACT, &[&machine.0]).await?.get(0);
+    let returned = heard_again(tx, machine, last).await?;
+    // Routine live reports stay in memory. The first one of a registration or a core is kept, or a node that falls
+    // silent before the core restarts would have no contact to count from. One that changes the node's version limit
+    // is news too and is kept with it.
+    let keep = legacy || news || returned;
+    tx.execute(SEEN, &[&machine.0, &tools, &keep]).await?;
     // A renewed machine can report identical facts, and so can one that gets no new work after an upgrade. Clients
     // still need a refresh.
     if tx.execute(FACTS, &[&machine.0, &stored]).await? > 0 || news {
         let row = tx.query_one(NAME, &[&machine.0]).await?;
         roster::settled(tx, row.get(0), facts).await?;
         event(tx, machine.0).await?;
+    }
+    Ok(())
+}
+
+/// One silence of a node: it is named by the stored contact it began at, which a restart keeps.
+fn quiet_key(machine: Uuid, contact: SystemTime) -> String {
+    let at = DateTime::<Utc>::from(contact).timestamp_micros();
+    format!("node_quiet:{machine}:{at}")
+}
+
+/// Ends the incident of the silence that began at `contact`, if one was recorded.
+async fn heard_again(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    contact: Option<SystemTime>,
+) -> Result<bool, StoreError> {
+    match contact {
+        Some(at) => incident_over(tx, &quiet_key(machine.0, at)).await,
+        None => Ok(false),
+    }
+}
+
+/// Records one incident for each joined node, busy or idle, that was last heard longer than `silence` ago.
+pub async fn nodes_record_quiet(
+    tx: &Transaction<'_>,
+    now: SystemTime,
+    silence: Duration,
+) -> Result<(), StoreError> {
+    record_quiet_with_contacts(tx, now, silence, None).await
+}
+
+/// `heard` is what this core heard and how long it has listened without a gap. A contact can lie before a time in which
+/// no core listened, so this core first misses every node for all of `silence` itself.
+pub(crate) async fn record_quiet_with_contacts(
+    tx: &Transaction<'_>,
+    now: SystemTime,
+    silence: Duration,
+    heard: Option<(&Contacts, Duration)>,
+) -> Result<(), StoreError> {
+    lock(tx).await?;
+    let times = last_polls(tx, heard.map(|(contacts, _)| contacts)).await?;
+    let missed = heard.is_none_or(|(_, listened)| listened > silence);
+    for (id, seen) in times.ids.into_iter().zip(times.seen) {
+        let Some(contact) = seen.filter(|at| *at + silence < now && missed) else {
+            continue;
+        };
+        if incident_known(tx, &quiet_key(id, contact)).await? {
+            continue;
+        }
+        let Some(row) = tx.query_opt(QUIET, &[&id, &contact]).await? else {
+            continue;
+        };
+        let (name, keeper, contact): (String, String, SystemTime) =
+            (row.get(0), row.get(1), row.get(2));
+        let sentence = format!(
+            "The node {name} has stopped answering. Its last recorded contact was {} UTC. Work that was running on it \
+             is recovered separately.",
+            DateTime::<Utc>::from(contact).format("%Y-%m-%d %H:%M")
+        );
+        incident_open(
+            tx,
+            &AgentId::new(keeper),
+            &quiet_key(id, contact),
+            &sentence,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -714,6 +793,7 @@ pub(crate) async fn remove_with_id<'a>(
         return Ok(None);
     };
     let id = row.get(0);
+    heard_again(tx, MachineId(id), row.get(1)).await?;
     let recovered_runs = goals::runs_recover_revoked(tx, MachineId(id)).await?;
     roster::left(tx, name, renew, by).await?;
     event(tx, id).await?;

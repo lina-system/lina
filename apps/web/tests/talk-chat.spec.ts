@@ -364,7 +364,7 @@ test.describe("turn controls, approvals and secret writes", () => {
     test.use({ serviceWorkers: "block" });
 
     const base = { kind: "todo" as const, state: "not_started" as const, detail: [] as string[], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null };
-    const asked = { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent" as const, judgement: true, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, material: "", options: ["approve", "reject"], reason: "", recommend: "" };
+    const asked = { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent" as const, judgement: true, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, accepts: { options: ["approve", "reject"], reason: null }, reopen: { allowed: false, reason: "not_reopenable" as const }, material: "", options: ["approve", "reject"], reason: "", recommend: "" };
     const make = (id: string, title: string, approval: NonNullable<TodoItem["todo"]["approval"]>): TodoItem => ({ ...base, id, title, todo: { ...asked, approval } });
 
     for (const fixture of ["mcp-cost", "mcp-unknown"] as const) {

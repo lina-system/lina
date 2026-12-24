@@ -207,11 +207,14 @@ export function CountPair({ count, stopped, showZero = false, countId = "count",
 export const Box = ({ title, children, testid }: { title?: string; children: ComponentChildren; testid?: string }) =>
   <section class="box" data-testid={testid}>{title ? <h2 class="box-head">{title}</h2> : null}{children}</section>;
 export const ErrorLine = ({ line }: { line: string | undefined }) => line ? <p class="write-error" role="alert" data-testid="write-error">{line}</p> : null;
+/** A control the core refuses for this device: it keeps its place in the tab order, so a screen reader reaches why. */
+export const refusedProps = (refused: boolean, why: string) => (refused ? { "aria-disabled": true, "aria-describedby": why } as const : {});
+export const Refused = ({ id, line }: { id: string; line: string | null }) => line ? <span hidden id={id} data-testid="refused-why">{line}</span> : null;
 export const Disclosure = () => <span class="disclosure"><ChevronIcon /></span>;
 export const CloseButton = ({ onClose, testid }: { onClose: () => void; testid: string }) =>
   <button type="button" class="tool close-button" aria-label={W.close} title={W.close} onClick={onClose} data-testid={testid}><CloseIcon /></button>;
 /** What an output card shows (class `output-card`, docs/design/cards.md): the folder mark, the file's name and the chevron. */
-export const OutputFace = ({ name, children }: { name: string; children?: ComponentChildren }) => <><FolderIcon />{children}<span class="output-name one-line">{name}</span><ChevronIcon /></>;
+export const OutputFace = ({ name, note, children }: { name: string; note?: ComponentChildren; children?: ComponentChildren }) => <><FolderIcon />{children}<span class="output-name one-line">{name}</span>{note}<ChevronIcon /></>;
 export const Empty = () => {
   const { store } = useApp();
   return store.version > 0 && store.unread() ? null : <p class="empty">{store.version === 0 ? W.loading : W.empty}</p>;

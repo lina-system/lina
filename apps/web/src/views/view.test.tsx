@@ -6,7 +6,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { SyntheticViews, VIEW_EXAMPLE_DATA, VIEW_EXAMPLES } from "../data/synthetic-views";
 import { VIEW_WORD } from "../../../client/src/words";
 import type { ViewDefinition, ViewRecord } from "../../../client/src/views/view-model";
-import { ViewScreen, type ViewHost } from "./view";
+import { clearViewDrafts, ViewScreen, type ViewHost } from "./view";
 
 afterEach(async () => { await act(async () => cleanup()); });
 
@@ -204,6 +204,85 @@ describe("views from the #26 examples", () => {
     await opened(new SyntheticViews().put(turned), turned);
     expect(states()[2]).toBe("new_item:ready");
     expect((within(part("new_item")).getByLabelText("Note") as HTMLInputElement).value).toBe("half done");
+  });
+
+  const noteField = () => within(part("new_item")).getByLabelText("Note") as HTMLInputElement;
+  const typed = async () => { await opened(queueCore(), QUEUE); fireEvent.input(noteField(), { target: { value: "half done" } }); cleanup(); };
+
+  test("typed input is gone for good once its source may no longer be read", async () => {
+    await typed();
+    const core = queueCore();
+    core.revoke(QUEUE.id, "items", []);
+    await opened(core, QUEUE);
+    expect(states()).toContain("new_item:no-access");
+    cleanup();
+    await opened(queueCore(), QUEUE);
+    expect(noteField().value).toBe("");
+  });
+
+  test("typed input stays when its part only turns read-only", async () => {
+    await typed();
+    await opened(new SyntheticViews().put(QUEUE, undefined, { items: ["read"] }), QUEUE);
+    expect([part("new_item").dataset.state, noteField().value]).toEqual(["read-only", "half done"]);
+    cleanup();
+    await opened(queueCore(), QUEUE);
+    expect(noteField().value).toBe("half done");
+  });
+
+  test("a save whose answer was lost is not sent again as the same request for the next sign-in", async () => {
+    clearViewDrafts();
+    const core = queueCore(), sent: string[] = [], io: ViewHost = { ...host(core), edit: (e) => { sent.push(e.request_id); return core.edit(e); } };
+    const add = async (count: number) => {
+      render(<ViewScreen id={QUEUE.id} io={io} />);
+      await screen.findByRole("heading", { name: QUEUE.title });
+      fireEvent.input(within(part("new_item")).getByLabelText("What to review"), { target: { value: "Lease" } });
+      fireEvent.click(within(part("new_item")).getByRole("button", { name: VIEW_WORD.add }));
+      await waitFor(() => expect(sent).toHaveLength(count));
+      await act(async () => cleanup());
+    };
+    core.drop = 2;
+    await add(1);
+    await add(2);
+    expect(sent[1]).toBe(sent[0]);
+    clearViewDrafts();
+    await add(3);
+    expect(sent[2]).not.toBe(sent[0]);
+  });
+
+  test("typed input is gone for good once the view may no longer be opened, and stays when a read only failed", async () => {
+    const reopened = async (code: "failed" | "not_allowed" | "unknown_view", testId: string) => {
+      render(<ViewScreen id={QUEUE.id} io={{ ...host(queueCore()), open: async () => ({ ok: false, code }) }} />);
+      await screen.findByTestId(testId);
+      cleanup();
+      await opened(queueCore(), QUEUE);
+      const { value } = noteField();
+      cleanup();
+      return value;
+    };
+    await typed();
+    expect(await reopened("failed", "view-unread")).toBe("half done");
+    expect(await reopened("not_allowed", "view-gone")).toBe("");
+    // The core answers a caller without access as if there were no such view.
+    await typed();
+    expect(await reopened("unknown_view", "view-gone")).toBe("");
+  });
+
+  test("text typed after access returned is saved over the version shown then, not over the one before", async () => {
+    const core = queueCore();
+    let tell = (_: boolean) => {};
+    render(<ViewScreen id={QUEUE.id} io={{ ...host(core), watch: (listener) => { tell = listener; return () => {}; } }} />);
+    await screen.findByRole("heading", { name: QUEUE.title });
+    const field = () => within(part("new_item")).getByLabelText<HTMLInputElement>("What to review");
+    fireEvent.input(field(), { target: { value: "Old" } });
+    core.revoke(QUEUE.id, "items", []);
+    await act(async () => tell(true));
+    await waitFor(() => expect(states()).toContain("new_item:no-access"));
+    core.put(QUEUE, { items: { state: "ok", version: "v9", records: [] } });
+    await act(async () => tell(true));
+    await waitFor(() => expect(field().value).toBe(""));
+    fireEvent.input(field(), { target: { value: "New" } });
+    fireEvent.click(within(part("new_item")).getByRole("button", { name: VIEW_WORD.add }));
+    await waitFor(() => expect(core.edits.map((edit) => edit.base)).toEqual(["v9"]));
   });
 });
 

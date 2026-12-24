@@ -392,6 +392,8 @@ async fn the_person_checks_several_to_dos_with_evidence_at_once_and_each_is_thei
         .collect();
     let both = vec![json!(filed.0.to_string()), json!(lease.0.to_string())];
     eq! { (status, ids), (200, both), "{ended}" };
+    let over = json!({"options": [], "reason": "not_open"});
+    eq! { ended["items"][0]["todo"]["accepts"], over, "{ended}" };
     eq! { row(&s, filed).await, done(Some(("approval_mail", approved))) };
     eq! { row(&s, lease).await, done(Some(("sent_mail", sent))) };
     eq! { row(&s, bare).await, open(None) };

@@ -2,7 +2,8 @@
 //! left out or revoked after it was taken, so the folder that holds the backups holds these ids too, and a restore
 //! applies them again before anyone can read the restored store. It holds ids, digests, the names and paths of forgotten
 //! pages, the names of the details LINA was told not to keep, the keys of rooms and messages, the names of tool servers and
-//! spending limits, never the text of anything or a token, and only its owner can read it.
+//! of the messengers that are read, and spending limits, never the text of anything or a token, and only its owner can
+//! read it.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -28,6 +29,8 @@ use crate::memory::forget::withdrawn::{self, Forgotten};
 use crate::permissions::withdrawn::{self as access, Revoked, SignedOut, revoke_again, revoked};
 use crate::permissions::{PairingId, passkey};
 use crate::platform::nodes::withdrawn::{self as nodes, Nodes};
+pub use crate::settings::switches::settings_at;
+use crate::settings::switches::{self, Switches};
 use crate::store::{StoreError, Transaction};
 use crate::world::agent;
 
@@ -99,6 +102,9 @@ pub struct Withdrawals {
     /// The newest approved spending allowance of each service and the newest limits, each with the time.
     #[serde(default)]
     spending: Vec<Value>,
+    /// Which messengers, mailboxes and calendars are read, and what starts work by itself.
+    #[serde(default)]
+    switches: Option<Switches>,
 }
 
 /// The folder's list while it is brought up to date. No other writer gets in meanwhile. Only [`open`] and
@@ -257,6 +263,10 @@ impl Beside {
                     .map_or_else(Vec::new, |k| k.spending.clone()),
             )
             .await?,
+            switches: Some(
+                switches::switches(&tx, self.kept.as_ref().and_then(|k| k.switches.clone()))
+                    .await?,
+            ),
         };
         if let Some(kept) = self.kept.clone() {
             now.keep(&tx, kept, since).await?;
@@ -295,8 +305,9 @@ pub async fn mark(tx: &Transaction<'_>) -> Result<String, StoreError> {
     let nodes = nodes::mark(tx).await?;
     let servers = agent::servers_mark(tx).await?;
     let spending = lowered::mark(tx).await?;
+    let settings = switches::mark(tx).await?;
     Ok(format!(
-        "{forgotten} {excluded} {rooms} {access} {nodes} {servers} {spending}"
+        "{forgotten} {excluded} {rooms} {access} {nodes} {servers} {spending} {settings}"
     ))
 }
 
@@ -351,6 +362,11 @@ impl Withdrawals {
         Ok(())
     }
 
+    /// Whether the list says what may be read and what starts work by itself. One of an older program does not.
+    pub fn knows_switches(&self) -> bool {
+        self.switches.is_some()
+    }
+
     /// Ends in the restored files of `home` the sign-ins that were ended since. Answers how many.
     pub fn sign_out(&self, home: &Path) -> Result<u64, Error> {
         access::sign_out_again(home, &self.revoked)
@@ -358,8 +374,13 @@ impl Withdrawals {
     }
 
     /// Applies to a restored store what it lacks, all of it or nothing. `client` is the store owner's connection. The
-    /// Brain repository still has to drop what the store lists as pending.
-    pub async fn apply(&self, client: &mut ClientWrapper) -> Result<Applied, Error> {
+    /// Brain repository still has to drop what the store lists as pending. `settings_at` is what [`settings_at`] answered
+    /// before the store was migrated.
+    pub async fn apply(
+        &self,
+        client: &mut ClientWrapper,
+        settings_at: f64,
+    ) -> Result<Applied, Error> {
         let tx = client.transaction().await?;
         for (name, last) in &self.sequences {
             tx.execute(ADVANCE, &[name, last]).await?;
@@ -371,10 +392,15 @@ impl Withdrawals {
         for room in &self.left_out {
             left_out += usize::from(intake::leave_out_again(&tx, room).await?);
         }
+        let switched_off = match &self.switches {
+            Some(known) => switches::switch_off_again(&tx, known, settings_at).await?,
+            None => 0,
+        };
         let revoked = revoke_again(&tx, &self.revoked).await?
             + nodes::withdraw_again(&tx, &self.nodes).await?
             + agent::servers_off_again(&tx, &self.agent_servers).await?
-            + lowered::lower_again(&tx, &self.spending).await?;
+            + lowered::lower_again(&tx, &self.spending).await?
+            + switched_off;
         // Also of a device that was removed before the backup already.
         for pairing in &self.revoked.pairings {
             crate::push::push_remove_pairing(&tx, PairingId(*pairing)).await?;

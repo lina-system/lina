@@ -55,6 +55,8 @@ export function writeError(kind: WriteKind, result: Extract<WriteResult<unknown>
   if (result.status === 429) return W.errTooMany;
   const codes = CODE_WORDS[kind];
   if (codes) return (result.code && codes[result.code]) || (result.status === 403 ? W.settingsReadOnly : result.detail ? W.saveFailed : W.writeFailed);
+  const words: Readonly<Record<string, string>> | null = kind === "answer" ? W.answerRefused : kind === "reopen" ? W.reopenRefused : null;
+  if (result.code === "not_owner_device" && words) return words.not_owner_device;
   const limit = TEXT_LIMIT.exec(result.detail ?? "");
   if (limit) return W.errTextMax(Number(limit[1]));
   const known = result.detail ? REFUSALS.find(([pattern]) => pattern.test(result.detail ?? "")) : undefined;

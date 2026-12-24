@@ -30,7 +30,7 @@ const AGAIN: &str = "UPDATE public.nodes
         token_sha256 = NULL, seen_current = false, join_code_sha256 = NULL, join_until = NULL,
         removed_at = CASE WHEN node_id = ANY ($1) THEN now() END
     WHERE removed_at IS NULL AND (node_id = ANY ($1) OR encode(token_sha256, 'hex') = ANY ($2))
-    RETURNING node_id, name, removed_at IS NULL";
+    RETURNING node_id, name, removed_at IS NULL, seen_at";
 
 /// A value that differs whenever a node was removed or a token replaced.
 pub(crate) async fn mark(tx: &Transaction<'_>) -> Result<String, StoreError> {
@@ -45,15 +45,18 @@ pub(crate) async fn withdrawn(tx: &Transaction<'_>) -> Result<Nodes, StoreError>
     })
 }
 
-/// Shuts out again what is still let in. As [`super::machine_remove`] does, it queues the runs anew, because no other rule
-/// ends the run of a node without a token, and lets the roster entry follow. Answers how many nodes that were.
+/// Shuts out again what is still let in. As [`super::machine_remove`] does, it ends the alert of a silent node, queues
+/// the runs anew, because no other rule ends the run of a node without a token, and lets the roster entry follow.
+/// Answers how many nodes that were.
 pub(crate) async fn withdraw_again(tx: &Transaction<'_>, nodes: &Nodes) -> Result<u64, StoreError> {
     super::lock(tx).await?;
     let shut = tx
         .query(AGAIN, &[&nodes.removed, &nodes.tokens_sha256])
         .await?;
     for node in &shut {
-        goals::runs_recover_revoked(tx, MachineId(node.get(0))).await?;
+        let id = MachineId(node.get(0));
+        super::heard_again(tx, id, node.get(3)).await?;
+        goals::runs_recover_revoked(tx, id).await?;
         roster::left(tx, node.get(1), node.get(2), &json!({"kind": "core"})).await?;
     }
     Ok(shut.len() as u64)

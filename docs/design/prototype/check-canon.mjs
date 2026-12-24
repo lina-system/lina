@@ -53,7 +53,7 @@ for (const phone of [false, true]) {
     ),
   )
   const paths = run(
-    `['menu','todo','search','compose','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...Object.keys(nodePages).map(k=>'nodes/'+k),'account',...tools.map((_,i)=>'view/'+i),'scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign','talk/'+i+'/state','talk/'+i+'/routines']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...monitors.map(m=>'talk/'+m.a+'/monitor'),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
+    `['menu','todo','search','compose','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...Object.keys(nodePages).map(k=>'nodes/'+k),'account',...tools.map((_,i)=>'view/'+i),'scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign',...besideChat.map(s=>'talk/'+i+'/'+s)]),...runs.map(r=>'talk/'+r.a+'/'+r.id),...monitors.map(m=>'talk/'+m.a+'/monitor'),...articles.map(a=>'original/'+a.id),...reports.map(r=>'report/'+r.id),...pictureRuns.flatMap(r=>r.files.map((_,i)=>'picture/'+r.id+'/'+i)),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
   )
   function check(path, html) {
     checked++
@@ -174,6 +174,10 @@ for (const phone of [false, true]) {
   run('pushOn=true')
   if (phone) {
     for (const path of ['home', 'related/1', 'profile']) check(path, run(`current=parse('${path}');screen(current)`))
+    // Every row of the connection page opens the goal or file it names.
+    const linked = run(`current=parse('related/1');screen(current)`)
+    const rows = [...linked.matchAll(/<button[^>]*data-do="go:(?:goal|desk)\/\d+"[^>]*class="g-(?:connection|step)/g)]
+    assert(rows.length > 1 && rows.length === (linked.match(/class="g-(?:connection|step)/g) || []).length, 'a connection row opens nothing')
     // Share and the profile menu are pages on a phone. Nothing is drawn from the bottom.
     const sharePage = run(`current=parse('feed/0/share');screen(current)`)
     check('feed/0/share', sharePage)
@@ -248,6 +252,7 @@ for (const phone of [false, true]) {
   assert.match(state(3), /쉬는 중/)
   // The routines are a page above the state. A pause there is the state its row on the first page shows.
   assert.deepEqual(up('talk/0/routines'), [...(phone ? ['home'] : []), 'talk/0', 'talk/0/state'])
+  assert.deepEqual(up('talk/0/note1'), [...(phone ? ['home'] : []), 'talk/0', 'talk/0/state', 'talk/0/notebook'])
   assert.match(state(0, 'routines'), /정기 실행[^]*만든 이 김서연[^]*모니터[^]*만든 이 리나/)
   assert.match(shown['기록과 설정'], /사용 중 2/)
   run('actions.pauseRoutine(0)')
@@ -273,6 +278,28 @@ for (const phone of [false, true]) {
     }
   }
   assert(total <= 5, 'Too many conversation buttons: ' + total)
+  // A report states only what its data holds: no state badge, and a reading time counted from its own text.
+  for (const { id, a } of JSON.parse(run('JSON.stringify(reports)'))) {
+    const html = run(`screen(parse('report/${id}'))`)
+    assert.doesNotMatch(html, /게시됨|검토 중/, 'report/' + id + ' badge')
+    assert(html.includes(run(`'읽는 시간 '+Math.max(1,Math.ceil(chars(reports[${id}].versions.at(-1).body)/500))+'분'`)))
+    assert.equal((html.match(/<table>/g) || []).length, (html.match(/class="reportTable" tabindex="0"/g) || []).length)
+    assert.deepEqual(up('report/' + id), phone ? ['home', 'talk/' + a] : ['talk/' + a])
+    assert(run(`current=parse('talk/${a}');screen(current)`).includes(`data-do="go:report/${id}"`), 'report/' + id + ' card')
+  }
+  // A run's pictures: the counter, steps that stop at the ends, one thumbnail each, and a lost file without a picture.
+  for (const { id, a, files: pictures } of JSON.parse(run('JSON.stringify(pictureRuns)'))) {
+    assert(run(`current=parse('talk/${a}');screen(current)`).includes(`data-do="go:picture/${id}/0"`), 'picture/' + id + ' card')
+    for (const [at, file] of pictures.entries()) {
+      const html = run(`screen(parse('picture/${id}/${at}'))`), stage = html.match(/<div class="picturePaper">[^]*?<div class="pictureStrip">/)[0]
+      assert(html.includes(`<b>${at + 1} / ${pictures.length}</b>`))
+      assert.deepEqual([...html.matchAll(/data-step="(\w+)"[^>]*?( disabled)?>/g)].map((m) => Boolean(m[2])), [at === 0, at === pictures.length - 1])
+      assert.equal((html.match(/<div class="pictureStrip">([^]*?)<\/div>/)[1].match(/<button/g) || []).length, pictures.length)
+      assert.equal(/<img/.test(stage), Boolean(file.src), file.name)
+      assert.equal(/ download="/.test(html), Boolean(file.src), file.name)
+      if (!file.src) assert.match(stage, /그림을 찾을 수 없음[^]*다시 시도[^]*이전 그림 보기/)
+    }
+  }
   for (const i of [0, 1, 2])
     check(
       'scenario/studio',

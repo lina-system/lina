@@ -1,0 +1,254 @@
+{
+  "items": [
+    {
+      "id": "linux",
+      "why": "Container slots need a Linux host.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "os",
+          "any": [
+            "linux"
+          ]
+        }
+      }
+    },
+    {
+      "id": "remote-access",
+      "why": "The person and the core's approved commands reach the host over SSH.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "service",
+          "units": [
+            "ssh.service",
+            "ssh.socket"
+          ]
+        }
+      }
+    },
+    {
+      "id": "network-access",
+      "why": "The host may join the person's private network.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "private_network"
+        }
+      }
+    },
+    {
+      "id": "model-access",
+      "why": "Agents in runs call models through the installation's gateway.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "reach",
+          "target": "model_gateway"
+        }
+      }
+    },
+    {
+      "id": "container-runtime",
+      "why": "Every run lives in a container.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "container_runtime",
+          "units": [
+            "docker.service",
+            "docker.socket",
+            "containerd.service"
+          ]
+        }
+      },
+      "after": [
+        "linux"
+      ]
+    },
+    {
+      "id": "slot-image",
+      "why": "Every node runs the same tools, built from the repository's slot definition.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "base_image",
+          "recipe": "deploy/slot/Dockerfile"
+        }
+      },
+      "after": [
+        "container-runtime"
+      ]
+    },
+    {
+      "id": "work-volume",
+      "why": "Caches and build folders must not fill the OS disk.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "separate_work_volume"
+        }
+      }
+    },
+    {
+      "id": "build-slice",
+      "why": "The node installer adds it where systemd and cgroup v2 allow a joint limit for builds.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "build_slice",
+          "units": [
+            "linabuild.slice",
+            "linabuild-limits.service"
+          ]
+        }
+      },
+      "after": [
+        "container-runtime"
+      ]
+    },
+    {
+      "id": "build-caches",
+      "why": "Warm build folders and package caches make reruns fast, up to a cap.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "cache",
+          "store": "warm",
+          "cap_gib": 60,
+          "evict": "oldest_use_first"
+        }
+      },
+      "after": [
+        "work-volume"
+      ]
+    },
+    {
+      "id": "fetched-files",
+      "why": "Large inputs are fetched once and reused by later runs, up to a cap.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "cache",
+          "store": "files",
+          "cap_gib": 50,
+          "evict": "oldest_use_first"
+        }
+      }
+    },
+    {
+      "id": "image-cache",
+      "why": "Task images built ahead are reused by later runs, up to a cap. The pinned base image is never evicted.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "cache",
+          "store": "images",
+          "cap_gib": 60,
+          "evict": "oldest_use_first"
+        }
+      },
+      "after": [
+        "container-runtime"
+      ]
+    },
+    {
+      "id": "run-databases",
+      "why": "A test database lives in its run's slot. One left behind becomes a dependency nobody owns.",
+      "state": "forbidden",
+      "holds_data": true,
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "left_by_runs",
+          "objects": [
+            "database"
+          ]
+        }
+      }
+    },
+    {
+      "id": "run-services",
+      "why": "Nothing a run starts may outlive it as something else's dependency.",
+      "state": "forbidden",
+      "holds_data": false,
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "left_by_runs",
+          "objects": [
+            "process",
+            "service",
+            "timer",
+            "schedule",
+            "port"
+          ]
+        }
+      }
+    },
+    {
+      "id": "run-containers",
+      "why": "A container left behind keeps the files written in it. Stopping it loses nothing. Removing it does.",
+      "state": "forbidden",
+      "holds_data": true,
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "left_by_runs",
+          "objects": [
+            "container"
+          ]
+        }
+      }
+    },
+    {
+      "id": "run-files",
+      "why": "Files of finished runs fill the disk and have no owner. Only declared caches outlive a run.",
+      "state": "forbidden",
+      "holds_data": true,
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "left_by_runs",
+          "objects": [
+            "folder",
+            "volume"
+          ]
+        }
+      }
+    },
+    {
+      "id": "host-toolchains",
+      "why": "Runs use the slot image's tools. A second copy on the host drifts from it.",
+      "state": "forbidden",
+      "holds_data": false,
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "commands",
+          "names": [
+            "rustup",
+            "cargo",
+            "rustc",
+            "node",
+            "npm",
+            "bun",
+            "cmake",
+            "ninja"
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,99 @@
+{
+  "items": [
+    {
+      "id": "remote-access",
+      "why": "The person may turn on SSH here, and another machine's node may check over it that this one answers.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "service",
+          "units": [
+            "ssh.service",
+            "ssh.socket",
+            "com.openssh.sshd"
+          ]
+        }
+      }
+    },
+    {
+      "id": "network-access",
+      "why": "The core recognises the person's own devices on their private network.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "private_network"
+        }
+      }
+    },
+    {
+      "id": "owner-client",
+      "why": "The person works with LINA from here.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "owner_device"
+        }
+      },
+      "after": [
+        "core-reach"
+      ]
+    },
+    {
+      "id": "helper",
+      "why": "Only the helper controls the person's screen, with the grants the person gave it.",
+      "state": "required",
+      "os": [
+        "macos"
+      ],
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "helper",
+          "grants": [
+            "accessibility",
+            "screen_recording"
+          ]
+        }
+      }
+    },
+    {
+      "id": "model-access",
+      "why": "Local work the person starts calls models through the gateway.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "reach",
+          "target": "model_gateway"
+        }
+      }
+    },
+    {
+      "id": "node-polling",
+      "why": "A daily device runs no worker, so it is not a node.",
+      "state": "forbidden",
+      "holds_data": true,
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "node_polling"
+        }
+      }
+    },
+    {
+      "id": "shared-services",
+      "why": "The person closes, moves and restarts this computer, so no other machine may depend on it.",
+      "state": "forbidden",
+      "holds_data": true,
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "serves_other_machines"
+        }
+      }
+    }
+  ]
+}

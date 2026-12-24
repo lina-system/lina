@@ -394,6 +394,26 @@ async fn a_hand_back_run_refused_while_queued_or_lost_while_running_gets_no_verd
     eq! { hand(&s, task, MINE).await, goals::Moved::Moved };
 }
 
+/// Another hand-back would end the same way, so the person reads what to do instead (lina#2733).
+#[tokio::test]
+async fn a_hand_back_whose_address_is_refused_tells_the_person_why_and_leaves_them_the_branch() {
+    use lina_core::goals::contract::repository::SIGN_IN_REFUSED;
+    let db = db_init("branch_signed_in", &["alpha"]);
+    let s = store(&db, 1).await;
+    let goal = open_goal(&s, "alpha", "Ship the site", None).await;
+    let task = plan(&s, goal, &[code("Build", REPO)]).await[0];
+    let m = node(&s).await;
+    eq! { take(&s, task).await, goals::Moved::Moved };
+    eq! { hand(&s, task, MINE).await, goals::Moved::Moved };
+    let back = claim(&s, m).await;
+    ok! { sh! { &s, |tx| goals::run_unstarted(tx, back.run, back.claim, SIGN_IN_REFUSED).await } };
+    let kept = item(&s, task).await;
+    eq! { (&kept["task"]["branch_holder"], &kept["task"]["runs"][0]["state"]), (&json!("owner"), &json!("cancelled")) };
+    let cause: String = q1! { &s, "SELECT cause FROM goals.runs WHERE run_id = $1", back.run.0 };
+    eq! { cause, SIGN_IN_REFUSED, "the run ended with another reason" };
+    eq! { kept["task"]["runs"][0]["line"], json!("The repository address holds a sign-in. Sign the node in to Git instead."), "the person reads no reason" };
+}
+
 #[tokio::test]
 async fn while_the_person_holds_the_branch_no_attempt_asks_what_changed_and_each_hand_back_starts_on_its_own_branch()
  {

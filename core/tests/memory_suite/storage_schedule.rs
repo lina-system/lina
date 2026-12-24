@@ -415,3 +415,47 @@ fn the_lock_beside_the_withdrawals_is_open_to_its_owner_only() {
     };
     eq! { (mode(".withdrawals.lock"), mode("withdrawals.json")), (0o600, 0o600) };
 }
+
+/// The core keeps the results of the backups it starts and opens a to-do of its own for a failure, so the command they
+/// run stores no result and gives no second alert (lina#1589).
+#[tokio::test]
+async fn a_failed_backup_the_core_started_is_told_once() {
+    let t = set("schedule_told_once").await;
+    let c = owner(&t.db).await;
+    cli_ok(&schedule(&t.db, &[t.target.to_str().unwrap()]));
+    let since = t.s.shared(settings::backup).await.unwrap().unwrap().since;
+    let command = format!(
+        "LINA_STORE_OWNER_DSN='{}' exec '{}' \"$@\"",
+        t.db.owner_dsn(),
+        env!("CARGO_BIN_EXE_lina-core")
+    );
+    let told = async || -> (i64, i64) {
+        (
+            cnt!(c, "public.storage_results"),
+            cnt!(c, "public.outgoing WHERE kind = 'risk'"),
+        )
+    };
+
+    // No repository is behind the address the core was started with.
+    let launch = program(&t.dir, &command);
+    backup::pass(&t.s, &launch, &mut Disk::default(), since)
+        .await
+        .unwrap();
+    let told_by_core = notices(&t.s).await;
+    eq! { told_by_core.len(), 1 };
+    let (what, why, state) = &told_by_core[0];
+    assert!(what.starts_with("Backups fail:"), "{what}");
+    assert!(why.contains("git clone of"), "{why}");
+    eq! { state, "open" };
+    eq! { told().await, (0, 0) };
+
+    // The same command by hand has nobody else to tell of it.
+    let status = Command::new(&launch.program)
+        .args(["storage", "backup", t.target.to_str().unwrap()])
+        .args(["--forge", launch.forge.as_deref().unwrap()])
+        .env("LINA_HOME", &t.dir)
+        .status()
+        .unwrap();
+    assert!(!status.success());
+    eq! { told().await, (1, 1) };
+}

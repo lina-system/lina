@@ -41,7 +41,7 @@ function menu() {
       page === k ? 'active' : '',
     )
   return `<div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" fill="currentColor"><path d="M2 4a3 3 0 0 1 6 0v15h13a3 3 0 1 1 0 6H5q-3 0-3-3zM17 0q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9"/></svg>LINA${mobile.matches ? modeButton() : ''}</div>
-    <nav>${top.map(link).join('')}</nav>${mobile.matches && !m4 ? '' : `<h4>대화</h4><div class="rail">${agents.map(([name, topic, line, status], a) => btn('talk:' + a, `<span class="portrait">${portrait(a)}<i class="dot d${a}"></i></span><span class="grow"><span class="inline">${name}<small>${status}</small></span><small>${mobile.matches ? esc(messages[a].at(-1)?.text || line) : topic + '<br>' + esc(messages[a].at(-1)?.text || line)}</small></span>`, 'person ' + (page === 'talk' && agent === a ? 'active' : ''))).join('')}</div>`}
+    <nav>${top.map(link).join('')}</nav>${pinnedTools().length ? `<h4>핀 고정</h4><nav>${pinnedTools().map(([t, i]) => btn('tool:' + i, icon('panel') + t.title)).join('')}</nav>` : ''}${mobile.matches && !m4 ? '' : `<h4>대화</h4><div class="rail">${agents.map(([name, topic, line, status], a) => btn('talk:' + a, `<span class="portrait">${portrait(a)}<i class="dot d${a}"></i></span><span class="grow"><span class="inline">${name}<small>${status}</small></span><small>${mobile.matches ? esc(messages[a].at(-1)?.text || line) : topic + '<br>' + esc(messages[a].at(-1)?.text || line)}</small></span>`, 'person ' + (page === 'talk' && agent === a ? 'active' : ''))).join('')}</div>`}
     <div class="base"><footer>${link('settings')}${link('nodes')}</footer>${profileButton(profileName, 'person user')}</div>`
 }
 // The notification switch and the scheme are set only in the profile menu. Its button shows the presence dot.
@@ -59,12 +59,14 @@ function profileRows(page = false) {
     <button type="button" ${notifyAll === null ? 'disabled' : `role="switch" aria-checked="${notifyAll}"`} data-do="notifyAll"${notifyWhy ? ' aria-describedby="notifyWhy"' : ''}>${icon('bell')}모든 기기 알림${notifyAll === null ? '' : `<small>${notifyAll ? '켜짐' : '꺼짐'}</small>`}<i class="switch ${notifyAll === null ? 'unknown' : notifyAll ? 'on' : ''}"></i></button>
     ${notifyWhy ? `<div class="pm-why"><small id="notifyWhy" role="alert">${notifyWhy}</small>${notifyAll === null ? btn('notifyRetry', '다시 시도') : ''}</div>` : ''}
     <div class="pm-mode">${icon('nodes')}화면 모드<div role="group" aria-label="화면 모드">${scheme.map(([k, name]) => `<button type="button" data-do="theme:${k}" aria-pressed="${(k === 'dark') === dark}">${name}</button>`).join('')}</div></div>
+    <button type="button" data-notices="open">${icon('bell')}알림${icon('next')}</button>
     ${page ? '' : '<h4>더 보기</h4>'}${(page ? ['settings'] : m4 ? ['settings', 'nodes'] : ['settings', 'nodes', 'scenario']).map((k) => btn('go:' + k, icon(k) + labels[k] + icon('next'))).join('')}`
 }
 function find() {
   return (
     [
       ...files.map((f) => [f.name, 'file:' + f.id]),
+      ...tools.map((t, i) => [t.title, 'tool:' + i]),
       ...tasks.map((t, i) => [t.title, 'jump:' + i]),
       ...articles.map((a) => [a.title, 'article:' + a.id]),
       ...names.map((n, i) => [n, 'talk:' + i]),
@@ -83,6 +85,7 @@ const views = {
   account: () => `<div class="page">${portrait(5)}<h2>김서연</h2><p>소유자</p></div>`,
   // A phone opens the profile menu as a page, like every other menu.
   profile: () => `<div class="page menuPage">${profileRows(true)}</div>`,
+  notices: () => `<div class="page">${noticesView()}</div>`,
 }
 const common = {
   attach: (i) => chooseNote(files[i].name),
@@ -100,10 +103,19 @@ const common = {
   answer,
   expand: (i) => (expanded = expanded === +i ? -1 : +i),
   group: (i) => (grouped = !!+i),
-  version: (n, i) => (compare = +n === files[i].versions.length - 1 ? null : +n),
-  exitDiff: () => (compare = null),
+  version: (n, i) => {
+    compare = +n === files[i].versions.length - 1 ? null : +n
+    opened &&= compare !== null
+  },
+  exitDiff: () => {
+    compare = null
+    opened = false
+  },
+  openVersion: () => (opened = true),
+  compareNow: () => (opened = false),
   restore,
   pin: (i) => (files[i].pin = !files[i].pin),
+  pinTool: (i) => (tools[i].pin = !tools[i].pin),
   sort: (k) => {
     order = sortKey === k ? -order : 1
     sortKey = k
@@ -176,6 +188,10 @@ function screen(route) {
     page = 'goal'
     return goalTalk.conversation(route.id)
   }
+  if (route.page === 'report' || route.page === 'picture') {
+    page = route.page
+    return page === 'report' ? reportScreen(route) : pictureScreen(route)
+  }
   const { page: p, id, sub, pick, key } = route
   const talkPick = pick || (['assign', 'attach'].includes(sub) ? sub : undefined)
   page = p
@@ -190,7 +206,7 @@ function screen(route) {
         : sub === 'share'
           ? '공유'
           : p === 'talk'
-          ? { assign: '목표 지정', attach: '파일 추가', monitor: '반복 작업' }[talkPick || sub] || (statePage && sub === 'routines' ? '반복 작업' : names[id])
+          ? { assign: '목표 지정', attach: '파일 추가', monitor: '반복 작업' }[talkPick || sub] || ((statePage && panelTitle(sub)) || names[id])
           : id === 'studio'
             ? '스튜디오'
             : large
@@ -230,6 +246,13 @@ const actions = {
   ...toolActions,
   go: (i) => go(i),
   goal: (i) => go('goal/' + i),
+  reportSize: (k) => (reportSize = k),
+  reportVersion: (n, i) => reportShown.set(+i, +n),
+  picture: (i) => {
+    pictureStep = { [current.at - 1]: 'back', [current.at + 1]: 'next' }[i] ?? ''
+    movePicture(+i)
+  },
+  retryPicture: () => notify('그림을 찾을 수 없음'),
   back: () => back(),
   talk,
   mode: () => {

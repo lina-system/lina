@@ -51,6 +51,8 @@ mod board;
 mod branch;
 #[path = "goals_suite/browser_profiles.rs"]
 mod browser_profiles;
+#[path = "goals_suite/card_accepts.rs"]
+mod card_accepts;
 #[path = "goals_suite/cors.rs"]
 mod cors;
 #[path = "goals_suite/day_start.rs"]
@@ -87,6 +89,8 @@ mod home;
 mod image_kit;
 #[path = "goals_suite/impact.rs"]
 mod impact;
+#[path = "goals_suite/incidents.rs"]
+mod incidents;
 #[path = "goals_suite/judge_calls.rs"]
 mod judge_calls;
 #[path = "goals_suite/lead.rs"]

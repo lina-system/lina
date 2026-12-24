@@ -15,7 +15,7 @@ import { itemAgent } from "../../client/src/model/items";
 import { heldQuestion, todoTitle } from "../../client/src/model/todos";
 import { browserPushHost, Outgoing, type OpenRequest, type PushHost } from "./push";
 import { ReportView, useInspectorWidth } from "./report/viewer";
-import { activeTab, back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
+import { activeTab, back, baseOf, defaultListFor, forgetPaths, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { Bell } from "./screens/bell";
 import { AppSidebar, SearchButton, SearchLayer, Sidebar } from "./screens/chat-list";
 import { GoalList, GoalStrip, GoalNavigation, useGoalNavigation, useGoals } from "./screens/goal-list";
@@ -23,9 +23,12 @@ import { clearGoalDrafts, GoalThread, ThreadHead } from "./screens/goal-thread";
 import { FeedScreen, FeedArticle, FeedTool } from "./screens/feed";
 import { ScenarioCatalog, ScenarioDetail } from "./screens/scenarios";
 import { MeScreen } from "./screens/destinations";
-import { DeskScreen } from "./screens/desk";
+import { DeskScreen, forgetPins } from "./screens/desk";
 import { DeskFileScreen } from "./screens/desk-file";
+import { clearFileEdits, hasUnsavedEdit } from "./screens/desk-versions";
+import { clearViewDrafts } from "./views/view";
 import { ViewRoute } from "./views/view-route";
+import { forgetToolPins } from "./views/tool-pins";
 import { FrameClose, ItemScreen } from "./screens/details";
 import { ResultScreen } from "./screens/results";
 import { NodesScreen } from "./screens/nodes";
@@ -136,7 +139,7 @@ function Screen({ route }: { route: Route }) {
     case "setting": return route.page === "me" ? <MeScreen /> : route.page === "device" ? <NodesScreen /> : <SettingPage page={route.page} />;
     case "goal": case "item": return <ItemScreen id={route.id} />;
     case "report": return <PanelReport id={route.id} version={route.version} />;
-    case "file": return <DeskFileScreen key={href(route)} repo={route.repo} path={route.path} read={(s) => s.deskFile(route.repo, route.path)} />;
+    case "file": return <DeskFileScreen key={href(route)} repo={route.repo} path={route.path} commit={route.commit} read={(s) => s.deskFile(route.repo, route.path, route.commit)} />;
     case "result": return <ResultScreen run={route.run} path={route.path} />;
     case "view": return <ViewRoute key={route.id} id={route.id} />;
   }
@@ -395,7 +398,7 @@ const reload = () => window.location.reload();
 export function App({ store, pushHost, label = null, restart = reload }: { store: Store; pushHost?: PushHost; label?: AppLabel | null; restart?: () => void }) {
   const host = useMemo(() => pushHost ?? browserPushHost(), []), version = useStore(store), tick = useClock(), now = Math.max(tick, nowSeconds()), wide = useWide();
   const nav = useNav(), minute = Math.floor(now / 60), actions = useActionsFor(store, (m) => host.close(m)), settingsEdits = useSettingsEditsFor(store, actions), [seen, setSeen] = useState(readSeen);
-  const goals = useGoalNavigation(), roomy = wide;
+  const goals = useGoalNavigation(wide), roomy = wide;
   useLayoutEffect(() => {
     const animate = slideMotion();
     onStackMotion((direction, apply) => {
@@ -424,7 +427,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     claimKeptWords();
     return token;
   }), entry = store.source instanceof HttpSource && (kept === null || store.denied);
-  const clearDrafts = () => { clearTalkDrafts(store); clearGoalDrafts(store); actions.forget(); settingsEdits.forget(); };
+  const clearDrafts = () => { clearTalkDrafts(store); clearGoalDrafts(store); clearFileEdits(store.source); actions.forget(); settingsEdits.forget(); };
   const signIn = (token: string) => {
     if (!samePerson(token, kept)) { clearDrafts(); host.badge?.(0); }
     // Someone else starts on a new page: nothing this one still runs, holds or typed goes on under their token.
@@ -447,8 +450,14 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   useLayoutEffect(() => {
     if (!entry) return startLive(store);
     clearPreviews(store.source);
+    clearViewDrafts();
     if (kept === null) { store.signOut(); clearDrafts(); }
   }, [store, entry]);
+  useEffect(() => {
+    const warn = (event: Event) => { if (hasUnsavedEdit(store.source)) event.preventDefault(); };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [store]);
   useLayoutEffect(() => { if (!entry) store.want(wantsFor(nav.route, store)); }, [nav.hash, version, entry]);
   useEffect(() => { if (entry && readToken() === null) push.signedOut(); else if (!entry && push.state === "unknown") void push.start(); }, [entry, kept, push]);
   const outgoing = useMemo(() => new Outgoing(store.source, host), [store, host]);
@@ -471,7 +480,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   if (isFrame(nav.route)) stood.current = { base: href(base), hash: nav.hash };
   else if (stood.current && stood.current.base !== nav.hash) stood.current = null;
   const selected = isFrame(nav.route) ? nav.hash : (stood.current?.hash ?? (isList(nav.route) ? null : nav.hash));
-  const forgetDevice = store.source instanceof HttpSource ? () => { forgetToken(); setKept(null); void clearKeptDrafts().catch((error) => console.error("the kept drafts were not removed", error)); } : null;
+  const forgetDevice = store.source instanceof HttpSource ? () => { forgetToken(); forgetPins(); forgetToolPins(); forgetPaths(); setKept(null); void clearKeptDrafts().catch((error) => console.error("the kept drafts were not removed", error)); } : null;
   const page = pageOf(nav.hash);
   const context: AppContext = { model, store, now, wide, selected, label, forgetDevice,
     page: page === "compose" ? (store.source.personalPosts ? page : null) : wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);

@@ -192,6 +192,9 @@ fn why(
     if cause == Some(Cause::Lost.as_str()) {
         return Cause::Lost.line().to_owned();
     }
+    if cause == Some(super::branch::SIGN_IN_REFUSED) {
+        return super::activity::run_line!(sign_in).to_owned();
+    }
     if let Some(report) = result.and_then(RunResult::parse)
         && report.result == Outcome::Blocked
     {

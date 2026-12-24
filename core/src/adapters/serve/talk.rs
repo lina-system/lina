@@ -20,6 +20,7 @@ use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, Res};
 use crate::goals;
 use crate::goals::drive;
+use crate::nodes;
 use crate::panics;
 use crate::scheduler::{self, Automation, Job, Move, RoutineId, tick};
 use crate::store::{AgentId, StoreError};
@@ -71,6 +72,9 @@ pub(crate) struct Replies(std::sync::Mutex<HashMap<Uuid, Reply>>);
 
 struct Reply {
     opening: Option<(AgentId, String)>,
+    /// The opener a stop consumed and when, until the next reply begins: a repeated stop can still be stored, but
+    /// reaches no turn queued after the first.
+    stopped: Option<((AgentId, String), std::time::Instant)>,
     stops: broadcast::Sender<()>,
 }
 
@@ -82,6 +86,7 @@ impl Replies {
             .entry(conversation)
             .or_insert_with(|| Reply {
                 opening: None,
+                stopped: None,
                 stops: broadcast::Sender::new(1),
             })
             .stops
@@ -94,6 +99,7 @@ impl Replies {
         if stops.conversation.is_empty() {
             let visible = turn.reset_for.as_ref().unwrap_or(&turn.message);
             reply.opening = Some((turn.agent.clone(), visible.clone()));
+            reply.stopped = None;
         }
     }
 
@@ -102,19 +108,23 @@ impl Replies {
         replies.get_mut(&conversation).unwrap().opening = None;
     }
 
-    pub(crate) fn stop(&self, agent: &str, message: &str) {
+    /// Signals the conversation whose pending reply `message` opened, and returns it with the time of the signal. A
+    /// repeated stop signals nothing and returns the first time.
+    pub(crate) fn stop(&self, agent: &str, message: &str) -> Option<(Uuid, std::time::Instant)> {
+        let named = |(a, id): &(AgentId, String)| a.as_str() == agent && id == message;
         // Compare, consume and notify under the same lock as the change of opener.
-        for reply in self.0.lock().unwrap().values_mut() {
-            if reply
-                .opening
-                .as_ref()
-                .is_some_and(|(a, id)| a.as_str() == agent && id == message)
-            {
-                reply.opening = None;
+        for (conversation, reply) in self.0.lock().unwrap().iter_mut() {
+            if let Some(opening) = reply.opening.take_if(|opening| named(opening)) {
+                reply.stopped = Some((opening, std::time::Instant::now()));
                 let _ = reply.stops.send(());
-                break;
+            }
+            if let Some((opening, at)) = &reply.stopped
+                && named(opening)
+            {
+                return Some((*conversation, *at));
             }
         }
+        None
     }
 }
 
@@ -281,6 +291,8 @@ pub(super) async fn goals(app: Arc<App>) {
     let mut cursor = drive::Cursor::default();
     let mut after_report = (SystemTime::UNIX_EPOCH, Uuid::nil(), Uuid::nil());
     let mut looked = Instant::now();
+    let mut listening = app.started;
+    let mut last_look = (SystemTime::now(), Instant::now());
     loop {
         let ticked = tokio::select! {
             _ = interval.tick() => true,
@@ -312,6 +324,20 @@ pub(super) async fn goals(app: Arc<App>) {
             for id in revoked {
                 reports.forget(id);
             }
+            // An `Instant` stands still while the host sleeps. The core heard nobody then, so it listens anew.
+            let look = (SystemTime::now(), Instant::now());
+            let passed = look.0.duration_since(last_look.0).unwrap_or_default();
+            if passed > look.1.duration_since(last_look.1) + TICK {
+                listening = look.1;
+            }
+            last_look = look;
+            // Its own transaction: a failure here undoes no recovery of a run.
+            drive::shared_or(store, async |tx| {
+                let silence = app.lease + app.hold;
+                let heard = Some((&contacts, look.1.duration_since(listening)));
+                nodes::record_quiet_with_contacts(tx, look.0, silence, heard).await
+            })
+            .await;
             drop(reports);
             drive::shared_or(store, async |tx| {
                 goals::runs_stall(tx, SystemTime::now(), app.stall).await
@@ -320,6 +346,7 @@ pub(super) async fn goals(app: Arc<App>) {
         }
         let driving = app.driving.lock().await;
         crate::upkeep::channel_notices(store, SystemTime::now().into()).await;
+        drive::shared_or(store, async |tx| talk::refusals_over(tx).await).await;
         let (turns, says) = drive::pass(&app.services, &mut cursor, last).await;
         if !turns.is_empty() {
             let mut waiting = app.waiting.lock().await;

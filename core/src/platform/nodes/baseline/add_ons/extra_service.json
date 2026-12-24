@@ -1,0 +1,40 @@
+{
+  "items": [
+    {
+      "id": "extra-service",
+      "why": "The person runs it here for the reason its add-on gives.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "extra_service"
+        }
+      }
+    },
+    {
+      "id": "extra-service-reservation",
+      "why": "Its memory and CPUs come off before build capacity.",
+      "state": "required",
+      "check": {
+        "needs_join": true,
+        "probe": {
+          "kind": "extra_service_reserved"
+        }
+      },
+      "after": [
+        "node-polling"
+      ]
+    },
+    {
+      "id": "extra-service-key",
+      "why": "It holds a key of its own that reaches only what it needs.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "extra_service_key_scoped"
+        }
+      }
+    }
+  ]
+}

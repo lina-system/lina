@@ -9,7 +9,12 @@ use std::time::SystemTime;
 use super::IntakeError;
 use crate::talk::notice::MailFailingNotice;
 
+/// The vault gave the reader nothing to sign in with, so no account refused anything. It holds the channel source like
+/// a refusal: only the person can put the credential there.
+pub(crate) const CREDENTIAL_MISSING: &str = "credential_missing";
+
 const REFUSED: &[&str] = &[
+    CREDENTIAL_MISSING,
     "sign_in_refused",
     "grant_refused",
     "challenge",
@@ -25,10 +30,14 @@ const GOOD: &str = "INSERT INTO channels.passes (channel, node, good_at, good_me
          lifted = CASE WHEN EXCLUDED.good_at > coalesce(passes.failed_at, '-infinity'::timestamptz) THEN false ELSE passes.lifted END
      WHERE passes.held_at IS NULL AND EXCLUDED.good_at > coalesce(passes.good_at, '-infinity')";
 
-const FAILED: &str = "INSERT INTO channels.passes (channel, node, failed_at, failed_code, held_at)
-     VALUES ($1, $2, $3::text::timestamptz, $4, CASE WHEN $5::boolean THEN $3::text::timestamptz END)
+/// `failing_since` moves only when a good pass came after the last failed one: a good pass reported late, from before
+/// the failure, starts no new one.
+const FAILED: &str = "INSERT INTO channels.passes (channel, node, failed_at, failed_code, held_at, failing_since)
+     VALUES ($1, $2, $3::text::timestamptz, $4, CASE WHEN $5::boolean THEN $3::text::timestamptz END, $3::text::timestamptz)
      ON CONFLICT (channel, node) DO UPDATE SET failed_at = EXCLUDED.failed_at,
          failed_code = EXCLUDED.failed_code,
+         failing_since = CASE WHEN passes.good_at > passes.failed_at THEN EXCLUDED.failed_at
+             ELSE coalesce(passes.failing_since, EXCLUDED.failed_at) END,
          told = CASE WHEN passes.lifted OR ($5::boolean AND EXCLUDED.failed_at > coalesce(passes.good_at, '-infinity'))
              THEN false ELSE passes.told END,
          lifted = false,

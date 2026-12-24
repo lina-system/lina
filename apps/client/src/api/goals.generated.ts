@@ -309,7 +309,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. Only an owner device can answer one: any other caller gets 403 `not_owner_device`. While the setting `approvals.passkey` is on, an answer to an approval card other than `reject` also needs `passkey`, which signed a challenge issued for this item with purpose approve: without it the answer is 403 `passkey_required`, and with one that does not hold 403 `passkey_invalid`. A core started without `--passkey-origin` answers 409 `no_passkey_origin`. The card stays open. While the setting is off, `passkey` is ignored. */
+        /** @description An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. A spending, connection or approval card takes an answer only from an owner device, else 403 `not_owner_device`; `todo.accepts` says so before one is sent. With no owner devices set, no device can answer one. `rest` never ends an approval card: it leaves the goal's open ones alone, and sent to one it is refused with 400. While the setting `approvals.passkey` is on, an answer to an approval card other than `reject` also needs `passkey`, which signed a challenge issued for this item with purpose approve: without it the answer is 403 `passkey_required`, and with one that does not hold 403 `passkey_invalid`. A core started without `--passkey-origin` answers 409 `no_passkey_origin`. The card stays open. That check comes first, so then `text` and `rest` sent to an approval card get 403 too. While the setting is off, `passkey` is ignored. */
         post: operations["answerItem"];
         delete?: never;
         options?: never;
@@ -426,7 +426,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Opens an ended to-do again and takes its answer back. Reopening an approval card, or a question that names an act, also takes back a yes that was not used yet, so only an owner device may do it (403 not_owner_device). */
+        /** @description Opens a to-do the person ended and takes their answer back. An approval or connection card, or a question that names an act, is reopened only from an owner device, else 403 `not_owner_device`, because that also takes back a yes that was not used yet; any other to-do from every device. 409 `not_reopenable` when the to-do is open, the person did not end it, or its kind of card is never reopened. `todo.reopen` says so before a request is sent. */
         post: operations["reopenItem"];
         delete?: never;
         options?: never;
@@ -740,6 +740,16 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description Specific to the device that asks. A device whose rights change gets a `resync` on `/events` and reads its items again, and so does a device whose lookup failed, once it works. */
+        AcceptedAnswers: {
+            /** @description The entries of `todo.options` this device may answer with: all of them when `reason` is null, else none. */
+            options: string[];
+            /**
+             * @description Why the core takes no answer to this to-do, typed text included. `not_owner_device`: only an owner device answers it, and the answer route refuses with 403 and the same code. `device_unknown`: only an owner device answers it, and the core could not find out whether this is one; the answer route refuses with 403 `not_owner_device` while that lasts. `no_answer`: an approval that offers no options, which no device can answer. `not_open`: it has ended. Null when the device may answer, also when an ordinary to-do has no options. It does not follow `approval.data.valid_until`: after that time an approve is refused with 409.
+             * @enum {string|null}
+             */
+            reason: "not_owner_device" | "device_unknown" | "no_answer" | "not_open" | null;
+        };
         /**
          * Format: int64
          * @description Unix seconds.
@@ -1004,7 +1014,7 @@ export interface components {
             working: components["schemas"]["BoardWork"][];
         };
         BoardFailure: {
-            /** @description Why the goal waits. A run lost with its node says so, and a run whose result says it is blocked gives the reason in that result. Any other rejected run gives the failure the core recorded, in the words of the core. An unverified run gives what the core found wrong with its proof, if a proof is why. Without any of these it is the line of the goal, else the failure or the limit the core recorded, or the reason its agent gave for the stop. The progress line of a failed run and a success it claims are never here. */
+            /** @description Why the goal waits. A run lost with its node says so, a run whose repository address was refused says that it holds a sign-in, and a run whose result says it is blocked gives the reason in that result. Any other rejected run gives the failure the core recorded, in the words of the core. An unverified run gives what the core found wrong with its proof, if a proof is why. Without any of these it is the line of the goal, else the failure or the limit the core recorded, or the reason its agent gave for the stop. The progress line of a failed run and a success it claims are never here. */
             line: string;
             /** Format: uuid */
             run: string | null;
@@ -1692,6 +1702,16 @@ export interface components {
             /** Format: uuid */
             run: string;
         };
+        /** @description Specific to the device that asks, and follows a change of its rights as `AcceptedAnswers` does. */
+        Reopening: {
+            /** @description Whether this device may open the to-do again now. True exactly when `reason` is null. */
+            allowed: boolean;
+            /**
+             * @description Why this device cannot open it again. `not_owner_device`: only an owner device does, and the reopen route refuses with 403 and the same code. `device_unknown`: only an owner device does, and the core could not find out whether this is one; the route refuses with 403 `not_owner_device` while that lasts. `not_reopenable`: no device can, because it is open, the person did not end it, its kind of card is never reopened, the same question has another open card, or its task has another write pending; the route refuses with 409 and the same code, or with 403 `not_owner_device` first when only an owner device may reopen that card and this is none.
+             * @enum {string|null}
+             */
+            reason: "not_owner_device" | "device_unknown" | "not_reopenable" | null;
+        };
         ReportVersion: {
             at: number;
             summary: string;
@@ -1938,6 +1958,7 @@ export interface components {
             task_id: string | null;
             title: string;
             todo: {
+                accepts: components["schemas"]["AcceptedAnswers"];
                 answer: string | null;
                 /** @enum {string|null} */
                 answer_source: "this_turn" | "earlier" | "evidence" | null;
@@ -1995,6 +2016,7 @@ export interface components {
                 prepared: (components["schemas"]["Prepared"] | null) | null;
                 reason: string;
                 recommend?: string;
+                reopen: components["schemas"]["Reopening"];
                 /** @description The core has shown this to-do to the person. A recommendation can take effect before this happens. */
                 shown: boolean;
                 /** @description It went ahead on its recommendation and no answer of the person replaced that yet (lina#709): in its goal's session it stays open; in a conversation the core ended it. Never on an approval or a matching of accounts. */

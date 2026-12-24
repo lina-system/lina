@@ -32,6 +32,7 @@ use uuid::Uuid;
 
 use crate::forget::insert_turn_msg;
 use crate::magpie::{Magpie, Reply};
+use crate::migrate::{move_ledger, number_of, store_below};
 use crate::milestones::{MAKE, WRITE, line, project};
 use crate::storage_check::run_in_films;
 use crate::storage_schedule::{calls, program, raised};
@@ -687,7 +688,10 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
             SELECT gen_random_uuid(), 'alpha', what, '', 'agent', now() FROM unnest(ARRAY['mail', 'notes']) AS what RETURNING todo_id, what)
         INSERT INTO permissions.mcp_registrations (registration_id, agent_id, route, account, url, oauth)
             SELECT todo_id, 'alpha', what, 'owner', 'https://' || what || '.example.invalid', '{}' FROM asked" };
+    // Approved, and removed before it was saved: the list does not know it.
+    ex! { r.c, "INSERT INTO permissions.mcp_installs (approval_id, answer_id, agent_id, client, proposal) VALUES (gen_random_uuid(), 1, 'alpha', 'web', '{}')" };
     cli_ok(&r.backup());
+    ex! { r.c, "UPDATE permissions.mcp_installs SET pending = false" };
 
     for (target, reach, order) in [
         (
@@ -751,6 +755,7 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
     let servers: Vec<String> =
         rows! { c, "SELECT route FROM permissions.mcp_registrations WHERE revoked_at IS NULL" };
     eq! { servers, ["notes"] };
+    eq! { cnt!(c, "permissions.mcp_installs WHERE pending"), 0 };
     // No new message gets the id of one that was lost with the old server.
     let last = "SELECT last_value FROM pg_sequences WHERE format('%I.%I', schemaname, sequencename)::regclass = pg_get_serial_sequence('talk.messages', 'message_id')::regclass";
     let (is, was): (i64, i64) = (q1!(c, last), q1!(r.c, last));
@@ -1211,9 +1216,19 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     ex! { r.c, "INSERT INTO goals.browser_profiles (owner, name, site, item, node_id, generation)
     VALUES ('owner', 'work', 'https://shop.example', 'Shop', $1, 10)", ids[2].0 };
     ex! { r.c, "UPDATE world.agents SET mcp_servers = '{parcels}' WHERE agent_id = 'alpha'" };
+    // All three are silent and told when the backup is made.
+    ex! { r.c, "UPDATE public.nodes SET seen_at = now() - interval '1 day', seen_current = true" };
+    let silence = std::time::Duration::from_secs(60);
+    sh! { &s, |tx| nodes::nodes_record_quiet(tx, SystemTime::now(), silence).await };
+    let alerting = "SELECT n.name FROM public.outgoing AS o JOIN public.nodes AS n ON strpos(o.once_key, n.node_id::text) > 0
+        WHERE o.kind = 'risk' AND o.resolved_at IS NULL ORDER BY n.name";
+    let told: Vec<String> = rows! { r.c, alerting };
+    eq! { told, ["gone", "renewed", "same"] };
     let folder = r.backups();
     fs::create_dir(&folder).unwrap();
     cli_ok(&r.storage(&["storage", "schedule", folder.to_str().unwrap()]));
+    let reads = serde_json::json!({"channels": {"calendar": true}, "intake": {"accept_mode": {"outside": "auto"}}});
+    set_settings(&r.c, &reads).await;
     cli_ok(&r.backup());
     // Five more runs used the profile, and its node opens none of these generations again.
     ex! { r.c, "UPDATE goals.browser_profiles SET generation = 15" };
@@ -1244,6 +1259,16 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     }
     approve_spending(&r.c, Some("images"), 3, None).await;
     ok! { listed().await.contains("\"images\"") };
+    let switches = |list: String| {
+        let list: serde_json::Value = serde_json::from_str(&list).unwrap();
+        let reading = list["switches"]["reading"].as_object().unwrap();
+        let reading: Vec<String> = reading.keys().cloned().collect();
+        (reading, list["switches"]["accept"]["outside"].clone())
+    };
+    eq! { switches(listed().await), (vec!["calendar".to_owned()], "auto".into()) };
+    let reads = serde_json::json!({"channels": {"calendar": false, "parrot": true}, "intake": {"accept_mode": {"outside": "observe"}}});
+    set_settings(&r.c, &reads).await;
+    eq! { switches(listed().await), (vec!["parrot".to_owned()], "observe".into()) };
     let again = join(&s, "gone", "third-token").await;
     ok! { again != ids[0] };
     listed().await;
@@ -1263,10 +1288,16 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     }
     eq! { by_token(&copy, "same-token").await, Some(ids[2]) };
     let c = r.restored().await;
+    let (read, accept) = intake_switches(&c).await;
+    eq! { read, Vec::<String>::new() };
+    eq! { accept, serde_json::json!({"outside": "observe"}) };
     let generation: i64 = q1!(c, "SELECT generation FROM goals.browser_profiles");
     ok! { generation > 15, "the node has closed generation {generation}" };
     let runs: Vec<String> = rows! { c, "SELECT state FROM goals.runs ORDER BY state" };
     eq! { runs, ["cancelled", "queued"] };
+    // A node that is shut out can never report again, so its alert ends with its access.
+    let told: Vec<String> = rows! { c, alerting };
+    eq! { told, ["same"] };
     let roster: Vec<String> = rows! { c, "SELECT m->>'name' || ' ' || (m->>'lifecycle') FROM jsonb_array_elements(
     (SELECT machines FROM public.machine_roster ORDER BY rev DESC LIMIT 1)) AS m ORDER BY 1" };
     eq! { roster, ["gone retired", "renewed preparing", "same joined"] };
@@ -1301,6 +1332,7 @@ async fn a_set_without_its_list_opens_only_when_the_person_accepts_that_or_the_s
     ok! { said.contains("withdrawals.json is not beside the set") && !r.opened().await, "{said}" };
     ex! { r.c, rename, "0000-later", newest };
 
+    ex! { r.c, "INSERT INTO permissions.mcp_installs (approval_id, answer_id, agent_id, client, proposal) VALUES (gen_random_uuid(), 1, 'alpha', 'web', '{}')" };
     // The server is lost, and its list is damaged and then gone.
     cli_ok(&r.same_day(|| r.backup()));
     let accepted = || {
@@ -1324,11 +1356,12 @@ async fn a_set_without_its_list_opens_only_when_the_person_accepts_that_or_the_s
     cli_ok(&out);
     let said = String::from_utf8(out.stdout).unwrap();
     ok! { said.contains("withdrawals since the backup: not known"), "{said}" };
-    let generation: i64 = q1!(
-        r.restored().await,
-        "SELECT generation FROM goals.browser_profiles"
-    );
+    ok! { said.contains("reading that you switched off after the backup"), "{said}" };
+    let c = r.restored().await;
+    let generation: i64 = q1!(c, "SELECT generation FROM goals.browser_profiles");
     ok! { generation > 10, "accepted, still at generation {generation}" };
+    eq! { cnt!(c, "permissions.mcp_installs WHERE pending"), 0 };
+    drop(c);
     let server = connect_pg(&r.target.owner_dsn("postgres")).await;
     batch! { server, "DROP DATABASE lina WITH (FORCE)" };
     fs::remove_dir_all(r.new_home()).unwrap();
@@ -1779,6 +1812,164 @@ async fn first_spending_limits_set_after_the_backup_hold_and_an_older_allowance_
     cli_ok(&r.restore());
     let c = r.restored().await;
     eq! { spending(&c).await, ["caps 0 20000000 600000000 50", "images 8"] };
+}
+
+/// Writes a revision with these top-level settings over the newest ones.
+async fn set_settings(c: &Client, settings: &serde_json::Value) {
+    ex! { c, "INSERT INTO public.settings (rev, at, by, base, settings)
+    SELECT coalesce(max(rev), 0) + 1, clock_timestamp(), '{\"kind\": \"test\"}', coalesce(max(rev), 0),
+            coalesce((SELECT settings FROM public.settings ORDER BY rev DESC LIMIT 1), '{}') || $1::text::jsonb FROM public.settings", settings.to_string() };
+}
+
+/// What is read and the accept modes, as the newest revision has them.
+async fn intake_switches(c: &Client) -> (Vec<String>, serde_json::Value) {
+    let newest: serde_json::Value = q1!(
+        c,
+        "SELECT settings FROM public.settings ORDER BY rev DESC LIMIT 1"
+    );
+    let mut read: Vec<String> = newest["channels"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, on)| **on == true)
+        .map(|(name, _)| name.clone())
+        .collect();
+    read.sort();
+    (read, newest["intake"]["accept_mode"].clone())
+}
+
+#[tokio::test]
+async fn reading_and_accept_modes_switched_off_after_the_backup_are_off_in_the_restored_store() {
+    let r = Rig::new("restore_readers").await;
+    let settings = |mail: bool, room: bool, calendar: bool, account: &str, accept: [&str; 2]| {
+        serde_json::json!({
+            "channels": {"mail": mail, "kakao": room, "discord": true, "slack": true, "calendar": calendar},
+            "channel_readers": {
+                "mail": {"item": "Mail"},
+                "discord": {"item": "Discord", "account": "1"},
+                "slack": {"item": "Slack", "account": account},
+                "calendar": {"item": "Calendar", "account": "team@example.invalid"},
+            },
+            "intake": {"accept_mode": {"outside": accept[0], "agent": accept[1]}},
+        })
+    };
+    set_settings(
+        &r.c,
+        &settings(true, true, false, "old", ["auto", "observe"]),
+    )
+    .await;
+    cli_ok(&r.backup());
+    // Mail and the messenger room are off, Slack reads another account, and the calendar and the agents may do more.
+    set_settings(
+        &r.c,
+        &settings(false, false, true, "new", ["observe", "auto"]),
+    )
+    .await;
+    let folder = r.backups();
+    let write = || cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    write();
+    // A store restored by hand has the settings of before: only the folder knows the later ones.
+    ex! { r.c, "DELETE FROM public.settings WHERE rev = 2" };
+    write();
+
+    cli_ok(&r.restore());
+    let (read, accept) = intake_switches(&r.restored().await).await;
+    eq! { read, ["discord"] };
+    eq! { accept, serde_json::json!({"outside": "observe", "agent": "observe"}) };
+}
+
+#[tokio::test]
+async fn reading_and_accept_modes_stay_off_when_a_migration_of_the_restore_writes_settings() {
+    let r = Rig::new("restore_migrated_settings").await;
+    // The backup is of a store whose next migration replaces a switch in the settings, in a revision of its own.
+    let (old, c) = store_below(&number_of("_notification_switch.sql")).await;
+    move_ledger(&c).await;
+    let of_old = |mut command: Command| {
+        command
+            .env("LINA_STORE_OWNER_DSN", old.owner_dsn("lina"))
+            .env("LINA_STORE_DSN", old.app_dsn("lina"));
+        cli_ok(&command.output().unwrap())
+    };
+    let settings = |mail: bool, outside: &str| {
+        serde_json::json!({"channels": {"mail": mail}, "channel_readers": {"mail": {"item": "Mail"}},
+            "intake": {"accept_mode": {"outside": outside}}})
+    };
+    let mut before = settings(true, "auto");
+    before["dnd"] = serde_json::json!({"enabled": false});
+    set_settings(&c, &before).await;
+    of_old(r.backup_command());
+    old.migrate("lina");
+    set_settings(&c, &settings(false, "observe")).await;
+    let folder = r.backups();
+    of_old(r.command(&["storage", "withdrawals", folder.to_str().unwrap()]));
+
+    // The first try stops after its migrations, and the second starts over.
+    r.stop_a_restore().await;
+    cli_ok(&r.restore());
+    let c = r.restored().await;
+    let migrated: i64 = q1!(
+        c,
+        "SELECT count(*) FROM public.settings WHERE by->>'principal' = 'lina-core migrate'"
+    );
+    eq! { migrated, 1, "the restore's migration wrote settings" };
+    let (read, accept) = intake_switches(&c).await;
+    eq! { read, Vec::<String>::new() };
+    eq! { accept, serde_json::json!({"outside": "observe"}) };
+}
+
+#[tokio::test]
+async fn reading_switched_on_again_before_the_backup_survives_an_older_list() {
+    let r = Rig::new("restore_reader_again").await;
+    let folder = r.backups();
+    fs::create_dir(&folder).unwrap();
+    let list = folder.join("withdrawals.json");
+    let settings = |mail: bool, outside: &str| {
+        serde_json::json!({"channels": {"mail": mail}, "channel_readers": {"mail": {"item": "Mail"}},
+            "intake": {"accept_mode": {"outside": outside}}})
+    };
+    set_settings(&r.c, &settings(false, "observe")).await;
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    let older = read_json(&list)["switches"].clone();
+    ok! { older.is_object(), "{older}" };
+    set_settings(&r.c, &settings(true, "auto")).await;
+    cli_ok(&r.backup());
+    // As if the list had last seen the settings before the person switched both on.
+    let mut json = read_json(&list);
+    json["switches"] = older;
+    fs::write(&list, json.to_string()).unwrap();
+
+    cli_ok(&r.restore());
+    let (read, accept) = intake_switches(&r.restored().await).await;
+    eq! { read, ["mail"] };
+    eq! { accept, serde_json::json!({"outside": "auto"}) };
+}
+
+#[tokio::test]
+async fn reading_and_work_of_agents_follow_a_list_of_the_first_settings_and_an_older_list_is_named()
+{
+    let r = Rig::new("restore_first_settings").await;
+    cli_ok(&r.backup());
+    // The backup is from before the first setting, when agents start work by themselves.
+    let observe = serde_json::json!({"intake": {"accept_mode": {"agent": "observe"}}});
+    set_settings(&r.c, &observe).await;
+    let folder = r.backups();
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    let said = cli_ok(&r.restore());
+    ok! { !said.contains("reading that you switched off after the backup"), "{said}" };
+    let restored: serde_json::Value = q1!(
+        r.restored().await,
+        "SELECT settings FROM public.settings ORDER BY rev DESC LIMIT 1"
+    );
+    eq! { restored, observe };
+
+    let r = Rig::new("restore_older_list").await;
+    cli_ok(&r.backup());
+    let list = r.backups().join("withdrawals.json");
+    let mut json = read_json(&list);
+    ok! { json.as_object_mut().unwrap().remove("switches").is_some() };
+    fs::write(&list, json.to_string()).unwrap();
+    let said = cli_ok(&r.restore());
+    ok! { said.contains("reading that you switched off after the backup"), "{said}" };
 }
 
 #[tokio::test]

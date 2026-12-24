@@ -1,0 +1,30 @@
+{
+  "items": [
+    {
+      "id": "accelerator-ready",
+      "why": "A device that hangs on attach must not be offered.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "accelerator_ready"
+        }
+      }
+    },
+    {
+      "id": "accelerator-proof",
+      "why": "A device that moved has to prove itself on its new host.",
+      "state": "required",
+      "check": {
+        "needs_join": true,
+        "probe": {
+          "kind": "gpu_kits_proven"
+        }
+      },
+      "after": [
+        "accelerator-ready",
+        "node-polling"
+      ]
+    }
+  ]
+}

@@ -237,6 +237,72 @@ impl Registration {
     }
 }
 
+/// An approved connection whose registration was not saved and not reported yet.
+pub(crate) struct OpenInstall {
+    pub(crate) approval: uuid::Uuid,
+    pub(crate) answer: i64,
+    pub(crate) agent: AgentId,
+    pub(crate) client: String,
+    pub(crate) proposal: serde_json::Value,
+    pub(crate) conversation: uuid::Uuid,
+    pub(crate) evidence: serde_json::Value,
+}
+
+/// Opens the installation in the transaction of its approval. It replaces an earlier open one of the same connection.
+pub(crate) async fn open_install(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    approval: uuid::Uuid,
+    answer: i64,
+    client: &str,
+    proposal: &serde_json::Value,
+) -> Result<(), StoreError> {
+    let [route, url, account] =
+        ["route", "url", "account"].map(|k| proposal[k].as_str().unwrap_or_default());
+    // Otherwise a later start would bring back what this approval replaces.
+    tx.execute(
+        "UPDATE permissions.mcp_installs SET pending=false WHERE agent_id=$1 AND pending
+            AND (proposal->>'route'=$2 OR proposal->>'url'=$3 AND proposal->>'account'=$4)",
+        &[&agent.as_str(), &route, &url, &account],
+    )
+    .await?;
+    tx.execute(
+        "INSERT INTO permissions.mcp_installs (approval_id,answer_id,agent_id,client,proposal) VALUES ($1,$2,$3,$4,$5)",
+        &[&approval, &answer, &agent.as_str(), &client, proposal],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Whether this call closed it: only the one that did reports the result.
+pub(crate) async fn close_install(
+    tx: &Transaction<'_>,
+    approval: uuid::Uuid,
+) -> Result<bool, StoreError> {
+    let sql = "UPDATE permissions.mcp_installs SET pending=false WHERE approval_id=$1 AND pending";
+    Ok(tx.execute(sql, &[&approval]).await? == 1)
+}
+
+pub(crate) async fn open_installs(tx: &Transaction<'_>) -> Result<Vec<OpenInstall>, StoreError> {
+    let sql = "SELECT i.approval_id, i.answer_id, i.agent_id, i.client, i.proposal, d.conversation_id, d.evidence
+        FROM permissions.mcp_installs i JOIN permissions.decisions d ON d.decision_id=i.answer_id
+        WHERE i.pending ORDER BY i.answer_id";
+    Ok(tx
+        .query(sql, &[])
+        .await?
+        .iter()
+        .map(|row| OpenInstall {
+            approval: row.get(0),
+            answer: row.get(1),
+            agent: AgentId::new(row.get::<_, String>(2)),
+            client: row.get(3),
+            proposal: row.get(4),
+            conversation: row.get(5),
+            evidence: row.get(6),
+        })
+        .collect())
+}
+
 fn removal_order(words: &str, key: &GrantKey, url: &str) -> bool {
     let route = &key.route;
     let account = &key.account;
@@ -249,25 +315,42 @@ fn removal_order(words: &str, key: &GrantKey, url: &str) -> bool {
                 || words == format!("Remove {route}")))
 }
 
+/// What a removal ended.
+pub(crate) enum Revoked {
+    Registration(uuid::Uuid),
+    /// Only an approval whose registration was not saved yet, which a later start would have saved.
+    OpenInstall,
+}
+
 pub(crate) async fn revoke(
     tx: &Transaction<'_>,
     key: &GrantKey,
     url: &str,
     words: &str,
     at: std::time::SystemTime,
-) -> Result<Option<uuid::Uuid>, StoreError> {
+) -> Result<Option<Revoked>, StoreError> {
     if !removal_order(words, key, url) {
         return Ok(None);
     }
-    Ok(tx
+    let closed = tx
+        .execute(
+            "UPDATE permissions.mcp_installs SET pending=false WHERE agent_id=$1 AND pending
+                AND proposal->>'route'=$2 AND proposal->>'account'=$3 AND proposal->>'url'=$4 AND opened_at<=$5",
+            &[&key.agent, &key.route, &key.account, &url, &at],
+        )
+        .await?;
+    let registration = tx
         .query_opt(
             "UPDATE permissions.mcp_registrations SET revoked_at=clock_timestamp()
         WHERE agent_id=$1 AND route=$2 AND account=$3 AND url=$4 AND registered_at<=$5
           AND revoked_at IS NULL RETURNING registration_id",
             &[&key.agent, &key.route, &key.account, &url, &at],
         )
-        .await?
-        .map(|row| row.get(0)))
+        .await?;
+    Ok(match registration {
+        Some(row) => Some(Revoked::Registration(row.get(0))),
+        None => (closed > 0).then_some(Revoked::OpenInstall),
+    })
 }
 
 /// The agent, server name and account of a connection saved in chat, while it is not removed.

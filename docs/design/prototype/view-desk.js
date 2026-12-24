@@ -1,5 +1,6 @@
 let folder = '전체',
   compare = null,
+  opened = false,
   sortKey = 'date',
   order = -1,
   calculator = false
@@ -14,16 +15,23 @@ function restore(i) {
   f.versions.push(f.versions[compare])
   f.date = '12/15 17:12'
   compare = null
+  opened = false
   notify('v' + f.versions.length + ' 복원 완료')
 }
+// An earlier version either stands beside the current one or is opened on its own.
+const versionActions = (f, mark = '') =>
+  opened
+    ? btn('exitDiff', '최신 보기', 'primary') + btn('compareNow', '현재 버전과 비교')
+    : btn('restore:' + f.id, `${mark}v${+compare + 1} 복원`, 'primary') + btn('exitDiff', '비교 닫기')
+const openVersion = (old) => (old && !opened ? btn('openVersion', `v${+compare + 1} 열기`) : '')
 function phoneInspector(f) {
   const n = f.versions.length,
     old = f.versions[compare]
   return `<div class="inspector"><div class="inline">${by(f.a)}<small>${f.goal} › ${f.run}</small></div>
   <h2>${f.name}</h2><small>${f.type} · ${f.size} KB · ${f.date}</small>
-  ${bar(`desk/${f.id}`)}<div class="actions versions">${f.versions.map((v, i) => (i ? '<small>→</small>' : '') + btn(`version:${i}:${f.id}`, `v${i + 1}${i === n - 1 ? ' 현재' : ''}`, i === (compare ?? n - 1) ? 'active' : '')).join('')}</div>
-  <div class="${old ? 'split' : ''}">${old ? `<div><small>v${compare + 1}</small>${preview(f, old, latest(f))}</div>` : ''}<div>${old ? `<small>v${n} 현재</small>` : ''}${preview(f, latest(f), old)}</div></div>
-  <div class="actions">${old ? btn(`restore:${f.id}`, `v${compare + 1} 복원`, 'primary') + btn('exitDiff', '비교 닫기') : btn(`version:${n - 2}:${f.id}`, '이전 버전 비교')}
+  ${bar(`desk/${f.id}`)}<div class="actions versions">${f.versions.map((v, i) => (i ? '<small>→</small>' : '') + btn(`version:${i}:${f.id}`, `v${i + 1}${i === n - 1 ? ' 현재' : ''}`, i === (compare ?? n - 1) ? 'active' : '')).join('')}</div>${old && !opened ? `<div class="actions">${openVersion(old)}</div>` : ''}
+  <div class="${old && !opened ? 'split' : ''}">${old && opened ? preview(f, old) : `${old ? `<div><small>v${compare + 1}</small>${preview(f, old, latest(f))}</div>` : ''}<div>${old ? `<small>v${n} 현재</small>` : ''}${preview(f, latest(f), old)}</div>`}</div>
+  <div class="actions">${old ? versionActions(f) : btn(`version:${n - 2}:${f.id}`, '이전 버전 비교')}
   ${f.preview === 'page' ? `<a href="${demoAsset(`snow${f.versions.indexOf(latest(f))}.pdf`)}" target="_blank">PDF 열기 ↗</a>` : ''}
   ${f.preview === 'app' ? btn('calc', '웹 앱 실행') : ''}${f.preview === 'grid' ? btn('useCSV', '계산기로 열기') : ''}
   ${btn('pin:' + f.id, f.pin ? '핀 해제' : '핀 고정')}</div>
@@ -109,6 +117,8 @@ const deskCard = (f) =>
   )
 const deskFile = (f, depth = 0) =>
   `<div class="deskLine" style="--depth:${depth}">${btn('file:' + f.id, `<span>${icon('deskFile')}${esc(f.name)}</span>${by(f.a)}<span>${f.date}</span><span>${f.size} KB</span><span>${kindOf(f)}</span>`, 'deskRow')}${btn('pin:' + f.id, icon('star'), 'deskStar' + (f.pin ? ' isOn' : ''), f.name + (f.pin ? ' 핀 해제' : ' 핀 고정'))}</div>`
+const deskTools = (row) =>
+  tools.map((t, i) => `<div class="deskLine">${row(t, i)}${btn('pinTool:' + i, icon('star'), 'deskStar' + (t.pin ? ' isOn' : ''), t.title + (t.pin ? ' 핀 해제' : ' 핀 고정'))}</div>`).join('')
 function deskFolder(goal) {
   const inside = files.filter((f) => f.goal === goal && !isTool(f)),
     open = folder === goal
@@ -150,7 +160,8 @@ function deskTable() {
     group('영역', goals.filter((g) => !inboxGoals.includes(g)).map(deskFolder).join('')) +
     group(
       '도구',
-      files.filter(isTool).map((f) => btn('file:' + f.id, `<span>${icon('nodes')}${f.name}</span>`, 'deskRow deskFolder')).join(''),
+      files.filter(isTool).map((f) => btn('file:' + f.id, `<span>${icon('nodes')}${f.name}</span>`, 'deskRow deskFolder')).join('') +
+        deskTools((t, i) => btn('tool:' + i, `<span>${icon('panel')}${t.title}</span>`, 'deskRow deskFolder')),
     )
   )
 }
@@ -183,7 +194,7 @@ function deskColumn(f) {
   const place = (goal) => branch(goal, goal, 1, found.filter((x) => x.goal === goal).map((x) => leaf(x, 2)).join(''))
   return `<div class="deskSide"><div class="deskSideTools">${deskBtn('find', icon('search'), 'square', `aria-label="파일 검색" aria-expanded="${finding}"`)}${deskBtn('filter', icon('funnel'), 'square', `aria-label="필터" aria-expanded="${filtering}"`)}</div>${finding ? deskField() : ''}${filtering ? deskFilters() : ''}
   <div class="deskTree"><h2>파일</h2>${branch('inbox', '인박스', 0, goals.filter((g) => inboxGoals.includes(g)).map(place).join('') + found.filter((x) => !x.goal).map((x) => leaf(x, 1)).join(''))}${branch('areas', '영역', 0, goals.filter((g) => !inboxGoals.includes(g)).map(place).join(''))}</div>
-  ${deskHead('도구')}${files.filter(isTool).map((x) => btn('file:' + x.id, icon('nodes') + `<span class="grow">${x.name}</span>`, 'deskLeaf' + (x === f ? ' isOpen' : ''))).join('')}</div>`
+  ${deskHead('도구')}${files.filter(isTool).map((x) => btn('file:' + x.id, icon('nodes') + `<span class="grow">${x.name}</span>`, 'deskLeaf' + (x === f ? ' isOpen' : ''))).join('')}${deskTools((t, i) => btn('tool:' + i, icon('panel') + `<span class="grow">${t.title}</span>`, 'deskLeaf'))}</div>`
 }
 // Two texts side by side: the lines they share, in order, stand level; the rest is removed on the left or added on the right.
 function deskPairs(before, after) {
@@ -209,8 +220,10 @@ function deskDiff(name, old, now, from, to) {
     `<div class="${line?.[2] === '-' ? 'isGone' : line?.[2] ? 'isNew' : line ? '' : 'isNone'}">${line ? `<small>${line[0]}</small><b>${line[2] === '-' ? '−' : line[2]}</b><span>${esc(line[1])}</span>` : ''}</div>`
   return `<p class="deskSum">${icon('commit')}<b>v${from} → v${to}</b>추가 ${count(1)}줄 · 삭제 ${count(0)}줄</p><div class="deskDiff"><header>${icon('deskCode')}<span class="grow">${esc(name)}</span>${deskCounts(count(1), count(0))}</header><strong>변경 전</strong><strong>변경 후</strong>${pairs.map((p) => cell(p[0]) + cell(p[1])).join('')}</div>`
 }
+const draftLines = (text) => text.split('\n').map((line) => `<li>${esc(line)}</li>`).join('')
+const draftSize = (text) => `UTF-8 · ${text.split('\n').length}줄 · ${new TextEncoder().encode(text).length} B`
 const deskSheet = (f, text) =>
-  `<div class="deskSheet"><header><span class="deskMark">${icon('deskCode')}</span><span class="grow"><b>${esc(f.name)}</b><small>${esc(f.name)} · ${names[f.a]} · ${f.date} 수정</small></span><div class="deskSegments" role="group" aria-label="미리보기">${deskBtn('read', icon('eye') + '미리보기', asCode ? '' : 'isOpen', `aria-pressed="${!asCode}"`)}${deskBtn('code', icon('source') + '코드', asCode ? 'isOpen' : '', `aria-pressed="${asCode}"`)}</div>${deskBtn('copy:' + f.id, icon('copy'), 'square', 'aria-label="복사"')}</header>${asCode ? `<pre>${esc(text)}</pre>` : `<div>${preview(f)}</div>`}</div>`
+  `<div class="deskSheet"><header><span class="deskMark">${icon('deskCode')}</span><span class="grow"><b>${esc(f.name)}</b><small>${esc(f.name)} · ${names[f.a]} · ${f.date} 수정</small></span><div class="deskSegments" role="group" aria-label="미리보기">${deskBtn('read', icon('eye') + '미리보기', asCode ? '' : 'isOpen', `aria-pressed="${!asCode}"`)}${deskBtn('code', icon('source') + '코드', asCode ? 'isOpen' : '', `aria-pressed="${asCode}"`)}</div>${deskBtn('copy:' + f.id, icon('copy'), 'square', 'aria-label="복사"')}</header>${asCode ? `<pre>${esc(text)}</pre>` : `<div>${preview(f, text)}</div>`}</div>`
 function inspector(f) {
   if (mobile.matches) return phoneInspector(f)
   const n = f.versions.length,
@@ -218,20 +231,22 @@ function inspector(f) {
     old = f.versions[compare],
     texts = ['text', 'grid'].includes(f.preview),
     tool = isTool(f)
-  const actions = old || editing
+  const actions = old && opened
+    ? versionActions(f)
+    : old || editing
     ? ''
     : `${texts ? deskBtn('edit', icon('pencil') + '편집', 'primary') : ''}${f.preview === 'page' ? `<a href="${demoAsset(`snow${f.versions.indexOf(now)}.pdf`)}" target="_blank">PDF 열기</a>` : ''}${tool ? btn('calc', '웹 앱 실행') : ''}${f.preview === 'grid' ? btn('useCSV', '계산기로 열기') : ''}`
   const body = editing
-    ? `<div class="deskEdit"><label>내 초안<textarea data-desk-draft>${esc(now)}</textarea></label><div class="actions">${deskBtn('save:' + f.id, icon('check') + '저장', 'primary')}${deskBtn('cancel', '취소')}</div></div>`
-    : old
+    ? `<div class="deskEdit"><div class="deskDraft"><label for="deskDraft">텍스트 편집</label><small>${draftSize(now)}</small><div class="deskLines"><ol aria-hidden="true">${draftLines(now)}</ol><textarea id="deskDraft" data-desk-draft spellcheck="false">${esc(now)}</textarea></div></div><div class="actions">${deskBtn('save:' + f.id, icon('check') + '저장', 'primary')}${deskBtn('cancel', '취소')}</div></div>`
+    : old && !opened
       ? (texts ? deskDiff(f.name, old, now, +compare + 1, n) : `<div class="deskPair"><div><small>v${+compare + 1}</small>${preview(f, old)}</div><div><small>v${n} 현재</small>${preview(f, now)}</div></div>`) +
-        `<div class="actions deskCompare">${btn('restore:' + f.id, `${icon('restore')}v${+compare + 1} 복원`, 'primary')}${btn('exitDiff', '비교 닫기')}</div>`
-      : f.preview === 'text' ? deskSheet(f, now) : `<div class="deskSheet" data-kind="${f.preview}">${preview(f)}</div>`
+        `<div class="actions deskCompare">${versionActions(f, icon('restore'))}</div>`
+      : f.preview === 'text' ? deskSheet(f, old ?? now) : `<div class="deskSheet" data-kind="${f.preview}">${preview(f, old ?? now)}</div>`
   return `${deskColumn(f)}<article class="deskFile"><header class="deskFileHead"><small>${[f.goal ? (inboxGoals.includes(f.goal) ? '인박스' : '영역') : null, f.goal ?? '인박스'].filter(Boolean).join(' › ')}</small><h2>${esc(f.name)}</h2><small class="deskMeta">${f.size} KB · ${kindOf(f)}</small><div class="actions">${actions}</div>${btn('back', icon('close'), 'square', '닫기')}</header>
-  <div class="deskFileBody"><div class="versions deskVersions"><div class="deskSegments">${f.versions.map((v, i) => btn(`version:${i}:${f.id}`, `v${i + 1}${i === n - 1 ? ' 현재' : ''}`, i === +(compare ?? n - 1) ? 'isOpen' : '')).join('')}</div>${by(f.a)}<small>${f.run} · ${f.date}</small></div>
+  <div class="deskFileBody"><div class="versions deskVersions"><div class="deskSegments">${f.versions.map((v, i) => btn(`version:${i}:${f.id}`, `v${i + 1}${i === n - 1 ? ' 현재' : ''}`, i === +(compare ?? n - 1) ? 'isOpen' : '')).join('')}</div>${by(f.a)}<small>${f.run} · ${f.date}</small>${openVersion(old)}</div>
   ${body}${calculator && tool ? `<form id="cost"><label>제작비 데이터.csv<input type="number" min="0" value="${amount(latest(files[1]))}"></label><label>세율 (%)<input type="number" min="0" max="100" value="10"></label><output>${won(amount(latest(files[1])) * 1.1)}</output></form>` : ''}
   ${deskHead('판 기록', n)}<div class="deskHistory">${f.versions
-    .map((v, i) => `<div class="${i === n - 1 ? 'isOpen' : ''}"><b>v${i + 1}</b>${by(f.a)}${i === n - 1 ? `<small>${f.date}</small><strong>현재 판</strong>` : `${i === +(compare ?? -1) ? '<small>비교 중</small>' : ''}${deskBtn(`restore:${f.id}:${i}`, icon('restore') + '복원', '', `aria-label="v${i + 1} 복원"`)}`}</div>`)
+    .map((v, i) => `<div class="${i === n - 1 ? 'isOpen' : ''}"><b>v${i + 1}</b>${by(f.a)}${i === n - 1 ? `<small>${f.date}</small><strong>현재 판</strong>` : `${i === +(compare ?? -1) && !opened ? '<small>비교 중</small>' : ''}${deskBtn(`restore:${f.id}:${i}`, icon('restore') + '복원', '', `aria-label="v${i + 1} 복원"`)}`}</div>`)
     .reverse()
     .join('')}</div>
   <h2>연결</h2><div class="links">${btn('talk:' + f.a, icon('chat') + `<span class="grow">${names[f.a]}<small>${f.run}</small></span>${icon('next')}`, 'row')}${tasks.map((t, i) => (t.goal === f.goal && !t.done ? btn('jump:' + i, icon('todo') + `<span class="grow">${esc(t.title)}<small>${esc(t.note)}</small></span>${icon('next')}`, 'row') : '')).join('')}</div>${bar(`desk/${f.id}`)}</div></article>`
@@ -292,6 +307,10 @@ document.addEventListener('click', (e) => {
   refresh()
 })
 document.addEventListener('input', ({ target: t }) => {
+  if (t.matches('[data-desk-draft]')) {
+    t.previousElementSibling.innerHTML = draftLines(t.value)
+    document.querySelector('.deskDraft > small').textContent = draftSize(t.value)
+  }
   if (!t.matches('[data-desk-find]')) return
   deskFind = t.value
   const table = document.querySelector('#deskTable')

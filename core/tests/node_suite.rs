@@ -64,6 +64,8 @@ mod preview;
 mod progress;
 #[path = "node_suite/reclaim.rs"]
 mod reclaim_tests;
+#[path = "node_suite/repository_sign_in.rs"]
+mod repository_sign_in;
 #[path = "node_suite/roster.rs"]
 mod roster;
 #[path = "node_suite/routing.rs"]
@@ -697,7 +699,15 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
     assert_eq!(names_in(&home), [".lina-node"]);
     assert_eq!(
         names_in(&folder),
-        ["ledger.jsonl", "runs", "state.json", "tasks"]
+        // The disk check before the first run takes both disk locks, and each leaves the name of its holder.
+        [
+            "downloads.holder",
+            "gate.holder",
+            "ledger.jsonl",
+            "runs",
+            "state.json",
+            "tasks"
+        ]
     );
 
     let (box_id, facts, tools, seen): (Uuid, Value, Value, bool) = h.shared(async |tx| {

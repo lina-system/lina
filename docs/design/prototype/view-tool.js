@@ -90,7 +90,9 @@ function toolBar(id) {
   return `<header class="view-bar"><p class="view-place">${place}</p><h1 class="view-title">${t.title}</h1><p class="view-meta">보기 · ${held}</p>${btn('toolShare', icon('people') + '같이 쓰기', 'view-share')}${btn('back', icon('close'), 'square', '닫기')}</header>`
 }
 const toolRows = () =>
-  `<h2>도구</h2><div class="view-list">${tools.map((t, i) => btn('tool:' + i, icon('panel') + t.title, 'row')).join('')}</div>`
+  `<h2>도구</h2><div class="view-list">${tools.map((t, i) => `<div class="toolRow">${btn('tool:' + i, icon('panel') + t.title, 'row')}${btn('pinTool:' + i, t.pin ? '★' : '☆', 'square', t.title + (t.pin ? ' 핀 해제' : ' 핀 고정'))}</div>`).join('')}</div>`
+// Pinned tools stand in the menu only while there are any.
+const pinnedTools = () => tools.flatMap((t, i) => (t.pin ? [[t, i]] : []))
 function addToTool(values) {
   const t = tools[tool]
   if (!Object.values(values).some((v) => v.trim())) return

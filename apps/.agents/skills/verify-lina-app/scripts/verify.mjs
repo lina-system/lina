@@ -1751,11 +1751,23 @@ const drivers = {
       }
       await page.waitForFunction(el => getComputedStyle(el).opacity === "1" && getComputedStyle(el).pointerEvents !== "none", await button.elementHandle());
       await button.click();
+      if (phone) {
+        const view = page.getByTestId("goal-related");
+        await view.getByText("결제 화면 개편", { exact: true }).waitFor();
+        const address = hashOf(page);
+        check(address === "#/talk?goal=G2&page=related", "the connection view is at " + address);
+        await page.reload();
+        await view.getByText("결제 화면 개편", { exact: true }).waitFor();
+        await page.getByTestId("page-back").click();
+        await view.waitFor({ state: "detached" });
+        await list.waitFor();
+        return "hidden at rest, revealed by long press, opened at " + address + ", kept on reload, Back to the list";
+      }
       await preview.waitFor();
       check((await button.getAttribute("aria-label")) === "결제 화면 개편 · 관련 작업 닫기", "the open button is named " + (await button.getAttribute("aria-label")));
       await page.keyboard.press("Escape");
       await list.getByTestId("goal-solo").waitFor({ state: "detached" });
-      return "hidden at rest, revealed by " + (phone ? "long press" : "hover") + ", opened and closed";
+      return "hidden at rest, revealed by hover, opened and closed";
     });
     await step("open a goal: its keeper and one way to the agent's chat, no talk box, field or history (lina-app#430)", async () => {
       await openApp(page, "#/items/G2");
@@ -3111,6 +3123,33 @@ const drivers = {
       const focused = await page.evaluate(() => document.activeElement === document.querySelector("[data-testid=screen-todos] .todo-row .row-button"));
       check(focused, "the first row has no focus");
       return "#/todos, first row focused";
+    });
+    const list = page.getByTestId("notices"), rows = list.getByTestId("notice"), tab = (name) => list.getByRole("button", { name });
+    await step("open the notice list and narrow it to the unread", async () => {
+      await openApp(page, "#/me");
+      await page.getByTestId("person").click();
+      await page.getByTestId("bell").click();
+      await rows.nth(2).waitFor();
+      const all = await text(tab(/^전체/)), unread = await text(tab(/^안 읽음/)), dots = await list.getByRole("img", { name: "안 읽음" }).count();
+      check(/3$/.test(all) && /2$/.test(unread) && dots === 2, `the tabs read ${all} and ${unread} with ${dots} unread rows`);
+      await tab(/^안 읽음/).click();
+      await waitCheck(rows.nth(2).waitFor({ state: "detached", timeout: 3_000 }), "the unread tab still holds a read row");
+      check(await rows.count() === 2, `the unread tab holds ${await rows.count()} rows`);
+      return `${all}, ${unread}, ${dots} rows with a dot, the unread tab holds 2`;
+    });
+    await step("open the list again: opening it marked its notices read", async () => {
+      await page.getByTestId("close-notices").click();
+      await page.getByTestId("bell").click();
+      await rows.nth(2).waitFor();
+      const unread = await text(tab(/^안 읽음/)), dots = await list.getByRole("img", { name: "안 읽음" }).count();
+      check(/0$/.test(unread) && dots === 0, `the reopened list reads ${unread} with ${dots} unread rows`);
+      return `${unread}, no row with a dot`;
+    });
+    await step("open a notice from the list", async () => {
+      await rows.first().getByRole("link").click();
+      await waitHash(page, "#/talk/ag-1?card=G1", `the notice opened ${hashOf(page)}`);
+      await settled(page);
+      return hashOf(page);
     });
   },
 };

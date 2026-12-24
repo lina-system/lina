@@ -60,7 +60,7 @@ Precedence, highest first: **main core**, **user computer**, **GPU server**, **L
 5. Extra reserve: subtract the memory the person set aside for their own local work (`extra_reserve_mib`, default 0).
 6. Build roles: live capacity from what is left.
 
-Where two roles' items conflict, the higher role wins. A user computer cannot take a build or GPU server role. It runs no worker node and offers no worker capacity, even when idle. The one exception is the owner's sole computer when it also hosts the main core: its colocated node may use spare core capacity for builds, but only while the owner is away.
+Where two roles' items conflict, the higher role wins. A user computer cannot take a build or GPU server role. It runs no worker node and offers no worker capacity, even when idle. The one exception is the owner's sole computer when it also hosts the main core: its colocated node may use spare core capacity for builds, but only while the owner is away. The GPU server's baseline is Linux only, so the roster refuses it together with the Mac build machine.
 
 A person who is recording is not away. They can record for minutes without touching the keyboard, so neither a quiet keyboard nor a charging battery shows that the person left. An active recording keeps new builds off the machine, and missing or unclear evidence counts as present. On macOS the node counts any audio input in use as a recording; the check on a real Mac is still open ([#2324](https://github.com/lina-system/lina/issues/2324)). The recording rule applies only to the sole computer that hosts the core. Any other user computer takes no queued work at any time.
 
@@ -90,7 +90,7 @@ These checks accept the boundary. Each needs its own test where the behavior is 
 
 ### Add-ons
 
-An add-on adds items to one machine without being a role. The roster refuses one without a `reason` and the `date` it was added, as it does an exception.
+An add-on adds items to one machine without being a role. The roster refuses one without a `reason` and the `date` it was added, as it does an exception. Every add-on brings an item that needs a joined node, so the roster refuses all four on a user computer that is not also the main core. Two extra services or two attachable accelerators on one machine need different names of 1 to 64 characters, with no space around them.
 
 | Add-on | What it adds |
 | --- | --- |
@@ -267,7 +267,7 @@ Each OS computes the level from its own signals, and enforces it with its own me
 
 The node recovers to `ok` only after every signal stays inside its recovery limit for 30 seconds. If a signal crosses again within the hold, the hold doubles, up to 240 seconds. On a single machine, a run that the node just evicted cannot land on the same node again until that node reports `ok`.
 
-An evicted run is requeued, not failed. The core moves it from `running` back to `queued` with `requeue_reason` set to `pressure` or `drain`, and the goal shows the reason. A requeued run waits 5 seconds and skips the node it left. It moves at most twice automatically. After a second eviction it stays queued until a node has reported `ok` for its whole hold, and it never ends as failed because it was evicted. [Lifecycle](#lifecycle) drain uses the same path, with `requeue_reason = drain`. The requeue removes the evicted assignment's files that were not yet committed and clears its record of delivered rules. It keeps committed files and the last confirmed resume point.
+An evicted run is requeued, not failed. The core moves it from `running` back to `queued` with `requeue_reason` set to `pressure` or `drain`, and the goal shows the reason. A requeued run waits 5 seconds and skips the node it left. It moves at most twice automatically. After a second eviction it stays queued until a node has reported `ok` for its whole hold, and it never ends as failed because it was evicted. A worker engine run that comes back to a node it left [starts apart from the evicted claim's session](nodes.md#worker-engine-protocol). [Lifecycle](#lifecycle) drain uses the same path, with `requeue_reason = drain`. The requeue removes the evicted assignment's files that were not yet committed and clears its record of delivered rules. It keeps committed files and the last confirmed resume point.
 
 This was emulated on a 16-CPU build machine, never on a real core (2026-12-14). Three build runs held the machine when a memory-pressure generator started.
 
@@ -284,9 +284,15 @@ This was emulated on a 16-CPU build machine, never on a real core (2026-12-14). 
 
 Each role's baseline is a declarative list. Each item has an `id`, a `why`, a state (`required`, `optional` or `forbidden`), a `check` that passes or fails, and an optional `after` for start order. The common items apply to every role.
 
+The lists ship as data in `core/src/platform/nodes/baseline/`: `common.json`, one file per role under `roles/` and one per [add-on](#add-ons) under `add_ons/`. `core/src/platform/nodes/baseline.rs` reads them and defines the kinds of check. Each check says whether it needs a joined node (`needs_join`). A forbidden item says whether it can hold data (`holds_data`), because removing data needs approval. An item may name the systems it applies to (`os`). On another system its check does not apply, and that is never shown as a pass. An `after` target for another system counts as in place. `scripts/ci/check_role_baselines.py` refuses an item without a reason or a check, an unknown `after` target and a circle in the start order. Only a role may include another role, and only one that includes none itself. No two add-ons share an item.
+
+The core's service, container runtime and build parent group are checked on Linux only, and the helper on macOS only. A main core on macOS has no service check yet, because LINA ships no macOS service definition for the core.
+
+`baseline::merged` makes the one list of a machine from its roles and add-ons, and names the role, the add-on or the common list each item comes from. When several lists hold the same `id`, the item of the highest role stays as a whole, by the [precedence of roles](#stacking-roles-on-one-machine), and any role's item replaces the common one. The items a GPU server takes from the Linux build server count as the GPU server's. Each add-on brings its own items, so two extra services are checked one by one. An exception in the roster keeps the item it names in the list and marks it excused, with the exception's reason and date. Items of an extra service or an attachable accelerator are named `<id>:<add-on name>`, such as `extra-service-key:bot`, so an exception never covers a second one. The roster refuses an exception that leaves the name out or gives one the machine does not have, and lists the valid ones. The start order in the merged list uses the same names.
+
 | Role | Required | Forbidden |
 | --- | --- | --- |
-| Common | Supported OS, time sync, outbound reach to the core, `lina-node` polling, checked after join (not on a user computer, which is not a node), inbound ports closed unless declared, free disk above the floor | Secrets readable by runs (slots start with an empty home) |
+| Common | Supported OS, time sync, outbound reach to the core, `lina-node` polling, checked after join (not on a user computer, which is not a node), inbound ports closed unless declared (ports of programs shipped with the operating system do not count; on a user computer, ports of the person's own apps are listed by program and port without a verdict, a port LINA or an add-on opened undeclared still fails, and a process whose program cannot be named is reported as unknown), free disk above the floor | Secrets readable by runs (slots start with an empty home) |
 | User computer | Owner client, helper with its OS permissions, local model access | Services other machines depend on |
 | Linux build server | Container runtime, slot images built from the repository's slot definitions, a work volume separate from the OS disk for caches and build folders | Databases, services or files left by finished runs, outside slots; toolchains installed on the host for runs |
 | Mac build machine | Pinned Xcode and command line tools, simulator runtimes, a signing identity usable without a dialog, no sleep while plugged in, a package list file applied | The person's personal accounts, state left by finished runs |
@@ -439,7 +445,7 @@ The measurements in this note came from the transition tools on real build machi
 | --- | --- | --- |
 | Remove | One owner command and route remove a node or replace its token. [#1019](https://github.com/lina-system/lina/issues/1019) | none |
 | Roster | One roster of machines with roles, add-ons, identity and data. Done in [#1020](https://github.com/lina-system/lina/issues/1020). | none |
-| Baseline | One declarative baseline per role, and the lint. [#1021](https://github.com/lina-system/lina/issues/1021) | Roster |
+| Baseline | One declarative baseline per role, and the lint. Done in [#1021](https://github.com/lina-system/lina/issues/1021). | Roster |
 | Conformance | `lina-node conform` and the upkeep pass run the role's checks. [#1022](https://github.com/lina-system/lina/issues/1022) | Baseline |
 | Converge | Safe differences converge. Others wait for one approval of the plan. [#1023](https://github.com/lina-system/lina/issues/1023) | Conformance |
 | Identity | Rendered places, and rename and reinstall from one roster edit. [#1024](https://github.com/lina-system/lina/issues/1024) | Converge, Remove |

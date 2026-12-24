@@ -83,22 +83,45 @@ test("by touch on the phone: every control is a full touch target, and a tap mov
   await shot(page, "compare-touch", info);
 });
 
+async function serveView(page: Page, core: SyntheticViews, id: string): Promise<void> {
+  await serveCore(page, {
+    routes: [...LIST_ROUTES, ["desk"]],
+    onApi: async (route, url) => {
+      if (`${url.pathname}${url.search}` !== viewPath(id)) return false;
+      const read = await core.open(id);
+      if (read.ok) await route.fulfill({ json: read.view });
+      return read.ok;
+    },
+  });
+}
+
 test.describe("a comparison over HTTP", () => {
   test.use({ serviceWorkers: "block" });
+  test("a form offers the tool's files by name, each a full touch target with a long name inside it", async ({ page }, info) => {
+    const { mixes, notes } = VIEW_EXAMPLES.compare.sources, long = "가을발매앨범타이틀곡최종마스터링전믹스검토용파일".repeat(6);
+    if (mixes.kind !== "files" || notes.kind !== "records") throw new Error("the shared example compares files and keeps notes");
+    const def = { ...VIEW_EXAMPLES.compare,
+      sources: { ...VIEW_EXAMPLES.compare.sources, mixes: { ...mixes, files: mixes.files.map((f, i) => (i ? f : { ...f, path: `${long}.wav` })) }, notes: { ...notes, fields: { ...notes.fields, against: { type: "items" as const, of: "mixes" } } } },
+      layout: [...VIEW_EXAMPLES.compare.layout.map((p) => (p.id === "listen" ? { ...p, labels: "shown" as const } : p)), { id: "new_note", kind: "input" as const, source: "notes", fields: [{ key: "item", label: "Mix" }, { key: "against", label: "Against" }] }] };
+    await serveView(page, new SyntheticViews().put(def), def.id);
+    await page.goto(`/app/${COMPARE}`);
+    const form = part(page, "new_note"), rows = form.getByRole("group", { name: "Against" }).locator("label");
+    await expect(rows).toHaveText([long, "mix-b", "mix-c"]);
+    await form.getByRole("combobox", { name: "Mix" }).selectOption({ label: "mix-b" });
+    await form.getByRole("checkbox", { name: "mix-c" }).check();
+    await settledAnimations(page);
+    const frame = (await form.locator("form").boundingBox())!;
+    for (const box of await Promise.all((await rows.all()).map((r) => r.boundingBox()))) {
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(frame.x + frame.width);
+    }
+    await shot(page, "file-fields", info);
+  });
   test("a file name longer than the pane, without a space, wraps inside its choice", async ({ page }) => {
     const { mixes } = VIEW_EXAMPLES.compare.sources, long = "가을발매앨범타이틀곡최종마스터링전믹스검토용파일".repeat(6);
     if (mixes.kind !== "files") throw new Error("the shared example compares files");
     const named = { ...VIEW_EXAMPLES.compare, sources: { ...VIEW_EXAMPLES.compare.sources, mixes: { ...mixes, files: mixes.files.map((f, i) => ({ ...f, path: `${long}${i + 1}.wav` })) } }, layout: VIEW_EXAMPLES.compare.layout.map((p) => (p.id === "listen" ? { ...p, labels: "shown" as const } : p)) };
-    const core = new SyntheticViews().put(named);
-    await serveCore(page, {
-      routes: [...LIST_ROUTES, ["desk"]],
-      onApi: async (route, url) => {
-        if (`${url.pathname}${url.search}` !== viewPath(named.id)) return false;
-        const read = await core.open(named.id);
-        if (read.ok) await route.fulfill({ json: read.view });
-        return read.ok;
-      },
-    });
+    await serveView(page, new SyntheticViews().put(named), named.id);
     await page.goto(`/app/${COMPARE}`);
     const chips = part(page, "pick").getByRole("button");
     await expect(chips).toHaveText([1, 2, 3].map((n) => `${long}${n}`));

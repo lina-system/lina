@@ -194,7 +194,7 @@ impl Refiner for Persona<'_> {
         let input = input(&persona);
         match self
             .night
-            .admit(tx, Self::NAME, SUBJECT, READ, &input)
+            .admit(tx, Self::NAME, None, SUBJECT, READ, &input)
             .await?
         {
             Admit::Ask => Ok(Some(Batch { persona, model })),

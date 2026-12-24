@@ -1,30 +1,6 @@
 [
   {
     "file": "web/src/app.css",
-    "value": "rgba(0, 0, 0, 0.86)",
-    "count": 1,
-    "reason": "The report image viewer covers the page with near black in both schemes so the picture, not the app, sets the contrast."
-  },
-  {
-    "file": "web/src/app.css",
-    "value": "#fff",
-    "count": 3,
-    "reason": "The report image viewer: white controls and caption on its near-black cover, and a white backing under transparent images, the same in both schemes."
-  },
-  {
-    "file": "web/src/app.css",
-    "value": "rgba(255, 255, 255, 0.35)",
-    "count": 1,
-    "reason": "The report image viewer's disabled control on its near-black cover."
-  },
-  {
-    "file": "web/src/app.css",
-    "value": "rgba(255, 255, 255, 0.8)",
-    "count": 1,
-    "reason": "The report image viewer's caption on its near-black cover."
-  },
-  {
-    "file": "web/src/app.css",
     "value": "#000",
     "count": 1,
     "reason": "Letterbox behind a Desk video, which a player shows black in both schemes."

@@ -13,7 +13,7 @@ export type Route =
   | { readonly name: "thread"; readonly agent: string; readonly id: string }
   | { readonly name: "goal" | "item"; readonly id: string } | { readonly name: "talk"; readonly id: string; readonly side?: SideItem; readonly card?: string; readonly message?: MessageTarget }
   | { readonly name: "setting"; readonly page: string } | { readonly name: "report"; readonly id: string; readonly version?: number }
-  | { readonly name: "file"; readonly repo: string; readonly path: string } | { readonly name: "result"; readonly run: string; readonly path: string }
+  | { readonly name: "file"; readonly repo: string; readonly path: string; readonly commit?: string } | { readonly name: "result"; readonly run: string; readonly path: string }
   | { readonly name: "view"; readonly id: string };
 
 const LISTS: readonly ListName[] = ["threads", "settings", "talks", "todos", "desk", "nodes"];
@@ -60,7 +60,11 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
   else if (parts.length === 3 && parts[0] === "threads") route = { name: "thread", agent: parts[1], id: parts[2] };
   else if (parts[0] === "settings" && isModelPage(parts.slice(1))) route = { name: "settings" };
   else if (parts[0] === "settings") route = { name: "setting", page: parts.slice(1).join("/") };
-  else if (parts[0] === "desk" && parts.length >= 3) route = { name: "file", repo: parts[1], path: parts.slice(2).join("/") };
+  else if (parts[0] === "desk" && parts.length >= 3) {
+    // Any `commit`, even an empty one, stays: without it the address would open the current file instead.
+    const commit = q.get("commit");
+    route = { name: "file", repo: parts[1], path: parts.slice(2).join("/"), ...(commit === null ? {} : { commit }) };
+  }
   else if (parts[0] === "runs" && parts.length >= 3) route = { name: "result", run: parts[1], path: parts.slice(2).join("/") };
   else if (parts.length === 2 && parts[0] === "views") route = { name: "view", id: parts[1] };
   else if (parts.length === 2 && parts[0] === "reports") route = { name: "report", id: parts[1], ...versionOf(q) };
@@ -108,7 +112,7 @@ export function href(route: Route): string {
     case "thread": return `#/threads/${segs(route.agent, route.id)}`;
     case "setting": return route.page === "me" ? "#/me" : `#/settings/${segs(...pageParts(route.page))}`;
     case "talk": { const side = route.side ? sidePath(route.side) : { path: "", query: {} }, query = new URLSearchParams({ ...side.query, ...(route.card ? { card: route.card } : {}), ...(route.message ? { session: route.message.session, message: route.message.id } : {}) }).toString(); return `#/talk/${encodeURIComponent(route.id)}${side.path}${query ? `?${query}` : ""}`; }
-    case "file": return `#/desk/${segs(route.repo, ...route.path.split("/"))}`;
+    case "file": return `#/desk/${segs(route.repo, ...route.path.split("/"))}${route.commit === undefined ? "" : `?${new URLSearchParams({ commit: route.commit })}`}`;
     case "result": return `#/runs/${segs(route.run, ...route.path.split("/"))}`;
     case "view": return `#/views/${encodeURIComponent(route.id)}`;
     case "report": return `#/reports/${encodeURIComponent(route.id)}${route.version ? `?v=${route.version}` : ""}`;
@@ -151,11 +155,16 @@ export function pageOf(hash: string) {
   if (page === "search" && !WORK_ONLY) return page;
   const route = parse(hash);
   if (WORK_ONLY) return page === "bell" ? page : null;
+  if (homeList(route) && page === "related") return relatedIn(hash) ? page : null;
   if (route.name === "feed" && page === "compose") return page;
   if (route.name === "setting" && route.page === "me" && (page === "profile" || page === "notices")) return page;
   if ((route.name === "nodes" || (route.name === "setting" && route.page === "device")) && page === "join") return page;
   return route.name === "setting" && isFrame(route) && ["rename", "keeper", "renew", "remove"].includes(page) ? page : null;
 }
+const relatedIn = (hash: string) => new URLSearchParams(hash.split("?")[1]).get("goal");
+/** The goal whose connection view the address names: a page on a phone, the card beside the list on a wide window. */
+export const relatedGoal = (hash: string) => pageOf(hash) === "related" ? relatedIn(hash) : null;
+export const relatedHref = (goal: string) => `#/talk?${new URLSearchParams({ goal, page: "related" })}`;
 export function openPage(page: string) {
   const [path, query] = href(parse(currentHash())).split("?"), params = new URLSearchParams(query);
   params.set("page", page);
@@ -183,7 +192,7 @@ export function nextPath(path: readonly string[], hash: string, pick = false): r
   if (pick) return [path[0], hash];
   return path.length >= 6 ? [path[0], ...path.slice(2), hash] : [...path, hash];
 }
-const recent: Partial<Record<Destination, string[]>> = {};
+let recent: Partial<Record<Destination, string[]>> = {};
 export const recentFor = (tab: Destination) => recent[tab] ?? [];
 function remember(tab: Destination, stack: readonly string[]) {
   const route = parse(stack[stack.length - 1]);
@@ -195,6 +204,11 @@ function remember(tab: Destination, stack: readonly string[]) {
   active = tab;
   paths = { ...paths, [tab]: stack };
   writeJson("session", sessionKey, { active, paths });
+}
+/** Drops where this tab has been; the screen it stands on stays. */
+export function forgetPaths() {
+  paths = {}; recent = {}; positions.clear();
+  writeJson("session", sessionKey, null);
 }
 /** An address of Settings as it reads today, so that no entry Back returns to keeps one of a removed page. */
 function living(hash: string) {
