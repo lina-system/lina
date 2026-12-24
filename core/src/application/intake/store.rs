@@ -72,7 +72,7 @@ pub(crate) enum PendingCrossAgent {
         quoted_payload: String,
         #[serde(default)]
         target_item: Option<Uuid>,
-        /// False in a delivery stored before this field, whose words then resume no goal.
+        /// False in a delivery stored before this field, whose words then count as from no owner device.
         #[serde(default)]
         owner_device: bool,
     },
