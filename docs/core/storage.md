@@ -317,7 +317,7 @@ repository that is already there, and a set with a missing or damaged payload or
 
 Without `withdrawals.json` beside it a set is refused, because nobody could tell what was withdrawn after the backup. If the
 file and the old store are both gone, `--missing-withdrawals accept` opens the set all the same. **What you made LINA forget,
-left out or revoked after that backup may then be back**, and the restore says so: forget it again. The flag does nothing
+excluded, left out or revoked after that backup may then be back**, and the restore says so: forget or exclude it again. The flag does nothing
 when the file is there. A damaged file or one of another installation still stops the restore; only after you move it
 away does the flag apply. The gap stays for every set from before the loss, but a list that the restored store writes later
 does not name it: a second restore of such a set then gives no warning. A set from before stores had an id opens without the flag and prints the same warning.

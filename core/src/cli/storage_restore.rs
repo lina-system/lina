@@ -224,7 +224,7 @@ impl Restore<'_> {
                 Ok(())
             } else {
                 Err(refused(&format!(
-                    "{} is not beside the set, so what you made LINA forget, left out or revoked after {} is not known. \
+                    "{} is not beside the set, so what you made LINA forget, excluded, left out or revoked after {} is not known. \
                      Put the file back, or write it with `lina-core storage withdrawals` if the old store still answers. \
                      If neither can be done, `--missing-withdrawals accept` opens the set without it, and what was \
                      forgotten after that backup may come back",
@@ -593,7 +593,7 @@ impl Restore<'_> {
             browser_profiles::renumber(&tx).await?;
             tx.commit().await?;
             println!(
-                "withdrawals since the backup: not known, {} is not beside the set: what was forgotten, left out or revoked after {} may be back",
+                "withdrawals since the backup: not known, {} is not beside the set: what was forgotten, excluded, left out or revoked after {} may be back",
                 withdrawals::FILE,
                 self.manifest.database.taken_at()
             );
