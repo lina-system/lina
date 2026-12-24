@@ -73,7 +73,7 @@ ARROWS = {
     "permissions": set(),
     "channels": {"talk", "memory", "permissions"},  # Only to start forgetting in talk and memory.
 }
-NODE_API = ("goals::contract", "nodes", "wire", "large_files",
+NODE_API = ("goals::contract", "nodes", "wire", "http_client", "large_files",
             "permissions::keep::remote::Inventory", "permissions::keep::remote::Retention",
             "permissions::keep::remote::Operation", "permissions::keep::remote::Outcome")
 # Shared-platform modules under core/src (ARCHITECTURE.md, core domain rules) and the `public` tables each

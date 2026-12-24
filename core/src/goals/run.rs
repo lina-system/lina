@@ -176,7 +176,8 @@ fn queued_match() -> String {
 }
 
 /// Eligibility comes before node preference (lina#1245): a run's `pin` holds it for `PIN_HOLD`
-/// only while the pinned node is active and eligible to take this run.
+/// only while the pinned node is active and eligible to take this run. A node that gets no new work is eligible only
+/// for a run that has started.
 /// A refused start advances `state_at`, but the resume window still starts at the quota reset.
 pub(crate) fn pin_allows_claim(run: &str, task: &str, node: &str) -> String {
     let pinned_fit = machine_can_take(
@@ -186,7 +187,11 @@ pub(crate) fn pin_allows_claim(run: &str, task: &str, node: &str) -> String {
         &format!("{run}.tool"),
         &format!("{task}.needs->'joined'"),
     );
-    let pinned_eligible = nodes::active_node_exists_sql(&format!("{run}.pin"), &pinned_fit);
+    let takes = nodes::takes_new_work_sql("pinned.facts");
+    let pinned_eligible = nodes::active_node_exists_sql(
+        &format!("{run}.pin"),
+        &format!("({run}.started_runtime IS NOT NULL OR {takes}) AND {pinned_fit}"),
+    );
     format!(
         "({run}.pin IS NULL OR {run}.pin = {node} OR {run}.requeue_from = {run}.pin
             OR coalesce({run}.limit_until, {run}.state_at) <= now() - {PIN_HOLD}
@@ -1158,11 +1163,11 @@ pub(crate) async fn take_with_contacts(
     free_gpus: &[u32],
     hold: Duration,
     lease: Duration,
-    reports: Option<(&nodes::Contacts, Option<&Fleet>)>,
+    reports: Option<(&nodes::Contacts, Option<&Fleet>, &str)>,
 ) -> Result<Option<Claimed>, StoreError> {
     lock(tx).await?;
     let free = indexes(free_gpus);
-    let times = nodes::last_polls(tx, reports.map(|(contacts, _)| contacts)).await?;
+    let times = nodes::last_polls(tx, reports.map(|(contacts, ..)| contacts)).await?;
     let Some(row) = tx
         .query_opt(
             open_sql(),
@@ -1196,9 +1201,9 @@ pub(crate) async fn take_with_contacts(
         lease,
         Some(next),
         Availability {
-            fleet: reports.and_then(|(_, fleet)| fleet),
+            fleet: reports.and_then(|(_, fleet, _)| fleet),
             skills: true,
-            build: crate::VERSION,
+            build: reports.map_or(crate::VERSION, |(.., build)| build),
         },
     )
     .await
@@ -1228,7 +1233,7 @@ async fn candidates(
                 &only,
                 &skills,
                 &build,
-                &(build == crate::VERSION),
+                &nodes::window::takes(build),
                 &fleet.is_some(),
                 &machine.0,
             ],

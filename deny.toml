@@ -30,7 +30,6 @@ skip = [
     "rand_core",
     "syn",
     "wasi",
-    "windows-sys",
 ]
 
 [sources]

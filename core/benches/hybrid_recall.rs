@@ -150,14 +150,7 @@ fn vec_text(v: &[f32]) -> String {
 }
 
 fn sha256_hex(s: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(s.as_bytes());
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        let _ = write!(out, "{b:02x}");
-    }
-    out
+    base16ct::lower::encode_string(&Sha256::digest(s.as_bytes()))
 }
 
 fn extract_tag(text: &str) -> Option<String> {
@@ -434,7 +427,7 @@ impl BenchCore {
             .unwrap(),
         )
         .map_err(|e| format!("writing stand-in cmd: {e}"))?;
-        let client = reqwest::Client::builder()
+        let client = lina_core::http_client::builder()
             .no_proxy()
             .default_headers(support::client_headers("web"))
             .build()
@@ -1804,7 +1797,7 @@ async fn run_cutover_and_refusal(script_dir: &Path) -> Value {
     )
     .unwrap();
     let talk_task = tokio::spawn(async move {
-        let client = reqwest::Client::builder()
+        let client = lina_core::http_client::builder()
             .no_proxy()
             .default_headers(support::client_headers("web"))
             .build()

@@ -4,6 +4,8 @@ use lina_mock_magpie as magpie;
 #[allow(dead_code)]
 mod lina_node;
 mod opening;
+#[path = "support/releases.rs"]
+mod releases;
 mod runner;
 mod server;
 mod support;

@@ -82,7 +82,12 @@ pub(crate) async fn reclaim(
     for row in tx
         .query(
             &*QUERY,
-            &[&machine.0, &skills, &build, &(build == crate::VERSION)],
+            &[
+                &machine.0,
+                &skills,
+                &build,
+                &crate::nodes::window::takes(build),
+            ],
         )
         .await?
     {

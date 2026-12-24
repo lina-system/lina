@@ -189,13 +189,12 @@ pub async fn search(
     scan_stream(reader, None, secrets).await
 }
 
-/// Copies `path` to `copy` (mode 0600) while scanning, so scanned and uploaded bytes are identical.
+/// Copies `from` to `copy` (mode 0600) while scanning, so scanned and uploaded bytes are identical.
 pub async fn snapshot<'a>(
-    path: &Path,
+    from: File,
     copy: &Path,
     secrets: &'a [Handed],
 ) -> io::Result<Option<&'a Handed>> {
-    let from = File::open(path).await?;
     let mut into = tokio::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -242,10 +241,11 @@ mod tests {
         let (file, copy) = (temp.path().join("notes.md"), temp.path().join("upload"));
         let secrets = [handed("MAIL_PASSWORD", b"mail-pass-7f3k")];
         fs::write(&file, "signed in\n").unwrap();
-        assert!(snapshot(&file, &copy, &secrets).await.unwrap().is_none());
+        let open = || File::from_std(fs::File::open(&file).unwrap());
+        assert!(snapshot(open(), &copy, &secrets).await.unwrap().is_none());
         fs::write(&file, "signed in with mail-pass-7f3k\n").unwrap();
         assert_eq!(fs::read(&copy).unwrap(), b"signed in\n");
-        let found = snapshot(&file, &copy, &secrets).await.unwrap();
+        let found = snapshot(open(), &copy, &secrets).await.unwrap();
         assert_eq!(found.map(|h| h.env.as_str()), Some("MAIL_PASSWORD"));
     }
 }

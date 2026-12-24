@@ -35,7 +35,9 @@ pub(super) async fn test_core(home: PathBuf, model: &str, app: &str, owner: &str
         home,
         lease: Duration::from_secs(90),
         model: lina_core::model::Magpie::new(model, server::KEY).unwrap(),
-        owner: serve::Owner::new(args[1].clone(), vec![args[3].clone()], args[5].clone()).unwrap(),
+        owner: serve::Owner::new(args[1].clone(), vec![args[3].clone()], args[5].clone())
+            .unwrap()
+            .with_local_proxy(args[7].parse().unwrap()),
         owner_store: OwnerStore::connect(owner.parse().unwrap(), 2)
             .await
             .unwrap(),

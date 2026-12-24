@@ -116,6 +116,103 @@ async fn fast_check_queue_time_does_not_expire_verification() {
     assert_eq!(c.seen(run).await.cause, REVIEW);
 }
 
+fn offer() -> Request {
+    Request::Offer {
+        platform: "linux-x64".into(),
+        memory: 4096,
+        cpus: 2.0,
+        live: Live {
+            warm: Vec::new(),
+            pressure: Pressure::Ok,
+            avail_memory_mib: 8192,
+            avail_cpus: 4.0,
+            free_gpus: vec![],
+            disk_mib: Some(32768),
+            idle_memory_mib: None,
+            cap: None,
+            build_runs: 0,
+            unrealized_memory_mib: 0,
+        },
+    }
+}
+
+/// The regular poll of the node `box`, as a node of `build` with no free memory.
+async fn poll_as(base: &str, build: &str) -> reqwest::Response {
+    lina_core::http_client::new().post(format!("{base}/node/poll"))
+        .bearer_auth("synthetic-token-box")
+        .json(&serde_json::json!({
+            "build":build,"room":0,"claims":[],"tools":["claude"],
+            "live":{"avail_memory_mib":0,"avail_cpus":2,"pressure":"ok","free_gpus":[],
+                "disk_mib":32768,"build_runs":0,"unrealized_memory_mib":0},
+            "facts":{"os":"linux","arch":"x86_64","cpus":4,"memory":16384,"slots":1,"steady":true,"fast_link":true}
+        })).send().await.unwrap()
+}
+
+#[tokio::test]
+async fn a_node_that_gets_no_new_work_ends_its_check_and_offers_for_no_other() {
+    let mut c = Ctx::setup("limited").await;
+    let tip = c.push_branch("origin/main", "main", "forge-checks.json", POLICY);
+    let (run, _) = c.worker_push(&tip, "change", "new").await;
+    c.accept(run).await;
+    c.drive().await;
+    let job = c.slot(c.machine).await.unwrap();
+    let magpie = Magpie::start(Vec::new());
+    let core = c.reviewer(&magpie);
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    let check = async |request: &Request| {
+        let sent = lina_core::http_client::new()
+            .post(format!("{base}/node/forge/check"))
+            .bearer_auth("synthetic-token-box")
+            .json(request)
+            .send()
+            .await
+            .unwrap();
+        sent.error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    // The Forge waits for a node that offered lately, so an offer that gets no check must not count.
+    let offered = async || {
+        c.shared(async |tx| {
+            let sql = "SELECT seen_at FROM goals.forge_offers WHERE node_id = $1";
+            Ok(tx
+                .query_one(sql, &[&c.machine.0])
+                .await?
+                .get::<_, std::time::SystemTime>(0))
+        })
+        .await
+    };
+    let before = offered().await;
+    // After a start the core knows no version until the node polls.
+    assert!(check(&offer()).await.is_null());
+    assert_eq!(offered().await, before);
+    let refused = poll_as(base, "0.0.1-alpha.1").await;
+    assert_eq!(refused.status(), StatusCode::UPGRADE_REQUIRED);
+    let end = Request::End {
+        claim: job.claim,
+        passed: None,
+        log: String::new(),
+    };
+    assert!(check(&end).await.is_null());
+    assert!(check(&offer()).await.is_null());
+    let older = poll_as(base, &releases::previous()).await;
+    assert_eq!(older.status(), StatusCode::OK);
+    assert!(check(&offer()).await.is_null());
+    assert_eq!(offered().await, before);
+
+    // The ended check waits again, and the node gets it once it is upgraded.
+    assert!(
+        poll_as(base, lina_core::VERSION)
+            .await
+            .status()
+            .is_success()
+    );
+    assert_eq!(check(&offer()).await["tree"], serde_json::json!(job.tree));
+    assert!(offered().await > before);
+}
+
 #[tokio::test]
 async fn queued_agent_reclaims_the_check_even_when_no_memory_is_free() {
     let mut c = Ctx::setup("reclaim").await;
@@ -144,18 +241,14 @@ async fn queued_agent_reclaims_the_check_even_when_no_memory_is_free() {
     let core = c.reviewer(&magpie);
     let base = core.agents.strip_suffix("/agents").unwrap();
     let poll = async || {
-        reqwest::Client::new().post(format!("{base}/node/poll"))
-        .bearer_auth("synthetic-token-box")
-        .json(&serde_json::json!({
-            "build":lina_core::VERSION,"room":0,"claims":[],"tools":["claude"],
-            "live":{"avail_memory_mib":0,"avail_cpus":2,"pressure":"ok","free_gpus":[],
-                "disk_mib":32768,"build_runs":0,"unrealized_memory_mib":0},
-            "facts":{"os":"linux","arch":"x86_64","cpus":4,"memory":16384,"slots":1,"steady":true,"fast_link":true}
-        })).send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap()
+        let answer = poll_as(base, lina_core::VERSION).await.error_for_status();
+        answer.unwrap().json::<Value>().await.unwrap()
     };
     let response = poll().await;
     assert!(response["prepare"].is_null());
     assert_eq!(response["reclaim_check"], true, "{response}");
+    let older = poll_as(base, &releases::previous()).await;
+    assert!(older.json::<Value>().await.unwrap()["reclaim_check"].is_null());
     c.shared(async |tx| {
         tx.execute(
             "WITH hold AS (INSERT INTO goals.todos(todo_id,keeper,task_id,what,opened_by,state)
@@ -438,24 +531,7 @@ impl Ctx {
     }
 
     async fn slot(&self, node: MachineId) -> Option<Job> {
-        let request = Request::Offer {
-            platform: "linux-x64".into(),
-            memory: 4096,
-            cpus: 2.0,
-            live: Live {
-                warm: Vec::new(),
-                pressure: Pressure::Ok,
-                avail_memory_mib: 8192,
-                avail_cpus: 4.0,
-                free_gpus: vec![],
-                disk_mib: Some(32768),
-                idle_memory_mib: None,
-                cap: None,
-                build_runs: 0,
-                unrealized_memory_mib: 0,
-            },
-        };
-        self.shared(async |tx| exchange(tx, node, &request).await)
+        self.shared(async |tx| exchange(tx, node, &offer()).await)
             .await
     }
 
