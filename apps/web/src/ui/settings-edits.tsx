@@ -1,10 +1,10 @@
 import { createContext } from "preact";
 import { useMemo, useState } from "preact/hooks";
-import type { DndState, DndStatus, Settings, SettingsPatch, SettingsView, SettingsWritten } from "../../../client/src/api/client";
+import type { Settings, SettingsPatch, SettingsView, SettingsWritten } from "../../../client/src/api/client";
 import { SETTINGS_REVISED } from "../../../client/src/data/live";
 import type { WriteResult } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
-import { mergePatch } from "../../../client/src/model/settings";
+import { diffSettings, mergePatch } from "../../../client/src/model/settings";
 import { W } from "../../../client/src/words";
 import type { Actions } from "./actions";
 import { needContext } from "./parts";
@@ -14,15 +14,16 @@ export const settingsError = (result: Extract<WriteResult<unknown>, { ok: false 
   result.status === 429 ? W.errTooMany : (result.detail ?? W.writeFailed);
 
 interface Edit { readonly id: number; readonly key: string; readonly patch: SettingsPatch; }
+/** Why a save was refused, and the revisions it still speaks of: the one it was sent on and those written here after it. */
+interface Refusal { readonly text: string; readonly revisions: Set<string>; }
 
 export class SettingsEdits {
   private edits: Edit[] = [];
-  private readonly errors = new Map<string, string>();
+  private readonly errors = new Map<string, Refusal>();
   private sending: Promise<void> = Promise.resolve();
   private generation = 0;
   private nextId = 1;
   private rolling = false;
-  private savingDnd = false;
   private basis: string | null = null;
   private pending = 0;
   version = 0;
@@ -31,39 +32,12 @@ export class SettingsEdits {
 
   get view(): SettingsView | undefined { return this.store.get("settings"); }
   get writable() { return this.view?.writable === true; }
-  get dndBusy() { return this.savingDnd; }
-  async changeDnd(change: (current: DndStatus) => DndState | null): Promise<boolean> {
-    if (this.savingDnd) return false;
-    this.savingDnd = true;
-    this.errors.delete("dnd");
-    this.notify();
-    try {
-      await this.store.invalidate([["dnd"]]);
-      const current = this.store.get("dnd");
-      if (!current || this.store.status("dnd") !== "ok") return false;
-      const next = change(current);
-      if (!next) {
-        this.actions.note(W.settingsStale);
-        return false;
-      }
-      const result = await this.store.write((source) => source.putDnd(next), { refresh: false });
-      if (!result.ok) {
-        const error = result.detail || W.saveFailed;
-        this.errors.set("dnd", error);
-        this.actions.note(error);
-        return false;
-      }
-      await this.store.invalidate([["dnd"], ["settings"]]);
-      return this.store.status("dnd") === "ok";
-    } finally {
-      this.savingDnd = false;
-      this.notify();
-    }
-  }
   get rollingBack() { return this.rolling; }
 
   settings(): Settings { return this.edits.reduce<Settings>((s, e) => mergePatch(s, e.patch), this.view?.settings ?? {}); }
-  error(key: string) { return this.errors.get(key); }
+  /** A change made elsewhere is a newer state, so an older refusal says nothing about it. */
+  error(key: string) { const refusal = this.errors.get(key); return refusal && this.view && refusal.revisions.has(this.view.revision.id) ? refusal.text : undefined; }
+  saving(key: string) { return this.edits.some((e) => e.key === key); }
 
   change(key: string, patch: SettingsPatch): void {
     if (!this.writable) return;
@@ -90,17 +64,28 @@ export class SettingsEdits {
         if (generation !== this.generation) return;
         const revision = this.basis;
         if (revision === null || this.view?.revision.id !== revision) await this.stale();
-        else await this.settle(key, await send(revision), sent);
+        else await this.settle(key, revision, await send(revision), sent);
         this.notify();
       } finally { this.pending -= 1; }
     };
     return (this.sending = this.sending.then(run, run));
   }
 
-  private async settle(key: string, result: WriteResult<SettingsWritten>, sent: () => void): Promise<void> {
-    if (result.ok) { this.basis = result.data.revision.id; await this.store.invalidate(SETTINGS_REVISED); sent(); }
+  private async settle(key: string, revision: string, result: WriteResult<SettingsWritten>, sent: () => void): Promise<void> {
+    if (result.ok) {
+      const written = this.basis = result.data.revision.id;
+      for (const { revisions } of this.errors.values()) if (revisions.has(revision)) revisions.add(written);
+      await this.store.invalidate(SETTINGS_REVISED); sent();
+    }
     else if (result.status === 412) await this.stale();
-    else { this.errors.set(key, settingsError(result)); await this.dropQueued(); }
+    else {
+      const text = settingsError(result), asked = this.edits;
+      this.errors.set(key, { text, revisions: new Set([revision]) }); await this.dropQueued();
+      // A newer state already hides the reason, so it is said once instead, unless that state holds every choice: the save may have landed.
+      // A rollback has no choice to compare, so only one without an answer may have landed.
+      const now = this.view?.settings ?? {}, held = diffSettings(now, asked.reduce<Settings>((s, e) => mergePatch(s, e.patch), now)).length === 0;
+      if (!(held && (key !== ROLLBACK_KEY || result.status === 0)) && this.view && this.view.revision.id !== revision) this.actions.note(text);
+    }
   }
 
   private async dropQueued(): Promise<void> { this.generation += 1; this.edits = []; await this.store.invalidate(SETTINGS_REVISED); }

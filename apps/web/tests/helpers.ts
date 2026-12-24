@@ -152,3 +152,12 @@ export async function coreShot(page: Page, info: TestInfo, name: string, fullPag
   await settledAnimations(page);
   await page.screenshot({ path: process.env.LINA_SHOTS ? `${process.env.LINA_SHOTS}/${name}` : info.outputPath(name), fullPage });
 }
+
+/** Two seconds of 8 kHz mono sound, silent in its second half. */
+export function wav(): Buffer {
+  const rate = 8000, samples = rate * 2, file = Buffer.alloc(44 + samples, 128);
+  file.write("RIFF", 0); file.writeUInt32LE(36 + samples, 4); file.write("WAVEfmt ", 8); file.writeUInt32LE(16, 16); file.writeUInt16LE(1, 20); file.writeUInt16LE(1, 22);
+  file.writeUInt32LE(rate, 24); file.writeUInt32LE(rate, 28); file.writeUInt16LE(1, 32); file.writeUInt16LE(8, 34); file.write("data", 36); file.writeUInt32LE(samples, 40);
+  for (let i = 0; i < rate; i += 1) file[44 + i] = 128 + Math.round(100 * Math.sin((2 * Math.PI * 220 * i) / rate));
+  return file;
+}

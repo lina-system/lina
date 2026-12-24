@@ -40,8 +40,9 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
 }
 
 pub fn blob(home: &Path, run: RunId, sha256: &[u8]) -> PathBuf {
-    let name: String = sha256.iter().map(|b| format!("{b:02x}")).collect();
-    home.join("artifacts").join(run.0.to_string()).join(name)
+    home.join("artifacts")
+        .join(run.0.to_string())
+        .join(base16ct::lower::encode_string(sha256))
 }
 
 fn staged(folder: &Path) -> io::Result<u64> {
@@ -283,6 +284,16 @@ mod tests {
         for name in ["", "/etc/passwd", "../x", "a/../x", "a/./x", ".", "a//b", "a\0b"] {
             assert!(!valid(name), "{name:?}");
         }
+    }
+
+    #[test]
+    fn a_staged_file_is_named_by_the_known_sha256_of_its_bytes() {
+        let run = RunId(Uuid::nil());
+        let known = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        assert_eq!(
+            blob(Path::new("/home"), run, &sha256(b"test")),
+            Path::new("/home/artifacts").join(run.0.to_string()).join(known)
+        );
     }
 
     #[tokio::test]

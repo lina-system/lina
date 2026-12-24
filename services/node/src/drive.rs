@@ -1109,7 +1109,7 @@ async fn observed(
         return Err(io::Error::other("runtime setup mismatch").into());
     }
     Ok(Runtime {
-        node: lina_core::VERSION.to_owned(),
+        node: crate::protocol::build(),
         engine,
         protocol,
         kit: given.kit.clone(),
@@ -3697,15 +3697,6 @@ esac
             out
         }
 
-        fn hex_lower(bytes: &[u8]) -> String {
-            let mut out = String::with_capacity(bytes.len() * 2);
-            for b in bytes {
-                use std::fmt::Write as _;
-                let _ = write!(out, "{b:02x}");
-            }
-            out
-        }
-
         fn sha1_hex(data: &[u8]) -> String {
             let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
             let bit_len = (data.len() as u64) * 8;
@@ -3753,7 +3744,7 @@ esac
             for (i, word) in h.iter().enumerate() {
                 digest[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
             }
-            hex_lower(&digest)
+            base16ct::lower::encode_string(&digest)
         }
 
         fn tar_gz(parent: &Path, entry: &str, dest: &Path) -> Vec<u8> {
@@ -3849,7 +3840,7 @@ esac
             "tiny-dep-0.1.0",
             &stage.join("tiny-dep-0.1.0.crate"),
         );
-        let crate_sha256 = hex_lower(&Sha256::digest(&crate_bytes));
+        let crate_sha256 = base16ct::lower::encode_string(&Sha256::digest(&crate_bytes));
 
         // Build pinned unscoped and scoped Bun package tarballs.
         let unscoped_dir = stage.join("bun-unscoped/package");
