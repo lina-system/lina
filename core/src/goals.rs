@@ -43,6 +43,7 @@ pub(crate) mod branch;
 pub mod browser_profiles;
 pub(crate) mod cards;
 pub mod check;
+pub mod connection;
 pub mod contract;
 pub mod dated_checks;
 pub mod deadline;

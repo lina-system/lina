@@ -1212,6 +1212,7 @@ async fn run_detached(
         staged_asks: Mutex::default(),
         hosted: Mutex::default(),
         mutations_blocked: std::sync::atomic::AtomicBool::new(false),
+        saves: Default::default(),
     };
     handle.say(env.request.task.clone(), When::Now, None);
     let mut last_answer = String::new();
