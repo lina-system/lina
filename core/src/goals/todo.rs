@@ -94,7 +94,11 @@ const IDLE: &str = concat!(
 );
 const RELEASE: &str = "UPDATE goals.todos SET shown_at = now() WHERE todo_id = $1 AND state = 'open' AND shown_at IS NULL";
 /// Core-raised to-dos touch `changed_at` without resetting `wake_tries`, so no-op wakes still count as stuck.
-const RAISED: &str = "UPDATE goals.goals SET changed_at = now() WHERE goal_id = $1";
+const RAISED: &str = concat!(
+    "UPDATE goals.goals SET ",
+    changed_at!(),
+    " WHERE goal_id = $1"
+);
 const LINE: &str = "UPDATE goals.todos SET line = $2 WHERE todo_id = $1";
 const ASSIGN: &str = "UPDATE goals.todos SET assigned_agent = $2 WHERE todo_id = $1 AND assigned_agent IS DISTINCT FROM $2";
 const PREPARE: &str = "UPDATE goals.todos

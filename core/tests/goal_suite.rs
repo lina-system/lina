@@ -90,6 +90,8 @@ mod run_reads;
 mod stall;
 #[path = "goal_suite/tick.rs"]
 mod tick;
+#[path = "goal_suite/turn_waits.rs"]
+mod turn_waits;
 #[path = "goal_suite/verify.rs"]
 mod verify;
 #[path = "goal_suite/view_tool.rs"]
