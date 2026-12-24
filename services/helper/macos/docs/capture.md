@@ -82,7 +82,7 @@ The clipboard is checked every half second and right before an app switch. One c
 - An unlabelled text area is read. Masking there catches only labelled secrets and known shapes.
 - Masking sees one burst and the field around it. A card number typed with a pause of 2 seconds or more goes out in parts, and the first part may not be masked.
 - Text that stood in the field for 2 seconds without a key is already handed over when it is erased later.
-- An app that needs longer than one check (half a second) to act on a deletion can still let erased text through, if Return follows, the pause ends or the app is left. Rarely, a somewhat faster one can too.
+- An app that needs longer than one check (half a second) to act on a deletion can still let erased text through, if Return follows, the pause ends or the app is left. Rarely, a somewhat faster one can too, above all when a new title has just cut the text: letters that show only after the cut can pass for the answer to a later key, such as Delete.
 - If the app is left before a deletion shows, erased text can be recorded: after one or more Deletes with no shortcut or click just before them, or after a cut or another shortcut with no key after it. The first look like keys for the next field, the second like leaving by a shortcut. More of the text than the last letter can get through this way.
 
 **Typed text that is missing or cut**
