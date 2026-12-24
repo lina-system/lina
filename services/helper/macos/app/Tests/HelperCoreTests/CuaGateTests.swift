@@ -887,7 +887,7 @@ final class CuaGateTests: XCTestCase {
     }
 
     func testUnlistedToolsAndMethodsNeverReachDaemon() throws {
-        try assertAllRefused(["future_tool", "get_desktop_state", "kill_app", "clipboard_read", "get_browser_state", "browser_motion_policy"].map {
+        try assertAllRefused(["future_tool", "get_desktop_state", "kill_app", "clipboard_read", "clipboard_write", "get_browser_state", "browser_motion_policy"].map {
             call($0, #"{"pid":500}"#)
         } + [#"{"method":"call"}"#], "tool is not allowed")
         try assertAllRefused(["trusted_session_begin", "trusted_session_call", "shutdown", "future_method"].map {
@@ -931,7 +931,7 @@ final class CuaGateTests: XCTestCase {
         let home = try home(), daemon = GateDaemon(reply: Data("{\"ok\":true}\n".utf8))
         let gate = try listedGate(home) { _ in try daemon.connect() }
         let requests = [call("click", #"{"pid":500,"window_id":50,"x":1}"#), call("launch_app", #"{"bundle_id":"com.example.editor","creates_new_application_instance":true,"session":"s"}"#),
-                        call("get_window_state", #"{"pid":500,"window_id":50,"tree_format":"both"}"#), call("clipboard_write", #"{"text":"x"}"#),
+                        call("get_window_state", #"{"pid":500,"window_id":50,"tree_format":"both"}"#),
                         call("browser_click", #"{"target_id":"t","tab_id":"1"}"#), call("run_steps", #"{"pid":500,"steps":[{"key":{"key":"a"}}]}"#),
                         #"{"method":"session_begin","args":{"version":1,"surface":"cli"}}"#]
         for request in requests {

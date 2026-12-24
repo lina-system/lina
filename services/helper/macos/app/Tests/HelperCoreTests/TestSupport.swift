@@ -69,6 +69,7 @@ extension CuaGate {
                      connect: @escaping @Sendable (String) throws -> Int32 = Transport.connect(path:)) {
         var allowed = CuaAllowList()
         allowed.methods.formUnion(["future_opaque", "trusted_session_begin"])
+        allowed.inputTools.insert("clipboard_write")
         allowed.otherTools.formUnion(allowed.readTools.union(["clipboard_read", "future_tool"]))
         allowed.readTools = []
         try! self.init(runtime: RuntimeDirectory(path: home + "/run"), audit: audit, lease: lease, windows: windows,

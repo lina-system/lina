@@ -2,13 +2,13 @@ import Foundation
 import Darwin
 
 /// What a client may send over `cua.sock`, from the pinned release. A method or tool that an upgrade adds stays off
-/// until it is listed. Left off on purpose: capture of a whole display, `kill_app`, settings, recording, reading the
-/// clipboard, and the browser tools the target guard does not check (`get_browser_state`, `browser_motion_policy`).
+/// until it is listed. Left off on purpose: capture of a whole display, `kill_app`, settings, recording, the clipboard
+/// (it belongs to no app), and the browser tools the target guard does not check (`get_browser_state`, `browser_motion_policy`).
 struct CuaAllowList: Sendable {
     /// The daemon has others that hand the connection to a stream of tool calls, which this gate could not check.
     var methods: Set<String> = ["call", "list", "describe", "metadata", "session_begin", "session_end"]
     /// The target guard has checked these, and refused `drag`, `run_script` and `replay_trajectory` with its own reason.
-    var inputTools = CuaGate.inputTools.subtracting(["kill_app", "type_text_chars"])
+    var inputTools = CuaGate.inputTools.subtracting(["kill_app", "type_text_chars", "clipboard_write"])
     /// Reads of one app, which the call must name.
     var readTools: Set<String> = ["get_window_state", "verify_state", "zoom"]
     /// They name no app.
