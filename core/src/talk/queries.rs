@@ -153,8 +153,9 @@ const REMEMBER_SOURCE: &str = "SELECT m.message_id,
         CASE WHEN m.native -> 'input' IS NOT NULL THEN (
             SELECT coalesce(string_agg(part ->> 'text', E'\\n\\n' ORDER BY n), '')
             FROM jsonb_array_elements(m.native #> '{input,parts}') WITH ORDINALITY AS p(part, n)
-            WHERE part ->> 'type' = 'text') END
-    FROM talk.messages AS m
+            WHERE part ->> 'type' = 'text') END,
+        m.native ->> 'answers', t.created_at
+    FROM talk.messages AS m JOIN talk.turns AS t ON t.turn_id = m.turn_id
     WHERE m.turn_id = $1 AND m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
         AND (m.native -> 'input' IS NULL OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != \"forwarded\" && @.type != \"pasted\")'))
     ORDER BY m.message_id DESC";
@@ -536,8 +537,10 @@ pub(crate) struct RememberSource {
     pub date: String,
     /// What the model read of it: what the person typed, then what the core put beside that.
     pub content: String,
-    /// What the person typed.
+    /// What the person typed, or their answer alone when the message answers a card.
     pub words: String,
+    /// What the agent asked on the cards that messages of the turn answer.
+    pub asked: Vec<String>,
     /// The text of files and pages the core put beside the person's messages of the turn.
     pub attached: Vec<String>,
 }
@@ -551,17 +554,41 @@ pub(crate) async fn remember_source_message(
     let Some(newest) = rows.first() else {
         return Ok(None);
     };
-    let split = |r: &Row| {
-        let (words, attached) = typed_and_attached(r.get(2), r.get(3));
-        (words.to_owned(), quoted::quotes(attached))
-    };
-    Ok(Some(RememberSource {
+    // The core wrote the text of a message that answers a card, with the agent's question in it.
+    let card = |r: &Row| r.get::<_, Option<&str>>(4).map(str::parse::<Uuid>);
+    let told: Vec<(Uuid, SystemTime)> = rows
+        .iter()
+        .filter_map(|r| Some((card(r)?.ok()?, r.get(5))))
+        .collect();
+    let mut answers = crate::goals::person_answers(tx, &told).await?;
+    let mut source = RememberSource {
         message_id: newest.get(0),
         date: newest.get(1),
         content: super::words(newest.get(2)).to_owned(),
-        words: split(newest).0,
-        attached: rows.iter().map(|r| split(r).1).collect(),
-    }))
+        words: String::new(),
+        asked: Vec::new(),
+        attached: Vec::new(),
+    };
+    for (n, r) in rows.iter().enumerate() {
+        let words = if let Some(todo) = card(r) {
+            let brought = todo.ok().and_then(|id| answers.remove(&(id, r.get(5))));
+            // Without the answer nothing in the text is known to be the person's.
+            let (asked, answer) = brought.map_or_else(
+                || (super::words(r.get(2)).to_owned(), String::new()),
+                |card| (card.question, card.answer),
+            );
+            source.asked.push(asked);
+            answer
+        } else {
+            let (words, attached) = typed_and_attached(r.get(2), r.get(3));
+            source.attached.push(quoted::quotes(attached));
+            words.to_owned()
+        };
+        if n == 0 {
+            source.words = words;
+        }
+    }
+    Ok(Some(source))
 }
 
 /// Splits a stored message into what the person typed and what the core put after it. A message without input parts

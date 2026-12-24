@@ -971,3 +971,43 @@ async fn remember_keeps_what_the_person_says_beside_a_file() {
         assert!(result.get("kept").is_some(), "{result}");
     }
 }
+
+/// The agent asks `question` on a card, the person picks `answer`, and the agent then calls remember with `fact`.
+/// Returns the texts of the lines that are stored.
+async fn remember_after_card(name: &str, question: &str, answer: &str, fact: &str) -> Vec<String> {
+    let ask = json!({"question": question, "choices": [answer, "Something else"], "recommend": "Something else",
+        "reason": "It is not clear."});
+    let r = rs! {
+        call1("call_ask", "clarify", ask), says("I asked."),
+        rcall!("call_carded", remember {"text": fact}), says("Done."),
+    };
+    let (db, m, core) = start_alpha(name, r);
+    say_ok(&core, "Look at this.").await;
+    let card = on_person(&core).await.remove(0);
+    ans_ok(&core, vs(&card, "id"), json!({"option": answer})).await;
+    let sent = until_requests(&m, 4).await;
+    eprintln!("{name}: {}", res(&sent[3], "call_carded"));
+    db_col(&db, "SELECT text FROM memory.lines").await
+}
+
+#[tokio::test]
+async fn remember_takes_no_fact_from_the_agents_question_on_a_card() {
+    const FACT: &str = "The person collects walnut spoons.";
+    let kept = remember_after_card("talk_remember_card_question", "Do you collect walnut spoons yourself?", "No", FACT).await;
+    assert_eq!(kept, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn remember_keeps_the_persons_answer_on_a_card() {
+    const FACT: &str = "The person collects walnut spoons.";
+    let kept = remember_after_card("talk_remember_card_answer", "What do you collect?", "Walnut spoons", FACT).await;
+    assert_eq!(kept, [FACT]);
+}
+
+/// More than a bare "No", and still nothing of what the question says.
+#[tokio::test]
+async fn remember_takes_no_part_of_the_question_the_person_corrects_on_a_card() {
+    const FACT: &str = "The person collects walnut spoons.";
+    let kept = remember_after_card("talk_remember_card_corrected", "Do you collect walnut spoons yourself?", "No, my neighbour does", FACT).await;
+    assert_eq!(kept, Vec::<String>::new());
+}

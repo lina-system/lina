@@ -137,11 +137,12 @@ async fn remember(
     }
     let mut outside = crate::talk::records::outside_texts(tx, ctx.turn).await?;
     outside.extend(source.attached);
-    let prev_reply = crate::talk::records::prev_reply(tx, source.message_id).await?;
+    // A card's question is the agent's text, like its last reply.
+    let mut replies = source.asked;
+    replies.extend(crate::talk::records::prev_reply(tx, source.message_id).await?);
+    let replies = replies.join("\n");
     let outside_refs: Vec<&str> = outside.iter().map(String::as_str).collect();
-    if let Some(reason) =
-        admission::ground(text, &source.words, &outside_refs, prev_reply.as_deref())
-    {
+    if let Some(reason) = admission::ground(text, &source.words, &outside_refs, Some(&replies)) {
         return Ok(reason);
     }
     tx.batch_execute("SAVEPOINT candidate").await?;
