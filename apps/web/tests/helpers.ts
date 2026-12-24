@@ -5,7 +5,7 @@ import { EVENTS_PATH, EVENTS_TICKET_PATH, finalItems, routePath, type RouteName 
 import { SyntheticSource } from "../src/data/synthetic-source";
 
 export const APP = "/app/?source=synthetic";
-export const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", finalItems()], ["agents"], ["settingsModels"]];
+export const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", finalItems()], ["agents"], ["settingsModels"], ["quota"]];
 export const phoneViewport = (page: Page) => (page.viewportSize()?.width ?? 0) < 900;
 
 export async function gotoSynthetic(page: Page, hash = "", query = "", line: string | null = ""): Promise<void> {
@@ -101,6 +101,12 @@ export interface ServeCoreOptions {
   onApi?: (route: Route, url: URL, source: SyntheticSource, bodies: Map<string, unknown>) => Promise<boolean> | boolean;
   onSocket?: (socket: WebSocketRoute) => void;
 }
+
+/** A core whose settings read itself warns of two values. */
+export const settingsWarned: ServeCoreOptions = {
+  routes: [...LIST_ROUTES, ["settings"]],
+  prepare: ({ scene }) => { for (const node of Object.values(scene.settings.revisions.at(-1)!.devices!.nodes!).slice(0, 2)) node.cap = 0; },
+};
 
 export async function serveCore(page: Page, opts: ServeCoreOptions = {}): Promise<void> {
   const source = new SyntheticSource();

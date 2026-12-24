@@ -280,7 +280,7 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
     const chipIn = (el: Element) => { const c = el.querySelector<HTMLElement>("[data-testid=install-label]")!; expect(c, "chip in the head").toBeTruthy(); return c; };
     for (const hash of ["#/todos", "#/settings", "#/talk/ag-1"]) {
       const v = await openSynth(hash, true, { text: "시험 사본", kind: "test" });
-      const chip = chipIn(v.container.querySelector(".toolbar-tools")!);
+      const chip = chipIn(v.container.querySelector(".content > .toolbar .toolbar-tools")!);
       expect(chip.textContent, hash).toBe("시험 사본");
       expect(chip.classList.contains("is-test"), hash).toBe(true);
       expect(v.getAllByTestId("install-label"), hash).toHaveLength(1);
