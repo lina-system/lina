@@ -17,7 +17,7 @@ function keepSafeLinks(root: ParentNode) {
 const keepChart = (chart: ECharts) => {
   const node = chart.getDom();
   if (node.isConnected && node.closest(".desk-slides")) chart.dispose = () => {};
-  else if (node.classList.contains("chart-node")) queueMicrotask(() => chart.dispose());
+  else if (node.classList.contains("chart-node")) queueMicrotask(() => { chart.dispose(); node.remove(); });
 };
 
 const RENDER: Readonly<Record<Office, (bytes: ArrayBuffer, holder: HTMLElement) => Promise<(() => void) | void>>> = {

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
-import { getInstanceByDom } from "echarts";
+import { getInstanceByDom, init } from "echarts";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Store } from "../../client/src/data/store";
 import type { DeskTree } from "../../client/src/api/client";
@@ -336,5 +336,15 @@ test("the charts of an opened slide deck stay while the current version is drawn
     fireEvent.click(file.getByRole("button", button("비교 닫기")));
     await waitFor(() => expect(drawn()).toEqual([true]));
     expect(getInstanceByDom(beside)).toBeUndefined();
+    expect(beside.parentElement).toBeNull();
+    // The slide library makes a chart in a timer, so a deck that closed meanwhile gets it off the page.
+    const closed = document.createElement("div"), late = closed.appendChild(document.createElement("div"));
+    late.className = "chart-node";
+    init(late, null, { renderer: "svg", width: 100, height: 100 });
+    expect(getInstanceByDom(late)).toBeDefined();
+    await Promise.resolve();
+    expect(getInstanceByDom(late)).toBeUndefined();
+    expect(closed.childElementCount).toBe(0);
+    expect(drawn()).toEqual([true]);
   } finally { width.mockRestore(); }
 });
