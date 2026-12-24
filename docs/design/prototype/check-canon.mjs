@@ -169,7 +169,7 @@ for (const phone of [false, true]) {
     // A setting that could not be read is neither on nor off, and its row offers to read it again.
     const unread = run(`notifyAll=null;notifyWhy='읽기 실패';${view}`)
     assert.doesNotMatch(unread, /role="switch"|aria-checked|켜짐|꺼짐/)
-    assert.match(unread, /disabled data-do="notifyAll"[^]*읽기 실패[^]*data-do="notifyRetry"/)
+    assert.match(unread, /disabled data-do="notifyAll"[^]*class="switch unknown"[^]*읽기 실패[^]*data-do="notifyRetry"/)
     run(`notifyAll=true;notifyWhy=''`)
   }
   if (phone) {

@@ -614,6 +614,10 @@ for (const place of ["me-quick", "profile-menu"]) test(`a notification setting t
   const open = async () => { if (place === "profile-menu") await page.getByTestId("person").click(); };
   // The name's box fills what the row leaves free, so its text is measured.
   const places = () => toggle.evaluate((row) => [...row.querySelectorAll("span")].map((part) => { const text = document.createRange(); text.selectNodeContents(part); const box = (part.matches(".switch") ? part : text).getBoundingClientRect(), at = row.getBoundingClientRect(); return [box.x - at.x, box.y - at.y, box.width, box.height].map(Math.round); }));
+  const knobAt = () => toggle.locator(".switch").evaluate(async (el) => {
+    await Promise.allSettled(el.getAnimations({ subtree: true }).map((move) => move.finished));
+    return new DOMMatrix(getComputedStyle(el, "::after").transform).m41;
+  });
   const reasonIsRed = async (text: string) => {
     const reason = why.getByText(text);
     await expect(reason).toBeVisible();
@@ -624,7 +628,8 @@ for (const place of ["me-quick", "profile-menu"]) test(`a notification setting t
   };
   await open();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
-  const before = await places();
+  const before = await places(), onAt = await knobAt();
+  expect(onAt).toBeGreaterThan(0);
   await toggle.click();
   await reasonIsRed(refusal);
   await expect(toggle).toHaveAttribute("aria-checked", "true");
@@ -639,6 +644,8 @@ for (const place of ["me-quick", "profile-menu"]) test(`a notification setting t
   await expect(at.getByRole("switch")).toHaveCount(0);
   const unread = await places();
   expect(unread.map(([x, , width]) => [x, width])).toEqual(before.map(([x, , width]) => [x, width]));
+  // The knob of an unread setting stands in the middle, neither on nor off.
+  expect(await knobAt()).toBe(onAt / 2);
   // Without a word for its state, the name stands level with the switch.
   const [name, knob] = unread.map(([, y, , height]) => y + height / 2);
   expect(Math.abs(name - knob)).toBeLessThanOrEqual(1);
