@@ -374,6 +374,8 @@ A passkey you removed stays removed, and one you added after the backup is not i
 is on and none is left, no approval can be given: the restore says so, and `lina-core passkey off` turns the check off.
 
 The restored server is not held: routines and notices that came due since the backup can run again when it starts (#587).
+So can what was waiting for its turn in a chat at the backup, also if it ran or you stopped it since: a message from another
+agent, the report of an ended goal, a question that went ahead on its recommendation, and a due dated check.
 
 ## `lina-core storage check`
 

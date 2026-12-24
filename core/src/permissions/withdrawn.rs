@@ -60,10 +60,6 @@ const REVOKE_DESK_GRANT: &str =
     WHERE grant_id = $1 AND revoked_at IS NULL";
 const REVOKE_MCP: &str = "UPDATE permissions.mcp_registrations SET revoked_at = clock_timestamp()
     WHERE registration_id = ANY ($1) AND revoked_at IS NULL";
-/// Approved connections that were not saved yet at the backup. The first start would save them, also one the person
-/// removed since, and no list says which.
-const CLOSE_MCP_INSTALLS: &str =
-    "UPDATE permissions.mcp_installs SET pending = false WHERE pending";
 
 const APPROVALS: &str = "SELECT jsonb_build_object('conversation', conversation_id,
         'call_sha256', encode(sha256(convert_to(content_version, 'UTF8')), 'hex'), 'ended_at', coalesce(revoked_at, used_at))
@@ -167,6 +163,14 @@ pub(crate) async fn writes_kept(
     Ok(values(tx.query(WRITES_KEPT, &[&Json(earlier)]).await?))
 }
 
+/// Closes the approved connections that were not saved yet at the backup. The first start would save them, also one the
+/// person removed since, and no list says which.
+pub async fn close_mcp_installs(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let sql = "UPDATE permissions.mcp_installs SET pending = false WHERE pending";
+    tx.execute(sql, &[]).await?;
+    Ok(())
+}
+
 /// Answers how many were still in force.
 pub(crate) async fn revoke_again(
     tx: &Transaction<'_>,
@@ -179,7 +183,6 @@ pub(crate) async fn revoke_again(
         + tx.execute(REVOKE_APPROVALS, &[&Json(&revoked.approvals)])
             .await?
         + tx.execute(REVOKE_WRITES, &[&Json(&revoked.writes)]).await?;
-    tx.execute(CLOSE_MCP_INSTALLS, &[]).await?;
     for grant in &revoked.desk_grants {
         applied += tx
             .execute(REVOKE_DESK_GRANT, &[&grant.id, &grant.by])

@@ -57,6 +57,8 @@ pub(crate) async fn stop_queued(
     conversation: Option<Uuid>,
     stopped: Instant,
 ) -> Result<(), StoreError> {
+    // A goal digest among them quotes messages, which a forget locks before the digest.
+    crate::memory::forget::hold_off(tx).await?;
     let ago = stopped.elapsed().as_secs_f64();
     tx.execute(STOP_QUEUED, &[&agent.as_str(), &conversation, &ago])
         .await?;

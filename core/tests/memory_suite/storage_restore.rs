@@ -1257,6 +1257,7 @@ async fn a_set_without_its_list_opens_only_when_the_person_accepts_that_or_the_s
     ok! { said.contains("withdrawals.json is not beside the set") && !r.opened().await, "{said}" };
     ex! { r.c, rename, "0000-later", newest };
 
+    ex! { r.c, "INSERT INTO permissions.mcp_installs (approval_id, answer_id, agent_id, client, proposal) VALUES (gen_random_uuid(), 1, 'alpha', 'web', '{}')" };
     // The server is lost, and its list is damaged and then gone.
     cli_ok(&r.same_day(|| r.backup()));
     let accepted = || {
@@ -1280,11 +1281,11 @@ async fn a_set_without_its_list_opens_only_when_the_person_accepts_that_or_the_s
     cli_ok(&out);
     let said = String::from_utf8(out.stdout).unwrap();
     ok! { said.contains("withdrawals since the backup: not known"), "{said}" };
-    let generation: i64 = q1!(
-        r.restored().await,
-        "SELECT generation FROM goals.browser_profiles"
-    );
+    let c = r.restored().await;
+    let generation: i64 = q1!(c, "SELECT generation FROM goals.browser_profiles");
     ok! { generation > 10, "accepted, still at generation {generation}" };
+    eq! { cnt!(c, "permissions.mcp_installs WHERE pending"), 0 };
+    drop(c);
     let server = connect_pg(&r.target.owner_dsn("postgres")).await;
     batch! { server, "DROP DATABASE lina WITH (FORCE)" };
     fs::remove_dir_all(r.new_home()).unwrap();

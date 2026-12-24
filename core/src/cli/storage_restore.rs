@@ -17,6 +17,7 @@ use lina_core::forge::{self, Git};
 use lina_core::goals::browser_profiles;
 use lina_core::large_files::Address;
 use lina_core::memory::pages;
+use lina_core::permissions::withdrawn::close_mcp_installs;
 use lina_core::store::{CoreLock, Store};
 use lina_core::withdrawals::{self, NO_PASSKEY_LEFT, Withdrawals};
 use serde::{Deserialize, Serialize};
@@ -588,6 +589,9 @@ impl Restore<'_> {
         // Its scheduled backups must not replace the ones of the server it was copied from.
         let sql = "UPDATE public.installation SET copy_id = gen_random_uuid()";
         client.execute(sql, &[]).await?;
+        let tx = client.transaction().await?;
+        close_mcp_installs(&tx).await?;
+        tx.commit().await?;
         let Some(withdrawals) = &self.withdrawals else {
             let tx = client.transaction().await?;
             browser_profiles::renumber(&tx).await?;
