@@ -303,10 +303,11 @@ def test_a_job_that_failed_in_a_cancelled_run_of_the_same_tree_is_recorded():
 
 def test_the_runs_of_a_forge_merge_candidate_write_no_issue():
     repo = Repo()
-    # The request failed and the recheck of the same tree passed, then its merge passed on `main` too.
+    # The request failed, the recheck of the same tree passed when its failed job ran again, then its merge passed on `main` too.
     asked = {"event": "workflow_dispatch"}
     repo.run(1, "tree-a", "failure", [[(11, "Linux workspace (hash:1/3)", "failure")]], branch="lina-checks-a", **asked)
-    repo.run(2, "tree-a", "success", [[(12, "Linux workspace (hash:1/3)", "success")]], branch="lina-checks-a-2", **asked)
+    repo.run(2, "tree-a", "success", [[(12, "Linux workspace (hash:1/3)", "failure")], [(13, "Linux workspace (hash:1/3)", "success")]],
+             branch="lina-checks-a-2", **asked)
     repo.run(3, "tree-a", "success", [[(31, "Linux workspace (hash:1/3)", "success")]], event="push")
     assert _record(repo, 2) == [] and _record(repo, 3) == []
     assert repo.issues == []

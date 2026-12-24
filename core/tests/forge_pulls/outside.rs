@@ -420,6 +420,37 @@ async fn a_branch_somebody_else_may_have_moved_during_a_push_is_not_deleted_late
 }
 
 #[tokio::test]
+async fn a_branch_somebody_else_moved_between_the_listing_and_the_push_is_not_deleted_later() {
+    // Somebody else moves it part of the way, or to the very commit the copy is about to push.
+    for (name, whole) in [("sync_part", false), ("sync_whole", true)] {
+        let h = Hosts::setup(name).await;
+        for branch in ["gone", "work"] {
+            push(&h.album, branch, "b.txt", branch);
+        }
+        h.sync().drive(&h.store, &h.forge).await;
+        let two = push(&h.album, "work", "b.txt", "two");
+        let three = push(&h.album, "work", "b.txt", "three");
+        let to = h.outside.join("album.git").display().to_string();
+        let beside = format!("{three}:refs/heads/beside");
+        git(&h.album, &["push", "--quiet", &to, &beside]);
+        // The copy pushes its deletions after it listed the outside refs and before it pushes its branches.
+        let moved = if whole { &three } else { &two };
+        let script = format!(
+            "grep -q refs/heads/gone || exit 0\nenv -u GIT_QUARANTINE_PATH git update-ref refs/heads/work {moved}"
+        );
+        hook(&h.outside, "pre-receive", &script);
+        h.delete("gone");
+        h.sync().drive(&h.store, &h.forge).await;
+        assert_eq!((h.at("gone"), h.at("work")), (None, Some(three.clone())));
+        assert_eq!(h.refused().await, []);
+
+        h.delete("work");
+        h.sync().drive(&h.store, &h.forge).await;
+        assert_eq!(h.at("work"), Some(three), "{name}");
+    }
+}
+
+#[tokio::test]
 async fn a_branch_the_host_takes_too_long_over_holds_back_no_other() {
     let h = Hosts::setup("sync_hang").await;
     h.sync().drive(&h.store, &h.forge).await;

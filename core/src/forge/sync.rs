@@ -159,7 +159,8 @@ pub(super) struct Change {
 
 pub(super) enum Took {
     Made,
-    Moved,
+    /// Moved on from the commit whose id begins like this. For a deletion the text means nothing.
+    Moved(String),
     /// The host holds what the change wants, but nobody confirmed that this push did it.
     There,
     Refused(String),
@@ -249,7 +250,7 @@ pub(super) async fn push(
                 "!" if declined(summary) => Took::Refused("the outside host refused it".to_owned()),
                 "!" if summary.starts_with("[rejected]") => Took::Refused(THEIRS.to_owned()),
                 "!" => Took::Refused("the outside host did not take it".to_owned()),
-                _ => Took::Moved,
+                _ => Took::Moved(summary.split("..").next().unwrap_or_default().to_owned()),
             };
             took.insert(name.to_owned(), answer);
         }
@@ -550,7 +551,7 @@ impl OutsideSync {
                         }
                         row.refused = Some(why);
                     }
-                    Took::Made | Took::Moved | Took::There => {
+                    Took::Made | Took::Moved(_) | Took::There => {
                         // The only trace of the commit, so that the branch can be put back.
                         eprintln!(
                             "lina-core: copying {repo} to the outside host: deleted {name}, which was at {}",
@@ -628,12 +629,19 @@ impl OutsideSync {
                                 refused: Some(why.clone()),
                             }
                         }
-                        Took::Made | Took::Moved | Took::There => SyncRef {
+                        Took::Made | Took::Moved(_) | Took::There => SyncRef {
                             source,
                             commit: Some(object.clone()),
-                            // Somebody else may have put the commit there, so the ref is no longer said to be this copy's.
-                            ours: matches!(answer, Took::Made)
-                                || mine && !matches!(answer, Took::There),
+                            // Somebody else may have moved the ref since it was listed. Then it is no longer said to be
+                            // this copy's.
+                            ours: match answer {
+                                Took::Made => true,
+                                Took::Moved(from) => {
+                                    let at = outside.get(&name);
+                                    mine && at.is_some_and(|at| at.starts_with(from.as_str()))
+                                }
+                                _ => false,
+                            },
                             refused: None,
                         },
                     };
