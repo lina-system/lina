@@ -353,32 +353,6 @@ WITH ceiling AS (
 ), judgements AS (
     SELECT count(*) AS n FROM goals.todos
     WHERE state = 'open' AND judgement AND coalesce(once_key, '') !~ '^decision:[1-9][0-9]*$'
-), held AS (
-    -- A planned step the plan keeps from starting, or whose queued run is not given out, and a removed one that work
-    -- had started with and nothing replaced or the person withdrew. The goal's session moves on from each,
-    -- except where only the person or a receipt can tell; the goal itself never waits for a removed one.
-    -- A skipped step stays listed on a finished goal, which it did not keep open.
-    SELECT t.goal_id, t.n, t.title,
-           coalesce(max(b.why) FILTER (WHERE b.kind = 'skipped'), string_agg(b.why, '; ' ORDER BY b.after_n NULLS FIRST, b.kind DESC)) AS why,
-           CASE WHEN bool_or(b.kind = 'skipped') THEN 'skipped' ELSE 'held' END AS kind,
-           t.state = 'dropped' OR bool_or(b.kind = 'skipped') OR NOT bool_or(b.kind IN ('act_unknown', 'person')) AS for_agent,
-           t.state = 'dropped' AS removed
-    FROM goals.goals g JOIN goals.tasks t USING (goal_id)
-    LEFT JOIN LATERAL (SELECT r.state FROM goals.runs r WHERE r.task_id = t.task_id
-        AND r.state IN ('queued', 'running', 'checking', 'unverified')) live ON true
-    CROSS JOIN LATERAL (
-        SELECT * FROM goals.step_blocks(t.task_id) WHERE t.state = 'dropped' OR live.state IS NULL
-        UNION ALL
-        SELECT * FROM goals.run_blocks(t.task_id) WHERE t.state = 'planned' AND live.state = 'queued') b
-    WHERE (g.state = 'open' AND t.state IN ('planned', 'dropped') OR g.state = 'done' AND t.state = 'planned')
-      AND b.kind <> 'after' AND (g.state = 'open' OR b.kind = 'skipped')
-      AND (t.state = 'planned' AND t.doer IS NULL
-           OR t.state = 'dropped' AND b.after_n IS NULL AND goals.step_started(t.task_id)
-               AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id
-                               AND newer.needs ->> 'replaces' = t.n::text)
-               AND NOT EXISTS (SELECT FROM goals.goal_requests q WHERE q.goal_id = t.goal_id AND q.task_id = t.task_id
-                               AND q.status = 'withdrawn' AND q.end_by = 'person'))
-    GROUP BY t.goal_id, t.task_id, t.n, t.title
 ), pending AS (
     SELECT t.goal_id, t.n, NULL::timestamptz AS at,
            CASE WHEN r.state = 'running' THEN coalesce('run on ' || m.name, 'running') || ': '
@@ -397,8 +371,7 @@ WITH ceiling AS (
                 THEN floor(extract(epoch FROM r.limit_until))::bigint END AS until,
            NULL::text AS why, false AS for_agent
     FROM goals.runs r JOIN goals.tasks t USING (task_id) LEFT JOIN public.nodes m USING (node_id)
-    WHERE r.state IN ('running','checking')
-       OR r.state = 'queued' AND NOT EXISTS (SELECT FROM held h WHERE h.goal_id = t.goal_id AND h.n = t.n)
+    WHERE r.state IN ('queued','running','checking')
     UNION ALL
     SELECT t.goal_id, t.n, NULL::timestamptz AS at,
            'review until '
@@ -416,11 +389,6 @@ WITH ceiling AS (
     SELECT t.goal_id, t.n, NULL::timestamptz, 'to start: ' || t.title,
            'to_start', t.title, NULL::text, NULL::text, NULL::text, NULL::bigint, NULL::text, false
     FROM goals.tasks t WHERE t.state = 'planned' AND goals.step_ready(t.task_id)
-    UNION ALL
-    -- The goal waits for no removed step, so the card names it in `waits` and the reading's detail does not.
-    SELECT goal_id, n, NULL::timestamptz, CASE WHEN NOT removed THEN kind || ': ' || title || ': ' || why END,
-           kind, title, NULL::text, NULL::text, NULL::text, NULL::bigint, why, for_agent
-    FROM held
     UNION ALL
     SELECT t.goal_id, t.n, NULL::timestamptz, t.doer || ': ' || t.title,
            'handed', t.title, NULL::text, NULL::text, t.doer, NULL::bigint, NULL::text, false
@@ -448,15 +416,57 @@ WITH ceiling AS (
     SELECT g.goal_id, g.agent, g.state, g.state_why, g.wake_tries, g.wakes, g.changed_at,
            coalesce(g.limit_until > now(), false) AS limited,
            EXISTS (SELECT FROM goals.tasks t WHERE t.goal_id = g.goal_id) AS planned,
-           ARRAY(SELECT p.line FROM pending p WHERE p.goal_id = g.goal_id AND NOT p.for_agent
-                 ORDER BY p.n NULLS LAST, p.at) AS pending,
-           ARRAY(SELECT p.line FROM pending p WHERE p.goal_id = g.goal_id AND p.for_agent AND p.line IS NOT NULL
-                 ORDER BY p.n) AS held,
+           w.pending, w.held, w.waits,
            ARRAY(SELECT 'verify: ' || t.title FROM goals.runs r JOIN goals.tasks t USING (task_id)
                  WHERE t.goal_id = g.goal_id AND r.state = 'unverified'
                    AND (r.review_deadline IS NULL OR r.review_deadline <= now())
                  ORDER BY t.n) AS verify
-    FROM goals.goals g
+    -- For each goal by itself, so that reading one goal asks about the steps of no other.
+    FROM goals.goals g CROSS JOIN LATERAL (
+        WITH held AS (
+            -- A planned step the plan keeps from starting, or whose queued run is not given out, and a removed one that
+            -- work had started with and nothing replaced or the person withdrew. The goal's session moves on from each,
+            -- except where only the person or a receipt can tell; the goal itself never waits for a removed one. A
+            -- skipped step stays listed on a finished goal, which it did not keep open.
+            SELECT t.n, t.title,
+                   coalesce(max(b.why) FILTER (WHERE b.kind = 'skipped'),
+                            string_agg(b.why, '; ' ORDER BY b.after_n NULLS FIRST, b.kind DESC)) AS why,
+                   CASE WHEN bool_or(b.kind = 'skipped') THEN 'skipped' ELSE 'held' END AS kind,
+                   t.state = 'dropped' OR bool_or(b.kind = 'skipped') OR NOT bool_or(b.kind IN ('act_unknown', 'person')) AS for_agent,
+                   t.state = 'dropped' AS removed
+            FROM goals.tasks t
+            LEFT JOIN LATERAL (SELECT r.state FROM goals.runs r WHERE r.task_id = t.task_id
+                AND r.state IN ('queued', 'running', 'checking', 'unverified')) live ON true
+            CROSS JOIN LATERAL (
+                SELECT * FROM goals.step_blocks(t.task_id) WHERE t.state = 'dropped' OR live.state IS NULL
+                UNION ALL
+                SELECT * FROM goals.run_blocks(t.task_id) WHERE t.state = 'planned' AND live.state = 'queued') b
+            WHERE t.goal_id = g.goal_id
+              AND (g.state = 'open' AND t.state IN ('planned', 'dropped') OR g.state = 'done' AND t.state = 'planned')
+              AND b.kind <> 'after' AND (g.state = 'open' OR b.kind = 'skipped')
+              AND (t.state = 'planned' AND t.doer IS NULL
+                   OR t.state = 'dropped' AND b.after_n IS NULL AND goals.step_started(t.task_id)
+                       AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id
+                                       AND newer.needs ->> 'replaces' = t.n::text)
+                       AND NOT EXISTS (SELECT FROM goals.goal_requests q WHERE q.goal_id = t.goal_id AND q.task_id = t.task_id
+                                       AND q.status = 'withdrawn' AND q.end_by = 'person'))
+            GROUP BY t.task_id, t.n, t.title
+        ), waits AS (
+            SELECT p.n, p.at, p.line, p.kind, p.task, p.todo, p.node, p.doer, p.until, p.why, p.for_agent FROM pending p
+            WHERE p.goal_id = g.goal_id AND NOT (p.kind = 'queued' AND p.n IS NOT NULL AND EXISTS (SELECT FROM held h WHERE h.n = p.n))
+            UNION ALL
+            -- The goal waits for no removed step, so the card names it in `waits` and the reading's detail does not.
+            SELECT h.n, NULL, CASE WHEN NOT h.removed THEN h.kind || ': ' || h.title || ': ' || h.why END,
+                   h.kind, h.title, NULL, NULL, NULL, NULL, h.why, h.for_agent
+            FROM held h
+        )
+        SELECT coalesce(array_agg(p.line ORDER BY p.n NULLS LAST, p.at) FILTER (WHERE NOT p.for_agent), '{}') AS pending,
+               coalesce(array_agg(p.line ORDER BY p.n) FILTER (WHERE p.for_agent AND p.line IS NOT NULL), '{}') AS held,
+               coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+                       'kind', p.kind, 'task', p.task, 'todo', p.todo,
+                       'node', p.node, 'doer', p.doer, 'until', p.until, 'why', p.why))
+                   ORDER BY p.n NULLS LAST, p.at), '[]') AS waits
+        FROM waits p) w
 ), moves AS (
     SELECT lines.*,
            NOT limited AND (verify <> '{}' OR pending = '{}') AS agent_moves,
@@ -477,9 +487,5 @@ SELECT goal_id, agent,
             WHEN verify <> '{}' THEN verify || held
             ELSE ARRAY['decide what is next'] || held END AS detail,
        changed_at AS since,
-       (SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
-                   'kind', p.kind, 'task', p.task, 'todo', p.todo,
-                   'node', p.node, 'doer', p.doer, 'until', p.until, 'why', p.why))
-               ORDER BY p.n NULLS LAST, p.at), '[]'::jsonb)
-        FROM pending p WHERE p.goal_id = moves.goal_id) AS waits
+       waits
 FROM moves;
