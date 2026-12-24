@@ -440,7 +440,9 @@ async fn run_tx(
             _ => None,
         })
         .collect();
-    records::lock_to_forget(tx, &uids).await?;
+    if let Some(uid) = records::lock_to_forget(tx, &uids).await? {
+        return Err(not_permitted(&TargetRef::Message(uid)));
+    }
     tx.execute(events::LOCK, &[]).await?;
     tx.execute(impact::LOCK_GRAPH, &[]).await?;
 
@@ -483,13 +485,7 @@ async fn run_tx(
                 ));
             }
             _ => {
-                return Err(ForgetError::refuse(
-                    format!(
-                        "Cannot forget {}. Check the reference and your permissions.",
-                        target.display()
-                    ),
-                    true,
-                ));
+                return Err(not_permitted(target));
             }
         }
         match target {
@@ -636,6 +632,16 @@ fn validate_order(order: &Order, refs: &[TargetRef], scope: Scope) -> Result<(),
         }
     }
     Ok(())
+}
+
+fn not_permitted(target: &TargetRef) -> ForgetError {
+    ForgetError::refuse(
+        format!(
+            "Cannot forget {}. Check the reference and your permissions.",
+            target.display()
+        ),
+        true,
+    )
 }
 
 async fn authorize_target(
