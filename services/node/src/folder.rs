@@ -2392,6 +2392,39 @@ exec "$REAL_GIT" "$@"
     }
 
     #[tokio::test]
+    async fn the_look_at_a_checkout_runs_no_filter_that_only_an_uncommitted_file_names() {
+        let test = "the_look_at_a_checkout_runs_no_filter_that_only_an_uncommitted_file_names";
+        // The repository names `f`. The person has `other` for something else.
+        let settings = "[filter \"f\"]\n\tclean = cat\n\tsmudge = cat\n[filter \"other\"]\n\tclean = DIR/other\n";
+        let Some(dir) = with_git_settings(test, settings) else { return };
+        let ran = dir.join("ran");
+        script(&dir, "other", &format!("#!/bin/sh\n: > '{}'\ncat\n", ran.display()));
+        let (folder, given, _) = before_the_first_clone(&dir, "f");
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        assert!(checkout.clean_at_push(&folder.log).await.unwrap(), "set-up: the new checkout is not clean");
+        assert!(!ran.exists(), "set-up: the repository names the other filter too");
+        write(&folder.work.join(".gitattributes"), "* filter=other\n");
+        checkout.clean_at_push(&folder.log).await.unwrap();
+        assert!(!ran.exists(), "a file the worker left chose which filter of the person the node ran");
+    }
+
+    #[tokio::test]
+    async fn an_update_hands_a_filter_no_address_that_a_worker_left_in_the_checkout() {
+        let test = "an_update_hands_a_filter_no_address_that_a_worker_left_in_the_checkout";
+        // The repository names `f`, as the person wants. Like Git LFS it takes its address from a file of the checkout. It
+        // only notes the address, in the work folder, where an update may write.
+        let Some(dir) = with_git_settings(test, "[filter \"f\"]\n\tclean = cat\n\tsmudge = DIR/filter\n") else { return };
+        script(&dir, "filter", "#!/bin/sh\necho \"asks $(git config -f .lfsconfig lfs.url)\" >> asked\ncat\n");
+        let (folder, given, _) = behind(&dir).await;
+        let asked = || fs::read_to_string(folder.work.join("asked")).unwrap();
+        assert_eq!(asked(), "asks \n", "set-up: the filter did not run once in the new clone");
+        write(&folder.work.join(".lfsconfig"), "[lfs]\n\turl = https://named-by-the-worker.invalid/\n");
+        folder.checkout(&given).await.unwrap();
+        assert_eq!(fs::read_to_string(folder.work.join("x.txt")).unwrap(), "words\n", "set-up: no update");
+        assert!(!asked().contains("named-by-the-worker"), "the person's filter was led to an address the worker left: {}", asked());
+    }
+
+    #[tokio::test]
     async fn the_pushed_commit_is_not_read_where_a_swapped_work_folder_leads() {
         let temp = TempDir::new("pushed-swapped");
         let (folder, given, _) = behind(temp.path()).await;
