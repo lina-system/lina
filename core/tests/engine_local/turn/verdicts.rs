@@ -264,11 +264,7 @@ async fn a_call_let_through_with_no_hold_names_its_rule() {
             workdir.to_owned(),
             home.clone(),
         );
-        let access = Access {
-            secrets: Vec::new(),
-            session: None,
-        };
-        host.servers.insert("files".to_owned(), access);
+        host.servers.insert("files".to_owned(), Access::default());
         host
     };
     let mut served = ask("mcp", "list_files", json!({}), "read", Some(&[]));

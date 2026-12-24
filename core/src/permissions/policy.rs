@@ -1269,7 +1269,7 @@ mod tests {
     fn each_tool_card_names_its_code_and_its_tool_and_still_takes_a_yes_to_a_question() {
         let p = Place::new("codes");
         let at = |name: &str| [p.workdir.join(name).display().to_string()];
-        let servers = BTreeMap::from([("shut".into(), Access { session: None, secrets: vec![] })]);
+        let servers = BTreeMap::from([("shut".into(), Access::default())]);
         for (ruled, code, tool, ground) in [
             (served(&asked("mcp__shut_send", json!({}), Tier::Write, None), "shut", &servers), "mcp_write", "mcp__shut_send", Some(floor::Ground::Delivery)),
             (p.wr("write", &at(".git/config")), "git_config_write", "write", Some(floor::Ground::Irreversible)),

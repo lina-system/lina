@@ -27,7 +27,7 @@ pub(crate) fn seeded(name: &str, entry: &Value) -> bool {
             .any(|(seed, url)| name == *seed && entry["url"] == *url)
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Access {
     /// Env, header, and stored OAuth values masked in cards, longest first.
     pub secrets: Vec<String>,

@@ -154,6 +154,7 @@ async fn a_command_on_a_file_of_the_core_asks_only_where_no_hold_is() {
             staged_asks: Default::default(),
             hosted: Default::default(),
             mutations_blocked: Default::default(),
+            saves: Default::default(),
         };
         let ask = serde_json::from_value(command(id, text)).unwrap();
         let allowed = host.ask(&ask).await.is_ok();
