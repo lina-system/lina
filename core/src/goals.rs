@@ -33,11 +33,13 @@ pub(crate) mod end;
 mod evidence;
 mod fit;
 pub(crate) mod follow_up;
+mod forge_issue;
 pub mod forge_outside;
 mod goal;
 mod grounds;
 pub(crate) mod guidance;
 pub mod handoff;
+mod import;
 pub mod internal_refs;
 pub mod kit;
 pub mod ledger;
@@ -222,6 +224,7 @@ pub(crate) use drive::shell_script;
 pub use drive::{acts_settle, acts_settle_with, go_ahead, show_held};
 pub use end::admit as ends;
 pub use evidence::{TodosChecked, todos_check};
+pub use forge_issue::{IssueEdit, forge_issue, task_repo};
 pub use goal::{
     AreaSet, CatchAll, Closed, Content, Decision, GoalFolder, GoalTitle, Marked, Origin,
     PauseStatus, Renamed, StandaloneShellRun, StandaloneShellRunAttempt, Undone, decision_add,
@@ -233,6 +236,7 @@ pub use goal::{
 };
 pub(crate) use goal::{goal_playbook, task_recheck, uncovered};
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
+pub use import::{External, ExternalState, todo_import};
 pub use internal_refs::{
     FoundRef, RefKind, find_internal_refs, format_refusal, unspoken_internal_refs,
 };

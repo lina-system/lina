@@ -74,7 +74,7 @@ jobs:
       contract: ${{ steps.classify.outputs.contract }}
       # The Engine build, check and test jobs: agent-runtime/ and tests/mock-gateway/.
       engine: ${{ steps.classify.outputs.engine }}
-      # Library script tests: toolbox/ and the check of its tests.
+      # Library script tests: toolbox/, the check of its tests and tests/design-eval/.
       library: ${{ steps.classify.outputs.library }}
       # The browser task suite and its Chromium setup.
       browser: ${{ steps.classify.outputs.browser }}
@@ -574,8 +574,8 @@ jobs:
 
   library:
     # The tests of the scripts the skills in toolbox/skills ship, and the check that every such script
-    # has one (scripts/ci/check_library_tests.py). Runs when toolbox/ or .github/ change, and when
-    # detect failed (fail open); skipped otherwise.
+    # has one (scripts/ci/check_library_tests.py), then the tests of tests/design-eval. Runs when toolbox/,
+    # tests/design-eval/ or .github/ change, and when detect failed (fail open); skipped otherwise.
     name: Library script tests
     needs: detect
     if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Library script tests') && (needs.detect.result != 'success' || needs.detect.outputs.library == 'true') }}
@@ -601,6 +601,9 @@ jobs:
 
       - name: Scripts with their test beside them
         run: node --test "toolbox/skills/*/scripts/**/*.test.mjs"
+
+      - name: Design evaluation
+        run: node --test "tests/design-eval/**/*.test.mjs"
 
       - name: follow-playbook
         working-directory: toolbox/skills/follow-playbook/scripts
