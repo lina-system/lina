@@ -41,6 +41,14 @@ async fn start_server(name: &str, stand_in: &StandIn) -> (support::Database, Mag
     alpha(&db);
     let magpie = Magpie::start(Vec::new());
     let core = stand_in.core(&db, &magpie, &[]);
+    // The core fails every running job once when it starts. An answered request shows that it has.
+    let listed = client()
+        .get(&core.agents)
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert!(listed.status().is_success(), "{}", listed.status());
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     (db, magpie, core, store)
 }
@@ -983,14 +991,6 @@ async fn nothing_queued_behind_a_stop_starts_work() {
     let (db, _magpie, core, _store) = start_server("crossing_stop", &stand_in).await;
     let owner = owner_client(&db).await;
     let locker = owner_client(&db).await;
-    // An answered request: the core has finished its startup writes to the jobs table.
-    let listed = client()
-        .get(&core.agents)
-        .header("x-lina-token", TOKEN)
-        .send()
-        .await
-        .unwrap();
-    assert!(listed.status().is_success(), "{}", listed.status());
     locker
         .batch_execute("BEGIN; LOCK TABLE public.model_calls, talk.background_jobs IN SHARE ROW EXCLUSIVE MODE")
         .await
