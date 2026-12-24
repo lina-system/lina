@@ -93,17 +93,21 @@ struct Restore<'a> {
     home: PathBuf,
     large_files: Option<Address>,
     region: &'a str,
+    /// The person said that the set may open although its list of withdrawals is gone.
+    without_list: bool,
 }
 
 pub async fn run(folder: &str, day: &str, flags: &[&str]) -> Result<(), Error> {
     let (mut forge, mut container, mut large_files) = (None, None, None);
     let mut region = DEFAULT_LARGE_FILES_REGION;
+    let mut without_list = false;
     parse_pairs(flags, |flag, value| {
         match flag {
             "--forge" => forge = Some(value),
             "--store-container" => container = Some(value),
             "--large-files" => large_files = Some(Address::parse(value).ok_or(Error::Usage)?),
             "--large-files-region" => region = value,
+            "--missing-withdrawals" if value == "accept" => without_list = true,
             _ => return Err(Error::Usage),
         }
         Ok(())
@@ -136,6 +140,7 @@ pub async fn run(folder: &str, day: &str, flags: &[&str]) -> Result<(), Error> {
         forge,
         large_files,
         region,
+        without_list,
     };
     restore.check_set()?;
     restore.run().await
@@ -197,12 +202,16 @@ impl Restore<'_> {
         }
         // Without them a restore would bring back what the person withdrew, and nobody would know.
         let Some(withdrawals) = &self.withdrawals else {
-            return if self.manifest.installation.is_none() {
+            return if self.manifest.installation.is_none() || self.without_list {
                 Ok(())
             } else {
                 Err(refused(&format!(
-                    "{} is not beside the set",
-                    withdrawals::FILE
+                    "{} is not beside the set, so what you made LINA forget, left out or revoked after {} is not known. \
+                     Put the file back, or write it with `lina-core storage withdrawals` if the old store still answers. \
+                     If neither can be done, `--missing-withdrawals accept` opens the set without it, and what was \
+                     forgotten after that backup may come back",
+                    withdrawals::FILE,
+                    self.manifest.database.taken_at()
                 )))
             };
         };
@@ -565,6 +574,11 @@ impl Restore<'_> {
             let tx = client.transaction().await?;
             browser_profiles::renumber(&tx).await?;
             tx.commit().await?;
+            println!(
+                "withdrawals since the backup: not known, {} is not beside the set: what was forgotten, left out or revoked after {} may be back",
+                withdrawals::FILE,
+                self.manifest.database.taken_at()
+            );
             return Ok(());
         };
         if self.manifest.installation.is_none() {
