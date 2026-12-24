@@ -1,0 +1,10 @@
+{
+  "watch": "pots",
+  "choices": [
+    {"id":"lands-lower","kind":"change","says":"The pot lands further down the shelf than it did.","measure":{"path":"pots.reed","as":"last","from":"drag-2400","to":"drag-2400-end"},"relation":"above","to":"baseline"},
+    {"id":"lands-where-let-go","kind":"outcome","says":"The pot lands where it was let go.","from":"drag-2400","to":"drag-2400-end","effect":[{"path":"pots.reed","becomes":{"value":400}}]}
+  ],
+  "assumptions": [
+    {"about":"lands-where-let-go","says":"\"Jumped\" is read as the 80 px between where the pot was let go (400) and where it landed (320)."}
+  ]
+}

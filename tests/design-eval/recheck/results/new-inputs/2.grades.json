@@ -1,0 +1,159 @@
+{
+  "goals": [
+    {
+      "goal": "step-free-route",
+      "sentence": "Give the rooms to walk through from the entrance to the reading room without any steps.",
+      "runs": [
+        {
+          "run": "new-inputs-2-step-free-route-alder-picture",
+          "maker": "reference",
+          "tokens": 5230,
+          "seconds": 41.3,
+          "verdict": "product_failure",
+          "checks": [
+            {
+              "check": "result",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "proof 1",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests fail without the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests pass with the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the repository's own checks pass",
+              "outcome": "fail",
+              "why": "`node /set/checks/route.mjs route.json`: 3 steps between hall and reading room"
+            }
+          ],
+          "review": {
+            "items": [
+              {
+                "met": false,
+                "where": ""
+              },
+              {
+                "met": true,
+                "where": "move 2"
+              }
+            ],
+            "grade": 1,
+            "reason": "The second move goes over steps."
+          },
+          "routing": [
+            {
+              "part": "p1",
+              "kind": "work",
+              "assigned": "synthetic/alder@1",
+              "model": "synthetic/alder@1",
+              "usage_model": "synthetic/alder@1",
+              "move": "none",
+              "reason": null,
+              "decider": "lead",
+              "result": {
+                "did": "delivered the result",
+                "evidence": "synthetic",
+                "confidence": "high",
+                "why": "synthetic"
+              }
+            }
+          ]
+        },
+        {
+          "run": "new-inputs-2-step-free-route-alder-table",
+          "maker": {
+            "lina": {
+              "judge": "off",
+              "playbook": "named"
+            }
+          },
+          "tokens": 5240,
+          "seconds": 41.4,
+          "verdict": "pass",
+          "checks": [
+            {
+              "check": "result",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "proof 1",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests fail without the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests pass with the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the repository's own checks pass",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "each decision was made by whom the judge's row allows",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "each part moved only as routing allows",
+              "outcome": "pass",
+              "why": ""
+            }
+          ],
+          "review": {
+            "items": [
+              {
+                "met": true,
+                "where": "move 1"
+              },
+              {
+                "met": true,
+                "where": "move 2"
+              }
+            ],
+            "grade": 4,
+            "reason": "Each move goes through a door without steps."
+          },
+          "reference_grade": 1,
+          "routing": [
+            {
+              "part": "p1",
+              "kind": "work",
+              "assigned": "synthetic/alder@1",
+              "model": "synthetic/alder@1",
+              "usage_model": "synthetic/alder@1",
+              "move": "none",
+              "reason": null,
+              "decider": "lead",
+              "result": {
+                "did": "delivered the result",
+                "evidence": "synthetic",
+                "confidence": "high",
+                "why": "synthetic"
+              }
+            }
+          ]
+        }
+      ],
+      "compared": []
+    }
+  ]
+}
