@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use lina_core::artifacts;
-use lina_core::goals::contract::node_tools::{SHELL, Tool};
+use lina_core::goals::contract::node_tools::{ENGINE, SHELL, Tool};
 use lina_core::goals::contract::run_after::{self, AfterFile};
 use rustix::fs::{self as at, AtFlags, CWD, Mode, OFlags, Timespec, Timestamps};
 use rustix::io::Errno;
@@ -40,7 +40,8 @@ pub const SECRETS: &str = "secrets";
 pub const KEPT: &str = "kept-work";
 const OBJECT: &str = "--batch=%(objectname) %(objecttype) %(objectsize) %(rest)";
 
-/// What a clone leaves free on the disk of the node's folder when `tasks` is on another file system.
+/// What a clone leaves free on the disk of the node's folder when `tasks` is on another file system. On every node, a
+/// clone for a run that started before counts as one that found the disk full when it failed with no more than this left.
 const CLONE_KEEPS_FREE: u64 = 1 << 30;
 
 const DIR_FLAGS: OFlags = OFlags::RDONLY
@@ -750,6 +751,12 @@ pub enum Location {
     Warm,
 }
 
+/// The file in the task folder that names the claim which last made the work folder or opened the engine session there for
+/// the run.
+pub(crate) fn holder(run: Uuid) -> String {
+    format!("{run}.generation")
+}
+
 impl Folder {
     /// Opens the task folder under the disk gate so any concurrent sweep sees it running.
     pub fn open(folder: &Path, task: Uuid) -> io::Result<Self> {
@@ -847,7 +854,7 @@ impl Folder {
 
     /// Moves the work folder `old`, which can hold unsaved work, out of the way of a new clone. When that fails it stays
     /// where it is. The log says `why`, and where the folder is now.
-    fn set_aside(&self, old: &Dir, why: &str) -> io::Result<()> {
+    pub(crate) fn set_aside(&self, old: &Dir, why: &str) -> io::Result<()> {
         let (kept, name) = (self.kept()?, Uuid::new_v4().to_string());
         at::renameat(&self.in_use.0, "work", &kept.0, &name)
             .map_err(|e| step("setting the old work folder aside", e.into()))?;
@@ -872,7 +879,29 @@ impl Folder {
         Ok(())
     }
 
+    /// Whether an earlier claim of the run was here.
+    fn opened(&self, run: Uuid) -> bool {
+        self.in_use.kind(holder(run)).is_ok_and(|at| at.is_some())
+    }
+
+    /// Writes the marker [`holder`] for this claim. A node that was killed while it copied a clone here left a part of it,
+    /// which can take the last room of the disk. The task is locked, so nothing writes that copy any more.
+    pub(crate) fn hold(&self, given: &Given) -> io::Result<()> {
+        self.in_use.remove("work.partial")?;
+        let generation = given.claim_generation.to_string();
+        self.in_use.write(holder(given.run), generation.as_bytes())
+    }
+
     pub async fn checkout(&self, given: &Given) -> Result<(bool, Option<Checkout>), SetUp> {
+        self.checkout_with(given, disk::free).await
+    }
+
+    /// As [`checkout`](Self::checkout), where `free` tells how much room the disk of a folder has.
+    async fn checkout_with(
+        &self,
+        given: &Given,
+        free: impl Fn(&Path) -> io::Result<u64>,
+    ) -> Result<(bool, Option<Checkout>), SetUp> {
         if self.in_use.kind("work")? == Some(at::FileType::Symlink) {
             note(
                 &self.log,
@@ -883,8 +912,16 @@ impl Folder {
         // Opened once for the whole update, so that one swapped meanwhile is neither written nor removed.
         let old = self.in_use.folder("work")?;
         let mut continued = old.is_some();
+        // Before the work folder is there, so the next claim knows it was made for this run and not yet restored.
+        let hold = || match given.tool.as_deref() {
+            Some(ENGINE) => self.hold(given),
+            _ => Ok(()),
+        };
         let checkout = match &given.repo {
             None => {
+                if !continued {
+                    hold()?;
+                }
                 self.in_use.sub("work")?;
                 None
             }
@@ -939,11 +976,9 @@ impl Folder {
                     let elsewhere =
                         fs::metadata(new.dir())?.dev() != self.in_use.file()?.metadata()?.dev();
                     let made = checkout.make(&new, given, &self.log);
-                    if elsewhere {
-                        while_room(|| disk::free(new.dir()), made).await?;
-                    } else {
-                        made.await?;
-                    }
+                    let started = given.pinned.is_some();
+                    cloned(elsewhere, started, || free(new.dir()), made).await?;
+                    hold()?;
                     // Across file systems this copies the checkout. The copy keeps the task locked when the run is
                     // stopped meanwhile, so that no later run meets it.
                     let (task, held) = (self.in_use.at("")?, self.held()?);
@@ -978,7 +1013,11 @@ impl Folder {
                         .as_deref()
                         .ok_or_else(|| SetUp::Git("missing pinned checkout".into()))?;
                     let head = self.revision()?;
-                    if head != given.workspace_head.as_deref().unwrap_or(base) {
+                    // An earlier claim of this run was here, so it may have committed past the recorded revision
+                    // (lina#2092). `resume` moves that work aside or compares it before the engine starts.
+                    if !self.opened(given.run)
+                        && head != given.workspace_head.as_deref().unwrap_or(base)
+                    {
                         return Err(SetUp::Git("different checkout".into()));
                     }
                     if head != base {
@@ -997,6 +1036,29 @@ impl Folder {
             }
         };
         Ok((continued, checkout))
+    }
+    /// What `git ls-tree` says of every file of `revision` in the opened checkout `work`, ended by NUL each. A few small
+    /// trees can name files without end, so more than `most` bytes are an error.
+    pub async fn tracked(&self, work: &Dir, revision: &str, most: u64) -> io::Result<Vec<u8>> {
+        let seal = Seal::of_git(&self.node, work.folder(".git")?.as_ref())?;
+        let mut child = command(&seal)
+            .args(["ls-tree", "-r", "-z", revision])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut group = Group::of(&child);
+        let mut listing = Vec::new();
+        let listed = child.stdout.take().expect("ls-tree's stdout is piped");
+        listed.take(most + 1).read_to_end(&mut listing).await?;
+        if listing.len() as u64 > most {
+            return Err(io::Error::other("the commit names too many files"));
+        }
+        let status = child.wait().await?;
+        group.ended();
+        if !status.success() {
+            return Err(io::Error::other("git ls-tree failed"));
+        }
+        Ok(listing)
     }
     pub fn revision(&self) -> Result<String, SetUp> {
         Self::revision_in(&self.opened_work()?)
@@ -1062,6 +1124,33 @@ impl Folder {
     }
 }
 
+/// Runs the clone `made`. When it lies `elsewhere` than the task, its disk is watched meanwhile, see [`while_room`].
+/// Git tells only which step failed. For a run that has `started` before, whose start may be accepted already, a step that
+/// failed is taken for a full disk when the disk has no room after it. A first set-up ends with the step that failed.
+async fn cloned(
+    elsewhere: bool,
+    started: bool,
+    free: impl Fn() -> io::Result<u64>,
+    made: impl Future<Output = Result<(), SetUp>>,
+) -> Result<(), SetUp> {
+    let done = if elsewhere {
+        while_room(&free, made).await
+    } else {
+        made.await
+    };
+    match done {
+        Err(SetUp::Git(_)) if started && free().is_ok_and(|free| free <= CLONE_KEEPS_FREE) => {
+            Err(no_room().into())
+        }
+        done => done,
+    }
+}
+
+fn no_room() -> io::Error {
+    let why = "the disk of the node's folder has no room for the clone";
+    io::Error::new(io::ErrorKind::StorageFull, why)
+}
+
 /// Runs the clone `made` as long as its disk, which no other check looks at, has room as `free` tells.
 async fn while_room(
     free: impl Fn() -> io::Result<u64>,
@@ -1071,10 +1160,7 @@ async fn while_room(
         loop {
             match free() {
                 Ok(free) if free > CLONE_KEEPS_FREE => time::sleep(Duration::from_secs(1)).await,
-                Ok(_) => {
-                    let why = "the disk of the node's folder has no room for the clone";
-                    return io::Error::new(io::ErrorKind::StorageFull, why);
-                }
+                Ok(_) => return no_room(),
                 Err(error) => return error,
             }
         }
@@ -2754,6 +2840,51 @@ exec "$REAL_GIT" "$@"
         assert_eq!(left.get(), CLONE_KEEPS_FREE);
     }
 
+    /// Git writes the files of a clone in its checkout step, and that step also fails for a commit that origin lacks.
+    #[tokio::test(start_paused = true)]
+    async fn a_checkout_that_fills_the_disk_is_told_apart_from_one_without_its_commit() {
+        for (elsewhere, started) in [(false, true), (true, true), (false, false), (true, false)] {
+            for fills in [true, false] {
+                let left = std::cell::Cell::new(CLONE_KEEPS_FREE + 1);
+                let made = async {
+                    left.set(left.get() - u64::from(fills));
+                    Err(SetUp::Git("checkout".into()))
+                };
+                let end = cloned(elsewhere, started, || Ok(left.get()), made).await;
+                let as_full = matches!(&end, Err(SetUp::Io(e)) if e.kind() == io::ErrorKind::StorageFull);
+                let as_step = matches!(&end, Err(SetUp::Git(step)) if step == "checkout");
+                let full = started && fills;
+                assert_eq!((as_full, as_step), (full, !full), "elsewhere {elsewhere}, fills {fills}, started {started}: {end:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_run_that_started_before_takes_a_failed_clone_for_a_full_disk() {
+        let test = "only_a_run_that_started_before_takes_a_failed_clone_for_a_full_disk";
+        let Some(dir) = with_git_settings(test, "[filter \"f\"]\n\tsmudge = false\n") else { return };
+        for (case, filter, step) in [("repository", "none", "clone"), ("commit", "none", "checkout"), ("filter", "f", "checkout")] {
+            let (folder, mut given, origin) = before_the_first_clone(&dir.join(case), filter);
+            let mut commit = git_at(&origin, &["rev-parse", "HEAD"]);
+            match case {
+                "repository" => given.repo = Some(dir.join("nowhere").display().to_string()),
+                "commit" => (given.base, commit) = (Some("nowhere".into()), "f".repeat(40)),
+                _ => {}
+            }
+            // The first set-up, then the same run taken again, with and without room.
+            for (started, free) in [(false, CLONE_KEEPS_FREE), (true, CLONE_KEEPS_FREE), (true, CLONE_KEEPS_FREE + 1)] {
+                given.pinned = started.then(|| {
+                    serde_json::from_value(serde_json::json!({"node": "n", "setup": "s", "checkout": commit})).unwrap()
+                });
+                let end = folder.checkout_with(&given, |_| Ok(free)).await.err();
+                let as_full = matches!(&end, Some(SetUp::Io(e)) if e.kind() == io::ErrorKind::StorageFull);
+                let as_step = matches!(&end, Some(SetUp::Git(failed)) if failed == step);
+                let full = started && free == CLONE_KEEPS_FREE;
+                assert_eq!((as_full, as_step), (full, !full), "{case}, started {started}, free {free}: {end:?}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_clone_that_is_given_up_ends_its_git_and_leaves_nothing() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -2781,6 +2912,22 @@ exec "$REAL_GIT" "$@"
         drop(seal);
         assert!(!dir.exists(), "a part of the clone is left");
         ended.recv_timeout(Duration::from_secs(60)).expect("the clone still runs");
+    }
+
+    #[tokio::test]
+    async fn a_half_copy_of_a_killed_node_is_gone_before_the_next_set_up_writes_its_marker() {
+        let temp = TempDir::new("half-copy");
+        let (folder, mut given, _) = before_the_first_clone(temp.path(), "f");
+        given.tool = Some(ENGINE.to_owned());
+        let (half, marker) = (folder.root.join("work.partial"), folder.root.join(holder(given.run)));
+        write(&half.join("left"), "a part of a clone");
+        // With a folder at its name the marker cannot be written, as on a disk that the half copy filled.
+        write(&marker.join("in"), "the way");
+        assert!(matches!(folder.checkout(&given).await, Err(SetUp::Io(_))), "set-up: the marker was written");
+        assert!(!half.exists(), "the half copy still takes the room that the marker needs");
+        fs::remove_dir_all(&marker).unwrap();
+        folder.checkout(&given).await.unwrap();
+        assert!(marker.is_file() && folder.work.join("README.md").exists());
     }
 
     #[test]
