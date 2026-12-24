@@ -1122,6 +1122,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
     if goal.state != "open" || ledger_blocked {
         return Ok(Driven::None);
     }
+    super::grounds::refresh(tx, goal.id).await?;
     let mut live = live(tx, goal.id).await?;
     let ceiling = LIMITS.live.min(live + slots);
     let mut had_task_work = false;

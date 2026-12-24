@@ -866,6 +866,7 @@ async fn finish_run(tx: &Transaction<'_>, run: RunId, m: Move<'_>) -> Result<boo
             .await?
             .get(0);
         super::ledger::record_progress_for_goal(tx, GoalId(goal_id)).await?;
+        super::access::reopen_requests(tx, GoalId(goal_id)).await?;
     }
     Ok(true)
 }
@@ -1844,6 +1845,15 @@ pub(crate) async fn run_check_opt(
     check: Check<'_>,
     at: Option<SystemTime>,
 ) -> Result<bool, StoreError> {
+    // A run waits out its review window with outputs that were compared before, so its input is asked about again under
+    // the lock that a correction takes too.
+    let outdated = if matches!(check, Check::Proven | Check::ProvenOn(_)) {
+        lock(tx).await?;
+        super::steps::outdated(tx, run).await?
+    } else {
+        None
+    };
+    let check = outdated.as_deref().map_or(check, Check::Rejected);
     let (enters, cause, by, outcome) = match check {
         Check::Proven => (State::Proven, None, Some(CORE), "proven"),
         Check::ProvenOn(c) => (State::Proven, Some(c), Some(CORE), "proven"),
@@ -1851,7 +1861,6 @@ pub(crate) async fn run_check_opt(
         Check::Unverified(c) => (State::Unverified, Some(c), None, "unverified"),
     };
     if enters == State::Proven {
-        lock(tx).await?;
         let unknown_end = tx
             .query_opt(
                 "SELECT 1 FROM goals.end_reports WHERE run_id = $1 AND state = 'unknown'",

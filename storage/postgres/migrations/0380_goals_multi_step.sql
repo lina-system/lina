@@ -12,8 +12,9 @@
 -- Rollback: recreate goals.goal_stand as in 0368_goals_review_window.sql, then run
 --   DROP FUNCTION goals.step_waited_for(uuid), goals.step_ready(uuid), goals.run_blocks(uuid), goals.step_blocks(uuid, boolean),
 --       goals.step_skipped(uuid, boolean), goals.step_unmet(uuid, boolean), goals.step_reads(uuid, integer, boolean),
---       goals.bind_step_inputs(uuid, uuid), goals.step_first_kind(uuid), goals.step_started(uuid),
---       goals.plan_graph(uuid), goals.step_current(uuid, int), goals.step_lineage(uuid);
+--       goals.step_source(uuid, integer, boolean), goals.bind_step_inputs(uuid, uuid), goals.step_first_kind(uuid),
+--       goals.step_started(uuid), goals.plan_graph(uuid), goals.repo_address(text), goals.step_current(uuid, int),
+--       goals.step_lineage(uuid);
 --   DROP TABLE goals.run_inputs, goals.step_inputs, goals.plan_versions;
 --   ALTER TABLE goals.runs DROP COLUMN outputs, DROP COLUMN definition_why, DROP COLUMN definition,
 --       DROP COLUMN plan_version;
@@ -95,15 +96,21 @@ BEGIN
         SELECT line.task_id FROM line ORDER BY line.n DESC LIMIT 1);
 END $$;
 
--- The steps of the goal's plan as they are saved. A vault item goes in by name alone, and a sign-in, a query or a
--- fragment in a repository's address is left out.
+-- A repository's address without its sign-in, query and fragment. With no scheme only `user:password@` is a sign-in: the
+-- `git@` of `git@host:path` belongs to the address.
+CREATE FUNCTION goals.repo_address(repo text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+    SELECT regexp_replace(regexp_replace(regexp_replace(repo,
+        '^\s*([a-z][a-z0-9+.-]*://)[^/]*@', '\1', 'i'), '^[^/@:]+:[^/]*@', ''), '[?#].*$', '')
+$$;
+
+-- The steps of the goal's plan as they are saved. A vault item goes in by name alone.
 CREATE FUNCTION goals.plan_graph(goal uuid) RETURNS jsonb LANGUAGE sql STABLE AS $$
     SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
         'n', t.n, 'task', t.task_id, 'title', t.title, 'purpose', t.purpose, 'kind', t.needs -> 'planned_kind',
         'after', to_jsonb(t.after), 'replaces', t.needs -> 'replaces', 'review_of', t.needs -> 'review_of',
         'done_when', t.done_when, 'brief_sha256', encode(sha256(convert_to(t.brief, 'UTF8')), 'hex'),
         'tool', t.tool, 'doer', t.doer,
-        'repo', regexp_replace(regexp_replace(t.repo, '^([a-z+]+://)[^/]*@', '\1'), '[?#].*$', ''),
+        'repo', goals.repo_address(t.repo),
         'base', t.base, 'skills', to_jsonb(t.skills), 'needs', t.needs -> 'own', 'paths', t.needs -> 'paths',
         'at_delivery', t.needs -> 'at_delivery',
         'secrets', (SELECT coalesce(jsonb_agg(DISTINCT s ->> 'item'), '[]') FROM jsonb_array_elements(t.secrets) s),
@@ -150,16 +157,26 @@ CREATE FUNCTION goals.bind_step_inputs(goal uuid, step uuid DEFAULT NULL) RETURN
         WHERE step IS NOT NULL AND bound.source_task <> EXCLUDED.source_task
 $$;
 
--- The outputs the step reads of the step it comes after as `after_n`: those of the run it is bound to, so its condition
--- and its files come from one version, and with `retry` those of the current one. NULL while that step is not done.
+-- The task whose result the step reads of the step it comes after as `after_n`: the one it is bound to, so its condition
+-- and its files come from one version. The current one with `retry`, and once a correction voided the bound one and
+-- another replaced it. NULL while that step is not done.
+CREATE FUNCTION goals.step_source(step uuid, after_n integer, retry boolean) RETURNS uuid LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    RETURN (
+        SELECT coalesce(bound.task_id, d.task_id) FROM goals.tasks t
+        JOIN goals.tasks d ON d.task_id = goals.step_current(t.goal_id, step_source.after_n) AND d.state = 'done'
+        LEFT JOIN goals.step_inputs b ON b.task_id = t.task_id AND b.after_n = step_source.after_n AND NOT retry
+        LEFT JOIN goals.tasks bound ON bound.task_id = b.source_task AND NOT bound.recheck
+        WHERE t.task_id = step);
+END $$;
+
+-- The outputs of the result goals.step_source names.
 CREATE FUNCTION goals.step_reads(step uuid, after_n integer, retry boolean) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
 BEGIN
     RETURN (
-        SELECT f.outputs FROM goals.tasks t
-        JOIN goals.tasks d ON d.task_id = goals.step_current(t.goal_id, step_reads.after_n) AND d.state = 'done'
-        LEFT JOIN goals.step_inputs b ON b.task_id = t.task_id AND b.after_n = step_reads.after_n AND NOT retry
-        JOIN goals.runs f ON f.task_id = coalesce(b.source_task, d.task_id) AND f.state IN ('proven', 'accepted')
-        WHERE t.task_id = step ORDER BY f.attempt DESC LIMIT 1);
+        SELECT f.outputs FROM goals.runs f
+        WHERE f.task_id = goals.step_source(step, after_n, retry) AND f.state IN ('proven', 'accepted')
+        ORDER BY f.attempt DESC LIMIT 1);
 END $$;
 
 -- Why the condition of a step is false, NULL while it holds or the step it reads has not recorded the field.
@@ -170,9 +187,9 @@ BEGIN
         FROM goals.tasks t
         CROSS JOIN LATERAL (SELECT (t.needs #>> '{run_when,task}')::integer AS n, t.needs #>> '{run_when,field}' AS field,
                                    t.needs #> '{run_when,equals}' AS equals) w
-        JOIN goals.tasks d ON d.task_id = goals.step_current(t.goal_id, w.n)
+        JOIN goals.tasks d ON d.task_id = goals.step_source(step, w.n, retry)
         CROSS JOIN LATERAL (SELECT goals.step_reads(step, w.n, retry) AS outputs) r
-        WHERE t.task_id = step AND r.outputs ? w.field AND r.outputs -> w.field <> w.equals);
+        WHERE t.task_id = step AND t.needs ? 'run_when' AND r.outputs ? w.field AND r.outputs -> w.field <> w.equals);
 END $$;
 
 -- Why a planned step is skipped, NULL when it is not: its own condition is false, or that of a step it depends on.
@@ -210,7 +227,9 @@ BEGIN
                    SELECT CASE WHEN r.state IN ('unverified', 'rejected') THEN r.cause END FROM goals.runs r
                    WHERE r.task_id = d.task_id ORDER BY r.attempt DESC LIMIT 1) END AS unpassed,
                CASE WHEN t.needs #>> '{run_when,task}' = a.n::text THEN t.needs -> 'run_when' END AS run_when,
-               goals.step_reads(step, a.n, retry) AS outputs
+               CASE WHEN t.needs #>> '{run_when,task}' = a.n::text THEN goals.step_reads(step, a.n, retry) END AS outputs,
+               CASE WHEN t.needs #>> '{run_when,task}' = a.n::text THEN (
+                   SELECT o.title FROM goals.tasks o WHERE o.task_id = goals.step_source(step, a.n, retry)) END AS read_title
         FROM t CROSS JOIN LATERAL (SELECT DISTINCT unnest(t.after) AS n) a
         LEFT JOIN goals.tasks d ON d.task_id = goals.step_current(t.goal_id, a.n)
         LEFT JOIN goals.step_inputs b ON b.task_id = t.task_id AND b.after_n = a.n
@@ -259,7 +278,7 @@ BEGIN
             (6, s.again IS NOT NULL, 'act_again',
                 format('the person asked "%s" to do this again, and it has not been done since: %s', s.title, s.again)),
             (7, s.run_when IS NOT NULL AND NOT coalesce(s.outputs ? (s.run_when ->> 'field'), false), 'output_missing',
-                format('its condition cannot be read: "%s" recorded no %s', s.title, s.run_when ->> 'field')),
+                format('its condition cannot be read: "%s" recorded no %s', s.read_title, s.run_when ->> 'field')),
             (8, NOT retry AND s.source_task <> s.task_id
                     AND (SELECT o.recheck FROM goals.tasks o WHERE o.task_id = s.source_task), 'input_outdated',
                 format('its recorded input from step %s no longer counts, since the target or method was corrected; a retry takes the one from step %s',
@@ -267,12 +286,24 @@ BEGIN
         ) AS rule (rank, holds, kind, why) WHERE rule.holds ORDER BY rule.rank LIMIT 1) held;
 END $$;
 
--- What the plan says now against giving out a run of the step that is already queued. The run keeps the inputs it was
--- queued with, so a replacement still on its way, a later output and a corrected input do not hold it.
+-- What stands now against giving out a run of the step that is already queued: what the plan says, and as `person` an
+-- open to-do the step waits on and a vault item the person's words do not allow, by the last verdict. The run keeps the
+-- inputs it was queued with, so a replacement still on its way, a later output and a corrected input do not hold it.
 CREATE FUNCTION goals.run_blocks(step uuid) RETURNS TABLE (after_n integer, kind text, why text)
 LANGUAGE sql STABLE AS $$
     SELECT b.after_n, b.kind, b.why FROM goals.step_blocks(step) b
     WHERE b.kind IN ('removed', 'kind_changed', 'act_unknown', 'act_again')
+    UNION ALL
+    SELECT NULL, 'person', format('it waits for the answer to "%s"', w.what)
+    FROM goals.tasks t JOIN goals.todos w ON w.todo_id = ANY (t.held_by) WHERE t.task_id = step AND w.state = 'open'
+    UNION ALL
+    SELECT NULL, 'person', format('the vault item "%s" is %s', v.item, v.grounds ->> 'why')
+    FROM (SELECT DISTINCT ON (s ->> 'item') s ->> 'item' AS item, d.data -> 'secret_grounds' AS grounds
+          FROM goals.tasks t CROSS JOIN LATERAL jsonb_array_elements(t.secrets) s
+          JOIN goals.decisions d ON d.goal_id = t.goal_id AND d.data #>> '{secret_grounds,task}' = t.n::text
+              AND d.data #>> '{secret_grounds,item}' = s ->> 'item'
+          WHERE t.task_id = step ORDER BY s ->> 'item', d.decision_id DESC) v
+    WHERE v.grounds ->> 'verdict' = 'held'
 $$;
 
 -- Whether the step starts now: planned, for a run to do, never run, nothing asked about it and nothing in the plan
@@ -322,32 +353,6 @@ WITH ceiling AS (
 ), judgements AS (
     SELECT count(*) AS n FROM goals.todos
     WHERE state = 'open' AND judgement AND coalesce(once_key, '') !~ '^decision:[1-9][0-9]*$'
-), held AS (
-    -- A planned step the plan keeps from starting, or whose queued run it keeps from being given out, and a removed one
-    -- that work had started with and nothing replaced or the person withdrew. The goal's session moves on from each,
-    -- except where only the person or a receipt can tell; the goal itself never waits for a removed one.
-    -- A skipped step stays listed on a finished goal, which it did not keep open.
-    SELECT t.goal_id, t.n, t.title,
-           coalesce(max(b.why) FILTER (WHERE b.kind = 'skipped'), string_agg(b.why, '; ' ORDER BY b.after_n NULLS FIRST, b.kind DESC)) AS why,
-           CASE WHEN bool_or(b.kind = 'skipped') THEN 'skipped' ELSE 'held' END AS kind,
-           t.state = 'dropped' OR bool_or(b.kind = 'skipped') OR NOT bool_or(b.kind = 'act_unknown') AS for_agent,
-           t.state = 'dropped' AS removed
-    FROM goals.goals g JOIN goals.tasks t USING (goal_id)
-    LEFT JOIN LATERAL (SELECT r.state FROM goals.runs r WHERE r.task_id = t.task_id
-        AND r.state IN ('queued', 'running', 'checking', 'unverified')) live ON true
-    CROSS JOIN LATERAL (
-        SELECT * FROM goals.step_blocks(t.task_id) WHERE t.state = 'dropped' OR live.state IS NULL
-        UNION ALL
-        SELECT * FROM goals.run_blocks(t.task_id) WHERE t.state = 'planned' AND live.state = 'queued') b
-    WHERE (g.state = 'open' AND t.state IN ('planned', 'dropped') OR g.state = 'done' AND t.state = 'planned')
-      AND b.kind <> 'after' AND (g.state = 'open' OR b.kind = 'skipped')
-      AND (t.state = 'planned' AND t.doer IS NULL
-           OR t.state = 'dropped' AND b.after_n IS NULL AND goals.step_started(t.task_id)
-               AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id
-                               AND newer.needs ->> 'replaces' = t.n::text)
-               AND NOT EXISTS (SELECT FROM goals.goal_requests q WHERE q.goal_id = t.goal_id AND q.task_id = t.task_id
-                               AND q.status = 'withdrawn' AND q.end_by = 'person'))
-    GROUP BY t.goal_id, t.task_id, t.n, t.title
 ), pending AS (
     SELECT t.goal_id, t.n, NULL::timestamptz AS at,
            CASE WHEN r.state = 'running' THEN coalesce('run on ' || m.name, 'running') || ': '
@@ -366,8 +371,7 @@ WITH ceiling AS (
                 THEN floor(extract(epoch FROM r.limit_until))::bigint END AS until,
            NULL::text AS why, false AS for_agent
     FROM goals.runs r JOIN goals.tasks t USING (task_id) LEFT JOIN public.nodes m USING (node_id)
-    WHERE r.state IN ('running','checking')
-       OR r.state = 'queued' AND NOT EXISTS (SELECT FROM held h WHERE h.goal_id = t.goal_id AND h.n = t.n)
+    WHERE r.state IN ('queued','running','checking')
     UNION ALL
     SELECT t.goal_id, t.n, NULL::timestamptz AS at,
            'review until '
@@ -385,11 +389,6 @@ WITH ceiling AS (
     SELECT t.goal_id, t.n, NULL::timestamptz, 'to start: ' || t.title,
            'to_start', t.title, NULL::text, NULL::text, NULL::text, NULL::bigint, NULL::text, false
     FROM goals.tasks t WHERE t.state = 'planned' AND goals.step_ready(t.task_id)
-    UNION ALL
-    -- The goal waits for no removed step, so the card names it in `waits` and the reading's detail does not.
-    SELECT goal_id, n, NULL::timestamptz, CASE WHEN NOT removed THEN kind || ': ' || title || ': ' || why END,
-           kind, title, NULL::text, NULL::text, NULL::text, NULL::bigint, why, for_agent
-    FROM held
     UNION ALL
     SELECT t.goal_id, t.n, NULL::timestamptz, t.doer || ': ' || t.title,
            'handed', t.title, NULL::text, NULL::text, t.doer, NULL::bigint, NULL::text, false
@@ -417,15 +416,57 @@ WITH ceiling AS (
     SELECT g.goal_id, g.agent, g.state, g.state_why, g.wake_tries, g.wakes, g.changed_at,
            coalesce(g.limit_until > now(), false) AS limited,
            EXISTS (SELECT FROM goals.tasks t WHERE t.goal_id = g.goal_id) AS planned,
-           ARRAY(SELECT p.line FROM pending p WHERE p.goal_id = g.goal_id AND NOT p.for_agent
-                 ORDER BY p.n NULLS LAST, p.at) AS pending,
-           ARRAY(SELECT p.line FROM pending p WHERE p.goal_id = g.goal_id AND p.for_agent AND p.line IS NOT NULL
-                 ORDER BY p.n) AS held,
+           w.pending, w.held, w.waits,
            ARRAY(SELECT 'verify: ' || t.title FROM goals.runs r JOIN goals.tasks t USING (task_id)
                  WHERE t.goal_id = g.goal_id AND r.state = 'unverified'
                    AND (r.review_deadline IS NULL OR r.review_deadline <= now())
                  ORDER BY t.n) AS verify
-    FROM goals.goals g
+    -- For each goal by itself, so that reading one goal asks about the steps of no other.
+    FROM goals.goals g CROSS JOIN LATERAL (
+        WITH held AS (
+            -- A planned step the plan keeps from starting, or whose queued run is not given out, and a removed one that
+            -- work had started with and nothing replaced or the person withdrew. The goal's session moves on from each,
+            -- except where only the person or a receipt can tell; the goal itself never waits for a removed one. A
+            -- skipped step stays listed on a finished goal, which it did not keep open.
+            SELECT t.n, t.title,
+                   coalesce(max(b.why) FILTER (WHERE b.kind = 'skipped'),
+                            string_agg(b.why, '; ' ORDER BY b.after_n NULLS FIRST, b.kind DESC)) AS why,
+                   CASE WHEN bool_or(b.kind = 'skipped') THEN 'skipped' ELSE 'held' END AS kind,
+                   t.state = 'dropped' OR bool_or(b.kind = 'skipped') OR NOT bool_or(b.kind IN ('act_unknown', 'person')) AS for_agent,
+                   t.state = 'dropped' AS removed
+            FROM goals.tasks t
+            LEFT JOIN LATERAL (SELECT r.state FROM goals.runs r WHERE r.task_id = t.task_id
+                AND r.state IN ('queued', 'running', 'checking', 'unverified')) live ON true
+            CROSS JOIN LATERAL (
+                SELECT * FROM goals.step_blocks(t.task_id) WHERE t.state = 'dropped' OR live.state IS NULL
+                UNION ALL
+                SELECT * FROM goals.run_blocks(t.task_id) WHERE t.state = 'planned' AND live.state = 'queued') b
+            WHERE t.goal_id = g.goal_id
+              AND (g.state = 'open' AND t.state IN ('planned', 'dropped') OR g.state = 'done' AND t.state = 'planned')
+              AND b.kind <> 'after' AND (g.state = 'open' OR b.kind = 'skipped')
+              AND (t.state = 'planned' AND t.doer IS NULL
+                   OR t.state = 'dropped' AND b.after_n IS NULL AND goals.step_started(t.task_id)
+                       AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id
+                                       AND newer.needs ->> 'replaces' = t.n::text)
+                       AND NOT EXISTS (SELECT FROM goals.goal_requests q WHERE q.goal_id = t.goal_id AND q.task_id = t.task_id
+                                       AND q.status = 'withdrawn' AND q.end_by = 'person'))
+            GROUP BY t.task_id, t.n, t.title
+        ), waits AS (
+            SELECT p.n, p.at, p.line, p.kind, p.task, p.todo, p.node, p.doer, p.until, p.why, p.for_agent FROM pending p
+            WHERE p.goal_id = g.goal_id AND NOT (p.kind = 'queued' AND p.n IS NOT NULL AND EXISTS (SELECT FROM held h WHERE h.n = p.n))
+            UNION ALL
+            -- The goal waits for no removed step, so the card names it in `waits` and the reading's detail does not.
+            SELECT h.n, NULL, CASE WHEN NOT h.removed THEN h.kind || ': ' || h.title || ': ' || h.why END,
+                   h.kind, h.title, NULL, NULL, NULL, NULL, h.why, h.for_agent
+            FROM held h
+        )
+        SELECT coalesce(array_agg(p.line ORDER BY p.n NULLS LAST, p.at) FILTER (WHERE NOT p.for_agent), '{}') AS pending,
+               coalesce(array_agg(p.line ORDER BY p.n) FILTER (WHERE p.for_agent AND p.line IS NOT NULL), '{}') AS held,
+               coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+                       'kind', p.kind, 'task', p.task, 'todo', p.todo,
+                       'node', p.node, 'doer', p.doer, 'until', p.until, 'why', p.why))
+                   ORDER BY p.n NULLS LAST, p.at), '[]') AS waits
+        FROM waits p) w
 ), moves AS (
     SELECT lines.*,
            NOT limited AND (verify <> '{}' OR pending = '{}') AS agent_moves,
@@ -446,9 +487,5 @@ SELECT goal_id, agent,
             WHEN verify <> '{}' THEN verify || held
             ELSE ARRAY['decide what is next'] || held END AS detail,
        changed_at AS since,
-       (SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
-                   'kind', p.kind, 'task', p.task, 'todo', p.todo,
-                   'node', p.node, 'doer', p.doer, 'until', p.until, 'why', p.why))
-               ORDER BY p.n NULLS LAST, p.at), '[]'::jsonb)
-        FROM pending p WHERE p.goal_id = moves.goal_id) AS waits
+       waits
 FROM moves;

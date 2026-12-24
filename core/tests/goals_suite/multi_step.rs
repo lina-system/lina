@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use lina_core::goals::{
-    self, Begun, Check, Claimed, End, GoalId, NewAct, NewRun, NewTask, Outcome, Output, OutputType,
-    PlannedKind, Reading, Reported, RunId, RunWhen, Standing, StartedBy, TaskId, TaskNeeds,
-    Verdict,
+    self, Begun, BlockerKind, Check, Claimed, End, GoalId, NewAct, NewOwnerRequest, NewRun,
+    NewTask, Outcome, Output, OutputType, PlannedKind, Reading, Reported, RunId, RunWhen, Standing,
+    StartedBy, TaskId, TaskNeeds, Verdict, ledger,
 };
 use lina_core::nodes::{self, MachineId};
 use lina_core::store::{AgentId, Store};
@@ -631,7 +631,7 @@ async fn a_retry_someone_asked_for_is_given_out_whatever_its_inputs_become_while
     let against = async |retry: bool| -> Vec<String> {
         q1! { &g.s, "SELECT array_agg(kind) FROM goals.step_blocks($1, $2)", steps[1].0, retry }
     };
-    eq! { against(false).await, ["input_outdated"] };
+    eq! { against(false).await, ["skipped", "input_outdated"] };
     eq! { against(true).await, ["skipped"] };
     eq! { g.waits("held").await, [] };
     g.claim(retried).await;
@@ -746,7 +746,12 @@ async fn lost_access_holds_the_queued_runs_that_need_it_until_the_failed_step_en
     let retried = g.claim(retry.expect("the retry is queued")).await;
     ok! { g.nothing_to_claim().await, "the retry has not ended" };
     g.prove(&retried, 1, None).await;
-    eq! { g.card_held().await, removed };
+    // The access is back. The item was named without the person's words, which the claim found, so that run still waits.
+    let mut held = removed;
+    let words = lina_core::permissions::secrets::NO_WORDS;
+    let why = format!("the vault item \"mail\" is {words}");
+    held.insert("Same item".into(), why);
+    eq! { g.card_held().await, held };
     g.claim(same_tool).await;
 }
 
@@ -822,4 +827,142 @@ async fn a_removed_step_still_names_the_act_nobody_confirmed_and_the_steps_after
     ex! { &g.s, "UPDATE goals.acts SET state = 'done' WHERE task_id = $1", steps[0].0 };
     eq! { g.waits("held").await, [one("Send mail", removed), one("Report", after)].concat() };
     eq! { reading().await, Reading::Running, "the session plans what comes instead" };
+}
+
+#[tokio::test]
+async fn a_saved_plan_leaves_the_sign_in_out_of_every_form_of_a_repository_address() {
+    let g = Steps::new("steps_addresses").await;
+    // As the plan names it, and as the insert-only version keeps it.
+    let addresses = [
+        (
+            "HTTPS://bot:synthetic-token@git.example.com/shop.git",
+            "HTTPS://git.example.com/shop.git",
+        ),
+        (
+            "Git+SSH://bot@git.example.com/shop.git",
+            "Git+SSH://git.example.com/shop.git",
+        ),
+        (
+            "bot:synthetic-token@git.example.com:shop.git",
+            "git.example.com:shop.git",
+        ),
+        (
+            "bot:synthetic@token@git.example.com/shop.git",
+            "git.example.com/shop.git",
+        ),
+        (
+            " https://bot:synthetic-token@git.example.com/shop.git",
+            "https://git.example.com/shop.git",
+        ),
+        (
+            "git@git.example.com:shops/shop.git",
+            "git@git.example.com:shops/shop.git",
+        ),
+        (
+            "git.example.com:shops/shop@2.git",
+            "git.example.com:shops/shop@2.git",
+        ),
+        (
+            "ssh://git.example.com:22/shop.git",
+            "ssh://git.example.com:22/shop.git",
+        ),
+        (
+            "https://git.example.com/@shops/shop.git",
+            "https://git.example.com/@shops/shop.git",
+        ),
+        ("/srv/git/shop@2.git", "/srv/git/shop@2.git"),
+    ];
+    let tasks = addresses.map(|(repo, _)| NewTask {
+        kind: goals::TaskKind::Code {
+            repo: repo.into(),
+            base: None,
+        },
+        ..new_task("Fix the form", &[])
+    });
+    plan(&g.s, g.goal, &tasks).await;
+    let graph: Value =
+        q1! { &g.s, "SELECT graph FROM goals.plan_versions WHERE goal_id = $1", g.goal.0 };
+    let saved: Vec<&str> = graph
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["repo"].as_str().unwrap())
+        .collect();
+    eq! { saved, addresses.map(|(_, kept)| kept) };
+}
+
+#[tokio::test]
+async fn a_skip_names_the_step_whose_result_it_was_read_from() {
+    let g = Steps::new("steps_skip_source").await;
+    let steps = plan(
+        &g.s,
+        g.goal,
+        &[approval("Review"), when_approved("Publish", 1)],
+    )
+    .await;
+    g.finish(steps[0], 1, Some(json!({"approved": false})))
+        .await;
+    // No correction: the recorded result still counts, whatever the newer one says.
+    let newer = g.add(replacing("Review again", 1, &[], None)).await;
+    g.finish(newer, 2, Some(json!({"approved": true}))).await;
+    let unmet = "its condition does not hold: approved of \"Review\" must be true and is false";
+    eq! { g.waits("skipped").await, one("Publish", unmet) };
+}
+
+#[tokio::test]
+async fn a_request_waits_for_access_until_no_goal_it_started_has_lost_it() {
+    let g = Steps::new("steps_request_access").await;
+    let mine = plan(
+        &g.s,
+        g.goal,
+        &[new_task("Write report", &[]), new_task("Count", &[])],
+    )
+    .await;
+    let other = open_goal(&g.s, "alpha", "Tell the shops", None).await;
+    let theirs = plan(&g.s, other, &[new_task("Mail the shops", &[])]).await[0];
+    let agent = AgentId::new("alpha");
+    let request = sh! { &g.s, |tx| {
+        let new = NewOwnerRequest {
+            request_key: "steps-request-access",
+            agent: &agent,
+            intake_decision_id: None,
+            conversation_id: None,
+            turn_id: None,
+            owner_message_id: None,
+            summary: "Tell everyone",
+            next_action: "follow the goals",
+        };
+        let request = ledger::record_owner_request(tx, new).await?.ledger_id;
+        ledger::link_goal(tx, request, g.goal, None).await?;
+        ledger::link_goal(tx, request, other, None).await?;
+        Ok(request)
+    } };
+    let entry = async || sh! { &g.s, |tx| ledger::get_owner_request(tx, request).await }.unwrap();
+    let mut failed = Vec::new();
+    for step in [mine[0], theirs] {
+        let run = g.queue(step, StartedBy::Plan).await.unwrap();
+        let run = g.claim(run).await;
+        g.lose_access(&run, "authentication").await;
+        failed.push(run);
+    }
+    let count = g.queue(mine[1], StartedBy::Agent).await.unwrap();
+    g.prove(&g.claim(count).await, 1, None).await;
+    eq! { entry().await.blocker_kind, Some(BlockerKind::Authentication), "neither step has its sign-in back" };
+
+    for (run, blocked) in failed.iter().zip([Some(BlockerKind::Authentication), None]) {
+        let again = NewRun {
+            brief: "use the new sign-in",
+            started_by: StartedBy::Agent,
+            tool: Some("codex"),
+        };
+        let queued = sh! { &g.s, |tx| {
+            ok! { goals::run_verdict(tx, run.run, &agent, Verdict::Rejected, "signed in now").await? };
+            goals::run_queue(tx, run.task, again).await
+        } };
+        g.prove(&g.claim(queued.unwrap()).await, 1, None).await;
+        eq! { entry().await.blocker_kind, blocked };
+    }
+    let open = entry().await;
+    eq! { (open.state, open.blocker_reason), (ledger::LedgerState::Open, None) };
+    eq! { open.next_action, Some(format!("follow goal {}", other.0)) };
 }
