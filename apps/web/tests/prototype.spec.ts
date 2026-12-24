@@ -484,6 +484,19 @@ test("Feed opens on its timeline, keeps the chosen list beside an article and pu
   await expect(page.locator("#app .shared")).toHaveCount(6);
 });
 
+// Two window sizes set in a row can reach the page as one, so wait until it has handled this one.
+async function resizeTo(page: Page, width: number) {
+  await page.evaluate((next) => {
+    Object.assign(window, { resized: new Promise<void>((done) => window.addEventListener("resize", function seen() {
+      if (innerWidth !== next) return;
+      window.removeEventListener("resize", seen);
+      done();
+    })) });
+  }, width);
+  await page.setViewportSize({ width, height: 900 });
+  await page.evaluate(() => (window as unknown as { resized: Promise<void> }).resized);
+}
+
 test("the chat keeps 360 px beside the agent's panel, and a narrow window folds the goal list until the panel closes", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop layout");
   await page.goto(origin + "#talk/0/state");
@@ -504,9 +517,23 @@ test("the chat keeps 360 px beside the agent's panel, and a narrow window folds 
   await expect(strip).toBeVisible();
   await button(page, "목표 목록 펼치기").click();
   await expect(list).toBeVisible();
-  await page.setViewportSize({ width: 1100, height: 900 });
-  await page.setViewportSize({ width: 1024, height: 900 });
+  await resizeTo(page, 1100);
+  await resizeTo(page, 1024);
   await expect(strip).toBeVisible();
   await page.goto(origin + "#talk/0");
   await expect(list).toBeVisible();
+});
+
+test("holding Space previews a goal in a list unfolded beside the panel while the kept choice is folded", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop layout");
+  await page.goto(origin + "#talk/0/state");
+  await button(page, "목표 목록 접기").click();
+  await resizeTo(page, 1024);
+  await button(page, "목표 목록 펼치기").click();
+  await page.locator("#goal-board .g-item button").first().focus();
+  await page.keyboard.down("Space");
+  await expect(page.locator(".g-detail.g-held")).toBeVisible();
+  await page.keyboard.up("Space");
+  await expect(page.locator(".g-detail.g-held")).toHaveCount(0);
+  await expect(page).toHaveURL(origin + "#talk/0/state");
 });

@@ -279,8 +279,7 @@ function useScrollKeeping(panes: Panes, keys: Record<keyof Panes, string>, saved
 function WideFrame({ route, tab, title, titleNode, tools, stack, beside = false, panesRef, panesClass, panesStyle, children, after }: { route: Route; tab?: string; title?: ComponentChildren; titleNode?: ComponentChildren; tools?: ComponentChildren; stack?: readonly string[]; beside?: boolean; panesRef?: RefObject<HTMLDivElement | null>; panesClass: string; panesStyle?: Record<string, string>; children: ComponentChildren; after?: ComponentChildren }) {
   const goals = useGoals(), { page } = useApp(), narrow = useMedia(SQUEEZED_QUERY, window.innerWidth < 1043), [slot, setSlot] = useState<HTMLElement | null>(null);
   const settings = inSettings(route), nested = route.name === "setting" && settingAncestors(route.page).length > 0;
-  // The settings menu takes the home list's place, also when an address opens Settings on the home tab.
-  const listed = !WORK_ONLY && activeTab() === "home" && !settings, squeezed = beside && narrow;
+  const listed = !WORK_ONLY && activeTab() === "home", squeezed = beside && narrow;
   useLayoutEffect(() => { goals.squeezed.current = squeezed; if (!squeezed) goals.setHeld(false); }, [squeezed]);
   const List = (squeezed ? goals.held : goals.open) ? GoalList : GoalStrip;
   return (

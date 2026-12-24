@@ -50,18 +50,6 @@ test.describe("the chat list", () => {
     }
   });
 
-  test("the settings menu takes the home list's place when an address opens Settings on the home tab", async ({ page }) => {
-    test.skip(phoneViewport(page), "wide layout only");
-    await page.goto(`${LIST}#/talk/ag-1`);
-    await expect(page.locator(".split > .goal-list")).toBeVisible();
-    await page.evaluate(() => { location.hash = "#/settings"; });
-    const menu = page.locator(".settings-side"), body = page.locator(".split > .content");
-    await expect(menu).toBeVisible();
-    await expect(page.locator(".split > .goal-list")).toHaveCount(0);
-    const [left, right] = [(await menu.boundingBox())!, (await body.boundingBox())!];
-    expect([right.x, right.y]).toEqual([left.x + left.width, left.y]);
-  });
-
   test("the current conversation or rail item has a flat tint in its own ink, with no box and no ring", async ({ page }) => {
     test.skip(phoneViewport(page), "wide rail only");
     for (const [hash, row] of [["#/talk/ag-1", "goal-talk-0"], ["#/todos", "nav-home"], ["#/settings", "nav-preferences"], ["#/me", "nav-settings"]] as const) {
