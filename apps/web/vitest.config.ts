@@ -10,7 +10,7 @@ export default defineConfig({
     __LINA_WORK_ONLY__: JSON.stringify(process.env.VITE_LINA_MODE === "work"),
   },
   test: {
-    environment: "jsdom",
+    environment: "./web/src/test/environment.ts",
     include: ["web/src/**/*.test.ts", "web/src/**/*.test.tsx", "client/src/**/*.test.ts", "glasses/src/**/*.test.ts", "scripts/**/*.test.ts"],
     setupFiles: ["web/src/test-setup.ts"],
   },

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Versioned Memory findings, library change proposals, owner custom-skill offers, and Brain
 //! knowledge refinements produced by learning reviews (lina#155).
 
