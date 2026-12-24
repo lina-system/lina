@@ -786,6 +786,17 @@ pub async fn drop_for_item(
     Ok(tx.execute(DROP_FOR_ITEM, &[&item_kind, &item_id]).await?)
 }
 
+/// [`drop_for_item`] for an item of any kind, which may have several open `reach_out` rows. Turning World off drops those
+/// too, so this takes the events lock before the first (`0380_world_switch.sql`).
+pub async fn drop_seen(
+    tx: &Transaction<'_>,
+    item_kind: &str,
+    item_id: &str,
+) -> Result<u64, StoreError> {
+    tx.execute(crate::events::LOCK, &[]).await?;
+    drop_for_item(tx, item_kind, item_id).await
+}
+
 /// Drops pending or held outgoing rows matching the exact `once_key` without touching other rows
 /// of the same item (used when a one-time follow-up version is superseded or cancelled).
 pub async fn drop_by_once_key(tx: &Transaction<'_>, once_key: &str) -> Result<u64, StoreError> {
@@ -795,6 +806,8 @@ pub async fn drop_by_once_key(tx: &Transaction<'_>, once_key: &str) -> Result<u6
 /// Marks unsent conversation or `reach_out` outgoing rows for `agent` as `dropped` when the
 /// person sends a message in that agent's chat.
 pub async fn drop_for_agent_talk(tx: &Transaction<'_>, agent: &str) -> Result<u64, StoreError> {
+    // Before the first of several `reach_out` rows, as in `drop_seen`.
+    tx.execute(crate::events::LOCK, &[]).await?;
     Ok(tx.execute(DROP_FOR_AGENT_TALK, &[&agent]).await?)
 }
 

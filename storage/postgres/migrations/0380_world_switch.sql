@@ -2,11 +2,12 @@
 -- New World rows are refused while World is off or when they describe a time before it was last turned on, and each
 -- transition withdraws the World work still open, so a late result finds no claim and turning World on replays nothing.
 -- Existing events, posts, bonds, friendships, notes and call records stay. No stored row is removed.
--- Lock order: world.engine_state, then talk.messages, then the public.events lock, then the bond advisory lock 179 or the
--- event graph lock, then job, timer, bond, event, taste and outgoing rows. Several messages are locked in ascending
--- message_id before the first is changed, by a writer that cites them and by a forget. A World writer calls
--- world.active_since() first, also before the events lock if it appends an event. The refusing triggers below run after
--- a writer's row locks, so they are not where the order is kept.
+-- Lock order: world.engine_state, then the forget lock (advisory, 'talk.forget_quoted_results'), then talk.messages, then
+-- the public.events lock, then the bond advisory lock 179 or the event graph lock, then job, timer, bond, event, taste
+-- and outgoing rows. Several messages are locked in ascending message_id before the first is changed, by a writer that
+-- cites them and by a forget. Whatever changes several open reach_out rows takes the events lock before the first. A
+-- World writer calls world.active_since() first, also before the events lock if it appends an event. The refusing
+-- triggers below run after a writer's row locks, so they are not where the order is kept.
 -- Rollback:
 --   DROP TRIGGER messages_hold_events_on_delete ON talk.messages;
 --   DROP TRIGGER messages_hold_events_on_update ON talk.messages;

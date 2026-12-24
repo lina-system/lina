@@ -1164,6 +1164,70 @@ async fn turning_world_off_and_what_shares_its_rows_take_the_events_lock_first()
     assert_eq!(forgot.expect("the message is forgotten"), "forgotten");
 }
 
+/// What the person does drops an agent's open reach-outs in one statement, as turning World off does, and each statement
+/// reads the rows in an order of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_world_off_and_what_drops_several_reach_outs_do_not_deadlock() {
+    let world = World::new("world_switch_reach_outs").await;
+    // Enough sent rows that the switch finds the open ones by index, in the order they are due.
+    let sent = "INSERT INTO public.outgoing (id, agent, kind, purpose, class, title, state)
+        SELECT gen_random_uuid(), 'alpha', 'notice', 'answer', 'now', 'Work', 'sent' FROM generate_series(1, 5000)";
+    world.own.batch_execute(sent).await.unwrap();
+    for by_message in [true, false] {
+        switch(&world.own, true).await;
+        let [first, second] = ["first", "second"].map(|n| format!("{n}-{by_message}"));
+        assert!(world.reach_out(&first).await.unwrap());
+        assert!(world.reach_out(&second).await.unwrap());
+        // The one written first is due last.
+        let due = "UPDATE public.outgoing SET item_kind = 'conversation', item_id = 'harbor',
+                deliver_after = CASE once_key WHEN $1 THEN timestamptz '2030-01-02' ELSE timestamptz '2030-01-01' END
+            WHERE kind = 'reach_out' AND state = 'pending'";
+        assert_eq!(world.own.execute(due, &[&first]).await.unwrap(), 2);
+        world
+            .own
+            .batch_execute("ANALYZE public.outgoing")
+            .await
+            .unwrap();
+
+        let holder = owner(&world._db).await;
+        holder.batch_execute("BEGIN").await.unwrap();
+        let hold = "SELECT FROM public.outgoing WHERE once_key = $1 FOR UPDATE";
+        holder.execute(hold, &[&second]).await.unwrap();
+        let (go, start) = oneshot::channel();
+        let dropping = async {
+            start.await.unwrap();
+            let statement = async |tx: &lina_core::store::Transaction<'_>| {
+                if by_message {
+                    outgoing::drop_for_agent_talk(tx, "alpha").await
+                } else {
+                    outgoing::drop_seen(tx, "conversation", "harbor").await
+                }
+            };
+            world.store.shared(statement).await
+        };
+        let order = async {
+            blocked(&world.own, 1).await;
+            go.send(()).unwrap();
+            blocked(&world.own, 2).await;
+            holder.batch_execute("COMMIT").await.unwrap();
+        };
+        let ends = async { tokio::join!(put_off(&world), dropping, order) };
+        let (off, dropped, ()) = tokio::time::timeout(WAIT, ends).await.expect("both end");
+        off.expect("World is off while reach-outs are dropped");
+        dropped.expect("the reach-outs are dropped");
+        assert_eq!(
+            count(
+                &world.own,
+                "SELECT count(*) FROM world.engine_state WHERE enabled"
+            )
+            .await,
+            0
+        );
+        let open = "SELECT count(*) FROM public.outgoing WHERE state IN ('pending', 'held')";
+        assert_eq!(count(&world.own, open).await, 0);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn turning_world_off_waits_for_a_batch_forget_and_for_a_world_writer_without_a_deadlock() {
     let mut world = World::new("world_switch_batch").await;
