@@ -76,14 +76,16 @@ pub async fn pass(
         && at <= now
         && at >= seen.since
     {
-        // The silence may be counted already and its first message forgotten since.
+        // The silence may be stored already, as either kind, and its first message forgotten since.
         let counted = store
             .scoped(agent, async |tx| {
-                let (kind, key) = (
-                    EventKind::FirstMessageUnanswered,
-                    bonds::silence_key(message),
-                );
-                bonds::is_recorded(tx, agent, OWNER_PERSON_ID, kind, &key).await
+                let key = bonds::silence_key(message);
+                for kind in [EventKind::FirstMessageUnanswered, EventKind::NoAnswer] {
+                    if bonds::is_recorded(tx, agent, OWNER_PERSON_ID, kind, &key).await? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
             })
             .await?;
         let after_first = counted
