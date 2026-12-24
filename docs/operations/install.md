@@ -155,13 +155,13 @@ needs no app and no account:
 4. Put the store passwords you chose into `$LINA_HOME/env`, because the restored file has the old ones. Check the owner
    devices in `LINA_SERVE_FLAGS` and `LINA_APP_TOKEN` there too: a device you took off the line, or a token you changed after
    the backup, is back. Check `mcp.json` in `$LINA_HOME` too: a tool server you took out of it after the backup is back, and
-   signed in. If `LINA_SERVE_FLAGS` has `--screen-summaries` and you switched that source off after the backup, it is on
+   signed in. A question you put on hold after the backup is not on hold any more and can be answered with its
+   recommendation right after the start. If there is one, add `--goal-driver off` to `LINA_SERVE_FLAGS` before the first
+   start, put the question on hold, take the flag out and restart. If `LINA_SERVE_FLAGS` has `--screen-summaries` and you switched that source off after the backup, it is on
    again: take the flag out, start the server, switch the source off
    ([capture.md](../core/capture.md#another-tools-screen-summaries)), then put the flag back and
    restart the server. If the restore said that approvals need a passkey and the store has none, run `lina-core passkey off`,
-   and later add a passkey and turn the check on again. A question you put on hold after the backup is not on hold any more
-   and can be answered with its recommendation right after the start: add `--goal-driver off` to `LINA_SERVE_FLAGS`, start the
-   server, put the question on hold, take the flag out and restart. Then start `lina-server` if it does not run yet, and open
+   and later add a passkey and turn the check on again. Then start `lina-server` if it does not run yet, and open
    a conversation.
    [Renew](../core/nodes.md#removing-a-node-or-replacing-its-token) each node whose token you replaced after the backup, and
    invite each node that joined after it.
