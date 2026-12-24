@@ -701,6 +701,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_task_is_handed_a_cached_file_of_the_right_size_with_other_content() {
+        let payload = "the file the pointer names, as the core has it";
+        let mut wrong = Vec::new();
+        for case in ["host", "container"] {
+            let (root, pointer, server) = node_with_truncated_cache(payload).await;
+            let cached = root.path().join("files").join(pointer.sha256.to_string());
+            // An external tool on the host may write all of `files/`, so it can put another file at the name.
+            fs::remove_file(&cached).unwrap();
+            fs::write(&cached, "x".repeat(payload.len())).unwrap();
+            fs::set_permissions(&cached, Permissions::from_mode(0o444)).unwrap();
+            let work = root.path().join("tasks/next/work");
+            fs::create_dir_all(&work).unwrap();
+            fs::write(work.join("film.mp4"), pointer.bytes()).unwrap();
+            let host = FetchServer::start(root.path().to_path_buf(), 50)
+                .await
+                .unwrap();
+            let (socket, token) = match case {
+                "host" => (None, None),
+                _ => (Some(host.socket_path.as_path()), Some(host.token.clone())),
+            };
+
+            let fetch = fetch_in(&work, "film.mp4", 50, socket, token);
+            tokio::time::timeout(Duration::from_secs(10), fetch)
+                .await
+                .expect("fetch ended")
+                .unwrap();
+
+            if fs::read_to_string(work.join("large/film.mp4")).unwrap() != payload {
+                wrong.push(case);
+            }
+            server.abort();
+        }
+        assert!(
+            wrong.is_empty(),
+            "a task was handed content of another sha256: {wrong:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn restore_replaces_a_cached_file_of_another_size() {
         let payload = "the whole file a resumed run was promised";
         let (root, pointer, server) = node_with_truncated_cache(payload).await;
