@@ -614,6 +614,17 @@ async fn artifact(State(app): AppState, Path((run, name)): Path<(Uuid, String)>)
     .map_err(Refusal::store)?
     .map_err(|unread| match unread {
         Unread::Missing => unknown_artifact(),
+        Unread::Changed => {
+            eprintln!(
+                "lina-core: run {}: the stored file {name:?} does not match its hash",
+                run.0
+            );
+            Refusal::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "changed_artifact",
+                "the stored file is not the one the run uploaded",
+            )
+        }
         Unread::Forge(error) => forge_error(
             "reading a file from the forge",
             "the forge that holds the file cannot be read",

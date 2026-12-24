@@ -1917,7 +1917,7 @@ async fn commit(
                 size: size.cast_unsigned(),
             }
             .bytes(),
-            None => tokio::fs::read(artifacts::blob(home, run, &sha256)).await?,
+            None => artifacts::read_staged(home, run, &sha256).await?,
         };
         files.push((path(goal, &name), bytes));
     }

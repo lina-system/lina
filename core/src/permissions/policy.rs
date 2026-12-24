@@ -8,6 +8,7 @@ pub(crate) mod write;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::iter;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -274,13 +275,16 @@ static KEPT_WORD: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the kept pattern compiles")
 });
 
+/// A write of a file tool to what the core keeps in the home ([`write::in_core_state`]).
+const CORE_STATE: &str = "Refused: this place in LINA_HOME is not an agent's to write. In LINA_HOME an agent writes only in work/, scratch/, agents/<name>/ and assets/, in a Markdown file directly in LINA_HOME, and in the folder the owner set for it. Write there, or in a folder outside LINA_HOME.";
+
 const ENGINE_STATE: &str = "Refused: this command or tool changes the engine's own state (LINA_HOME/engine), which no agent writes. Work in the folder the terminal starts in, or name another folder.";
 
 /// The command text with `$LINA_HOME` and the runtime's home put in, under its name and the name from before the rename
 /// (`$LINA_ENGINE_HOME`), which its shells also hold ([`crate::wire::pump::runtime_env`]).
-fn with_homes(text: &str, roots: &Roots) -> String {
-    let core = roots.home.to_string_lossy();
-    let engine = roots.home.join(ENGINE);
+pub(crate) fn with_homes(text: &str, home: &Path) -> String {
+    let core = home.to_string_lossy();
+    let engine = home.join(ENGINE);
     let engine = engine.to_string_lossy();
     text.replace("${LINA_AGENT_RUNTIME_HOME}", &engine)
         .replace("$LINA_AGENT_RUNTIME_HOME", &engine)
@@ -294,7 +298,7 @@ fn with_homes(text: &str, roots: &Roots) -> String {
 fn changes_engine(text: &str, roots: &Roots) -> bool {
     !command::scope::read_only(text)
         && (read::in_engine(&read::led(roots.workdir), roots.home)
-            || named_paths(&with_homes(text, roots), roots)
+            || named_paths(&with_homes(text, roots.home), roots)
                 .iter()
                 .any(|p| read::in_engine(p, roots.home)))
 }
@@ -302,7 +306,7 @@ fn changes_engine(text: &str, roots: &Roots) -> bool {
 /// Whether a command could read the store of kept copies (crate::permissions::keep): a path it names lies in the store
 /// ([`named_paths`]), or a search through a folder that holds the store, or `kept` named where it could lead there.
 fn reaches_kept(text: &str, roots: &Roots) -> bool {
-    let text = with_homes(text, roots);
+    let text = with_homes(text, roots.home);
     let paths = named_paths(&text, roots);
     let recursive = RECURSIVE.is_match(&text);
     let workdir = read::led(roots.workdir);
@@ -761,21 +765,32 @@ fn read_refusal(target: &str, roots: &Roots) -> Option<String> {
     None
 }
 
+/// The refusal of a write to `target`, if its place refuses one.
+fn unwritable(target: &str, roots: &Roots) -> Option<Rule> {
+    let path = Path::new(target);
+    if !path.is_absolute() {
+        return Some(Rule::Block(unknown(target)));
+    }
+    if [read::normalize(path), read::led(path)]
+        .iter()
+        .any(|p| read::in_engine(p, roots.home))
+    {
+        return Some(Rule::Refused(ENGINE_STATE.to_owned()));
+    }
+    if let Err(refusal) = write::authorize(target, Some(roots.workdir), roots.home) {
+        return Some(Rule::Block(error(&refusal)));
+    }
+    write::in_core_state(path, roots).then(|| Rule::Refused(CORE_STATE.to_owned()))
+}
+
 fn writable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
     let (mut asks, mut kept) = (None, None);
     for target in targets {
-        let path = Path::new(target);
-        if !path.is_absolute() {
-            return Rule::Block(unknown(target));
-        }
-        if [read::normalize(path), read::led(path)]
-            .iter()
-            .any(|p| read::in_engine(p, roots.home))
+        if let Some(refusal) = iter::once(target.as_str())
+            .chain(write::containers(target))
+            .find_map(|file| unwritable(file, roots))
         {
-            return Rule::Refused(ENGINE_STATE.to_owned());
-        }
-        if let Err(refusal) = write::authorize(target, Some(roots.workdir), roots.home) {
-            return Rule::Block(error(&refusal));
+            return refusal;
         }
         let card = || Some(write_card(tool, target, Some(roots.workdir), None));
         match write::gate(target, Some(roots.workdir)) {
@@ -927,7 +942,8 @@ mod tests {
         for t in [
             format!("rm {}/agent.db", engine.display()), "rm -f $LINA_AGENT_RUNTIME_HOME/agent.db".into(), "echo x > ${LINA_AGENT_RUNTIME_HOME}/x".into(),
             "rm -f $LINA_ENGINE_HOME/agent.db".into(), "echo x > ${LINA_ENGINE_HOME}/x".into(),
-            "cp notes.txt $LINA_HOME/engine/".into(), "rm -rf ../../engine".into(), "sqlite3 ../../engine/agent.db 'DELETE FROM t'".into(),
+            "cp notes.txt $LINA_HOME/engine/".into(), "echo x >$LINA_HOME/engine/agent.db".into(),
+            "(echo x) >$LINA_HOME/engine/agent.db".into(), "echo x >../../engine/agent.db".into(), "rm -rf ../../engine".into(), "sqlite3 ../../engine/agent.db 'DELETE FROM t'".into(),
         ] {
             refused(bash(&t, &work), &t);
         }
@@ -938,6 +954,156 @@ mod tests {
         refused(p.wr("write", &[engine.join("agent.db").display().to_string()]), "write tool");
         refused(p.wr("edit", &[format!("{}/../../engine/models.yml", work.display())]), "edit tool through ..");
         assert!(matches!(p.wr("write", &[work.join("notes.txt").display().to_string()]), Rule::Allow(_)));
+    }
+
+    /// What lies in the LINA home is the core's, but for the places named as an agent's own: a file or folder nobody
+    /// listed is refused too.
+    #[test]
+    fn a_file_tool_writes_nothing_the_core_keeps_in_the_home() {
+        let p = Place::new("core-state");
+        let mut let_through = Vec::new();
+        for path in [
+            "artifacts/run/hash", "large-files/files/ab", "large-files/brain/ab", "large-files/partial/ab", "mcp.json",
+            "kept/objects/ab/cd", "kept/snapshots/a.json", "engine/agent.db", "forge/a/b", "desk/inbox/a", "status/a.png",
+            "person/avatar.png", "last-panic.json", "last-panic.json.partial", "channel-readers-state.json",
+            "routine-checks/check.sh", "profiles/alpha/notes.md", "tool-results/a.txt", "natives/a.node", "env",
+            "lina-core", "lina-node", "apps/web/index.html", "store/store.env", "repos/a.git/config", "not-listed/a", "unlisted", "notes.txt", "notes/a.md",
+        ] {
+            for there in [false, true] {
+                let file = p.home.join(path);
+                if there { fs::create_dir_all(file.parent().unwrap()).unwrap(); fs::write(&file, "the core's\n").unwrap(); }
+                for tool in ["write", "edit"] {
+                    let ruled = p.wr(tool, &[file.display().to_string()]);
+                    if !matches!(ruled, Rule::Refused(_)) {
+                        let_through.push(format!("{tool} {path} there={there} {}", match ruled {
+                            Rule::Allow(_) => "allowed", Rule::Keep(_) => "kept", Rule::Card(_) => "asked", _ => "blocked",
+                        }));
+                    }
+                }
+                if there { fs::remove_file(&file).unwrap(); }
+            }
+        }
+        assert!(let_through.is_empty(), "{let_through:#?}");
+    }
+
+    #[test]
+    fn a_file_tool_does_not_edit_the_sign_ins_and_webhooks_it_may_not_read() {
+        let p = Place::new("blind");
+        let mut let_through = Vec::new();
+        for folder in ["", "agents/beta/", "agents/unmade/"] {
+            for name in ["auth.json", "webhook_subscriptions.json"] {
+                let path = p.home.join(format!("{folder}{name}"));
+                if !folder.ends_with("unmade/") { fs::create_dir_all(path.parent().unwrap()).unwrap(); fs::write(&path, "{}").unwrap(); }
+                if !matches!(p.wr("edit", &[path.display().to_string()]), Rule::Block(_)) { let_through.push(path); }
+            }
+        }
+        assert!(let_through.is_empty(), "{let_through:#?}");
+    }
+
+    #[test]
+    fn neither_a_link_nor_dots_lead_a_file_tool_to_what_the_core_keeps() {
+        use std::os::unix::fs::symlink;
+        let p = Place::new("core-led");
+        let (work, big) = (p.home.join("work/c1"), p.root.join("big"));
+        for d in [&work, &big, &p.home.join("artifacts"), &p.home.join("agents/beta")] { fs::create_dir_all(d).unwrap(); }
+        let big = fs::canonicalize(big).unwrap();
+        fs::write(p.home.join("mcp.json"), "{}\n").unwrap();
+        symlink(p.home.join("artifacts"), p.workdir.join("folder")).unwrap();
+        symlink(p.home.join("mcp.json"), p.workdir.join("file")).unwrap();
+        symlink(p.home.join("mcp.json"), p.home.join("notes.md")).unwrap();
+        symlink(p.home.join("agents/beta"), p.workdir.join("inner")).unwrap();
+        symlink(&p.home, p.root.join("alias")).unwrap();
+        symlink(&big, p.home.join("large-files")).unwrap();
+        let mut let_through = Vec::new();
+        for path in [
+            p.workdir.join("folder/a"), p.workdir.join("file"), p.home.join("notes.md"), p.workdir.join("inner/../../mcp.json"),
+            work.join("../../mcp.json"), p.home.join("agents/beta/../../forge/a"), p.root.join("alias/mcp.json"),
+            p.home.join("large-files/files/a"), big.join("files/a"),
+        ] {
+            if !matches!(p.wr("write", &[path.display().to_string()]), Rule::Refused(_)) { let_through.push(path); }
+        }
+        // One path among several is enough.
+        let both = [work.join("a.txt"), p.home.join("mcp.json")].map(|f| f.display().to_string());
+        if !matches!(p.wr("edit", &both), Rule::Refused(_)) { let_through.push("two targets".into()); }
+        assert!(let_through.is_empty(), "{let_through:#?}");
+    }
+
+    #[test]
+    fn a_file_tool_writes_in_every_place_of_an_agent() {
+        let p = Place::new("agent-places");
+        let allowed = |roots: &Roots, path: &Path| {
+            let target = [path.display().to_string()];
+            assert!(matches!(rule(&asked("write", json!({}), Tier::Write, Some(&target)), roots), Rule::Allow(_)), "{}", path.display());
+        };
+        let outside = Roots { workdir: &p.workdir, home: &p.home, scratch: None, role: "planner", own: &[] };
+        for path in [
+            "work/c1/notes.txt", "work/c1/src/a.rs", "scratch/c1/a.txt", "agents/beta/notes.md", "agents/unmade/deep/notes.txt",
+            "agents/beta/assets/avatar.png", "assets/avatar.png", "notes.md",
+        ] {
+            allowed(&outside, &p.home.join(path));
+        }
+        for path in ["AGENTS.md", "CLAUDE.md", "SOUL.md", "soul.overlay.md"] {
+            kept(p.wr("write", &[p.home.join(path).display().to_string()]));
+        }
+        for path in [p.workdir.join("mcp.json"), p.workdir.join("artifacts/a"), p.root.join("elsewhere/a.txt")] {
+            allowed(&outside, &path);
+        }
+        // The folder the owner gave the agent, also one inside the home, but not the home itself.
+        let given = p.home.join("projects/site");
+        fs::create_dir_all(&given).unwrap();
+        let inside = Roots { workdir: &given, ..outside };
+        allowed(&inside, &given.join("index.html"));
+        for (workdir, path) in [(&given, p.home.join("projects/other/a")), (&given, p.home.join("mcp.json")), (&p.home, p.home.join("mcp.json"))] {
+            let target = [path.display().to_string()];
+            let ruled = rule(&asked("write", json!({}), Tier::Write, Some(&target)), &Roots { workdir, home: &p.home, scratch: None, role: "planner", own: &[] });
+            assert!(matches!(ruled, Rule::Refused(_)), "{}", path.display());
+        }
+    }
+
+    /// A row of a database or a member of an archive is written by opening the file before the mark.
+    #[test]
+    fn a_member_of_a_file_is_judged_by_the_file_it_opens() {
+        use std::os::unix::fs::symlink;
+        let p = Place::new("member");
+        for d in ["engine", "agents/beta", "work/c1/dir"] { fs::create_dir_all(p.home.join(d)).unwrap(); }
+        for f in ["engine/agent.db", "agents/beta/state.db"] { fs::write(p.home.join(f), "x").unwrap(); }
+        symlink(p.home.join("engine/agent.db"), p.workdir.join("x.db")).unwrap();
+        symlink(p.home.join("engine/agent.db"), p.workdir.join("plain")).unwrap();
+        let at = |path: PathBuf| p.wr("write", &[path.display().to_string()]);
+        let mut let_through = Vec::new();
+        for path in [
+            p.workdir.join("x.db:rows:1"), p.workdir.join("x.db?q=1"), p.workdir.join("plain:raw"), p.workdir.join("plain:a.md"), p.home.join("new.tar:note.md"), p.home.join(".tar:note.md"), p.home.join("a.db:rows:1.md"),
+            p.home.join("agents/beta/state.db:rows:1"),
+        ] {
+            if !matches!(at(path.clone()), Rule::Refused(_) | Rule::Block(_)) { let_through.push(path); }
+        }
+        assert!(let_through.is_empty(), "{let_through:#?}");
+        for path in ["work/c1/own.db:rows:1", "work/c1/new.tar:note.md", "work/c1/dir:a.md", "Meeting: june.md", "What now?.md"] {
+            assert!(matches!(at(p.home.join(path)), Rule::Allow(_)), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_core_folder_linked_below_the_first_level_is_refused_and_a_link_to_an_agents_place_is_not() {
+        use std::os::unix::fs::symlink;
+        let p = Place::new("inner-links");
+        let disk = fs::canonicalize(&p.root).unwrap().join("disk");
+        for d in [&disk, &p.home.join("large-files"), &p.home.join("agents/beta")] { fs::create_dir_all(d).unwrap(); }
+        symlink(&disk, p.home.join("large-files/files")).unwrap();
+        symlink(p.home.join("agents/beta"), p.home.join("mine")).unwrap();
+        let at = |path: PathBuf| p.wr("write", &[path.display().to_string()]);
+        assert!(matches!(at(p.home.join("agents/beta/notes.md")), Rule::Allow(_)));
+        for path in [p.home.join("large-files/files/ab"), disk.join("ab")] {
+            assert!(matches!(at(path.clone()), Rule::Refused(_)), "{}", path.display());
+        }
+    }
+
+    #[test]
+    fn a_store_of_an_agent_is_refused_in_any_letter_case() {
+        let p = Place::new("case");
+        for path in ["agents/beta/Skills/x/SKILL.md", "agents/beta/Auth.json"] {
+            assert!(matches!(p.wr("write", &[p.home.join(path).display().to_string()]), Rule::Block(_)), "{path}");
+        }
     }
 
     #[test]
