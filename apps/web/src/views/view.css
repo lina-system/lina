@@ -37,7 +37,7 @@
 .view-title { min-width: 0; margin: 0; font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--w-title); overflow-wrap: anywhere; }
 .view-part { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--inset); min-width: 0; }
 .view-label { display: flex; align-items: center; gap: 8px; min-height: var(--row); margin: 0; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); font-weight: var(--w-title); }
-.view-label > span { color: var(--accent); font-size: var(--t-label); line-height: var(--lh-label); font-weight: var(--w-strong); font-variant-numeric: tabular-nums; }
+.view-label > span { color: var(--label-2); font-size: var(--t-label); line-height: var(--lh-label); font-weight: var(--w-row); font-variant-numeric: tabular-nums; }
 .view-state { margin: 0; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .view-part .write-error { margin: 0; }
 /* A view that cannot be shown is a card; one that still shows its last contents, or refused a change, has a banner. */

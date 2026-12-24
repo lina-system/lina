@@ -27,7 +27,7 @@ button:disabled { cursor: default; }
    thinner one. */
 :focus-visible { outline: var(--ring-width) solid var(--ring); outline-offset: var(--ring-offset); box-shadow: inset 0 0 0 2px var(--focus-inner); }
 :where(:focus-visible) { border-radius: var(--r-ctl); }
-:is(.row > :is(a, .row-button), .todo-line > .row-button, .desk-row, .search-row, .report-version, .talk-waiting button, .code-copy, .desk-columns button, .output-card, .flat-row, .desk-file, .desk-versions, summary):focus-visible { outline-offset: calc(-1 * var(--ring-width)); }
+:is(.row > :is(a, .row-button), .todo-line > .row-button, .desk-row, .search-row, .report-version, .talk-waiting button, .code-copy, .desk-columns button, .output-card, .flat-row, .desk-file, summary):focus-visible { outline-offset: calc(-1 * var(--ring-width)); }
 :is(.app-sidebar, .goal-list) :is(a, button):focus-visible { outline-width: 2px; outline-offset: -2px; }
 .settings :is(button, input, select, textarea):focus-visible { outline-offset: 1px; }
 .is-red { color: var(--red-text); }
