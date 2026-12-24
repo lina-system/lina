@@ -886,12 +886,16 @@ test.describe("lists that arrive after the chat is drawn (lina#2665)", () => {
       await expect(page.getByTestId("talk-mine").last()).toBeAttached();
       await expect.poll(fromEnd).toBeLessThanOrEqual(1);
       await expect(docked).toHaveCount(0);
-      const first = page.getByTestId("talk-mine").first(), top = () => first.evaluate((el) => el.getBoundingClientRect().top - Math.max(0, el.closest(".agent-talk-turns")!.getBoundingClientRect().top));
-      if (up) {
-        await first.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
-        await expect(page.getByTestId("talk-jump")).toBeVisible();
-      }
-      const before = await top();
+      // Halfway up, so that there is thread above the place as well as below it. The message at the window's top edge is the
+      // one that stays: a card further down is drawn empty until its item is read, and moves what follows it.
+      const key = up ? await scroller.evaluate((el) => {
+        el.scrollTo({ top: Math.round((el.scrollHeight - el.clientHeight) / 2), behavior: "instant" });
+        const edge = el.getBoundingClientRect().top;
+        return [...el.querySelectorAll(".talk-group")].find((group) => group.getBoundingClientRect().bottom > edge + 1)!.getAttribute("data-thread-key")!;
+      }) : "";
+      const top = () => scroller.evaluate((el, key) => el.querySelector(`[data-thread-key="${key}"]`)!.getBoundingClientRect().top - el.getBoundingClientRect().top, key);
+      if (up) await expect(page.getByTestId("talk-jump")).toBeVisible();
+      const before = up ? await top() : 0;
       arrive();
       await expect(docked).toBeVisible();
       await settledAnimations(page);
