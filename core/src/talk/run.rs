@@ -1544,8 +1544,16 @@ async fn start(
         Kind::Goal => Granted::default(),
     };
     setup.servers = granted.servers;
-    let (handle, reports) =
-        launch(services, engine, turn, &mut setup, &tools, held.clone()).await?;
+    let (handle, reports) = launch(
+        services,
+        engine,
+        turn,
+        &mut setup,
+        &tools,
+        held.clone(),
+        false,
+    )
+    .await?;
     Ok(Some((
         setup,
         tools,
@@ -1886,6 +1894,7 @@ async fn launch(
     setup: &mut Setup,
     tools: &Tools,
     held: Option<kept::Held>,
+    takes_over: bool,
 ) -> Result<(Handle, UnboundedReceiver<kept::KeptReport>), Failure> {
     let effort: Effort = setup
         .effort
@@ -1934,6 +1943,7 @@ async fn launch(
             && !setup.final_record
             && !super::transfer_show::review(turn)
             && setup.background_ids.is_empty(),
+        takes_over,
     };
     fs::create_dir_all(&setup.folder).map_err(|e| {
         eprintln!("lina-core: making {}: {e}", setup.folder.display());
@@ -4148,7 +4158,7 @@ impl<'a> Conversing<'a, '_> {
     }
 
     async fn resume(&mut self, tools: &Tools, stripped: bool) -> Result<u32, Failure> {
-        self.starts_over = false;
+        let takes_over = mem::take(&mut self.starts_over);
         let mut heard = if self.setup.kind == Kind::Goal {
             compact::user_texts(&compact::parsed_entries(&self.setup.goal_lines, 0))
         } else {
@@ -4188,6 +4198,7 @@ impl<'a> Conversing<'a, '_> {
             &mut self.setup,
             tools,
             held,
+            takes_over,
         )
         .await?;
         if opening_missing {
