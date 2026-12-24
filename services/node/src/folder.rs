@@ -11,6 +11,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
+use std::time::Duration;
 
 use lina_core::artifacts;
 use lina_core::goals::contract::node_tools::{SHELL, Tool};
@@ -34,6 +35,9 @@ use crate::skills;
 pub const LOG: &str = "log.txt";
 pub const SECRETS: &str = "secrets";
 const OBJECT: &str = "--batch=%(objectname) %(objecttype) %(objectsize) %(rest)";
+
+/// What a clone leaves free on the disk of the node's folder when `tasks` is on another file system.
+const CLONE_KEEPS_FREE: u64 = 1 << 30;
 
 const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -326,6 +330,11 @@ impl Dir {
         at::unlinkat(&self.0, name, AtFlags::empty()).map_err(Into::into)
     }
 
+    /// Removes a file or a link, never what a link leads to, and no folder.
+    pub fn unlink(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
+        Ok(at::unlinkat(&self.0, name.as_ref(), AtFlags::empty())?)
+    }
+
     pub fn remove_empty_dir(&self, name: &OsStr) -> io::Result<()> {
         at::unlinkat(&self.0, name, AtFlags::REMOVEDIR).map_err(Into::into)
     }
@@ -374,8 +383,8 @@ pub struct Folder {
     /// Reads what this run wrote to the log: a tool can put another file at its name. It is locked too, for a `fetch`
     /// of an older version, which asks only the log.
     pub lock: File,
-    /// The task's folder, locked as long as a run holds the task.
-    _in_use: File,
+    /// The task's folder, opened once and locked as long as a run holds the task.
+    in_use: Dir,
 }
 
 pub struct Checkout {
@@ -667,17 +676,28 @@ impl Folder {
         gate.lock()?;
         let _gate = disk::UnlockOnDrop(gate);
         let root = folder.join("tasks").join(task.to_string());
-        fs::create_dir_all(&root)?;
-        let dir = Dir::open(&root, "")?;
+        // A run on the host may write all of `tasks`, so a link can lie here. It goes, and what it leads to stays.
+        let tasks = Dir::open(&folder.join("tasks"), "")?;
+        let replaced = root.is_symlink();
+        if replaced {
+            tasks.unlink(task.to_string())?;
+        }
+        let in_use = tasks.sub(task.to_string())?;
         // A prior drive may need the disk gate for fetch before releasing its folder. Its log is not touched.
-        let in_use = dir.file()?;
-        if !crate::try_lock(&in_use)? {
-            return Ok(Err(in_use));
+        let busy = in_use.file()?;
+        if !crate::try_lock(&busy)? {
+            return Ok(Err(busy));
         }
         // Separate fd for the lock so child copies of `log` never retain the lock across fork.
-        let (log, lock) = dir.log(LOG)?;
+        let (log, lock) = in_use.log(LOG)?;
         if !crate::try_lock(&lock)? {
             return Ok(Err(lock));
+        }
+        if replaced {
+            note(
+                &log,
+                "the task folder was a link; the link is removed and the run starts in a new folder",
+            );
         }
         Ok(Ok(Self {
             node: folder.to_owned(),
@@ -685,8 +705,13 @@ impl Folder {
             root,
             log,
             lock,
-            _in_use: in_use,
+            in_use,
         }))
+    }
+
+    /// The locks that keep the task from a later run and from the disk sweep, for work that can outlive this run.
+    fn held(&self) -> io::Result<[File; 2]> {
+        Ok([self.in_use.file()?, self.lock.try_clone()?])
     }
 
     pub fn shared(&self) -> [PathBuf; 2] {
@@ -698,6 +723,13 @@ impl Folder {
     }
 
     pub async fn checkout(&self, given: &Given) -> Result<(bool, Option<Checkout>), SetUp> {
+        if self.work.is_symlink() {
+            note(
+                &self.log,
+                "the work folder was a link; the link is removed and the run starts in a new folder",
+            );
+            Dir::open(&self.root, "")?.unlink("work")?;
+        }
         let mut continued = self.work.exists();
         let checkout = match &given.repo {
             None => {
@@ -741,9 +773,24 @@ impl Folder {
                     continued = false;
                 }
                 if !continued {
-                    let new = Seal::create(&self.node)?;
-                    checkout.make(&new, given, &self.log).await?;
-                    new.hand_over(&self.work)?;
+                    let new = Seal::for_clone(&self.node, given.task)?;
+                    let dev = |path: &Path| fs::metadata(path).map(|found| found.dev());
+                    let elsewhere = dev(new.dir())? != dev(&self.root)?;
+                    let made = checkout.make(&new, given, &self.log);
+                    if elsewhere {
+                        while_room(|| disk::free(new.dir()), made).await?;
+                    } else {
+                        made.await?;
+                    }
+                    // Across file systems this copies the checkout. The copy keeps the task locked when the run is
+                    // stopped meanwhile, so that no later run meets it.
+                    let (work, held) = (self.work.clone(), self.held()?);
+                    tokio::task::spawn_blocking(move || {
+                        let _held = held;
+                        new.hand_over(&work)
+                    })
+                    .await
+                    .map_err(io::Error::other)??;
                 }
                 if let Some(pin) = &given.pinned {
                     let base = pin
@@ -817,17 +864,40 @@ impl Folder {
                 .read("exclude")?
                 .unwrap_or_default();
         }
-        let root = Dir::open(&self.root, "")?;
-        if root.folder("brief.md")?.is_some() {
-            root.remove("brief.md")?;
+        if self.in_use.folder("brief.md")?.is_some() {
+            self.in_use.remove("brief.md")?;
         }
-        root.write("brief.md", brief.as_bytes())?;
+        self.in_use.write("brief.md", brief.as_bytes())?;
         Ok(Prepared {
             continued,
             checkout,
             brief,
             answers_path: answers.path(),
         })
+    }
+}
+
+/// Runs the clone `made` as long as its disk, which no other check looks at, has room as `free` tells.
+async fn while_room(
+    free: impl Fn() -> io::Result<u64>,
+    made: impl Future<Output = Result<(), SetUp>>,
+) -> Result<(), SetUp> {
+    let full = async {
+        loop {
+            match free() {
+                Ok(free) if free > CLONE_KEEPS_FREE => time::sleep(Duration::from_secs(1)).await,
+                Ok(_) => {
+                    let why = "the disk of the node's folder has no room for the clone";
+                    return io::Error::new(io::ErrorKind::StorageFull, why);
+                }
+                Err(error) => return error,
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        error = full => Err(error.into()),
+        done = made => done,
     }
 }
 
@@ -1427,6 +1497,114 @@ exec "$REAL_GIT" "$@"
             assert!(prepared.brief.starts_with(words) && !brief.is_symlink());
             assert_eq!(fs::read_to_string(&brief).unwrap(), prepared.brief);
         }
+    }
+
+    #[tokio::test]
+    async fn a_run_starts_in_a_new_folder_when_its_work_folder_is_a_link() {
+        let temp = TempDir::new("work-link");
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(),
+        }))
+        .unwrap();
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        assert!(!folder.checkout(&given).await.unwrap().0);
+        assert!(folder.checkout(&given).await.unwrap().0, "a later run goes on in the folder");
+        fs::remove_dir(&folder.work).unwrap();
+        let other = temp.path().join("other");
+        fs::create_dir(&other).unwrap();
+        symlink(&other, &folder.work).unwrap();
+        assert!(!folder.checkout(&given).await.unwrap().0, "the run goes on where the link leads");
+        assert!(!folder.work.is_symlink() && folder.work.is_dir());
+        assert!(other.is_dir(), "what the link leads to is gone");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_clone_on_the_nodes_own_disk_is_given_up_when_the_disk_fills() {
+        let full = |done: Result<(), SetUp>| matches!(done, Err(SetUp::Io(e)) if e.kind() == io::ErrorKind::StorageFull);
+        assert!(full(while_room(|| Ok(CLONE_KEEPS_FREE), async { Ok(()) }).await), "a clone started on a full disk");
+        assert!(while_room(|| Ok(CLONE_KEEPS_FREE + 1), async { Ok(()) }).await.is_ok());
+        let left = std::cell::Cell::new(CLONE_KEEPS_FREE + 3);
+        let filling = || { left.set(left.get() - 1); Ok(left.get()) };
+        assert!(full(while_room(filling, std::future::pending()).await), "the clone fills the disk");
+        assert_eq!(left.get(), CLONE_KEEPS_FREE);
+    }
+
+    #[tokio::test]
+    async fn a_clone_that_is_given_up_ends_its_git_and_leaves_nothing() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let temp = TempDir::new("clone-given-up");
+        let (origin, alive, program) = (temp.path().join("origin"), temp.path().join("alive"), temp.path().join("program"));
+        git_init(&origin);
+        assert!(std::process::Command::new("mkfifo").arg(&alive).status().unwrap().success());
+        // The other end of the clone holds the pipe open and never answers, so the clone lasts until it is ended.
+        script(temp.path(), "program", &format!("#!/bin/sh\nexec 9> '{}'\nexec sleep 600\n", alive.display()));
+        let started = std::sync::Arc::new(AtomicBool::new(false));
+        let (seen, (send, ended)) = (std::sync::Arc::clone(&started), std::sync::mpsc::channel());
+        std::thread::spawn(move || {
+            let mut pipe = File::open(alive).unwrap();
+            seen.store(true, Ordering::SeqCst);
+            pipe.read_to_end(&mut Vec::new()).unwrap();
+            send.send(()).unwrap();
+        });
+        let log = File::create(temp.path().join("log.txt")).unwrap();
+        let seal = Seal::for_clone(&temp.path().join("node"), Uuid::new_v4()).unwrap();
+        let (dir, url) = (seal.dir().to_owned(), format!("file://{}", origin.display()));
+        let args = ["--upload-pack", program.to_str().unwrap(), "--", &url, "."];
+        let free = || Ok(if started.load(Ordering::SeqCst) { 0 } else { u64::MAX });
+        let done = while_room(free, git(&seal, &log, "clone", &args)).await;
+        assert!(matches!(done, Err(SetUp::Io(e)) if e.kind() == io::ErrorKind::StorageFull));
+        drop(seal);
+        assert!(!dir.exists(), "a part of the clone is left");
+        ended.recv_timeout(Duration::from_secs(60)).expect("the clone still runs");
+    }
+
+    #[test]
+    fn a_copy_that_outlives_its_run_keeps_the_task_whatever_lies_in_place_of_the_log() {
+        let temp = TempDir::new("copy-held");
+        let (root, task) = (temp.path(), Uuid::new_v4());
+        let run = Folder::open(root, task).unwrap();
+        let (made, log, held) = (run.work.join("made"), run.root.join(LOG), run.held().unwrap());
+        write(&made, "made");
+        drop(run);
+        fs::remove_file(&log).unwrap();
+        fs::write(&log, "").unwrap();
+        assert!(Folder::try_open(root, task).unwrap().is_err(), "a second run starts while the copy still writes");
+        disk::sweep(root, 0, 0, true).unwrap();
+        assert!(made.exists(), "the sweep removed the folder the copy still writes");
+        drop(held);
+        assert!(Folder::try_open(root, task).unwrap().is_ok(), "the task stays locked after the copy");
+    }
+
+    #[tokio::test]
+    async fn a_task_folder_swapped_for_a_link_during_set_up_leads_no_brief_out() {
+        let temp = TempDir::new("brief-swapped-folder");
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "brief": "words",
+        }))
+        .unwrap();
+        let tool = lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == "codex").unwrap();
+        let answers = Answers::write(&temp.path().join("run"), Vec::new()).unwrap();
+        let folder = Folder::open(temp.path(), given.task).unwrap();
+        let workspace = folder.checkout(&given).await.unwrap();
+        let (other, aside) = (temp.path().join("other"), temp.path().join("aside"));
+        fs::create_dir_all(other.join("work")).unwrap();
+        fs::rename(&folder.root, &aside).unwrap();
+        symlink(&other, &folder.root).unwrap();
+        // Set-up may refuse the swapped folder; it may not write through it.
+        let _ = folder.prepare(&given, workspace, tool, 1 << 30, Location::Host, &answers).await;
+        assert!(!other.join("brief.md").exists(), "the brief went where the link leads");
+    }
+
+    #[test]
+    fn a_task_folder_that_is_a_link_gives_way_to_a_new_one() {
+        let temp = TempDir::new("task-link");
+        let (node, other, task) = (temp.path().join("node"), temp.path().join("other"), Uuid::new_v4());
+        fs::create_dir_all(node.join("tasks")).unwrap();
+        fs::create_dir(&other).unwrap();
+        symlink(&other, node.join("tasks").join(task.to_string())).unwrap();
+        let folder = Folder::open(&node, task).unwrap();
+        assert!(!folder.root.is_symlink(), "the task folder is the one the link leads to");
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
     }
 
     #[tokio::test]

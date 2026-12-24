@@ -47,11 +47,7 @@ impl CleanupReport {
 
 impl Live {
     pub(super) fn validate(&self) -> Result<(), Refusal> {
-        if !self.avail_cpus.is_finite()
-            || self.avail_cpus < 0.0
-            || (self.pressure != Pressure::Ok
-                && (self.avail_memory_mib != 0 || self.avail_cpus != 0.0))
-        {
+        if !self.is_valid() {
             return Err(Refusal::unprocessable(
                 "invalid_live",
                 "Invalid available capacity.",

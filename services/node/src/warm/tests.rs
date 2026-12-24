@@ -109,6 +109,20 @@ fn sweep(store: &Store, cfg: &slot::ContainerConfig, active: HashSet<Uuid>) {
     assert!(report.errors.is_empty(), "{:?}", report.errors);
 }
 
+#[test]
+fn a_root_in_a_folder_the_node_clears_is_refused() {
+    let (_temp, store, cfg, _) = fixture();
+    for dir in ["tasks", "files", "runs", "seals"] {
+        let config = Config {
+            root: Some(store.node.join(dir).join("warm")),
+            cap: None,
+        };
+        let opened = Store::open(&store.node, config, Config::default(), Some(&cfg), None);
+        let refused = opened.err().map(|error| error.kind());
+        assert_eq!(refused, Some(io::ErrorKind::InvalidInput), "{dir}");
+    }
+}
+
 #[tokio::test]
 async fn failed_build_and_interrupted_attempt_stay_unpublished_for_an_hour() {
     let (_temp, store, cfg, job) = fixture();

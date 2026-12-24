@@ -8,6 +8,8 @@ use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
 
 use uuid::Uuid;
 
@@ -16,7 +18,7 @@ use crate::folder::{Dir, FILE_MAX, whole};
 
 /// The folder of the seals in the node's own folder. It lies beside `tasks`, `files` and `runs`: no run gets it, and
 /// only the node's user can open it.
-const SEALS: &str = "seals";
+pub const SEALS: &str = "seals";
 
 pub struct Seal {
     dir: PathBuf,
@@ -26,15 +28,30 @@ pub struct Seal {
 
 impl Drop for Seal {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
+        // A git that was killed just now can still finish a write, and a folder that is not empty stays.
+        for _ in 0..20 {
+            if fs::remove_dir_all(&self.dir).is_ok() || !self.dir.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
 impl Seal {
     /// Creates an empty seal in the folder `node` of the node.
     pub fn create(node: &Path) -> io::Result<Self> {
+        Self::named(node, Uuid::new_v4().to_string())
+    }
+
+    /// An empty seal to clone `task` in. Its name lets the disk checks count it for the task ([`crate::disk::clones`]).
+    pub fn for_clone(node: &Path, task: Uuid) -> io::Result<Self> {
+        Self::named(node, format!("{task}.{}", Uuid::new_v4()))
+    }
+
+    fn named(node: &Path, name: String) -> io::Result<Self> {
         let (seals, _gate) = open_seals(node)?;
-        Self::at(seals.join(Uuid::new_v4().to_string()))
+        Self::at(seals.join(name))
     }
 
     /// Creates an empty seal at `dir` in the place of what an earlier start left there. No run may be able to write
@@ -179,14 +196,20 @@ fn open_seals(node: &Path) -> io::Result<(PathBuf, UnlockOnDrop)> {
 
 /// Removes the seals a crash left in the folder `node` of the node. One that a live process uses stays.
 pub fn sweep(node: &Path) -> io::Result<()> {
+    let remove = |dir: &Path| -> io::Result<()> {
+        // A live seal can go at any time.
+        if let Some(in_use) = present(File::open(dir))?
+            && crate::try_lock(&in_use)?
+        {
+            present(fs::remove_dir_all(dir))?;
+        }
+        Ok(())
+    };
     let (seals, _gate) = open_seals(node)?;
     for seal in fs::read_dir(&seals)? {
         let dir = seal?.path();
-        // A live seal can go at any time.
-        if let Some(in_use) = present(File::open(&dir))?
-            && crate::try_lock(&in_use)?
-        {
-            present(fs::remove_dir_all(&dir))?;
+        if let Err(error) = remove(&dir) {
+            eprintln!("lina-node: could not remove {}: {error}", dir.display());
         }
     }
     Ok(())
@@ -414,7 +437,6 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::thread;
 
     use super::*;
     use crate::test_support::{TempDir, git, git_init, write};
@@ -504,6 +526,17 @@ mod tests {
         assert_eq!(fs::metadata(&seals).unwrap().permissions().mode() & 0o777, 0o700);
         drop(live);
         assert!(held().is_empty());
+    }
+
+    #[test]
+    fn a_sweep_goes_on_past_what_it_cannot_remove() {
+        let temp = TempDir::new("seal-odd");
+        let seals = temp.path().join(SEALS);
+        for left in 0..20 { fs::create_dir_all(seals.join(left.to_string())).unwrap(); }
+        write(&seals.join("file"), "no seal");
+        sweep(temp.path()).unwrap();
+        let left: Vec<_> = fs::read_dir(&seals).unwrap().map(|seal| seal.unwrap().file_name()).collect();
+        assert_eq!(left, ["file"]);
     }
 
     #[test]

@@ -5,12 +5,15 @@ use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use lina_core::large_files::Sha256;
+use uuid::Uuid;
 
 use crate::folder::{Dir, LOG};
+use crate::seal::SEALS;
 
 mod reservation;
 pub(super) use reservation::{Budget, Lease, Workspace};
@@ -98,10 +101,35 @@ pub(super) fn size(path: &Path) -> io::Result<u64> {
     }
 }
 
+/// What the clones that git still makes in the node's folder take there, for one task or for all. A clone on another
+/// file system than `tasks` takes nothing of what is counted here; the checkout watches that disk itself.
+fn clones(folder: &Path, task: Option<&str>) -> io::Result<u64> {
+    let seals = folder.join(SEALS);
+    let Some(found) = present(fs::metadata(&seals))? else {
+        return Ok(0);
+    };
+    if found.dev() != fs::metadata(folder.join("tasks"))?.dev() {
+        return Ok(0);
+    }
+    entries(&seals)?
+        .iter()
+        .filter(|seal| {
+            let name = seal.file_name().and_then(OsStr::to_str);
+            name.and_then(|name| name.split_once('.'))
+                .is_some_and(|(of, _)| task.is_none_or(|task| task == of))
+        })
+        .try_fold(0, |sum, seal| Ok(sum + size(seal)?))
+}
+
+/// The size of a task's folder with the clone that is still made for it.
+pub(super) fn task_size(folder: &Path, task: Uuid) -> io::Result<u64> {
+    let task = task.to_string();
+    Ok(size(&folder.join("tasks").join(&task))? + clones(folder, Some(&task))?)
+}
+
 /// Only allocated blocks can reduce a physical reservation. In particular
 /// sparse output must not unlock space for another run.
 pub(super) fn allocated(path: &Path) -> io::Result<u64> {
-    use std::os::unix::fs::MetadataExt;
     let mut links = HashSet::new();
     let mut stack = vec![path.to_owned()];
     let mut bytes = 0u64;
@@ -227,7 +255,7 @@ pub(super) fn sweep_usage(
         }
     }
     pinned(folder, &mut kept)?;
-    let used = size(&tasks)? + size(&files)?;
+    let used = size(&tasks)? + size(&files)? + clones(folder, None)?;
     let limit = budget(used);
     let over = |used: u64| used > limit;
     let used = drop_files(&files, &kept, partials, used, over)?;
@@ -301,8 +329,6 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::thread;
-
-    use uuid::Uuid;
 
     use super::*;
     use crate::folder::Folder;
