@@ -633,6 +633,54 @@ final class CaptureTextTests: XCTestCase {
         XCTAssertEqual(typedTitles(rig), [.known("Bob, Carol")])
     }
 
+    func testATitleThatFollowsTheTextAfterAClickSplitsTheBurstOnce() throws {
+        let field = FakeField(1)
+        let rig = try CaptureRig(home: makeTempDir(), field: field) { $0.rename(field, "Untitled") }
+        rig.tap.post(.leftMouseDown); rig.settle()
+        for (index, character) in "on my way".enumerated() {
+            rig.elapse(0.05)
+            rig.type(String(character), in: field)
+            rig.rename(field, String("on my way".prefix(index + 1)))
+        }
+        rig.advance(0.6)
+        rig.key(field, "", isReturn: true)
+        // Only the letter that may belong to the document before the click is missing.
+        XCTAssertEqual(rig.texts, ["n my way"])
+        XCTAssertEqual(typedTitles(rig), [.known("o")])
+        XCTAssertEqual(rig.service.status()["dropped"], .object(["text_unverified": .number(1)]))
+    }
+
+    func testLateLettersInAWindowNamedAfterItsTextDoNotHideADeletion() throws {
+        let field = FakeField(1)
+        let rig = try CaptureRig(home: makeTempDir(), field: field) { $0.rename(field, "Untitled") }
+        rig.tap.post(.leftMouseDown); rig.settle()
+        // A message, then another one that Option-Delete erases before Return. The app shows each key 0.3 s
+        // late, and after the click the title of the new document before its text.
+        let textFrom = 0.63
+        let keys: [(at: Double, shows: String, isReturn: Bool)] = [
+            (0.08, "o", false), (0.22, "on", false), (0.55, "onm", false), (0.79, "onmy", false), (1.07, "onmyw", false),
+            (1.21, "onmywa", false), (1.31, "onmyway", false), (1.46, "", true),
+            (3.38, "h", false), (3.58, "hu", false), (3.79, "hun", false), (4.03, "", false), (4.28, "", true),
+        ]
+        var steps: [(at: Double, run: () -> Void)] = stride(from: 0.11, to: 8, by: 0.5).map { ($0, { rig.tick() }) }
+        steps.append((textFrom, { rig.set(field, "on") }))
+        for key in keys {
+            steps.append((key.at, { rig.tap.post(.keyDown, isReturn: key.isReturn); rig.settle() }))
+            steps.append((key.at + 0.3, {
+                rig.rename(field, key.shows.isEmpty ? "Untitled" : key.shows)
+                if key.at + 0.3 > textFrom { rig.set(field, key.shows) }
+            }))
+        }
+        var time = 0.0
+        for step in steps.sorted(by: { $0.at < $1.at }) {
+            rig.elapse(step.at - time)
+            time = step.at
+            step.run()
+        }
+        XCTAssertEqual(rig.texts, ["onmyway"])
+        XCTAssertEqual(typedTitles(rig), [.known("on")])
+    }
+
     func testAPauseDoesNotEndTheBurstRightAfterAShortcutOrClick() throws {
         for (erases, texts) in [(true, []), (false, ["hunter2"])] {
             for wait in [1.7, 1.95] {

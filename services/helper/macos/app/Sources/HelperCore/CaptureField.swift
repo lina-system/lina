@@ -92,7 +92,19 @@ extension CaptureTitle {
     /// loses words, as by "Edited", does not, nor does one whose new words come from the text's first
     /// line, as a mail's subject. A count in brackets is no word.
     func isAnotherDocument(after last: CaptureTitle, text: String) -> Bool {
-        guard case .known(let title) = self, case .known(let old) = last else { return false }
+        guard let change = change(after: last, text: text) else { return false }
+        return change.loses && !change.gainsOnlyText
+    }
+
+    /// Whether this title only goes along with `text` after `last`: its new words come from the first line,
+    /// or no word changed, as after a space. One that only loses words may name another document.
+    func follows(_ text: String, after last: CaptureTitle) -> Bool {
+        guard let change = change(after: last, text: text) else { return false }
+        return change.gainsOnlyText && (change.gains || !change.loses)
+    }
+
+    private func change(after last: CaptureTitle, text: String) -> (gains: Bool, loses: Bool, gainsOnlyText: Bool)? {
+        guard case .known(let title) = self, case .known(let old) = last else { return nil }
         func words(_ line: some StringProtocol) -> Set<String> {
             Set(line.lowercased().split(whereSeparator: \.isWhitespace)
                 .filter { $0.range(of: #"^\([0-9]+\)$"#, options: .regularExpression) == nil }
@@ -101,9 +113,9 @@ extension CaptureTitle {
         let gained = words(title).subtracting(words(old)), lost = words(old).subtracting(words(title))
         let typed = words(text.split(whereSeparator: \.isNewline).first ?? "")
         // The app may cut the title inside a word, or be a few letters behind.
-        return !lost.isEmpty && !gained.allSatisfy { word in
+        return (!gained.isEmpty, !lost.isEmpty, gained.allSatisfy { word in
             typed.contains(word) || (word.count > 1 && typed.contains { $0.hasPrefix(word) })
-        }
+        })
     }
 }
 

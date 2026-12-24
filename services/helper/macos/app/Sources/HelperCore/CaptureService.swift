@@ -73,14 +73,15 @@ public final class CaptureService: @unchecked Sendable {
             /// A shortcut or click. Until the next letter, no change of the field was typed. `isBehind` when
             /// input before it was still in doubt, which one more shortcut or click does not settle.
             case other(Date, isBehind: Bool)
-            /// The same with a letter after it. The letter was typed, but nobody knows into what.
-            case typedAfter(Date)
+            /// The same with a letter after it. The letter was typed, but nobody knows into what. `isSplit`
+            /// when a new title has ended the burst since.
+            case typedAfter(Date, isSplit: Bool)
             /// Keys that were given up before the field had answered them.
             case skipped(Date)
             var since: Date? {
                 switch self {
                 case .none: return nil
-                case .other(let at, _), .typedAfter(let at), .skipped(let at): return at
+                case .other(let at, _), .typedAfter(let at, _), .skipped(let at): return at
                 }
             }
         }
@@ -128,7 +129,7 @@ public final class CaptureService: @unchecked Sendable {
             guard isUnsettled, let since = [doubt.since, keys.last?.at].compactMap({ $0 }).max() else { return .none }
             switch doubt {
             case .other: return .other(since, isBehind: mayBeErasing)
-            case .typedAfter: return .typedAfter(since)
+            case .typedAfter(_, let isSplit): return .typedAfter(since, isSplit: isSplit)
             case .none, .skipped: return .skipped(since)
             }
         }
@@ -421,10 +422,13 @@ public final class CaptureService: @unchecked Sendable {
     /// Whether a new title over the same text ends the burst. It may not cut a number in two, which the
     /// mask could not recognize then, nor cut again and again. With input in doubt the burst is dropped
     /// and not cut, so neither counts then. A letter typed since a shortcut or click may belong to
-    /// either document, whatever the title says and whatever shortcut or click came after it.
+    /// either document, whatever the title says and whatever shortcut or click came after it. Once a
+    /// title has split the two, one that only follows the text does not: in a window named after its
+    /// text each split would give up keys, whose late letters then pass for the answer to newer keys.
     private func splits(_ title: CaptureTitle, _ current: Live, _ content: FieldContent) -> Bool {
         guard title != current.title else { return false }
         switch current.doubt {
+        case .typedAfter(_, isSplit: true): return !title.follows(content.value, after: current.shown)
         case .typedAfter, .other(_, isBehind: true): return true
         default: break
         }
@@ -468,6 +472,7 @@ public final class CaptureService: @unchecked Sendable {
                     dropLive()
                     attachField()
                     live?.doubt = current.doubtWithoutKeys
+                    if case .typedAfter(let since, _) = live?.doubt { live?.doubt = .typedAfter(since, isSplit: true) }
                     return false
                 }
             }
@@ -600,7 +605,7 @@ public final class CaptureService: @unchecked Sendable {
         if isOther || current.returned { syncField() } else { followTitle() }
         guard live?.source.id == field else { return }
         // The letter is typed, but the shortcut or click may still show, and use up this key.
-        if case .other(let since, _) = live?.doubt { live?.doubt = .typedAfter(since) }
+        if case .other(let since, _) = live?.doubt { live?.doubt = .typedAfter(since, isSplit: false) }
         live?.press(isReturn: false, at: at)
     }
 
