@@ -2,13 +2,14 @@
 // staging folder. `Runs` holds them by id. Calls of one run are served one at a time, in arrival order.
 import * as fs from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { BrowserContext, Download as PageDownload, Frame, Locator, Page, Request, Route } from "playwright-core";
+import type { Browser, BrowserContext, Download as PageDownload, Frame, Locator, Page, Request, Route } from "playwright-core";
 import { scan } from "./contain.ts";
 import { Desktop, type LaunchDesktop } from "./desktop.ts";
 import { type GatedBrowser, refusal } from "./egress.ts";
 import { type Download, downloadsDir, listDownloads, profileDir, resolveUploads, safeName, uploadsDir } from "./files.ts";
 import { type Ask, clickFollows, DOWNLOAD_WINDOW_MS, focusIn, hitAt, oauthAuthorize, typingInto } from "./guard.ts";
 import { request } from "./http.ts";
+import { type Leased, LeaseRules, runId } from "./lease.ts";
 import { type Call, firstLineOf, isDesktopInput, type Observation, parseCall, type Result, type Start, type Target, ToolError } from "./protocol.ts";
 import { Refs } from "./refs.ts";
 import { Secrets } from "./secrets.ts";
@@ -79,7 +80,8 @@ export class Run {
   readonly start: Start;
   steps = 0;
   readonly observations: Observation[] = [];
-  readonly #browser: GatedBrowser;
+  /** The one a signed-in run holds opens no further profile. */
+  readonly #browser: Browser | GatedBrowser;
   /** The run's profiles by name. Each is its own browser context, so no cookie crosses between them. */
   readonly #profiles = new Map<string, Profile>();
   #profile = DEFAULT_PROFILE;
@@ -93,7 +95,12 @@ export class Run {
   readonly #redirects = new WeakMap<Request, Redirect>();
   #followCount = 0;
   readonly #tabs = new Map<string, Tab>();
-  readonly #refs = new Refs();
+  readonly #refs: Refs;
+  /** What the lease of a signed-in run allows. Such a run has the one profile of its lease and opens no other. */
+  readonly #rules: LeaseRules | undefined;
+  /** Starts the run's tab ids and refs: `g<generation>` in a signed-in run. */
+  readonly #prefix: string;
+  readonly #visited: (address: string) => void;
   readonly #snapshots = new Map<string, string[]>();
   readonly #saving: Promise<Error | null>[] = [];
   /** What happened outside a call since the last call ended: dismissed dialogs, blocked navigations, refused
@@ -111,13 +118,32 @@ export class Run {
   #ending = false;
   #released: Promise<void> | null = null;
 
-  private constructor(id: string, start: Start, browser: GatedBrowser, context: BrowserContext, launch?: LaunchDesktop) {
+  private constructor(id: string, start: Start, browser: Browser | GatedBrowser, context: BrowserContext, launch?: LaunchDesktop, rules?: LeaseRules, visited?: (address: string) => void) {
     this.id = id;
     this.#desktop = new Desktop(start, launch);
     this.start = start;
     this.#browser = browser;
-    this.#profiles.set(DEFAULT_PROFILE, { context, persistent: false });
+    this.#profiles.set(DEFAULT_PROFILE, { context, persistent: rules !== undefined });
+    this.#rules = rules;
+    this.#prefix = rules ? `g${rules.lease.profile_generation}` : "";
+    this.#refs = new Refs(this.#prefix);
+    this.#visited = visited ?? (() => {});
     this.#noteRefusals(context);
+  }
+
+  /** A signed-in run on the profile of its lease. `visited` hears each page a tab goes to. */
+  static async leased(leased: Leased, context: BrowserContext, visited: (address: string) => void): Promise<Run> {
+    const browser = context.browser();
+    if (!browser) throw new Error("the profile's context has no browser");
+    const site = leased.lease.sites[0]!;
+    const start: Start = { url: site, origins: { a: site, b: site }, control: "", runDir: leased.run_dir };
+    await fs.mkdir(downloadsDir(start.runDir), { recursive: true });
+    await fs.mkdir(uploadsDir(start.runDir), { recursive: true });
+    context.setDefaultTimeout(LOCATE_TIMEOUT_MS);
+    // The blank page Chromium starts with is no tab of this run. It stays open, because Chromium may exit with its last
+    // page.
+    for (const page of context.pages().slice(1)) await page.close();
+    return new Run(runId(leased.lease), start, browser, context, undefined, new LeaseRules(leased.lease), visited);
   }
 
   static async create(id: string, start: Start, browser: GatedBrowser, launch?: LaunchDesktop): Promise<Run> {
@@ -129,6 +155,7 @@ export class Run {
   }
 
   async #newProfile(name: string, persistent: boolean): Promise<Profile> {
+    if (!("openProfile" in this.#browser)) throw new ToolError("this run has the browser profile of its account and opens no other");
     const context = persistent
       ? await this.#browser.openProfile(await profileDir(this.start.runDir, name))
       : await this.#browser.newContext({ acceptDownloads: true });
@@ -203,6 +230,7 @@ export class Run {
     this.steps++;
     try {
       if (parsed instanceof ToolError) throw parsed;
+      this.#rules?.check();
       this.#acted();
       const result = await this.#dispatch(parsed, epoch);
       if (parsed.action !== "hand_off") this.#acted();
@@ -262,14 +290,16 @@ export class Run {
     });
   }
 
-  /** Drops everything the run left, kept tabs included, after the calls already accepted. Concurrent releases
+  /** Drops everything the run left, kept tabs included, after the calls already accepted. A signed-in run ends at once:
+   * its agent is gone, so no call it left goes on, and none keeps the profile from being saved. Concurrent releases
    * wait for the same close. */
   release(): Promise<void> {
     this.#ending = true;
-    this.#released ??= this.#enqueue(async () => {
+    const close = async () => {
       await this.#desktop.close();
       await Promise.all([...this.#profiles.values()].map((profile) => profile.context.close()));
-    });
+    };
+    this.#released ??= this.#rules ? close() : this.#enqueue(close);
     return this.#released;
   }
 
@@ -305,7 +335,7 @@ export class Run {
   /** A new tab. One the agent opens counts as acted on from the start, and a popup takes over its opener's state. */
   #adopt(page: Page, origin: Tab["origin"], profile: string, opener?: Tab): Tab {
     const tab: Tab = {
-      id: `t${this.#nextTab++}`, page, origin, keep: false, profile, vault: opener?.vault ?? "none", actedAt: opener?.actedAt ?? Date.now(),
+      id: `${this.#prefix}t${this.#nextTab++}`, page, origin, keep: false, profile, vault: opener?.vault ?? "none", actedAt: opener?.actedAt ?? Date.now(),
     };
     this.#tabs.set(tab.id, tab);
     page.on("download", (download) => this.#saving.push(this.#download(tab, download)));
@@ -320,7 +350,13 @@ export class Run {
     page.on("websocket", (socket) =>
       socket.on("socketerror", (error) => this.#note(refusal(error, "WebSocket", tab.vault === "none" ? socket.url() : null))),
     );
-    page.on("framenavigated", () => this.#newDocument(tab.id));
+    page.on("framenavigated", (frame) => {
+      this.#newDocument(tab.id);
+      if (frame === page.mainFrame() && tab.vault !== "protected") this.#visited(page.url());
+    });
+    page.on("response", (response) => {
+      if (this.#rules && response.request().isNavigationRequest() && frameOf(response.request()) === page.mainFrame()) this.#rules.answered(response.url(), response.status());
+    });
     page.on("framedetached", () => this.#newDocument(tab.id));
     page.on("popup", (popup) => this.#adopt(popup, "popup", profile, tab));
     page.on("close", () => {
@@ -383,6 +419,7 @@ export class Run {
   /** Asks the person through the run's LINA services. The request names the tab, its origin and profile, so an
    * approval covers this one action only. */
   async #ask(tab: Tab | undefined, ask: Ask): Promise<boolean> {
+    this.#needsServices(`ask the person to approve: ${ask.act}`);
     const response = await fetch(`${this.start.control}/approval`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -396,6 +433,12 @@ export class Run {
     const body = (await response.json()) as { granted?: boolean; error?: string };
     if (!response.ok || typeof body.granted !== "boolean") throw new ToolError(body.error ?? `the approval answered ${response.status}`);
     return body.granted;
+  }
+
+  /** A signed-in run has no LINA services until the sign-in and the hand-over of a run bring them, so what needs the
+   * person is not done. */
+  #needsServices(what: string): void {
+    if (this.start.control === "") throw new ToolError(`this run cannot ${what}; nothing was done. Stop here and say in the result what is needed`);
   }
 
   /** Goes on only when the person approves; a denial ends the call with nothing done. */
@@ -452,6 +495,7 @@ export class Run {
       case "hand_off":
         return this.#handOff(call.reason);
       case "open": {
+        this.#rules?.visit(call.url);
         await this.#confirm(undefined, oauthAuthorize(call.url));
         const tab = await this.#open(call.url);
         if (!call.background || this.#active === null) this.#active = tab.id;
@@ -459,6 +503,7 @@ export class Run {
       }
       case "goto": {
         const tab = this.#tab();
+        this.#rules?.visit(call.url);
         await this.#confirm(tab, oauthAuthorize(call.url));
         await this.#navigate(tab.page, call.url);
         await settle(tab.page);
@@ -574,8 +619,10 @@ export class Run {
         return { kind: "result", text: JSON.stringify(files), value: files };
       }
       case "request": {
+        this.#rules?.visit(call.url);
         const context = this.#profiles.get(this.#profile)!.context;
         const response = await request(context.request, () => context.cookies(), call);
+        this.#rules?.answered(response.url, response.status);
         return { kind: "result", text: JSON.stringify(response), value: response };
       }
     }
@@ -584,6 +631,7 @@ export class Run {
   /** Hands the desktop and the active tab to the person through the control server and waits for them to give both
    * back. The result carries the desktop's tree as it is now, so the agent can act without another read. */
   async #handOff(reason: string): Promise<Result> {
+    this.#needsServices("hand the page to the person");
     const tab = this.#active ? this.#tabs.get(this.#active) : undefined;
     // The person holds the tab from now on; only a returned hand-over gives it back.
     if (tab) this.#held.add(tab.id);
@@ -626,6 +674,7 @@ export class Run {
    * carries a secret are blocked from then on. After the form is gone, fields that still hold a secret are emptied
    * and the page is scanned: the tab is released only when no vault value is left on it. */
   async #signIn(name: string): Promise<Result> {
+    this.#needsServices("sign in");
     const tab = this.#tab();
     tab.vault = "protected";
     const response = await fetch(`${this.start.control}/vault/${encodeURIComponent(name)}`);
@@ -805,15 +854,22 @@ export class RunExists extends Error {
   }
 }
 
+export class LeasedOnly extends Error {
+  constructor() {
+    super("this host serves the one signed-in run its node started it for");
+  }
+}
+
 export class Runs {
   readonly #runs = new Map<string, Run>();
   /** Creations in flight by id: taken before the first await, so two creates of one id cannot both start, and a
    * release that arrives meanwhile waits for the run to exist and then closes it. */
   readonly #creating = new Map<string, Promise<Run>>();
-  readonly #browser: GatedBrowser;
+  readonly #browser: GatedBrowser | undefined;
   readonly #launch: LaunchDesktop | undefined;
 
-  constructor(browser: GatedBrowser, launch?: LaunchDesktop) {
+  /** Without a browser the host makes no runs: it serves only the signed-in one it was started for. */
+  constructor(browser?: GatedBrowser, launch?: LaunchDesktop) {
     this.#browser = browser;
     this.#launch = launch;
   }
@@ -822,9 +878,21 @@ export class Runs {
     return this.#runs.get(id);
   }
 
+  /** Whether callers of the API make and release runs. The node alone ends a signed-in one, so no request that a run
+   * sends can free its profile early. */
+  mayRelease(): void {
+    if (!this.#browser) throw new LeasedOnly();
+  }
+
+  /** Serves the one signed-in run the node started this host for. */
+  serve(run: Run): void {
+    this.#runs.set(run.id, run);
+  }
+
   async create(id: string, start: Start): Promise<Run> {
+    this.mayRelease();
     if (this.#runs.has(id) || this.#creating.has(id)) throw new RunExists(id);
-    const creating = Run.create(id, start, this.#browser, this.#launch)
+    const creating = Run.create(id, start, this.#browser!, this.#launch)
       .then((run) => {
         this.#runs.set(id, run);
         return run;

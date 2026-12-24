@@ -31,6 +31,8 @@ pub(crate) fn no_node() -> &'static str {
         let pin = super::run::pin_allows_claim("r", "t", "able.node_id");
         let write =
             crate::permissions::write_grant::allows_claim_sql("t.task_id", "able.node_id", "r");
+        // A profile in use is a wait, which the run's line says; only a node that is not there is "no node".
+        let browser = super::browser_profiles::placed_sql("t", "able.node_id", "able.facts");
         format!(
             "r.state = 'queued'
             AND NOT EXISTS (
@@ -41,7 +43,8 @@ pub(crate) fn no_node() -> &'static str {
                   AND (r.started_runtime IS NOT NULL OR {takes})
                   AND {fit}
                   AND {pin}
-                  AND {write})",
+                  AND {write}
+                  AND {browser})",
             offers = crate::nodes::ACTIVE_OFFERS
         )
     });
@@ -332,6 +335,7 @@ fn goal_progress() -> String {
 fn filled(sql: &str) -> String {
     sql.replace("NO_NODE_PREDICATE", no_node())
         .replace("RUN_LINE", super::activity::RUN_LINE)
+        .replace("REMOVED_NODES", crate::nodes::REMOVED)
         .replace("MID_STATE", super::stall::MID_STATE)
         .replace("GOAL_PROGRESS", &goal_progress())
         .replace("NODE_CONTACTS", crate::nodes::NODE_CONTACTS)

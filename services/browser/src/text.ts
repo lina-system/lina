@@ -9,7 +9,7 @@ const INTERACTIVE = new Set([
   "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "slider", "spinbutton", "switch", "treeitem",
 ]);
 
-export const isRef = (value: string) => /^(f\d+)?e\d+$/.test(value);
+export const isRef = (value: string) => /^(g\d+)?(f\d+)?e\d+$/.test(value);
 
 const roleOf = (line: string) => /^\s*- ([a-z]+)/.exec(line)?.[1] ?? "";
 

@@ -37,6 +37,7 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 use uuid::Uuid;
 
 use crate::answers::{self, Answers};
+use crate::browser;
 use crate::build_cache::{BuildCacheConfig, PreparedBuildCache};
 use crate::fetch::FetchServer;
 use crate::folder::{Checkout, Folder, LOG, SetUp, note, written};
@@ -883,6 +884,7 @@ struct RunDirs<'a> {
     container: Option<&'a ContainerConfig>,
     mac_account: Option<&'a MacAccountConfig>,
     build_cache: Option<&'a BuildCacheConfig>,
+    browser: Option<&'a mut browser::Host>,
 }
 
 impl RunDirs<'_> {
@@ -1865,6 +1867,7 @@ pub struct Ties<'a> {
     pub container: Option<&'a ContainerConfig>,
     pub mac_account: Option<&'a MacAccountConfig>,
     pub build_cache: Option<&'a BuildCacheConfig>,
+    pub browser_host: Option<&'a Path>,
 }
 
 pub async fn drive(
@@ -2132,6 +2135,41 @@ pub async fn drive(
         )
         .await;
     }
+    let mut browser = None;
+    if let Some(lease) = &given.browser {
+        let starting = async {
+            let program = ties
+                .browser_host
+                .ok_or_else(|| io::Error::other("this node has no browser host"))?;
+            let files = run_temp.tmp.join("browser");
+            browser::Host::start(program, &node_root, lease, &files, outbound_gate.host_env()).await
+        };
+        let started = tokio::select! {
+            biased;
+            _ = &mut *stop => {
+                mark_phase(ResourcePhase::Reclaiming);
+                return None;
+            }
+            started = starting => started,
+        };
+        match started {
+            Ok(host) => browser = Some(host),
+            Err(error) => {
+                let line = format!("could not start the run's browser: {error}");
+                note(&folder.log, &line);
+                mark_phase(ResourcePhase::Reclaiming);
+                return prepare(
+                    stop,
+                    false,
+                    Report {
+                        line: Some(line),
+                        ..failed(Cause::Exit)
+                    },
+                )
+                .await;
+            }
+        }
+    }
     // The port is given back when this drive returns, after the tool's group is gone and the report is made.
     let brief = given
         .worker
@@ -2193,6 +2231,7 @@ pub async fn drive(
                 container,
                 mac_account,
                 build_cache,
+                browser: browser.as_mut(),
             },
             &mut given,
             tool,
@@ -2250,6 +2289,9 @@ pub async fn drive(
             None => watching.await,
         }
     };
+    if let Some(host) = browser {
+        host.close(browser::SAVE_LIMIT).await;
+    }
     mark_phase(ResourcePhase::Reclaiming);
     let (mut report, updates) = watched?;
     let mut files = Vec::new();

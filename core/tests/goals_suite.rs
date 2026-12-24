@@ -46,6 +46,8 @@ mod acts;
 mod board;
 #[path = "goals_suite/branch.rs"]
 mod branch;
+#[path = "goals_suite/browser_profiles.rs"]
+mod browser_profiles;
 #[path = "goals_suite/cors.rs"]
 mod cors;
 #[path = "goals_suite/day_start.rs"]
@@ -249,6 +251,7 @@ mod helpers {
             hostname: String::new(),
             os_only: false,
             beside_server: false,
+            browser: false,
         }
     }
     pub async fn open_goal(s: &Store, agent: &str, title: &str, area: Option<&str>) -> GoalId {

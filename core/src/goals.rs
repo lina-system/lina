@@ -40,6 +40,7 @@ pub mod assign;
 pub(crate) mod attempts;
 mod board;
 pub(crate) mod branch;
+pub mod browser_profiles;
 pub(crate) mod cards;
 pub mod check;
 pub mod contract;

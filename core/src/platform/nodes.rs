@@ -143,6 +143,9 @@ pub struct Facts {
     /// When true, the node runs on the machine that hosts the LINA server and watches the person's activity there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub beside_server: bool,
+    /// The node has a browser host and can hold signed-in browser profiles (lina#168).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser: bool,
 }
 
 fn one_slot() -> u32 {
@@ -1299,6 +1302,13 @@ pub(crate) async fn takes_runs(
     let sql = format!("SELECT EXISTS (SELECT FROM {REGISTRY_FACTS} able WHERE node_id = $1)");
     Ok(tx.query_one(&sql, &[&machine.0]).await?.get(0))
 }
+
+/// Registry projection for placing a signed-in browser profile: the joined nodes that have a browser host.
+pub(crate) const BROWSER_HOSTS: &str = "(SELECT node_id, name, seen_at FROM public.nodes
+    WHERE removed_at IS NULL AND token_sha256 IS NOT NULL AND (facts->>'browser')::boolean)";
+
+/// Registry projection for telling what went with a removed node.
+pub(crate) const REMOVED: &str = "(SELECT node_id FROM public.nodes WHERE removed_at IS NOT NULL)";
 
 /// Registry projection for naming any node, including removed ones.
 pub(crate) const NODE_NAMES: &str = "(SELECT node_id, name FROM public.nodes)";
