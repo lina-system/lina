@@ -178,7 +178,7 @@ final class ScreenActionTests: XCTestCase {
         let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
         f.onPicture = { started.signal(); release.wait(); throw HelperError(.timeout, "released") }
         // It hangs before the capture, so the test takes no picture.
-        let screenshot = ScreenshotAction.make(outbox: Outbox(home: NSTemporaryDirectory())) { started.signal(); release.wait(); return [:] }
+        let screenshot = ScreenshotAction.make(outbox: Outbox(home: NSTemporaryDirectory()), apps: .system) { started.signal(); release.wait(); return [:] }
         let policy = parsePolicy(#"{"actions":{"screen.text":{},"screenshot":{}}}"#)
         for request in [Request(action: "screen.text", args: f.approved), Request(action: "screenshot")] {
             let dispatcher = ActionDispatcher(actions: ["screen.text": f.actions.text, "screenshot": screenshot, "status": Action { _ in [:] }])
