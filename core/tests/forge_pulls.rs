@@ -1305,7 +1305,7 @@ async fn a_task_keeps_one_issue_number_through_a_race_a_second_branch_a_restart_
     );
     let base = core.agents.strip_suffix("/agents").unwrap().to_owned();
     let post = async |from: &str, body: Value| {
-        let sent = reqwest::Client::new()
+        let sent = lina_core::http_client::new()
             .post(format!("{base}/goals/items/{}/forge-issue", task.0))
             .header("x-lina-token", TOKEN)
             .header("x-forwarded-for", from)
