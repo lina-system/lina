@@ -288,12 +288,8 @@ impl Kept {
         self.idle().await;
     }
 
+    /// Waits until the core has no transaction open.
     async fn idle(&self) {
-        self.open(0).await;
-    }
-
-    /// Waits until the core has so many transactions open.
-    async fn open(&self, count: i64) {
         let c = &self.c;
         wait_until("the core's transactions never ended", async || {
             let open: i64 = c
@@ -303,7 +299,7 @@ impl Kept {
                     &[],
                 )
                 .await;
-            (open == count).then_some(())
+            (open == 0).then_some(())
         })
         .await;
     }
@@ -1054,17 +1050,20 @@ async fn a_yes_that_waits_for_the_turn_lets_no_call_of_a_removed_server_run() {
     yes.batch_execute("ROLLBACK").await.unwrap();
     kept.blocked(&["relation", "relation"]).await;
     c.owner.batch_execute("ROLLBACK").await.unwrap();
-    // That was the last read of the answer, so only the message has a transaction open once the answer is ready.
-    kept.open(1).await;
-    let waits: Vec<bool> = c
-        .col(
-            "SELECT starts_with(query, 'INSERT INTO talk.messages') AND wait_event = 'relation'
-             FROM pg_stat_activity
-             WHERE datname = current_database() AND usename = 'lina_app' AND xact_start IS NOT NULL",
-            &[],
-        )
-        .await;
-    assert_eq!(waits, [true], "the message is being stored");
+    // That was the last read of the answer, so only the message has a transaction open once the answer is ready. The
+    // core's periodic work opens short ones too, so one query asks for the whole state.
+    wait_until("the message is not the only one being stored", async || {
+        let waits: Vec<bool> = c
+            .col(
+                "SELECT starts_with(query, 'INSERT INTO talk.messages') AND wait_event = 'relation'
+                 FROM pg_stat_activity
+                 WHERE datname = current_database() AND usename = 'lina_app' AND xact_start IS NOT NULL",
+                &[],
+            )
+            .await;
+        (waits == [true]).then_some(())
+    })
+    .await;
     // The ask that opened the card has its verdict from before.
     assert!(
         c.of("verdict").iter().all(|v| v["id"] != "a1"),
