@@ -227,8 +227,9 @@ export const FILE_WORDS = {
 export const FILE_VERSION_WORD = {
   label: "파일 버전", draft: "초안", final: "최종본", accept: "최종 승인", upload: "새 버전 올리기",
   person: "사람", same: "차이 없음",
-  mine: "내 초안", changed: "새 버전 있음", current: "최신 버전", readAgain: "최신 버전 다시 읽기", download: "최신 파일 받기",
-  restoreFailed: "새 버전이 있어 복원하지 못함", downloadOf: (n: number) => `v${n} 받기`, restoreVersion: (n: number) => `v${n} 복원`, closeCompare: "비교 닫기",
+  edit: "텍스트 편집", mine: "내 초안", draftSize: (lines: number, size: string) => `UTF-8 · ${lines}줄 · ${size}`, changed: "새 버전 있음", current: "최신 버전", readAgain: "최신 버전 다시 읽기", download: "최신 파일 받기",
+  restoreFailed: "새 버전이 있어 복원하지 못함", downloadOf: (n: number) => `v${n} 받기`, restoreVersion: (n: number) => `v${n} 복원`, closeCompare: "비교 닫기", compareCurrent: "현재 버전과 비교", openVersion: (n: number) => `v${n} 열기`,
+  shown: "이 버전", downloadShown: "이 버전 받기",
   added: (n: number) => `추가 ${n}줄`, removed: (n: number) => `삭제 ${n}줄`, signs: { "+": "추가", "-": "삭제" } as const,
   saveOver: "최신 버전 위에 저장", reopen: "새 버전 있음 · 다시 열기 필요", denied: "이 기기에 변경 권한 없음",
 } as const;
@@ -238,9 +239,10 @@ export const REPORT_WORD = {
   version: (n: number) => `v${n}`, currentVersion: (n: number) => `v${n} 현재`, history: "버전 기록",
   olderShown: (n: number) => `이전 버전 v${n}을 보는 중`, newest: "최신 보기", goal: "목표", close: "닫기",
   resize: "보고서 폭 조절", textSize: "글자 크기", sizes: { s: "작게", m: "보통", l: "크게" } as const,
-  missing: "보고서를 찾을 수 없음", failed: "보고서를 읽지 못함", imageOutside: "보고서 밖 그림이라 보이지 않음",
+  missing: "보고서를 찾을 수 없음", failed: "보고서를 읽지 못함", readingTime: (minutes: number) => `읽는 시간 ${minutes}분`, imageOutside: "보고서 밖 그림이라 보이지 않음",
   imageFailed: "그림을 불러오지 못함", imageOpen: (caption: string) => `그림 크게 보기: ${caption}`,
   imagePrev: "이전 그림", imageNext: "다음 그림", imageCount: (n: number, of: number) => `${n} / ${of}`, image: "그림",
+  imageMissing: "그림을 찾을 수 없음", imageSeePrev: "이전 그림 보기", imageSeeNext: "다음 그림 보기", imageTotal: (n: number) => `그림 ${n}장`, workResult: "작업 결과",
   blockBroken: (kind: string) => `${kind} 블록을 그리지 못함`, chart: "차트",
   chartKinds: { bar: "막대", line: "선", donut: "비율", stacked: "비율 막대" },
   diagram: "다이어그램", callout: "알림 상자", fold: "접힌 부분", unknownBlock: (name: string) => `모르는 블록 ${name}`,
@@ -292,7 +294,7 @@ export const VIEW_WORD = { share: "같이 쓰기", agent: "에이전트", allowR
 export const THREAD_WORD = {
   list: "목표 목록", showList: "목표 목록 펼치기", hideList: "목표 목록 접기", expand: "메뉴 펼치기", collapse: "메뉴 접기",
   decision: WORK_GROUP.todo, all: "전체", agents: "전체 에이전트", clear: "필터 해제", filter: "목표만 보기",
-  solo: "관련 작업 보기", unsolo: "관련 작업 닫기", results: "진행 상황과 결과물", earlier: "이전 목표", later: "후속 목표", fold: "접기", unfold: "펼치기", ordinary: "일반 대화",
+  solo: "관련 작업 보기", unsolo: "관련 작업 닫기", related: "연결 보기", results: "진행 상황과 결과물", earlier: "이전 목표", later: "후속 목표", fold: "접기", unfold: "펼치기", ordinary: "일반 대화",
   hidden: (names: readonly string[], count: number) => `${names.join(", ")} 목표 ${count}개 숨김`,
   noGoal: "진행 중인 목표 없음", unavailable: "이 목표에 메시지를 보낼 수 없음",
 };

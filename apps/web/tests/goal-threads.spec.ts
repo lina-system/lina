@@ -224,8 +224,14 @@ test("goal filter, independent menu, solo, private drafts and return", async ({ 
   const open = await related(page, "G1");
   await expect(open).toHaveAccessibleName("릴리스 노트 정리 · 관련 작업 보기");
   await open.click();
-  await expect(open).toHaveAccessibleName("릴리스 노트 정리 · 관련 작업 닫기");
-  await expect(list(page).getByTestId("goal-solo")).toContainText("릴리스 노트 정리");
+  if (phoneViewport(page)) {
+    await expect(page.getByTestId("goal-related")).toContainText("릴리스 노트 정리");
+    await page.getByTestId("page-back").click();
+    await expect(list(page).getByLabel("Pesk 필터 해제")).toHaveAttribute("aria-pressed", "true");
+  } else {
+    await expect(open).toHaveAccessibleName("릴리스 노트 정리 · 관련 작업 닫기");
+    await expect(list(page).getByTestId("goal-solo")).toContainText("릴리스 노트 정리");
+  }
   await goal(page, "G1").click();
   const thread = page.getByTestId("goal-thread");
   await expect(thread).toContainText("깨지는 변경은 맨 위에 올려 주세요.");
@@ -624,18 +630,25 @@ test("holding a goal or Space previews links until release and restores a previo
   await expect(page).toHaveURL(before);
   const other = await related(page, "G2");
   await other.click();
-  await expect(panel.getByTestId("goal-plan").getByRole("list", { name: "계획" })).toBeVisible();
+  const phone = phoneViewport(page), opened = phone ? page.getByTestId("goal-related") : panel;
+  await expect(opened.getByTestId("goal-plan").getByRole("list", { name: "계획" })).toBeVisible();
+  await expect(opened).toContainText("결제 화면 개편");
+  if (phone) {
+    await page.getByTestId("page-back").click();
+    await expect(opened).toHaveCount(0);
+  }
   await row.focus();
-  await expect(panel).toContainText("결제 화면 개편");
   const rowTop = () => row.evaluate(el => el.getBoundingClientRect().top);
   const top = await rowTop();
   await page.keyboard.down("Space");
   await expect.soft(panel).toContainText("릴리스 노트 정리", { timeout: 800 });
   expect(await rowTop()).toBeCloseTo(top, 0);
-  await page.keyboard.up("Space");
-  await expect(panel).toContainText("결제 화면 개편");
-  await expect(other).toHaveAttribute("aria-pressed", "true");
-  expect(await rowTop()).toBeCloseTo(top, 0);
+  if (!phone) {
+    await page.keyboard.up("Space");
+    await expect(panel).toContainText("결제 화면 개편");
+    await expect(other).toHaveAttribute("aria-pressed", "true");
+    expect(await rowTop()).toBeCloseTo(top, 0);
+  }
   // The linked goals take the accent's ink and the others keep theirs: every title and state stays readable.
   await expect(list(page).locator("[data-related]")).not.toHaveCount(0);
   await page.mouse.move(0, 0);
@@ -658,10 +671,62 @@ test("holding a goal or Space previews links until release and restores a previo
   });
   console.log("Related work contrast (each title and state)", contrast);
   expect(Math.min(...contrast)).toBeGreaterThanOrEqual(4.5);
-  await page.keyboard.press("Escape");
+  if (phone) await page.keyboard.up("Space"); else await page.keyboard.press("Escape");
   await expect(panel).toHaveCount(0);
   await row.click();
   await expect(page.getByTestId("goal-thread")).toBeVisible();
   await backToList(page);
   await expect(panel).toHaveCount(0);
+});
+
+test("a phone's connection view has its own address and keeps the list, the goal and the draft", async ({ page }) => {
+  test.skip(!phoneViewport(page), "The wide window keeps the card beside the list");
+  const { width } = page.viewportSize()!, address = /#\/talk\?goal=G1&page=related$/;
+  await page.setViewportSize({ width, height: 320 });
+  await page.goto(`${APP}#/talk/ag-1`);
+  await openList(page);
+  await list(page).getByLabel("Pesk 목표만 보기").click();
+  const main = page.locator(".phone-main"), view = page.getByTestId("goal-related"), back = page.getByTestId("page-back");
+  await main.evaluate(el => { el.scrollTop = 40; });
+  const open = await related(page, "G1"), top = await main.evaluate(el => el.scrollTop);
+  expect(top).toBeGreaterThan(0);
+  await open.click();
+  await expect(page).toHaveURL(address);
+  await expect(view).toContainText("릴리스 노트 정리");
+  await expect(view.locator("summary")).toHaveText("계획");
+  await expect(view.locator("header").getByRole("button")).toHaveCount(1);
+  expect(await back.boundingBox()).toMatchObject({ width: 44, height: 44 });
+  for (const target of await view.locator(".goal-related :is(a, summary)").filter({ visible: true }).all()) expect((await target.boundingBox())!.height, (await target.textContent())!).toBeGreaterThanOrEqual(44);
+  await back.click();
+  await expect(view).toHaveCount(0);
+  await expect(list(page).getByLabel("Pesk 필터 해제")).toHaveAttribute("aria-pressed", "true");
+  expect(await main.evaluate(el => el.scrollTop)).toBe(top);
+
+  await (await related(page, "G1")).click();
+  await page.reload();
+  await expect(page).toHaveURL(address);
+  await expect(view).toContainText("릴리스 노트 정리");
+
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await expect(list(page).getByTestId("goal-solo")).toContainText("릴리스 노트 정리");
+  await expect(view).toHaveCount(0);
+  const field = page.getByRole("textbox", { name: "메시지" });
+  await field.fill("보내지 않은 글");
+  await page.setViewportSize({ width, height: 844 });
+  await expect(view).toContainText("릴리스 노트 정리");
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await expect(list(page).getByTestId("goal-solo")).toContainText("릴리스 노트 정리");
+  await expect(field).toHaveValue("보내지 않은 글");
+
+  // A card opened with its button has no address of its own until the window narrows.
+  await list(page).getByRole("button", { name: "관련 작업 닫기", exact: true }).click();
+  await expect(list(page).getByTestId("goal-solo")).toHaveCount(0);
+  await (await related(page, "G1")).click();
+  await expect(list(page).getByTestId("goal-solo")).toContainText("릴리스 노트 정리");
+
+  await page.setViewportSize({ width, height: 844 });
+  await expect(page).toHaveURL(address);
+  await view.getByRole("link", { name: "진행 상황과 결과물" }).click();
+  await expect(page).toHaveURL(/#\/goals\/G1$/);
+  await expect(page.getByTestId("screen-goal")).toBeVisible();
 });

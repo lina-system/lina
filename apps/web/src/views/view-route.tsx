@@ -10,6 +10,7 @@ import { SEP, VIEW_WORD, W } from "../../../client/src/words";
 import { dateLabel } from "../../../client/src/time";
 import type { DeskTree } from "../../../client/src/api/client";
 import { hiddenSources, sourceFiles, type ViewRead, type ViewSummary } from "../../../client/src/views/view-model";
+import { ToolPin } from "./tool-pins";
 import { ViewScreen, type ViewHost } from "./view";
 
 export const viewHost = (store: Store, agents?: readonly Agent[]): ViewHost => ({
@@ -53,16 +54,68 @@ export function ViewRoute({ id }: { id: string }) {
   return <ViewScreen id={id} io={host} frame={frame} />;
 }
 
-/** Every view the person may know of, from the core's list; `null` while it is read or when it cannot be. */
-export function useViews(): readonly ViewSummary[] | null {
-  const { store } = useApp(), [views, setViews] = useState<readonly ViewSummary[] | null>(null);
-  useEffect(() => { let live = true; void store.source.views().then((r) => live && setViews(r.ok ? r.views : null), () => live && setViews(null)); return () => { live = false; }; }, [store]);
-  return views;
+/** What is known of the core's list. `views` is null while it was never read; `failed` says that the last read did not work. */
+interface ViewListState { readonly views: readonly ViewSummary[] | null; readonly failed: boolean }
+const NOT_READ: ViewListState = { views: null, failed: false };
+/** Live messages come every few seconds, and for this list the core reads every repository, so they renew it at most this often. */
+const LIST_PAUSE_MS = 60_000;
+/** Places that open together, such as the rail and the Desk, share one read. */
+const LIST_FRESH_MS = 3000;
+
+/** One list for every place that shows tools. It is read when a place opens, and forgotten when the last one closes. */
+class ViewListReader {
+  state = NOT_READ;
+  private readonly places = new Set<() => void>();
+  private reading = false;
+  private again = false;
+  private askedAt = 0;
+  private use = 0;
+  private stop = () => {};
+
+  constructor(private readonly store: Store) {}
+
+  watch(changed: () => void): () => void {
+    if (!this.places.size) this.stop = this.store.watchView((urgent) => { if (urgent || Date.now() - this.askedAt >= LIST_PAUSE_MS) void this.read(); });
+    this.places.add(changed);
+    if (!this.reading && (!this.state.views || this.state.failed || Date.now() - this.askedAt >= LIST_FRESH_MS)) void this.read();
+    return () => {
+      this.places.delete(changed);
+      if (this.places.size) return;
+      this.stop();
+      this.use += 1; this.reading = this.again = false; this.state = NOT_READ;
+    };
+  }
+
+  private async read(): Promise<void> {
+    if (this.reading) { this.again = true; return; }
+    const use = this.use;
+    this.reading = true;
+    do {
+      this.again = false; this.askedAt = Date.now();
+      const result = await this.store.source.views().catch(() => null);
+      if (use !== this.use) return;
+      // A read that only failed keeps the last list. A refusal or a core without tools does not.
+      this.state = result?.ok ? { views: result.views, failed: false } : result?.status === 404 ? { views: [], failed: false } : { views: result?.status === 403 ? null : this.state.views, failed: true };
+      for (const changed of this.places) changed();
+    } while (this.again);
+    this.reading = false;
+  }
 }
+
+const readers = new WeakMap<Store, ViewListReader>();
+export function useViewList(): ViewListState {
+  const { store } = useApp(), [, draw] = useState(0);
+  let reader = readers.get(store);
+  if (!reader) readers.set(store, reader = new ViewListReader(store));
+  useEffect(() => reader.watch(() => draw((n) => n + 1)), [reader]);
+  return reader.state;
+}
+/** Every view the person may know of, from the core's list; `null` while it is read or when it cannot be. */
+export const useViews = () => useViewList().views;
 
 export function ViewRows({ views, desk = false }: { views: readonly ViewSummary[]; desk?: boolean }) {
   const { selected } = useApp();
-  return <ul class="rows view-list">{views.map((v) => { const to = href({ name: "view", id: v.id }); return <li key={v.id} class="row"><a href={to} class="desk-row" aria-current={selected === to ? "page" : undefined} onClick={linkClick} data-testid="view-row">{desk && <PanelIcon />}<span class="desk-name">{v.title}</span></a></li>; })}</ul>;
+  return <ul class="rows view-list">{views.map((v) => { const to = href({ name: "view", id: v.id }); return <li key={v.id} class="row"><a href={to} class="desk-row" aria-current={selected === to ? "page" : undefined} onClick={linkClick} data-testid="view-row">{desk && <PanelIcon />}<span class="desk-name">{v.title}</span></a>{desk && <ToolPin view={v} />}</li>; })}</ul>;
 }
 
 /** A goal's views, among its results: the same views the Desk lists, opened by id. */

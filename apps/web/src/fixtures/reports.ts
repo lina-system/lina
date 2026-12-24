@@ -1,6 +1,6 @@
 import type { CoreReport, CoreReportSummary } from "../../../client/src/api/client";
 
-export const REPORT_IDS = { long: "rep_5e1f0a7c2b90", legacy: "rep_0b5d3c6e8a14", broken: "rep_9c2e7f41d6a3", nested: "rep_3a7c0e5f9b21", slow: "rep_6c1e8d3f5a27", negative: "rep_7d4b2e9a1c06" } as const;
+export const REPORT_IDS = { long: "rep_5e1f0a7c2b90", legacy: "rep_0b5d3c6e8a14", broken: "rep_9c2e7f41d6a3", nested: "rep_3a7c0e5f9b21", slow: "rep_6c1e8d3f5a27", negative: "rep_7d4b2e9a1c06", crowded: "rep_2f8d6b0c4e17" } as const;
 export const SLOW_IMAGE_MS = 2500, pageOf = (id: string) => `https://hub.invalid/reports/${id}/page`;
 export interface SceneReport { readonly summary: Omit<CoreReportSummary, "title" | "summary" | "version" | "updatedAt">; readonly versions: { version: number; at: number; title: string; summary: string; body: string }[]; imageRevision?: number; }
 const MIN = 60, HOUR = 3600;
@@ -33,7 +33,7 @@ function longBody(edits: number): string {
     "이번 주 가상 릴리스의 변경을 모아 정리한 중간 보고입니다. 숫자와 이름은 모두 지어낸 것입니다.",
     fence("lina:callout decision 배포 순서를 정해 주세요", "결제 화면 변경을 먼저 내보낼지, 검색 개선과 함께 내보낼지 답이 필요합니다."),
     "# 요약", "변경 **42건**을 묶음 14개로 나눴고, 그중 11개가 검토를 통과했습니다. 나머지 셋은 *시험 결과*를 기다립니다. 묶음마다 한 줄 요약을 붙였고, 아래 표에 모았습니다.",
-    "- 화면 문구: 18건\n- 오류 처리: 9건\n- 문서: 15건", "## 묶음별 변경", "넓은 표는 옆으로 밀어서 봅니다. 휴대폰에서는 행마다 카드로 접힙니다.", WIDE_TABLE,
+    "- 화면 문구: 18건\n- 오류 처리: 9건\n- 문서: 15건", "## 묶음별 변경", "넓은 표는 옆으로 밀어서 봅니다.", WIDE_TABLE,
     "## 화면", '![변경 목록 화면](images/0 "변경 목록 화면: 묶음마다 한 줄 요약")', '![요약 칸](images/1 "요약 칸") ![확인 표](images/2 "확인 표")',
     "보고서 밖 그림은 그리지 않습니다: ![밖의 그림](https://example.invalid/outside.png)", "## 추이",
     chart("line 하루 변경 수", "날짜 | 변경 | 검토", "--- | ---: | ---:", "월 | 4 | 2", "화 | 9 | 5", "수 | 7 | 7", "목 | 12 | 8", "금 | 10 | 11"),
@@ -53,6 +53,9 @@ const NESTED_BODY = ["그림이 블록 안에만 있는 보고서입니다.", fe
 const SLOW_BODY = ["첫째 그림이 늦게 옵니다. 그 전에 셋째 그림을 크게 열어 두면, 첫째가 온 뒤에도 셋째가 그대로 보여야 합니다.", '![첫째](images/0 "첫째 그림, 늦게 옴")', '![둘째](images/1 "둘째 그림") ![셋째](images/2 "셋째 그림")'].join("\n\n");
 const NEGATIVE_BODY = ["비율 차트는 음수를 받지 않고 원문과 이유를 보여 줍니다. 막대와 선 차트는 음수를 그립니다.", chart("share 가상 손익 비율", "항목 | 값", "--- | ---:", "가 | -10", "나 | 20"), chart("stacked 가상 월별 비율", "달 | 가 | 나", "--- | ---: | ---:", "1월 | 3 | 4", "2월 | 5 | −2"), chart("bar 가상 손익", "달 | 손익", "--- | ---:", "1월 | 12", "2월 | -8", "3월 | 5"), chart("line 가상 기온", "날 | 기온", "--- | ---:", "월 | -3", "화 | 1", "수 | -1")].join("\n\n");
 
+const HASH = "a1b2c3d4e5f6".repeat(20);
+const CROWDED_BODY = ["칸 하나에 끊기지 않는 긴 값이 든 작은 표입니다.", tbl("이름 | 값", "--- | ---", [`가상 해시 | ${HASH}`, `가상 코드 | \`${HASH}\``, `가상 글 | ${"가나다라마바사".repeat(20)}`, "가상 설명 | 기본 설정은 `config.toml` 파일에서 읽고 **두 번째 값**은 [가상 안내](https://example.invalid/guide)를 따릅니다"])].join("\n\n");
+
 const singleReport = (id: string, agent: string, at: number, title: string, summary: string, body: string): SceneReport => ({ summary: { private: false, id, agent, item_id: null, createdAt: at }, versions: [{ version: 1, at, title, summary, body }] });
 export function syntheticReports(now: number, agents: readonly string[], options: { item: string }): Record<string, SceneReport> {
   return {
@@ -65,6 +68,10 @@ export function syntheticReports(now: number, agents: readonly string[], options
     [REPORT_IDS.slow]: singleReport(REPORT_IDS.slow, agents[0], now - 20 * MIN, "가상 늦은 그림 예시", "첫째 그림이 늦게 오는 보고서", SLOW_BODY),
     [REPORT_IDS.negative]: singleReport(REPORT_IDS.negative, agents[0], now - 10 * MIN, "가상 음수 차트 예시", "비율 차트의 음수와 막대·선 차트의 음수", NEGATIVE_BODY),
     [REPORT_IDS.broken]: singleReport(REPORT_IDS.broken, agents[1] ?? agents[0], now - HOUR, "가상 블록 오류 예시", "틀린 블록이 어떻게 보이는지", BROKEN_BODY),
+    [REPORT_IDS.crowded]: {
+      summary: { private: false, id: REPORT_IDS.crowded, agent: agents[0], item_id: null, createdAt: now - 5 * HOUR },
+      versions: Array.from({ length: 14 }, (_, i) => ({ version: i + 1, at: now - (5 * HOUR - i * MIN), title: "가상으로 여러 번 고쳐 판이 많고 제목도 막대 한 줄보다 긴 보고서의 예시", summary: "판이 많은 보고서", body: CROWDED_BODY })),
+    },
   };
 }
 

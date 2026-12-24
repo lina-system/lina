@@ -245,7 +245,7 @@ export class Store {
   talkChanged(agents?: readonly string[]): void { if (!agents) this.talkResyncs += 1; else for (const a of agents) this.talks.set(a, (this.talks.get(a) ?? 0) + 1); this.notify(); }
   credentialRefused(): void { this.forget(); this.setDenied(true); }
   credentialTaken(): void { this.setDenied(false); }
-  replaceToken(): void { this.slowReadAt = null; this.credentialTaken(); }
+  replaceToken(): void { this.keptAt = null; this.slowReadAt = null; this.credentialTaken(); }
   private setDenied(denied: boolean): void { if (this.denied === denied) return; if (denied) this.forget(); this.denied = denied; this.notify(); }
   /** A connection that is back before `live` turned down leaves it open, so each one is counted too. */
   setLive(state: LiveState): void {

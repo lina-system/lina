@@ -3,7 +3,7 @@ import { createPortal } from "preact/compat";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { DeskRepo, DeskTree } from "../../../client/src/api/client";
 import { areaKey, DESK_WORD, deskAncestors, deskNodes, deskPlace, folderKey, holdsLabel, kindLabel, previewOf, repoKey, sizeLabel, type DeskNode, type DeskSort, type Preview } from "../../../client/src/model/desk";
-import { readJson, writeJson } from "../../../client/src/data/storage";
+import { readJson, readStorage, writeJson } from "../../../client/src/data/storage";
 import { href, isFrame, linkClick, navigate, parse } from "../router";
 import { dateClock } from "../../../client/src/time";
 import { ReferenceCard } from "../ui/canon/item-actions";
@@ -18,6 +18,8 @@ import { DeskSearch } from "./desk-search";
 import "./desk.css";
 
 const pinsKey = "lina-app:desk-pins";
+const readPins = (): string[] => { const saved = readJson<unknown>("local", pinsKey, []); return Array.isArray(saved) ? saved.filter((key) => typeof key === "string") : []; };
+export const forgetPins = () => writeJson("local", pinsKey, null);
 /** One step of the way to a folder; the group a folder stands in has no key. */
 type Step = { readonly key?: string; readonly name: string };
 type Toggle = (key: string, trail: readonly Step[]) => void;
@@ -133,11 +135,19 @@ function useListPlace(beside: boolean, ready: boolean) {
 }
 
 export function DeskScreen() {
-  const [pins, setPins] = useState(() => readJson<string[]>("local", pinsKey, []));
+  const [pins, setPins] = useState(readPins);
+  // Another window may pin or unpin meanwhile; without its change the next press here would undo it.
+  useEffect(() => {
+    const follow = (e: StorageEvent) => { if (e.key === pinsKey || e.key === null) setPins(readPins()); };
+    window.addEventListener("storage", follow);
+    return () => window.removeEventListener("storage", follow);
+  }, []);
   const [filters, setFilters] = useState(false), [type, setType] = useState(""), [author, setAuthor] = useState("");
   const filterCount = [type, author].filter(Boolean).length;
   const pin = (key: string) => {
-    const next = pins.includes(key) ? pins.filter(item => item !== key) : [...pins, key];
+    // The saved list may be newer than this window's; without one, as in a browser that keeps nothing, this window's counts.
+    const others = (readStorage(pinsKey) === null ? pins : readPins()).filter(item => item !== key);
+    const next = pins.includes(key) ? others : [...others, key];
     writeJson("local", pinsKey, next); setPins(next);
   };
   const [sort, setSort] = useState<DeskSort>({ column: "date", direction: -1 });
@@ -278,7 +288,7 @@ function File({ repo, node, depth }: { repo: string; node: Extract<DeskNode, { k
   const { selected } = useApp(), to = href({ name: "file", repo, path: node.path });
   const { changed_at, changed_by, size } = node.entry;
   const { pins, toggle, wide, tree } = useContext(List), key = folderKey(repo, node.path), pinned = pins.includes(key);
-  const link = { href: to, style: { "--depth": depth }, "aria-label": node.name, "aria-current": selected === to ? "page" as const : undefined, onClick: (e: MouseEvent) => linkClick(e, "desk") };
+  const link = { href: to, style: { "--depth": depth }, "aria-label": node.name, "aria-current": selected?.split("?")[0] === to ? "page" as const : undefined, onClick: (e: MouseEvent) => linkClick(e, "desk") };
   if (tree) return <li><a {...link} class="desk-row"><span class="desk-name"><FileTextIcon /><span>{node.name}</span></span></a></li>;
   return <li class="desk-file-row"><button type="button" class="desk-pin" aria-label={`${node.name} ${W.pinned}`} aria-pressed={pinned} onClick={() => toggle(key)}>{wide ? <StarIcon /> : pinned ? "★" : "☆"}</button><a {...link} class="desk-row desk-entry">
     <span class="desk-name">{wide ? <FileTextIcon /> : <FileIcon />}<span>{node.name}</span></span>

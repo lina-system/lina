@@ -59,7 +59,11 @@ const goalSidebar = (() => {
   const mini = () => {
     const navButton = (k) =>
       btn('go:' + k, icon(k), page === k || (k === 'home' && atHome()) || (k === 'feed' && page === 'world') || (k === 'settings' && page === 'nodes') ? 'active' : '', labels[k])
-    return `<div class="g-mini">${btn('go:home', brandSymbol(), 'g-brand', 'LINA 홈')}<nav>${['home', 'feed', 'desk', 'search', 'settings'].map(navButton).join('')}</nav><div class="g-end">${profileButton('')}</div></div>`
+    const pinned = pinnedTools()
+    const pins = pinned.length
+      ? `<button type="button" popovertarget="g-pins" aria-haspopup="menu" aria-label="핀 고정" title="핀 고정">${icon('panel')}</button><div id="g-pins" class="g-pins" role="menu" aria-label="핀 고정" popover>${pinned.map(([t, i]) => btn('tool:' + i, `${icon('panel')}<span>${esc(t.title)}</span>`)).join('')}</div>`
+      : ''
+    return `<div class="g-mini">${btn('go:home', brandSymbol(), 'g-brand', 'LINA 홈')}<nav>${['home', 'feed', 'desk', 'search', 'settings'].map(navButton).join('')}${pins}</nav><div class="g-end">${profileButton('')}</div></div>`
   }
   const kept = (a) => goals.filter((g) => g.a === a)
   const tones = { '작업 중': 'online', 온라인: 'online', 오프라인: 'offline' }
@@ -103,7 +107,7 @@ const goalSidebar = (() => {
   function connections(id) {
     const set = relatives(id),
       assets = [...new Set(set.flatMap((g) => g.files))]
-    return `<h2>연결된 목표</h2>${set.map((g) => `<div class="g-connection ${g.id === id ? 'origin' : ''}">${portrait(g.a)}<span>${g.title}<small>${names[g.a]} · ${g.id === id ? '선택한 목표' : isAncestor(g.id, id) ? '상위 목표' : '하위 목표'}</small></span></div>`).join('')}<h3>연관 결과물</h3>${assets.map((i) => `<div class="g-step">${icon('desk')}${files[i].name}</div>`).join('')}`
+    return `<h2>연결된 목표</h2>${set.map((g) => btn('go:goal/' + g.id, `${portrait(g.a)}<span>${g.title}<small>${names[g.a]} · ${g.id === id ? '선택한 목표' : isAncestor(g.id, id) ? '상위 목표' : '하위 목표'}</small></span>`, 'g-connection' + (g.id === id ? ' origin' : ''))).join('')}<h3>연관 결과물</h3>${assets.map((i) => btn('go:desk/' + i, icon('desk') + files[i].name, 'g-step')).join('')}`
   }
   function showLinks(id) {
     clearMarks()

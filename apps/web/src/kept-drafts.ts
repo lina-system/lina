@@ -4,6 +4,7 @@ import type { Source } from "../../client/src/data/source";
 import type { Store } from "../../client/src/data/store";
 import { readStorage, storageOf, writeStorage } from "../../client/src/data/storage";
 import { readToken } from "../../client/src/data/token";
+import { hasUnsavedEdit } from "./screens/desk-versions";
 import { goalDraftsBusy, keptGoalDrafts, restoreGoalDrafts, type KeptGoalDraft } from "./screens/goal-thread";
 import { chatsBusy, keptChats, restoreChats, type KeptChat } from "./screens/talk";
 import { viewTextUnsaved } from "./views/view";
@@ -48,7 +49,7 @@ async function inDrafts<T>(run: (drafts: IDBObjectStore) => IDBRequest<T>): Prom
   } finally { database.close(); }
 }
 
-// Text outside the conversations is kept nowhere. A field that opens with a saved value names that value in `data-saved`,
+// Text outside the conversations is not kept over a reload. A field that opens with a saved value names that value in `data-saved`,
 // and what waits for a save without a field of its own, such as a chosen file, stands in an element with `data-unsaved`.
 const TEXT_FIELDS = "textarea, input:not([type=search], [type=checkbox], [type=radio], [type=color], [type=range])";
 const unsaved = () => viewTextUnsaved() || document.querySelector("[data-unsaved]") !== null || [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(TEXT_FIELDS)]
@@ -56,7 +57,7 @@ const unsaved = () => viewTextUnsaved() || document.querySelector("[data-unsaved
 
 function heldBy(store: Store): ReloadHeld | null {
   if (store.writing > 0 || chatsBusy(store) || goalDraftsBusy(store)) return "busy";
-  return unsaved() ? "unsaved" : null;
+  return unsaved() || hasUnsavedEdit(store.source) ? "unsaved" : null;
 }
 
 /** Reloads the page with every unsent draft kept for the next start of the sign-in this page has. It returns only when the page stays, with the reason. */

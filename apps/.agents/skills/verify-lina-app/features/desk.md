@@ -46,6 +46,7 @@ Preconditions: `verify.mjs doctor` reports a healthy synthetic instance.
 
 Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive desk`.
 
+- **Pinned tool.** On the Desk, press the star beside `Review queue`. In a window a `핀 고정` button appears in the rail and its menu opens the tool; on a phone the tool stands on the `나` page. Reload, open it, then press the star again: the shortcut goes and the Desk row stays. Search for `Review` finds the tool with its place and agent.
 - **Draft.** Open Review queue from the Desk and type a draft. Go back and reopen the tool. Check that the draft remains. `tests/view-refresh.spec.ts` also opens it from chat and a goal, saves from a second browser page, reconnects after a 501-position gap and releases an older read last.
 - **Inbox.** From `홈`, choose the `데스크` tab. Select `quote.pdf` in the inbox and check that a PDF page appears.
 - **Folders.** Open `#/desk/studio/notes/mix/take-1.txt`. Check for `vocal -3 dB`. Use Back before the title to return to `데스크`. Check that the preview closes and `take-1.txt` remains visible in its folder.
@@ -53,6 +54,7 @@ Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive desk`.
 - **Context.** Search for `Backup schedule` to find `brain/client.md`. Search for `contract.pdf` and distinguish `home` from `inbox`. Open `inbox/G3/contract.pdf`, check its final mark and follow the link to the citing page. From the file, visit the goal and the linked to-do in turn. In each detail, select the second result and follow its original file link back to the inbox PDF.
 
 - **Versions.** Open `#/desk/studio/notes/mix/take-1.txt` with `&desk=versions` (the synthetic Desk then keeps a history for `take-1.txt` and `plan.md`). Check the buttons `v1`, `v2`, `v3 현재`. Choose `v1`: the compare reads `v1 → v3 · 추가 2줄 · 삭제 2줄` and `v1 복원` shows. `비교 닫기` takes the compare away.
+- **One version.** In that compare, follow `v1 열기`. The address ends in `?commit=...`, the text reads `vocal -2 dB`, and a reload keeps both. `최신 보기` leads to the current file and Back returns to v1. An address whose commit is gone shows `찾을 수 없음` and no text. In `#/goals/G1` with `&desk=versions`, the result `changes.md` reads `v1 · 새 버전 있음` and opens v1. `tests/desk-revision.spec.ts` follows the address part.
 - **Folder and filter.** On a wide `#/desk`, open `studio` and check the way above the list; `데스크` in it brings the recent files back. Filter by `TXT` and check the heading `studio/notes/mix · TXT 1개`.
 
 ## Gotchas
