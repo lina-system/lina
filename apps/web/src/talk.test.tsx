@@ -706,7 +706,7 @@ describe("talk folded questions, header, failures, focus, reconnect, reload and 
 
     const liveView = await openApp("#/talk/ag-1", { source: new SyntheticSource({ cards: true, now: Math.floor(Date.now() / 1000) }) });
     const tiles = await liveView.findByRole("group", { name: "앨범 표지는 어느 사진으로 할까요?" });
-    fireEvent.click(within(tiles).getByRole("button", { name: "바다" }));
+    fireEvent.click(within(tiles).getByRole("button", { name: "바다 추천" }));
     const folded = await liveView.findByRole("group", { name: "앨범 표지는 어느 사진으로 할까요? · 바다" });
     expect(folded.classList.contains("is-folded")).toBe(true);
     expect(within(folded).getByRole("button", { name: "앨범 표지는 어느 사진으로 할까요?" })).toBeTruthy();

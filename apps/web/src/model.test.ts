@@ -281,6 +281,9 @@ describe("todos, cards, goals, and agents", () => {
     const inGoal = makeTodo({ id: "q1", title: "어느 카드로 할까요?", goal_id: goal.id, todo: { options: ["신한", "국민"] } });
     expect(cardOf(inGoal, ctx([goal, inGoal]))).toMatchObject({ above: "질문 · 리나 · 가계부 자동 정리", status: "" });
     expect(cardOf(lapsed, ctx([lapsed]))).toMatchObject({ above: "질문 · 리나", status: "" });
+    // A judgement says so, gives its reason and recommends nothing, even when a recommendation is recorded.
+    const judged = makeTodo({ id: "q2", title: "원안으로 낼까요?", todo: { options: ["원안", "수정본"], recommend: "수정본", reason: "원작자의 동의가 아직 없어요.", judgement: true } });
+    expect(cardOf(judged, ctx([judged]))).toMatchObject({ above: "판단 · 리나", reason: "원작자의 동의가 아직 없어요.", options: [{ value: "원안", recommended: false }, { value: "수정본", recommended: false }] });
     // The person's own to-do is a row with its mark: nothing stands above its title.
     expect(cardOf(own, ctx([own])).above).toBeNull();
     const approval = makeTodo({ id: "ap", title: "secret_share", todo: { options: ["reject", "approve"], approval: approvalOf("secret-share") } });

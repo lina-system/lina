@@ -430,15 +430,18 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
       {W.talkReply}
     </button>
   );
+  // Whether the part being drawn stands under its agent's words: a card there belongs to them.
+  let under = false;
   return (
     <>
       <ol class="talk" aria-label={W.talk} ref={list}>
         {parts.map((part) => {
+          if (part.kind === "day" || part.kind === "group") under = part.kind === "group" && !part.mine;
           if (part.kind === "day") return <li key={part.key} data-thread-key={part.key} class="talk-day" data-testid="talk-day"><span>{part.label}</span></li>;
           if (part.kind === "card" && part.line.ref.kind === "item" && part.line.ref.id === docked) return null;
           if (part.kind !== "group") {
             const arrived = part.kind !== "asked" && fresh(part.line) ? " is-arrived" : "";
-            const body = part.kind === "asked" ? <AskedCard asked={part.asked} /> : part.kind === "draft" ? <DraftReportCard title={part.draft.title} line={part.draft.line} agent={part.line.agent ?? agent ?? undefined} /> : part.line.ref.kind === "item" ? <ItemCard id={part.line.ref.id} {...(quote ? { quote: quoteOf(quote, part.line.ref.id) } : {})} /> : part.line.ref.kind === "view" ? <ViewCard id={part.line.ref.id} title={part.line.ref.title} line={part.line.text} /> : part.line.ref.kind === "monitor" ? <MonitorCard agent={part.line.agent ?? agent ?? ""} id={part.line.ref.id} title={part.line.ref.title} line={part.line.text} /> : <ReportCard id={part.line.ref.id} action={part.line.text} />;
+            const body = part.kind === "asked" ? <AskedCard asked={part.asked} /> : part.kind === "draft" ? <DraftReportCard title={part.draft.title} line={part.draft.line} agent={part.line.agent ?? agent ?? undefined} /> : part.line.ref.kind === "item" ? <ItemCard id={part.line.ref.id} attached={under} {...(quote ? { quote: quoteOf(quote, part.line.ref.id) } : {})} /> : part.line.ref.kind === "view" ? <ViewCard id={part.line.ref.id} title={part.line.ref.title} line={part.line.text} /> : part.line.ref.kind === "monitor" ? <MonitorCard agent={part.line.agent ?? agent ?? ""} id={part.line.ref.id} title={part.line.ref.title} line={part.line.text} /> : <ReportCard id={part.line.ref.id} action={part.line.text} />;
             return <li key={part.key} data-thread-key={part.line.id ?? part.key} class={`talk-card${arrived}`}>{part.line.label ? <KindLabel text={part.line.label} /> : null}{body}</li>;
           }
           return (

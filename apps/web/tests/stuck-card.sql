@@ -17,6 +17,6 @@ SELECT gen_random_uuid(), 'mock', conversation_id,
   (ARRAY[2, 2, 0])[i]
 FROM n;
 
-INSERT INTO goals.todos (todo_id, keeper, goal_id, what, why, recommend, material, options, judgement)
-SELECT gen_random_uuid(), 'mock', goal_id, '언제가 좋아요?', '', '', '', '{}', false
+INSERT INTO goals.todos (todo_id, keeper, goal_id, what, why, recommend, material, options, judgement, opened_by)
+SELECT gen_random_uuid(), 'mock', goal_id, '언제가 좋아요?', '', '', '', '{}', false, 'agent'
 FROM goals.goals WHERE title = '모임 날짜 정하기';
