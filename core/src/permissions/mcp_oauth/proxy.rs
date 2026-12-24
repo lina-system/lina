@@ -400,7 +400,8 @@ impl McpOAuthProxy {
             not_stored("late sign-in", grant_id, &error);
         }
         self.mark_shared(ending, &record);
-        self.can_revoke(ending, grant_id)
+        // Without an address of its own, the old access beside it can be revoked, but not this.
+        record.revocation_endpoint.is_some() && self.can_revoke(ending, grant_id)
     }
 
     /// Marks `ending`, which `late` just joined, if another grant is signed in as the same client.
