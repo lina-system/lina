@@ -130,6 +130,15 @@ fn mock_world_client(magpie: &Magpie, store: Store) -> WorldClient {
     )
 }
 
+/// Waits until the mock gateway has been asked `calls` times.
+pub(super) async fn until_asked(magpie: &Magpie, calls: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while magpie.requests().len() < calls {
+        assert!(std::time::Instant::now() < deadline, "no call {calls}");
+        tokio::task::yield_now().await;
+    }
+}
+
 fn usage(cost: f64) -> Value {
     json!({"prompt_tokens": 20, "completion_tokens": 12, "total_tokens": 32, "cost": cost})
 }
@@ -2574,10 +2583,6 @@ async fn an_answer_about_a_message_that_went_or_changed_meanwhile_is_dropped() {
             AppraisalConfig::default(),
         );
         let (outcome, ()) = tokio::join!(run, changed);
-        assert!(
-            matches!(outcome.unwrap(), StepOutcome::Withdrawn { .. }),
-            "{name}: the answer was not dropped"
-        );
         for table in ["memory.inner_notes", "world.bond_events"] {
             let rows: i64 = one(
                 &owner,
@@ -2585,7 +2590,232 @@ async fn an_answer_about_a_message_that_went_or_changed_meanwhile_is_dropped() {
                 &[&name],
             )
             .await;
-            assert_eq!(rows, 0, "{name}: {table}");
+            assert_eq!(rows, 0, "{name}: the answer was stored in {table}");
+        }
+        assert!(
+            matches!(outcome.unwrap(), StepOutcome::Withdrawn { .. }),
+            "{name}: the answer was not dropped"
+        );
+    }
+}
+
+/// A request also carries earlier messages, what the agent felt then and lines it let go. Words of these that are
+/// forgotten while the model answers do not come back with its answer.
+#[tokio::test]
+async fn an_answer_that_repeats_words_forgotten_meanwhile_is_dropped() {
+    const WORDS: &str = "the blue bicycle from Daejeon";
+    let (db, owner) = open_owner("inner_deriver_words_gone").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let t0 = ts("2026-12-22T09:00:00Z");
+    for name in ["earlier_message", "earlier_feeling", "let_go_line"] {
+        seed_agent(&owner, name, "Calm helper.").await;
+        let agent = AgentId::new(name);
+        // Said in another conversation, so it is none of the recent messages.
+        let before = seed_conv(&owner, name, "owner", "app").await;
+        let now_in = seed_conv(&owner, name, "owner", "app").await;
+        let say = async |conversation, uid: &str, text: &str, at| {
+            let uid = format!("{name}-{uid}");
+            let (id, revision, _) = seed_turn_and_msg(
+                &owner,
+                name,
+                "owner",
+                conversation,
+                &uid,
+                "complete",
+                "owner",
+                text,
+                json!({}),
+                at,
+            )
+            .await;
+            (id, revision)
+        };
+        let (told, told_revision) =
+            say(before, "told", &format!("Someone stole {WORDS}."), t0).await;
+        let (other, other_revision) = say(before, "other", "It is gone.", t0).await;
+        let (message, revision) =
+            say(now_in, "now", "How are you?", t0 + TimeDelta::hours(1)).await;
+        let (source, felt, held) = match name {
+            "earlier_message" => (
+                InnerSource::Message {
+                    message_id: told,
+                    revision: told_revision,
+                },
+                "sad for them".to_owned(),
+                "",
+            ),
+            "earlier_feeling" => (
+                InnerSource::Message {
+                    message_id: other,
+                    revision: other_revision,
+                },
+                format!("sad about {WORDS}"),
+                "",
+            ),
+            _ => (
+                InnerSource::Timer("earlier".to_owned()),
+                "wistful".to_owned(),
+                WORDS,
+            ),
+        };
+        store
+            .scoped(&agent, async |tx| {
+                let note = NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source,
+                    felt,
+                    plain_unsaid: "I wish I could help.".to_owned(),
+                    held: held.to_owned(),
+                    written_at: Some(t0),
+                };
+                let note = inner::record(tx, &note).await.unwrap();
+                if !held.is_empty() {
+                    assert!(inner::let_go(tx, note, Some(t0)).await?);
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let at = t0 + TimeDelta::hours(1);
+        let job = NewDeriverJob {
+            person_id: OWNER_PERSON_ID.to_owned(),
+            episode_key: format!("msg:{name}-now"),
+            source: InnerSource::Message {
+                message_id: message,
+                revision,
+            },
+            event_kind: DeriverEventKind::Message,
+            occurred_at: at,
+            observed_on: at.date_naive(),
+            due_at: at,
+            max_attempts: 3,
+        };
+        inner_deriver::enqueue_event(&store, &agent, &job)
+            .await
+            .unwrap();
+
+        let (release, gate) = std::sync::mpsc::channel();
+        let answer = json!({"kind": null, "felt": "calm", "plain_unsaid": "I see.", "held": WORDS});
+        let magpie = Magpie::start(vec![Reply::Gated(vec![answer.to_string()], gate)]);
+        let client = mock_world_client(&magpie, store.clone());
+        let forget = async {
+            until_asked(&magpie, 1).await;
+            let asked = magpie.requests()[0].body.to_string();
+            assert!(asked.contains(WORDS), "{name}: {asked}");
+            let forgotten = "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1";
+            assert_eq!(owner.execute(forgotten, &[&told]).await.unwrap(), 1);
+            release.send(()).unwrap();
+        };
+        let run = inner_deriver::run_once(
+            &store,
+            Some(&client),
+            &agent,
+            OWNER_PERSON_ID,
+            at,
+            AppraisalConfig::default(),
+        );
+        let (outcome, ()) = tokio::join!(run, forget);
+        let kept: i64 = one(
+            &owner,
+            "SELECT count(*) FROM memory.inner_notes
+             WHERE agent_id = $1 AND concat_ws(' ', felt, plain_unsaid, held) LIKE '%blue bicycle%'",
+            &[&name],
+        )
+        .await;
+        assert_eq!(kept, 0, "{name}: forgotten words were stored");
+        assert!(
+            matches!(
+                outcome.unwrap(),
+                StepOutcome::Refused {
+                    job_state: Some(JobState::Queued),
+                    ..
+                }
+            ),
+            "{name}: the message is not read again"
+        );
+    }
+}
+
+/// The reason of a refusal goes to the server's log and to the job, where forgetting a message does not reach.
+#[tokio::test]
+async fn a_refused_answer_leaves_none_of_its_words_in_the_reason() {
+    let (db, owner) = open_owner("inner_deriver_reasons").await;
+    seed_agent(&owner, "alpha", "Calm helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let t0 = ts("2026-12-22T09:00:00Z");
+    let conv = seed_conv(&owner, "alpha", "owner", "app").await;
+    let (message, revision, _) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        conv,
+        "reasons",
+        "complete",
+        "owner",
+        "My mother died.",
+        json!({}),
+        t0,
+    )
+    .await;
+    let with = |field: &str, value: Value| {
+        let mut answer = json!({"kind": null, "felt": "sad", "plain_unsaid": "I am sorry."});
+        answer[field] = value;
+        answer.to_string()
+    };
+    let refused = [
+        ("heavy_news", with("heavy_news", json!("mother died"))),
+        ("kind", with("kind", json!("mother died"))),
+        ("corrects", with("corrects", json!("mother died"))),
+        ("let_go_ids", with("let_go_ids", json!(["mother died"]))),
+        ("held", with("held", json!("mother died 2 days ago"))),
+        ("phrase", with("about", json!("mother died ".repeat(20)))),
+        ("field", with("mother died", json!(true))),
+        ("JSON", "The mother died.".to_owned()),
+    ];
+    let job = NewDeriverJob {
+        person_id: OWNER_PERSON_ID.to_owned(),
+        episode_key: "msg:reasons".to_owned(),
+        source: InnerSource::Message {
+            message_id: message,
+            revision,
+        },
+        event_kind: DeriverEventKind::Message,
+        occurred_at: t0,
+        observed_on: t0.date_naive(),
+        due_at: t0,
+        max_attempts: 10,
+    };
+    inner_deriver::enqueue_event(&store, &alpha, &job)
+        .await
+        .unwrap();
+    let replies = refused
+        .iter()
+        .map(|(_, answer)| Reply::Stream(vec![answer.clone()], Some(usage(0.0001))))
+        .collect();
+    let magpie = Magpie::start(replies);
+    let client = mock_world_client(&magpie, store.clone());
+    for (minute, (named, _)) in (0..).zip(&refused) {
+        let at = t0 + TimeDelta::minutes(minute);
+        let cfg = AppraisalConfig::default();
+        let step = inner_deriver::run_once(&store, Some(&client), &alpha, OWNER_PERSON_ID, at, cfg)
+            .await
+            .unwrap();
+        let StepOutcome::Refused { reason, .. } = step else {
+            panic!("{named}: not refused, got {step:?}");
+        };
+        let stored: String = one(
+            &owner,
+            "SELECT last_error FROM memory.inner_deriver_jobs",
+            &[],
+        )
+        .await;
+        for said in [&reason, &stored] {
+            assert!(
+                !said.contains("mother"),
+                "{named}: the reason quotes the answer: {said}"
+            );
+            assert!(said.contains(named), "{named}: {said}");
         }
     }
 }

@@ -19,7 +19,7 @@ use std::sync::Arc;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use super::inner_deriver::{seed_agent, seed_conv, seed_turn_and_msg, ts};
+use super::inner_deriver::{seed_agent, seed_conv, seed_turn_and_msg, ts, until_asked};
 use crate::*;
 
 const CONFIG: fn() -> AppraisalConfig = AppraisalConfig::default;
@@ -121,6 +121,61 @@ async fn unprompted(
         .unwrap();
 }
 
+/// A goal of the agent in `state` since `at`.
+async fn seed_goal(owner: &Client, title: &str, state: &str, at: DateTime<Utc>) -> Uuid {
+    let goal = Uuid::new_v4();
+    let talk = seed_conv(owner, "alpha", "owner", "goal").await;
+    let at: std::time::SystemTime = at.into();
+    owner
+        .execute(
+            "INSERT INTO goals.goals(goal_id, agent, conversation_id, title, direction, state, state_why, state_at)
+             VALUES ($1, 'alpha', $2, $3, 'Do it.', $4, 'agent', $5)",
+            &[&goal, &talk, &title, &state, &at],
+        )
+        .await
+        .unwrap();
+    goal
+}
+
+async fn set_goal(owner: &Client, goal: Uuid, state: &str, at: DateTime<Utc>) {
+    let at: std::time::SystemTime = at.into();
+    let moved = owner
+        .execute(
+            "UPDATE goals.goals SET state = $2, state_at = $3 WHERE goal_id = $1",
+            &[&goal, &state, &at],
+        )
+        .await
+        .unwrap();
+    assert_eq!(moved, 1);
+}
+
+/// Whether an unanswered first message bothers the agent, as its persona was read.
+async fn set_minds(store: &Store, agent: &AgentId, minds: bool) {
+    let rule = DisplayRule {
+        pace: None,
+        reveal: DisplayReveal::Some,
+        covers: Vec::new(),
+        slip_sentence: None,
+        source: DisplayRuleSource::Persona,
+    };
+    store
+        .scoped(agent, async |tx| {
+            bonds::set_reading(tx, &"0".repeat(64), &rule, None, minds).await
+        })
+        .await
+        .unwrap();
+}
+
+/// The appraisals by the message or goal they are about, in the order they were queued, with where each stands.
+async fn jobs(owner: &Client) -> Vec<(String, String)> {
+    q2(
+        owner,
+        "SELECT episode_key, state FROM memory.inner_deriver_jobs ORDER BY source_message_id, occurred_at",
+        &[],
+    )
+    .await
+}
+
 async fn kinds(owner: &Client) -> Vec<(String, String)> {
     q2(
         owner,
@@ -148,17 +203,7 @@ async fn recorded_facts_move_the_state_once_with_no_model_and_nothing_moves_whil
     let gateway = Gateway::new("http://127.0.0.1:9", "unused").unwrap();
     let t0 = ts("2026-12-07T10:00:00Z");
     let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
-    let goal_talk = seed_conv(&owner, "alpha", "owner", "goal").await;
-    let goal = Uuid::new_v4();
-    let ended: std::time::SystemTime = t0.into();
-    owner
-        .execute(
-            "INSERT INTO goals.goals(goal_id, agent, conversation_id, title, direction, state, state_why, state_at)
-             VALUES ($1, 'alpha', $2, 'Sort the shelf', 'Sort it.', 'done', 'agent', $3)",
-            &[&goal, &goal_talk, &ended],
-        )
-        .await
-        .unwrap();
+    let goal = seed_goal(&owner, "Sort the shelf", "done", t0).await;
     let (_, turn) = say(&owner, conversation, "asked", "Morning.", t0).await;
     reply(
         &owner,
@@ -235,25 +280,18 @@ async fn an_appraisal_of_an_ended_goal_is_told_whether_it_was_completed() {
     let t0 = ts("2026-12-07T10:00:00Z");
     world_on(&owner, t0 - TimeDelta::hours(1)).await;
     set_models(&owner).await;
-    let ended: std::time::SystemTime = t0.into();
-    for (title, state) in [("Sort the shelf", "done"), ("Paint the door", "stopped")] {
-        let talk = seed_conv(&owner, "alpha", "owner", "goal").await;
-        owner
-            .execute(
-                "INSERT INTO goals.goals(goal_id, agent, conversation_id, title, direction, state, state_why, state_at)
-                 VALUES ($1, 'alpha', $2, $3, 'Do it.', $4, 'agent', $5)",
-                &[&Uuid::new_v4(), &talk, &title, &state, &ended],
-            )
-            .await
-            .unwrap();
-    }
+    seed_goal(&owner, "Sort the shelf", "done", t0).await;
+    let door = seed_goal(&owner, "Paint the door", "stopped", t0).await;
     let calm = || answer(json!({"kind": null, "felt": "calm", "plain_unsaid": "It is over"}));
-    let magpie = Magpie::start(vec![calm(), calm()]);
+    let magpie = Magpie::start(vec![calm(), calm(), calm()]);
     let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
-    let now = t0 + TimeDelta::minutes(1);
-    inner_events::pass(&store, &gateway, &AgentId::new("alpha"), now, CONFIG())
-        .await
-        .unwrap();
+    let alpha = AgentId::new("alpha");
+    let pass = async |now| {
+        inner_events::pass(&store, &gateway, &alpha, now, CONFIG())
+            .await
+            .unwrap()
+    };
+    pass(t0 + TimeDelta::minutes(1)).await;
 
     let asked = magpie.requests();
     assert_eq!(asked.len(), 2);
@@ -264,6 +302,86 @@ async fn an_appraisal_of_an_ended_goal_is_told_whether_it_was_completed() {
         let with = asked.iter().filter(|r| r.body.to_string().contains(told));
         assert_eq!(with.count(), 1, "{told}");
     }
+
+    // The person took the stopped goal up again and it was completed: that is another ending, and it is read once too.
+    let later = t0 + TimeDelta::hours(1);
+    set_goal(&owner, door, "done", later).await;
+    pass(later).await;
+    pass(later + TimeDelta::minutes(1)).await;
+    let asked = magpie.requests();
+    assert_eq!(asked.len(), 3, "a later ending of a goal is read once");
+    let told = "A goal ended, completed: Paint the door";
+    assert!(asked[2].body.to_string().contains(told));
+}
+
+/// A goal the person took up again has not ended, whether that is seen before the model is asked or after it answered.
+#[tokio::test]
+async fn a_goal_that_is_open_again_is_not_appraised_as_ended() {
+    let (db, owner) = open_owner("inner_events_goal_resumed").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    set_models(&owner).await;
+    let pass = async |magpie: &Magpie, now| {
+        let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
+        inner_events::pass(&store, &gateway, &alpha, now, CONFIG())
+            .await
+            .unwrap()
+    };
+
+    let magpie = Magpie::start(vec![Reply::Busy(1), answer(json!({}))]);
+    let shelf = seed_goal(&owner, "Sort the shelf", "stopped", t0).await;
+    pass(&magpie, t0).await;
+    assert_eq!(magpie.requests().len(), 1);
+    set_goal(&owner, shelf, "open", t0 + TimeDelta::seconds(20)).await;
+    pass(&magpie, t0 + TimeDelta::seconds(30)).await;
+    assert_eq!(
+        magpie.requests().len(),
+        1,
+        "a goal that is open again was appraised"
+    );
+
+    let (release, gate) = std::sync::mpsc::channel();
+    let calm = json!({"kind": null, "felt": "calm", "plain_unsaid": "It is over"});
+    let magpie = Magpie::start(vec![Reply::Gated(vec![calm.to_string()], gate)]);
+    let later = t0 + TimeDelta::minutes(10);
+    let door = seed_goal(&owner, "Paint the door", "stopped", later).await;
+    let resumed = async {
+        until_asked(&magpie, 1).await;
+        set_goal(&owner, door, "open", later + TimeDelta::seconds(20)).await;
+        release.send(()).unwrap();
+    };
+    tokio::join!(pass(&magpie, later), resumed);
+    let notes = count_of(&owner, "SELECT count(*) FROM memory.inner_notes", &[]).await;
+    assert_eq!(notes, 0, "a goal resumed meanwhile left a note");
+    let states: Vec<String> = jobs(&owner).await.into_iter().map(|(_, s)| s).collect();
+    assert_eq!(states, ["withdrawn", "withdrawn"]);
+}
+
+/// Every kind an answer may name is something the person said, and an ended goal is nothing they said.
+#[tokio::test]
+async fn a_kind_named_for_an_ended_goal_is_refused() {
+    let (db, owner) = open_owner("inner_events_goal_kind").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    set_models(&owner).await;
+    seed_goal(&owner, "Paint the door", "stopped", t0).await;
+    let magpie = Magpie::start(vec![answer(
+        json!({"kind": "rough_words", "felt": "hurt by the stop"}),
+    )]);
+    let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
+    inner_events::pass(&store, &gateway, &AgentId::new("alpha"), t0, CONFIG())
+        .await
+        .unwrap();
+    assert_eq!(magpie.requests().len(), 1);
+    assert!(kinds(&owner).await.is_empty(), "a stopped goal is an event");
+    let notes = count_of(&owner, "SELECT count(*) FROM memory.inner_notes", &[]).await;
+    assert_eq!(notes, 0, "a kind for an ended goal was accepted");
+    assert_eq!(jobs(&owner).await[0].1, "queued", "it is asked again");
 }
 
 #[tokio::test]
@@ -295,6 +413,82 @@ async fn an_answer_before_the_bound_cancels_the_question() {
     assert!(kinds(&owner).await.is_empty());
 }
 
+/// An answer that opened work, is still being replied to, or whose reply failed is an answer like any other.
+#[tokio::test]
+async fn any_later_message_of_the_person_answers_the_question() {
+    let (db, owner) = open_owner("inner_events_any_answer").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let gateway = Gateway::new("http://127.0.0.1:9", "unused").unwrap();
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    let pass = async |now| {
+        inner_events::pass(&store, &gateway, &alpha, now, CONFIG())
+            .await
+            .unwrap()
+    };
+    for (day, (case, state, native)) in (0..).zip([
+        ("sorted", "complete", json!({"kind": {"how": "do"}})),
+        ("running", "running", json!({})),
+        ("failed", "failed", json!({})),
+    ]) {
+        let asked = t0 + TimeDelta::days(day);
+        let opening = format!("opening-{case}");
+        let (_, turn) = say(&owner, conversation, &opening, "Morning.", asked).await;
+        let question = format!("question-{case}");
+        let text = "Shall I sort the shelf?";
+        reply(&owner, conversation, turn, &question, text, asked).await;
+        let due = asked + TimeDelta::minutes(90);
+        assert_eq!(pass(asked).await, Some(due), "{case}");
+        seed_turn_and_msg(
+            &owner,
+            "alpha",
+            "owner",
+            conversation,
+            &format!("answer-{case}"),
+            state,
+            "owner",
+            "Yes, please.",
+            native,
+            asked + TimeDelta::minutes(1),
+        )
+        .await;
+        pass(due).await;
+        assert!(
+            kinds(&owner).await.is_empty(),
+            "{case}: an answered question counts as unanswered"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_question_from_before_world_was_on_is_no_unanswered_question() {
+    let (db, owner) = open_owner("inner_events_old_question").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let gateway = Gateway::new("http://127.0.0.1:9", "unused").unwrap();
+    let asked = ts("2026-11-01T10:00:00Z");
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    let (_, turn) = say(&owner, conversation, "first", "Morning.", asked).await;
+    let text = "Tea or coffee?";
+    reply(&owner, conversation, turn, "question", text, asked).await;
+    let on = ts("2026-12-01T10:00:00Z");
+    world_on(&owner, on).await;
+    let alpha = AgentId::new("alpha");
+    let next = inner_events::pass(&store, &gateway, &alpha, on, CONFIG())
+        .await
+        .unwrap();
+    assert!(
+        kinds(&owner).await.is_empty(),
+        "a question from before World was on counts"
+    );
+    assert_eq!(next, None);
+    let timers = "SELECT count(*) FROM memory.inner_deriver_timers";
+    assert_eq!(count_of(&owner, timers, &[]).await, 0);
+}
+
 /// One silence of nine days, in which the agent writes first three times at growing gaps.
 #[tokio::test]
 async fn a_silence_after_the_agents_own_first_message_counts_once_and_only_for_one_that_minds_it() {
@@ -314,19 +508,7 @@ async fn a_silence_after_the_agents_own_first_message_counts_once_and_only_for_o
         let gateway = Gateway::new("http://127.0.0.1:9", "unused").unwrap();
         let t0 = ts("2026-12-07T10:00:00Z");
         world_on(&owner, t0 - TimeDelta::hours(1)).await;
-        let rule = DisplayRule {
-            pace: None,
-            reveal: DisplayReveal::Some,
-            covers: Vec::new(),
-            slip_sentence: None,
-            source: DisplayRuleSource::Persona,
-        };
-        store
-            .scoped(&alpha, async |tx| {
-                bonds::set_reading(tx, &"0".repeat(64), &rule, None, minds).await
-            })
-            .await
-            .unwrap();
+        set_minds(&store, &alpha, minds).await;
         let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
         let (last, turn) = say(&owner, conversation, "last", "Good night.", t0).await;
         reply(&owner, conversation, turn, "last-reply", "Good night.", t0).await;
@@ -424,6 +606,59 @@ async fn a_silence_after_the_agents_own_first_message_counts_once_and_only_for_o
         )
         .await;
         assert_eq!(jobs, 0, "{name}: no model reads a silence");
+    }
+}
+
+/// The agent writes first only after the seventh day. The silence is one event: the long absence where that was
+/// recorded, and the unanswered first message where World was off on the seventh day.
+#[tokio::test]
+async fn a_first_message_after_a_long_absence_adds_no_second_count_to_the_silence() {
+    for (name, minds, recorded) in [
+        ("inner_events_absent_minds", true, true),
+        ("inner_events_absent_easygoing", false, true),
+        ("inner_events_off_minds", true, false),
+        ("inner_events_off_easygoing", false, false),
+    ] {
+        let (db, owner) = open_owner(name).await;
+        seed_agent(&owner, "alpha", "Steady helper.").await;
+        let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+        let alpha = AgentId::new("alpha");
+        let gateway = Gateway::new("http://127.0.0.1:9", "unused").unwrap();
+        set_minds(&store, &alpha, minds).await;
+        let pass = async |now| {
+            inner_events::pass(&store, &gateway, &alpha, now, CONFIG())
+                .await
+                .unwrap()
+        };
+        let t0 = ts("2026-12-07T10:00:00Z");
+        let absent = t0 + TimeDelta::days(7);
+        let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+        let (last, _) = say(&owner, conversation, "last", "Good night.", t0).await;
+        if recorded {
+            world_on(&owner, t0 - TimeDelta::hours(1)).await;
+            pass(absent).await;
+        } else {
+            pass(absent).await;
+            world_on(&owner, absent + TimeDelta::hours(12)).await;
+        }
+
+        let first = absent + TimeDelta::days(1);
+        let mark = json!({"spoke_first": {}});
+        let text = "The shelf is up.";
+        unprompted(&owner, conversation, "first", text, mark, first).await;
+        for later in [0, 3, 4] {
+            pass(first + TimeDelta::days(later)).await;
+        }
+        let (kind, key) = match (recorded, minds) {
+            (true, _) => ("long_absence", "absence"),
+            (false, true) => ("first_message_unanswered", "silence_after"),
+            (false, false) => ("no_answer", "silence_after"),
+        };
+        assert_eq!(
+            kinds(&owner).await,
+            [(kind.to_owned(), format!("{key}:{last}"))],
+            "{name}: one silence is one event"
+        );
     }
 }
 
@@ -583,7 +818,8 @@ async fn a_reading_reaches_the_next_request_and_a_misreading_eases_it_once_and_t
     let mood = after.bond.unwrap().state.mood.unwrap();
     assert_eq!(
         (mood.name, mood.strength),
-        (MoodName::Hurt, MoodStrength::Moderate)
+        (MoodName::Hurt, MoodStrength::Moderate),
+        "the first correction eases by one step"
     );
     let text = after.inner_text.unwrap();
     assert!(
@@ -610,10 +846,144 @@ async fn a_reading_reaches_the_next_request_and_a_misreading_eases_it_once_and_t
     let after = feeling(again).await;
     assert_eq!(
         after.bond.unwrap().state.mood.unwrap().strength,
-        MoodStrength::Moderate
+        MoodStrength::Moderate,
+        "a repeated correction eased again"
     );
     assert!(after.inner_text.unwrap().contains("sure of it now"));
     assert_eq!(kinds(&owner).await, events);
+}
+
+/// "I was joking" says nothing to an agent that has not read the remark yet, so it waits while the remark is tried again.
+#[tokio::test]
+async fn a_later_message_waits_while_an_earlier_one_is_tried_again() {
+    let (db, owner) = open_owner("inner_events_in_order").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    set_models(&owner).await;
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    let magpie = Magpie::start(vec![
+        Reply::Busy(1),
+        answer(json!({"kind": "rough_words", "felt": "stung by the remark"})),
+        answer(json!({"felt": "relieved it was a joke", "corrects": "r1"})),
+    ]);
+    let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
+    let pass = async |now| {
+        inner_events::pass(&store, &gateway, &alpha, now, CONFIG())
+            .await
+            .unwrap()
+    };
+    let (rough, _) = say(&owner, conversation, "rough", "That was useless.", t0).await;
+    let joke = t0 + TimeDelta::minutes(1);
+    say(&owner, conversation, "joke", "I was joking.", joke).await;
+
+    let again = joke + TimeDelta::seconds(30);
+    let next = pass(joke).await;
+    assert_eq!(
+        magpie.requests().len(),
+        1,
+        "the later message was read before the earlier one"
+    );
+    assert_eq!(next, Some(again));
+    pass(again).await;
+    assert_eq!(magpie.requests().len(), 3);
+    let events = [
+        ("rough_words".to_owned(), "msg:rough".to_owned()),
+        ("misreading_cleared".to_owned(), format!("misread:{rough}")),
+    ];
+    assert_eq!(kinds(&owner).await, events);
+
+    // Both notes come from one pass, and the one written last is the latest.
+    let written: Vec<std::time::SystemTime> = q1(
+        &owner,
+        "SELECT written_at FROM memory.inner_notes ORDER BY source_message_id",
+        &[],
+    )
+    .await;
+    assert!(
+        written[0] < written[1],
+        "two notes of one pass share a time"
+    );
+}
+
+#[tokio::test]
+async fn a_message_that_used_all_its_tries_holds_no_later_one_back() {
+    let (db, owner) = open_owner("inner_events_tries_used").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    set_models(&owner).await;
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    let magpie = Magpie::start(vec![
+        Reply::Busy(1),
+        Reply::Busy(1),
+        Reply::Busy(1),
+        answer(json!({"felt": "glad about the note"})),
+    ]);
+    let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
+    say(&owner, conversation, "rough", "That was useless.", t0).await;
+    say(&owner, conversation, "kind", "Your note helped.", t0).await;
+    let mut due = Some(t0);
+    for asked in [1, 2, 4] {
+        let now = due.expect("another try is due");
+        due = inner_events::pass(&store, &gateway, &alpha, now, CONFIG())
+            .await
+            .unwrap()
+            .filter(|at| *at < t0 + TimeDelta::days(1));
+        assert_eq!(
+            magpie.requests().len(),
+            asked,
+            "a message waits for as long as an earlier one has tries left, and no longer"
+        );
+    }
+    assert_eq!(due, None, "nothing is left to try");
+    let settled = [("msg:rough", "failed"), ("msg:kind", "done")];
+    let settled = settled.map(|(key, state)| (key.to_owned(), state.to_owned()));
+    assert_eq!(jobs(&owner).await, settled);
+}
+
+#[tokio::test]
+async fn heavy_news_stays_for_twelve_hours_whatever_a_later_note_says() {
+    let (db, owner) = open_owner("inner_events_heavy_news").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    for (minute, felt, facts) in [(0, "sad for them", true), (2, "calm again", false)] {
+        store
+            .scoped(&alpha, async |tx| {
+                let note = NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Timer(format!("at:{minute}")),
+                    felt: felt.to_owned(),
+                    plain_unsaid: "I am here".to_owned(),
+                    held: String::new(),
+                    written_at: Some(t0 + TimeDelta::minutes(minute)),
+                };
+                let note = inner::record(tx, &note).await.unwrap();
+                inner::set_facts(tx, note, facts, facts).await
+            })
+            .await
+            .unwrap();
+    }
+    for (minutes, heavy) in [(3, true), (12 * 60, true), (12 * 60 + 1, false)] {
+        let now = t0 + TimeDelta::minutes(minutes);
+        let bond = LiveInner::new(store.clone(), Arc::new(move || now))
+            .snapshot(&alpha)
+            .await
+            .unwrap()
+            .private_feeling
+            .unwrap()
+            .bond
+            .unwrap();
+        assert_eq!(bond.heavy_news, heavy, "heavy news after {minutes} minutes");
+        assert!(!bond.reluctant_reply, "reluctance goes with the next note");
+    }
 }
 
 /// The next turn never waits for an appraisal: while one has failed or is still running, it reads what was stored last.
