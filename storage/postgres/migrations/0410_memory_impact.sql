@@ -167,12 +167,19 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
     SELECT pg_advisory_xact_lock(hashtextextended('memory.graph', 0))
 $$;
 
--- Locks the messages a forget names, also one of another agent, which row security hides. The forget refuses that one, but
--- it locks the row to find out. If it did so holding the events lock, it could deadlock with a saved edit of the message.
-CREATE FUNCTION talk.lock_named_messages(uids text[]) RETURNS void
+-- Locks the messages a forget names, or gives the first one of another agent and locks none. The forget refuses that one.
+-- talk.forget_message does too, but locks the row to find out, and under the events lock that could deadlock with an edit.
+CREATE FUNCTION talk.lock_named_messages(uids text[]) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    other text;
 BEGIN
-    PERFORM FROM talk.messages m WHERE m.uid = ANY (uids) ORDER BY m.message_id FOR UPDATE;
+    SELECT m.uid INTO other FROM talk.messages m
+        WHERE m.uid = ANY (uids) AND m.agent_id IS DISTINCT FROM public.lina_current_agent() ORDER BY m.message_id LIMIT 1;
+    IF other IS NULL THEN
+        PERFORM FROM talk.messages m WHERE m.uid = ANY (uids) ORDER BY m.message_id FOR UPDATE;
+    END IF;
+    RETURN other;
 END $$;
 
 -- Whether the caller may use a scope. An agent uses only scopes it can read. A shared caller, such as the dispatcher,
