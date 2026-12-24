@@ -115,7 +115,7 @@ function MdTable({ report, head, rows, align, heads, cells: body }: { report: bo
     <div class={report ? "md-table report-table" : "md-table"} tabIndex={report ? 0 : undefined}>
       <table>
         <thead><tr>{head.map((_, i) => <th key={i} scope={report ? "col" : undefined} class={numbers[i] ? "is-number" : undefined} style={style(i)}>{heads[i]}</th>)}</tr></thead>
-        <tbody>{rows.map((_, i) => <tr key={i}>{head.map((name, c) => <td key={c} class={numbers[c] ? "is-number" : undefined} style={style(c)} data-label={report ? plainLine(name) : undefined}>{body[i][c]}</td>)}</tr>)}</tbody>
+        <tbody>{rows.map((_, i) => <tr key={i}>{head.map((name, c) => <td key={c} class={numbers[c] ? "is-number" : undefined} style={style(c)} data-label={report ? plainLine(name) : undefined}>{report ? <span>{body[i][c]}</span> : body[i][c]}</td>)}</tr>)}</tbody>
       </table>
     </div>
   );

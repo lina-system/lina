@@ -8,7 +8,8 @@ import { heldQuestion } from "../../../client/src/model/todos";
 import { dayLabel, dueLabel } from "../../../client/src/time";
 import { DETAIL_WORD, PUSH_RECOMMEND, SEP, W } from "../../../client/src/words";
 import { useActions } from "./actions";
-import { AgentMark, agentName, ErrorLine, OutputFace, useApp } from "./parts";
+import { ResultFace } from "../screens/desk-revision";
+import { AgentMark, agentName, ErrorLine, useApp } from "./parts";
 import { PreparedLines } from "./prepared";
 import { useOpen } from "./side-nav";
 
@@ -138,7 +139,7 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, reas
       ) : null}
       {item.kind === "todo" && !card.folded ? <PreparedLines item={item} class="prepared item-card-prepared" /> : null}
       {file ? (
-        <button type="button" class="output-card item-card-file" onClick={() => openItem({ kind: "result", run: file.run, path: file.name })}><OutputFace name={file.name} /></button>
+        <button type="button" class="output-card item-card-file" onClick={() => openItem({ kind: "result", run: file.run, path: file.name })}><ResultFace run={file.run} name={file.name} /></button>
       ) : null}
       <ErrorLine line={actions.cardError(id)} />
     </div>

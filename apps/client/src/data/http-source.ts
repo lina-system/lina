@@ -116,7 +116,7 @@ export class HttpSource implements Source {
   callDecision = (id: number) => this.get<CallDecision>(`${BOARD_BASE}/decisions/${id}`, undefined, false);
   deskLookup = (repo: string, path: string, signal?: AbortSignal) => this.get<Lookup>(`${BOARD_BASE}/desk/lookup?${new URLSearchParams({ repo, path })}`, signal, false);
   deskSearch = (q: string, signal?: AbortSignal) => this.get<DeskSearch>(`${BOARD_BASE}/desk/search?${new URLSearchParams({ q })}`, signal, false);
-  deskFile = (repo: string, path: string) => this.file(deskFilePath(repo, path));
+  deskFile = (repo: string, path: string, commit?: string) => this.file(deskFilePath(repo, path, commit));
   runFile = (run: string, name: string) => this.file(runFilePath(run, name));
   searchWork = (query: string, signal?: AbortSignal) => this.post<WorkSearch>(`${BOARD_BASE}/goals/search`, { query }, { signal });
 
@@ -142,7 +142,7 @@ export class HttpSource implements Source {
       try { return { ok: true, view: (await res.response.json()) as ViewRead }; } catch { return { ok: false, code: "failed" }; }
     }
     // The core refuses a definition or records it cannot read with 400 or 422. Anything else is a read to try again.
-    return { ok: false, code: status === 404 ? "unknown_view" : status === 401 || status === 403 ? "not_allowed" : status === 400 || status === 422 ? "unreadable" : "failed" };
+    return { ok: false, code: status === 404 && "response" in res && (await readJsonError(res.response)).code === "unknown_view" ? "unknown_view" : status === 401 || status === 403 ? "not_allowed" : status === 400 || status === 422 ? "unreadable" : "failed" };
   }
   async editView(edit: ViewEdit): Promise<ViewEditResult> {
     const res = await this.request(VIEW_EDIT_PATH, { method: "POST", accept: "application/json", body: edit });

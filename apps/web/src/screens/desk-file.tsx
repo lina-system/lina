@@ -8,20 +8,21 @@ import { CodeBlock } from "../kit/code-block";
 import { blockFence } from "../report/blocks";
 import { CheckIcon } from "../ui/icons";
 import { useApp } from "../ui/parts";
-import { href, linkClick } from "../router";
+import { href } from "../router";
 import { CODE_WORD, FILE_VERSION_WORD, FILE_WORDS, REPORT_WORD, SEP, W } from "../../../client/src/words";
 import { CopyIcon, DownloadIcon, EyeIcon, FileCodeIcon, OpenOutIcon, SourceIcon } from "./desk-icons";
 import { AudioPreview, download, fetchContent, mediaFailure, PreviewStatus, readFailure, RetryPreview, useAddress, VideoPreview, type Content } from "./desk-media";
 import { OfficePreview } from "./desk-office";
 import { PdfPages } from "./desk-pdf";
-import { DeskVersions, FailedLine, failureOf, fileState } from "./desk-versions";
+import { DeskVersions, FailedLine, failureOf, fileState, openCurrent } from "./desk-versions";
 import { FrameClose, Header } from "./details";
+import { RevisionPanel, useHistory } from "./desk-revision";
 import { FileContext, useResultSource } from "./file-context";
 import { GoalSourceLinks } from "./goal-sources";
 import { useFileLookup } from "./use-file-lookup";
 import "./desk.css";
 
-type FileProps = { path: string; read: (source: Source) => Promise<DeskFile>; head?: boolean } & (
+type FileProps = { path: string; commit?: string; read: (source: Source) => Promise<DeskFile>; head?: boolean } & (
   | { repo: string; run?: never }
   | { repo?: never; run?: string }
 );
@@ -29,13 +30,32 @@ type FileProps = { path: string; read: (source: Source) => Promise<DeskFile>; he
 export function DeskFileScreen(props: FileProps) {
   const [{ revision, notice }, setView] = useState({ revision: 0, notice: "" });
   const reload = (notice = "") => setView(({ revision }) => ({ revision: revision + 1, notice }));
-  return <FileView key={JSON.stringify([props.repo, props.run, props.path, revision])} {...props} reload={reload} notice={notice} />;
+  return <FileView key={JSON.stringify([props.repo, props.run, props.path, props.commit, revision])} {...props} reload={reload} notice={notice} />;
 }
 
-function FileView({ repo, run, path, read, head = true, reload, notice }: FileProps & { reload: (notice?: string) => void; notice: string }) {
+/** The file as it is now, beside an earlier version of it. */
+function NewestPreview({ repo, path, name }: { repo: string; path: string; name: string }) {
+  const { store } = useApp(), [file, setFile] = useState<DeskFile | null>(null), [reads, setReads] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setFile(null);
+    void store.source.deskFile(repo, path).then((result) => {
+      if (!live) return;
+      if (!result.ok && (result.status === 401 || result.status === 403)) store.credentialRefused();
+      setFile(result);
+    });
+    return () => { live = false; };
+  }, [store, repo, path, reads]);
+  return <div class="desk-preview"><RetryPreview.Provider value={() => setReads(reads + 1)}><FilePreview file={file} name={name} /></RetryPreview.Provider></div>;
+}
+
+function FileView({ repo, run, path, commit, read, head = true, reload, notice }: FileProps & { reload: (notice?: string) => void; notice: string }) {
   const { store, wide } = useApp(), [file, setFile] = useState<DeskFile | null>(null);
   const { lookup, again, retry } = useFileLookup(repo, path, file), origin = useResultSource(run, path);
   const data = lookup?.kind === "data" ? lookup.data : undefined;
+  // A file at a commit and a run's result are both one version; the file as it is now has them all.
+  const named = useMemo(() => repo !== undefined && commit !== undefined ? { repo, path, commit } : null, [repo, path, commit]);
+  const saved = named ?? origin?.saved ?? null, [history, readAgain, reading, place] = useHistory(file?.ok ? saved : null), { older } = place;
   useEffect(() => {
     let live = true;
     void read(store.source).then((result) => {
@@ -45,32 +65,33 @@ function FileView({ repo, run, path, read, head = true, reload, notice }: FilePr
     });
     return () => { live = false; };
   }, [store]);
-  const cut = path.lastIndexOf("/"), name = path.slice(cut + 1), state = repo ? fileState(data, repo, path) : null;
+  const cut = path.lastIndexOf("/"), name = path.slice(cut + 1), state = repo ? fileState(data && named ? { ...data, artifacts: data.artifacts.filter((a) => a.commit === named.commit) } : data, repo, path) : null;
   const content = file?.ok && (file.kind === "bytes" ? file.blob : file.url);
   // A window's own pane gives the file one bar: where it is, its name and size, what it offers, and Close last.
   const framed = head && wide, places = framed ? deskPlace(store.get("desk"), repo ?? "", path) : [repo, ...path.slice(0, Math.max(cut, 0)).split("/").filter(Boolean)];
   const above = repo ? <p class="file-path" data-testid="file-path">{places.join(" › ")}</p> : null;
   const line = file?.ok ? <>{[sizeLabel(file.size), kindLabel(name)].filter(Boolean).join(SEP)}{state ? <>{SEP}<span class="file-state" data-state={state} data-testid="file-state">{FILE_VERSION_WORD[state]}</span></> : null}</> : null;
-  const entry = framed ? deskEntries(store.get("desk"), repo ?? "")?.find((held) => held.kind === "file" && held.path === path) : undefined;
+  const entry = framed && !named ? deskEntries(store.get("desk"), repo ?? "")?.find((held) => held.kind === "file" && held.path === path) : undefined;
   const about = [name, entry?.changed_by?.name, entry && DESK_WORD.changedAt(dateClock(entry.changed_at))].filter(Boolean).join(SEP);
   const download = content ? (label: ComponentChildren) => <RetryPreview.Provider value={() => reload()}><FileDownload content={content} name={name} label={label} /></RetryPreview.Provider> : undefined;
   const preview = <div class="desk-preview"><RetryPreview.Provider value={() => reload()}><FilePreview file={file} name={name} about={framed ? about : undefined} /></RetryPreview.Provider></div>;
-  const versions = repo ? { repo, path, file, lookup: data, onChanged: reload, download } : null;
+  const versions = repo && !named ? { repo, path, file, lookup: data, onChanged: reload, download } : null;
   const links = <>
     {data && file?.ok && <FileContext lookup={data} />}
     {lookup?.kind === "failed" && !lookup.denied && <FailedLine failure={failureOf(lookup)} what={W.cards} busy={again} retry={retry} />}
     {origin && file?.ok && <GoalSourceLinks goal={origin.goal} lookup={origin.lookup} />}
   </>;
-  const source = origin && file?.ok && <footer class="file-actions file-foot">
-    <a href={href({ name: "file", repo: origin.lookup.repo, path: origin.lookup.path })} title={`${origin.lookup.repo}/${origin.lookup.path}`} onClick={linkClick} data-testid="file-open-desk">{FILE_WORDS.openInDesk}</a>
+  const source = origin && file?.ok && !older && <footer class="file-actions file-foot">
+    <a href={href({ name: "file", repo: origin.lookup.repo, path: origin.lookup.path })} title={`${origin.lookup.repo}/${origin.lookup.path}`} onClick={(event) => openCurrent(event, store.source, origin.lookup.repo, origin.lookup.path)} data-testid="file-open-desk">{FILE_WORDS.openInDesk}</a>
   </footer>;
+  const revision = { saved: file?.ok && (named || history) ? saved : null, versions: history, place, readAgain, reading, download, preview, newest: saved && <NewestPreview repo={saved.repo} path={saved.path} name={name} />, toCurrent: Boolean(named) || older };
   if (framed) {
     const bar = (actions: ComponentChildren) => <header class="desk-file-bar">
       {above}<h1 class="detail-title">{name}</h1>{line && <p class="head-line" data-testid="head-line">{line}</p>}{actions}<FrameClose />
     </header>;
     const body = (children: ComponentChildren) => <div class="desk-file-body">{notice && <p role="alert">{notice}</p>}{children}{links}{source}</div>;
     return <article class="detail desk-file is-framed" data-preview={previewOf(name) ?? undefined} data-testid="screen-file">
-      {versions ? <DeskVersions {...versions} frame={{ bar, body, preview }} /> : <>{bar(null)}{body(preview)}</>}
+      {versions ? <DeskVersions {...versions} frame={{ bar, body, preview }} /> : <RevisionPanel {...revision} frame={{ bar, body, preview }} />}
     </article>;
   }
   return (
@@ -79,7 +100,7 @@ function FileView({ repo, run, path, read, head = true, reload, notice }: FilePr
       {notice && <p role="alert">{notice}</p>}
       {versions && file?.ok && <DeskVersions {...versions} />}
       {links}
-      {preview}
+      {versions ? preview : <RevisionPanel {...revision} />}
       {source}
     </article>
   );

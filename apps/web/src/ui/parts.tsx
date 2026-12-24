@@ -211,7 +211,7 @@ export const Disclosure = () => <span class="disclosure"><ChevronIcon /></span>;
 export const CloseButton = ({ onClose, testid }: { onClose: () => void; testid: string }) =>
   <button type="button" class="tool close-button" aria-label={W.close} title={W.close} onClick={onClose} data-testid={testid}><CloseIcon /></button>;
 /** What an output card shows (class `output-card`, docs/design/cards.md): the folder mark, the file's name and the chevron. */
-export const OutputFace = ({ name, children }: { name: string; children?: ComponentChildren }) => <><FolderIcon />{children}<span class="output-name one-line">{name}</span><ChevronIcon /></>;
+export const OutputFace = ({ name, note, children }: { name: string; note?: ComponentChildren; children?: ComponentChildren }) => <><FolderIcon />{children}<span class="output-name one-line">{name}</span>{note}<ChevronIcon /></>;
 export const Empty = () => {
   const { store } = useApp();
   return store.version > 0 && store.unread() ? null : <p class="empty">{store.version === 0 ? W.loading : W.empty}</p>;
