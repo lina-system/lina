@@ -2,8 +2,9 @@ const $ = (s) => document.querySelector(s),
   mobile = matchMedia('(max-width:900px)')
 let page = 'desk',
   m4 = options.get('scope') === 'm4',
-  quiet = false,
-  quietHours = ['22:15', '07:10'],
+  // null is a setting that could not be read. ?notify=unknown and ?notify=refused show the two failures.
+  notifyAll = options.get('notify') === 'unknown' ? null : true,
+  notifyWhy = { unknown: '읽기 실패', refused: '이 설정은 등록된 기기에서만 바꿀 수 있어서 저장하지 않음. 기기 목록에서 이 기기를 확인해야 함' }[options.get('notify')] ?? '',
   noticeTimer,
   search = ''
 function notify(s) {
@@ -42,15 +43,10 @@ function menu() {
     <nav>${top.map(link).join('')}</nav>${mobile.matches && !m4 ? '' : `<h4>대화</h4><div class="rail">${agents.map(([name, topic, line, status], a) => btn('talk:' + a, `<span class="portrait">${portrait(a)}<i class="dot d${a}"></i></span><span class="grow"><span class="inline">${name}<small>${status}</small></span><small>${mobile.matches ? esc(messages[a].at(-1)?.text || line) : topic + '<br>' + esc(messages[a].at(-1)?.text || line)}</small></span>`, 'person ' + (page === 'talk' && agent === a ? 'active' : ''))).join('')}</div>`}
     <div class="base"><footer>${link('settings')}${link('nodes')}</footer>${profileButton(profileName, 'person user')}</div>`
 }
-// Do-not-disturb and the scheme are set only in the profile menu. Its button carries a mark only while quiet is on.
+// The notification switch and the scheme are set only in the profile menu.
 const profileName = '김서연'
 function profileButton(label, cls = '') {
-  return btn(
-    'profile',
-    portrait(5) + label + (quiet ? `<i class="quiet-mark" aria-hidden="true">${icon('quiet')}</i>` : ''),
-    cls,
-    profileName + ' 프로필' + (quiet ? ' · 방해 금지 켜짐' : ''),
-  )
+  return btn('profile', portrait(5) + label, cls, profileName + ' 프로필')
 }
 function profileRows(page = false) {
   const dark = document.documentElement.classList.contains('dark')
@@ -59,7 +55,8 @@ function profileRows(page = false) {
     ['dark', '다크'],
   ]
   return `<div class="pm-top">${btn('go:account', portrait(5) + `<strong>${profileName}</strong>` + icon('next'))}${page ? '' : btn('dismiss', icon('close'), 'square', '프로필 닫기')}</div>
-    <button type="button" role="switch" aria-checked="${quiet}" data-do="quiet">${icon('quiet')}방해 금지<i class="switch ${quiet ? 'on' : ''}"></i></button>
+    <button type="button" ${notifyAll === null ? 'disabled' : `role="switch" aria-checked="${notifyAll}"`} data-do="notifyAll"${notifyWhy ? ' aria-describedby="notifyWhy"' : ''}>${icon('bell')}모든 기기 알림${notifyAll === null ? '' : `<small>${notifyAll ? '켜짐' : '꺼짐'}</small>`}<i class="switch ${notifyAll === null ? 'unknown' : notifyAll ? 'on' : ''}"></i></button>
+    ${notifyWhy ? `<div class="pm-why"><small id="notifyWhy" role="alert">${notifyWhy}</small>${notifyAll === null ? btn('notifyRetry', '다시 시도') : ''}</div>` : ''}
     <div class="pm-mode">${icon('nodes')}화면 모드<div role="group" aria-label="화면 모드">${scheme.map(([k, name]) => `<button type="button" data-do="theme:${k}" aria-pressed="${(k === 'dark') === dark}">${name}</button>`).join('')}</div></div>
     ${btn('go:settings', icon('settings') + '설정' + icon('next'))}`
 }
@@ -230,15 +227,19 @@ const actions = {
     m4 = !m4
     if (m4 && ['scenario', 'world'].includes(page)) go('todo')
   },
-  quiet: () => (quiet = !quiet),
+  notifyAll: () => {
+    notifyAll = !notifyAll
+    notifyWhy = ''
+  },
+  notifyRetry: () => {
+    notifyAll = true
+    notifyWhy = ''
+  },
   undo: (step) => (undoing = step === 'ask'),
   rule: () => {},
   flag: () => {},
   add: () => {},
-  saveHours: () => {
-    const times = [...document.querySelectorAll('.hours input')].map((input) => input.value)
-    if (times.every(Boolean) && times[0] !== times[1]) quietHours = times
-  },
+  devicePush: () => (pushOn = !pushOn),
   theme: (scheme) => setTheme(scheme === 'dark'),
   file: (i) => go('desk/' + i),
   folder: (i) => (folder = folders[i]),
@@ -353,7 +354,7 @@ document.addEventListener('click', (e) => {
     return
   }
   if (dialog.open) dialog.close()
-  if (profileMenu.open && !['quiet', 'theme'].includes(k)) profileMenu.close()
+  if (profileMenu.open && !['notifyAll', 'notifyRetry', 'theme'].includes(k)) profileMenu.close()
   if (k === 'dismiss') return
   if (k === 'note') return $('#note' + i).focus()
   if (k === 'replyTo') {

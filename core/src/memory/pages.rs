@@ -53,7 +53,7 @@ pub struct AreaPageWrite {
 
 /// Shared Brain path for an area, matching `area_records!` and `goals::drift`.
 pub(crate) fn area_path(area: &str) -> String {
-    format!("areas/area-{}.md", page::hex(area.as_bytes()))
+    format!("areas/area-{}.md", history::digest(area.as_bytes()))
 }
 
 pub(crate) fn line_digest(text: &str) -> String {

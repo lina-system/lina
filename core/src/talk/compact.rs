@@ -42,6 +42,8 @@ pub(super) struct Placed {
     pub prompt: String,
     pub rules: Vec<RuleReceipt>,
     pub base: usize,
+    /// Findings whose lines the rebuild dropped, to be given to the turn again.
+    pub released: Vec<uuid::Uuid>,
 }
 
 pub(super) async fn compact(
@@ -64,6 +66,7 @@ pub(super) async fn compact(
             return Ok(None);
         };
         lines::replace(tx, &turn.session(), &image.lines).await?;
+        super::background::release_carried(tx, turn.conversation, turn.id, &[]).await?;
         Ok(Some((system, rules, image.lines)))
     })
     .await
@@ -102,6 +105,7 @@ pub(super) async fn place_running(
     services: &Services,
     turn: &Turn,
     base: usize,
+    adopted: &[uuid::Uuid],
 ) -> Result<Option<Placed>, StoreError> {
     let session = turn.session();
     turn.scoped(&services.store, async |tx| {
@@ -134,11 +138,14 @@ pub(super) async fn place_running(
         placed.push(first.to_string());
         placed.extend_from_slice(&own[1..]);
         lines::replace(tx, &session, &placed).await?;
+        let released =
+            super::background::release_carried(tx, turn.conversation, turn.id, adopted).await?;
         Ok(Some((
             Placed {
                 prompt,
                 rules,
                 base,
+                released,
             },
             placed,
         )))
