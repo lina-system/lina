@@ -427,6 +427,15 @@ note() {
     echo "$phase $was $before" >"$folder/.going-back.new"
     mv "$folder/.going-back.new" "$folder/.going-back"
 }
+# After a run that was cut short, or a first install that never came to its service, systemd has no unit to stop and says so
+# with an error. Only that state is passed over: a stop that fails, or a server that still runs after it, ends this run.
+stop_server() {
+    local state
+    state=$(systemctl --user show -p LoadState -p ActiveState lina-server)
+    [[ $state == *LoadState=not-found* && $state == *ActiveState=inactive* ]] || systemctl --user stop lina-server
+    state=$(systemctl --user show -p ActiveState --value lina-server)
+    [[ $state == inactive || $state == failed ]] || { echo "restore: lina-server is still ${state:-in an unknown state} after it was told to stop" >&2; exit 1; }
+}
 # The store in place has its name again.
 refuse() {
     trap - EXIT
@@ -476,7 +485,7 @@ else
     read -r phase was before <"$folder/.going-back"
 fi
 trap stopped EXIT
-systemctl --user stop lina-server
+stop_server
 # Without its unit nothing starts the server on a store that is not ready, not even a restart of the machine.
 [[ ! -e $unit ]] || mv "$unit" "$folder/unit"
 systemctl --user daemon-reload
@@ -852,9 +861,13 @@ step_service() {
     if ! cmp -s "$root/lina-server.service" "$unit"; then
         mkdir -p "$unit_dir"
         install -m 644 "$root/lina-server.service" "$unit"
-        systemctl --user daemon-reload
         fresh=1
         did+=("installed the unit")
+    fi
+    # A run that was cut short can have installed the unit without systemd reading it.
+    if ((fresh)) || [[ $(systemctl --user show -p NeedDaemonReload --value lina-server) == yes ]]; then
+        systemctl --user daemon-reload
+        fresh=1
     fi
     # From here on the programs, the store and the unit fit together, so a run after a killed one can start this release.
     [[ ! -e $was_running ]] || core --version | awk '{print $2}' >"$was_running"
