@@ -120,7 +120,8 @@ async fn the_core_offers_a_stored_task_with_a_sign_in_to_no_node() {
         .await;
     let item = serde_json::to_value(read).unwrap();
     let line = &item["task"]["runs"][0]["line"];
-    assert_eq!(line, &json!(cause), "the person reads no reason");
+    let told = "The repository address holds a sign-in. Sign the node in to Git instead.";
+    assert_eq!(line, &json!(told), "the person reads no reason");
 }
 
 /// The node's refusal of an offer made before the core refused such addresses. A run that started before may find its

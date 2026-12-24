@@ -53,6 +53,7 @@ test.each([
   ["Proof 12 is missing.", "12번 증거 누락"],
   ["Proof 2 was not confirmed.", "2번 증거 미확인"],
   ["The report names a proof the task does not have.", "보고서에 작업에서 요구하지 않은 증거가 있음"],
+  ["The repository address holds a sign-in. Sign the node in to Git instead.", "저장소 주소에 로그인 정보가 있음, 대신 노드에서 Git에 로그인 필요"],
   ["A command failed. Retrying on another machine.", "A command failed. Retrying on another machine."],
 ])("the task status and history show the same localized run line for %s", async (line, expected) => {
   const { source, task, run } = scene();

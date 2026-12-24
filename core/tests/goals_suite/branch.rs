@@ -411,7 +411,7 @@ async fn a_hand_back_whose_address_is_refused_tells_the_person_why_and_leaves_th
     eq! { (&kept["task"]["branch_holder"], &kept["task"]["runs"][0]["state"]), (&json!("owner"), &json!("cancelled")) };
     let cause: String = q1! { &s, "SELECT cause FROM goals.runs WHERE run_id = $1", back.run.0 };
     eq! { cause, SIGN_IN_REFUSED, "the run ended with another reason" };
-    eq! { kept["task"]["runs"][0]["line"], json!(SIGN_IN_REFUSED), "the person reads no reason" };
+    eq! { kept["task"]["runs"][0]["line"], json!("The repository address holds a sign-in. Sign the node in to Git instead."), "the person reads no reason" };
 }
 
 #[tokio::test]

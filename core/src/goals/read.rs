@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::activity::run_line;
 use super::{GoalId, TaskId, TodoId, branch, query_col, query_map, query_opt_col};
 use crate::goals::run_result::{Outcome, RunResult};
 use crate::permissions::words;
@@ -496,7 +497,7 @@ impl Item {
                 .is_some_and(|r| r.result == Outcome::Blocked);
             let cause = cause.as_ref().and_then(Value::as_str);
             run["line"] = if cause == Some(branch::SIGN_IN_REFUSED) {
-                cause.map(str::to_owned)
+                Some(run_line!(sign_in).to_owned())
             } else if run["state"] == "unverified" && !blocked {
                 cause.and_then(super::handoff::proof_line)
             } else {
