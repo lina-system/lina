@@ -162,8 +162,7 @@ async fn a_worker_reaches_its_browser_host_but_neither_the_debugger_nor_the_prof
 
 #[tokio::test]
 async fn a_signed_in_run_gets_its_browser_and_the_next_one_waits_until_that_browser_is_saved() {
-    // The node polls every third of the lease. Two polls must fit well within the 60 seconds it gives a browser to save.
-    let h = Harness::with_args("node_browser", &["--lease", "30"]).await;
+    let h = Harness::with_args("node_browser", &["--lease", "90"]).await;
     h.install("lina-agent-runtime", ENGINE);
     h.install("node", HOST);
     let program = h.dir("main.ts");
@@ -253,7 +252,13 @@ async fn a_signed_in_run_gets_its_browser_and_the_next_one_waits_until_that_brow
         h.dir("closing").exists().then_some(())
     })
     .await;
-    h.polls(id, 2).await;
+    // A later run without a profile wakes the node. Once it is under way, the core has passed over the waiting one.
+    let opts = TaskOpts {
+        tool: Some("lina-engine"),
+        ..Default::default()
+    };
+    let (_, other, _) = h.queue_one("other", opts).await;
+    open(other).await;
     assert_eq!(h.run_state(waits).await, "queued");
     assert!(!work(second).join("open.json").exists());
 
