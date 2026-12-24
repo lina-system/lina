@@ -1001,7 +1001,9 @@ pub async fn todo_hold(
         if !exec_hit(tx, HOLD, &[&todo.0]).await? {
             return Ok(HoldSet::Refused);
         }
+        // Nothing more is sent about it, and it waits for the person, so the icon counts it.
         outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
+        outgoing::reopen_for_item(tx, "todo", &todo.0.to_string()).await?;
         if let Some(once_key) = row.get::<_, Option<&str>>(3) {
             show_next(tx, once_key).await?;
         }
@@ -1009,7 +1011,9 @@ pub async fn todo_hold(
     } else {
         exec(tx, LIFT, &[&todo.0]).await?;
         let ahead: bool = query_col(tx, AHEAD, &[&todo.0]).await?;
-        if !ahead && !row.get::<_, &str>(4).is_empty() {
+        if ahead {
+            outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
+        } else if !row.get::<_, &str>(4).is_empty() {
             todo_wait(tx, todo, SystemTime::now() + question_wait()).await?;
         }
         ahead

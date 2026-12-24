@@ -832,6 +832,7 @@ async fn hold(
     let mut waiting = app.waiting.lock().await;
     let (mut item, turn) = app
         .scoped(&keeper, async |tx| {
+            drive::lock_quotes(tx).await?;
             let ahead = match goals::todo_hold(tx, todo, hold).await? {
                 HoldSet::Changed(goal) => goal,
                 HoldSet::Unchanged => None,

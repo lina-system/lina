@@ -10,7 +10,7 @@ use crate::server::{Core, NO_OWNER, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN};
 use crate::support::Database;
 use crate::{
     api_get, api_json, api_req, close_todo, db_init, events_after, new_task, new_todo, open_goal,
-    open_todo, owner, plan, start_gated, store,
+    open_todo, owner, plan, start_gated, store, urgent,
 };
 
 async fn detail(s: &Store, id: Uuid) -> Vec<String> {
@@ -597,6 +597,81 @@ async fn a_hold_makes_a_goal_wait_again_and_the_rest_as_recommended_leaves_it() 
     let on_hold: bool =
         q1! { &s, "SELECT on_hold_since IS NOT NULL FROM goals.todos WHERE todo_id = $1", held.0 };
     ok! { !on_hold };
+}
+
+#[tokio::test]
+async fn the_icon_counts_a_question_on_hold_but_not_one_that_goes_ahead_again() {
+    let db = db_init("hold_icon", &["alpha"]);
+    let s = store(&db, 1).await;
+    let options = OAK_OR_PINE.map(str::to_owned);
+    let ask = async |goal, what| {
+        let asked = NewTodo {
+            goal,
+            why: "The cut waits on it.",
+            recommend: "Oak",
+            options: &options,
+            ..urgent(what)
+        };
+        open_todo(&s, "alpha", asked).await.unwrap()
+    };
+    let icon = async || sh! { &s, |tx| lina_core::outgoing::open_now_badge_count(tx).await };
+    let unsent = "SELECT count(*) FROM public.outgoing WHERE state IN ('pending', 'held')";
+
+    let todo = ask(None, "Which wood?").await;
+    let due = std::time::SystemTime::now() + std::time::Duration::from_secs(300);
+    sh! { &s, |tx| cg::todo_wait(tx, todo, due).await };
+    eq! { icon().await, 1 };
+    eq! { set_hold(&s, todo, true).await, cg::HoldSet::Changed(None) };
+    eq! { icon().await, 1, "a question on hold waits for the person" };
+    let left: i64 = q1! { &s, unsent };
+    eq! { left, 0, "a hold sends nothing" };
+    eq! { set_hold(&s, todo, false).await, cg::HoldSet::Changed(None) };
+    eq! { icon().await, 1, "it waits for the person again" };
+    ok! { close_todo(&s, todo, Some("Pine"), EndedBy::Person).await };
+    eq! { icon().await, 0 };
+
+    let goal = open_goal(&s, "alpha", "Build the table", None).await;
+    let todo = ask(Some(goal), "Which legs?").await;
+    sh! { &s, |tx| cg::went_ahead(tx, goal, todo, "Which legs?", "Oak").await };
+    eq! { icon().await, 0, "the goal goes on without the person" };
+    eq! { set_hold(&s, todo, true).await, cg::HoldSet::Changed(Some(goal)) };
+    eq! { icon().await, 1, "the goal waits for the person" };
+    eq! { set_hold(&s, todo, false).await, cg::HoldSet::Changed(Some(goal)) };
+    eq! { icon().await, 0, "the goal goes on again" };
+}
+
+/// A hold may wake a goal, and a wake marks messages that a forget may be removing.
+#[tokio::test]
+async fn a_hold_waits_for_a_running_forget_without_the_events_lock() {
+    let db = db_init("hold_beside_forget", &["alpha"]);
+    let (s, magpie) = (store(&db, 1).await, Magpie::start(Vec::new()));
+    let key = format!("question:{}:clarify:0a", Uuid::new_v4());
+    let todo = wood(&s, None, "Which wood?", Some(&key)).await;
+    let (core, _) = start_gated(&db, &magpie, "hold-beside-forget");
+    let forget = owner(&db).await;
+    let quotes = "BEGIN; SET LOCAL lock_timeout = '10s';
+        SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))";
+    forget.batch_execute(quotes).await.unwrap();
+
+    let held = post_hold(&core, todo.0, Some(OWNER_ADDRESS), json!({"hold": true}));
+    tokio::pin!(held);
+    let waits = async {
+        let sql = "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+        while !forget.query_one(sql, &[]).await.unwrap().get::<_, bool>(0) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        answer = &mut held => panic!("the hold did not wait for the forget: {answer:?}"),
+        () = waits => {}
+        () = tokio::time::sleep(std::time::Duration::from_secs(20)) => panic!("the hold never reached the store"),
+    }
+    let events = "SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))";
+    let events = forget.execute(events, &[]).await;
+    ok! { events.is_ok(), "the waiting hold keeps the events' lock: {events:?}" };
+    forget.batch_execute("COMMIT").await.unwrap();
+    let (st, item) = held.await;
+    eq! { (st, &item["todo"]["on_hold"]), (200, &json!(true)), "{item}" };
 }
 
 #[tokio::test]
