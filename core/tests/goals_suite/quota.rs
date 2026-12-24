@@ -583,6 +583,7 @@ fn states() -> Vec<(&'static str, Value, Option<bool>, &'static str, bool)> {
             "unknown",
             false,
         ),
+        ("kept", json!({"asOf": read}), Some(true), "unknown", false),
         (
             "read error",
             json!({"readAt": read, "readError": "no answer"}),
@@ -643,6 +644,7 @@ async fn state_accounts(core: &Core, cards: &Value) -> Vec<Value> {
     for (account, card) in accounts.iter().zip(cards) {
         let read = card["readAt"]
             .as_str()
+            .or(card["asOf"].as_str())
             .map(|at| DateTime::parse_from_rfc3339(at).unwrap().timestamp() as f64);
         let week = &account["windows"][0];
         assert_eq!(

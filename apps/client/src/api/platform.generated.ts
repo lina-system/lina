@@ -1695,7 +1695,7 @@ export interface components {
         QuotaWindow: {
             key: string;
             left: number;
-            /** @description When the window started again, in Unix seconds, if the gateway has not read it since: percent is then 0 and left 100 by assumption, not a reading. Null when the gateway does not mark the window. It does not mark every one: when resetAt has passed, the window has started again all the same and percent is from before. */
+            /** @description When the window started again, in Unix seconds, if the gateway has not read it since: percent is then 0 and left 100 by assumption, not a reading. Null when the gateway does not mark the window. It does not mark every one: when resetAt has passed, the window has started again all the same and percent is from before. A window whose mark the core cannot read as a time is left out of the answer, since its percent is no reading. */
             notReadSince: number | null;
             percent: number;
             /** @description Always null. Read ratePerHour5h and ratePerHour7d. */
