@@ -7,7 +7,7 @@ import { storedTalk, type StoredCopy, type StoredRoute, type StoredSnapshot, typ
 
 type Status = "pending" | "ok" | "missing" | "failed";
 /** `asked` is the place in the order of reads of the one that gave this answer. */
-interface Entry { data?: unknown; receivedAt?: number; status: Status; asked?: number; offline?: boolean; }
+interface Entry { data?: unknown; receivedAt?: number; status: Status; asked?: number; offline?: boolean; /** The storage's mark when it was asked for. Another tab's sign-out changes the mark. */ mark?: string | null; }
 export type Want = readonly (readonly [RouteName, string?])[];
 export type LiveState = "connecting" | "open" | "down";
 export const LIST_ROUTES: Want = [["items"], ["items", finalItems()], ["agents"]];
@@ -53,8 +53,6 @@ export class Store {
   /** Conversations to read again, with the news that asks for it, those being read, with the news their newest read has seen, and those kept since the last news. */
   private readonly talksDue = new Map<TalkAddress, number>(); private readonly talksReading = new Map<TalkAddress, number>(); private readonly talksKept = new Set<TalkAddress>();
   private readingTalks = false;
-  /** The storage's mark when the lists were last asked for with success. Another tab's sign-out changes the mark. */
-  private listsMark: string | null = null;
   private readonly talks = new Map<string, number>();
   private readonly runListeners = new Set<(ids?: ReadonlySet<string>) => void>();
   private readonly viewListeners = new Set<(urgent: boolean) => void>();
@@ -66,7 +64,6 @@ export class Store {
   constructor(readonly source: Source, options: StoreOptions = {}) {
     this.afterPaint = options.afterPaint ?? (() => Promise.resolve());
     this.stored = options.stored ?? null;
-    this.listsMark = this.stored?.mark() ?? null;
     const kept = this.stored?.load() ?? null;
     this.restored = kept?.cursor ?? null;
     if (kept) this.restore(kept);
@@ -74,9 +71,10 @@ export class Store {
   }
 
   private restore(kept: StoredSnapshot): void {
+    const mark = this.stored?.mark() ?? null;
     for (const [key, route] of Object.entries(kept.routes)) {
       if (WORK_ONLY && AGENT_OPS_ROUTES.has(key.split(":")[0] as RouteName)) continue;
-      this.entries.set(key, { data: route.data, receivedAt: route.receivedAt, status: "ok" });
+      this.entries.set(key, { data: route.data, receivedAt: route.receivedAt, status: "ok", mark });
       const final = /^items:final:(\d+)$/.exec(key);
       if (final) this.finalLimit = Number(final[1]);
     }
@@ -84,19 +82,20 @@ export class Store {
   }
 
   private keep(): void {
-    if (!this.stored || this.refused || this.denied || this.cursor === null || this.listsMark !== this.stored.mark()) return;
-    if (this.keptAt?.cursor === this.cursor && this.keptAt.version === this.version && this.keptAt.mark === this.listsMark) return;
+    if (!this.stored || this.refused || this.denied || this.cursor === null) return;
+    const mark = this.stored.mark();
+    if (this.keptAt?.cursor === this.cursor && this.keptAt.version === this.version && this.keptAt.mark === mark) return;
     for (const entry of this.entries.values()) if (entry.status === "failed" && entry.data !== undefined) return;
-    for (const [name, id] of this.lists()) if (this.entries.get(this.key(name, id))?.data === undefined) return;
+    for (const [name, id] of this.lists()) { const entry = this.entries.get(this.key(name, id)); if (entry?.data === undefined || entry.mark !== mark) return; }
     const routes: Record<string, StoredRoute> = {};
     for (const [name, id] of [...this.lists(), ["notices"] as const, ...SLOW_ROUTES, ...this.wanted]) {
       // A kept `status` would name the version of a core that may have been updated since.
       if (name === "status" || name === "settings" || name === "settingsHistory" || name === "modelUses" || name === "agentUsage" || name === "connections") continue;
       const key = this.key(name, id), entry = this.entries.get(key);
-      if (entry?.data !== undefined) routes[key] = { data: entry.data, receivedAt: entry.receivedAt };
+      if (entry?.data !== undefined && entry.mark === mark) routes[key] = { data: entry.data, receivedAt: entry.receivedAt };
     }
     this.stored.save({ cursor: this.cursor, owner: null, routes });
-    this.keptAt = { cursor: this.cursor, version: this.version, mark: this.listsMark };
+    this.keptAt = { cursor: this.cursor, version: this.version, mark };
   }
 
   private forget(): void { this.stored?.clear(); this.keptAt = null; this.refused = true; this.refusedAt = this.asked; this.allTalksNews = ++this.talkNews; this.talksDue.clear(); this.talksKept.clear(); }
@@ -145,7 +144,8 @@ export class Store {
     const doubted = kept.filter(([, talk]) => !agents || agents.includes(talk.history.agent));
     if (doubted.length) this.stored.saveTalks(Object.fromEntries(kept.filter((each) => !doubted.includes(each))));
     for (const [address] of doubted) this.talksKept.delete(address);
-    this.talksAgain(doubted.map(([address]) => address));
+    // A read under way may still fail with the old connection, so what was due before is due anew.
+    this.talksAgain([...doubted.map(([address]) => address), ...(agents ? [] : this.talksDue.keys())]);
   }
 
   private talksAgain(addresses: readonly TalkAddress[]): void {
@@ -178,7 +178,7 @@ export class Store {
   private async load(name: RouteName, id?: string): Promise<boolean> {
     if (WORK_ONLY && AGENT_OPS_ROUTES.has(name)) return false;
     const key = this.key(name, id), asked = ++this.asked, mark = this.stored?.mark() ?? null, result = await this.source.read(name, id), before = this.entries.get(key);
-    if (result.kind === "data" || result.kind === "unchanged") { this.listsMark = mark; if (asked > this.refusedAt) { this.refused = false; this.setDenied(false); } }
+    if (result.kind === "data" || result.kind === "unchanged") { if (asked > this.refusedAt) { this.refused = false; this.setDenied(false); } }
     else if (result.kind === "failed" && result.denied) this.credentialRefused();
     if (name === "items" && id === undefined) {
       this.offline = result.kind === "failed" && result.offline; this.boardFailed = result.kind === "failed";
@@ -187,11 +187,10 @@ export class Store {
     // `readCore` runs beside the queue, so an answer to an older read can arrive last.
     if (name === "status" && (before?.asked ?? 0) > asked) return false;
     switch (result.kind) {
-      case "data": this.entries.set(key, { data: result.data, receivedAt: result.at, status: "ok", asked }); return true;
+      case "data": this.entries.set(key, { data: result.data, receivedAt: result.at, status: "ok", asked, mark }); return true;
       case "unchanged":
-        if (before?.status === "ok") return false;
-        this.entries.set(key, { ...before, status: before?.data === undefined ? "pending" : "ok" });
-        return before?.data !== undefined;
+        this.entries.set(key, { ...before, status: before?.data === undefined ? "pending" : "ok", mark });
+        return before?.status !== "ok" && before?.data !== undefined;
       case "missing": this.entries.set(key, { status: "missing" }); return before?.status !== "missing";
       case "failed": this.entries.set(key, { ...before, status: "failed", offline: result.offline }); return before?.status !== "failed";
     }

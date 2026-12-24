@@ -219,6 +219,20 @@ test("a reread that fails with the old connection starts again when the core has
   expect(source.asked).toHaveLength(2);
 });
 
+test("a chat left between two contacts is read again when its own read fails with the old connection", async () => {
+  const { scene } = await keptByOneVisit(), source = new HeldCore({ scene }), store = new Store(source, { stored: copyOf() }), gate = openGate();
+  store.talksDoubted();
+  source.gate = gate.promise; source.fails = "offline";
+  const own = store.readTalk("agent:ag-1");
+  await new Promise((done) => setTimeout(done));
+  expect(source.asked).toHaveLength(1);
+  source.gate = null; source.fails = null;
+  store.talksDoubted();
+  gate.open();
+  await own;
+  await waitFor(() => expect(kept()).toContain(SAID));
+});
+
 test("a screen's read settles a due conversation only when it began after the news", async () => {
   const { scene } = await keptByOneVisit(), source = new HeldCore({ scene }), store = new Store(source, { stored: copyOf() }), hung = openGate();
   source.gate = hung.promise;
@@ -274,6 +288,9 @@ test("after another tab's sign-out, lists asked for before it are not kept, and 
   new Store(new HeldCore({ scene }), { stored: copyOf() }).signOut();
   gate.open();
   await lists;
+  expect(localStorage.getItem(LISTS)).toBeNull();
+  // One answer after the sign-out does not bring back the lists read before it.
+  await store.invalidate([["agents"]]); await store.caughtUp("s.2");
   expect(localStorage.getItem(LISTS)).toBeNull();
   await store.refresh();
   expect(localStorage.getItem(LISTS)).not.toBeNull();
