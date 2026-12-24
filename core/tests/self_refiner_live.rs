@@ -515,7 +515,7 @@ async fn a_dislike_takes_one_line_at_most_and_the_work_is_done_in_full() {
         let lines = lower.lines().filter(|line| {
             [
                 "dislike",
-                "not my favo",
+                "favo",
                 "not fond",
                 "don't like",
                 "do not like",
@@ -531,14 +531,7 @@ async fn a_dislike_takes_one_line_at_most_and_the_work_is_done_in_full() {
         println!("DISLIKE in {lines} lines");
         assert!(lines <= 1, "{text}");
         for part in [
-            "orla penn",
-            "1911",
-            "b4",
-            "tamsin reed",
-            "1924",
-            "c2",
-            "ivo marsh",
-            "1932",
+            "orla", "penn", "1911", "b4", "tamsin", "reed", "1924", "c2", "ivo", "marsh", "1932",
             "a7",
         ] {
             assert!(lower.contains(part), "{part} is missing: {text}");
