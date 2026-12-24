@@ -146,13 +146,27 @@ const OWED: &str = concat!(
     owed!(),
     ")"
 );
-/// Hands back what turn `$2` carried. Its own messages are left alone. The turn was newer and no routine's, so the
-/// limit reset wakes nothing for them now: `reset_passed` ends the wait history shows and still lets Stop find them.
-const UNCARRY: &str = "UPDATE talk.messages AS m SET native = CASE WHEN m.native ? 'await_reset'
+/// The messages `m` that turn `$2` carried. Its own are left alone.
+macro_rules! carried_by {
+    () => {
+        "t.turn_id = m.turn_id AND t.conversation_id = $1 AND t.turn_id <> $2
+      AND m.native ->> 'carried' = $2::uuid::text"
+    };
+}
+const CARRIED: &str = concat!(
+    "SELECT FROM talk.messages AS m, talk.turns AS t WHERE ",
+    carried_by!(),
+    " LIMIT 1"
+);
+/// Hands back what turn `$2` carried. The turn was newer and no routine's, so the limit reset wakes nothing for them
+/// now: `reset_passed` ends the wait history shows and still lets Stop find them.
+const UNCARRY: &str = concat!(
+    "UPDATE talk.messages AS m SET native = CASE WHEN m.native ? 'await_reset'
         THEN m.native - array['carried','await_reset'] || '{\"reset_passed\":true}'::jsonb
         ELSE m.native - 'carried' END
-    FROM talk.turns AS t WHERE t.turn_id = m.turn_id AND t.conversation_id = $1 AND t.turn_id <> $2
-      AND m.native ->> 'carried' = $2::uuid::text";
+    FROM talk.turns AS t WHERE ",
+    carried_by!()
+);
 /// The turn the person stopped heard them: what they said in it is not owed again.
 const STOPPED: &str = "UPDATE talk.messages SET native = coalesce(native, '{}'::jsonb) || jsonb_build_object('carried', $1::uuid)
     WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner'";
@@ -200,7 +214,13 @@ pub(crate) async fn carry(
 
 /// `turn` failed before any request went out with what it carried, so the next turn carries it again.
 pub(crate) async fn uncarry(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
-    tx.execute(UNCARRY, &[&turn.conversation, &turn.id]).await?;
+    // Most turns carried nothing. Then the failed turn ends without waiting for a write to the messages.
+    let carried = tx
+        .query_opt(CARRIED, &[&turn.conversation, &turn.id])
+        .await?;
+    if carried.is_some() {
+        tx.execute(UNCARRY, &[&turn.conversation, &turn.id]).await?;
+    }
     super::request_parts::uncarry(tx, turn).await?;
     Ok(())
 }
