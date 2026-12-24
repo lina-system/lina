@@ -2045,6 +2045,19 @@ async fn a_record_loses_the_sentence_that_names_an_excluded_detail() {
             None,
             "The pass is a code word.",
         ),
+        // A sentence that writes the scope with a space goes like any other.
+        (
+            "전화번호",
+            "우유 사 줘. 제 전화 번호는 QZ4471이야. 고마워.",
+            None,
+            "우유 사 줘. [not kept: 전화번호]. 고마워.",
+        ),
+        (
+            "passcode",
+            "Buy milk. My pass code is QZ4471. Call Kim.",
+            None,
+            "Buy milk. [not kept: passcode]. Call Kim.",
+        ),
     ] {
         batch!(
             c,

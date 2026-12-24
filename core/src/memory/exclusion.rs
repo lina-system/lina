@@ -374,6 +374,9 @@ static WHEN: LazyLock<(Regex, [String; 3])> = LazyLock::new(|| {
 /// The places a text writes `value`: the pattern of `memory.value_pattern` in the store. `None` when it is too long for
 /// a pattern and is looked for as it stands, as `memory.writes` does.
 fn as_written(value: &str) -> Option<Regex> {
+    /// An address or a joined name, dana_reed, is a code like one with a digit.
+    static JOINED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("[A-Za-z][_.@/]+[A-Za-z]").unwrap());
     if value.chars().count() > 200 {
         return None;
     }
@@ -399,9 +402,6 @@ fn as_written(value: &str) -> Option<Regex> {
         let between = r"(?:[ ./_\u{a0}\u{2010}\u{2011}\u{2013}\u{2014}-]|\) )?";
         inner = format!("{inner}|{}", signs.join(between));
     }
-    // An address or a joined name, dana_reed, is a code like one with a digit.
-    static JOINED: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new("[A-Za-z][_.@/]+[A-Za-z]").unwrap());
     let is_code = has_digit || JOINED.is_match(value);
     let case = if is_code { "(?i)" } else { "" };
     let korean = value.starts_with(|c: char| matches!(c, '가'..='힣'));
@@ -630,7 +630,7 @@ fn spaced_as(text: &str, detail: &str) -> String {
         let start = if is_korean(word) { "" } else { r"\b" };
         text = Regex::new(&format!("(?i){start}{}", signs.join(r"\s*")))
             .expect("letters are a pattern")
-            .replace_all(&text, |found: &regex::Captures| {
+            .replace_all(&text, |found: &regex::Captures<'_>| {
                 // What differs in no space keeps its capital letters.
                 if found[0].matches(char::is_whitespace).count() == word.matches(' ').count() {
                     found[0].to_owned()
