@@ -330,7 +330,8 @@ struct Runner {
     active_assignments: Arc<Mutex<HashSet<(Uuid, i64)>>>,
     reclaiming_holds: Arc<Mutex<HashMap<(Uuid, i64), ReclaimingHold>>>,
     pending_reclaims: Arc<Mutex<Vec<reclaim::CleanupReport>>>,
-    sweep_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes sweeps. Holds the failed listings of the last one, so a lasting failure is logged once.
+    sweep_gate: Arc<tokio::sync::Mutex<Vec<String>>>,
     tools: Vec<Kept>,
     held: HashMap<Uuid, Holding>,
     exits: outbox::Exits,
@@ -423,7 +424,7 @@ struct SweepState {
     active_assignments: Arc<Mutex<HashSet<(Uuid, i64)>>>,
     reclaiming_holds: Arc<Mutex<HashMap<(Uuid, i64), ReclaimingHold>>>,
     pending_reclaims: Arc<Mutex<Vec<reclaim::CleanupReport>>>,
-    sweep_gate: Arc<tokio::sync::Mutex<()>>,
+    sweep_gate: Arc<tokio::sync::Mutex<Vec<String>>>,
 }
 
 async fn run_sweep(
@@ -439,7 +440,7 @@ async fn run_sweep(
         pending_reclaims,
         sweep_gate,
     } = state;
-    let _gate = sweep_gate.lock().await;
+    let mut known_failures = sweep_gate.lock_owned().await;
     let _ = tokio::task::spawn_blocking(move || {
         let is_active_assignment = |run: Uuid, claim_gen: i64| {
             let assignments = active_assignments
@@ -468,7 +469,7 @@ async fn run_sweep(
                 &reclaim::OsProcessTable,
                 slot::unix_now(),
             );
-            for err in report.errors {
+            for err in report.errors_to_log(&mut known_failures) {
                 eprintln!("lina-node: sweep: {err}");
             }
             all_reports.extend(report.reports);
@@ -502,7 +503,7 @@ async fn run_sweep(
                 &reclaim::OsProcessTable,
                 slot::unix_now(),
             );
-            for err in report.errors {
+            for err in report.errors_to_log(&mut known_failures) {
                 eprintln!("lina-node: host sweep: {err}");
             }
             all_reports.extend(report.reports);
@@ -632,16 +633,16 @@ impl Runner {
 
     /// Runs a probe beside the runs: it takes no slot and touches no `held`, so it never delays a run.
     fn run_probe(&self, given: Probe) {
-        let pinned: Vec<(String, Option<PathBuf>)> = given
+        let pinned: Vec<probe::Pinned> = given
             .tools
             .into_iter()
             .map(|name| {
-                let binary = self
+                let found = self
                     .tools
                     .iter()
                     .find(|k| k.tool.name == name)
-                    .map(|k| k.binary.clone());
-                (name, binary)
+                    .map(|k| (k.tool, k.binary.clone()));
+                (name, found)
             })
             .collect();
         let (folder, core, probe) = (self.folder.clone(), Arc::clone(&self.core), given.probe);
@@ -855,18 +856,32 @@ impl Runner {
             };
             // Deliver in a detached task so a slow core does not block the task's next run.
             tokio::spawn(async move {
+                let mut stale = false;
                 loop {
                     tokio::select! {
                         _ = &mut stopped => break,
                         res = pending.deliver(&core) => match res {
-                            Ok(_) => break,
-                            Err(e) => eprintln!("lina-node: run {}: {e}", held.run),
+                            Ok(_) => {
+                                stale = false;
+                                break;
+                            }
+                            Err(e) => {
+                                stale = matches!(e, CallError::StaleEnd);
+                                eprintln!("lina-node: run {}: {e}", held.run);
+                            }
                         },
                     }
                     tokio::select! {
                         _ = &mut stopped => break,
                         () = tokio::time::sleep(PAUSE) => {}
                     }
+                }
+                // Refused and then stopped: the run is another's or over, so its report is of no use.
+                if stale && let Err(e) = outbox::clear(pending.file.as_deref()) {
+                    eprintln!(
+                        "lina-node: run {}: could not remove its end report: {e}",
+                        held.run
+                    );
                 }
                 let _ = reported.send(held);
             });
@@ -1744,7 +1759,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         active_assignments: Arc::new(Mutex::new(HashSet::new())),
         reclaiming_holds: Arc::new(Mutex::new(seed_reclaiming_holds(folder))),
         pending_reclaims: Arc::new(Mutex::new(Vec::new())),
-        sweep_gate: Arc::new(tokio::sync::Mutex::new(())),
+        sweep_gate: Arc::new(tokio::sync::Mutex::new(Vec::new())),
         tools,
         held: HashMap::new(),
         exits,
@@ -1801,6 +1816,18 @@ async fn main() -> ExitCode {
         && cmd == "outbound-bridge"
     {
         return outbound::run_bridge(rest);
+    }
+    #[cfg(feature = "test-tools")]
+    if let Some([cmd, core, folder]) = args.as_deref()
+        && cmd == "outbound-gate"
+    {
+        return match outbound::OutboundGate::serve_for_test(core, Path::new(folder)).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("lina-node: outbound-gate: {error}");
+                ExitCode::FAILURE
+            }
+        };
     }
     if let Some([cmd, endpoint, token, run_root, real_bin, rest @ ..]) = args.as_deref()
         && cmd == "oci-wrap"
@@ -2151,6 +2178,72 @@ mod tests {
         assert_eq!(wait, (PAUSE, None));
     }
 
+    #[tokio::test]
+    async fn node_logs_a_lasting_listing_failure_once_until_it_recovers() {
+        const CHILD: &str = "LINA_TEST_SWEEP_CHILD";
+        // The log goes to the process's own stderr, so the sweeps run in a child whose stderr is read.
+        if let Some(raw) = std::env::var_os(CHILD) {
+            let (dir, container): (PathBuf, Option<slot::ContainerConfig>) =
+                serde_json::from_str(raw.to_str().unwrap()).unwrap();
+            let sweep_gate = Arc::default();
+            for down in [true, true, false, true] {
+                if down {
+                    fs::write(dir.join("down"), "").unwrap();
+                } else {
+                    fs::remove_file(dir.join("down")).unwrap();
+                }
+                let state = SweepState {
+                    active_runs: Arc::default(),
+                    active_assignments: Arc::default(),
+                    reclaiming_holds: Arc::default(),
+                    pending_reclaims: Arc::default(),
+                    sweep_gate: Arc::clone(&sweep_gate),
+                };
+                run_sweep(dir.join("node"), container.clone(), None, state).await;
+            }
+            return;
+        }
+        let dir = test_support::TempDir::new("sweep-log");
+        fs::create_dir(dir.path().join("node")).unwrap();
+        test_support::script(
+            dir.path(),
+            "docker",
+            &format!(
+                "#!/bin/sh\n[ -f '{}' ] || exit 0\necho stopped >&2\nexit 1\n",
+                dir.path().join("down").display()
+            ),
+        );
+        let mut path = dir.path().as_os_str().to_owned();
+        path.push(":");
+        path.push(std::env::var_os("PATH").unwrap());
+        let container = slot::ContainerConfig {
+            image: "worker".into(),
+            runtime: None,
+            memory_mib: 1,
+            cpus: 1.0,
+        };
+        for (container, prefix) in [
+            (Some(container), "lina-node: sweep: list "),
+            (None, "lina-node: host sweep: list "),
+        ] {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::node_logs_a_lasting_listing_failure_once_until_it_recovers",
+                    "--nocapture",
+                ])
+                .env(CHILD, serde_json::to_string(&(dir.path(), container)).unwrap())
+                .env("PATH", &path)
+                .output()
+                .unwrap();
+            let log = String::from_utf8(out.stderr).unwrap();
+            assert!(out.status.success(), "{log}");
+            // Four listings fail in the first sweep and again in the one after the recovery.
+            let logged = log.lines().filter(|l| l.starts_with(prefix)).count();
+            assert_eq!(logged, 8, "{prefix:?} lines in:\n{log}");
+        }
+    }
+
     #[test]
     fn startup_unresolved_ledger_entry_holds_capacity_until_cleared() {
         let dir = std::env::temp_dir().join(format!("lina-node-seed-hold-{}", Uuid::new_v4()));
@@ -2232,7 +2325,7 @@ mod tests {
             active_assignments: Arc::new(Mutex::new(HashSet::new())),
             reclaiming_holds: Arc::new(Mutex::new(HashMap::new())),
             pending_reclaims: Arc::new(Mutex::new(Vec::new())),
-            sweep_gate: Arc::new(tokio::sync::Mutex::new(())),
+            sweep_gate: Arc::new(tokio::sync::Mutex::new(Vec::new())),
             tools: Vec::new(),
             held: HashMap::from([(
                 run,

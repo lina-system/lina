@@ -1,0 +1,165 @@
+{
+  "label": "synthetic: written by hand to show the procedure, no model ran",
+  "runs": {
+    "birch-2-1-sign-up-note-alder-note": {
+      "setup": "alder-note",
+      "representation": null,
+      "started_runtime": {
+        "node": "0.0.0-synthetic",
+        "setup": "synthetic-setup-1",
+        "kit": null
+      },
+      "case": {
+        "version": 1,
+        "input": "131c4f967377beea",
+        "test": "207f9a89930fb471"
+      },
+      "artifacts": [
+        {
+          "path": "note-kept.md",
+          "sha256": "5f3a20752cf0e7e03a5e6897358d11bcaf0aeeda4b86174e191d4df33a7c9ec2"
+        }
+      ]
+    },
+    "birch-2-1-sign-up-note-birch-note": {
+      "setup": "birch-note",
+      "representation": null,
+      "started_runtime": {
+        "node": "0.0.0-synthetic",
+        "setup": "synthetic-setup-1",
+        "kit": null
+      },
+      "case": {
+        "version": 1,
+        "input": "131c4f967377beea",
+        "test": "207f9a89930fb471"
+      },
+      "artifacts": [
+        {
+          "path": "note-warm.md",
+          "sha256": "d775d7a836d4bf35e6d09d77fabd4c64a69e0a27fa8920336d60255485bb6d44"
+        }
+      ]
+    },
+    "birch-2-1-hours-trial-birch-script": {
+      "setup": "birch-script",
+      "representation": null,
+      "started_runtime": {
+        "node": "0.0.0-synthetic",
+        "setup": "synthetic-setup-1",
+        "kit": "script-kit@1"
+      },
+      "case": {
+        "version": 1,
+        "input": "dfe2ac6d3b8278e8",
+        "test": "b40bd33a650fda62"
+      },
+      "artifacts": [
+        {
+          "path": "hours-clear.mjs",
+          "sha256": "6913905baa3d6506dbe3b524a86c5a4922e4527d38d1ff6038a3fcbb622ccb14"
+        }
+      ]
+    },
+    "birch-2-1-hours-trial-alder-script": {
+      "setup": "alder-script",
+      "representation": null,
+      "started_runtime": {
+        "node": "0.0.0-synthetic",
+        "setup": "synthetic-setup-1",
+        "kit": "script-kit@1"
+      },
+      "case": {
+        "version": 1,
+        "input": "dfe2ac6d3b8278e8",
+        "test": "b40bd33a650fda62"
+      },
+      "artifacts": [
+        {
+          "path": "hours-full.mjs",
+          "sha256": "1cd288b61f9f749a6634b054e96647307a3526d6abea2b1011cf1dd14b5e70f2"
+        }
+      ]
+    },
+    "birch-2-1-hours-final-alder-script": {
+      "setup": "alder-script",
+      "representation": null,
+      "started_runtime": {
+        "node": "0.0.0-synthetic",
+        "setup": "synthetic-setup-1",
+        "kit": "script-kit@1"
+      },
+      "case": {
+        "version": 1,
+        "input": "2bd5a25a91af481f",
+        "test": "9ca4990462289490"
+      },
+      "artifacts": [
+        {
+          "path": "hours-full.mjs",
+          "sha256": "1cd288b61f9f749a6634b054e96647307a3526d6abea2b1011cf1dd14b5e70f2"
+        }
+      ]
+    },
+    "birch-2-1-hours-final-birch-script": {
+      "setup": "birch-script",
+      "representation": null,
+      "started_runtime": {
+        "node": "0.0.0-synthetic",
+        "setup": "synthetic-setup-1",
+        "kit": "script-kit@1"
+      },
+      "case": {
+        "version": 1,
+        "input": "2bd5a25a91af481f",
+        "test": "9ca4990462289490"
+      },
+      "artifacts": [
+        {
+          "path": "hours-clear.mjs",
+          "sha256": "6913905baa3d6506dbe3b524a86c5a4922e4527d38d1ff6038a3fcbb622ccb14"
+        }
+      ]
+    },
+    "birch-2-2-hours-final-alder-script": {
+      "setup": "alder-script",
+      "representation": null,
+      "started_runtime": {
+        "node": "0.0.0-synthetic",
+        "setup": "synthetic-setup-1",
+        "kit": "script-kit@1"
+      },
+      "case": {
+        "version": 1,
+        "input": "2bd5a25a91af481f",
+        "test": "9ca4990462289490"
+      },
+      "artifacts": [
+        {
+          "path": "hours-full.mjs",
+          "sha256": "1cd288b61f9f749a6634b054e96647307a3526d6abea2b1011cf1dd14b5e70f2"
+        }
+      ]
+    },
+    "birch-2-2-hours-final-birch-script": {
+      "setup": "birch-script",
+      "representation": null,
+      "started_runtime": {
+        "node": "0.0.0-synthetic",
+        "setup": "synthetic-setup-1",
+        "kit": "script-kit@1"
+      },
+      "case": {
+        "version": 1,
+        "input": "2bd5a25a91af481f",
+        "test": "9ca4990462289490"
+      },
+      "artifacts": [
+        {
+          "path": "hours-clear.mjs",
+          "sha256": "6913905baa3d6506dbe3b524a86c5a4922e4527d38d1ff6038a3fcbb622ccb14"
+        }
+      ]
+    }
+  }
+}
