@@ -152,6 +152,27 @@ pub async fn load_config(tx: &Transaction<'_>) -> Result<IntakeConfig, StoreErro
     settings::intake_config(tx).await
 }
 
+/// The configured model, if live intake may send items from `source` to it.
+///
+/// Its recorded evaluation must beat the rules on that source with the configured reasoning effort, in a sample
+/// with at least [`eval::MIN_LABELLED_ITEMS`] items of the source. A result for another source, model or effort
+/// does not count (lina#1247).
+pub(crate) async fn eligible_model(
+    tx: &Transaction<'_>,
+    source: Source,
+    config: &IntakeConfig,
+) -> Result<Option<String>, StoreError> {
+    let Some(model) = config
+        .model
+        .as_deref()
+        .filter(|m| config.model_enabled && !m.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    let passed = store::model_beat_rules(tx, source, model, &config.reasoning_effort).await?;
+    Ok(passed.then(|| model.to_owned()))
+}
+
 /// Receive one item using rule-first routing only (model disabled).
 pub async fn receive(
     store: &Store,
@@ -512,7 +533,11 @@ async fn prepare_inner(
                 Some(target) if store::entity_exists(tx, target).await? => Some(target),
                 _ => None,
             };
-            let open_goals = if config.model_enabled && model.is_some() {
+            let live_model = match model {
+                Some(_) => eligible_model(tx, request.source, config).await?,
+                None => None,
+            };
+            let open_goals = if live_model.is_some() {
                 store::list_open_goals(tx, &agent, model::MAX_OPEN_GOAL_CANDIDATES).await?
             } else {
                 Vec::new()
@@ -527,6 +552,7 @@ async fn prepare_inner(
                 sender,
                 sender_on_roster,
                 explicit_valid,
+                live_model,
                 open_goals,
                 areas,
                 known_agents,
@@ -665,21 +691,10 @@ async fn prepare_inner(
             size.or(request.size),
         ),
         RuleOutcome::NeedsModel => {
-            let allow_model = config.model_enabled
-                && model.is_some()
-                && config
-                    .model
-                    .as_deref()
-                    .is_some_and(|m| !m.trim().is_empty())
-                && rules::passes_model_prefilter(
-                    request.source,
-                    ctx.sender_on_roster,
-                    is_bot,
-                    config,
-                );
-            if allow_model {
-                let magpie = model.expect("checked is_some");
-                let model_name = config.model.as_deref().expect("checked non-empty");
+            let classifier = model.zip(ctx.live_model.as_deref()).filter(|_| {
+                rules::passes_model_prefilter(request.source, ctx.sender_on_roster, is_bot, config)
+            });
+            if let Some((magpie, model_name)) = classifier {
                 match model::classify(
                     magpie,
                     &model::ClassifyInput {
@@ -2606,6 +2621,7 @@ struct PreContext {
     sender: String,
     sender_on_roster: bool,
     explicit_valid: Option<ExplicitTarget>,
+    live_model: Option<String>,
     open_goals: Vec<model::OpenGoalCandidate>,
     areas: Vec<responsibilities::AreaView>,
     known_agents: Vec<responsibilities::ServedAgent>,
