@@ -3,14 +3,16 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use std::{fs, future, iter, mem};
 
 use chrono::NaiveDate;
-use futures_util::future::FutureExt as _;
+use futures_util::future::{BoxFuture, FutureExt as _};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_postgres::Row;
 use tokio_postgres::types::Json;
@@ -50,7 +52,7 @@ use crate::wire::frame::{
 };
 use crate::wire::pump::{Handle, Launch, Report};
 use crate::wire::servers::{self, Access, Granted};
-use crate::wire::session::{End, Event};
+use crate::wire::session::{End, Event, STOPPED};
 
 pub struct Engine {
     pub(crate) engines: std::sync::Arc<Engines>,
@@ -346,6 +348,10 @@ enum Answer {
         call: String,
         verdict: frame::Verdict,
         note: Option<String>,
+        /// The ask, when what let it run can be taken back. Its answer is judged again when it was kept.
+        again: Option<Box<frame::Ask>>,
+        /// Held until the answer is sent or dropped, for the asks that wait on it (`Conversing::closed_asks`).
+        open: watch::Receiver<()>,
     },
 }
 
@@ -381,6 +387,25 @@ impl Answer {
 enum Gate {
     Open(Option<String>),
     Shut { reason: String, ends: bool },
+}
+
+/// What was kept back for a summary when the turn is stopped, split into what goes before the stop and what goes after
+/// it. The engine drops a result that comes after its stop. A verdict before it would start the call, so it goes after
+/// and allows nothing (lina#2458).
+fn kept_at_stop(kept: Vec<Answer>) -> (Vec<Answer>, Vec<Answer>) {
+    let (results, mut verdicts): (Vec<_>, Vec<_>) = kept
+        .into_iter()
+        .partition(|answer| matches!(answer, Answer::Result { .. }));
+    for answer in &mut verdicts {
+        if let Answer::Verdict { verdict, .. } = answer
+            && *verdict == frame::Verdict::Allow
+        {
+            *verdict = frame::Verdict::Block {
+                reason: STOPPED.into(),
+            };
+        }
+    }
+    (results, verdicts)
 }
 
 /// A block says why in its reason, so the note joins it there.
@@ -462,9 +487,12 @@ impl Setup {
     }
 }
 
+#[derive(Default)]
 struct Steered {
     count: u32,
     reopened: bool,
+    /// What a summary kept for the engine, which waits for it before it is replaced. The caller sends it.
+    kept: Vec<Answer>,
 }
 
 struct Stream<'a> {
@@ -1026,11 +1054,21 @@ pub async fn run(
                 pending_tool_marks: HashMap::new(),
                 held_tool_marks: Vec::new(),
                 racy_held_tools: Vec::new(),
+                generation: 0,
+                asks: Arc::new(watch::Sender::new(())),
+                closed_asks: Vec::new(),
+                dropped: Vec::new(),
+                told: HashSet::new(),
+                stopped: false,
             };
             let ended = match (c.converse(&host, stop).await, c.repeated.take()) {
                 (Ended::Stopped, Some(failure)) => Ended::Failed(failure),
                 (ended, _) => ended,
             };
+            // A stop also ends what the person allowed in the turn, even when the turn fails after it.
+            if !c.stopped && !matches!(ended, Ended::Stopped) {
+                host.give_back(|call| !c.told.contains(call)).await;
+            }
             if c.setup.kind == Kind::App {
                 let opening = Words {
                     text: format!("{}\n\n{}", c.setup.notes, c.setup.said.text),
@@ -2466,6 +2504,19 @@ struct Conversing<'a, 's> {
     held_tool_marks: Vec<HeldToolMark>,
     /// Buffered search/open results invalidated before commit; must be discarded or scrubbed.
     racy_held_tools: Vec<RacyHeldTool>,
+    /// Counts up with [`Self::close_asks`]. An answer to a call of an earlier one is not sent: a new engine counts its
+    /// `c`/`a` IDs from 1 again.
+    generation: u32,
+    /// Each verdict of this generation holds a receiver until it is sent or dropped.
+    asks: Arc<watch::Sender<()>>,
+    /// The closed ones with a verdict still being made. A new ask waits for them, as each may give a yes back.
+    closed_asks: Vec<Arc<watch::Sender<()>>>,
+    /// Answers no engine was sent, for [`Self::give_back`].
+    dropped: Vec<Answer>,
+    /// The calls whose verdict went to an engine, which may have run them.
+    told: HashSet<String>,
+    /// The person stopped the turn while it ran.
+    stopped: bool,
 }
 
 fn now_millis() -> u64 {
@@ -2490,8 +2541,12 @@ impl<'a> Conversing<'a, '_> {
             stopped.await;
             tokio::time::sleep(SETTLE).await;
         };
+        let person_stop = stop.clone();
         let turn = self.listen(host, &answers, stop);
-        answers.during(calls_end, turn).await
+        let ended = answers.during(calls_end, turn).await;
+        // Also a stop that the loop did not hear while it waited for something.
+        self.stopped = person_stop.now_or_never().is_some();
+        ended
     }
 
     async fn listen<'h>(
@@ -2512,7 +2567,9 @@ impl<'a> Conversing<'a, '_> {
         }
         let mut init_length = Length::Idle;
         match self.steers(&host.tools, false, &mut init_length).await {
-            Ok(Steered { count, reopened }) => {
+            Ok(Steered {
+                count, reopened, ..
+            }) => {
                 pending = if reopened { count } else { pending + count };
             }
             Err(failure) => return Ended::Failed(failure),
@@ -2522,24 +2579,29 @@ impl<'a> Conversing<'a, '_> {
         let (mut again, mut length, mut held_waiting_for_answers) =
             (None::<Instant>, init_length, false);
         loop {
-            answers.asked_by(self.handle.pid());
+            answers.asked_by(self.generation);
+            if !self.dropped.is_empty() {
+                answers.undo(self.give_back(host));
+            }
             tokio::select! {
+                // A stop that was given comes before the reports queued behind it (lina#2458).
+                biased;
                 () = &mut stop, if course == Course::Running => {
-                    if self.person_stopped(again.is_some(), &mut length, &mut course) { return Ended::Stopped; }
+                    if self.person_stopped(answers, again.is_some(), &mut length, &mut course) { return Ended::Stopped; }
                 }
                 () = tokio::time::sleep_until(match course { Course::Stopping(by) => by, Course::Running => Instant::now() }), if course != Course::Running => {
                     self.handle.ender().end(End::Unsettled);
                     return Ended::Stopped;
                 }
                 Ok(()) = pushes.changed(), if course == Course::Running => match self.steers(&host.tools, !answers.is_empty(), &mut length).await {
-                    Ok(Steered { count, reopened }) if count > 0 => {
+                    Ok(Steered { count, reopened, .. }) if count > 0 => {
                         self.stream.end_drafts(DraftEnd::Steered);
                         pending = if reopened { count } else { pending + count };
                         let refused = matches!(length, Length::Refused { .. });
-                        if refused { length = Length::Idle; }
+                        if refused || reopened { length = Length::Idle; }
                         if again.take().is_some() || refused { retries.tried = 0; }
                     }
-                    Ok(_) => {}
+                    Ok(Steered { kept, .. }) => self.send_kept(host, answers, &mut length, kept),
                     Err(failure) => return Ended::Failed(failure),
                 },
                 Ok(()) = bg_pushes.changed(), if course == Course::Running && self.setup.kind == Kind::App => {
@@ -2557,7 +2619,7 @@ impl<'a> Conversing<'a, '_> {
                     match mem::replace(&mut length, Length::Idle) {
                         Length::Covering { kept, .. } => {
                             if due && again.is_none() { self.handle.hold(); length = Length::Holding; }
-                            self.flush_kept(kept);
+                            self.send_kept(host, answers, &mut length, kept);
                         }
                         Length::Refused { outcome, .. } => {
                             let end = settled(course, outcome, retries.heard);
@@ -2580,13 +2642,6 @@ impl<'a> Conversing<'a, '_> {
                     // that waited, so no DB await occurs between the final freshness validation
                     // and `deliver`.
                     let (mut answer, heard, digests, stale_world, memory) = answer;
-                    if replaced {
-                        // The new engine counts its ids from the start, so under this one it could wait for another
-                        // call. Only the hold of the answer still counts.
-                        match &mut answer {
-                            Answer::Result { id, .. } | Answer::Verdict { id, .. } => id.clear(),
-                        }
-                    }
                     let stale_tools = match digests {
                         Ok(Some((current, mark))) => {
                             self.check_tool_digests(current) || self.held_marks_stale(mark)
@@ -2627,7 +2682,7 @@ impl<'a> Conversing<'a, '_> {
                         Ok(_) => {}
                         Err(e) => return Ended::Failed(Failure::store(e)),
                     }
-                    // The session drops the result of a replaced engine: no line of it comes, and its hits stay unseen.
+                    // A replaced engine writes no line of its result, and its hits stay unseen.
                     if let Memory::Validated(Validated { call: call_id, mark, subagent, search }) = memory
                         && !replaced
                     {
@@ -2645,7 +2700,20 @@ impl<'a> Conversing<'a, '_> {
                             }
                         }
                     }
-                    self.deliver(answer, &mut length);
+                    if replaced {
+                        // Only the hold of the answer still counts: the engine that asked reads nothing more, and the next
+                        // one could have a call of its own under this id.
+                        let (Answer::Result { hold, hard_hold, .. } | Answer::Verdict { hold, hard_hold, .. }) = &answer;
+                        self.hold_for(*hold, *hard_hold);
+                        if course == Course::Running {
+                            self.dropped.push(answer);
+                        }
+                    } else if waited && !matches!(length, Length::Covering { .. }) {
+                        // What let a call run can have been taken back in that time.
+                        self.send_kept(host, answers, &mut length, vec![answer]);
+                    } else {
+                        self.deliver(answer, &mut length);
+                    }
                     // A turn that is stopping gets no new engine.
                     if course == Course::Running && held_waiting_for_answers && answers.is_empty() {
                         held_waiting_for_answers = false;
@@ -2661,6 +2729,16 @@ impl<'a> Conversing<'a, '_> {
                         None => (None, false),
                     };
                     match report {
+                    // Reports queued before the session read the stop are still the stopped turn's: none starts work (lina#2458).
+                    Some(Report::Event(Event::ToolCall(call))) if course != Course::Running && !self.stream.interrupted_report(&call, course) => {
+                        self.handle.tool_result(call.id, STOPPED, true, None);
+                    }
+                    Some(Report::Event(Event::Ask(ask))) if course != Course::Running => {
+                        self.handle.verdict(ask.id, frame::Verdict::Block { reason: STOPPED.into() }, None);
+                    }
+                    Some(Report::Event(Event::DetachTask(req))) if course != Course::Running => {
+                        self.handle.detach_accepted(req.id, None, Some(STOPPED.into()));
+                    }
                     Some(Report::Event(Event::ToolCall(call))) => {
                         // A subagent's host tool call was counted at its `ask`, which it passed to get here.
                         let gate = if call.subagent && !self.setup.final_record && !self.setup.reset_reply { Gate::Open(None) } else { self.gate(&call.tool, &call.arguments, course) };
@@ -2728,18 +2806,22 @@ impl<'a> Conversing<'a, '_> {
                         // Only a subagent asks about a host tool, which its `tool_call` holds to its own rules.
                         let hosted = host.tools.hosts(&ask.tool);
                         let gate = if ask.search && !self.setup.final_record && !self.setup.reset_reply { Gate::Open(None) } else { self.gate(&ask.tool, &ask.arguments, course) };
+                        let (earlier, open) = (self.closed_asks.clone(), self.asks.subscribe());
                         match gate {
                             Gate::Open(note) => self.push_answer(answers, &mut length, async move {
+                                for asks in earlier {
+                                    asks.closed().await;
+                                }
                                 let verdict = match refused {
                                     Some(reason) => frame::Verdict::Block { reason: reason.to_owned() },
                                     None if hosted => frame::Verdict::Allow,
                                     None => host.ask(&ask).await,
                                 };
                                 let (verdict, note) = noted(verdict, note);
-                                Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict, note }
+                                Answer::Verdict { hold: false, hard_hold: false, id: ask.id.clone(), call: ask.call.clone(), verdict, note, again: host.can_lapse(&ask).then(|| Box::new(ask)), open }
                             }),
                             Gate::Shut { reason, ends } => {
-                                let answer = Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None };
+                                let answer = Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None, again: None, open };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
                                     self.push_answer(answers, &mut length, async move { answer });
                                 }
@@ -2876,6 +2958,7 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                     Some(Report::Event(Event::Settled { says, outcome })) => {
+                        self.close_asks(&mut length);
                         self.stream.end_drafts(DraftEnd::Discarded);
                         pending = pending.saturating_sub(says);
                         if matches!(length, Length::Holding | Length::Long) { length = Length::Idle; }
@@ -2978,7 +3061,7 @@ impl<'a> Conversing<'a, '_> {
                     Some(Report::Event(Event::Read(read))) => self.reads.entry(read.call.clone()).or_default().push(read),
                     Some(Report::Event(Event::DetachTask(req))) => {
                         if self.handle_detach(req, course, &mut stop).await
-                            && self.person_stopped(again.is_some(), &mut length, &mut course)
+                            && self.person_stopped(answers, again.is_some(), &mut length, &mut course)
                         {
                             return Ended::Stopped;
                         }
@@ -3026,8 +3109,56 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
+    /// Sends what a summary kept to the engine that asked. The person may have taken back meanwhile what let a call run,
+    /// so such an answer is judged again. Until then it is an answer still being made.
+    fn send_kept<'h>(
+        &mut self,
+        host: &'h Host<'h>,
+        answers: &Calls<'h, PendingAnswer, Covered>,
+        length: &mut Length<'h>,
+        kept: Vec<Answer>,
+    ) where
+        'a: 'h,
+    {
+        for answer in kept {
+            match answer {
+                Answer::Verdict {
+                    hold,
+                    hard_hold,
+                    id,
+                    call,
+                    verdict: frame::Verdict::Allow,
+                    note,
+                    again: Some(ask),
+                    open,
+                } => self.push_answer(answers, length, async move {
+                    let (verdict, note) = noted(host.ask_again(&ask).await, note);
+                    Answer::Verdict {
+                        hold,
+                        hard_hold,
+                        id,
+                        call,
+                        verdict,
+                        note,
+                        again: Some(ask),
+                        open,
+                    }
+                }),
+                answer => self.answer(answer),
+            }
+        }
+    }
+
     fn flush_kept(&mut self, kept: Vec<Answer>) {
         kept.into_iter().for_each(|a| self.answer(a));
+    }
+
+    fn hold_for(&self, hold: bool, hard_hold: bool) {
+        if hard_hold {
+            self.handle.hold_now();
+        } else if hold {
+            self.handle.hold();
+        }
     }
 
     fn deliver(&mut self, answer: Answer, length: &mut Length<'_>) {
@@ -3037,13 +3168,48 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
+    /// No engine reads an answer to an ask made so far: it settled over them, or it was ended. What a summary kept of them
+    /// was never sent, so a call it had allowed did not start.
+    fn close_asks(&mut self, length: &mut Length<'_>) {
+        self.generation += 1;
+        let closed = mem::replace(&mut self.asks, Arc::new(watch::Sender::new(())));
+        self.closed_asks.push(closed);
+        self.closed_asks.retain(|asks| asks.receiver_count() > 0);
+        if let Length::Covering { kept, .. } = length {
+            self.dropped.append(kept);
+        }
+    }
+
+    /// Undoes what the dropped answers had allowed. They hold up the new asks until that is stored.
+    fn give_back<'h>(&mut self, host: &'h Host<'h>) -> BoxFuture<'h, ()> {
+        let dropped = mem::take(&mut self.dropped);
+        let unsent: HashSet<String> = dropped
+            .iter()
+            .filter_map(|answer| match answer {
+                Answer::Verdict {
+                    call,
+                    verdict: frame::Verdict::Allow,
+                    ..
+                } if !self.told.contains(call) => Some(call.clone()),
+                _ => None,
+            })
+            .collect();
+        Box::pin(async move {
+            host.give_back(|call| unsent.contains(call)).await;
+            drop(dropped);
+        })
+    }
+
     /// Takes the person's stop. True when the engine has nothing under way, so the turn ends at once.
     fn person_stopped(
         &mut self,
+        answers: &Calls<'_, PendingAnswer, Covered>,
         retry_waits: bool,
         length: &mut Length<'_>,
         course: &mut Course,
     ) -> bool {
+        // A stop also ends what the person allowed in the turn.
+        answers.end_undoing();
         if retry_waits || matches!(length, Length::Refused { .. }) {
             return true;
         }
@@ -3052,11 +3218,14 @@ impl<'a> Conversing<'a, '_> {
     }
 
     fn stop_turn(&mut self, length: &mut Length<'_>, course: &mut Course) {
+        let (mut results, mut verdicts) = (Vec::new(), Vec::new());
         if let Length::Covering { kept, .. } = mem::replace(length, Length::Idle) {
-            self.flush_kept(kept);
+            (results, verdicts) = kept_at_stop(kept);
         }
+        self.flush_kept(results);
         // The stream stops where the kept lines do: at the stop's place among the reports.
         self.handle.stop_to_sent();
+        self.flush_kept(verdicts);
         *course = Course::Stopping(Instant::now() + SETTLE);
     }
 
@@ -3327,11 +3496,7 @@ impl<'a> Conversing<'a, '_> {
             } => {
                 // Hold before the result unblocks the next request (after a committed forget or
                 // World-slot invalidation before a tool continuation), then reopen from the saved result.
-                if hard_hold {
-                    self.handle.hold_now();
-                } else if hold {
-                    self.handle.hold();
-                }
+                self.hold_for(hold, hard_hold);
                 if gate {
                     self.handle.tool_result_gated(id, text, is_error, note);
                 } else {
@@ -3345,15 +3510,15 @@ impl<'a> Conversing<'a, '_> {
                 call,
                 verdict,
                 note,
+                again: _,
+                open,
             } => {
-                if hard_hold {
-                    self.handle.hold_now();
-                } else if hold {
-                    self.handle.hold();
-                }
+                self.hold_for(hold, hard_hold);
                 self.stream
                     .verdict(&call, matches!(verdict, frame::Verdict::Allow));
                 self.handle.verdict(id, verdict, note);
+                self.told.insert(call);
+                drop(open);
             }
         }
     }
@@ -3796,17 +3961,11 @@ impl<'a> Conversing<'a, '_> {
         length: &mut Length<'_>,
     ) -> Result<Steered, Failure> {
         if self.turn.routine || self.setup.reset_reply || super::transfer_show::review(self.turn) {
-            return Ok(Steered {
-                count: 0,
-                reopened: false,
-            });
+            return Ok(Steered::default());
         }
         let stored = steer::take(self.services, self.turn, &self.setup.timezone).await?;
         if stored.is_empty() {
-            return Ok(Steered {
-                count: 0,
-                reopened: false,
-            });
+            return Ok(Steered::default());
         }
         // A steer can turn a social turn into protected work (`ref`/`answers`/`kind`), change the
         // subject into or out of a scoped term correction, or arrive after World is disabled or a
@@ -3854,18 +4013,25 @@ impl<'a> Conversing<'a, '_> {
                 self.steered.push(words);
                 pending.push(steer);
             }
-            // Never replace the runtime while tool/approval futures still hold its `c`/`a` IDs.
-            if should_defer_world_reopen(answers_in_flight, matches!(*length, Length::Holding)) {
+            // Never replace the runtime while tool/approval futures still hold its `c`/`a` IDs, or before it has read the
+            // result of a call that ran.
+            let unread = matches!(&*length, Length::Covering { kept, .. }
+                if kept.iter().any(|a| matches!(a, Answer::Result { .. })));
+            if should_defer_world_reopen(
+                answers_in_flight || unread,
+                matches!(*length, Length::Holding),
+            ) {
                 for steer in pending {
                     steer.steered(self.turn.conversation);
                 }
                 self.handle.hold();
-                if let Length::Covering { kept, .. } = mem::replace(length, Length::Holding) {
-                    self.flush_kept(kept);
-                }
+                let kept = match mem::replace(length, Length::Holding) {
+                    Length::Covering { kept, .. } => kept,
+                    _ => Vec::new(),
+                };
                 return Ok(Steered {
-                    count: 0,
-                    reopened: false,
+                    kept,
+                    ..Steered::default()
                 });
             }
             self.handle.ender().end(End::Reopened);
@@ -3879,6 +4045,7 @@ impl<'a> Conversing<'a, '_> {
                 }
             }
             self.discard_held_attempt();
+            self.close_asks(length);
             let count = self.resume(tools, false).await;
             for steer in pending {
                 steer.steered(self.turn.conversation);
@@ -3887,6 +4054,7 @@ impl<'a> Conversing<'a, '_> {
             return Ok(Steered {
                 count,
                 reopened: true,
+                kept: Vec::new(),
             });
         }
         let count = u32::try_from(stored.len()).unwrap_or(u32::MAX);
@@ -3903,7 +4071,7 @@ impl<'a> Conversing<'a, '_> {
         }
         Ok(Steered {
             count,
-            reopened: false,
+            ..Steered::default()
         })
     }
 
@@ -4630,8 +4798,9 @@ fn clear_held_state(
 #[cfg(test)]
 mod tests {
     use super::{
-        Label, Stream, changed_scoped_term, clear_held_state, opener_missing,
-        rewrite_goal_tool_lines, should_defer_world_reopen, tool_digests_stale, tool_result_digest,
+        Answer, Label, STOPPED, Stream, changed_scoped_term, clear_held_state, frame, kept_at_stop,
+        opener_missing, rewrite_goal_tool_lines, should_defer_world_reopen, tool_digests_stale,
+        tool_result_digest,
     };
     use crate::store::AgentId;
     use crate::talk::Turn;
@@ -4639,6 +4808,52 @@ mod tests {
     use crate::talk::running::Running;
     use tokio::sync::mpsc;
     use uuid::Uuid;
+
+    #[test]
+    fn an_approval_kept_back_until_the_stop_goes_after_it_and_allows_nothing() {
+        let verdict = |id: &str, verdict| Answer::Verdict {
+            hold: false,
+            hard_hold: false,
+            id: id.into(),
+            call: format!("call_{id}"),
+            verdict,
+            note: None,
+            again: None,
+            open: tokio::sync::watch::channel(()).1,
+        };
+        let block = |reason: &str| frame::Verdict::Block {
+            reason: reason.into(),
+        };
+        let result = Answer::Result {
+            hold: false,
+            hard_hold: false,
+            gate: false,
+            id: "done".into(),
+            text: "5".into(),
+            is_error: false,
+            note: None,
+        };
+        let (before, after) = kept_at_stop(vec![
+            verdict("allowed", frame::Verdict::Allow),
+            result,
+            verdict("refused", block("Not this file.")),
+        ]);
+        assert!(matches!(&before[..], [Answer::Result { id, .. }] if id == "done"));
+        let after: Vec<_> = after
+            .into_iter()
+            .map(|answer| match answer {
+                Answer::Verdict { id, verdict, .. } => (id, verdict),
+                Answer::Result { id, .. } => panic!("the result {id} goes after the stop"),
+            })
+            .collect();
+        assert_eq!(
+            after,
+            [
+                ("allowed".to_owned(), block(STOPPED)),
+                ("refused".to_owned(), block("Not this file.")),
+            ]
+        );
+    }
 
     #[test]
     fn opener_missing_matches_notes_plus_text_and_consumes_only_once() {

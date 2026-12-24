@@ -590,7 +590,7 @@ async fn hosted_stop_cancels_running_detached_job_without_waking() {
 }
 
 /// Makes the insert of a job labelled "Held" wait for as long as the test has advisory lock 1999.
-async fn hold_jobs(owner: &Client) {
+pub(super) async fn hold_jobs(owner: &Client) {
     owner
         .batch_execute(
             "CREATE FUNCTION public.hold_job() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -604,7 +604,11 @@ async fn hold_jobs(owner: &Client) {
 
 /// Stops the running turn while the insert of its job waits, so the stop's cancel cannot see the row. `one` stops the
 /// message instead of the agent. Gives the turn's conversation, its id and its message.
-async fn stop_during_the_insert(core: &Core, owner: &Client, one: bool) -> (Uuid, Uuid, String) {
+pub(super) async fn stop_during_the_insert(
+    core: &Core,
+    owner: &Client,
+    one: bool,
+) -> (Uuid, Uuid, String) {
     wait_until("the insert of the job waits", async || {
         scalar::<bool>(
             owner,
@@ -642,7 +646,7 @@ async fn stop_during_the_insert(core: &Core, owner: &Client, one: bool) -> (Uuid
 
 /// A detach request whose subagent works until it is stopped, or until the core is gone, so a failed test leaves no
 /// process behind.
-fn detach_until_stopped(id: &str, label: &str) -> Value {
+pub(super) fn detach_until_stopped(id: &str, label: &str) -> Value {
     let task = format!("await:{}", json!([{"type": "wait", "for": "stop"}]));
     json!({"type": "detach_task", "id": id, "call": id, "label": label, "task": task, "context": ""})
 }
@@ -958,4 +962,76 @@ async fn wake_turn_delivers_newly_queued_result_at_next_tool_boundary() {
         scalar::<i64>(&owner, "SELECT count(*) FROM talk.turns", &[]).await,
         2
     );
+}
+
+/// The loop waits in its write of a request's usage while the rest queue behind it, and the stop is given before it goes on.
+/// That write does not look for a stop, so the loop must take the stop before what is queued.
+#[tokio::test]
+async fn nothing_queued_behind_a_stop_starts_work() {
+    let stand_in = StandIn::new("engine-bg", "crossing_stop");
+    let (db, _magpie, core, _store) = start_server("crossing_stop", &stand_in).await;
+    let owner = owner_client(&db).await;
+    let locker = owner_client(&db).await;
+    // An answered request: the core has finished its startup writes to the jobs table.
+    let listed = client()
+        .get(&core.agents)
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert!(listed.status().is_success(), "{}", listed.status());
+    locker
+        .batch_execute("BEGIN; LOCK TABLE public.model_calls, talk.background_jobs IN SHARE ROW EXCLUSIVE MODE")
+        .await
+        .unwrap();
+
+    let mut frames = vec![
+        json!({"type": "usage", "model": "test-model", "input": 10, "output": 2, "cache_read": 0,
+        "cache_write": 0, "started_at": 1_767_225_600_000_u64, "duration_ms": 1, "failed": false}),
+    ];
+    for n in 0..6 {
+        frames.extend([
+            json!({"type": "ask", "id": format!("a{n}"), "call": format!("call_a{n}"), "tool": "read", "arguments": {"file_path": format!("{n}.txt")}, "tier": "read"}),
+            json!({"type": "tool_call", "id": format!("calc{n}"), "call": format!("call_c{n}"), "tool": "calculate", "arguments": {"operation": "sum", "inputs": [
+                {"value": n.to_string(), "unit": "USD", "period": "2024", "link": "message:current"},
+                {"value": "3", "unit": "USD", "period": "2024", "link": "message:current"}
+            ]}}),
+            json!({"type": "detach_task", "id": format!("d{n}"), "call": format!("call_d{n}"), "label": "Job", "task": "await:[]", "context": ""}),
+        ]);
+    }
+    frames.push(json!({"type": "wait", "for": "stop"}));
+    stand_in.next(&frames);
+
+    let waiting = async |table: &str| {
+        wait_until("a write to the table waits", async || {
+            let sql = "SELECT count(*) FROM pg_locks WHERE relation = $1::text::regclass AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+            (scalar::<i64>(&owner, sql, &[&table]).await > 0).then_some(())
+        })
+        .await;
+    };
+    let stop = async {
+        waiting("public.model_calls").await;
+        let request = client()
+            .post(format!("{}/agents/alpha/talk/stop", api(&core)))
+            .header("x-lina-token", TOKEN)
+            .send();
+        // The endpoint signals the turn before it cancels the turn's jobs, which waits for the table.
+        let release = async {
+            waiting("talk.background_jobs").await;
+            assert!(stand_in.of("stop").is_empty());
+            locker.batch_execute("COMMIT").await.unwrap();
+        };
+        let (resp, ()) = tokio::join!(request, release);
+        assert!(resp.unwrap().status().is_success());
+    };
+    tokio::join!(send_talk(&core, "Go. 0 1 2 3 4 5"), stop);
+
+    let jobs: i64 = scalar(&owner, "SELECT count(*) FROM talk.background_jobs", &[]).await;
+    assert_eq!(jobs, 0, "a job started after the stop");
+    for n in 0..6 {
+        let ask = stand_in.answer(&format!("a{n}"));
+        assert_eq!(ask["reason"], "The turn was stopped.", "{ask}");
+        let call = stand_in.answer(&format!("calc{n}"));
+        assert_eq!(call["text"], "The turn was stopped.", "{call}");
+    }
 }

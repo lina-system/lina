@@ -13,7 +13,7 @@ use super::frame::{
     Ask, BackgroundItem, Broken, Call, FromEngine, Open, Outcome, ToEngine, Usage, Verdict, When,
     Words,
 };
-use super::session::{Act, End, Event, Session, Timer};
+use super::session::{Act, End, Event, STOPPED, Session, Timer};
 
 /// Identity of one execution run, fenced by attempt and generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -734,6 +734,24 @@ impl Run {
         Ok(out)
     }
 
+    fn deny(&mut self, authority: &mut dyn Authority, call: &str, tool: &str, reason: &str) {
+        let _ = authority.record_denied(
+            EffectKey {
+                run: self.spec.id.run,
+                idempotency_key: call.to_owned(),
+            },
+            reason.to_owned(),
+        );
+        self.emit(
+            authority,
+            RunEvent::ToolBlocked {
+                call_id: call.to_owned(),
+                tool: tool.to_owned(),
+                reason: reason.to_owned(),
+            },
+        );
+    }
+
     pub fn on_frame(
         &mut self,
         frame: FromEngine,
@@ -741,6 +759,18 @@ impl Run {
     ) -> Result<Vec<Act>, RunError> {
         self.ensure_active(authority)?;
         let is_hello = matches!(frame, FromEngine::Hello { .. });
+        // The stopped session refuses these itself and reports none of them.
+        if self.cancelling {
+            match &frame {
+                FromEngine::Ask(ask) => {
+                    self.deny(authority, &ask.call, &ask.tool, STOPPED);
+                }
+                FromEngine::ToolCall(call) => {
+                    self.deny(authority, &call.call, &call.tool, STOPPED);
+                }
+                _ => {}
+            }
+        }
         let raw = self.session.frame(frame);
         let mut out = self.apply_acts(raw, authority);
         if is_hello && !self.terminal_emitted && self.phase == Phase::Starting {
@@ -954,9 +984,7 @@ impl Run {
                 Vec::new()
             }
             Event::Ask(ask) => {
-                let block_reason = if self.cancelling {
-                    Some(CANCELLING_REFUSED)
-                } else if self.spec.worker_dispatch_tools.contains(&ask.tool)
+                let block_reason = if self.spec.worker_dispatch_tools.contains(&ask.tool)
                     && !self.spec.allows_worker_dispatch()
                 {
                     Some(WORKER_DISPATCH_REFUSED)
@@ -966,26 +994,11 @@ impl Run {
                     None
                 };
                 if let Some(reason) = block_reason {
-                    let _ = authority.record_denied(
-                        EffectKey {
-                            run: self.spec.id.run,
-                            idempotency_key: ask.call.clone(),
-                        },
-                        reason.to_owned(),
-                    );
+                    self.deny(authority, &ask.call, &ask.tool, reason);
                     let verdict = Verdict::Block {
                         reason: reason.to_owned(),
                     };
-                    let acts = self.session.verdict(ask.id, verdict, None);
-                    self.emit(
-                        authority,
-                        RunEvent::ToolBlocked {
-                            call_id: ask.call,
-                            tool: ask.tool,
-                            reason: reason.to_owned(),
-                        },
-                    );
-                    return acts;
+                    return self.session.verdict(ask.id, verdict, None);
                 }
                 self.phase = Phase::WaitingApproval;
                 self.open_asks.insert(ask.id.clone(), ask.clone());
@@ -993,9 +1006,7 @@ impl Run {
                 Vec::new()
             }
             Event::ToolCall(call) => {
-                let block_reason = if self.cancelling {
-                    Some(CANCELLING_REFUSED)
-                } else if self.spec.worker_dispatch_tools.contains(&call.tool)
+                let block_reason = if self.spec.worker_dispatch_tools.contains(&call.tool)
                     && !self.spec.allows_worker_dispatch()
                 {
                     Some(WORKER_DISPATCH_REFUSED)
@@ -1005,25 +1016,10 @@ impl Run {
                     None
                 };
                 if let Some(reason) = block_reason {
-                    let _ = authority.record_denied(
-                        EffectKey {
-                            run: self.spec.id.run,
-                            idempotency_key: call.call.clone(),
-                        },
-                        reason.to_owned(),
-                    );
-                    let acts = self
+                    self.deny(authority, &call.call, &call.tool, reason);
+                    return self
                         .session
                         .tool_result(call.id, reason.to_owned(), true, None);
-                    self.emit(
-                        authority,
-                        RunEvent::ToolBlocked {
-                            call_id: call.call,
-                            tool: call.tool,
-                            reason: reason.to_owned(),
-                        },
-                    );
-                    return acts;
                 }
                 self.phase = Phase::ToolExecution;
                 self.open_calls.insert(call.id.clone(), call.clone());
@@ -1031,18 +1027,11 @@ impl Run {
                 Vec::new()
             }
             Event::DetachTask(req) => {
-                if self.cancelling || !self.spec.allows_detach() {
+                if !self.spec.allows_detach() {
                     return self.session.detach_accepted(
                         req.id,
                         None,
-                        Some(
-                            if self.cancelling {
-                                CANCELLING_REFUSED
-                            } else {
-                                DETACH_REFUSED
-                            }
-                            .to_owned(),
-                        ),
+                        Some(DETACH_REFUSED.to_owned()),
                     );
                 }
                 Vec::new()

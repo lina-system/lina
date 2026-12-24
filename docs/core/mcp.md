@@ -19,7 +19,7 @@ MCP servers are optional external tool extensions ([ARCHITECTURE.md](../ARCHITEC
 
 Remove `trust` from existing entries. No value changes access or how the core treats a response. The core quotes every line of connector text as untrusted `<external-data>`, including errors and search results that contain a connector name, description or schema. Searches that return only host tools stay unquoted.
 
-A lookup grants no permission. The engine asks the core about every call. The core reads the agent's list again for each one: a server taken off the list is refused at the next call, also in a turn that is already running, and so is every call while the list cannot be read. A call that the core has already allowed is not stopped, even if it has not reached the server yet. Only tools explicitly marked `readOnlyHint: true` can run without an approval card. A missing or false hint requires approval for that call.
+A lookup grants no permission. The engine asks the core about every call. The core reads the agent's list again for each one: a server taken off the list is refused at the next call, also in a turn that is already running, and so is every call while the list cannot be read. A call that the core has already allowed is not stopped, even if it has not reached the server yet. An approval that the core holds back while it makes a summary is checked again before it is sent, and refused when the turn is ended in that time. Only tools explicitly marked `readOnlyHint: true` can run without an approval card. A missing or false hint requires approval for that call.
 
 The engine repeats a failed call only in these cases, which can combine:
 
