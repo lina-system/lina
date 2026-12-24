@@ -2574,7 +2574,7 @@ exec "$REAL_GIT" "$@"
         let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
         let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
         let (file, index) = (folder.work.join("a.md"), folder.work.join(".git/index"));
-        let hours_ago = |hours| std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
+        let hours_ago = |hours: u64| std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
         let set = |path: &Path, time| File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
         // The index is up to date and newer than the file, so git has nothing to write.
         set(&file, hours_ago(2));
