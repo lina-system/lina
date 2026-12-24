@@ -358,6 +358,36 @@ async fn a_secret_in_any_part_reaches_neither_the_row_nor_the_model() {
     }
 }
 
+/// Owner decision on lina#2035: the words are masked, and a picture the owner attaches goes to the model as sent.
+#[tokio::test]
+async fn a_secret_in_the_words_is_masked_and_one_in_an_attached_picture_reaches_the_model_as_sent() {
+    // The picture shows "Deploy key" and `fake("ghp_", 36)`. Its size is within what the engine passes on unresized.
+    let shown = format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(include_bytes!("../fixtures/talk/key.png"))
+    );
+    let typed = fake("sk-", 30);
+    let (db, m, core) = start_alpha("input_secret_picture", rs! { says("Noted.") });
+    let body = json!({"parts": [
+        text_part(&format!("Use {typed} for the deploy.")),
+        {"type": "image", "url": shown},
+    ]});
+    done(&frames(&whole(talk_as(&core, "web", &body).await).await));
+
+    let masked = "Use «redacted:sk-…» for the deploy.";
+    assert_eq!(holders(&db, &m, &typed).await, (0, 0));
+    let content: String =
+        db_one(&db, "SELECT content FROM talk.messages WHERE role = 'user'").await;
+    assert!(content.contains(masked), "{content}");
+    let sent = requests(&m);
+    let asked = text_of(sent[0].last().unwrap());
+    assert!(asked.contains(masked), "{asked}");
+    assert!(
+        images(&sent[0]) == [shown.as_str()],
+        "the model was not sent the picture's own bytes"
+    );
+}
+
 async fn steered_with(name: &str, parts: Value) -> (Database, Magpie) {
     let db = alpha_db(name);
     let (release, replies) = gated();

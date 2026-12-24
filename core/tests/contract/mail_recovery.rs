@@ -8,7 +8,7 @@ use axum::{
 };
 use chrono::DateTime;
 use lina_core::{
-    memory::readers::Endpoints,
+    channels::readers::Endpoints,
     permissions::secrets::{Field, Secret, Secrets as _, StandIn, Vault},
     store::{OwnerStore, Store},
 };
@@ -247,14 +247,14 @@ async fn launch_with_model(
     let id = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if period
-                && c.query_one("SELECT EXISTS(SELECT FROM memory.channel_messages JOIN memory.channel_rooms USING(room_id) JOIN memory.channel_accounts a USING(account_id) WHERE a.channel='mail' AND a.key=$1)", &[&account])
+                && c.query_one("SELECT EXISTS(SELECT FROM channels.messages JOIN channels.rooms USING(room_id) JOIN channels.accounts a USING(account_id) WHERE a.channel='mail' AND a.key=$1)", &[&account])
                     .await
                     .unwrap()
                     .get::<_, bool>(0)
             {
                 break String::new();
             }
-            lina_core::memory::channel_notices(&s, DateTime::from(SystemTime::now())).await;
+            lina_core::upkeep::channel_notices(&s, DateTime::from(SystemTime::now())).await;
             if let Some(row) = c.query_opt(notice, &[]).await.unwrap() {
                 break row.get::<_, String>(0);
             }
@@ -437,13 +437,13 @@ async fn only_the_owner_can_retry_the_held_mail_read_once_per_answer() {
     assert_eq!(source.lock().unwrap().lists, 3);
     let row = c
         .query_one(
-            "SELECT node FROM memory.channel_passes WHERE held_at IS NOT NULL",
+            "SELECT node FROM channels.passes WHERE held_at IS NOT NULL",
             &[],
         )
         .await
         .unwrap();
     assert_eq!(row.get::<_, String>(0), "other");
-    let held = c.query_one("SELECT held_at IS NULL AND good_at > failed_at FROM memory.channel_passes WHERE channel='mail' AND node='core'", &[]).await.unwrap();
+    let held = c.query_one("SELECT held_at IS NULL AND good_at > failed_at FROM channels.passes WHERE channel='mail' AND node='core'", &[]).await.unwrap();
     assert!(held.get::<_, bool>(0));
     assert_eq!(answer(&id, server::OWNER_ADDRESS, &last).await, 409);
     let saved = c
@@ -483,7 +483,7 @@ impl Fixture {
             (SELECT count(*) FROM talk.notices WHERE data->>'machine' = 'core'),
             (SELECT count(*) FROM goals.todos),
             (SELECT count(*) FROM public.outgoing WHERE kind = 'question')
-            FROM memory.channel_passes WHERE channel = 'mail' AND node = 'core'",
+            FROM channels.passes WHERE channel = 'mail' AND node = 'core'",
                 &[],
             )
             .await
@@ -497,7 +497,7 @@ impl Fixture {
             "talk.messages",
             "public.outgoing",
             "public.events",
-            "memory.channel_passes",
+            "channels.passes",
             "public.intake_decisions",
         ] {
             for row in client
@@ -718,7 +718,7 @@ async fn scheduled_mail_output_requires_live_account_and_turn() {
     advance(605).await;
     f.id=tokio::time::timeout(Duration::from_secs(8),async {
         loop {
-            lina_core::memory::channel_notices(&store,DateTime::from(SystemTime::now())).await;
+            lina_core::upkeep::channel_notices(&store,DateTime::from(SystemTime::now())).await;
             if let Some(r)=client.query_opt("SELECT notice_id::text FROM talk.notices WHERE kind='channel_failing' AND data->>'machine'='core'",&[]).await.unwrap(){break r.get(0);}
             tokio::time::sleep(Duration::from_millis(80)).await;
         }

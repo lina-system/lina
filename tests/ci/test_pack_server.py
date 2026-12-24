@@ -75,6 +75,7 @@ def test_the_archive_holds_one_folder_with_the_layout_the_installer_unpacks(tmp_
         "app/index.html", "app/assets/index.js", "skills/recall/SKILL.md", "store/compose.yaml",
         "store/initdb/01-roles.sh", "licenses/CRATE-NOTICES.txt", "licenses/NPM-NOTICES.txt", "licenses/LICENSE",
         "licenses/LICENSES/Apache-2.0.txt", "licenses/LICENSES/prompt-kit-MIT.txt", "licenses/LICENSES/Hermes-MIT.txt",
+        "licenses/LICENSES/LINA-Module-1.0.txt", "licenses/LICENSES/module-files.txt", "licenses/LICENSES/LCM-X-MIT.txt",
     ):
         assert f"{NAME}/{path}" in members, path
     for path in ("lina-core", "lina-node", "lina-telegram", "lina-agent-runtime", "install.sh"):
