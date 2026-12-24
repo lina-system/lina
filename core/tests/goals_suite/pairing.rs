@@ -24,8 +24,10 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use uuid::Uuid;
 
 use crate::magpie::Magpie;
-use crate::server::{Core, OWNER_ADDRESS, TOKEN, owner_args};
-use crate::{api_json, api_req, new_todo, open_todo, start_gated, store, support, tmp_dir};
+use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN, owner_args};
+use crate::{
+    api_json, api_req, db_init, new_todo, open_todo, owner, start_gated, store, support, tmp_dir,
+};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -172,7 +174,7 @@ async fn lock_events(dsn: &str) -> (tokio_postgres::Client, i32) {
     (client, pid)
 }
 
-async fn wait_for_blocked_advisory_lock(dsn: &str, holder_pid: i32) {
+async fn wait_for_blocked_advisory_lock(dsn: &str, holder_pid: i32, waiters: i64) {
     let (client, conn) = tokio_postgres::connect(dsn, NoTls).await.unwrap();
     tokio::spawn(async move {
         let _ = conn.await;
@@ -200,12 +202,12 @@ async fn wait_for_blocked_advisory_lock(dsn: &str, holder_pid: i32) {
             .await
             .unwrap()
             .get(0);
-        if waiting > 0 {
+        if waiting >= waiters {
             return;
         }
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for pair_remove to block on events lock"
+            "timed out waiting for {waiters} callers to block on the events lock"
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
@@ -287,6 +289,106 @@ async fn each_device_holds_its_own_token_and_one_taken_back_is_refused_on_its_ne
     }
 }
 
+async fn start_pairing(core: &Core, name: &str) -> (String, String) {
+    let (st, started) = api_json(
+        core,
+        Method::POST,
+        "/pairings",
+        Some(OWNER_ADDRESS),
+        Some(&json!({"name": name})),
+    )
+    .await;
+    eq! { st, 200, "{started}" };
+    (
+        started["id"].as_str().unwrap().to_owned(),
+        started["code"].as_str().unwrap().to_owned(),
+    )
+}
+
+#[tokio::test]
+async fn an_expired_code_fails_the_code_check_and_pairs_nothing() {
+    let db = support::database("pairing_expired");
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "pairing_expired");
+    let (id, code) = start_pairing(&core, "phone").await;
+    let id = Uuid::parse_str(&id).unwrap();
+    let changed = owner(&db)
+        .await
+        .execute(
+            "UPDATE permissions.pairings SET code_until = now() - interval '1 second' WHERE pairing_id = $1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    eq! { changed, 1 };
+    let (st, refused) = pair(&core, &code).await;
+    eq! { (st, &refused["error"]["code"]), (401, &json!("bad_code")), "{refused}" };
+    eq! { names(&core, TOKEN).await.unwrap(), Vec::<String>::new() };
+}
+
+#[tokio::test]
+async fn a_shown_code_outlives_a_newer_one_and_two_devices_racing_for_it_get_one_token() {
+    let db = support::database("pairing_race");
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "pairing_race");
+    let (shown_id, shown) = start_pairing(&core, "phone").await;
+    let (_, newer) = start_pairing(&core, "laptop").await;
+
+    // Both redemptions pass the first look at the code before either may take it.
+    let dsn = db.owner_dsn();
+    let (locker, holder_pid) = lock_events(&dsn).await;
+    let (first, second, ()) = tokio::join!(pair(&core, &shown), pair(&core, &shown), async {
+        wait_for_blocked_advisory_lock(&dsn, holder_pid, 2).await;
+        locker.batch_execute("COMMIT").await.unwrap();
+    });
+    let (won, lost) = if first.0 == 200 {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    eq! { (won.0, &won.1["id"]), (200, &json!(shown_id)) };
+    eq! { (lost.0, &lost.1["error"]["code"]), (401, &json!("bad_code")) };
+    eq! { names(&core, TOKEN).await.unwrap(), ["phone"] };
+    let (st, _) = pair(&core, &newer).await;
+    eq! { st, 200 };
+}
+
+#[tokio::test]
+async fn a_paired_device_that_is_not_the_owner_s_cannot_approve_and_a_node_code_pairs_nothing() {
+    let db = db_init("pairing_rights", &["alpha"]);
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "pairing_rights");
+    let (_, token) = pair_device(&core, "phone").await;
+    let call = async |method, path, body: Option<Value>| {
+        let mut r = api_req(method, &core, path, Some(&token), Some(OTHER_ADDRESS));
+        if let Some(b) = body {
+            r = r.json(&b);
+        }
+        let r = r.send().await.unwrap();
+        let status = r.status().as_u16();
+        (status, r.json::<Value>().await.unwrap())
+    };
+    let (st, settings) = call(Method::GET, "/settings", None).await;
+    eq! { (st, &settings["writable"]), (200, &json!(false)), "{settings}" };
+    let (st, refused) = call(Method::POST, "/pairings", Some(json!({"name": "other"}))).await;
+    eq! { (st, &refused["error"]["code"]), (403, &json!("not_owner_device")), "{refused}" };
+
+    let (st, invite) = api_json(
+        &core,
+        Method::POST,
+        "/nodes/invites",
+        Some(OWNER_ADDRESS),
+        Some(&json!({"name": "box"})),
+    )
+    .await;
+    eq! { st, 200 };
+    let node_code = invite["code"].as_str().unwrap();
+    let (st, refused) = pair(&core, node_code).await;
+    eq! { (st, &refused["error"]["code"]), (401, &json!("bad_code")), "{refused}" };
+    eq! { names(&core, TOKEN).await.unwrap(), ["phone"] };
+}
+
 #[tokio::test]
 async fn removing_a_pairing_closes_its_events_socket_with_1008_and_sends_no_later_batches() {
     let db = support::database("pairing_ws_close");
@@ -364,7 +466,7 @@ async fn disconnecting_during_pair_remove_still_closes_the_removed_pairing_socke
     tcp.write_all(req.as_bytes()).await.unwrap();
     tcp.flush().await.unwrap();
 
-    wait_for_blocked_advisory_lock(&dsn, holder_pid).await;
+    wait_for_blocked_advisory_lock(&dsn, holder_pid, 1).await;
     drop(tcp);
     tokio::time::sleep(Duration::from_millis(100)).await;
     locker.batch_execute("ROLLBACK").await.unwrap();
@@ -429,7 +531,7 @@ async fn a_ticket_redeemed_around_removal_receives_no_batches() {
             .status()
             .as_u16()
     });
-    wait_for_blocked_advisory_lock(&dsn, holder_pid).await;
+    wait_for_blocked_advisory_lock(&dsn, holder_pid, 1).await;
 
     let mut ws_race = ws_connect(&core, &format!("?ticket={ticket_race}"), None)
         .await
