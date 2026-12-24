@@ -15,9 +15,10 @@ use crate::memory::refine::episodes::{self, Episode};
 use crate::memory::refine::{self, Admit, ModelSpec, Night, Refiner};
 use crate::model::Magpie;
 use crate::permissions::redact;
-use crate::store::{AgentId, StoreError, Transaction};
+use crate::store::{self, AgentId, Store, StoreError, Transaction};
 use crate::world::agent;
 use crate::world::events::{self, Witnessed};
+use crate::world::friendships;
 use crate::world::tastes::{
     self, EpisodeEvidenceInput, EpisodeKind, OriginKind, RecordKind, SourceKind,
     StatedWhereaboutsInput, TasteKind, TasteRecord, TasteStatus, Valence, Visit, VisitReason,
@@ -329,6 +330,18 @@ impl Read {
 
 pub(super) struct Episodes<'a> {
     pub(super) night: &'a Night,
+    pub(super) store: &'a Store,
+}
+
+impl Episodes<'_> {
+    /// Whether World is on now, asked again before each request. `None` when the store does not say.
+    async fn world_on(&self) -> Option<bool> {
+        self.store
+            .shared_quiet(friendships::is_enabled)
+            .await
+            .inspect_err(store::report)
+            .ok()
+    }
 }
 
 pub(super) struct Batch {
@@ -349,8 +362,14 @@ impl Batch {
             .collect()
     }
 
-    fn input(&self) -> String {
-        let mut shown: Vec<(&TasteRecord, usize)> = self.known.iter().zip(1..).collect();
+    /// While World is off the model is told of no record that came from there. Code still knows them, by the same numbers.
+    fn input(&self, world_on: bool) -> String {
+        let mut shown: Vec<(&TasteRecord, usize)> = self
+            .known
+            .iter()
+            .zip(1..)
+            .filter(|(t, _)| world_on || t.origin_kind == OriginKind::Real)
+            .collect();
         // What the agent speaks from or was asked to drop, then the most recently evidenced.
         shown.sort_by_key(|(t, n)| {
             let held = t.status == TasteStatus::Adopted || t.topic_stopped;
@@ -626,9 +645,9 @@ impl Refiner for Episodes<'_> {
             .filter_map(|id| id.parse().ok())
             .collect();
         // While World is off only conversations are read. A finished goal waits until it is on.
-        let since = events::on_since(tx).await?;
+        let since = friendships::active_since(tx).await?;
         let event = match since {
-            Some(since) => events::next_witnessed(tx, &model.timezone, &seen, since).await?,
+            Some(since) => events::next_witnessed(tx, &model.timezone, &seen, since.into()).await?,
             None => None,
         };
         let talk = episodes::next(tx, Self::NAME, &model.timezone, since.is_some()).await?;
@@ -646,7 +665,13 @@ impl Refiner for Episodes<'_> {
         };
         match self
             .night
-            .admit(tx, Self::NAME, &batch.read.subject(), READ, &batch.input())
+            .admit(
+                tx,
+                Self::NAME,
+                &batch.read.subject(),
+                READ,
+                &batch.input(since.is_some()),
+            )
             .await?
         {
             Admit::Ask => Ok(Some(batch)),
@@ -660,7 +685,13 @@ impl Refiner for Episodes<'_> {
 
     async fn refine(&self, model: &Magpie, agent: &AgentId, batch: &Batch) -> Option<Outcome> {
         let (spec, subject) = (&batch.model, batch.read.subject());
-        let answer = match ask(model, agent, spec, &subject, READ, &batch.input()).await {
+        // A World event leaves the core only while World is on.
+        let needs_world = matches!(batch.read, Read::World(_));
+        let world_on = self.world_on().await?;
+        if needs_world && !world_on {
+            return None;
+        }
+        let answer = match ask(model, agent, spec, &subject, READ, &batch.input(world_on)).await {
             Call::Text(text) => text,
             Call::Never(reason) => return Some(Outcome::Passed(reason)),
             Call::Failed => return None,
@@ -671,6 +702,9 @@ impl Refiner for Episodes<'_> {
         let findings = batch.findings(found);
         if findings.is_empty() {
             return Some(Outcome::Read(Vec::new()));
+        }
+        if needs_world && !self.world_on().await? {
+            return None;
         }
         let asked = batch.check_input(&findings);
         let answer = match ask(model, agent, spec, &subject, &check_prompt(), &asked).await {
@@ -701,7 +735,7 @@ impl Refiner for Episodes<'_> {
         outcome: Outcome,
     ) -> Result<(), StoreError> {
         // Held first and to the end, so World cannot be turned off between this check and the rows it allows.
-        let since = events::on_since(tx).await?;
+        let since = friendships::active_since(tx).await?;
         // A forget of several messages locks a taste between two of them, so the two never run side by side.
         forget::serialize(tx).await?;
         // Switched off, forgotten or changed since it was read: nothing is kept, and a later night reads what stands.
@@ -710,7 +744,7 @@ impl Refiner for Episodes<'_> {
                 (Read::Talk(episode), None) if episode.goal.is_some() => false,
                 (Read::Talk(episode), _) => episode.stands(tx).await?,
                 (Read::World(event), Some(since)) => {
-                    events::still_witnessed(tx, event.observation, since).await?
+                    events::still_witnessed(tx, event.observation, since.into()).await?
                 }
                 (Read::World(_), None) => false,
             };

@@ -2643,6 +2643,55 @@ async fn a_goal_that_ended_before_the_seen_mark_counts_as_seen() {
     eq! { seen, [("done", Some("2026-01-01"), 0), ("stopped", Some("2026-01-02"), 1), ("open", None, 0)].map(|(s, at, runs)| (s.to_owned(), at.map(str::to_owned), runs)) };
 }
 
+#[tokio::test]
+async fn the_world_switch_migration_keeps_world_rows_closes_open_work_and_refuses_new_rows_while_off()
+ {
+    let (store, c) = store_below(&number_of("_world_switch.sql")).await;
+    // World writers did not all read the switch before this migration, so rows can exist with World off.
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    SELECT world.publish_post(NULL, e.event_id, 1, 'alpha', 'The harbor today.', '2026-12-01T10:00:00Z')
+        FROM world.commit_event(NULL, 'event', '2026-12-01T09:00:00Z', ARRAY['alpha'], 'walk', NULL, 'Walked by the harbor.', NULL, '{}', 'external', '{\"alpha\":\"Quiet.\"}') AS e;
+    INSERT INTO public.outgoing (id, agent, kind, purpose, class, title, state)
+        VALUES (gen_random_uuid(), 'alpha', 'reach_out', 'answer', 'now', 'Sent', 'sent'),
+            (gen_random_uuid(), 'alpha', 'notice', 'answer', 'now', 'Work', 'pending');" };
+    const ROWS: &str = "SELECT jsonb_build_array(
+        (SELECT jsonb_agg(to_jsonb(s)) FROM world.engine_state AS s),
+        (SELECT jsonb_agg(to_jsonb(e)) FROM world.shared_events AS e),
+        (SELECT jsonb_agg(to_jsonb(o)) FROM world.observations AS o),
+        (SELECT jsonb_agg(to_jsonb(p)) FROM world.posts AS p),
+        (SELECT jsonb_agg(to_jsonb(o)) FROM public.outgoing AS o))";
+    let before: Value = q1! { c, ROWS };
+    // Work still open would be done, and delivered, with World off.
+    batch! { c, "INSERT INTO public.outgoing (id, agent, kind, purpose, class, title, state)
+        VALUES (gen_random_uuid(), 'alpha', 'reach_out', 'answer', 'now', 'Open', 'pending'),
+            (gen_random_uuid(), 'alpha', 'reach_out', 'answer', 'now', 'Open', 'held');
+    INSERT INTO memory.inner_deriver_jobs (agent_id, person_id, holder, episode_key, source_kind, source_goal_id,
+            event_kind, occurred_at, observed_on, due_at)
+        VALUES ('alpha', 'owner', 'owner', 'goal:1', 'goal', gen_random_uuid(), 'goal_ended', now(), now(), now());" };
+
+    store.migrate("lina");
+
+    let closed: Vec<String> = {
+        let sql = "SELECT state FROM public.outgoing WHERE title = 'Open'
+            UNION ALL SELECT state FROM memory.inner_deriver_jobs";
+        let rows = c.query(sql, &[]).await.unwrap();
+        rows.iter().map(|r| r.get(0)).collect()
+    };
+    eq! { closed, ["dropped", "dropped", "withdrawn"] };
+    batch! { c, "DELETE FROM public.outgoing WHERE title = 'Open'" };
+    let after: Value = q1! { c, ROWS };
+    eq! { after, before };
+    for refused in [
+        "SELECT world.publish_post(NULL, event_id, 1, 'alpha', 'Again.', now()) FROM world.shared_events",
+        "INSERT INTO public.outgoing (id, agent, kind, purpose, class, title)
+            VALUES (gen_random_uuid(), 'alpha', 'reach_out', 'answer', 'now', 'Again')",
+    ] {
+        assert!(c.batch_execute(refused).await.is_err(), "{refused}");
+    }
+    batch! { c, "INSERT INTO public.outgoing (id, agent, kind, purpose, class, title)
+    VALUES (gen_random_uuid(), 'alpha', 'notice', 'answer', 'now', 'Work')" };
+}
+
 /// The tables of `channels` with the rows that point at them, by the name each table has before the move from `memory`.
 const CHANNEL_TABLES: [(&str, &str); 5] = [
     ("memory.channel_accounts", "channels.accounts"),

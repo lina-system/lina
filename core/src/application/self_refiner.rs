@@ -50,7 +50,15 @@ async fn pass(services: &Services) {
         // Each agent has a night's budget of its own, so one with much to read never starves the next.
         let night = Night::default();
         refine::drain(services, agent, &persona::Persona { night: &night }).await;
-        refine::drain(services, agent, &episodes::Episodes { night: &night }).await;
+        refine::drain(
+            services,
+            agent,
+            &episodes::Episodes {
+                night: &night,
+                store: &services.store,
+            },
+        )
+        .await;
         read.push(format!("{} {night}", agent.as_str()));
     }
     let read = if read.is_empty() {

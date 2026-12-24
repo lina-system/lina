@@ -109,7 +109,7 @@ fn taste_ev(
 
 #[tokio::test]
 async fn adoption_gate_counts_independent_episodes_across_days_and_rejects_noise() {
-    let (db, owner) = open_owner("world_tastes_gate").await;
+    let (db, owner) = open_world("world_tastes_gate").await;
     seed_agent(&owner, "alpha", "Alpha keeps notes carefully.").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let alpha = AgentId::new("alpha");
@@ -1277,7 +1277,7 @@ async fn a_taste_grown_where_the_opposite_stood_says_so_and_a_block_marks_what_w
 /// Two of three episodes prove to be one, so the taste waits for a third again. That is no turn: what came before counts.
 #[tokio::test]
 async fn a_taste_sent_back_because_two_episodes_were_one_has_not_turned() {
-    let (db, owner) = open_owner("world_tastes_merged").await;
+    let (db, owner) = open_world("world_tastes_merged").await;
     seed_agent(&owner, "alpha", "Alpha.").await;
     let owner_store = OwnerStore::connect(db.owner_dsn().parse().unwrap(), 2)
         .await
@@ -1483,7 +1483,7 @@ async fn a_forget_takes_the_words_of_the_message_out_of_each_taste_record_and_no
 
 #[tokio::test]
 async fn world_events_dedupe_retellings_block_self_feeding_isolate_work_and_keep_their_taste() {
-    let (db, _owner) = open_owner("world_tastes_world_events").await;
+    let (db, _owner) = open_world("world_tastes_world_events").await;
     let owner_cfg: tokio_postgres::Config = db.owner_dsn().parse().unwrap();
     let owner_store = OwnerStore::connect(owner_cfg, 2).await.unwrap();
     let app_store = Store::connect(&db.app_dsn(), 4).await.unwrap();
@@ -1884,7 +1884,7 @@ const COMPANY: Option<Visit> = Some(Visit::For(VisitReason::Company));
 
 #[tokio::test]
 async fn a_visit_counts_for_a_place_only_with_a_reason_while_whereabouts_count_each_time() {
-    let (db, owner) = open_owner("world_tastes_visits").await;
+    let (db, owner) = open_world("world_tastes_visits").await;
     seed_agent(&owner, "alpha", "Alpha.").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let alpha = AgentId::new("alpha");
@@ -1991,7 +1991,7 @@ async fn a_visit_counts_for_a_place_only_with_a_reason_while_whereabouts_count_e
 
 #[tokio::test]
 async fn the_store_takes_the_known_visit_reasons_and_no_other() {
-    let (db, owner) = open_owner("world_tastes_visit_reasons").await;
+    let (db, owner) = open_world("world_tastes_visit_reasons").await;
     seed_agent(&owner, "alpha", "Alpha.").await;
     let alpha = agent(&db, "alpha").await;
     let record = async |kind: [&str; 2], label: &str, visit: Option<bool>, reason: Option<&str>| {
@@ -2093,7 +2093,7 @@ fn event_ev(
 
 #[tokio::test]
 async fn a_world_visit_has_the_company_its_event_names_and_is_as_old_as_its_root() {
-    let (db, owner) = open_owner("world_tastes_world_visits").await;
+    let (db, owner) = open_world("world_tastes_world_visits").await;
     seed_agent(&owner, "alpha", "Alpha.").await;
     seed_agent(&owner, "beta", "Beta.").await;
     let owner_store = OwnerStore::connect(db.owner_dsn().parse().unwrap(), 1)
@@ -2227,7 +2227,7 @@ async fn a_world_visit_has_the_company_its_event_names_and_is_as_old_as_its_root
 
 #[tokio::test]
 async fn multi_root_world_event_retold_across_days_counts_as_one_origin() {
-    let (db, _owner) = open_owner("world_tastes_multi_root_retell").await;
+    let (db, _owner) = open_world("world_tastes_multi_root_retell").await;
     let owner_cfg: tokio_postgres::Config = db.owner_dsn().parse().unwrap();
     let owner_store = OwnerStore::connect(owner_cfg, 2).await.unwrap();
     let app_store = Store::connect(&db.app_dsn(), 4).await.unwrap();
@@ -2435,7 +2435,7 @@ async fn multi_root_world_event_retold_across_days_counts_as_one_origin() {
 
 #[tokio::test]
 async fn frozen_context_at_creation_and_compaction_worker_exclusion_and_summary_read() {
-    let (db, owner) = open_owner("world_tastes_prompt_and_summary").await;
+    let (db, owner) = open_world("world_tastes_prompt_and_summary").await;
     let secret_persona = "SECRET_PERSONA_MARKER Alpha speaks warmly.";
     seed_agent(&owner, "alpha", secret_persona).await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();

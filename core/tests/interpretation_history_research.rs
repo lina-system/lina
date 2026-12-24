@@ -900,7 +900,7 @@ async fn connect(dsn: &str) -> Client {
 /// The migration that removed corrections and withdrawals of World events.
 const REMOVED_BY: &str = "_keep_settled_tastes.sql";
 
-/// Applies every migration before [`REMOVED_BY`] to an empty store.
+/// Applies every migration but [`REMOVED_BY`] to an empty store, and turns World on.
 async fn migrate_to_the_measured_store(owner: &Client) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../storage/postgres/migrations");
     let mut files: Vec<String> = std::fs::read_dir(&dir)
@@ -909,7 +909,8 @@ async fn migrate_to_the_measured_store(owner: &Client) {
         .filter(|name| name.ends_with(".sql"))
         .collect();
     files.sort();
-    let end = files.iter().position(|n| n.ends_with(REMOVED_BY)).unwrap();
+    let removed = files.iter().position(|n| n.ends_with(REMOVED_BY)).unwrap();
+    files.remove(removed);
     owner
         .batch_execute(
             "CREATE ROLE honcho LOGIN PASSWORD 'p';
@@ -918,13 +919,17 @@ async fn migrate_to_the_measured_store(owner: &Client) {
         )
         .await
         .unwrap();
-    for name in &files[..end] {
+    for name in &files {
         let sql = std::fs::read_to_string(dir.join(name)).unwrap();
         owner
             .batch_execute(&format!("BEGIN;\n{sql}\n;COMMIT; RESET ALL"))
             .await
             .unwrap_or_else(|error| panic!("{name}: {error}"));
     }
+    owner
+        .batch_execute("SELECT world.set_enabled(true, '2000-01-01T00:00:00Z')")
+        .await
+        .unwrap();
 }
 
 struct Correction {

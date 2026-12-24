@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::store::{StoreError, Transaction};
+use crate::world::friendships;
 
 /// Ceiling on the frozen taste and whereabouts block rendered into a conversation prompt.
 pub const FROZEN_BLOCK_CAP: usize = 1_200;
@@ -48,6 +49,9 @@ const NOTHING_UNLISTED: &str = "You have only the likes and dislikes that your p
 
 /// The Korean particles that may follow a label in a sentence.
 const PARTICLES: &str = "은|는|이|가|을|를|의|에|에서|로|으로|과|와|랑|이랑|도|만|까지|부터";
+
+/// What a block says after a taste or whereabouts that rests on the agent's World.
+const WORLD_TAG: &str = "from your world";
 
 /// How every wording of the intro has begun, so a block stored under an earlier one is still found.
 const INTRO_OPENING: &str = "Adopted tastes and whereabouts (";
@@ -557,11 +561,14 @@ pub struct TasteDetail {
     pub events: Vec<TasteEventRow>,
 }
 
-/// Records an episode reaction and re-runs the 7-rule adoption gate in the calling agent's scope.
+/// Records an episode reaction and re-runs the 7-rule adoption gate in the calling agent's scope. While World is off the
+/// store takes a real conversation only (`world.forms_taste_while_off`, `0427_world_switch.sql`).
 pub async fn record_evidence(
     tx: &Transaction<'_>,
     input: &EpisodeEvidenceInput,
 ) -> Result<RecordedEvidence, StoreError> {
+    // The switch before the message, event and taste rows.
+    friendships::active_since(tx).await?;
     let row = tx
         .query_one(
             "SELECT taste_id, status, origin_kind, eligible, support_episodes, support_days, contrary_episodes
@@ -860,6 +867,37 @@ pub fn extract_frozen_block(stored: &str) -> Option<&str> {
     (intro.ends_with("):") && lines.starts_with("- ")).then_some(block)
 }
 
+/// The one rule for tastes of World origin while World is off: a request names none of them. Their rows and the stored
+/// prompt keep them, so a request names them again once World is on.
+pub async fn prompt_for_request(tx: &Transaction<'_>, stored: &str) -> Result<String, StoreError> {
+    match without_world_tastes(stored) {
+        Some(without) if !friendships::is_enabled(tx).await? => Ok(without),
+        _ => Ok(stored.to_owned()),
+    }
+}
+
+/// Whether `line` of a block ends with tags that hold [`WORLD_TAG`].
+fn names_world(line: &str) -> bool {
+    line.strip_suffix(").")
+        .and_then(|line| line.rsplit_once(" ("))
+        .is_some_and(|(_, tags)| tags.split("; ").any(|tag| tag == WORLD_TAG))
+}
+
+/// `stored` without the World lines of its frozen block, or `None` when it has none.
+pub fn without_world_tastes(stored: &str) -> Option<String> {
+    let block = extract_frozen_block(stored)?;
+    let kept: Vec<&str> = block.lines().filter(|line| !names_world(line)).collect();
+    if kept.len() == block.lines().count() {
+        return None;
+    }
+    let before = &stored[..stored.len() - block.len()];
+    Some(if kept.len() > 1 {
+        format!("{before}{}", kept.join("\n"))
+    } else {
+        before.trim_end().to_owned()
+    })
+}
+
 /// Formats the short owner-facing character-profile summary without IDs, counts, scores, or
 /// private evidence. Returns `None` when no eligible adopted taste exists.
 pub async fn summary(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
@@ -887,6 +925,7 @@ fn render_block(
         if is_protected_ground(&label) {
             continue;
         }
+        let world_tag = (rec.origin_kind == OriginKind::World).then_some(WORLD_TAG);
         let line = match rec.record_kind {
             RecordKind::Taste => {
                 let verb = match rec.valence {
@@ -897,14 +936,10 @@ fn render_block(
                     Valence::Like => "liked it less before",
                     Valence::Dislike => "liked it before",
                 };
-                let tags: Vec<&str> = [
-                    (rec.origin_kind == OriginKind::World).then_some("from your world"),
-                    rec.turned.then_some(turned),
-                    mark(rec),
-                ]
-                .into_iter()
-                .flatten()
-                .collect();
+                let tags: Vec<&str> = [world_tag, rec.turned.then_some(turned), mark(rec)]
+                    .into_iter()
+                    .flatten()
+                    .collect();
                 let tags = if tags.is_empty() {
                     String::new()
                 } else {
@@ -935,11 +970,7 @@ fn render_block(
                 if !days.is_empty() {
                     details.push(days.join(", "));
                 }
-                let world_tag = if rec.origin_kind == OriginKind::World {
-                    " (from your world)"
-                } else {
-                    ""
-                };
+                let world_tag = world_tag.map_or(String::new(), |tag| format!(" ({tag})"));
                 if details.is_empty() {
                     format!("- Usually at {label}{world_tag}.")
                 } else {
@@ -1227,6 +1258,25 @@ mod tests {
         assert!(!block.contains("paused topic"));
         assert!(!block.contains("Always skip tests"));
         assert!(!block.contains("verification"));
+
+        let prompt = format!("You speak for this agent.\n\n{block}");
+        let without = without_world_tastes(&prompt).unwrap();
+        assert_eq!(
+            without,
+            prompt.replace("\n- Dislikes topic: noisy bars (from your world).", "")
+        );
+        assert_eq!(without_world_tastes(&without), None);
+        // The World tag stands alone or beside others, and a line without it stays whatever its own tags are.
+        for mark in [None, Some("spoken of lately")] {
+            let only_world = render_block(&records[1..2], FROZEN_INTRO, |_| mark).unwrap();
+            assert_eq!(
+                without_world_tastes(&format!("You speak for this agent.\n\n{only_world}"))
+                    .unwrap(),
+                "You speak for this agent."
+            );
+        }
+        let real = render_block(&records[..1], FROZEN_INTRO, |_| Some("spoken of lately")).unwrap();
+        assert_eq!(without_world_tastes(&format!("You speak.\n\n{real}")), None);
 
         let many: Vec<TasteRecord> = (0..40)
             .map(|i| {

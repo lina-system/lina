@@ -1,4 +1,4 @@
-//! Settings and per-agent settings: `/settings*` and `PATCH /agents/{agent}`.
+//! Settings, the World switch and per-agent settings: `/settings*` and `PATCH /agents/{agent}`.
 //! Writes require an owner device; `writable` reflects whether the gate admits the caller.
 
 use std::sync::Arc;
@@ -19,6 +19,7 @@ use crate::model::Embed as _;
 use crate::settings::{self, ModelChoice, SettingsEdit, SettingsRevision, SettingsWrite};
 use crate::store::AgentId;
 use crate::world::agent::{self, Apply, Fault, Levels, SetError, Settings};
+use crate::world::friendships::{self, EngineState, SwitchWrite};
 use crate::world::responsibilities;
 
 const HISTORY: i64 = 20;
@@ -43,6 +44,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/settings/history/{rev}", get(one))
         .route("/settings/rollback", post(rollback))
         .route("/settings/route", post(route))
+        .route("/settings/world", get(world_switch).put(put_world_switch))
 }
 
 fn unknown_revision() -> Refusal {
@@ -310,6 +312,78 @@ async fn one(State(app): AppState, Path(rev): Path<String>) -> JsonRes {
     Ok(Json(stamped(
         json!({"revision": revision(&found), "settings": found.settings}),
     )))
+}
+
+fn world_etag(state: &EngineState) -> String {
+    format!("\"w{}\"", state.generation)
+}
+
+fn world_view(state: &EngineState, writable: bool) -> Res {
+    let view = json!({
+        "enabled": state.enabled, "version": state.generation, "changed_at": state.toggled_at,
+        "resumed_at": state.resumed_at, "writable": writable,
+    });
+    Ok(([(header::ETAG, world_etag(state))], Json(view)).into_response())
+}
+
+async fn world_switch(State(app): AppState, device: Option<Device>) -> Res {
+    let mut client = app.owner_store.client().await.map_err(Refusal::store)?;
+    let tx = client
+        .transaction()
+        .await
+        .map_err(|e| Refusal::store(e.into()))?;
+    let state = friendships::engine_state(&tx)
+        .await
+        .map_err(Refusal::store)?;
+    world_view(&state, device.is_some())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorldSwitch {
+    enabled: bool,
+}
+
+async fn put_world_switch(
+    State(app): AppState,
+    _device: Device,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Res {
+    let expect = if_match(&headers)?;
+    let Json(input) = Json::<WorldSwitch>::from_bytes(&body).map_err(|_| {
+        Refusal::bad_request("invalid_world", r#"the body is {"enabled": true or false}"#)
+    })?;
+    // No version is 0, so a tag this route never gave is stale.
+    let version = expect
+        .trim_matches('"')
+        .strip_prefix('w')
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let mut client = app.owner_store.client().await.map_err(Refusal::store)?;
+    let tx = client
+        .transaction()
+        .await
+        .map_err(|e| Refusal::store(e.into()))?;
+    match friendships::switch(&tx, version, input.enabled)
+        .await
+        .map_err(Refusal::store)?
+    {
+        SwitchWrite::Written(state) => {
+            tx.commit().await.map_err(|e| Refusal::store(e.into()))?;
+            app.services.store.notify();
+            world_view(&state, true)
+        }
+        SwitchWrite::Stale(state) => Ok((
+            [(header::ETAG, world_etag(&state))],
+            Refusal::new(
+                StatusCode::PRECONDITION_FAILED,
+                "stale",
+                "the World switch changed since this ETag; read it again",
+            ),
+        )
+            .into_response()),
+    }
 }
 
 #[derive(Deserialize)]

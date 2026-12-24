@@ -248,6 +248,8 @@ pub enum OutgoingError {
     MidRunBlocked,
     #[error("risk outgoing records may only be written by core self-check paths")]
     RiskCoreOnly,
+    #[error("an agent reaches out only while World is on")]
+    WorldOff,
     #[error("outgoing class cannot be downgraded from {from:?} to {to:?}")]
     ClassDowngradeNotAllowed { from: Class, to: Class },
     #[error("invalid notification settings: {0}")]
@@ -482,7 +484,8 @@ const OPEN_NOW: &str = "SELECT CASE WHEN item_kind = 'todo' THEN item_id END
 /// Records a non-risk outgoing notification inside the caller's transaction.
 ///
 /// Enforces all four purpose invariants, mid-run blocking, single-acknowledgement cap,
-/// core-only `risk` guard, single classification table, and `once_key` deduplication.
+/// core-only `risk` guard, single classification table, and `once_key` deduplication. A `reach_out`
+/// is refused while the owner's World switch is off (`0427_world_switch.sql` drops those still open).
 pub async fn record(
     tx: &Transaction<'_>,
     new: NewOutgoing<'_>,
@@ -491,6 +494,9 @@ pub async fn record(
 ) -> Result<Option<OutgoingId>, OutgoingError> {
     if new.kind == Kind::Risk {
         return Err(OutgoingError::RiskCoreOnly);
+    }
+    if new.kind == Kind::ReachOut && crate::world::friendships::active_since(tx).await?.is_none() {
+        return Err(OutgoingError::WorldOff);
     }
     let purpose = new.purpose.ok_or(OutgoingError::MissingPurpose)?;
     validate_purpose_rules(
@@ -917,6 +923,8 @@ pub async fn drop_by_once_key(tx: &Transaction<'_>, once_key: &str) -> Result<u6
 /// Marks unsent conversation or `reach_out` outgoing rows for `agent` as `dropped` when the
 /// person sends a message in that agent's chat.
 pub async fn drop_for_agent_talk(tx: &Transaction<'_>, agent: &str) -> Result<u64, StoreError> {
+    // Turning World off changes the same `reach_out` rows, so this takes the lock before the first of them.
+    tx.execute(crate::events::LOCK, &[]).await?;
     Ok(tx.execute(DROP_FOR_AGENT_TALK, &[&agent]).await?)
 }
 

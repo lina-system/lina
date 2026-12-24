@@ -47,7 +47,7 @@ async fn commit_regular_event(owner: &Client, ev: RegularEvent<'_>) -> (Uuid, i3
 #[tokio::test]
 async fn shared_event_is_written_only_by_world_and_keeps_identity_time_participants_cause_revision()
 {
-    let (db, owner) = open_owner("world_events_writer_only").await;
+    let (db, owner) = open_world("world_events_writer_only").await;
     let alpha = agent(&db, "alpha").await;
 
     let (event_id, revision, obs_ids) = commit_regular_event(
@@ -101,7 +101,7 @@ const WITHDRAWN_EARLIER: &str = "UPDATE world.shared_events
 
 #[tokio::test]
 async fn observations_isolate_two_participants_and_absent_agent_with_heard_source() {
-    let (db, owner) = open_owner("world_events_observations").await;
+    let (db, owner) = open_world("world_events_observations").await;
     let (event_id, _, obs_ids) = commit_regular_event(
         &owner,
         RegularEvent {
@@ -193,7 +193,7 @@ async fn observations_isolate_two_participants_and_absent_agent_with_heard_sourc
 
 #[tokio::test]
 async fn two_agents_keep_distinct_interpretations_without_mutating_event_or_sibling_observation() {
-    let (db, owner) = open_owner("world_events_interpretations").await;
+    let (db, owner) = open_world("world_events_interpretations").await;
     let (event_id, _, obs_ids) = commit_regular_event(
         &owner,
         RegularEvent {
@@ -277,7 +277,7 @@ async fn two_agents_keep_distinct_interpretations_without_mutating_event_or_sibl
 
 #[tokio::test]
 async fn private_exchange_keeps_only_outcome_and_post_points_separately_to_event() {
-    let (db, owner) = open_owner("world_events_exchange_and_post").await;
+    let (db, owner) = open_world("world_events_exchange_and_post").await;
     let views = json!({
         "alpha": "Met beta privately; agreed to revisit the plan Friday.",
         "beta": "Met alpha privately; agreed to revisit the plan Friday."
@@ -372,7 +372,7 @@ async fn private_exchange_keeps_only_outcome_and_post_points_separately_to_event
 
 #[tokio::test]
 async fn retelling_the_same_event_or_shared_original_counts_as_one_source() {
-    let (db, owner) = open_owner("world_events_retelling").await;
+    let (db, owner) = open_world("world_events_retelling").await;
     let (e1, _, obs1) = commit_regular_event(
         &owner,
         RegularEvent {
@@ -513,7 +513,7 @@ async fn retelling_the_same_event_or_shared_original_counts_as_one_source() {
 
 #[tokio::test]
 async fn forgetting_or_editing_a_message_leaves_every_world_record_made_from_it() {
-    let (db, owner) = open_owner("world_events_propagation").await;
+    let (db, owner) = open_world("world_events_propagation").await;
     let owner_cfg: tokio_postgres::Config = db.owner_dsn().parse().unwrap();
     let owner_store = OwnerStore::connect(owner_cfg, 2).await.unwrap();
     let app_store = Store::connect(&db.app_dsn(), 4).await.unwrap();
@@ -785,7 +785,7 @@ async fn forgetting_or_editing_a_message_leaves_every_world_record_made_from_it(
 
 #[tokio::test]
 async fn server_sets_fiction_origin_separate_from_trust_grade_and_blocks_marking_real() {
-    let (db, owner) = open_owner("world_events_origin_immutable").await;
+    let (db, owner) = open_world("world_events_origin_immutable").await;
     let (event_id, _, obs_ids) = commit_regular_event(
         &owner,
         RegularEvent {
@@ -859,7 +859,7 @@ async fn wait_until_lock_waiting(observer: &Client, backend_pid: i32) {
 
 #[tokio::test]
 async fn an_interpretation_waits_for_its_event_row_and_rests_on_none_withdrawn_earlier() {
-    let (db, owner) = open_owner("world_events_concurrent_interpretation").await;
+    let (db, owner) = open_world("world_events_concurrent_interpretation").await;
     let rain = async |cause: &str| {
         commit_regular_event(
             &owner,
@@ -931,7 +931,7 @@ async fn an_interpretation_waits_for_its_event_row_and_rests_on_none_withdrawn_e
 
 #[tokio::test]
 async fn concurrent_derived_events_serialize_and_all_stand_beside_their_parent() {
-    let (db, owner) = open_owner("world_events_concurrent_derived").await;
+    let (db, owner) = open_world("world_events_concurrent_derived").await;
     let (e1, _, _) = commit_regular_event(
         &owner,
         RegularEvent {
@@ -993,7 +993,7 @@ async fn concurrent_derived_events_serialize_and_all_stand_beside_their_parent()
 
 #[tokio::test]
 async fn derived_events_require_current_parent_revision_and_deduplicate_diamond_provenance() {
-    let (_db, owner) = open_owner("world_events_source_rev_and_diamond").await;
+    let (_db, owner) = open_world("world_events_source_rev_and_diamond").await;
 
     let (parent, _, _) = commit_regular_event(
         &owner,

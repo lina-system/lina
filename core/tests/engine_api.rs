@@ -544,6 +544,7 @@ async fn owner_agent_settings_hides_bond_internals_and_updates_relationship_line
     use lina_core::world::bonds::{self, BondEventInput, EventKind};
 
     let e = Env::owner("agent_settings_bonds_privacy", &[], Vec::new(), true);
+    e.db.world_on();
     let path = "/agents/alpha";
     let (st, before) = e.ocall(Method::GET, path, None).await;
     assert_eq!(st, 200);

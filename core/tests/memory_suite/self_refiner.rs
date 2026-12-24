@@ -1236,6 +1236,10 @@ async fn a_finding_that_rests_on_world_is_left_out_while_world_is_off() {
         life.taste("alpha", "glass lighthouse").await.is_none(),
         "a World finding formed a taste while World was off"
     );
+    // The model was not told what the agent likes in its world.
+    let known = |request: &Request| input(request)["known"].to_string();
+    let read = life.asked(EXTRACT);
+    ok!(!read.is_empty() && read.last().is_some_and(|r| !known(r).contains("kites")));
     eq!(
         life.taste("alpha", "kites").await.unwrap().evidence.len(),
         before.evidence.len()
@@ -1334,6 +1338,24 @@ async fn world_turned_off_while_a_goal_is_read_leaves_the_goal_for_later() {
     life.world(true, "2026-12-11T00:00:00Z").await;
     life.night().await;
     eq!(life.evidence("alpha", "old sea charts").await.1, 1);
+}
+
+#[tokio::test]
+async fn world_turned_off_while_an_event_is_read_sends_nothing_more_of_it() {
+    let rules = vec![likes(CHARTS, "topic", "old sea charts", "own")];
+    let life = off_while_reading("self_refiner_off_event_midway", rules, async |life| {
+        let owner = OwnerStore::connect(life.db.owner_dsn().parse().unwrap(), 1)
+            .await
+            .unwrap();
+        let mut client = owner.client().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        world_day(&tx, "2026-12-04", &format!("{CHARTS}.")).await;
+        tx.commit().await.unwrap();
+    })
+    .await;
+    eq!(life.asked(EXTRACT).len(), 1);
+    eq!(life.asked(CHECK).len(), 0);
+    ok!(life.taste("alpha", "old sea charts").await.is_none());
 }
 
 #[tokio::test]
