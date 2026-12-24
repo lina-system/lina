@@ -3010,7 +3010,8 @@ esac
             }
             let (own, reached) = (work.join("own"), other.join("work/reached"));
             if let Ok(mut held) = held_command(Path::new("/bin/sh"), shell, Mode::Confined, &[&work], None, &[]) {
-                held.args(["-c", ": > \"$1\"; : > \"$2\"", "sh"]).args([&reached, &own]).stderr(Stdio::null());
+                // A refused `: >` ends the shell, so the write that must work comes first.
+                held.args(["-c", ": > \"$1\"; : > \"$2\"", "sh"]).args([&own, &reached]).stderr(Stdio::null());
                 held.status().await.unwrap();
             }
             if linked == "nothing" {
