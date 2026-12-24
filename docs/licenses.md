@@ -1,12 +1,34 @@
 # Licences and notices of inherited sources
 
-LINA is licensed under the Sustainable Use License 1.0 ([LICENSE](../LICENSE)). Some parts of the tree came from
-another project. This page has one row for each such part (a slice): where it is, where it came from, its licence, the
-notice files LINA keeps for it, and which release archive must carry them. `scripts/ci/check_ported_notices.py` reads
-this page and [`LICENSES/release-notices.txt`](../LICENSES/release-notices.txt) in the Lint job and fails when they
-and the tree disagree.
+LINA is licensed under the Sustainable Use License 1.0 ([LICENSE](../LICENSE)), except for its cognition and world
+engines, which have [their own terms](#licence-policy). Some parts of the tree came from another project. This page
+has one row for each such part (a slice): where it is, where it came from, its licence, the notice files LINA keeps
+for it, and which release archive must carry them. `scripts/ci/check_ported_notices.py` reads this page and
+[`LICENSES/release-notices.txt`](../LICENSES/release-notices.txt) in the Lint job and fails when they and the tree
+disagree.
 
 This page is a record of what the tree holds and what LINA does about it. It is not legal advice.
+
+## Licence policy
+
+| Module | Licence | What is allowed | What needs a separate written grant |
+| --- | --- | --- | --- |
+| Moirai (cognition engine) and Cradle (world engine) | [LINA Module License 1.0](../LICENSES/LINA-Module-1.0.txt) | Use as part of LINA, a modified LINA included, for every purpose `LICENSE` allows. Reading, study and tests within LINA. | Extraction from LINA and every use apart from LINA, internal business use and use as the backend of another product included |
+| Everything else of LINA's own: core, goals, LINA's changes to the agent runtime (Icarus), storage (Mnemosyne), nodes, services, apps and LINA's text in `toolbox/` | [Sustainable Use License 1.0](../LICENSE) | Internal business, personal and non-commercial use and changes. Free, non-commercial sharing. | Commercial distribution, sale, and offering it to others as a service |
+| Third-party parts | Their own licences ([Slices](#slices)) | What each licence allows | Nothing from LINA |
+
+[`LICENSES/module-files.txt`](../LICENSES/module-files.txt) decides what belongs to the two modules. A new file in one of
+its folders is covered by default: it gets the line `SPDX-License-Identifier: LicenseRef-LINA-Module-1.0` and an entry, or
+an exclusion with a reason. Moving or renaming a covered file does not change its terms, so the list changes in the same
+pull request. Outside code is not accepted in covered files ([CONTRIBUTING.md](../CONTRIBUTING.md)).
+
+The list also covers two files outside those folders: `core/src/application/inner_deriver.rs` (Moirai) and
+`core/src/talk/bond_guard.rs` (Cradle). It names no migration. The SQL of the two engines published in
+`storage/postgres/migrations/` so far stays under `LICENSE`, also where it repeats text of a covered file: among it the
+SQL for world events, bonds, friendships, tastes, inner notes, findings and learning reviews. That does not change the
+terms of the covered file, and covered code moved into SQL later stays covered.
+
+Versions published before these terms keep the terms they were published with. Part of the covered code is in them.
 
 ## Slices
 
@@ -14,6 +36,7 @@ This page is a record of what the tree holds and what LINA does about it. It is 
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Hermes Agent | `core/src/permissions/policy/command/` | [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent). LINA began as a fork of it. The Rust core is written new; the command rules are ported from its Python approval-detection module, and the CI lanes follow its workflows. | MIT, Copyright (c) 2025 Nous Research | `LICENSES/Hermes-MIT.txt` | None | `lina-server` | Keep the notice for the whole repository and in the archive of the core, not only for the paths named here. |
 | Engine | `agent-runtime/` | [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi), forked at `e8c09171198f8efaff4aefd54c8ce892a529b742` (19.4.6), changed by LINA (`docs/core/engine.md`). | MIT, Copyright (c) 2025 Mario Zechner, Copyright (c) 2025-2026 Can Bölük, Copyright (c) 2026 Stencil Labs, Inc. Code it adapts or vendors keeps its own licence (MIT, Unlicense, Apache-2.0 and others), named in the notice files. | `agent-runtime/LICENSE`, `agent-runtime/packages/coding-agent/THIRD-PARTY-NOTICES.txt`, `agent-runtime/packages/natives/THIRD-PARTY-NOTICES.txt`, `agent-runtime/crates/shell/NOTICE`, `agent-runtime/packages/coding-agent/src/markit/NOTICE` | None | `lina-server`, `lina-agent-runtime` | Keep every licence and notice file where upstream has it. Each archive that holds `lina-agent-runtime` carries the five files named here. LINA's changes are under the Sustainable Use License 1.0. |
+| LCM-X table layout | `storage/postgres/migrations/0007_ctx_lcm.sql`, `storage/postgres/migrations/0008_ctx_lcm_vectors.sql`, `storage/postgres/migrations/0011_ctx_lcm_fts_match.sql`, `storage/postgres/migrations/0012_ctx_lcm_like_match.sql` | [electricsheephq/lcm-x](https://github.com/electricsheephq/lcm-x). The migrations keep its table, column and index names and the effect of its triggers; the SQL functions are written for LINA. A later migration drops the tables. | MIT, Copyright (c) 2026 Stephen Schoettler | `LICENSES/LCM-X-MIT.txt` | None | `lina-server` | `lina-core` embeds every migration, so the archive carries the notice. |
 | Work-instruction skills | `toolbox/` | [LilMGenius/paperthin](https://github.com/LilMGenius/paperthin) (`1306ea4a`, v1.0.0) and [cursor/plugins](https://github.com/cursor/plugins/tree/main/pstack) (`eb55343a`, v0.15.50), adapted in `toolbox/skills/` and translated into conversation workflow parts in `toolbox/workflows/`. | MIT for what comes from the two sources; LINA's text is under the Sustainable Use License 1.0 | `toolbox/NOTICES.md`, `LICENSES/Paperthin-MIT.txt`, `LICENSES/pstack-MIT.txt` | None | `lina-server` | `lina-core` compiles in `toolbox/` texts, so the `lina-server` archive carries `toolbox/NOTICES.md` and both MIT licence files. The credit for `mattpocock/skills` is not carried: none of the three files it covers is in `toolbox/`. |
 | Chat parts | `apps/web/src/kit/` | Adapted for the chat window (`docs/design/chat.md`): the tool steps and shimmer from [ibelick/prompt-kit](https://github.com/ibelick/prompt-kit), the tool and code block from [vercel/ai-elements](https://github.com/vercel/ai-elements), the scroll follower ported from [stackblitz-labs/use-stick-to-bottom](https://github.com/stackblitz-labs/use-stick-to-bottom), and the glass of the composer and the docked card from [shuding/liquid-glass](https://github.com/shuding/liquid-glass) (the refraction) and [rdev/liquid-glass-react](https://github.com/rdev/liquid-glass-react) (the rim and the highlight). Tailwind, Radix and icon packages are replaced by the app's own CSS and markup. | MIT, Copyright (c) 2025 Julien Thibeaut (prompt-kit); Apache-2.0, Copyright 2023 Vercel, Inc. (AI Elements); MIT, Copyright (c) 2024 StackBlitz (use-stick-to-bottom); MIT, Copyright (c) 2025 Shu Ding (liquid-glass); MIT, Copyright 2025 Max Rovensky (liquid-glass-react) | `LICENSES/prompt-kit-MIT.txt`, `LICENSES/ai-elements-NOTICE.txt`, `LICENSES/use-stick-to-bottom-MIT.txt`, `LICENSES/liquid-glass-shuding-MIT.txt`, `LICENSES/liquid-glass-react-MIT.txt` | None | `lina-server` | Each file in the folder names its source at the top. The `lina-server` archive carries the five notice files and `LICENSES/Apache-2.0.txt`. |
 | Pretendard Variable | `apps/web/public/fonts/pretendard/` | [orioncactus/pretendard](https://github.com/orioncactus/pretendard) 1.3.9, variable WOFF2 subsets and their stylesheet | OFL-1.1, Copyright (c) 2021 Kil Hyung-jin, with Reserved Font Name Pretendard | `LICENSES/Pretendard-OFL-1.1.txt` | None | `lina-server` | Serve the subsets locally and ship the licence with the web app. |
@@ -31,7 +54,8 @@ How to read the columns:
 
 | Path | What it is |
 | --- | --- |
-| `LICENSE` | The Sustainable Use License 1.0 text with the licensor named, for the whole repository. |
+| `LICENSE` | The Sustainable Use License 1.0 text with the licensor named, below a note on the files it does not cover. |
+| `LICENSES/LINA-Module-1.0.txt`, `LICENSES/module-files.txt` | The LINA Module License 1.0 and the list of what it covers. |
 | `apps/LICENSE` | The same text, kept with the app. |
 | `LICENSES/` | The licence texts the slices above name, and the release list. |
 | `README.md` | Names the inherited sources for a reader of the repository. |
@@ -46,7 +70,7 @@ same path, below a folder for licences, so that two files named `LICENSE` do not
 
 | Archive | Holds | Files |
 | --- | --- | --- |
-| `lina-server` | For each Linux target: `lina-core`, `lina-node`, `lina-telegram`, the `lina-agent-runtime` built for it and the web app's build (`app/`). | `LICENSE`, `LICENSES/Hermes-MIT.txt`, the five files of the engine row, `toolbox/NOTICES.md`, `LICENSES/Apache-2.0.txt`, the five files of the chat parts row, `LICENSES/Pretendard-OFL-1.1.txt`, and the two notice files the build makes (below) |
+| `lina-server` | For each Linux target: `lina-core`, `lina-node`, `lina-telegram`, the `lina-agent-runtime` built for it and the web app's build (`app/`). | `LICENSE`, `LICENSES/LINA-Module-1.0.txt`, `LICENSES/module-files.txt`, `LICENSES/Hermes-MIT.txt`, `LICENSES/LCM-X-MIT.txt`, the five files of the engine row, `toolbox/NOTICES.md`, `LICENSES/Apache-2.0.txt`, the five files of the chat parts row, `LICENSES/Pretendard-OFL-1.1.txt`, and the two notice files the build makes (below) |
 | `lina-agent-runtime` | For macOS arm64: `lina-agent-runtime` alone. | `LICENSE`, the five files of the engine row |
 
 There is no archive of the native app under `apps/native/`. Whether that app can go to TestFlight and the App Store
@@ -60,8 +84,8 @@ for their notice in a binary too, and no file in the tree can hold those notices
 The release job makes that file at build time. What each build links, as the lockfiles stand:
 
 - **`lina-agent-runtime`.** The engine names its own in the two `THIRD-PARTY-NOTICES.txt` files of the engine row.
-- **`lina-core` and the binaries beside it.** The crates of `Cargo.lock`. `crates/` has no notice file for them and
-  `deny.toml` does not check licences.
+- **`lina-core` and the binaries beside it.** The crates of `Cargo.lock`. The release job generates
+  `CRATE-NOTICES.txt` for them, and `deny.toml` does not check licences.
 - **The web app.** The seven packages `apps/package.json` depends on and what they pull in, about 150 packages in
   `apps/package-lock.json`: most are MIT, ISC or BSD-3-Clause. Some are Apache-2.0 (`pdfjs-dist`, `docx-preview`,
   `xlsx`, `echarts`, `chevrotain`), which is why the `lina-server` archive carries `LICENSES/Apache-2.0.txt`. Three give a
@@ -69,8 +93,8 @@ The release job makes that file at build time. What each build links, as the loc
   GPL-3.0-or-later), `elkjs` (GPL-3.0-or-later or EPL-2.0). `khroma` states no licence in the lockfile; its
   repository must be read before a release names it.
 
-No file in this tree names Honcho or LCM-X as its source. The Honcho server and the earlier Python tree stayed in
-the earlier repository.
+The LCM-X row covers the table layout its migrations name. No file in this tree names Honcho as its source. The Honcho
+server and the earlier Python tree stayed in the earlier repository.
 
 ## Adding a slice
 
@@ -81,6 +105,9 @@ When code, text or data comes in from another project:
 3. If an archive holds it, add its notice files to `LICENSES/release-notices.txt`.
 
 The check fails on a licence, notice or source-record file outside every row, on a file outside every row that says it
-was vendored, adapted or ported from somewhere or carries an SPDX line other than `LicenseRef-Sustainable-Use-1.0`, on
-a row with an empty cell or a path that does not exist, on a file in `LICENSES/` that no row names, and on a notice
-file of a shipped slice that the release list leaves out.
+was vendored, adapted or ported from somewhere or carries an SPDX line other than `LicenseRef-Sustainable-Use-1.0` or,
+on a covered file, `LicenseRef-LINA-Module-1.0`, on a file in a folder of the two modules that
+`LICENSES/module-files.txt` neither covers nor excludes, on a file whose SPDX line and that list disagree, on a row
+with an empty cell or a path that does not exist, on a file in `LICENSES/` that no row names, and on a notice file of
+a shipped slice that the release list leaves out. On covered files it also fails on further wordings of an outside
+origin and on a file that is not readable text. It fails too when the list lacks one of the module folders.

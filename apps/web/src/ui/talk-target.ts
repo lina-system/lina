@@ -6,8 +6,9 @@ import type { Store } from "../../../client/src/data/store";
 // quote of a goal's card in the chat sets it: nothing the chat shows, the goal open in the panel, a source quoted into
 // the field or a new question, moves it. One target
 // at a time, for one message; a refused send keeps it, and nothing turns it into another target.
-export type GoalSourceResult = { kind: "failed" } | { kind: "ready"; selection: NonNullable<TalkRequest["goal_source"]> };
-export type TalkTarget = { readonly kind: "goal"; readonly id: string; readonly source?: { kind: "reading"; result: Promise<GoalSourceResult> } | GoalSourceResult };
+/** `listed`: the agent was among those who may use the file when it was chosen. */
+export type GoalSourceResult = { kind: "failed" } | { kind: "ready"; selection: NonNullable<TalkRequest["goal_source"]>; listed: boolean };
+export type TalkTarget = { readonly kind: "goal"; readonly id: string; readonly source?: { kind: "reading"; result: Promise<GoalSourceResult>; read?: GoalSourceResult } | GoalSourceResult };
 
 type Targets = { readonly by: Map<string, TalkTarget>; readonly heard: Set<() => void> };
 const stores = new WeakMap<Store, Targets>();
@@ -22,7 +23,9 @@ export function setTalkTarget(store: Store, agent: string, target: TalkTarget | 
   const targets = targetsOf(store);
   if (target) targets.by.set(agent, target); else targets.by.delete(agent);
   if (target?.source?.kind === "reading") {
-    void target.source.result.then(source => {
+    const reading = target.source;
+    void reading.result.then(source => {
+      reading.read = source;
       if (targets.by.get(agent) === target) setTalkTarget(store, agent, { ...target, source });
     });
   }
@@ -30,6 +33,8 @@ export function setTalkTarget(store: Store, agent: string, target: TalkTarget | 
 }
 
 export const talkTarget = (store: Store, agent: string): TalkTarget | null => targetsOf(store).by.get(agent) ?? null;
+
+export const clearTalkTargets = (store: Store) => stores.delete(store);
 
 export function useTalkTarget(store: Store, agent: string): TalkTarget | null {
   const [, redraw] = useState(0);
