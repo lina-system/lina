@@ -167,6 +167,14 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
     SELECT pg_advisory_xact_lock(hashtextextended('memory.graph', 0))
 $$;
 
+-- Locks the messages a forget names, also one of another agent, which row security hides. The forget refuses that one, but
+-- it locks the row to find out. If it did so holding the events lock, it could deadlock with a saved edit of the message.
+CREATE FUNCTION talk.lock_named_messages(uids text[]) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    PERFORM FROM talk.messages m WHERE m.uid = ANY (uids) ORDER BY m.message_id FOR UPDATE;
+END $$;
+
 -- Whether the caller may use a scope. An agent uses only scopes it can read. A shared caller, such as the dispatcher,
 -- works for everyone.
 CREATE FUNCTION memory.may_use_scope(scope text, scope_holder text) RETURNS boolean
@@ -585,9 +593,9 @@ REVOKE ALL ON FUNCTION memory.claim_milestone(uuid), memory.dependents(text, tex
     memory.described_dependents(text, text, text, uuid, int, int), memory.lock_bindings(uuid[], uuid[]),
     memory.depend(text, uuid, text, uuid, jsonb), memory.undepend(text, uuid, text, uuid, jsonb),
     memory.fenced_consumers(text[], uuid[]), memory.settle_captures(text, uuid), memory.share_graph(),
-    memory.lock_graph() FROM PUBLIC;
+    memory.lock_graph(), talk.lock_named_messages(text[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.claim_milestone(uuid), memory.dependents(text, text, text, uuid, int, int),
     memory.described_dependents(text, text, text, uuid, int, int), memory.lock_bindings(uuid[], uuid[]),
     memory.depend(text, uuid, text, uuid, jsonb), memory.undepend(text, uuid, text, uuid, jsonb),
     memory.fenced_consumers(text[], uuid[]), memory.settle_captures(text, uuid), memory.share_graph(),
-    memory.lock_graph() TO lina_app;
+    memory.lock_graph(), talk.lock_named_messages(text[]) TO lina_app;

@@ -1037,6 +1037,39 @@ async fn indexing_a_new_citation_never_deadlocks_with_a_forget_of_its_message() 
 }
 
 #[tokio::test]
+async fn naming_another_agents_message_never_deadlocks_with_an_edit_of_it() {
+    let db = db_init("impact_forget_foreign", &["a", "b"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let who = Some("person:owner");
+    let theirs = open_conv(&c, "b", "app").await;
+    insert_turn_msg(&c, theirs, "b", "complete", "theirs", who, "Before.").await;
+    let target = TargetRef::Message("theirs".into());
+    let words = format!("Forget {}.", target.display());
+    let conv = open_conv(&c, "a", "app").await;
+    let (order, _, _) = insert_turn_msg(&c, conv, "a", "running", "order", who, &words).await;
+    let (agent, targets) = (AgentId::new("a"), [target]);
+    // An edit holds its message and then asks for the events lock, through the trigger of the update.
+    batch!(
+        c,
+        "BEGIN; SELECT FROM talk.messages WHERE uid='theirs' FOR UPDATE"
+    );
+    let (forgotten, edited) = tokio::join!(
+        forget::run(&s, None, &agent, order, &targets, Scope::Item),
+        async {
+            waiting(&c, 1).await;
+            c.batch_execute("UPDATE talk.messages SET content='After.' WHERE uid='theirs'; COMMIT")
+                .await
+        }
+    );
+    edited.unwrap();
+    let refused = forgotten.unwrap_err().to_string();
+    assert!(refused.contains("Cannot forget msg:theirs"), "{refused}");
+    let kept: String = q1!(c, "SELECT content FROM talk.messages WHERE uid='theirs'");
+    assert_eq!(kept, "After.");
+}
+
+#[tokio::test]
 async fn a_forget_never_deadlocks_with_a_job_or_a_goal_turn_that_ends() {
     let db = db_init("impact_forget_ends", &["a"]);
     let c = owner(&db).await;
