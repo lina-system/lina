@@ -62,7 +62,7 @@ test("the desktop frame keeps its geometry, two shadows and one divider colour",
     expect(surface.shadow).toContain("0px 1px 2px");
     expect(surface.shadow).toContain(colorScheme === "dark" ? "0px 16px 40px -12px" : "0px 12px 32px -12px");
     if (colorScheme === "dark") {
-      await expect(page.getByTestId("nav-home")).toHaveCSS("background-color", "rgb(39, 68, 60)");
+      await expect(page.getByTestId("nav-home")).toHaveCSS("background-color", "rgb(43, 56, 56)");
       await expect(page.getByTestId("nav-home")).toHaveCSS("color", "rgb(170, 214, 199)");
     }
   }
