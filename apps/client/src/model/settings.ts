@@ -282,7 +282,7 @@ const COMMANDS = ["argv", "follow_up_argv", "model_args"];
 // The fields of a device that hold no model and no command. The core takes others, too.
 const DEVICE_FIELDS = ["host", "role", "kind", "deny", "volumes", "root", "scan_s", "last", "auto", "lina"];
 const KNOWN = [...DEVICE_FIELDS, "off", "cap", "named_cap", "no_repo", "fast", "model_check", ...COMMANDS, "on", "access", "type", "model", "fallback_model", "provider", "id", "thinking"];
-const MODEL_USES = { subagent: "하위 에이전트", agentDefault: "담당 기본값", parent: "상위 작업 따름" };
+const MODEL_USES = { subagent: "하위 에이전트", judge: "답장 확인", agentDefault: "담당 기본값", parent: "상위 작업 따름" };
 
 function changeValue(change: Line, settings: Settings): ChangedValue {
   const { place } = change, parts = change.path.split("."), field = parts.at(-1) ?? change.path;
@@ -328,7 +328,9 @@ function changeValue(change: Line, settings: Settings): ChangedValue {
     if (!DEVICE_FIELDS.includes(field)) return changed(`${name} ${field}`);
   }
   if (parts[0] === "model_uses") {
-    const goal = parts[1] === "goal", name = goal ? W.goal : [MODEL_USES.subagent, parts[2]].filter(Boolean).join(" "), none = goal ? MODEL_USES.agentDefault : MODEL_USES.parent;
+    const [name, none] = parts[1] === "goal" ? [W.goal, MODEL_USES.agentDefault]
+      : parts[1] === "judge" ? [MODEL_USES.judge, W.defaultValue]
+      : [[MODEL_USES.subagent, parts[2]].filter(Boolean).join(" "), MODEL_USES.parent];
     return field === "reasoning_effort" ? both(`${name} ${W.effort}`, effort(none)) : changed(`${name} ${W.model}`);
   }
   if (change.path === "intake.model") return changed(S.intakeModel);

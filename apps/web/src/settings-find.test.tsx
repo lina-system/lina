@@ -241,10 +241,16 @@ describe("the models are fixed on the service side", () => {
       ["the fallback", { worker: { models: { fallback: "openai/model-d" } } }, "대체 모델 바뀜"],
       ["a mode's default", { worker: { models: { defaults: { code: "openai/model-d" } } } }, "code 기본 모델 바뀜"],
       ["a use", { model_uses: { goal: { model: "openai/model-d" } } }, "목표 모델 바뀜"],
+      ["the judge", { model_uses: { judge: { model: "openai/model-d" } } }, "답장 확인 모델 바뀜"],
     ])("a history line says that %s changed and names no model", (_, patch, words) => {
       const before = currentSettings(scene.settings), after = mergePatch(before, patch), changes = diffFields(before, after);
       expect(changesLine({ rev: "r9", base: "r8", at: 0, by: { kind: "cli", principal: "", device: "" }, changes }, after)).toBe(words);
       for (const values of [changedValues(changes, after), undoValues(changes, after)]) expect(values).toEqual([{ label: words, from: "", to: "" }]);
+    });
+
+    test("the judge's first effort is told apart from a subagent's", () => {
+      const settings = currentSettings(scene.settings), changes = [{ path: "model_uses.judge.reasoning_effort", from: null, to: "low" }];
+      expect(changedValues(changes, settings)).toEqual([{ label: `답장 확인 ${W.effort}`, from: W.defaultValue, to: W.effortWord.low }]);
     });
 
     test.each([true, false])("the search finds a runner by its tool, its key and never by its model (wide %s)", async (wide) => {
