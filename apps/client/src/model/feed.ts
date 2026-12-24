@@ -1,6 +1,7 @@
 import type { FeedArticle } from "../api/unbuilt";
 
-export interface Annotation { note?: string; underline?: [number, number] }
+/** `draft` is memo text the person has typed but neither saved nor cancelled. */
+export interface Annotation { note?: string; notedAt?: string; draft?: string; underline?: [number, number] }
 export interface PersonalPost { text: string; time: string; photo?: File }
 export interface FeedReading {
   lastArticle?: number;

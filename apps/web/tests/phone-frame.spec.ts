@@ -24,7 +24,8 @@ test("page headers follow the content column and share a surface", async ({ page
       expect.soft(color, `${width} ${route}`).toBe(surface);
       const conversation = route.startsWith("talk/") || route.startsWith("threads/");
       const title = (await header.locator(conversation ? ".talk-head, .thread-head" : "[data-testid=screen-title]").boundingBox())!;
-      const edge = (await body.boundingBox())!.x;
+      // The wide Feed header spans the page instead of its reading column.
+      const edge = route === "feed" && width >= 900 ? (await page.locator(".list-pane").boundingBox())!.x + 16 : (await body.boundingBox())!.x;
       const back = await header.evaluate(el => el.querySelector(".chat-back")?.getBoundingClientRect().toJSON());
       if (conversation) {
         expect.soft(back?.x + back?.width, `${width} ${route}`).toBeLessThanOrEqual(title.x);
@@ -165,26 +166,49 @@ test("Feed editor uses one field border and a filled publish button in its heade
     const sample = document.createElement("span");
     sample.style.color = el.matches(":focus") ? "var(--accent)" : "var(--field-line)";
     el.parentElement!.append(sample);
-    const color = getComputedStyle(sample).color;
+    sample.style.boxShadow = el.matches(":focus") ? "0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent)" : "none";
+    const { color, boxShadow } = getComputedStyle(sample);
+    const matches = [style.borderColor === color, style.borderWidth, style.outlineStyle, style.boxShadow === boxShadow];
     sample.remove();
-    return [style.borderColor === color, style.borderWidth, style.outlineStyle, style.boxShadow];
+    return matches;
   });
-  expect.soft(await border()).toEqual([true, "1px", "none", "none"]);
+  expect.soft(await border()).toEqual([true, "1px", "none", true]);
   await field.focus();
   await settledAnimations(page);
-  expect.soft(await border()).toEqual([true, "1px", "none", "none"]);
+  expect.soft(await border()).toEqual([true, "1px", "none", true]);
   const header = page.locator("header").filter({ has: page.getByRole("heading", { name: "글쓰기" }) });
   const send = header.getByRole("button", { name: "게시" });
+  const phone = page.viewportSize()!.width < 900;
+  const fill = () => send.evaluate(el => {
+    const sample = document.createElement("span");
+    sample.style.cssText = "background: var(--accent-fill); color: var(--on-accent)";
+    el.after(sample);
+    const want = getComputedStyle(sample), got = getComputedStyle(el);
+    const result = [got.backgroundColor === want.backgroundColor, got.color === want.color, got.opacity];
+    sample.remove();
+    return result;
+  });
   await expect(send).toBeDisabled();
+  expect.soft(await fill()).toEqual(phone ? [false, false, "1"] : [true, true, "0.45"]);
   await field.fill("기타 연습");
   await expect(send).toBeEnabled();
+  expect.soft(await fill()).toEqual([true, true, "1"]);
   await expect(send).toHaveClass(/\bsettings-save\b/);
   const back = (await header.getByRole("button", { name: "뒤로" }).boundingBox())!;
   const action = (await send.boundingBox())!;
   const title = (await header.getByRole("heading", { name: "글쓰기" }).boundingBox())!;
-  expect(title.x).toBeCloseTo(Math.max((await field.boundingBox())!.x, back.x + back.width + 8), 0);
   await expect(header.locator(".toolbar-tools")).toContainText("게시");
-  expect([action.y, action.height]).toEqual([back.y, back.height]);
+  if (phone) {
+    expect(title.x).toBeCloseTo(Math.max((await field.boundingBox())!.x, back.x + back.width + 8), 0);
+    expect([action.y, action.height]).toEqual([back.y, back.height]);
+  } else {
+    const pane = (await page.locator(".list-pane").boundingBox())!;
+    expect.soft(back.x).toBeCloseTo(pane.x + 8, 0);
+    expect.soft(title.x).toBeCloseTo(back.x + back.width + 8, 0);
+    expect.soft(action.x + action.width).toBeCloseTo(pane.x + pane.width - 16, 0);
+    expect.soft([action.y, action.height]).toEqual([back.y + 2, 40]);
+    expect.soft((await field.boundingBox())!.width).toBe(520);
+  }
   expect(action.x).toBeGreaterThan(back.x + back.width);
   await field.fill("");
   await page.locator('input[type=file]').setInputFiles("../docs/design/prototype/studio.jpg");
@@ -308,7 +332,7 @@ test("Feed aligns the new-post control with the list and the reply line with its
   await expect(page.locator(".feed-list button")).toHaveText(["타임라인", "아티클"]);
   await page.locator(".feed-story").first().click();
   await expect(page.locator(".feed-copy u")).toBeVisible();
-  await expect(page.locator(".feed-reader details[open] textarea")).not.toHaveValue("");
+  await expect(page.locator(".feed-comment > div")).not.toBeEmpty();
 });
 
 test("pushed screens put one title beside Back and keep frame targets tappable", async ({ page }) => {
@@ -541,7 +565,11 @@ for (const width of [390, 768, 1024, 1440]) {
       await page.goto(`/app/#/feed?view=${view}`);
       await expect(page.locator(".feed-scroll .empty")).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
-      await gap(head, "@.feed-tools button", "control-gap");
+      if (phone) await gap(head, "@.feed-tools button", "control-gap");
+      else {
+        const [bar, tab] = [(await page.locator(head).boundingBox())!, (await page.locator(".feed-tools button").first().boundingBox())!];
+        expect.soft([tab.y - bar.y - bar.height, tab.height]).toEqual([4, 44]);
+      }
       await gap(".feed-tools", ".feed-scroll .empty", "list-start");
       await expect(page.locator(".feed-scroll .empty")).toHaveCSS("height", "44px");
     }

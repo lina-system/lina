@@ -3,6 +3,7 @@ const labels = {
   todo: '할 일',
   scenario: '시나리오',
   feed: '피드',
+  compose: '글쓰기',
   world: '타임라인',
   desk: '데스크',
   settings: '설정',

@@ -7,6 +7,7 @@ let current,
   drag = null,
   under = null
 const lastKey = 'lina.demo.lastTalk'
+views.compose = compose
 // A desktop opens on the conversation last seen, the first agent's at first.
 function lastTalk() {
   try {
@@ -21,6 +22,7 @@ function parse(route) {
   // The goal list is home on both layouts. A phone shows it as its first page; a desktop keeps it beside the body.
   if (p === 'goals') p = 'home'
   if (!mobile.matches && ['home', 'menu'].includes(p)) return parse('talk/' + lastTalk())
+  if (p === 'compose') return { page: p, id: 'new', key: p, route: p }
   if (p === 'home') return m4 ? parse('menu') : { page: p, key: p, route: p }
   if (['goal', 'related'].includes(p) && /^\d+$/.test(n) && goals[+n])
     return { page: p, id: +n, key: `${p}/${+n}`, route: `${p}/${+n}` }
@@ -165,6 +167,7 @@ function ancestors(route) {
   if (root && route.page !== root) up.push(root)
   if (root === 'home' && !listed.includes(route.page)) up.push('menu')
   if (route.page === 'original') up.push('feed/' + route.id)
+  else if (route.page === 'compose') up.push('feed')
   else if (route.page === 'view') up.push('desk')
   else if (route.id != null && !listed.includes(route.page)) up.push(route.page)
   if (route.sub) up.push(route.key)
