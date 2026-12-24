@@ -1376,7 +1376,7 @@ export interface components {
             /** @description The five-hour windows, which stop a model but are not drawn among the windows. */
             shortWindows: components["schemas"]["QuotaWindow"][];
             /**
-             * @description The first that holds. reauth: the time the sign-in ends has passed; the gateway tells that time only for a Claude account. paused: the gateway lists the account as off. ok: it is listed as on, its last reading did not fail and the gateway says when it was made. unknown: none of these can be told, because the gateway does not list the account, its accounts could not be read, or the last reading failed or has no time. Any other account that needs a new sign-in is not named as such: it becomes unknown once a reading fails.
+             * @description The first that holds. reauth: the time the sign-in ends has passed; the gateway tells that time only for a Claude account, and only until it marks the sign-in as gone itself. paused: the gateway lists the account as off. ok: it is listed as on, and its last reading did not fail and is at most 5 hours old. unknown: none of these can be told, because the gateway does not list the account, its accounts could not be read, or the last reading failed, is older than 5 hours or has no time. Any other account that needs a new sign-in is not named as such: it is unknown once a reading fails or is older than 5 hours, and can be ok until then.
              * @enum {string}
              */
             state: "ok" | "paused" | "reauth" | "unknown";

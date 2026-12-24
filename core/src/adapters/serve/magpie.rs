@@ -329,21 +329,24 @@ struct Account {
     pin: Option<String>,
     /// When the sign-in ends. The gateway says it of a Claude account only, from a week before.
     sign_in_ends: Option<f64>,
-    /// The last reading failed, also when an older one stands in for it.
+    /// The last reading failed, or the gateway serves an older one in its place. After a restart the gateway may name no
+    /// failure any more, and `asOf` alone shows it.
     failed: bool,
     windows: Vec<Window>,
 }
 
 impl Account {
     /// The first that holds. The gateway has no field for an account that is signed out: apart from `signInEnds` it is
-    /// only words in `error`, whose meaning is never read. Such an account is `unknown` once a reading fails.
+    /// only words in `error`, whose meaning is never read. Such an account is `unknown` once a reading
+    /// fails or is too old for a 5-hour rate: the gateway may keep an old reading and never try again.
     fn state(&self, on: Option<bool>, now: f64) -> &'static str {
         if self.sign_in_ends.is_some_and(|end| end <= now) {
             return "reauth";
         }
+        let fresh = |at: f64| now - at <= quota::FIVE_HOURS.as_secs_f64();
         match on {
             Some(false) => "paused",
-            Some(true) if !self.failed && self.read_at.is_some() => "ok",
+            Some(true) if !self.failed && self.read_at.is_some_and(fresh) => "ok",
             _ => "unknown",
         }
     }
@@ -445,7 +448,7 @@ fn account(card: &Value) -> Account {
         read_at: unix_time(&card["readAt"]).or_else(|| unix_time(&card["asOf"])),
         pin: nonempty(&card["pin"]).map(str::to_owned),
         sign_in_ends: unix_time(&card["signInEnds"]),
-        failed: truthy(&card["error"]) || truthy(&card["readError"]),
+        failed: truthy(&card["error"]) || truthy(&card["readError"]) || !card["asOf"].is_null(),
         windows,
     }
 }

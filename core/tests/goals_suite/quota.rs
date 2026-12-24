@@ -488,7 +488,6 @@ fn states() -> Vec<(&'static str, Value, Option<bool>, &'static str, bool)> {
     let read = time(-1);
     vec![
         ("on", json!({"readAt": read}), Some(true), "ok", false),
-        ("kept", json!({"asOf": read}), Some(true), "ok", false),
         (
             "sign-in ends later",
             json!({"readAt": read, "signInEnds": time(24)}),
@@ -513,7 +512,7 @@ fn states() -> Vec<(&'static str, Value, Option<bool>, &'static str, bool)> {
         ),
         (
             "sign-in ended and off",
-            json!({"readAt": read, "signInEnds": time(-1)}),
+            json!({"error": "no answer", "signInEnds": time(-1)}),
             Some(false),
             "reauth",
             true,
@@ -541,7 +540,21 @@ fn states() -> Vec<(&'static str, Value, Option<bool>, &'static str, bool)> {
         ),
         (
             "stand-in",
-            json!({"asOf": read, "readError": "no answer"}),
+            json!({"readAt": read, "asOf": read}),
+            Some(true),
+            "unknown",
+            false,
+        ),
+        (
+            "read error",
+            json!({"readAt": read, "readError": "no answer"}),
+            Some(true),
+            "unknown",
+            false,
+        ),
+        (
+            "old",
+            json!({"readAt": time(-6)}),
             Some(true),
             "unknown",
             false,
@@ -603,8 +616,10 @@ async fn the_quota_read_tells_the_state_of_each_account() {
     magpie.quotas(state_cards());
     let listed: Vec<Value> = states()
         .into_iter()
-        .filter_map(|(name, _, on, ..)| {
-            Some(json!({"provider": "claude", "pin": format!("claude/{name}"), "on": on?}))
+        .map(|(name, _, on, ..)| {
+            // An account that is not listed has a namesake at another provider.
+            let provider = if on.is_some() { "claude" } else { "codex" };
+            json!({"provider": provider, "pin": format!("{provider}/{name}"), "on": on.unwrap_or(true)})
         })
         .collect();
     magpie.accounts(json!({"object": "list", "data": listed}));
