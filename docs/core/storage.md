@@ -357,14 +357,18 @@ this list of settings to look at again:
   call you approved before the backup that ran after it can run once more without a question.
 - **Nodes with `--os-only`.** One you restricted with `lina-core node set` takes other work again.
 - **Tool servers in `mcp.json`.** An entry you deleted is there again with its keys.
-- **Messenger, mail and calendar reading.** One you switched off stays off, if `withdrawals.json` knows it. One you switched on
-  is off again, and one whose account or vault item you changed is switched off, so that the earlier account is not read.
+- **Messenger, mail and calendar reading by the server.** One you switched off stays off, if `withdrawals.json` knows it. One
+  you switched on is off again, and one whose account or vault item you changed is switched off, so that the earlier account
+  is not read. LINA Helper on a Mac follows its own settings.
 - **Outside messages and agents.** If you set an accept mode back from `auto`, it stays back, if `withdrawals.json` knows it.
   One you raised is as low as before.
 - **Routines and goals.** A routine you switched off or removed is on again, and a goal you stopped goes on.
 - **Notices.** Those you switched off, or a browser you unsubscribed, are back.
 - **World and each agent's self refiner.** One you switched off is on again. With World on, agents can form new World events,
   moods and first messages until you switch it off, and a first message that was waiting at the backup can still go out.
+
+If `withdrawals.json` does not hold the reading and the accept modes, the restore says so: switch them off again. Do that also
+after you put a dump back by hand, before you change any other setting: the list follows the newest settings.
 
 What you only said goes back too. If you told LINA after the backup not to use an item of the vault any more, the restored
 server does not know it: say it again. The same holds for a capture source you switched off, a feed item you took back, an

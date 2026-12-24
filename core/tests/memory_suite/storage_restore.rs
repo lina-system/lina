@@ -1279,6 +1279,7 @@ async fn a_set_without_its_list_opens_only_when_the_person_accepts_that_or_the_s
     cli_ok(&out);
     let said = String::from_utf8(out.stdout).unwrap();
     ok! { said.contains("withdrawals since the backup: not known"), "{said}" };
+    ok! { said.contains("reading that you switched off after the backup"), "{said}" };
     let generation: i64 = q1!(
         r.restored().await,
         "SELECT generation FROM goals.browser_profiles"
@@ -1736,9 +1737,11 @@ async fn first_spending_limits_set_after_the_backup_hold_and_an_older_allowance_
     eq! { spending(&c).await, ["caps 0 20000000 600000000 50", "images 8"] };
 }
 
+/// Writes a revision with these top-level settings over the newest ones.
 async fn set_settings(c: &Client, settings: &serde_json::Value) {
     ex! { c, "INSERT INTO public.settings (rev, at, by, base, settings)
-    SELECT coalesce(max(rev), 0) + 1, clock_timestamp(), '{\"kind\": \"test\"}', coalesce(max(rev), 0), $1::text::jsonb FROM public.settings", settings.to_string() };
+    SELECT coalesce(max(rev), 0) + 1, clock_timestamp(), '{\"kind\": \"test\"}', coalesce(max(rev), 0),
+            coalesce((SELECT settings FROM public.settings ORDER BY rev DESC LIMIT 1), '{}') || $1::text::jsonb FROM public.settings", settings.to_string() };
 }
 
 /// What is read and the accept modes, as the newest revision has them.
@@ -1823,6 +1826,34 @@ async fn reading_switched_on_again_before_the_backup_survives_an_older_list() {
     let (read, accept) = intake_switches(&r.restored().await).await;
     eq! { read, ["mail"] };
     eq! { accept, serde_json::json!({"outside": "auto"}) };
+}
+
+#[tokio::test]
+async fn reading_and_work_of_agents_follow_a_list_of_the_first_settings_and_an_older_list_is_named()
+{
+    let r = Rig::new("restore_first_settings").await;
+    cli_ok(&r.backup());
+    // The backup is from before the first setting, when agents start work by themselves.
+    let observe = serde_json::json!({"intake": {"accept_mode": {"agent": "observe"}}});
+    set_settings(&r.c, &observe).await;
+    let folder = r.backups();
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    let said = cli_ok(&r.restore());
+    ok! { !said.contains("reading that you switched off after the backup"), "{said}" };
+    let restored: serde_json::Value = q1!(
+        r.restored().await,
+        "SELECT settings FROM public.settings ORDER BY rev DESC LIMIT 1"
+    );
+    eq! { restored, observe };
+
+    let r = Rig::new("restore_older_list").await;
+    cli_ok(&r.backup());
+    let list = r.backups().join("withdrawals.json");
+    let mut json = read_json(&list);
+    ok! { json.as_object_mut().unwrap().remove("switches").is_some() };
+    fs::write(&list, json.to_string()).unwrap();
+    let said = cli_ok(&r.restore());
+    ok! { said.contains("reading that you switched off after the backup"), "{said}" };
 }
 
 #[tokio::test]

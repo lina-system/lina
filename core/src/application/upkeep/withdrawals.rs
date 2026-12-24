@@ -255,8 +255,10 @@ impl Beside {
                     .map_or_else(Vec::new, |k| k.spending.clone()),
             )
             .await?,
-            switches: switches::switches(&tx, self.kept.as_ref().and_then(|k| k.switches.clone()))
-                .await?,
+            switches: Some(
+                switches::switches(&tx, self.kept.as_ref().and_then(|k| k.switches.clone()))
+                    .await?,
+            ),
         };
         if let Some(kept) = self.kept.clone() {
             now.keep(&tx, kept, since).await?;
@@ -348,6 +350,11 @@ impl Withdrawals {
         union(&mut self.nodes.removed, kept.nodes.removed);
         union(&mut self.nodes.tokens_sha256, kept.nodes.tokens_sha256);
         Ok(())
+    }
+
+    /// Whether the list says what may be read and what starts work by itself. One of an older program does not.
+    pub fn knows_switches(&self) -> bool {
+        self.switches.is_some()
     }
 
     /// Ends in the restored files of `home` the sign-ins that were ended since. Answers how many.

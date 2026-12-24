@@ -16,9 +16,10 @@ use crate::store::{StoreError, Transaction};
 /// What the newest settings of a store allow.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Switches {
-    /// The time of that revision, in seconds since the epoch.
+    /// The time of that revision, in seconds since the epoch. 0 for a store without one, where the defaults hold.
     at: f64,
-    /// The messengers, mailbox and calendar that are read, each with the digest of the vault item and the account in use.
+    /// The messengers, mailbox and calendar that are read, each with the digest of the vault item, its field and
+    /// the account in use.
     reading: BTreeMap<String, String>,
     accept: BTreeMap<String, AcceptMode>,
 }
@@ -29,7 +30,7 @@ fn reading(settings: &Value) -> BTreeMap<String, String> {
         .filter(|(_, on)| **on == Value::Bool(true))
         .map(|(name, _)| {
             let reader = &settings["channel_readers"][name];
-            let from = json!([reader["item"], reader["account"]]).to_string();
+            let from = json!([reader["item"], reader["field"], reader["account"]]).to_string();
             (name.clone(), format!("{:x}", Sha256::digest(from)))
         })
         .collect()
@@ -39,21 +40,20 @@ fn reading(settings: &Value) -> BTreeMap<String, String> {
 pub(crate) async fn switches(
     tx: &Transaction<'_>,
     earlier: Option<Switches>,
-) -> Result<Option<Switches>, StoreError> {
+) -> Result<Switches, StoreError> {
     let current = newest(tx).await?;
     let config = intake_config(tx).await?;
     let accept = [("agent", Source::Agent), ("outside", Source::Outside)];
-    let now = current.at.map(|at| Switches {
-        at,
+    let now = Switches {
+        at: current.at.unwrap_or(0.0),
         reading: reading(&current.settings),
         accept: accept
             .map(|(name, source)| (name.to_owned(), config.accept_mode_for(source)))
             .into(),
-    });
-    Ok(match (now, earlier) {
-        (Some(now), Some(earlier)) if earlier.at > now.at => Some(earlier),
-        (None, earlier) => earlier,
-        (now, _) => now,
+    };
+    Ok(match earlier {
+        Some(earlier) if earlier.at > now.at => earlier,
+        _ => now,
     })
 }
 
@@ -68,9 +68,7 @@ pub(crate) async fn switch_off_again(
     tx: &Transaction<'_>,
     known: &Switches,
 ) -> Result<u64, StoreError> {
-    let Some(held) = switches(tx, None).await? else {
-        return Ok(0);
-    };
+    let held = switches(tx, None).await?;
     if held.at >= known.at {
         return Ok(0);
     }
@@ -98,7 +96,10 @@ pub(crate) async fn switch_off_again(
     let mut settings = current.settings.clone();
     merge(&mut settings, &patch);
     let changed = Json(changes(&current.settings, &settings));
-    let (by, none) = (json!({"kind": "core"}), None::<i32>);
+    let (by, none) = (
+        json!({"kind": "cli", "principal": "owner", "device": "local"}),
+        None::<i32>,
+    );
     let row = tx
         .query_one(
             INSERT,
@@ -115,4 +116,28 @@ pub(crate) async fn switch_off_again(
     let rev = SettingsRevision::from_row(&row).rev;
     tx.execute(EVENT, &[&"revised", &format!("r{rev}")]).await?;
     Ok(off)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::reading;
+
+    #[test]
+    fn a_reader_that_reads_another_secret_or_account_has_another_digest() {
+        let mail = |item: &str, field: &str, account: &str| {
+            let reader = json!({"item": item, "field": field, "account": account});
+            reading(&json!({"channels": {"mail": true}, "channel_readers": {"mail": reader}}))
+        };
+        let one = mail("Mail", "token", "a");
+        assert_eq!(one, mail("Mail", "token", "a"));
+        for other in [
+            mail("Other", "token", "a"),
+            mail("Mail", "other", "a"),
+            mail("Mail", "token", "b"),
+        ] {
+            assert_ne!(one, other);
+        }
+    }
 }
