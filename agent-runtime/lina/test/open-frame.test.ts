@@ -148,6 +148,14 @@ test.each([
 	);
 });
 
+test("the subagents' prompt is read when open carries one, and none is no key", () => {
+	expect((parseCoreFrame(open({ subagent_prompt: "You help." })) as OpenFrame).subagent_prompt).toBe("You help.");
+	expect(parseCoreFrame(open())).not.toHaveProperty("subagent_prompt");
+	expect(() => parseCoreFrame(open({ subagent_prompt: 1 }))).toThrow(
+		expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"subagent_prompt"') }),
+	);
+});
+
 test("compaction is the engine's only when open says so", () => {
 	expect((parseCoreFrame(open({ compaction: true })) as OpenFrame).compaction).toBe(true);
 	expect((parseCoreFrame(open()) as OpenFrame).compaction).toBe(false);

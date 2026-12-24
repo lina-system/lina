@@ -349,7 +349,7 @@ export class Engine {
 				source: "bundled",
 			})),
 			systemPrompt: (role, context) => [
-				open.system_prompt,
+				open.subagent_prompt ?? open.system_prompt,
 				prompt.render(subagentBlock, { role: role.trim(), context }).trim(),
 			],
 			customTools: [...createHostTools(open.tools, results, true), ...browserTools],

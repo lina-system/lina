@@ -1717,6 +1717,7 @@ async fn launch(
     }
     let mut open = Open {
         system_prompt: String::new(),
+        subagent_prompt: None,
         tools: tools.engine_tools(setup.kind),
         models,
         model: setup.model.clone(),
@@ -1835,6 +1836,13 @@ async fn launch(
     }
     setup.term_slot_sent = term_sent;
     open.system_prompt = prompt;
+    // A subagent of a conversation works and does not talk with the person: it gets this prompt without the World slot.
+    if setup.kind == Kind::App && setup.world_slot_sent.is_some() {
+        open.subagent_prompt = Some(crate::world::context::append_slot(
+            &crate::permissions::redact::stored(&setup.prompt),
+            setup.term_slot_sent.as_deref(),
+        ));
+    }
     let started = match setup.kind {
         Kind::App => {
             kept::start_held(&services.store, session, Some(rows), open, launch, held).await
@@ -4043,21 +4051,62 @@ async fn store_replacement(
     }
 }
 
-/// Records which inner notes shaped the reply being stored. A note whose message was forgotten since gets no receipt.
+/// Whether `line` is what a forget has left of `sent`: words of it, in their order. Only the end of a line loses its full
+/// stops, and a forget can make another word the last one.
+fn is_left_of(line: &str, sent: &str) -> bool {
+    let words = |text: &'_ str| -> Vec<String> {
+        let words = text.split_whitespace();
+        words
+            .map(|word| word.trim_end_matches('.').to_owned())
+            .collect()
+    };
+    let mut sent = words(sent).into_iter();
+    words(line)
+        .into_iter()
+        .all(|word| sent.any(|said| said == word))
+}
+
+/// Records which inner notes shaped the reply being stored, with the words each note still has. A note whose message was
+/// forgotten since gets no receipt. The caller holds the forget lock, so no note loses words until the receipts are in.
 async fn record_inner(
     tx: &Transaction<'_>,
     turn: &Turn,
     used: &[InnerUse],
 ) -> Result<(), StoreError> {
+    if used.is_empty() {
+        return Ok(());
+    }
     let cited: Vec<i64> = used.iter().filter_map(|note| note.source_message).collect();
     let live = super::records::lock_live(tx, &cited).await?;
+    let ids: Vec<&str> = used.iter().map(|note| note.note_id.as_str()).collect();
+    let current = crate::memory::inner::current_lines(tx, &ids).await?;
     let notes: Vec<crate::memory::reads::InnerNote> = used
         .iter()
         .filter(|note| note.source_message.is_none_or(|id| live.contains(&id)))
-        .map(|note| crate::memory::reads::InnerNote {
-            id: note.note_id.clone(),
-            words: note.words.clone(),
-            source_message: note.source_message,
+        .filter_map(|note| {
+            let mut lines: Vec<String> = current
+                .get(&note.note_id)?
+                .iter()
+                .map(|line| crate::permissions::redact::stored(line))
+                .collect();
+            // Each line of the note stands for one that was sent, so none is named twice.
+            let left: Vec<String> = note
+                .words
+                .lines()
+                .filter_map(|sent| {
+                    let (at, _) = lines
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, line)| is_left_of(line, sent))
+                        .max_by_key(|(_, line)| line.len())?;
+                    Some(lines.remove(at))
+                })
+                .collect();
+            (!left.is_empty()).then(|| crate::memory::reads::InnerNote {
+                id: note.note_id.clone(),
+                words: left.join("\n"),
+                source_message: note.source_message,
+            })
         })
         .collect();
     crate::memory::reads::record_inner(tx, turn.id, &notes).await
@@ -4089,10 +4138,12 @@ async fn completed(
             if let Some(commit) = &held_commit {
                 let has_held_tools = commit.replacement.is_none()
                     && (!commit.racy_held_tools.is_empty() || !commit.held_tool_marks.is_empty());
-                if has_held_tools {
+                let has_inner = commit.replacement.is_none() && !commit.inner.is_empty();
+                if has_held_tools || has_inner {
                     // Hold the forget scrub lock across commit_in_tx and mark() so a concurrent
                     // forget either commits before mark() or waits until held tool rows are visible
-                    // to talk.forget_quoted_results.
+                    // to talk.forget_quoted_results. In the same way it either commits before
+                    // record_inner reads the notes or waits until the receipts are visible to it.
                     tx.execute(
                         "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
                         &[],
