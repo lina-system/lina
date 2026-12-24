@@ -460,11 +460,9 @@ async fn run_sweep(
         };
         let mut all_reports = Vec::new();
         if let Some(container) = container {
-            let runtime = container.resolve_runtime().ok();
             let report = slot::sweep_once_with_assignments(
                 &folder,
-                runtime.as_ref(),
-                true,
+                &slot::OciRuntimes::on_host(Some(&container)),
                 &is_active_assignment,
                 &reclaim::OsProcessTable,
                 slot::unix_now(),
@@ -494,11 +492,9 @@ async fn run_sweep(
             }
             all_reports.extend(report.reports);
         } else {
-            let host_rt = slot::default_runtime();
             let report = slot::sweep_once_with_assignments(
                 &folder,
-                host_rt.as_ref(),
-                host_rt.is_some(),
+                &slot::OciRuntimes::on_host(None),
                 &is_active_assignment,
                 &reclaim::OsProcessTable,
                 slot::unix_now(),
@@ -2220,6 +2216,8 @@ mod tests {
                 dir.path().join("down").display()
             ),
         );
+        // A node without slots lists every installed runtime. This one answers, whatever the machine has.
+        test_support::script(dir.path(), "podman", "#!/bin/sh\nexit 0\n");
         let mut path = dir.path().as_os_str().to_owned();
         path.push(":");
         path.push(std::env::var_os("PATH").unwrap());
