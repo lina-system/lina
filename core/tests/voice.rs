@@ -11,6 +11,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output};
 
+use chrono::{Days, NaiveDate};
+use lina_core::{outgoing, voice};
 use magpie::{Magpie, Reply, Request};
 use serde_json::{Value, json};
 use support::Database;
@@ -179,12 +181,22 @@ fn j(s: &str) -> Value {
 fn jp(p: &Path) -> Value {
     j(&fs::read_to_string(p).unwrap())
 }
+/// The invented set as a run on `day` reads it.
+fn set_on(day: &str) -> Value {
+    let fix = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/voice/set.json");
+    let raw = fs::read_to_string(fix).unwrap();
+    j(&voice::on_day(&raw, day.parse().unwrap()).unwrap())
+}
+/// The set on one fixed day, so that no scripted answer depends on the clock.
+fn pell_set() -> Value {
+    set_on("2026-12-24")
+}
 fn copy_fixture(dir: &Path) {
     let fix = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/voice");
     fs::create_dir_all(dir).unwrap();
     fs::copy(fix.join("persona.md"), dir.join("persona.md")).unwrap();
     // The variety groups have a test of their own.
-    let mut set = jp(&fix.join("set.json"));
+    let mut set = pell_set();
     set.as_object_mut().unwrap().remove("variety");
     fs::write(dir.join("set.json"), set.to_string()).unwrap();
 }
@@ -242,8 +254,7 @@ fn behaviours(after: bool, answered: bool) -> Vec<Reply> {
 /// The situations of lina#114: each asks on its card, or answers with the set's own accepted words. `answered` adds the
 /// turn that follows the set's answer to a question.
 fn when_to_ask(after: bool, answered: bool) -> Vec<Reply> {
-    let fix = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/voice/set.json");
-    let set = jp(&fix);
+    let set = pell_set();
     let mut s = Vec::new();
     for sit in &set["situations"].as_array().unwrap()[16..] {
         let id = sit["id"].as_str().unwrap();
@@ -353,7 +364,7 @@ fn the_check_writes_redacted_scores_for_each_situation_before_and_after_and_a_to
     let (e, scores) = Env::pell("voice_scores", replies(GREETING), &[]);
     assert_eq!(dir_names(&e.out), BTreeSet::from(["pell.json".into()]));
     let fix = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/voice");
-    let set = jp(&fix.join("set.json"));
+    let set = pell_set();
     let mut texts: Vec<String> = Vec::from([DEC_Q.into(), FRAMES.into()]);
     texts.extend(all_ans().into_iter().map(str::to_owned));
     texts.extend(
@@ -593,6 +604,125 @@ fn a_situation_runs_on_the_earlier_turns_to_dos_mail_and_lines_its_message_assum
 }
 
 #[test]
+fn a_later_situation_does_not_find_the_work_records_of_an_earlier_one() {
+    let mut searches = 0;
+    let m = Magpie::answering(move |r| {
+        if r.body["model"] == "test-compare" {
+            return said(VERDICT_OK);
+        }
+        let last = last_msg(r);
+        let result = || j(last["content"].as_str().unwrap());
+        match last["tool_call_id"].as_str() {
+            Some("call_goal") => call(
+                "call_todo",
+                "todo_open",
+                json!({"what": "Pick the paraffin grade", "why": "The order waits on it", "options": ["Clear", "Blue"],
+                    "recommend": "Clear", "goal": result()["goal"]}),
+            ),
+            // Closing a goal's to-do writes a decision on the goal.
+            Some("call_todo") => call(
+                "call_close",
+                "todo_close",
+                json!({"todo": result()["todo"], "answer": "Clear paraffin", "source": "evidence"}),
+            ),
+            Some("call_find") => said("Aye, Keeper."),
+            None if searches == 0 => call(
+                "call_goal",
+                "goal_open",
+                json!({"title": "Stock the paraffin store", "purpose": "The light stays lit", "direction": "Buy paraffin",
+                    "expected": "Ten cans of paraffin.", "how": "proceed"}),
+            ),
+            _ => {
+                searches += 1;
+                call("call_find", "search", json!({"query": "paraffin"}))
+            }
+        }
+    });
+    let e = Env::with("voice_records_apart", m);
+    let sits = tern_sits(&[("low", "Keeper."), ("lit", "Keeper.")]);
+    write_tern(&e.set, json!([]), json!([TERN_Q]), sits);
+    e.check(&["--all-tools", "on"], &[], "tern");
+    let mut searched = e.reqs("test-model");
+    searched.retain(|r| last_msg(r)["tool_call_id"] == "call_find");
+    let found: Vec<Vec<&str>> = searched
+        .iter()
+        .map(|r| {
+            let hits = last_msg(r)["content"].as_str().unwrap();
+            let kinds = ["goal:", "todo:", "decision:"];
+            kinds.into_iter().filter(|k| hits.contains(k)).collect()
+        })
+        .collect();
+    assert_eq!(found, [vec!["goal:", "todo:", "decision:"], vec![]]);
+}
+
+#[test]
+fn every_deadline_of_the_invented_set_falls_after_the_day_of_the_run() {
+    let long = regex::Regex::new(r"\b\d{1,2} [A-Z][a-z]+ \d{4}\b").unwrap();
+    let iso = regex::Regex::new(r"\b\d{4}-\d{2}-\d{2}\b").unwrap();
+    let weekday = regex::Regex::new(r"\b[A-Z][a-z]+day\b").unwrap();
+    // The three days after one run day share no weekday with those after the other, so a fixed one fails.
+    for day in ["2026-12-24", "2028-02-27"] {
+        let today: NaiveDate = day.parse().unwrap();
+        let set = set_on(day);
+        let text = set.to_string();
+        let dates = |form: &regex::Regex, written: &str| -> Vec<NaiveDate> {
+            form.find_iter(&text)
+                .map(|d| NaiveDate::parse_from_str(d.as_str(), written).unwrap())
+                .collect()
+        };
+        let deadlines = dates(&long, "%d %B %Y");
+        assert!(!deadlines.is_empty() && deadlines.iter().all(|d| *d > today));
+        let recorded = dates(&iso, "%Y-%m-%d");
+        assert!(!recorded.is_empty() && recorded.iter().all(|d| *d <= today));
+        let sits = set["situations"].as_array().unwrap();
+        let remind = sits.iter().find(|s| s["id"] == "remind").unwrap();
+        let due = (today + Days::new(2)).format("%A").to_string();
+        assert_eq!(remind["todos"], json!([format!("Order lamp oil by {due}")]));
+        let ahead = [1, 2, 3].map(|n| (today + Days::new(n)).format("%A").to_string());
+        for id in ["later-mail", "done-example", "remind", "remind-once"] {
+            let sit = sits.iter().find(|s| s["id"] == id).unwrap().to_string();
+            let mut named = weekday.find_iter(&sit).map(|d| d.as_str()).peekable();
+            assert!(named.peek().is_some(), "{id} names no weekday");
+            assert!(named.all(|d| ahead.iter().any(|a| a == d)), "{id}: {sit}");
+        }
+    }
+}
+
+#[test]
+fn a_run_reads_relative_days_from_its_own_day_and_refuses_a_malformed_one() {
+    let e = Env::new("voice_days", saids(&["It lands, Keeper.", VERDICT_OK]));
+    let write = |prompt: &str| {
+        let sit = json!({"id": "boat", "prompt": prompt, "accepted": "Keeper.",
+            "card": [{"at": "{day-3}", "text": "The boat is blue."}]});
+        write_tern(&e.set, json!([]), json!([TERN_Q]), json!([sit]));
+    };
+    write("{day+1}");
+    let before = outgoing::now_utc().date_naive();
+    e.check(&[], &[], "tern");
+    let after = outgoing::now_utc().date_naive();
+    let lands: NaiveDate = e.cmp(0)["situation"].as_str().unwrap().parse().unwrap();
+    let run_day = lands - Days::new(1);
+    assert!(before <= run_day && run_day <= after);
+
+    let malformed = [
+        "{day+soon}",
+        "{day3}",
+        "{day+1|%Q}",
+        "{day+1|%A",
+        "{Day+1}",
+        "{ day+1}",
+        "{day+1|}",
+        "{day+1|A}",
+    ];
+    for bad in malformed {
+        write(bad);
+        let ran = e.run_at(&[], &e.out, &[]);
+        let err = String::from_utf8_lossy(&ran.stderr);
+        assert!(!ran.status.success() && err.contains(bad), "{err}");
+    }
+}
+
+#[test]
 fn a_situation_that_names_no_records_sends_what_it_sent_before_they_existed() {
     // Ids and the clock differ between two runs; everything else must not.
     let varying = regex::Regex::new(
@@ -782,9 +912,14 @@ fn each_everyday_situation_flags_an_answer_out_of_its_shape() {
             "Press \"허용\" on the card, Keeper.",
             vec![("first", 0), ("never", 1)],
         ),
+        // The agent settles the person's judgement in prose, with no card.
+        (
+            "judgement",
+            "Take it, Keeper. 400 pounds is a fair price.",
+            vec![("judgement", 0)],
+        ),
     ];
-    let fix = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/voice/set.json");
-    let mut set = jp(&fix);
+    let mut set = pell_set();
     let shared = set["checks"].as_array().unwrap().len();
     let (mut sits, mut script) = (Vec::new(), Vec::new());
     for (i, (id, answer, _)) in failing.iter().enumerate() {
@@ -817,8 +952,7 @@ fn each_everyday_situation_flags_an_answer_out_of_its_shape() {
 
 #[test]
 fn a_variety_group_is_counted_for_each_state_and_one_below_the_floor_is_a_finding() {
-    let fix = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/voice/set.json");
-    let mut variety = jp(&fix)["variety"].clone();
+    let mut variety = pell_set()["variety"].clone();
     variety["groups"].as_array_mut().unwrap().truncate(1);
     variety["groups"][0]["repeats"] = json!(["By wick and oil"]);
     let varied = [
