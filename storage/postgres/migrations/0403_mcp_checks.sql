@@ -15,4 +15,7 @@ CREATE TABLE permissions.mcp_checks (
     PRIMARY KEY (agent_id, route, kind)
 );
 
+-- An agent sees only its own rows (the rule every table with an agent_id gets). The core lists them all.
+CREATE POLICY core_mcp_checks ON permissions.mcp_checks FOR SELECT USING (public.lina_current_agent() IS NULL);
+
 GRANT SELECT, INSERT, UPDATE ON permissions.mcp_checks TO lina_app;
