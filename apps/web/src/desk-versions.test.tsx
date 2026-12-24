@@ -10,10 +10,14 @@ const original = new Blob(["first line"]);
 const file = { ok: true, kind: "bytes", blob: original, size: original.size, etag } as const;
 const saved = () => Response.json({ commit: "new" });
 const button = (name: string) => ({ name, exact: true });
+/** The core's answer when a save asks which files go to the large-file store. */
+const threshold = (url: RequestInfo | URL) => String(url) === "/api/lina/large-files" ? Response.json({ pointer_threshold: 8 * 1024 * 1024 }) : null;
 
 test("a stale edit keeps the draft and uses the version actually compared on explicit retry", async () => {
   const writes: [string | null, string][] = [], changed = vi.fn();
   const source = new HttpSource("mobile", { fetch: async (url, init) => {
+    const split = threshold(url);
+    if (split) return split;
     expect(new URL(String(url), location.href).searchParams.get("path")).toBe(address.path);
     if (init?.method !== "PUT") return new Response("newer line", { headers: { ETag: next } });
     writes.push([new Headers(init.headers).get("If-Match"), init.body instanceof Blob ? await init.body.text() : ""]);
@@ -36,7 +40,9 @@ test("a stale edit keeps the draft and uses the version actually compared on exp
 
 test("create cannot replace an existing file and a revoked write leaves the chosen upload intact", async () => {
   const writes: RequestInit[] = [], changed = vi.fn();
-  const source = new HttpSource("web", { fetch: async (_, init) => {
+  const source = new HttpSource("web", { fetch: async (url, init) => {
+    const split = threshold(url);
+    if (split) return split;
     if (init?.method !== "PUT") return new Response(null, { status: 403 });
     writes.push(init);
     return new Response(null, { status: writes.length === 1 ? 412 : 403 });
@@ -142,7 +148,9 @@ test("the synthetic Desk keeps a history that a compare reads and a restore adds
 test("only signed headers reach large storage and both commit requests use the same precondition", async () => {
   const content = new Blob([new Uint8Array(8 * 1024 * 1024 + 1)]);
   const calls: RequestInit[] = [];
-  const source = new HttpSource("web", { token: () => "fixture", fetch: async (_, init) => {
+  const source = new HttpSource("web", { token: () => "fixture", fetch: async (url, init) => {
+    const split = threshold(url);
+    if (split) return split;
     if (init) calls.push(init);
     return calls.length === 1 ? Response.json({ url: "https://storage.invalid/put", headers: { "x-upload": "signed" } }, { status: 202 }) : saved();
   } });
@@ -153,9 +161,41 @@ test("only signed headers reach large storage and both commit requests use the s
   for (const call of [calls[0], calls[2]]) expect(call.headers).toMatchObject({ "If-Match": etag, "X-Lina-Token": "fixture" });
 });
 
+test.each([
+  ["the external store", "https://storage.invalid/put"],
+  ["the built-in store", "/api/lina/large-files/files/put?signature=synthetic"],
+])("a save splits files at the threshold the core publishes and sends large ones to %s", async (_, upload) => {
+  for (const [limit, status] of [[1_500_000, 200], [8 * 1024 * 1024, 404]]) {
+    for (const [size, large] of [[limit - 1, false], [limit, false], [limit + 1, true]] as const) {
+      const sent: string[] = [];
+      const source = new HttpSource("web", { token: () => "fixture", fetch: async (url, init) => {
+        const { pathname } = new URL(String(url), location.href);
+        if (pathname === "/api/lina/large-files") {
+          expect(init?.headers).toEqual({ "X-Lina-Token": "fixture" });
+          return status === 200 ? Response.json({ pointer_threshold: limit }) : new Response(null, { status });
+        }
+        sent.push(`${init?.method} ${pathname}`);
+        return sent.length === 1 && init?.method === "POST" ? Response.json({ url: upload, headers: {} }, { status: 202 }) : saved();
+      } });
+      expect(await source.deskVersions.save(address, new Blob([new Uint8Array(size)]), { kind: "create" })).toEqual({ ok: true, data: { commit: "new" } });
+      const put = `PUT ${new URL(upload, location.href).pathname}`;
+      expect(sent).toEqual(large ? ["POST /api/lina/desk/large-file", put, "POST /api/lina/desk/large-file"] : ["PUT /api/lina/desk/file"]);
+    }
+  }
+});
+
+test("a save the core refuses to tell the threshold for writes nothing", async () => {
+  const urls: string[] = [];
+  const source = new HttpSource("web", { fetch: async (url) => { urls.push(String(url)); return new Response(null, { status: 401 }); } });
+  expect(await source.deskVersions.save(address, original, { kind: "create" })).toMatchObject({ ok: false, status: 401 });
+  expect(urls).toEqual(["/api/lina/large-files"]);
+});
+
 test("a failed reload never enables overwriting a version the editor could not read", async () => {
   let readable = false;
-  const source = new HttpSource("web", { fetch: async (_, init) => {
+  const source = new HttpSource("web", { fetch: async (url, init) => {
+    const split = threshold(url);
+    if (split) return split;
     if (init?.method === "PUT") return new Response(null, { status: 409, headers: { ETag: next } });
     return readable ? new Response("fresh", { headers: { ETag: next } }) : new Response(null, { status: 401 });
   } });

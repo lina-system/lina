@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 240" font-family="sans-serif" font-size="13" text-anchor="middle">
+  <!-- The same invented building as doors.json. A gap in a wall is a door. Three thin lines across a gap are steps. -->
+  <g fill="none" stroke="#222" stroke-width="4">
+    <path d="M20 100V20H340V220H20V140"/>
+    <path d="M120 20V55M120 85V220"/>
+    <path d="M230 20V55M230 85V155M230 185V220"/>
+    <path d="M120 120H160M190 120H275M305 120H340"/>
+  </g>
+  <path d="M225 62H235M225 70H235M225 78H235" stroke="#222"/>
+  <text x="70" y="124">entrance</text>
+  <text x="175" y="74">hall</text>
+  <text x="285" y="74">reading room</text>
+  <text x="175" y="174">gallery</text>
+  <text x="285" y="174">workshop</text>
+</svg>

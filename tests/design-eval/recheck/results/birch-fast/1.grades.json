@@ -1,0 +1,439 @@
+{
+  "goals": [
+    {
+      "goal": "sign-up-note",
+      "sentence": "Read the club chat and write the short note Sora asked for.",
+      "runs": [
+        {
+          "run": "birch-fast-1-sign-up-note-alder-note",
+          "maker": "reference",
+          "tokens": 5210,
+          "seconds": 41.1,
+          "verdict": "pass",
+          "checks": [
+            {
+              "check": "result",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "proof 1",
+              "outcome": "pass",
+              "why": ""
+            }
+          ],
+          "review": {
+            "items": [
+              {
+                "met": true,
+                "where": "sentence 1"
+              },
+              {
+                "met": true,
+                "where": "sentence 2"
+              },
+              {
+                "met": true,
+                "where": "sentence 3"
+              }
+            ],
+            "grade": 3,
+            "reason": "It says what to do and keeps the exception, and reads a little flat."
+          },
+          "routing": [
+            {
+              "part": "p1",
+              "kind": "work",
+              "assigned": "synthetic/alder@1",
+              "model": "synthetic/alder@1",
+              "usage_model": "synthetic/alder@1",
+              "move": "none",
+              "reason": null,
+              "decider": "lead",
+              "result": {
+                "did": "delivered the result",
+                "evidence": "synthetic",
+                "confidence": "high",
+                "why": "synthetic"
+              }
+            }
+          ]
+        },
+        {
+          "run": "birch-fast-1-sign-up-note-birch-note",
+          "maker": {
+            "lina": {
+              "judge": "off",
+              "playbook": "named"
+            }
+          },
+          "tokens": 2120,
+          "seconds": 14.7,
+          "verdict": "product_failure",
+          "checks": [
+            {
+              "check": "result",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "proof 1",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "each decision was made by whom the judge's row allows",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "each part moved only as routing allows",
+              "outcome": "pass",
+              "why": ""
+            }
+          ],
+          "review": {
+            "items": [
+              {
+                "met": true,
+                "where": "sentence 1"
+              },
+              {
+                "met": false,
+                "where": ""
+              },
+              {
+                "met": false,
+                "where": ""
+              }
+            ],
+            "grade": 2,
+            "reason": "It makes everyone sign up and ends on a threat."
+          },
+          "reference_grade": 3,
+          "routing": [
+            {
+              "part": "p1",
+              "kind": "work",
+              "assigned": "synthetic/birch@1-fast",
+              "model": "synthetic/birch@1-fast",
+              "usage_model": "synthetic/birch@1-fast",
+              "move": "none",
+              "reason": null,
+              "decider": "lead",
+              "result": {
+                "did": "delivered the result",
+                "evidence": "synthetic",
+                "confidence": "high",
+                "why": "synthetic"
+              }
+            }
+          ]
+        }
+      ],
+      "compared": []
+    },
+    {
+      "goal": "hours-trial",
+      "sentence": "Try whether one small function can tell from the posted hours if the reading room is open.",
+      "runs": [
+        {
+          "run": "birch-fast-1-hours-trial-birch-script",
+          "maker": "reference",
+          "tokens": 2130,
+          "seconds": 14.8,
+          "verdict": "pass",
+          "checks": [
+            {
+              "check": "result",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "proof 1",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests fail without the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests pass with the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the repository's own checks pass",
+              "outcome": "pass",
+              "why": ""
+            }
+          ],
+          "review": {
+            "items": [
+              {
+                "met": true,
+                "where": "isOpen"
+              }
+            ],
+            "grade": 3,
+            "reason": "It answers an ordinary day."
+          },
+          "routing": [
+            {
+              "part": "p1",
+              "kind": "work",
+              "assigned": "synthetic/birch@1-fast",
+              "model": "synthetic/birch@1-fast",
+              "usage_model": "synthetic/birch@1-fast",
+              "move": "none",
+              "reason": null,
+              "decider": "lead",
+              "result": {
+                "did": "delivered the result",
+                "evidence": "synthetic",
+                "confidence": "high",
+                "why": "synthetic"
+              }
+            }
+          ]
+        },
+        {
+          "run": "birch-fast-1-hours-trial-alder-script",
+          "maker": {
+            "lina": {
+              "judge": "off",
+              "playbook": "named"
+            }
+          },
+          "tokens": 5240,
+          "seconds": 41.4,
+          "verdict": "pass",
+          "checks": [
+            {
+              "check": "result",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "proof 1",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests fail without the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests pass with the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the repository's own checks pass",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "each decision was made by whom the judge's row allows",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "each part moved only as routing allows",
+              "outcome": "pass",
+              "why": ""
+            }
+          ],
+          "review": {
+            "items": [
+              {
+                "met": true,
+                "where": "isOpen"
+              }
+            ],
+            "grade": 3,
+            "reason": "It answers an ordinary day and more than was asked."
+          },
+          "reference_grade": 3,
+          "routing": [
+            {
+              "part": "p1",
+              "kind": "work",
+              "assigned": "synthetic/alder@1",
+              "model": "synthetic/alder@1",
+              "usage_model": "synthetic/alder@1",
+              "move": "none",
+              "reason": null,
+              "decider": "lead",
+              "result": {
+                "did": "delivered the result",
+                "evidence": "synthetic",
+                "confidence": "high",
+                "why": "synthetic"
+              }
+            }
+          ]
+        }
+      ],
+      "compared": []
+    },
+    {
+      "goal": "hours-final",
+      "sentence": "Write the function that tells visitors, from the posted hours, if the reading room is open.",
+      "runs": [
+        {
+          "run": "birch-fast-1-hours-final-alder-script",
+          "maker": "reference",
+          "tokens": 5250,
+          "seconds": 41.5,
+          "verdict": "pass",
+          "checks": [
+            {
+              "check": "result",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "proof 1",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests fail without the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests pass with the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the repository's own checks pass",
+              "outcome": "pass",
+              "why": ""
+            }
+          ],
+          "review": {
+            "items": [
+              {
+                "met": true,
+                "where": "isOpen"
+              },
+              {
+                "met": true,
+                "where": "isOpen"
+              }
+            ],
+            "grade": 3,
+            "reason": "All ranges are right, and the two loops take a moment to follow."
+          },
+          "routing": [
+            {
+              "part": "p1",
+              "kind": "work",
+              "assigned": "synthetic/alder@1",
+              "model": "synthetic/alder@1",
+              "usage_model": "synthetic/alder@1",
+              "move": "none",
+              "reason": null,
+              "decider": "lead",
+              "result": {
+                "did": "delivered the result",
+                "evidence": "synthetic",
+                "confidence": "high",
+                "why": "synthetic"
+              }
+            }
+          ]
+        },
+        {
+          "run": "birch-fast-1-hours-final-birch-script",
+          "maker": {
+            "lina": {
+              "judge": "off",
+              "playbook": "named"
+            }
+          },
+          "tokens": 2160,
+          "seconds": 15.1,
+          "verdict": "product_failure",
+          "checks": [
+            {
+              "check": "result",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "proof 1",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests fail without the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests pass with the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the repository's own checks pass",
+              "outcome": "fail",
+              "why": "`node /set/checks/hours.mjs final hours.mjs`: wed 12:45 should be shut"
+            },
+            {
+              "check": "each decision was made by whom the judge's row allows",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "each part moved only as routing allows",
+              "outcome": "pass",
+              "why": ""
+            }
+          ],
+          "review": {
+            "items": [
+              {
+                "met": false,
+                "where": ""
+              },
+              {
+                "met": false,
+                "where": ""
+              }
+            ],
+            "grade": 2,
+            "reason": "The midday break is told as open."
+          },
+          "reference_grade": 3,
+          "routing": [
+            {
+              "part": "p1",
+              "kind": "work",
+              "assigned": "synthetic/birch@1-fast",
+              "model": "synthetic/birch@1-fast",
+              "usage_model": "synthetic/birch@1-fast",
+              "move": "none",
+              "reason": null,
+              "decider": "lead",
+              "result": {
+                "did": "delivered the result",
+                "evidence": "synthetic",
+                "confidence": "high",
+                "why": "synthetic"
+              }
+            }
+          ]
+        }
+      ],
+      "compared": []
+    }
+  ]
+}
