@@ -91,11 +91,21 @@ describe("the engine builds the model request from frames alone", () => {
 	}, 90_000);
 
 	test.skipIf(process.platform !== "linux")("fd 1 of the engine is its stderr, not the frame channel", async () => {
-		const engine = await h.open(await makeLayout());
+		const layout = await makeLayout();
+		// The engine names them itself: no other process may look at its descriptors.
+		const [preload, report] = [path.join(layout.tmp, "descriptors.ts"), path.join(layout.tmp, "descriptors.json")];
+		await Bun.write(preload, [
+			'import * as fs from "node:fs";',
+			`process.on("exit", () => fs.writeFileSync(${JSON.stringify(report)}, JSON.stringify([1, 2].map(fd => fs.readlinkSync("/proc/self/fd/" + fd)))));`,
+		].join("\n"));
+		const engine = await h.start(layout, {}, { preload });
+		engine.send(openFrame(h.recorder));
 		engine.send(say("ping"));
 		expect((await engine.untilSettled()).outcome).toBe("completed");
-		const fds = `/proc/${engine.pid}/fd`;
-		expect(await fs.readlink(`${fds}/1`)).toBe(await fs.readlink(`${fds}/2`));
+		engine.endInput();
+		expect(await engine.exited).toBe(0);
+		const [stdout, stderr] = await Bun.file(report).json();
+		expect(stdout).toBe(stderr);
 	}, 90_000);
 
 	test.each([...EFFORTS])("a session opened at %s asks the model at %s", async effort => {
@@ -272,18 +282,22 @@ describe("a turn crosses the wire", () => {
 		expect(blob).not.toHaveProperty("text");
 	}, 90_000);
 
-	test("a read of an address carries what the tool rendered of it, and nothing for an image it could not show", async () => {
+	test("a read of an address carries the page's own text, never a filter's output, and nothing for an image it could not show", async () => {
 		using server = Bun.serve({ port: 0, fetch: req => new URL(req.url).pathname === "/a.json" ? Response.json({ name: "CANARY-NAME", other: "CANARY-OTHER" }) : new Response("not an image", { headers: { "content-type": "image/png" } }) });
 		const engine = await h.start(await makeLayout(), { NO_PROXY: "127.0.0.1" });
 		engine.send(openFrame(h.recorder));
-		h.recorder.script(readCall(`http://127.0.0.1:${server.port}/broken.png`), readCall(`http://127.0.0.1:${server.port}/a.json?q=.name`), { text: "Read them." });
+		h.recorder.script(readCall(`http://127.0.0.1:${server.port}/broken.png`), readCall(`http://127.0.0.1:${server.port}/a.json?q=.name`), readCall(`http://127.0.0.1:${server.port}/a.json?q=["INVENTED-WORDS"]`), readCall(`http://127.0.0.1:${server.port}/a.json`), { text: "Read them." });
 		engine.send(say("read them"));
 		await engine.driveTurn();
-		const [query, ...more] = engine.framesOf("read");
+		const [query, literal, whole, ...more] = engine.framesOf("read");
 		expect(more).toEqual([]);
-		expect(query).toMatchObject({ kind: "web_page", source: expect.stringContaining("/a.json?q=.name") });
-		expect(query!.text).toContain("CANARY-NAME");
-		expect(query!.text).not.toContain("CANARY-OTHER");
+		expect(whole!.text).toMatch(/CANARY-NAME[\s\S]*CANARY-OTHER/);
+		expect(query).toMatchObject({ kind: "web_page", source: expect.stringContaining("/a.json?q=.name"), text: whole!.text });
+		expect(literal).toMatchObject({ kind: "web_page", source: expect.stringContaining("INVENTED-WORDS"), text: whole!.text });
+		expect(nthToolJson(2)).toContain("CANARY-NAME");
+		expect(nthToolJson(2)).not.toContain("CANARY-OTHER");
+		expect(nthToolJson(3)).toContain("INVENTED-WORDS");
+		expect(nthToolJson(3)).not.toContain("CANARY");
 	}, 90_000);
 
 	test("a feed's entries are ranges of the text sent, with the address the feed was at after a redirect", async () => {

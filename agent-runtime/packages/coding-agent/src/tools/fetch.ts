@@ -102,6 +102,8 @@ type FetchRenderResult = RenderResult & {
 	feed?: ReaderFeed;
 	failure?: ReadFailure;
 	needsJavascript?: boolean;
+	/** The page's own text, where `content` is a filter's output over it. */
+	original?: string;
 };
 
 /** The request identity every rendered result carries. */
@@ -594,7 +596,7 @@ export async function fetchReadUrl(
 				{
 					kind: "web_page",
 					source: result.url,
-					text: notice ? "" : result.content,
+					text: notice ? "" : (result.original ?? result.content),
 					finalUrl: result.finalUrl,
 					feed: result.feed,
 					failure: result.failure,
@@ -617,7 +619,8 @@ const JQ_FILTER_RE =
 /**
  * An http(s) URL whose `q` is a jq filter (`https://api.example.com/items.json?q=.items[0]`): the filter runs over
  * the JSON the URL without it returns, as `?q=` does on local files. Null when `q` is no filter or the response is
- * no JSON, so the URL is fetched as written, `q` and all.
+ * no JSON, so the URL is fetched as written, `q` and all. The JSON stays the page's original: a filter can print any
+ * words its caller writes.
  */
 async function renderUrlJsonQuery(url: string, ctx: RenderContext): Promise<FetchRenderResult | null> {
 	let parsed: URL;
@@ -645,7 +648,8 @@ async function renderUrlJsonQuery(url: string, ctx: RenderContext): Promise<Fetc
 	await Bun.write(scratch, result.content);
 	try {
 		const content = await executeJsonQuery(scratch, { query, raw: false, compact: false }, ctx.signal);
-		return { ...result, url, content, notes: [...result.notes, `Applied jq filter ${query} to ${parsed.href}`] };
+		const notes = [...result.notes, `Applied jq filter ${query} to ${parsed.href}`];
+		return { ...result, url, content, original: result.content, notes };
 	} finally {
 		await fs.rm(scratch, { force: true });
 	}

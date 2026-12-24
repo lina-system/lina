@@ -2,7 +2,7 @@
 
 > Architecture: [Cognition engine (Moirai)](../ARCHITECTURE.md#cognition-engine-moirai)
 
-An agent can propose an announcement it read on a public web page or in an RSS or Atom feed for the person's information feed. `memory.feed_contributions` (migration `0380`) keeps one row for each contributing agent and announcement. A contribution is not a learned fact or a rule. It never enters [Brain pages](pages.md), a notice, a to-do, a goal or the [World Timeline](world.md#world-timeline-and-information-feed).
+An agent can propose an announcement it read on a public web page or in an RSS or Atom feed for the person's information feed. `memory.feed_contributions` (migration `0391`) keeps one row for each contributing agent and announcement. A contribution is not a learned fact or a rule. It never enters [Brain pages](pages.md), a notice, a to-do, a goal or the [World Timeline](world.md#world-timeline-and-information-feed).
 
 Reading a page, a file or a chat publishes nothing. The agent calls `feed_propose` once for each announcement, in the turn that read the page. This is the one path for a source the person follows, a refresh they ask for in a chat and something the agent comes across in an ordinary turn.
 
@@ -49,7 +49,7 @@ The agent can name a page by the address it passed to `read` or by the one a red
 
 ### Entries of a feed
 
-A source that is a feed holds many announcements ([Feeds and failed reads](engine.md#feeds-and-failed-reads)). `memory.feed_entries_quoted` (migration `0386`) finds the entry that says the passage, and from then on that entry is the page: its title is the heading, and the event, the figures and the year must be in it. Another entry supports nothing. Rules 6 to 10 and the [limits](#what-the-support-rule-cannot-catch) below hold for entries too, with "the page" read as the entry's title and quoted words:
+A source that is a feed holds many announcements ([Feeds and failed reads](engine.md#feeds-and-failed-reads)). `memory.feed_entries_quoted` (migration `0404`) finds the entry that says the passage, and from then on that entry is the page: its title is the heading, and the event, the figures and the year must be in it. Another entry supports nothing. Rules 6 to 10 and the [limits](#what-the-support-rule-cannot-catch) below hold for entries too, with "the page" read as the entry's title and quoted words:
 
 - A year counts only if the entry names it, not if another entry, the feed's title or the `Published:` line does.
 - The 40 characters after the passage end with the title or the quoted words. The reader cuts both after 500 characters and writes `...`, so a passage that ends at that cut can stop inside a number or before the words that give a number its meaning.
@@ -174,7 +174,7 @@ A public page, or an RSS 2.0, Atom or RSS 1.0 feed, needs no code and no setting
 
 ## What the person chooses
 
-The person chooses the topics and sources their agents follow, and says what they think of single items. Migration `0381` keeps both. Every row belongs to the person (`holder`), so the choices stay when the person changes agents.
+The person chooses the topics and sources their agents follow, and says what they think of single items. Migration `0402` keeps both. Every row belongs to the person (`holder`), so the choices stay when the person changes agents.
 
 | Table | Holds |
 | --- | --- |
@@ -210,7 +210,7 @@ An address is compared in the form that [replays](#replays-and-removal) use (`no
 
 A source named in words, such as a newspaper's title, keeps every word, also after a `#`. It covers only what an agent reports under that name in `publisher`, not the addresses of its site. A name that says nothing, such as `/#top` or punctuation alone, is refused.
 
-`memory.feed_owner_contributions` leaves out a contribution when an excluded address covers the page read, the page a redirect led to, the link or the feed entry's own link, whichever agent proposed it. The core parses these addresses when it adds the contribution and keeps them in `feed_contributions.places`. The row stays, so an undo shows it again. There is one exception. A row from before migration `0381` gets its addresses when the person next excludes a source, or when its agent next adds an item. A person who joins a group after excluding a source can see such a row of the group until then.
+`memory.feed_owner_contributions` leaves out a contribution when an excluded address covers the page read, the page a redirect led to, the link or the feed entry's own link, whichever agent proposed it. The core parses these addresses when it adds the contribution and keeps them in `feed_contributions.places`. The row stays, so an undo shows it again. There is one exception. A row from before migration `0402` gets its addresses when the person next excludes a source, or when its agent next adds an item. A person who joins a group after excluding a source can see such a row of the group until then.
 
 A contribution names no topic and no item id yet. Until [#818](https://github.com/lina-system/lina/issues/818) defines cards, an excluded topic, or a source excluded in words, acts only on new proposals and on what `feed_checks`, `feed_excluded` and `feed_publish_check` answer, and hiding acts only on what `feed_item_states` answers. The explanation of each signal says so.
 

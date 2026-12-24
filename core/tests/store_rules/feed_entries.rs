@@ -1,4 +1,4 @@
-//! Entries of a feed as contributions (migration 0386, lina#816), what the person excluded, and how a turn's reading ended.
+//! Entries of a feed as contributions (migration 0404, lina#816), what the person excluded, and how a turn's reading ended.
 
 use lina_core::memory::feed::preferences::{Signal, Target, signal, undo};
 use lina_core::memory::feed::{Coverage, Outcome};

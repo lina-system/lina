@@ -1,5 +1,5 @@
 //! What the person follows in their information feed and what they said about its items (lina#815). The store holds the
-//! rules (migration 0381). A choice here is no standing rule and no permission, and an agent cannot make one.
+//! rules (migration 0402). A choice here is no standing rule and no permission, and an agent cannot make one.
 
 use std::collections::BTreeMap;
 

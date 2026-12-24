@@ -9,11 +9,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio_postgres::types::ToSql;
 
-use crate::large_files::POINTER_LIMIT;
 use crate::permissions::redact;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::records::Turn;
 use crate::wire::frame::{Feed, ReadFailed};
+
+/// The most text kept whole, as the CHECK of `memory.sources` has it. It is not the large-file threshold.
+const WHOLE_LIMIT: u64 = 8 * 1024 * 1024;
 
 /// DB computes sha256/bytes so stored body never disagrees with its metadata; sources_once deduplicates repeats.
 const KEEP_WHOLE: &str = "INSERT INTO memory.sources AS s (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body,
@@ -53,7 +55,7 @@ impl Held {
         } else {
             text
         };
-        if text.len() as u64 > POINTER_LIMIT {
+        if text.len() as u64 > WHOLE_LIMIT {
             Self::Reference {
                 sha256: base16ct::lower::encode_string(&Sha256::digest(text.as_bytes())),
                 bytes: text.len() as u64,
@@ -382,13 +384,13 @@ mod tests {
         let chk = |text: String, sha_src: &str, bytes: u64| {
             assert_eq!(Held::text(text), Held::Reference { sha256: base16ct::lower::encode_string(&Sha256::digest(sha_src.as_bytes())), bytes });
         };
-        let over = "x".repeat(POINTER_LIMIT as usize + 1);
-        chk(over.clone(), &over, POINTER_LIMIT + 1);
+        let over = "x".repeat(WHOLE_LIMIT as usize + 1);
+        chk(over.clone(), &over, WHOLE_LIMIT + 1);
         assert!(matches!(Held::text(over[1..].to_owned()), Held::Whole(_)));
 
-        let nul_over = format!("{}\0", "x".repeat(POINTER_LIMIT as usize - 1));
+        let nul_over = format!("{}\0", "x".repeat(WHOLE_LIMIT as usize - 1));
         let stored = nul_over.replace('\0', "\u{fffd}");
-        chk(nul_over, &stored, POINTER_LIMIT + 2);
+        chk(nul_over, &stored, WHOLE_LIMIT + 2);
         assert_eq!(Held::text("a\0b".to_owned()), Held::Whole("a\u{fffd}b".to_owned()));
     }
 }

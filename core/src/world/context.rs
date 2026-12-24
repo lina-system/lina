@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Per-request World context slot (`docs/core/world.md`, `docs/core/pages.md`).
 //!
 //! Assembles an agent's fictional World event recall and private feeling state right before a turn
