@@ -1182,6 +1182,43 @@ async fn a_sentence_states_the_value_it_links_to_the_scope() {
             &[][..],
             &["1990", "MAY 1990"][..],
         ),
+        // A group may look like a year, and a plate may be spaced on both sides.
+        (
+            "차 번호",
+            "차 번호는 12 가 2031이야.",
+            &["12 가 2031"][..],
+            &["2031"][..],
+        ),
+        (
+            "card number",
+            "My card number is 4471 2031 1998 0044.",
+            &["0044", "4471", "4471 2031 1998 0044"][..],
+            &["1998", "2031"][..],
+        ),
+        (
+            "전화번호",
+            "전화번호는 010 2031 1998이야.",
+            &["010 2031 1998"][..],
+            &["1998", "2031"][..],
+        ),
+        (
+            "passport number",
+            "My passport number is M 1234 5678.",
+            &["1234", "1234 5678", "5678", "M 1234 5678"][..],
+            &[][..],
+        ),
+        (
+            "치료사",
+            "치료사 예약은 10시에 2000원이야.",
+            &[][..],
+            &["10시에 2000원", "2000"][..],
+        ),
+        (
+            "birthday",
+            "My birthday is 3 May 2031 or 2032.",
+            &[][..],
+            &["2031", "2032", "3 May 2031"][..],
+        ),
     ] {
         for (reach, values) in [("wide", wide), ("turn", turn)] {
             let stated: Vec<String> = rows!(
