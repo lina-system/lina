@@ -633,16 +633,16 @@ impl Runner {
 
     /// Runs a probe beside the runs: it takes no slot and touches no `held`, so it never delays a run.
     fn run_probe(&self, given: Probe) {
-        let pinned: Vec<(String, Option<PathBuf>)> = given
+        let pinned: Vec<probe::Pinned> = given
             .tools
             .into_iter()
             .map(|name| {
-                let binary = self
+                let found = self
                     .tools
                     .iter()
                     .find(|k| k.tool.name == name)
-                    .map(|k| k.binary.clone());
-                (name, binary)
+                    .map(|k| (k.tool, k.binary.clone()));
+                (name, found)
             })
             .collect();
         let (folder, core, probe) = (self.folder.clone(), Arc::clone(&self.core), given.probe);
@@ -1802,6 +1802,18 @@ async fn main() -> ExitCode {
         && cmd == "outbound-bridge"
     {
         return outbound::run_bridge(rest);
+    }
+    #[cfg(feature = "test-tools")]
+    if let Some([cmd, core, folder]) = args.as_deref()
+        && cmd == "outbound-gate"
+    {
+        return match outbound::OutboundGate::serve_for_test(core, Path::new(folder)).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("lina-node: outbound-gate: {error}");
+                ExitCode::FAILURE
+            }
+        };
     }
     if let Some([cmd, endpoint, token, run_root, real_bin, rest @ ..]) = args.as_deref()
         && cmd == "oci-wrap"

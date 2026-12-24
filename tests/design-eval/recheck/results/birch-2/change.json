@@ -1,0 +1,8 @@
+{
+  "says": "birch gets a new version",
+  "items": {
+    "synthetic/birch": {
+      "version": "2"
+    }
+  }
+}

@@ -1741,3 +1741,99 @@ fn configured_warm_root_is_reclaimed_only_when_bound_and_surviving_descendants_h
     );
     assert!(table.signals.lock().unwrap().is_empty());
 }
+
+/// A running program its own user may not inspect, as the engine makes itself: the kernel marks a program whose file
+/// cannot be read not dumpable. It leads a process group of its own.
+#[cfg(target_os = "linux")]
+fn uninspectable(scratch: &Scratch) -> std::process::Child {
+    use std::os::unix::process::CommandExt as _;
+    use std::process::Command;
+
+    let program = scratch.0.join("sleep");
+    // Written by another process, so no program this one starts meanwhile holds the file open for writing.
+    let made = Command::new("install")
+        .args(["-m", "0111", "/bin/sleep"])
+        .arg(&program)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let child = Command::new(&program)
+        .arg("60")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let hidden = fs::read_link(format!("/proc/{}/exe", child.id())).unwrap_err();
+    assert_eq!(hidden.kind(), io::ErrorKind::PermissionDenied);
+    child
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_the_node_may_not_inspect_is_still_recorded() {
+    let mut child = uninspectable(&Scratch::new("reclaim_capture_hidden"));
+    let recorded = super::reclaim::capture_process_identity(child.id() as i32);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let recorded = recorded.unwrap();
+    assert_eq!(recorded.pid, child.id() as i32);
+    assert_eq!(recorded.executable, "");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_restarted_node_ends_a_leftover_process_it_may_not_inspect_and_no_other_instance() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let scratch = Scratch::new("reclaim_sweep_hidden");
+    let node_dir = scratch.0.join("node");
+    fs::create_dir_all(&node_dir).unwrap();
+    let ledger = Ledger::in_folder(&node_dir);
+    // The link was read before the process closed itself, or it was closed already.
+    for executable in ["/opt/engine", ""] {
+        let mut child = uninspectable(&scratch);
+        let pid = child.id() as i32;
+        let stat = fs::read(format!("/proc/{pid}/stat")).unwrap();
+        let identity = ProcessIdentity {
+            boot_id: OsProcessTable.current_boot_id().unwrap(),
+            pid,
+            start_ticks: super::reclaim::parse_linux_stat_start_ticks(&stat).unwrap(),
+            executable: executable.into(),
+        };
+        let earlier = ProcessIdentity {
+            start_ticks: identity.start_ticks - 1,
+            ..identity.clone()
+        };
+        let now = unix_now();
+        let owner = Owner::new(Uuid::new_v4(), Some(Uuid::new_v4()), now + 3600)
+            .unwrap()
+            .with_node(node_id_for_folder(&node_dir))
+            .with_claim_generation(1);
+        let sweep = || {
+            let table = &OsProcessTable;
+            sweep_once_with_assignments(&node_dir, None, false, &|_, _| false, table, now)
+        };
+
+        // An earlier process that had the same number.
+        ledger
+            .record_process("pid:earlier", &owner, earlier)
+            .unwrap();
+        let other = sweep();
+        let spared = child.try_wait().unwrap().is_none();
+        ledger
+            .record_process(format!("pid:{pid}"), &owner, identity)
+            .unwrap();
+        let first = sweep();
+        if !first.errors.is_empty() {
+            child.kill().unwrap();
+        }
+        let ended = child.wait().unwrap();
+        assert_eq!(first.errors, [""; 0], "recorded as {executable:?}");
+        assert_eq!(first.remaining_ids, [format!("pid:{pid}")]);
+        assert_eq!(ended.signal(), Some(9));
+        assert!(spared && other.remaining_ids.is_empty(), "{other:?}");
+
+        let second = sweep();
+        assert!(second.remaining_ids.is_empty(), "{second:?}");
+        assert!(ledger.read_all().unwrap().is_empty());
+    }
+}

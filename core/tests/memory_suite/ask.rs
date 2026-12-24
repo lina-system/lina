@@ -1419,3 +1419,88 @@ async fn ask_derives_contest_metadata_from_readable_component_partner_when_point
         .as_str()
         .is_some_and(|s| !s.is_empty()));
 }
+
+#[tokio::test]
+async fn ask_names_every_cached_dependency_as_evidence_when_nothing_is_cited() {
+    let db = db_init("ask_uncited_evidence", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv_a = open_conv(&o, "alpha", "app").await;
+    let turn_a = make_turn(&o, conv_a, "alpha").await;
+
+    let line: i64 = q1!(
+        o,
+        "INSERT INTO memory.lines (agent_id, who, at, grade, text)
+         VALUES ('*', 'owner', '2026-12-01', 'owner', 'The harbor report is due on Friday.')
+         RETURNING line_id"
+    );
+    let sum: i64 = q1!(
+        o,
+        "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+         VALUES ('alpha', $1, 0, 1, 1, 'They planned the harbor report.')
+         RETURNING summary_id",
+        conv_a
+    );
+    ex!(
+        o,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('harbor', '*', 'concept', 'Harbor', 'The harbor report covers the quarter.')"
+    );
+    ex!(
+        o,
+        "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, grade, scope, content, content_sha256, ts)
+         VALUES ('ext:harbor', 'messages', 'alpha', 'user', 'outside', 'external', 'agent',
+                 'The harbor report needs a cover.', 'h1', '2026-12-03T10:00:00Z')"
+    );
+    let mut refs = vec![
+        format!("line:{line}"),
+        "page:harbor".to_owned(),
+        format!("sum:{sum}"),
+        "msg:ext:harbor".to_owned(),
+    ];
+    let cands: Vec<SearchCandidate> = refs
+        .iter()
+        .map(|reference| SearchCandidate {
+            reference: reference.clone(),
+            kind: reference.split(':').next().unwrap().to_owned(),
+            date: "2026-12-01".to_owned(),
+            grade: "agent".to_owned(),
+            text: "harbor report".to_owned(),
+        })
+        .collect();
+
+    let magpie = Magpie::start(vec![reply_json("It is due on Friday.", &[], None)]);
+    let model = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-key")
+        .unwrap()
+        .recording(s.clone());
+    for cached in [false, true] {
+        let res = ask::answer(
+            &s,
+            &model,
+            &AgentId::new("alpha"),
+            conv_a,
+            turn_a,
+            "When is the harbor report due?",
+            None,
+            cands.clone(),
+            None,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+        eq!(res["cached"], cached);
+        eq!(res["citations"], json!([]));
+        eq!(res["evidence"], json!(refs));
+    }
+    let deps: Vec<String> = rows! {
+        o,
+        "SELECT d.kind || ':' || CASE d.kind
+                    WHEN 'page' THEN (SELECT p.slug FROM memory.pages AS p WHERE p.page_id = d.item_id)
+                    WHEN 'msg' THEN (SELECT m.uid FROM talk.messages AS m WHERE m.message_id = d.item_id)
+                    ELSE d.item_id::text END COLLATE \"C\" AS ref
+         FROM memory.ask_cache_deps AS d ORDER BY ref"
+    };
+    refs.sort();
+    eq!(deps, refs);
+}

@@ -1,0 +1,9 @@
+{
+  "speed": {
+    "says": "Speed for each pixel away from where the hand took hold, per second",
+    "value": 5,
+    "min": 1,
+    "max": 10,
+    "step": 1
+  }
+}
