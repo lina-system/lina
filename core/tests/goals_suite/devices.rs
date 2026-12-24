@@ -204,11 +204,10 @@ async fn a_local_program_of_the_core_s_own_user_cannot_name_an_owner_device() {
     let mut args = owner_args(&crate::tmp_dir("devices_local_caller"));
     let body = json!({"name": "tablet"});
     let mut answers = Vec::new();
-    for named in [true, false] {
-        if !named {
-            // Without `--local-proxy` only a proxy that runs as root is believed.
-            args.truncate(args.len() - 2);
-        }
+    let own: u32 = args.last().unwrap().parse().unwrap();
+    // The believed proxy runs as this test's user, then as another one.
+    for proxy in [own, own + 1] {
+        *args.last_mut().unwrap() = proxy.to_string();
         let flags: Vec<&str> = args.iter().map(String::as_str).collect();
         let core = Core::start_with_args(&db, &m, &flags);
         let sent = Some(OWNER_ADDRESS);
