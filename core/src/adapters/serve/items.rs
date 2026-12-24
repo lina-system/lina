@@ -1306,7 +1306,7 @@ async fn answer_todo(
                         .and_then(|v| serde_json::from_value(v).ok()),
                     _ => None,
                 };
-                grant::grant_act(tx, keeper, key.as_ref(), &told.answer, act).await?;
+                grant::grant_act(tx, keeper, key.as_ref(), &told.answer, act, device.is_some()).await?;
                 let Some(row) = &row else { continue };
                 let conversation = match &key {
                     Some(Key::Question { conversation, .. }) => *conversation,

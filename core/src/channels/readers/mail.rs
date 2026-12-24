@@ -6,7 +6,7 @@
 //! - `GET /gmail/v1/users/me/messages/{id}?format=full`
 //!
 //! No send, draft, modify, mark-read, trash, delete, or attachment download call exists.
-//! Mailboxes marked as shared by a group are left out. Attachments keep only name and kind.
+//! A shared mailbox is read like any other. Attachments keep only name and kind.
 
 pub(crate) mod period;
 
@@ -22,8 +22,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::form_urlencoded::Serializer;
 
-use crate::memory::keep::channels::{ChannelAttachment, ChannelMessage};
-use crate::memory::readers::{ReadError, http_client, load_cursor};
+use crate::channels::intake::{ChannelAttachment, ChannelMessage};
+use crate::channels::readers::{ReadError, http_client, load_cursor};
 
 pub const DEFAULT_API: &str = "https://gmail.googleapis.com";
 const LABELS: [&str; 2] = ["INBOX", "SENT"];
@@ -276,13 +276,12 @@ struct PartBody {
     data: Option<String>,
 }
 
-/// Reads new inbox and sent messages from the account's mail API, skipping shared mailboxes.
+/// Reads new inbox and sent messages from the account's mail API.
 /// Bounds each drain cycle by a shared `(after, before]` window across `INBOX` and `SENT` and
 /// advances `state.watermark` to `drain.before` only when both labels and all pending IDs finish.
 pub async fn read_pass(
     base_url: &str,
     token: &crate::permissions::secrets::Secret,
-    shared_mailboxes: &[String],
     owner: &tokio_postgres::Client,
     state: &mut MailState,
     max_calls: usize,
@@ -304,14 +303,6 @@ pub async fn read_pass(
     let identity = MailAccount::of(&account);
     if account.is_empty() || state.account.is_some_and(|bound| bound != identity) {
         return Err(ReadError::decode("mail account missing or changed"));
-    }
-    let shared: Vec<String> = shared_mailboxes
-        .iter()
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if shared.iter().any(|s| s == &account) {
-        return Err(ReadError::decode("shared mail account"));
     }
 
     let cursor = load_cursor(owner, "mail", Some(&account)).await?;
@@ -385,9 +376,7 @@ pub async fn read_pass(
             }
             MessageFetch::Found(msg) => {
                 drain.pending_ids.pop_front();
-                if let Some(converted) =
-                    convert_message(*msg, &account, &shared, &cursor.left_out_rooms)
-                {
+                if let Some(converted) = convert_message(*msg, &account, &cursor.left_out_rooms) {
                     out.push(converted);
                 }
             }
@@ -413,7 +402,6 @@ pub async fn read_pass(
 fn convert_message(
     msg: FullMessage,
     account: &str,
-    shared: &[String],
     left_out_rooms: &HashSet<String>,
 ) -> Option<ChannelMessage> {
     let room = msg
@@ -424,23 +412,11 @@ fn convert_message(
         return None;
     }
 
-    if msg
-        .label_ids
-        .iter()
-        .any(|label| shared.iter().any(|s| label.eq_ignore_ascii_case(s)))
-    {
-        return None;
-    }
-
     let headers = msg
         .payload
         .as_ref()
         .map(|p| p.headers.as_slice())
         .unwrap_or(&[]);
-
-    if is_shared_message(headers, shared) {
-        return None;
-    }
 
     let from = header_value(headers, "From").unwrap_or("");
     let (sender, sender_name) = parse_address(from);
@@ -479,21 +455,6 @@ fn convert_message(
         text,
         attachments,
     })
-}
-
-fn is_shared_message(headers: &[Header], shared: &[String]) -> bool {
-    if shared.is_empty() {
-        return false;
-    }
-    for name in ["Delivered-To", "To", "Cc", "From", "List-Id"] {
-        for header in headers.iter().filter(|h| h.name.eq_ignore_ascii_case(name)) {
-            let lower = header.value.to_ascii_lowercase();
-            if shared.iter().any(|s| lower.contains(s.as_str())) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 fn header_value<'a>(headers: &'a [Header], name: &str) -> Option<&'a str> {
