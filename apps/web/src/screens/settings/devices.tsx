@@ -1,5 +1,5 @@
 import type { RecordNode, SettingsPatch } from "../../../../client/src/api/client";
-import { CAP_MAX, CAP_MIN, capField, capOf, connectionWord, devicesOf, freeGib, hasFacts, lacksSpace, lastSeen, lastValue, nodeStatus, toolAccess, type DeviceRow } from "../../../../client/src/model/settings";
+import { CAP_MAX, CAP_MIN, capField, capOf, connectionWord, devicesOf, freeGib, grantWord, hasFacts, lacksSpace, lastSeen, lastValue, nodeStatus, reportOf, toolAccess, type DeviceRow } from "../../../../client/src/model/settings";
 import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { SEP, W } from "../../../../client/src/words";
 import { DriveIcon, FileIcon, LaptopIcon, NodeIcon, RetryIcon, ServerIcon } from "../../ui/icons";
@@ -60,21 +60,22 @@ export const ThisDeviceGroup = () => {
 type NodeProps = { row: DeviceRow | undefined; node: RecordNode };
 
 function Room({ row, node }: NodeProps) {
-  const { now } = useSettings();
+  const { now } = useSettings(), live = reportOf(row, node);
   return (
     <section class="settings-group settings-card settings-room" aria-label={S.health} data-testid="device-room">
       <span class="settings-room-icon"><ServerIcon /></span>
       <span class="lines">
         <span class="title wrap-line">{node.name}</span>
         <span class="sub wrap-line" data-testid="node-status"><Parts parts={nodeStatus(row, node, now)} /></span>
-        <span class="sub wrap-line">{node.live ? <Parts parts={roomParts(node.live)} /> : `${S.room} ${S.notMeasured}`}</span>
+        <span class="sub wrap-line">{live ? <Parts parts={roomParts(live)} /> : `${S.room} ${S.notMeasured}`}</span>
       </span>
-      {row?.connected ? <Pill {...(node.live ? roomPill(node.live) : { text: W.connected, tone: "done" })} /> : null}
+      {row?.connected ? <Pill {...(live ? roomPill(live) : { text: W.connected, tone: "done" })} /> : null}
     </section>
   );
 }
 
-function FreeSpace({ row, node: { live } }: NodeProps) {
+function FreeSpace({ row, node }: NodeProps) {
+  const live = reportOf(row, node);
   if (live?.disk_mib === undefined) return <SettingRow title={S.freeSpace} value={S.notMeasured} />;
   const pill: PillState | undefined = lacksSpace(live) ? { text: row?.connected ? shortage(live) : W.nodeDisk, tone: "waiting" } : row?.connected ? { text: W.nodePressure.ok, tone: "done" } : undefined;
   return <SettingRow title={S.freeSpace} value={live.disk_mib === 0 ? undefined : `${freeGib(live.disk_mib)} GB`} pill={pill} />;
@@ -86,8 +87,7 @@ function NodeFacts({ row, node }: NodeProps) {
     <Group title={S.measured} aside={lastValue(row, node, now)} testid="node-facts">
       <SettingRow title={S.os} value={os ?? S.notChecked} />
       <SettingRow title={S.arch} value={node.arch ?? S.notChecked} />
-      {/* Container slots or a whole device: GET /nodes does not say which. */}
-      <SettingRow title={S.allocation} value={S.notChecked} />
+      <SettingRow title={S.allocation} value={node.allocation ? S.allocationWord[node.allocation] : S.notChecked} />
       <SettingRow title={S.accepts} value={!os ? S.notChecked : node.osOnly ? S.onlyWork(os) : W.empty} />
       <FreeSpace row={row} node={node} />
     </Group>
@@ -97,10 +97,11 @@ function NodeFacts({ row, node }: NodeProps) {
 function NodePermissions({ row, node }: NodeProps) {
   const { now } = useSettings(), measured = hasFacts(node);
   return (
-    <Group title={S.permissions} testid="node-permissions">
-      {/* GET /nodes returns none of these: the core holds the two screen grants, and nothing measures the browser. */}
-      {[S.screenRecording, S.screenControl, S.browser].map((name) => <SettingRow key={name} title={name} value={S.notChecked} />)}
-      <SettingRow title={S.toolAccess} sub={measured ? [...toolAccess(node), lastValue(row, node, now)].filter((part) => part !== null) : undefined} value={measured ? undefined : S.notChecked} />
+    <Group title={S.permissions} aside={lastValue(row, node, now)} testid="node-permissions">
+      <SettingRow title={S.screenRecording} value={grantWord(node.grants?.screenRecording)} />
+      <SettingRow title={S.screenControl} value={grantWord(node.grants?.accessibility)} />
+      <SettingRow title={S.browser} value={grantWord(node.grants?.browser)} />
+      <SettingRow title={S.toolAccess} sub={measured ? toolAccess(node) : undefined} value={measured ? undefined : S.notChecked} />
     </Group>
   );
 }
@@ -128,7 +129,7 @@ export function DevicePage({ name }: { name: string }) {
   const room = node && <Room row={row} node={node} />;
   return <>{wide ? null : <>{offline}{room}</>}<Columns
     main={<>
-      {row ? <MachineSettings row={row} live={node?.live} lastValue={node && lastValue(row, node, now)} /> : <Group label={name}><SettingRow title={name} sub={W.nodeWaiting} /></Group>}
+      {row ? <MachineSettings row={row} live={reportOf(row, node)} lastValue={node && lastValue(row, node, now)} /> : <Group label={name}><SettingRow title={name} sub={W.nodeWaiting} /></Group>}
       {node ? <NodePermissions row={row} node={node} /> : null}
     </>}
     aside={<>

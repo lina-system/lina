@@ -5,7 +5,7 @@ import type { NodeInvite, RecordNode } from "../../../client/src/api/client";
 import type { Source, WriteResult } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
 import { KoreanInput } from "../korean-input";
-import { capOf, connectionWord, devicesOf, failureWords, gib, hasReport, joinCommand, lacksSpace, nodeMeasure, type DeviceRow } from "../../../client/src/model/settings";
+import { capOf, connectionWord, devicesOf, failureWords, gib, hasReport, joinCommand, lacksSpace, nodeMeasure, reportOf, type DeviceRow } from "../../../client/src/model/settings";
 import { back, currentPath, href, navigate, openPage } from "../router";
 import { span } from "../../../client/src/time";
 import { ErrorLine, useApp, useDismiss } from "../ui/parts";
@@ -136,11 +136,11 @@ function NodesPage() {
   useFreshNodes(store);
   if (!devices) return <div class="list settings nodes"><p class="empty">{store.status("devices") === "pending" ? W.loading : W.readFailed()}</p></div>;
   const rows = devicesOf(edits.settings(), devices).filter((r) => r.role === "work"), waiting = devices.nodes.filter((n) => !hasReport(n));
-  const liveOf = (name: string) => devices.nodes.find((node) => node.name === name)?.live;
+  const liveOf = (row: DeviceRow) => reportOf(row, devices.nodes.find((node) => node.name === row.name));
   const join = (look: string) => <button type="button" class={look} disabled={edits.view?.writable === false} onClick={() => wide ? setJoining(true) : openPage("join")} data-testid="node-join">{W.nodeJoin}</button>;
   const list = (
     <Group title={S.health}>
-      {rows.map((row) => <WorkNode key={row.name} row={row} live={liveOf(row.name)} />)}
+      {rows.map((row) => <WorkNode key={row.name} row={row} live={liveOf(row)} />)}
       {waiting.map((node) => <NodeRow key={node.name} name={node.name} sub={W.nodeWaiting} />)}
     </Group>
   );
@@ -152,7 +152,7 @@ function NodesPage() {
           {wide ? null : <div class="node-bar">{join("text-button")}</div>}
           {wide ? <Columns slim main={list} aside={<Stats testid="nodes-summary" rows={[
             { name: S.running, value: rows.reduce((sum, row) => sum + row.running, 0), unit: S.unit.work },
-            { name: S.limit, value: rows.reduce((sum, row) => sum + nodeCap(row, liveOf(row.name)), 0), unit: S.unit.work },
+            { name: S.limit, value: rows.reduce((sum, row) => sum + nodeCap(row, liveOf(row)), 0), unit: S.unit.work },
             { name: S.offlineNodes, value: rows.filter((row) => row.connected === false).length, unit: S.unit.node },
           ]} />} /> : list}
         </>

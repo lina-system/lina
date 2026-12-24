@@ -178,11 +178,27 @@ describe("a node's state and measured facts", () => {
   const live = (disk_mib?: number): NonNullable<Node["live"]> => ({ avail_memory_mib: 4096, avail_cpus: 2, free_gpus: [], pressure: "ok", build_runs: 0, unrealized_memory_mib: 0, disk_mib });
 
   test("a connected node shows its connection, failing tool and last contact in one line, and each measured value with its state", async () => {
-    const view = await openWith("솔방울", (node) => Object.assign(node, { os: "macos", arch: "aarch64", osOnly: true, live: live(40 * 1024) }));
+    const view = await openWith("솔방울", (node) => { node.live = live(40 * 1024); });
     expect(view.getByTestId("node-status").textContent).toBe("연결됨 · 탐색 로그인 필요 · 마지막 확인 방금");
-    expect(rowsOf(view, "node-facts")).toEqual({ 운영체제: "macOS", 아키텍처: "aarch64", "할당 방식": "확인 안 됨", "작업 조건": "macOS 작업만", "여유 공간": "40 GB | 사용 가능" });
-    expect(rowsOf(view, "node-permissions")).toEqual({ "화면 기록": "확인 안 됨", "화면 제어": "확인 안 됨", 브라우저: "확인 안 됨", "도구 접근": "글결 정상 · 탐색 로그인 필요" });
+    expect(rowsOf(view, "node-facts")).toEqual({ 운영체제: "macOS", 아키텍처: "aarch64", "할당 방식": "기기 전체", "작업 조건": "macOS 작업만", "여유 공간": "40 GB | 사용 가능" });
+    expect(rowsOf(view, "node-permissions")).toEqual({ "화면 기록": "허용됨", "화면 제어": "거부됨", 브라우저: "확인 안 됨", "도구 접근": "글결 정상 · 탐색 로그인 필요" });
     expect(view.getByTestId("device-page").textContent).not.toContain("마지막 값");
+  });
+
+  test.each([[true, "허용됨"], [false, "거부됨"], [null, "확인 안 됨"]])("a permission the core gives as %s reads %s", async (granted, word) => {
+    const view = await openWith("모래톱", (node) => { node.grants = { screenRecording: granted, accessibility: granted, browser: granted }; });
+    expect(rowsOf(view, "node-permissions")).toMatchObject({ "화면 기록": word, "화면 제어": word, 브라우저: word });
+  });
+
+  test.each([["container_slots", "컨테이너 슬롯"], ["account_slots", "계정 슬롯"], ["whole_device", "기기 전체"], [null, "확인 안 됨"]] as const)("the allocation %s reads %s", async (allocation, word) => {
+    const view = await openWith("모래톱", (node) => { node.allocation = allocation; });
+    expect(rowsOf(view, "node-facts")["할당 방식"]).toBe(word);
+  });
+
+  test("a node whose core says nothing about permissions or allocation has neither checked", async () => {
+    const view = await openWith("모래톱", (node) => { delete node.grants; delete node.allocation; });
+    expect(rowsOf(view, "node-permissions")).toMatchObject({ "화면 기록": "확인 안 됨", "화면 제어": "확인 안 됨", 브라우저: "확인 안 됨" });
+    expect(rowsOf(view, "node-facts")["할당 방식"]).toBe("확인 안 됨");
   });
 
   test.each([["no capacity report", undefined], ["a capacity report without free space", live()]])("%s reads as not measured, never as usable space", async (_, report) => {
@@ -232,13 +248,14 @@ describe("a node's state and measured facts", () => {
         return { close: () => undefined };
       };
       let answered = "";
-      for (const node of devices.nodes) node.seenAt = seconds();
+      const report = (node: Node) => { node.seenAt = seconds(); node.lastReport = { ...node.lastReport, at: node.seenAt }; };
+      for (const node of devices.nodes) report(node);
       source.read = (async (...asked: Parameters<typeof read>) => {
         if (asked[0] !== "devices") return read(...asked);
         core.reads += 1;
         if (core.held) await core.held;
         const at = seconds();
-        for (const node of devices.nodes) if (reporting.includes(node.name)) node.seenAt = at;
+        for (const node of devices.nodes) if (reporting.includes(node.name)) report(node);
         const nodes = JSON.stringify(devices.nodes);
         if (nodes === answered) return { kind: "unchanged", at };
         answered = nodes;
@@ -318,7 +335,7 @@ describe("a node's state and measured facts", () => {
     const emptied = await openWith("모래톱", (node) => { node.live = { ...short, pressure: "drain" }; });
     expect([rowsOf(emptied, "node-facts")["여유 공간"], emptied.getByTestId("device-room").querySelector(".settings-pill")?.textContent]).toEqual(["2 GB | 배정 중단", "배정 중단"]);
     await act(async () => cleanup());
-    const gone = await openWith("물레방아", (node) => { node.live = short; });
+    const gone = await openWith("물레방아", (node) => { node.lastReport!.live = short; });
     expect(rowsOf(gone, "node-facts")["여유 공간"]).toBe("2 GB | 디스크 공간 확인 필요");
   });
 
@@ -330,25 +347,52 @@ describe("a node's state and measured facts", () => {
   });
 
   test("a node that never reported has nothing checked", async () => {
-    const view = await openWith("모래톱", (node) => { delete node.live; Object.assign(node, { joined: false, reported: false, seenAt: null, os: null, arch: null, tools: [] }); });
+    const view = await openWith("모래톱", (node) => { delete node.live; delete node.lastReport; Object.assign(node, { joined: false, reported: false, seenAt: null, os: null, arch: null, allocation: null, tools: [] }); });
     expect(view.getByTestId("node-status").textContent).toBe(W.nodeWaiting);
     expect([...new Set(Object.values(rowsOf(view, "node-permissions")))]).toEqual(["확인 안 됨"]);
     expect(rowsOf(view, "node-facts")).toEqual({ 운영체제: "확인 안 됨", 아키텍처: "확인 안 됨", "할당 방식": "확인 안 됨", "작업 조건": "확인 안 됨", "여유 공간": "측정 안 됨" });
   });
 
   test("a disconnected node keeps its last values with their time and calls none of them usable now", async () => {
-    const view = await openWith("물레방아", (node) => { node.live = live(40 * 1024); });
+    const view = await openWith("물레방아");
     expect(view.getByTestId("node-status").textContent).toBe("연결 끊김 · 글결 시간 초과 · 마지막 확인 3시간 전");
     expect(view.getByTestId("device-room").textContent).toContain("메모리 4 GB · 프로세서 2개 · GPU 0개");
     expect(view.getByTestId("node-facts").querySelector(".settings-head")?.textContent).toBe("측정값마지막 값 3시간 전");
     expect(rowsOf(view, "node-facts")).toMatchObject({ 운영체제: "리눅스", "여유 공간": "40 GB" });
-    expect(rowsOf(view, "node-permissions")["도구 접근"]).toBe("글결 시간 초과 · 탐색 정상 · 마지막 값 3시간 전");
+    expect(view.getByTestId("node-permissions").querySelector(".settings-head")?.textContent).toBe("앱 권한마지막 값 3시간 전");
+    expect(rowsOf(view, "node-permissions")["도구 접근"]).toBe("글결 시간 초과 · 탐색 정상");
     expect(view.getByTestId("device-page").textContent).not.toContain("사용 가능");
   });
 
-  test("last values the core can no longer date say so", async () => {
-    const view = await openWith("물레방아", (node) => { node.seenAt = null; });
-    expect(view.getByTestId("node-facts").querySelector(".settings-head")?.textContent).toBe("측정값마지막 값 · 시각 알 수 없음");
+  const heads = (view: View) => ["node-facts", "node-permissions"].map((group) => view.getByTestId(group).querySelector(".settings-head")?.textContent);
+
+  test("after a core restart a node shows its last report with that report's own time, never as now", async () => {
+    const view = await openWith("모래톱", (node) => { delete node.live; Object.assign(node, { seenAt: null, lastReport: { at: Math.floor(Date.now() / 1000) - 4 * 60, live: live(40 * 1024) } }); });
+    expect(view.getByTestId("node-status").textContent).toBe("연결 끊김 · 마지막 확인 4분 전");
+    expect(view.getByTestId("device-room").textContent).toContain("메모리 4 GB · 프로세서 2개 · GPU 0개");
+    expect(heads(view)).toEqual(["측정값마지막 값 4분 전", "앱 권한마지막 값 4분 전"]);
+    expect(rowsOf(view, "node-facts")["여유 공간"]).toBe("40 GB");
+    expect(view.getByTestId("device-page").textContent).not.toMatch(/사용 가능|방금/);
+  });
+
+  test("a node that went silent reads its last report, not the present one", async () => {
+    const view = await openWith("물레방아", (node) => { node.live = { ...live(99 * 1024), avail_memory_mib: 99 * 1024 }; });
+    expect(rowsOf(view, "node-facts")["여유 공간"]).toBe("40 GB");
+    expect(view.getByTestId("device-room").textContent).toContain("메모리 4 GB");
+  });
+
+  test("a last report without capacity gives its time and calls the values not measured", async () => {
+    const view = await openWith("물레방아", (node) => { delete node.live; delete node.lastReport!.live; });
+    expect(heads(view)).toEqual(["측정값마지막 값 3시간 전", "앱 권한마지막 값 3시간 전"]);
+    expect(rowsOf(view, "node-facts")["여유 공간"]).toBe("측정 안 됨");
+    expect(view.getByTestId("device-room").textContent).toContain("남은 자원 측정 안 됨");
+  });
+
+  test("a node without a last report says that there is none", async () => {
+    const view = await openWith("물레방아", (node) => { delete node.live; delete node.lastReport; });
+    expect(heads(view)).toEqual(["측정값보고 없음", "앱 권한보고 없음"]);
+    expect(rowsOf(view, "node-facts")["여유 공간"]).toBe("측정 안 됨");
+    expect(view.getByTestId("device-page").textContent).not.toContain("마지막 값");
   });
 
   test.each([true, false])("Back from a node returns to the node list (wide: %s)", async (wide) => {

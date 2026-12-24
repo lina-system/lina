@@ -83,12 +83,16 @@ export const connectionWord = (row: DeviceRow) => (row.connected === null ? "" :
 const toolProof = (tool: MachineTool) => W.toolFailed(tool.name, tool.failure ? W.failureWord[tool.failure.kind] : W.toolState[tool.state]);
 export const failureWords = (row: DeviceRow) => row.tools.filter((tool) => tool.state === "failing").map(toolProof);
 const contactAge = (seenAt: number, now: number) => ago(Math.max(0, now - seenAt));
-export const lastSeen = (node: RecordNode, now: number) => (node.seenAt === null ? null : S.lastSeen(contactAge(node.seenAt, now)));
+/** After a core restart only the last report still says when the node was heard. */
+export const lastSeen = (node: RecordNode, now: number) => { const at = node.seenAt ?? node.lastReport?.at; return at === undefined ? null : S.lastSeen(contactAge(at, now)); };
+/** The running core keeps a silent node's `live`, so only a connected node has it as its present report. */
+export const reportOf = (row: DeviceRow | undefined, node: RecordNode | undefined) => (row?.connected ? node?.live : node?.lastReport?.live);
 export const nodeStatus = (row: DeviceRow | undefined, node: RecordNode, now: number) => [(row && connectionWord(row)) || W.nodeWaiting, ...(row ? failureWords(row) : []), lastSeen(node, now)].filter((part) => part !== null);
 /** A node's facts arrive together in its first report. */
 export const hasFacts = (node: RecordNode) => node.os !== null;
-/** When a node that is not connected now was last measured. The contact time belongs to the capacity report; without one, the other facts can be newer than it says. */
-export const lastValue = (row: DeviceRow | undefined, node: RecordNode, now: number) => (row?.connected || !hasFacts(node) ? null : node.seenAt === null ? S.lastValueUndated : S.lastValue(contactAge(node.seenAt, now)));
+/** When the values of a node that is not connected now were reported. */
+export const lastValue = (row: DeviceRow | undefined, node: RecordNode, now: number) => (row?.connected ? null : node.lastReport ? S.lastValue(contactAge(node.lastReport.at, now)) : S.noReport);
+export const grantWord = (granted: boolean | null | undefined) => (granted == null ? S.notChecked : granted ? S.granted : S.denied);
 export const toolAccess = (node: RecordNode) => (node.tools.length ? node.tools.map(toolProof) : [W.toolMissing]);
 export const gib = (mib: number) => Number((mib / 1024).toFixed(1));
 /** Rounded down, so that too little space never reads as the 16 GB that would be enough. */
