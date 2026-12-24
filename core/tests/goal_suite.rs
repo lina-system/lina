@@ -58,6 +58,8 @@ mod goal_read;
 mod goal_resend;
 #[path = "goal_suite/goal_resend_worker.rs"]
 mod goal_resend_worker;
+#[path = "goal_suite/goal_resume.rs"]
+mod goal_resume;
 #[path = "goal_suite/goal_todos.rs"]
 mod goal_todos;
 #[path = "goal_suite/goal_watch.rs"]
@@ -90,6 +92,8 @@ mod run_reads;
 mod stall;
 #[path = "goal_suite/tick.rs"]
 mod tick;
+#[path = "goal_suite/turn_waits.rs"]
+mod turn_waits;
 #[path = "goal_suite/verify.rs"]
 mod verify;
 #[path = "goal_suite/view_tool.rs"]
