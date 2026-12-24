@@ -3,7 +3,8 @@
 --     recreate memory.forget_check_order(bigint, text) as in 0321_forget_source.sql;
 --     recreate memory.extraction_page(text, text, text, bigint) as in 0384_channel_records.sql;
 --     DROP TRIGGER forgotten_keep_source_keys ON memory.forgotten;
---     DROP FUNCTION memory.message_withdrawn(bigint), memory.page_withdrawn(text, boolean, bigint[]);
+--     DROP FUNCTION memory.message_withdrawn(bigint), memory.spans_withdrawn(bigint[]),
+--         memory.page_withdrawn(text, boolean, bigint[]);
 --     DROP FUNCTION memory.forgotten_keep_source_keys(), memory.extraction_input(text, bigint),
 --         talk.message_identity(bigint), channels.message_identity(bigint);
 --     ALTER TABLE memory.forgotten DROP COLUMN source_keys;
@@ -180,6 +181,14 @@ BEGIN ATOMIC
         WHERE f.order_message_id IS NULL AND i.key = ANY (f.source_keys));
 END;
 
+-- The same for the tool results these spans are passages of. The learning review writes lines from them.
+CREATE FUNCTION memory.spans_withdrawn(spans bigint[]) RETURNS boolean
+    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
+BEGIN ATOMIC
+    SELECT EXISTS (SELECT FROM memory.forgotten AS f, memory.spans AS p, memory.extraction_input('source', p.source_id) AS i
+        WHERE p.span_id = ANY (spans) AND f.order_message_id IS NULL AND i.key = ANY (f.source_keys));
+END;
+
 -- Whether a restore replayed the forget of the page memory.page_of gives, and one of these messages was sent before it.
 CREATE FUNCTION memory.page_withdrawn(subject text, own boolean, messages bigint[]) RETURNS boolean
     LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
@@ -188,5 +197,7 @@ BEGIN ATOMIC
         WHERE f.kind IN ('page', 'page_history') AND f.order_message_id IS NULL AND i.sent <= f.forgotten_at
             AND f.page_slug = subject || CASE WHEN own THEN '@' || public.lina_current_agent() ELSE '' END);
 END;
-REVOKE ALL ON FUNCTION memory.message_withdrawn(bigint), memory.page_withdrawn(text, boolean, bigint[]) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION memory.message_withdrawn(bigint), memory.page_withdrawn(text, boolean, bigint[]) TO lina_app;
+REVOKE ALL ON FUNCTION memory.message_withdrawn(bigint), memory.spans_withdrawn(bigint[]),
+    memory.page_withdrawn(text, boolean, bigint[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.message_withdrawn(bigint), memory.spans_withdrawn(bigint[]),
+    memory.page_withdrawn(text, boolean, bigint[]) TO lina_app;
