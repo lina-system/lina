@@ -236,6 +236,47 @@ async fn an_expired_lease_takes_finished_work_only_while_its_claim_stands() {
     }
 }
 
+/// At the limit no other run replaces a lost one, so a refused report would lose the work for good.
+#[tokio::test]
+async fn finished_work_counts_after_the_lease_at_the_run_limit() {
+    let h = Harness::new("late_at_limit").await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    let (goal, task, run) = h.queue_one("limit", TaskOpts::default()).await;
+    let given = node.poll(1, &[]).await;
+    assert_eq!(given["run"]["run"], json!(run.0));
+    let (own, connection) = tokio_postgres::connect(&h.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let earlier = own
+        .execute(
+            "WITH t AS (INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief, tool, state, state_why)
+                 VALUES (gen_random_uuid(), $1, 99, 'Earlier', 'Checked', 'other', 'Earlier work', 'claude', 'dropped', 'Not needed')
+                 RETURNING task_id)
+             INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, state_at)
+             SELECT gen_random_uuid(), task_id, i, 'Earlier work', 'plan', 'cancelled', now()
+             FROM t, generate_series(1, 39) AS i",
+            &[&goal.0],
+        )
+        .await
+        .unwrap();
+    assert_eq!(earlier, 39);
+    expire_lease(&h, run).await;
+    let body = json!({"claim":given["run"]["claim"],"checks":false,"cause":"exit","exit_code":0,"result":"result: done\nstands: Written.\nnext: Read.\n"});
+    assert_eq!(send(&node, run, &body).await.status(), StatusCode::ACCEPTED);
+    h.reaches(run, "unverified").await;
+    let runs: i64 = own
+        .query_one(
+            "SELECT count(*) FROM goals.runs WHERE task_id = $1",
+            &[&task.0],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(runs, 1);
+}
+
 #[tokio::test]
 async fn a_late_code_report_without_a_push_leaves_the_run_to_recovery() {
     let h = Harness::new("late_unpushed").await;
