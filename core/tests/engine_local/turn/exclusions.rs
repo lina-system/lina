@@ -854,8 +854,27 @@ async fn two_stops_that_cancel_a_waiting_message_both_finish() {
     c.post("Hello.").await;
     let holder = owner_client(&c.database).await;
     awaits_reset(&holder).await;
+    // A turn still queued behind the reply, opened by the core. Both stops have to mark its message.
+    let turn = Uuid::new_v4();
     holder
-        .batch_execute("BEGIN; SELECT pg_advisory_xact_lock_shared(hashtextextended('talk.forget_quoted_results', 0))")
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             SELECT $1, 'alpha', conversation_id, 'queued', 'test-model', 'medium' FROM talk.turns",
+            &[&turn],
+        )
+        .await
+        .unwrap();
+    holder
+        .execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, turn_id, role, speaker, scope, content, content_sha256, ts)
+             SELECT 'queued', 'agent', 'alpha', conversation_id::text, turn_id, 'user', 'gateway', 'agent', $2, md5($2), now()
+             FROM talk.turns WHERE turn_id = $1",
+            &[&turn, &"A note from the core."],
+        )
+        .await
+        .unwrap();
+    holder
+        .batch_execute("BEGIN; SELECT FROM talk.messages WHERE uid = 'queued' FOR UPDATE")
         .await
         .unwrap();
     let stop_agent = async || {
@@ -869,7 +888,7 @@ async fn two_stops_that_cancel_a_waiting_message_both_finish() {
         wait_until("the two stops never met", async || {
             let sql = "SELECT count(*) FROM pg_stat_activity
                 WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0";
-            (c.scalar::<i64>(sql, &[]).await == 2).then_some(())
+            (c.scalar::<i64>(sql, &[]).await >= 2).then_some(())
         })
         .await;
         holder.batch_execute("COMMIT").await.unwrap();
