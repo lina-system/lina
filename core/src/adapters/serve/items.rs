@@ -610,11 +610,12 @@ async fn answer(
         ),
     };
     let todo = TodoId(id);
-    let (keeper, spend) = app
+    let (keeper, spend, resume) = app
         .shared(async |tx| {
             let keeper = goals::todo_keeper(tx, todo).await?;
             let spend = goals::spend::is_card(tx, todo).await?;
-            Ok((keeper, spend))
+            let resume = goals::is_resume_card(tx, todo).await?;
+            Ok((keeper, spend, resume))
         })
         .await?;
     if spend && device.is_none() {
@@ -624,7 +625,14 @@ async fn answer(
             "Only an owner device can answer a spending request.",
         ));
     }
-    if let Some(keeper) = keeper.as_ref().filter(|_| !spend) {
+    if resume && device.is_none() {
+        return Err(Refusal::new(
+            StatusCode::FORBIDDEN,
+            "not_owner_device",
+            "Only an owner device can answer whether a stopped goal goes on.",
+        ));
+    }
+    if let Some(keeper) = keeper.as_ref().filter(|_| !spend && !resume) {
         return answer_todo(&app, todo, given, expected, keeper, client, device).await;
     }
     let items = app
@@ -645,8 +653,12 @@ async fn answer(
                 r => return Ok(Err(refused(r))),
             };
             goals::todos_answered_from(tx, &todos, device.is_some()).await?;
-            if spend && todos.contains(&todo) {
-                goals::spend::answered(tx, todo).await?;
+            if (spend || resume) && todos.contains(&todo) {
+                if spend {
+                    goals::spend::answered(tx, todo).await?;
+                } else {
+                    goals::resume_answered(tx, todo).await?;
+                }
                 if let (Some(keeper), Answer::Option(choice @ (APPROVE | REJECT))) =
                     (&keeper, given.kept)
                 {

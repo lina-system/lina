@@ -779,3 +779,38 @@ async fn an_approve_that_waits_while_its_card_is_revised_approves_nothing() {
     .await;
     assert_eq!(record, "1|approve|phone|button");
 }
+
+#[tokio::test]
+async fn an_approved_review_resumes_its_goal_and_closes_the_card_that_asks_to() {
+    let db = db_init("spend_resume", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, _) = start_gated(&db, &m, "spend_resume");
+    let s = store(&db, 3).await;
+    let g = open_goal(&s, "alpha", "Album", None).await;
+    let budget = Proposal::Goal {
+        budget: 10 * UNIT,
+        estimate: UNIT,
+    };
+    answer(&core, propose(&s, g, budget).await, "approve").await;
+    let fake = Fake {
+        extra: UNIT,
+        ..Fake::default()
+    };
+    let Outcome::Paused(review) = execute(&s, &call(g, "image", 1), &fake).await else {
+        panic!("expected a review")
+    };
+    let card = shared(&s, async |tx| goals::resume_ask(tx, g).await)
+        .await
+        .unwrap();
+
+    answer(&core, review, "approve").await;
+    assert_eq!(item(&core, card.0).await["state"], "done");
+    let state: String = shared(&s, async |tx| {
+        Ok(tx
+            .query_one("SELECT state FROM goals.goals WHERE goal_id=$1", &[&g.0])
+            .await?
+            .get(0))
+    })
+    .await;
+    assert_eq!(state, "open");
+}

@@ -59,6 +59,8 @@ mod goal_read;
 mod goal_resend;
 #[path = "goal_suite/goal_resend_worker.rs"]
 mod goal_resend_worker;
+#[path = "goal_suite/goal_resume.rs"]
+mod goal_resume;
 #[path = "goal_suite/goal_todos.rs"]
 mod goal_todos;
 #[path = "goal_suite/goal_watch.rs"]
