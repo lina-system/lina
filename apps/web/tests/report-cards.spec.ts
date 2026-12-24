@@ -77,7 +77,7 @@ async function watchTimes(page: Page): Promise<void> {
         const shown = [...document.querySelectorAll<HTMLElement>(selector)].some((el) => { const box = el.getBoundingClientRect(); return el.innerText.trim() && box.bottom > 0 && box.top < innerHeight && box.right > 0 && box.left < innerWidth; });
         if (!shown) return void requestAnimationFrame(seen);
         times[key] = performance.now();
-        if (key === "reportShown") times.sliding = document.getAnimations().some((one) => one instanceof CSSAnimation && one.animationName === "stack-in");
+        if (key === "reportShown") times.sliding = document.getAnimations().some((one) => one instanceof CSSAnimation && one.animationName === "stack-in" && one.playState === "running");
       };
       requestAnimationFrame(seen);
     };
