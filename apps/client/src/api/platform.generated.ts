@@ -1324,6 +1324,7 @@ export interface components {
             date: string;
             /** @enum {string} */
             kind: "attachable_accelerator";
+            /** @description No space around it. */
             name: string;
             /** @description Why the machine has it. */
             reason: string;
@@ -1337,6 +1338,7 @@ export interface components {
             key_name?: string;
             /** @enum {string} */
             kind: "extra_service";
+            /** @description No space around it. */
             name: string;
             /** @description Why the machine has it. */
             reason: string;
@@ -1356,15 +1358,18 @@ export interface components {
             reason: string;
         };
         MachineEntry: {
+            /** @description A user_computer that is not also main_core has no node, so it takes no add-on. */
             add_ons?: components["schemas"]["MachineAddOn"][];
             data?: {
                 id: string;
                 /** @enum {string} */
                 kind: "original" | "rebuildable";
             }[];
+            /** @description One at most for each item. */
             exceptions?: {
                 /** Format: date */
                 date: string;
+                /** @description The id of a baseline item. For an extra_service or attachable_accelerator it is <id>:<name of the add-on>. */
                 item: string;
                 reason: string;
             }[];

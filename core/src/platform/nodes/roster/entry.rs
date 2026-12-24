@@ -7,7 +7,7 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::nodes::{Facts, Os};
+use crate::nodes::{Facts, Os, baseline};
 
 /// The path of the offending field and what is wrong with it.
 pub type Fault = (String, String);
@@ -93,6 +93,18 @@ pub enum AddOn {
     },
 }
 
+impl AddOn {
+    /// What tells it from another of its kind. A machine has at most one of a kind without a name.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::AttachableAccelerator { name, .. } | Self::ExtraService { name, .. } => {
+                Some(name)
+            }
+            Self::OwnerWindow { .. } | Self::UnsteadyLink { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Identity {
@@ -113,6 +125,7 @@ pub struct Identity {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Exception {
+    /// The `id` of a baseline item. For an add-on with a name `<id>:<name>`, because two of them share their ids.
     pub item: String,
     pub reason: String,
     /// `YYYY-MM-DD`.
@@ -199,6 +212,8 @@ pub(super) fn reported_roles(facts: &Facts) -> Vec<Role> {
     }
 }
 
+const INVALID_NAME: &str = "must be 1 to 64 characters with no space around them";
+
 pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.trim() == name && name.chars().count() <= 64 && !name.contains('\0')
 }
@@ -273,10 +288,7 @@ pub(super) fn check(entries: &[Entry]) -> Vec<Fault> {
     for (i, entry) in entries.iter().enumerate() {
         let at = |field: &str| format!("machines[{i}].{field}");
         if !valid_name(&entry.name) {
-            faults.add(
-                at("name"),
-                "must be 1 to 64 characters with no space around them",
-            );
+            faults.add(at("name"), INVALID_NAME);
         } else if !names.insert(entry.name.as_str()) {
             faults.add(at("name"), format!("{} is listed twice", entry.name));
         }
@@ -298,6 +310,20 @@ pub(super) fn check(entries: &[Entry]) -> Vec<Fault> {
         }
         for (j, exception) in entry.exceptions.iter().enumerate() {
             faults.filled(at(&format!("exceptions[{j}].item")), &exception.item);
+            if let Some(valid) = baseline::misnamed(&exception.item, &entry.add_ons) {
+                let fault = if valid.is_empty() {
+                    "is an item of an add-on that this machine does not have".to_owned()
+                } else {
+                    format!("must name one add-on: {}", valid.join(", "))
+                };
+                faults.add(at(&format!("exceptions[{j}].item")), fault);
+            }
+            if entry.exceptions[..j]
+                .iter()
+                .any(|other| other.item == exception.item)
+            {
+                faults.add(at(&format!("exceptions[{j}].item")), "is listed twice");
+            }
             faults.filled(at(&format!("exceptions[{j}].reason")), &exception.reason);
             faults.date(at(&format!("exceptions[{j}].date")), &exception.date);
         }
@@ -371,23 +397,33 @@ fn add_ons(entry: &Entry, at: &impl Fn(&str) -> String, faults: &mut Faults) {
         | AddOn::UnsteadyLink { reason, date }) = add_on;
         faults.filled(field("reason"), reason);
         faults.date(field("date"), date);
-        match add_on {
-            AddOn::OwnerWindow { .. } | AddOn::UnsteadyLink { .. } => {
-                let same = std::mem::discriminant(add_on);
-                if entry.add_ons[..j]
-                    .iter()
-                    .any(|other| std::mem::discriminant(other) == same)
-                {
-                    faults.add(field("kind"), "is listed twice");
-                }
-            }
-            AddOn::AttachableAccelerator { name, .. } => faults.filled(field("name"), name),
-            AddOn::ExtraService { name, key_name, .. } => {
-                faults.filled(field("name"), name);
-                if let Some(key) = key_name {
-                    faults.filled(field("key_name"), key);
-                }
-            }
+        let kind = match add_on {
+            AddOn::OwnerWindow { .. } => "owner_window",
+            AddOn::AttachableAccelerator { .. } => "attachable_accelerator",
+            AddOn::ExtraService { .. } => "extra_service",
+            AddOn::UnsteadyLink { .. } => "unsteady_link",
+        };
+        if entry.has(Role::UserComputer) && !entry.has(Role::MainCore) {
+            let fault = "needs a node, and a user computer that is not also main_core has none";
+            faults.add(field("kind"), format!("{kind} {fault}"));
+        }
+        let name = add_on.name();
+        let twice = entry.add_ons[..j].iter().any(|other| {
+            std::mem::discriminant(other) == std::mem::discriminant(add_on) && other.name() == name
+        });
+        if twice {
+            let path = field(if name.is_some() { "name" } else { "kind" });
+            faults.add(path, "is listed twice");
+        }
+        if name.is_some_and(|name| !valid_name(name)) {
+            faults.add(field("name"), INVALID_NAME);
+        }
+        if let AddOn::ExtraService {
+            key_name: Some(key),
+            ..
+        } = add_on
+        {
+            faults.filled(field("key_name"), key);
         }
     }
 }
@@ -516,6 +552,14 @@ mod tests {
             ),
             (
                 with(
+                    "exceptions",
+                    json!([{"item": "timer", "reason": "kept", "date": "2026-12-01"},
+                           {"item": "timer", "reason": "kept longer", "date": "2026-12-02"}]),
+                ),
+                "machines[0].exceptions[1].item",
+            ),
+            (
+                with(
                     "data",
                     json!([{"id": "a", "kind": "original"}, {"id": "a", "kind": "original"}]),
                 ),
@@ -559,6 +603,82 @@ mod tests {
                 refused.as_object_mut().unwrap().remove(field);
                 assert_eq!(paths(with("add_ons", json!([refused]))), [path.as_str()]);
             }
+        }
+    }
+
+    #[test]
+    fn a_user_computer_without_a_node_takes_no_add_on() {
+        for add_on in [
+            json!({"kind": "owner_window", "reason": "Games", "date": "2026-12-01", "drains": "node"}),
+            json!({"kind": "attachable_accelerator", "reason": "Shared", "date": "2026-12-01", "name": "dock"}),
+            json!({"kind": "unsteady_link", "reason": "Wireless", "date": "2026-12-01"}),
+            json!({"kind": "extra_service", "reason": "A club", "date": "2026-12-01", "name": "bot",
+                   "reservation": {"memory_mib": 1, "cpus": 1}}),
+        ] {
+            let on = |roles: Value| json!([{"name": "desk", "roles": roles, "add_ons": [add_on]}]);
+            let faults = parse(&on(json!(["user_computer"]))).unwrap_err();
+            assert_eq!(faults.len(), 1, "{faults:?}");
+            assert_eq!(faults[0].0, "machines[0].add_ons[0].kind");
+            let kind = add_on["kind"].as_str().unwrap();
+            let why = "needs a node, and a user computer that is not also main_core has none";
+            assert_eq!(faults[0].1, format!("{kind} {why}"));
+            assert!(
+                parse(&on(json!(["user_computer", "main_core"]))).is_ok(),
+                "{add_on}"
+            );
+        }
+    }
+
+    #[test]
+    fn add_ons_of_one_kind_are_told_apart_by_their_names() {
+        let service = |name: &str| {
+            json!({"kind": "extra_service", "reason": "A club", "date": "2026-12-01", "name": name,
+                   "reservation": {"memory_mib": 1, "cpus": 1}})
+        };
+        let link = json!({"kind": "unsteady_link", "reason": "Wireless", "date": "2026-12-01"});
+        assert!(parse(&with("add_ons", json!([service("bot"), service("radio")]))).is_ok());
+        for (twice, field) in [
+            (json!([service("bot"), service("bot")]), "name"),
+            (json!([service("bot"), service("bot ")]), "name"),
+            (json!([link, link]), "kind"),
+        ] {
+            let path = format!("machines[0].add_ons[1].{field}");
+            assert_eq!(paths(with("add_ons", twice)), [path.as_str()]);
+        }
+    }
+
+    #[test]
+    fn an_exception_for_a_named_add_on_says_which_one() {
+        let faults = |add_ons: &[&str], item: &str| {
+            let add_ons: Vec<Value> = add_ons
+                .iter()
+                .map(|name| {
+                    json!({"kind": "extra_service", "reason": "A club", "date": "2026-12-01", "name": name,
+                           "reservation": {"memory_mib": 1, "cpus": 1}})
+                })
+                .collect();
+            let mut machines = with("add_ons", json!(add_ons));
+            machines[0]["exceptions"] =
+                json!([{"item": item, "reason": "Agreed", "date": "2026-12-01"}]);
+            parse(&machines).err().unwrap_or_default()
+        };
+        let path = "machines[0].exceptions[0].item".to_owned();
+        let choose = "must name one add-on: extra-service-key:bot, extra-service-key:radio";
+        for item in ["extra-service-key", "extra-service-key:tv"] {
+            assert_eq!(
+                faults(&["bot", "radio"], item),
+                [(path.clone(), choose.to_owned())],
+                "{item}"
+            );
+        }
+        let none = "is an item of an add-on that this machine does not have";
+        assert_eq!(
+            faults(&[], "extra-service-key:bot"),
+            [(path, none.to_owned())]
+        );
+        // The last is a service that no baseline lists.
+        for item in ["extra-service-key:radio", "host-toolchains", "thermal-log"] {
+            assert!(faults(&["bot", "radio"], item).is_empty(), "{item}");
         }
     }
 
