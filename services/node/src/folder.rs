@@ -1001,6 +1001,18 @@ async fn sealed(node: &Path, work: &Path, repo: &str, log: &File) -> Result<Seal
 /// leaves submodules out here, and each gets a seal of its own. One that cannot be sealed counts as not clean. So does a
 /// look that git could not finish: it then only prints a warning, leaves files out of its answer and still exits with 0.
 async fn clean(node: &Path, work: &Path, seal: Seal, log: &File) -> Result<bool, SetUp> {
+    let why = unsaved(node, work, seal).await?;
+    if let Some(why) = &why {
+        note(
+            log,
+            format_args!("the checkout counts as having unsaved work: {why}"),
+        );
+    }
+    Ok(why.is_none())
+}
+
+/// Why the checkout does not count as clean, or nothing when it does.
+async fn unsaved(node: &Path, work: &Path, seal: Seal) -> Result<Option<String>, SetUp> {
     let (root, top) = (Dir::open(work, "")?, fs::canonicalize(work)?);
     let mut left = vec![(PathBuf::new(), seal)];
     while let Some((at, seal)) = left.pop() {
@@ -1018,13 +1030,19 @@ async fn clean(node: &Path, work: &Path, seal: Seal, log: &File) -> Result<bool,
             .await
             .is_none()
         {
-            return Ok(false);
+            return Ok(Some(format!(
+                "git could not read the commit of {:?}",
+                top.join(&at)
+            )));
         }
         let commit = git_bytes(&mut from_commit(&list)).await;
         let index = git_bytes(command(&seal).args(list)).await;
         let marks = git_bytes(command(&seal).args(["ls-files", "-v", "-z"])).await;
         let (Some(commit), Some(index), Some(marks)) = (commit, index, marks) else {
-            return Ok(false);
+            return Ok(Some(format!(
+                "git could not read the index of {:?}",
+                top.join(&at)
+            )));
         };
         let status = from_commit(&[
             "status",
@@ -1034,60 +1052,75 @@ async fn clean(node: &Path, work: &Path, seal: Seal, log: &File) -> Result<bool,
             "--untracked-files=normal",
             "--ignore-submodules=all",
         ])
+        .env("LC_ALL", "C")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn();
         let status = wait_git_output(status).await?;
-        if !status.status.success() || !status.stderr.is_empty() {
-            let why = String::from_utf8_lossy(&status.stderr);
-            let why = why.lines().next().unwrap_or("git status failed");
-            note(
-                log,
-                format_args!("the look for unsaved work was not complete: {why:?}"),
-            );
-            return Ok(false);
+        let warnings = String::from_utf8_lossy(&status.stderr);
+        if let Some(why) = warnings.lines().find(|line| !harmless(line)) {
+            return Ok(Some(format!("the look was not complete: {why:?}")));
+        }
+        if !status.status.success() {
+            return Ok(Some("git status failed".to_owned()));
         }
         if index != commit {
-            note(
-                log,
-                "the checkout has staged changes that are not in its commit",
-            );
-            return Ok(false);
+            return Ok(Some(format!("staged changes in {:?}", top.join(&at))));
         }
-        if !only_left_out(&top.join(&at), &status.stdout, &marks) {
-            let first = status.stdout.split(|byte| *byte == 0).next();
-            let first = String::from_utf8_lossy(first.unwrap_or_default());
-            note(
-                log,
-                format_args!("the checkout differs from its commit, first at {first:?}"),
-            );
-            return Ok(false);
+        if let Some(path) = first_change(&top.join(&at), &status.stdout, &marks) {
+            return Ok(Some(format!(
+                "{:?} differs from the commit",
+                at.join(OsStr::from_bytes(path))
+            )));
         }
         let parts = submodules(&index);
         for (path, commit) in parts {
             let at = at.join(path);
             let Some(folder) = root.below(&at)? else {
-                return Ok(false);
+                return Ok(Some(format!("no folder for the submodule {at:?}")));
             };
             if folder.names()?.is_empty() {
                 continue;
             }
             let Some(from) = submodule_git(&root, &at, &folder)? else {
-                return Ok(false);
+                return Ok(Some(format!(
+                    "the git folder of the submodule {at:?} cannot be used"
+                )));
             };
             let part = Seal::of_git(node, Some(&from))?;
             if seal::sha(&part.git_dir(), "HEAD").as_ref() != Some(&commit) {
-                return Ok(false);
+                return Ok(Some(format!("the submodule {at:?} is at another commit")));
             }
             left.push((at, part));
         }
     }
-    Ok(true)
+    Ok(None)
 }
 
-/// Whether `status` (`git status --porcelain -z`) names only files that are gone and that a sparse checkout leaves out by
-/// `marks` (`git ls-files -v -z`). A file that is there is never excused by a mark.
-fn only_left_out(work: &Path, status: &[u8], marks: &[u8]) -> bool {
+/// Whether git prints this line although it looked at everything: about an attribute or ignore file it does not follow
+/// or understand. Any other line means that something may be missing from the answer. The lines are compared whole or by
+/// their end, because a line about a file that could not be read can begin with that file's name.
+fn harmless(line: &str) -> bool {
+    let in_attributes = || {
+        line.rsplit_once(':').is_some_and(|(file, at)| {
+            file.ends_with(".gitattributes")
+                && !at.is_empty()
+                && at.bytes().all(|b| b.is_ascii_digit())
+        })
+    };
+    matches!(
+        line,
+        "warning: unable to access '.gitignore': Too many levels of symbolic links"
+            | "warning: unable to access '.gitattributes': Too many levels of symbolic links"
+            | "warning: Negative patterns are ignored in git attributes"
+            | r"Use '\!' for literal leading exclamation."
+    ) || ((line.contains(" is not a valid attribute name: ") || line.contains(" not allowed: "))
+        && in_attributes())
+}
+
+/// The first path in `status` (`git status --porcelain -z`) that is not merely gone because a sparse checkout leaves it
+/// out by `marks` (`git ls-files -v -z`). A file that is there is never excused by a mark.
+fn first_change<'a>(work: &Path, status: &'a [u8], marks: &[u8]) -> Option<&'a [u8]> {
     let left_out: BTreeSet<&[u8]> = marks
         .split(|byte| *byte == 0)
         .filter_map(|line| line.strip_prefix(b"S ").or(line.strip_prefix(b"s ")))
@@ -1095,10 +1128,12 @@ fn only_left_out(work: &Path, status: &[u8], marks: &[u8]) -> bool {
     status
         .split(|byte| *byte == 0)
         .filter(|line| !line.is_empty())
-        .all(|line| {
-            line.strip_prefix(b" D ")
+        .find(|line| {
+            !line
+                .strip_prefix(b" D ")
                 .is_some_and(|path| left_out.contains(path) && absent(work, path))
         })
+        .map(|line| line.get(3..).unwrap_or(line))
 }
 
 /// Whether nothing stands at `path` below `work`. Git also calls a file gone when a link or a file is in the place of a
@@ -1814,7 +1849,7 @@ exec "$REAL_GIT" "$@"
             write(&origin.join("d/a.md"), "one\n");
             match text {
                 Some(text) => write(&origin.join(file), text),
-                None => std::os::unix::fs::symlink("d/a.md", origin.join(file)).unwrap(),
+                None => symlink("d/a.md", origin.join(file)).unwrap(),
             }
             git_at(&origin, &["init", "-q", "-b", "main"]);
             git_at(&origin, &["add", "."]);
