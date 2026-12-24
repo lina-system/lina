@@ -182,6 +182,29 @@ test("each ordinary chat and goal reopens at its own reading place with its own 
   await expect(main.locator(".mine").last()).toBeInViewport({ ratio: 1 });
 });
 
+test("a monitor's page opens from its agent's chat and Back returns to the same place", async ({ page }) => {
+  const main = page.locator("#app main"), card = page.locator("#app .monitorCard");
+  const field = page.locator("#app #send").getByRole("textbox");
+  await page.goto(origin + "#talk/4");
+  for (let i = 1; i <= 18; i++) {
+    await field.fill("설문 질문 " + i);
+    await button(page, "보내기").click();
+  }
+  await main.evaluate((el) => (el.scrollTop = el.scrollHeight - el.clientHeight - 160));
+  const top = () => main.locator(".mine").last().evaluate((el) => el.getBoundingClientRect().top);
+  const before = await top();
+  // A plain click would scroll the card into view first and move the place.
+  await card.dispatchEvent("click");
+  await expect(page).toHaveURL(origin + "#talk/4/monitor");
+  await expect(page.locator(".layer")).toHaveCount(0);
+  await expect(main.getByRole("heading", { name: "설문 응답 수" })).toBeInViewport();
+  await page.goBack();
+  await expect(page).toHaveURL(origin + "#talk/4");
+  await expect(page.locator(".layer")).toHaveCount(0);
+  await expect(main.locator(".mine").last()).toHaveText("설문 질문 18");
+  expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(1);
+});
+
 test("desktop keeps the goal list through agent switches; only the menu fold hides it", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop navigation");
   await page.goto(origin + "#goal/1");

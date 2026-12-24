@@ -14,12 +14,12 @@ function composerKey(route = current) {
     ? 'run:' + route.sub
     : 'agent:' + (route?.page === 'talk' ? route.id : agent)
 }
-// Names the conversation a route shows: an agent's chat, a run or a goal. Their pickers show none.
+// Names the conversation a route shows: an agent's chat, a run or a goal. Their pickers and a monitor's page show none.
 function conversationKey(route = current) {
   // A desktop draws the last chat for a phone's home.
   if (!mobile.matches && ['menu', 'home'].includes(route.page)) route = parse('home')
   if (route.page === 'goal') return 'goal:' + route.id
-  if (route.page !== 'talk' || route.pick || ['assign', 'attach'].includes(route.sub)) return null
+  if (route.page !== 'talk' || route.pick || (route.sub && !/^\d+$/.test(route.sub))) return null
   return composerKey(route)
 }
 // Every conversation keeps one reading place, whichever visit shows it: the first visible block and its offset.
