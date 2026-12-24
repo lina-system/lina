@@ -853,7 +853,10 @@ async fn a_shell_check_on_a_node_opens_no_goal_a_person_or_a_model_sees() {
     let carrier =
         "SELECT 'goal:' || goal_id FROM goals.duty_checks WHERE goal_id IS NOT NULL LIMIT 1";
     let carrier: String = q1(&s, carrier, &[]).await;
+    let run = "SELECT 'run:' || run_id FROM goals.runs WHERE cause LIKE 'timeout%'";
+    let run: String = q1(&s, run, &[]).await;
     let m = keyed(vec![
+        ("app", call("recorded_failure", json!({}))),
         ("app", call("search", json!({"query": "nightly check"}))),
         (
             "app",
@@ -863,15 +866,18 @@ async fn a_shell_check_on_a_node_opens_no_goal_a_person_or_a_model_sees() {
             ),
         ),
         ("app", call("open", json!({"ref": carrier}))),
+        ("app", call("recorded_failure", json!({"ref": run}))),
         ("app", text("Nothing there.")),
     ]);
     let core = owner_core(&db, &m, "duty-shell", false);
     talk(&core, "What do you know about it?").await;
     let requests = asked(&m, "app");
     let results = tool_results(requests.last().unwrap());
-    let hits = results[0]["hits"].as_array().unwrap();
+    assert_eq!(results[0]["records"], json!([]), "{}", results[0]);
+    let hits = results[1]["hits"].as_array().unwrap();
     assert!(hits.iter().all(|hit| hit["kind"] != "goal"), "{hits:?}");
-    for opened in &results[1..] {
+    assert_eq!(results.len(), 5);
+    for opened in &results[2..] {
         assert!(opened.to_string().contains("is not readable"), "{opened}");
     }
 }
