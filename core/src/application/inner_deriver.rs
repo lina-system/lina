@@ -403,40 +403,8 @@ pub async fn enqueue_new_owner_messages(
                 cursor,
                 ..ScanOutcome::default()
             };
-            let mut hold_cursor = false;
-            loop {
-                let candidates =
-                    records::eligible_owner_messages_after(tx, scan_after, page_limit).await?;
-                let fetched = candidates.len();
-                if fetched == 0 {
-                    break;
-                }
-                for msg in candidates {
-                    scan_after = scan_after.max(msg.message_id);
-                    if msg.turn_state != "complete" {
-                        // Hold the watermark behind any queued/running turn so it is appraised once it completes.
-                        hold_cursor = true;
-                        continue;
-                    }
-                    outcome.scanned += 1;
-                    if !hold_cursor {
-                        cursor = cursor.max(msg.message_id);
-                    }
-                    let is_routine = scheduler::is_routine_turn(tx, msg.turn_id).await?;
-                    if DateTime::<Utc>::from(msg.occurred_at) < active_since
-                        || is_routine
-                        || msg.has_protected_sibling
-                        || is_excluded_native(&msg.native)
-                    {
-                        outcome.skipped_ineligible += 1;
-                        continue;
-                    }
-                    enqueue_candidate(tx, person_id, msg, now, config, &mut outcome).await?;
-                }
-                if fetched < page_limit as usize {
-                    break;
-                }
-            }
+            // Edited messages lie at or below the cursor and new ones above it. Taking them in this order locks every
+            // message in ascending order, as `0380_world_switch.sql` asks of a writer of several.
             if prev_cursor > 0 {
                 let mut rescan_after = 0i64;
                 loop {
@@ -489,6 +457,40 @@ pub async fn enqueue_new_owner_messages(
                     if fetched < page_limit as usize {
                         break;
                     }
+                }
+            }
+            let mut hold_cursor = false;
+            loop {
+                let candidates =
+                    records::eligible_owner_messages_after(tx, scan_after, page_limit).await?;
+                let fetched = candidates.len();
+                if fetched == 0 {
+                    break;
+                }
+                for msg in candidates {
+                    scan_after = scan_after.max(msg.message_id);
+                    if msg.turn_state != "complete" {
+                        // Hold the watermark behind any queued/running turn so it is appraised once it completes.
+                        hold_cursor = true;
+                        continue;
+                    }
+                    outcome.scanned += 1;
+                    if !hold_cursor {
+                        cursor = cursor.max(msg.message_id);
+                    }
+                    let is_routine = scheduler::is_routine_turn(tx, msg.turn_id).await?;
+                    if DateTime::<Utc>::from(msg.occurred_at) < active_since
+                        || is_routine
+                        || msg.has_protected_sibling
+                        || is_excluded_native(&msg.native)
+                    {
+                        outcome.skipped_ineligible += 1;
+                        continue;
+                    }
+                    enqueue_candidate(tx, person_id, msg, now, config, &mut outcome).await?;
+                }
+                if fetched < page_limit as usize {
+                    break;
                 }
             }
             if cursor > outcome.cursor {

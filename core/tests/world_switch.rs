@@ -1457,3 +1457,58 @@ async fn a_batch_forget_and_a_writer_that_cites_its_messages_do_not_deadlock() {
     let forgot = forgot.expect("the batch is forgotten").forgotten;
     assert_eq!(forgot, ["msg:m-1", "msg:m-2"]);
 }
+
+/// A scan reads an edited message behind its cursor and a new one after it, and a batch forget locks both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scan_with_an_edited_message_and_a_batch_forget_do_not_deadlock() {
+    let mut world = World::new("world_switch_batch_scan").await;
+    switch(&world.own, true).await;
+    world.person_writes().await;
+    assert_eq!(world.scan().await.enqueued, 1);
+    let edit = "UPDATE talk.messages SET content = 'Thank you, edited.' WHERE uid = 'm-1'";
+    world.own.execute(edit, &[]).await.unwrap();
+    let rescan = "SELECT count(*) FROM memory.inner_deriver_jobs WHERE needs_rescan";
+    assert_eq!(count(&world.own, rescan).await, 1);
+    world.person_writes().await;
+    let words = "Forget msg:m-1 and msg:m-2";
+    let order = seed_turn(&world.own, "alpha", Some(world.conversation), words, None).await;
+    let running = "UPDATE talk.turns SET state = 'running' WHERE turn_id = $1";
+    world.own.execute(running, &[&order.id]).await.unwrap();
+    let both = ["m-1", "m-2"].map(|uid| TargetRef::Message(uid.to_owned()));
+
+    let holder = owner(&world._db).await;
+    let hold = "BEGIN; SELECT FROM talk.messages WHERE uid = 'm-2' FOR UPDATE";
+    holder.batch_execute(hold).await.unwrap();
+    let (go, start) = oneshot::channel();
+    let batch = async {
+        start.await.unwrap();
+        forget::run(
+            &world.store,
+            None,
+            &world.alpha,
+            order.id,
+            &both,
+            Scope::Item,
+        )
+        .await
+    };
+    let person = async {
+        blocked(&world.own, 1).await;
+        go.send(()).unwrap();
+        blocked(&world.own, 2).await;
+        holder.batch_execute("COMMIT").await.unwrap();
+    };
+    let ends = async { tokio::join!(world.scan(), batch, person) };
+    let (scanned, forgot, ()) = tokio::time::timeout(WAIT, ends).await.expect("both end");
+    let forgot = forgot.expect("the batch is forgotten").forgotten;
+    assert_eq!(forgot, ["msg:m-1", "msg:m-2"]);
+    // The edited message and the new one, and not the order itself, whose turn still runs.
+    let last = "SELECT message_id FROM talk.messages WHERE uid = 'm-2'";
+    let expected = ScanOutcome {
+        cursor: count(&world.own, last).await,
+        scanned: 2,
+        enqueued: 2,
+        ..ScanOutcome::default()
+    };
+    assert_eq!(scanned, expected);
+}
