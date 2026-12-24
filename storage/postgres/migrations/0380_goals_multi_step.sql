@@ -286,12 +286,24 @@ BEGIN
         ) AS rule (rank, holds, kind, why) WHERE rule.holds ORDER BY rule.rank LIMIT 1) held;
 END $$;
 
--- What the plan says now against giving out a run of the step that is already queued. The run keeps the inputs it was
--- queued with, so a replacement still on its way, a later output and a corrected input do not hold it.
+-- What stands now against giving out a run of the step that is already queued: what the plan says, and as `person` an
+-- open to-do the step waits on and a vault item the person's words do not allow, by the last verdict. The run keeps the
+-- inputs it was queued with, so a replacement still on its way, a later output and a corrected input do not hold it.
 CREATE FUNCTION goals.run_blocks(step uuid) RETURNS TABLE (after_n integer, kind text, why text)
 LANGUAGE sql STABLE AS $$
     SELECT b.after_n, b.kind, b.why FROM goals.step_blocks(step) b
     WHERE b.kind IN ('removed', 'kind_changed', 'act_unknown', 'act_again')
+    UNION ALL
+    SELECT NULL, 'person', format('it waits for the answer to "%s"', w.what)
+    FROM goals.tasks t JOIN goals.todos w ON w.todo_id = ANY (t.held_by) WHERE t.task_id = step AND w.state = 'open'
+    UNION ALL
+    SELECT NULL, 'person', format('the vault item "%s" is %s', v.item, v.grounds ->> 'why')
+    FROM (SELECT DISTINCT ON (s ->> 'item') s ->> 'item' AS item, d.data -> 'secret_grounds' AS grounds
+          FROM goals.tasks t CROSS JOIN LATERAL jsonb_array_elements(t.secrets) s
+          JOIN goals.decisions d ON d.goal_id = t.goal_id AND d.data #>> '{secret_grounds,task}' = t.n::text
+              AND d.data #>> '{secret_grounds,item}' = s ->> 'item'
+          WHERE t.task_id = step ORDER BY s ->> 'item', d.decision_id DESC) v
+    WHERE v.grounds ->> 'verdict' = 'held'
 $$;
 
 -- Whether the step starts now: planned, for a run to do, never run, nothing asked about it and nothing in the plan
@@ -342,14 +354,14 @@ WITH ceiling AS (
     SELECT count(*) AS n FROM goals.todos
     WHERE state = 'open' AND judgement AND coalesce(once_key, '') !~ '^decision:[1-9][0-9]*$'
 ), held AS (
-    -- A planned step the plan keeps from starting, or whose queued run it keeps from being given out, and a removed one
-    -- that work had started with and nothing replaced or the person withdrew. The goal's session moves on from each,
+    -- A planned step the plan keeps from starting, or whose queued run is not given out, and a removed one that work
+    -- had started with and nothing replaced or the person withdrew. The goal's session moves on from each,
     -- except where only the person or a receipt can tell; the goal itself never waits for a removed one.
     -- A skipped step stays listed on a finished goal, which it did not keep open.
     SELECT t.goal_id, t.n, t.title,
            coalesce(max(b.why) FILTER (WHERE b.kind = 'skipped'), string_agg(b.why, '; ' ORDER BY b.after_n NULLS FIRST, b.kind DESC)) AS why,
            CASE WHEN bool_or(b.kind = 'skipped') THEN 'skipped' ELSE 'held' END AS kind,
-           t.state = 'dropped' OR bool_or(b.kind = 'skipped') OR NOT bool_or(b.kind = 'act_unknown') AS for_agent,
+           t.state = 'dropped' OR bool_or(b.kind = 'skipped') OR NOT bool_or(b.kind IN ('act_unknown', 'person')) AS for_agent,
            t.state = 'dropped' AS removed
     FROM goals.goals g JOIN goals.tasks t USING (goal_id)
     LEFT JOIN LATERAL (SELECT r.state FROM goals.runs r WHERE r.task_id = t.task_id

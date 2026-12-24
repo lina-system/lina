@@ -3588,6 +3588,55 @@ async fn a_queued_run_whose_item_is_archived_is_not_given_out_until_the_person_n
     assert_eq!(env.poll().await["run"], json!(run.0));
 }
 
+/// lina#675: a queued run that waits for the person takes none of the goal's three places, and the card says for what.
+#[tokio::test]
+async fn queued_runs_that_wait_for_the_person_take_no_place_from_an_independent_task() {
+    let (db, s) = store("grounds_places").await;
+    let tasks = [
+        new_task("Sign in", None, vec![mail_pw()]),
+        new_task("Read the inbox", None, vec![mail_pw()]),
+        new_task("Order chairs", None, vec![]),
+        new_task("List the vendors", None, vec![]),
+    ];
+    let (goal, conv, ids) = open_goal(&s, "Order chairs", "do it", &tasks).await;
+    person_said(&s, goal, "Sign in with the mail account.").await;
+    for task in &ids[..3] {
+        assert!(queued_now(&s, *task).await.is_some());
+    }
+    archived_in_lina(&s, conv).await;
+    let todo = insert_todo(&s, new_todo(Some(goal), None, "Which chairs?", &[])).await;
+    let hold = "UPDATE goals.tasks SET held_by = ARRAY[$2::uuid] WHERE task_id = $1";
+    shared(&s, async |tx| {
+        Ok(tx.execute(hold, &[&ids[2].0, &todo.0]).await?)
+    })
+    .await;
+
+    let v = vault(&[("mail", &[("password", MAIL_PW)])]).await;
+    let later = (0..3).map(|_| ("goal", text("The person must name the account again.")));
+    let m = Magpie::keyed(session, later.collect());
+    let _core = serve_core("grounds_places", &db, &m, Some(v), true).await;
+    until("the held runs keep the independent task out", async || {
+        runs(&s, ids[3]).await == 1
+    })
+    .await;
+    let waits: Value = one_id(
+        &s,
+        "SELECT waits FROM goals.goal_stand WHERE goal_id = $1",
+        goal.0,
+    )
+    .await;
+    let item = format!("the vault item \"mail\" is {}", secrets::WITHDRAWN);
+    let answer = "it waits for the answer to \"Which chairs?\"";
+    let held: Vec<_> = [
+        ("Sign in", item.as_str()),
+        ("Read the inbox", &item),
+        ("Order chairs", answer),
+    ]
+    .map(|(task, why)| json!({"kind": "held", "task": task, "why": why}))
+    .into();
+    assert_eq!(waits.as_array().unwrap()[..3], held, "{waits}");
+}
+
 #[tokio::test]
 async fn words_that_hold_the_item_only_inside_another_word_are_no_ground() {
     let fields: &[(&str, &str)] = &[("password", MAIL_PW)];

@@ -746,7 +746,12 @@ async fn lost_access_holds_the_queued_runs_that_need_it_until_the_failed_step_en
     let retried = g.claim(retry.expect("the retry is queued")).await;
     ok! { g.nothing_to_claim().await, "the retry has not ended" };
     g.prove(&retried, 1, None).await;
-    eq! { g.card_held().await, removed };
+    // The access is back. The item was named without the person's words, which the claim found, so that run still waits.
+    let mut held = removed;
+    let words = lina_core::permissions::secrets::NO_WORDS;
+    let why = format!("the vault item \"mail\" is {words}");
+    held.insert("Same item".into(), why);
+    eq! { g.card_held().await, held };
     g.claim(same_tool).await;
 }
 

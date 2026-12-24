@@ -46,7 +46,8 @@ const KEEP_INPUTS: &str = concat!(
     takes_files!()
 );
 const BLOCKED: &str = "SELECT string_agg(why, '; ' ORDER BY after_n NULLS FIRST, kind DESC) FROM goals.step_blocks($1, $2)";
-const RUN_HELD: &str = "SELECT 1 FROM goals.run_blocks($1) LIMIT 1";
+/// What waits for the person is not asked here: the claim asks for their words themselves, not for the last verdict.
+const RUN_HELD: &str = "SELECT 1 FROM goals.run_blocks($1) WHERE kind <> 'person' LIMIT 1";
 const CURRENT: &str = "SELECT c.task_id, c.n, c.title,
         (SELECT string_agg(b.why, '; ' ORDER BY b.kind DESC) FROM goals.step_blocks(c.task_id, true) b WHERE b.after_n IS NULL)
     FROM goals.tasks t JOIN goals.tasks c ON c.task_id = goals.step_current(t.goal_id, t.n)
