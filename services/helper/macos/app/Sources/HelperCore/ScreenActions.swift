@@ -120,7 +120,11 @@ final class ScreenActions: Sendable {
                 }
                 let remaining = limit - (sample.now - start)
                 guard settle != nil || remaining <= 0 else { deps.sleep(min(Self.poll, remaining)); continue }
-                let front = locked ? nil : try deps.front(context)
+                let front: (app: RunningApp, window: ScreenWindow?)?
+                do { front = locked ? nil : try deps.front(context) }
+                // As on a locked screen: the facts do not tell which excluded app is in front. An error would come back at
+                // once on every request, because the settle would stay unreported.
+                catch let error as HelperError where error.code == .notAllowed { front = nil }
                 try context.checkDeadline()
                 if !context.abandoned() { settles.withLock { $0.reported = max($0.reported, count) } }
                 return ["settle": settle.map(JSONValue.string) ?? .null,

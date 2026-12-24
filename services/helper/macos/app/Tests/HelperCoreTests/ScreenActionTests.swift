@@ -178,7 +178,7 @@ final class ScreenActionTests: XCTestCase {
         let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
         f.onPicture = { started.signal(); release.wait(); throw HelperError(.timeout, "released") }
         // It hangs before the capture, so the test takes no picture.
-        let screenshot = ScreenshotAction.make(outbox: Outbox(home: NSTemporaryDirectory())) { started.signal(); release.wait(); return [:] }
+        let screenshot = ScreenshotAction.make(outbox: Outbox(home: NSTemporaryDirectory()), apps: .system) { started.signal(); release.wait(); return [:] }
         let policy = parsePolicy(#"{"actions":{"screen.text":{},"screenshot":{}}}"#)
         for request in [Request(action: "screen.text", args: f.approved), Request(action: "screenshot")] {
             let dispatcher = ActionDispatcher(actions: ["screen.text": f.actions.text, "screenshot": screenshot, "status": Action { _ in [:] }])
@@ -491,6 +491,31 @@ final class ScreenActionTests: XCTestCase {
         }))
         let read = try window.snapshot()["title"]?.string
         XCTAssertEqual(Browser.isPrivate(bundleID: "com.google.Chrome", title: read, address: nil, opensWebLinks: true), true)
+    }
+
+    func testAnExcludedAppInFrontIsNeitherReadNorNamed() throws {
+        let f = ScreenFixture()
+        _ = try f.next()
+        f.windowID = 8; f.frontError = HelperError(.notAllowed, "excluded")
+        let facts = try f.next()
+        XCTAssertEqual(facts["settle"], .string("window"))
+        XCTAssertEqual(facts["app"], .null)
+        XCTAssertEqual(facts["window"], .null)
+        XCTAssertEqual(facts["locked"], .bool(false))
+        XCTAssertEqual(try f.next()["settle"], .null, "the settle counts as reported")
+        assertHelperError(.notAllowed) { _ = try f.outline() }
+        assertHelperError(.notAllowed) { _ = try f.text() }
+        XCTAssertEqual(f.pictures, [])
+    }
+
+    func testTheAppInFrontIsCheckedBeforeItsWindowIsRead() async {
+        for bundleID in ["com.1password.1password", nil] as [String?] {
+            let apps = AppLookup(bundleID: { _ in bundleID }, windowOwner: { _ in nil }, frontmost: { 601 })
+            let system = ScreenDependencies.system(apps: apps, probe: { [:] })
+            // Off the main thread, as in the helper: the lookup waits for the main queue.
+            let result = await Task.detached { Result { _ = try system.front(testContext()) } }.value
+            assertHelperError(.notAllowed) { try result.get() }
+        }
     }
 
     func testScreenActionsNeedAnExplicitGrant() {

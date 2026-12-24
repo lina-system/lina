@@ -288,9 +288,9 @@ async function runJq(
 	throwIfAborted(signal);
 
 	const stderrPath = path.join(os.tmpdir(), `omp-jq-${crypto.randomUUID()}.err`);
-	// `--` keeps filters such as `-.price` positional, even where jq would
-	// read them as options.
-	const command = `jq ${flags.join(" ")} -- ${quotePosixArgument(query)} ${quotePosixArgument(filePath)} 2>${quotePosixArgument(stderrPath)}`;
+	// `--no-modules`: a filter reads this file only, not one it imports. `--` keeps filters such as `-.price`
+	// positional, even where jq would read them as options.
+	const command = `jq --no-modules ${flags.join(" ")} -- ${quotePosixArgument(query)} ${quotePosixArgument(filePath)} 2>${quotePosixArgument(stderrPath)}`;
 
 	let output = "";
 	let lines = 0;

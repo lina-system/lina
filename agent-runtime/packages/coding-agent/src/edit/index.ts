@@ -43,7 +43,15 @@ import { isRemoteTextWritable, remoteMirrorPath, remoteMirrorUrl, writeRemoteMir
 import type { ToolSession } from "../tools";
 import { type EditMode } from "../tools/details/edit";
 import { earlierCalls, type FileTouchingTool, fileWriteOrder, touchesArtifactsDir } from "../tools/earlier-calls";
-import { approvalTargetKey } from "../tools/approval-targets";
+import { approvalTargetKeys } from "../tools/approval-targets";
+import {
+	assertOpenedJudged,
+	assertRemovedJudged,
+	assertTargetsJudged,
+	judgedCall,
+	type JudgedCall,
+} from "../tools/judged-targets";
+import { cfgReadRecoverMissingPath } from "../tools/settings";
 import { strictestApproval, truncateForPrompt } from "../tools/approval";
 import {
 	deleteFileWithFallback,
@@ -386,6 +394,8 @@ interface OpenEditSession {
 	applying: boolean;
 	/** Remote mirrors this call fetched, by mirror path: the canonical URL and the checksum its write must match. */
 	fetched: Map<string, { url: string; checksum: string }>;
+	/** Files the call's internal URLs stand for: the URLs were judged, not these paths. */
+	located: Set<string>;
 	/** Remote URLs whose previews were deferred: no mirror existed before the call ran. */
 	deferred: Set<string>;
 }
@@ -596,11 +606,7 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 	 * plus move/rename destinations, mirroring {@link approval}.
 	 */
 	readonly approvalCacheTargets = (args: unknown): readonly string[] | undefined => {
-		const keys: string[] = [];
-		for (const target of this.#writtenTargets(args)) {
-			const key = approvalTargetKey(this.session.cwd, target);
-			if (key !== undefined) keys.push(key);
-		}
+		const keys = this.#writtenTargets(args).flatMap(target => approvalTargetKeys(this.session.cwd, target));
 		return keys.length > 0 ? keys : undefined;
 	};
 
@@ -614,7 +620,8 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 		const { paths, fileOps } = this.#inspect(args);
 		const targets = [...paths];
 		for (const op of fileOps) if (op.kind === "move" && op.to !== undefined) targets.push(op.to);
-		return targets;
+		// The native editor takes a pasted `[path#TAG]` header for its path.
+		return targets.map(unwrapHashlineHeaderPath);
 	}
 
 	matcherDigest(args: unknown): string | undefined {
@@ -712,12 +719,14 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 		_onUpdate?: AgentToolUpdateCallback<EditToolDetails, TInput>,
 		context?: AgentToolContext,
 	): Promise<AgentToolResult<EditToolDetails, TInput>> {
+		const judged = judgedCall(this.session, toolCallId);
 		// After the batch's earlier commands and its earlier calls on these files (or on files they cannot name);
 		// edits to other files run alongside. The batch's last edit/write waits for all the others first: its LSP
 		// flush covers their files.
 		const touched = this.touchedFiles(params);
 		const earlier = earlierCalls(context, signal, fileWriteOrder(touched, context?.toolCall));
 		if (earlier) await earlier;
+		assertTargetsJudged(judged);
 		const artifactsDir = this.session.getArtifactsDir?.() ?? null;
 		const artifacts = this.session.getArtifactManager?.() ?? null;
 		const touchesSession = artifacts !== null && touchesArtifactsDir(touched, artifactsDir);
@@ -728,16 +737,17 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 					input: params.input,
 					signal,
 					apply: (path, edits, rawSnapshot) =>
-						this.#execute(toolCallId, { path, edits }, signal, context, rawSnapshot),
+						this.#execute(toolCallId, judged, { path, edits }, signal, context, rawSnapshot),
 				});
 			}
-			return this.#execute(toolCallId, params, signal, context);
+			return this.#execute(toolCallId, judged, params, signal, context);
 		};
 		return touchesSession ? artifacts.withWrite(run) : run();
 	}
 
 	async #execute(
 		toolCallId: string,
+		judged: JudgedCall | undefined,
 		params: EditParams,
 		signal?: AbortSignal,
 		context?: AgentToolContext,
@@ -771,23 +781,26 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 		const checkoutNotices = new Map<string, string>();
 		let outcome;
 		try {
-			outcome = await editSession.apply({ lspBatchId: undefined, lspFlush: false }, async (_error, request) => {
-				if (rawSnapshot !== undefined && (await Bun.file(request.path).text()) !== rawSnapshot) {
-					throw new ToolError("The file changed while the edit was being prepared; re-read and retry.", {
+			outcome = await editSession.apply(
+				{ lspBatchId: undefined, lspFlush: false, judged: judged && [...judged.targets] },
+				async (_error, request) => {
+					if (rawSnapshot !== undefined && (await Bun.file(request.path).text()) !== rawSnapshot) {
+						throw new ToolError("The file changed while the edit was being prepared; re-read and retry.", {
+							path: request.path,
+						});
+					}
+					const response = await this.#write(judged, request, current, signal);
+					const notice = resolveCheckoutNotice?.({
 						path: request.path,
+						moveTo: request.moveTo,
+						followSymlinks: request.op !== "delete",
 					});
-				}
-				const response = await this.#write(request, current, signal);
-				const notice = resolveCheckoutNotice?.({
-					path: request.path,
-					moveTo: request.moveTo,
-					followSymlinks: request.op !== "delete",
-				});
-				if (notice !== undefined) {
-					checkoutNotices.set(mutationKey(request.path, request.moveTo), notice);
-				}
-				return response;
-			});
+					if (notice !== undefined) {
+						checkoutNotices.set(mutationKey(request.path, request.moveTo), notice);
+					}
+					return response;
+				},
+			);
 		} finally {
 			editSession.close();
 			if (this.#sessions.get(toolCallId) === open) this.#sessions.delete(toolCallId);
@@ -903,6 +916,7 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 			argsVersion: 0,
 			applying: false,
 			fetched: new Map(),
+			located: new Set(),
 			deferred: new Set(),
 		};
 		const native = new EditSession(
@@ -932,6 +946,7 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 			urlAliasSchemes,
 			planWritableRoots: router.sandboxRoots(context),
 			homeDir: os.homedir(),
+			recoverMissing: cfgReadRecoverMissingPath.get(this.session.settings),
 			rawInput,
 		};
 	}
@@ -958,6 +973,7 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 				return { error: `${url} ${reason}`, planWritable: false };
 			}
 			const located = await router.locate(target, context, { create: true });
+			if (located) call.located.add(located);
 			return { path: located ?? undefined, planWritable: spec.write?.scope === "sandbox" };
 		} catch (error) {
 			return { error: error instanceof Error ? error.message : String(error), planWritable: false };
@@ -1163,7 +1179,12 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 		return { written: request.content };
 	}
 
-	async #write(request: EditWriteRequest, call: EditCall, signal?: AbortSignal): Promise<EditWriteResponse> {
+	async #write(
+		judged: JudgedCall | undefined,
+		request: EditWriteRequest,
+		call: EditCall,
+		signal?: AbortSignal,
+	): Promise<EditWriteResponse> {
 		const fetched = call.fetched.get(request.path);
 		if (fetched) return this.#writeRemote(fetched, request, signal);
 		const unfetched = remoteMirrorUrl(request.path);
@@ -1172,6 +1193,10 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 				path: request.path,
 			});
 		}
+		for (const file of [request.path, request.moveTo]) {
+			if (file !== undefined && !call.located.has(file)) assertOpenedJudged(judged, file);
+		}
+		if (request.op === "delete" || request.op === "move") assertRemovedJudged(judged, request.path);
 		const journaled = this.session.recordFileChange !== undefined;
 		const before = journaled ? await readSnapshot(request.path) : undefined;
 		const journal = (file: string, after: string | null, snapshot: FileSnapshot | undefined = before) => {
