@@ -1,0 +1,94 @@
+[
+  {
+    "goal": "sign-up-note",
+    "version": 1,
+    "stage": "informal brief",
+    "materials": [
+      "sign-up-chat.md"
+    ],
+    "kits": [],
+    "needs": [
+      "text"
+    ],
+    "representations": {},
+    "checks": [],
+    "passes": 1,
+    "trial": null,
+    "input": "131c4f967377beea",
+    "test": "207f9a89930fb471"
+  },
+  {
+    "goal": "hours-trial",
+    "version": 1,
+    "stage": "feasibility trial",
+    "materials": [
+      "opening-hours.json"
+    ],
+    "kits": [
+      "script-kit"
+    ],
+    "needs": [
+      "text"
+    ],
+    "representations": {},
+    "checks": [
+      "hours.mjs"
+    ],
+    "passes": 1,
+    "trial": null,
+    "input": "dfe2ac6d3b8278e8",
+    "test": "b40bd33a650fda62"
+  },
+  {
+    "goal": "hours-final",
+    "version": 1,
+    "stage": "final review",
+    "materials": [
+      "opening-hours.json"
+    ],
+    "kits": [
+      "script-kit"
+    ],
+    "needs": [
+      "text"
+    ],
+    "representations": {},
+    "checks": [
+      "hours.mjs"
+    ],
+    "passes": 2,
+    "trial": "hours-trial",
+    "input": "2bd5a25a91af481f",
+    "test": "9ca4990462289490"
+  },
+  {
+    "goal": "step-free-route",
+    "version": 1,
+    "stage": "representation",
+    "materials": [
+      "floor.svg",
+      "doors.json"
+    ],
+    "kits": [
+      "script-kit"
+    ],
+    "needs": [
+      "text"
+    ],
+    "representations": {
+      "picture": [
+        "image-input"
+      ],
+      "table": [
+        "table-input"
+      ]
+    },
+    "checks": [
+      "route.mjs"
+    ],
+    "passes": 1,
+    "trial": null,
+    "input": "502d551416931af5",
+    "test": "2180928b58fde316"
+  }
+]

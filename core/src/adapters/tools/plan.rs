@@ -425,7 +425,7 @@ async fn change(
     let gstate = &goal.state;
     ensure!(
         gstate == "open",
-        format!("the goal is {gstate}: resume it with goal_set first")
+        format!("the goal is {gstate}: ask to resume it with goal_set first")
     );
     let mut dropped = Vec::new();
     for r in &args.drop {
