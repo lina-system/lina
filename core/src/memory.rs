@@ -1,9 +1,8 @@
-//! Memory domain: pages, briefings, channel intake, linking, refinement, and sources.
+//! Memory domain: pages, briefings, collector intake, linking, refinement, and sources.
 
 pub(crate) mod admission;
 pub mod ask;
 pub mod briefing;
-pub(crate) mod channel_notice;
 pub(crate) mod corrections;
 pub mod exclusion;
 pub mod expand;
@@ -20,7 +19,6 @@ pub use lina_cognition::ontology;
 pub(crate) mod own_words;
 pub mod pages;
 pub mod people;
-pub mod readers;
 pub mod reads;
 pub(crate) mod recall;
 pub mod reembed;
@@ -42,5 +40,3 @@ pub mod style;
 pub(crate) mod summaries;
 pub mod terms;
 pub mod trust;
-
-pub use channel_notice::channel_notices;
