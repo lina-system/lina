@@ -955,7 +955,7 @@ main,
   border-color: transparent;
   color: var(--label);
   border-radius: var(--r-item);
-  background: var(--chat-card);
+  background: var(--talk-raised);
   box-shadow: var(--talk-card-shadow);
 }
 .task > .icon,
