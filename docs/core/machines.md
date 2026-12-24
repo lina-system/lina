@@ -268,7 +268,7 @@ The core's service, container runtime and build parent group are checked on Linu
 
 | Role | Required | Forbidden |
 | --- | --- | --- |
-| Common | Supported OS, time sync, outbound reach to the core, `lina-node` polling, checked after join (not on a user computer, which is not a node), inbound ports closed unless declared, free disk above the floor | Secrets readable by runs (slots start with an empty home) |
+| Common | Supported OS, time sync, outbound reach to the core, `lina-node` polling, checked after join (not on a user computer, which is not a node), inbound ports closed unless declared (ports of programs shipped with the operating system do not count), free disk above the floor | Secrets readable by runs (slots start with an empty home) |
 | User computer | Owner client, helper with its OS permissions, local model access | Services other machines depend on |
 | Linux build server | Container runtime, slot images built from the repository's slot definitions, a work volume separate from the OS disk for caches and build folders | Databases, services or files left by finished runs, outside slots; toolchains installed on the host for runs |
 | Mac build machine | Pinned Xcode and command line tools, simulator runtimes, a signing identity usable without a dialog, no sleep while plugged in, a package list file applied | The person's personal accounts, state left by finished runs |

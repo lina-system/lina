@@ -48,7 +48,8 @@ pub struct Check {
     pub probe: Probe,
 }
 
-/// What to look at. A service, runtime or container named here also covers the ports its processes listen on.
+/// What to look at. A service, runtime or container named here also covers the ports its processes listen on,
+/// and those the service manager holds for it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Probe {
@@ -69,7 +70,8 @@ pub enum Probe {
     /// `tailscale` command is not on the path, and as described when the client answers.
     PrivateNetwork {},
     NodePolling {},
-    /// Every port open to other machines belongs to something the machine's list names.
+    /// Every port open to other machines belongs to something the machine's list names. Ports that programs shipped with the
+    /// operating system open do not count.
     InboundPortsDeclared {},
     /// The floor is the node's own (`--disk-floor`).
     FreeDiskAboveFloor {},
@@ -80,8 +82,8 @@ pub enum Probe {
         grants: Vec<Grant>,
     },
     ServesOtherMachines {},
-    /// Units of the machine's service manager. At least one of those present must run: a socket unit can listen while its
-    /// service waits for a connection.
+    /// Units of the machine's service manager. A unit is present when it is enabled. At least one of those present must run,
+    /// and one that waits for a connection counts as running: a socket unit, or SSH on macOS between logins.
     Service {
         units: Vec<String>,
     },
