@@ -47,9 +47,13 @@ public final class CuaGate: @unchecked Sendable {
     private static let streamMethods: Set<String> = ["packed_mcp_stream", "mcp_envelope_stream"]
     /// Every other field reaches the app past this gate: an inspector port, arguments, files and addresses.
     private static let launchArguments: Set<String> = ["bundle_id", "creates_new_application_instance", "session"]
-    /// Replies that can name windows or apps the call did not: both lists, and every input tool, because the driver
-    /// reports windows that any app opened during the action.
-    private static let filteredTools = inputTools.union(["list_windows", "list_apps"])
+    /// Replies that can name windows or apps the call did not: both lists, and the input tools, because the driver
+    /// reports windows that any app opened during the action. `page` makes no such report and returns the text of a page.
+    private static let filteredTools = inputTools.subtracting(["page"]).union(["list_windows", "list_apps"])
+    /// How the pinned release begins that report. Compare them on an upgrade: under other words it would pass.
+    private static let windowNotes = ["\u{1FA9F} Action opened new window(s): ",
+                                      "\u{1FA9F} After the previous action returned, it opened new window(s): "]
+    private static let noteLeftOut = "[The report of new windows and any text after it were left out.]"
     private static let filteredReplyLimit = 32 * 1024 * 1024 // A batch can end with a picture of its window.
     private static let uncheckedReply = "the driver's reply could not be checked; the call may have taken effect"
     private let targets: CuaTargetGuard
@@ -481,7 +485,13 @@ public final class CuaGate: @unchecked Sendable {
                 result["content"] = .array([.object(["type": .string("text"), "text": .string(listing(kept, tool: tool))])])
             } else if result["isError"] != .bool(true) { return unreadable }
         } else {
+            // The last read of a batch: the content of a window the guard has checked, and never the report.
+            let observation = ["run_steps", "run_actions"].contains(tool) ? result["structuredContent"]?.object?["observation"] : nil
             result = result.mapValues { withoutWindowNote($0, apps: apps) }
+            if let observation, var structured = result["structuredContent"]?.object {
+                structured["observation"] = observation
+                result["structuredContent"] = .object(structured)
+            }
         }
         response["result"] = .object(result)
         return (try? WireJSON.encode(response)) ?? unreadable
@@ -489,12 +499,14 @@ public final class CuaGate: @unchecked Sendable {
 
     /// The driver reports windows that opened during an action, in rows and in a sentence, and a batch repeats both for each
     /// step. The sentence names apps and titles freely. Titles can hold anything, so its end cannot be found: the rest of
-    /// the string goes with it, also what the driver adds after it, such as the window a pid was resolved to.
+    /// the string goes with it, also what the driver adds after it, such as the lines of later steps in the text of a batch.
+    /// Its `structuredContent.steps` keeps those.
     private static func withoutWindowNote(_ value: JSONValue, apps: AppLookup) -> JSONValue {
         switch value {
         case .string(let text):
-            guard let note = text.range(of: "\u{1FA9F}") else { return value }
-            return .string(text[..<note.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines))
+            guard let start = windowNotes.compactMap({ text.range(of: $0)?.lowerBound }).min() else { return value }
+            let kept = text[..<start].trimmingCharacters(in: .whitespacesAndNewlines)
+            return .string(kept.isEmpty ? noteLeftOut : kept + "\n\n" + noteLeftOut)
         case .array(let items): return .array(items.map { withoutWindowNote($0, apps: apps) })
         case .object(var fields):
             for key in ["new_windows", "earlier_new_windows"] {

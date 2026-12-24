@@ -884,12 +884,13 @@ final class CuaGateTests: XCTestCase {
         let records = try entries(home)
         XCTAssertEqual(records.count, requests.count, file: file, line: line)
         XCTAssertTrue(records.allSatisfy { $0["ok"] == .bool(false) && $0["error"] != nil }, file: file, line: line)
+        try assertNoContent(records, "the refused calls", file: file, at: line)
     }
 
     func testUnlistedToolsAndMethodsNeverReachDaemon() throws {
         try assertAllRefused(["future_tool", "get_desktop_state", "kill_app", "clipboard_read", "clipboard_write", "get_browser_state", "browser_motion_policy"].map {
             call($0, #"{"pid":500}"#)
-        } + [#"{"method":"call"}"#], "tool is not allowed")
+        } + [#"{"method":"call"}"#, call("clipboard_write", #"{"text":"secret"}"#)], "tool is not allowed")
         try assertAllRefused(["trusted_session_begin", "trusted_session_call", "shutdown", "future_method"].map {
             #"{"method":"\#($0)","name":"click","args":{"pid":500}}"#
         }, "method is not allowed")
@@ -986,7 +987,7 @@ final class CuaGateTests: XCTestCase {
         let gate = try listedGate(home) { _ in try daemon.connect() }
         var response: [String: JSONValue] = [:]
         try pair(gate) { fd in
-            let args = tool == "run_steps" ? #"{"pid":500,"steps":[{"click":{"x":1,"y":1}}]}"# : #"{"pid":500}"#
+            let args = ["run_steps": #"{"pid":500,"steps":[{"click":{"x":1,"y":1}}]}"#, "page": #"{"pid":500,"action":"get_text"}"#][tool] ?? #"{"pid":500}"#
             try Transport.write(Data((call(tool, args) + "\n").utf8), to: fd)
             response = try json(Transport.readLine(fd))
         }
@@ -1004,7 +1005,7 @@ final class CuaGateTests: XCTestCase {
         let text = #"Sent, effect not verified: Clicked.\n\n🪟 Action opened new window(s): 1Password (\"secret\")."#
         // 0.84.1 sends the text of a successful action twice, the second time as "summary", and no window rows.
         let done = try filtered("click", "{\"ok\":true,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"\(text)\"}],\"structuredContent\":{\"effect\":\"unverifiable\",\"summary\":\"\(text)\"}}}")
-        XCTAssertEqual(done, try json(Data(#"{"ok":true,"result":{"content":[{"type":"text","text":"Sent, effect not verified: Clicked."}],"structuredContent":{"effect":"unverifiable","summary":"Sent, effect not verified: Clicked."}}}"#.utf8)))
+        XCTAssertEqual(done, try json(Data(#"{"ok":true,"result":{"content":[{"type":"text","text":"Sent, effect not verified: Clicked.\n\n[The report of new windows and any text after it were left out.]"}],"structuredContent":{"effect":"unverifiable","summary":"Sent, effect not verified: Clicked.\n\n[The report of new windows and any text after it were left out.]"}}}"#.utf8)))
         let rows = #""new_windows":[{"window_id":61,"pid":601,"title":"secret"},{"window_id":50,"pid":500,"title":"notes"}],"earlier_new_windows":[{"window_id":60,"pid":600,"title":"secret"}]"#
         let failed = try filtered("click", "{\"ok\":true,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"\(text)\"}],\"structuredContent\":{\"code\":\"x\",\(rows)}}}")
         XCTAssertEqual(failed["result"]?.object?["structuredContent"],
@@ -1015,6 +1016,17 @@ final class CuaGateTests: XCTestCase {
             let sent = String(decoding: try WireJSON.encode(reply), as: UTF8.self)
             XCTAssertTrue(sent.contains("Clicked."), sent)
             XCTAssertFalse(sent.contains("1Password") || sent.contains("secret"), sent)
+        }
+    }
+
+    /// Only the driver's own report is taken out. The sign it starts with can be in the text of any page or window.
+    func testTheContentOfAPageOrWindowIsPassedOnWhole() throws {
+        for (tool, reply) in [
+            ("page", #"{"ok":true,"result":{"content":[{"type":"text","text":"Order 12, 🪟 Action opened new window(s): 40 EUR"}]}}"#),
+            ("click", #"{"ok":true,"result":{"content":[{"type":"text","text":"Clicked \"🪟 Window cleaning\"."}]}}"#),
+            ("run_steps", #"{"ok":true,"result":{"content":[{"type":"text","text":"1. click ok: Clicked.\nobservation: get_window_state ok (below)"},{"type":"text","text":"🪟 Window cleaning: 40 EUR"}],"structuredContent":{"steps":[{"message":"Clicked."}],"observation":{"state":"🪟 Action opened new window(s): 40 EUR"}}}}"#),
+        ] {
+            XCTAssertEqual(try filtered(tool, reply), try json(Data(reply.utf8)), tool)
         }
     }
 
