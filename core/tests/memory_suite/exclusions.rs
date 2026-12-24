@@ -4528,7 +4528,7 @@ async fn an_erasure_takes_every_quote_out_of_a_digest_and_a_later_forget_misses_
             "The person said about this goal:\n- message 1: [not kept]\n[not kept: studio room number]",
             "Request ledger:\n- [open] [not kept]",
             "Earlier in this conversation:\n[not kept: studio room number]",
-            "Direction: [not kept: studio room number].\n- person: [not kept]",
+            "[not kept: studio room number].\n- person: [not kept]",
         ]
     );
     eq!(cnt!(c, "talk.messages WHERE native -> 'quoted' <> '[]'"), 0);
