@@ -132,18 +132,19 @@ export class SettingsEdits {
   /** Kept choices were already offered once, so the ones this refusal leaves unsaved are offered again. */
   private async refused(): Promise<void> {
     const kept = this.edits.filter((edit, at) => edit.held && !this.edits.slice(at + 1).some((later) => later.key === edit.key)), before = this.basisSettings;
-    await this.dropQueued();
+    if (!(await this.dropQueued())) return;
     // Nor is a kept choice offered in place of a newer one for the same field, made while it was sent or while the settings were read again.
     const edits = kept.filter(({ key }) => !this.edits.some((each) => each.key === key));
     if (edits.length) this.lost = { edits, before };
   }
 
-  private async dropQueued(): Promise<void> { this.generation += 1; this.edits = []; await this.store.invalidate(SETTINGS_REVISED); }
+  /** False when `forget` ran during the read: what was lost then belongs to the person who left. */
+  private async dropQueued(): Promise<boolean> { const generation = this.generation += 1; this.edits = []; await this.store.invalidate(SETTINGS_REVISED); return generation === this.generation; }
   private async stale(): Promise<void> {
     // The profile menu shows no kept change, so its switch goes back to the saved value, and the note says why.
     const kept = this.edits.filter(({ key }) => key !== NOTIFICATIONS_KEY);
     const lost = kept.length ? { edits: [...(this.lost?.edits ?? []), ...kept], before: this.lost?.before ?? this.basisSettings } : this.lost;
-    await this.dropQueued();
+    if (!(await this.dropQueued())) return;
     // Shown only once the saved copy is read again: saving it earlier would lose to the same revision a second time.
     // A newer choice for the same field, made during that read, takes the place of the lost one.
     const edits = lost?.edits.filter(({ key }) => !this.edits.some((each) => each.key === key)) ?? [];

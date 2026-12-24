@@ -46,7 +46,7 @@ describe("finding a setting", () => {
   test.each([
     ["구독 계정", "setting:accounts"], ["구독", "setting:accounts"], ["계정", "setting:accounts"], ["한도", "setting:accounts"], ["남은 양", "setting:accounts"],
     ["커넥터", "setting:connections"], ["MCP", "setting:connections"], ["연결", "setting:connections"],
-    ["매일", "talk"], ["반복", "talk"], ["schedule", "talk"], ["시나리오", "scenarios"], ["example", "scenarios"],
+    ["매일", "talk"], ["반복", "talk"], ["예약", "talk"], ["매주 반복", "talk"], ["schedule", "talk"], ["시나리오", "scenarios"], ["example", "scenarios"],
   ])("%s leads to its own place", (query, place) => {
     const [first] = findPlaces(settingPlaces(input), query);
     expect(first.to.name === "setting" ? `setting:${first.to.page}` : first.to.name).toBe(place);

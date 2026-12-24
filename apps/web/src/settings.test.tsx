@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { Settings, SettingsAuditLine, SettingsWritten } from "../../client/src/api/client";
+import type { SettingsView, Settings, SettingsAuditLine, SettingsWritten } from "../../client/src/api/client";
 import { SettingsEdits } from "./ui/settings-edits";
 import { App } from "./app";
 import { HttpSource } from "../../client/src/data/http-source";
@@ -547,5 +547,26 @@ test("a settings change that lost to another save is not offered once someone el
   await edits["sending"];
   expect(edits.held?.mine).toHaveLength(1);
   edits.forget();
+  expect(edits.held).toBeNull();
+});
+
+test.each([[412], [412, 500]])("a lost change is not offered again when the sign-out comes while the settings are read (%s, %s)", async (...statuses) => {
+  const at = (id: string) => ({ writable: true, revision: { id }, settings: { devices: { nodes: { a: {} } } } }) as unknown as SettingsView;
+  let view = at("r0"), wait: Promise<void> | null = null;
+  const gate = openGate(), write = vi.fn(async () => ({ ok: false, status: statuses[write.mock.calls.length - 1], detail: null }));
+  const invalidate = vi.fn(async () => { await wait; view = at(`r${invalidate.mock.calls.length}`); });
+  const edits = new SettingsEdits({ get: () => view, status: () => "ok", write, invalidate } as unknown as Store, { note() {} }, () => {});
+  if (statuses.length === 1) wait = gate.promise;
+  edits.change("device:a:off", { devices: { nodes: { a: { off: true } } } });
+  if (statuses.length === 2) {
+    await edits["sending"];
+    expect(edits.held?.mine).toHaveLength(1);
+    wait = gate.promise;
+    edits.saveHeld();
+  }
+  await waitFor(() => expect(invalidate).toHaveBeenCalledTimes(statuses.length));
+  edits.forget();
+  gate.open();
+  await edits["sending"];
   expect(edits.held).toBeNull();
 });
