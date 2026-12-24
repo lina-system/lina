@@ -145,6 +145,22 @@ pub fn held_command(
     confinement_command(binary, &writable, outbound_ports)
 }
 
+/// What an external agent keeps of the node's own environment: where programs are, the language and the time zone. The
+/// node adds what it hands the run after this. Any other variable of the machine user may be a credential or lead to
+/// one (`SSH_AUTH_SOCK`, `GH_TOKEN`), so it stays out unless it is named here (lina#2037).
+const AGENT_ENV: [&str; 5] = ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ"];
+
+/// Starts the environment of an external agent, run or check, from [`AGENT_ENV`] and its private `home`. It drops every
+/// variable set on `command` before it.
+pub fn agent_env(command: &mut Command, home: &Path) {
+    command.env_clear().env("HOME", home);
+    command.envs(
+        AGENT_ENV
+            .iter()
+            .filter_map(|name| Some((name, env::var_os(name)?))),
+    );
+}
+
 /// The path the person allowed (lina#403), held as it stands: the node makes nothing for it, and a path that is not
 /// there or that a link leads elsewhere is not the one the card named.
 fn allowed_target(path: &Path) -> io::Result<PathBuf> {
@@ -1016,7 +1032,14 @@ async fn observed(
     let tool_version = match given.pinned.as_ref() {
         Some(pin) => pin.tool_version.clone(),
         None if tool.name != ENGINE && mounted => {
-            crate::upkeep::version(tool.name, program, None).await.ok()
+            // What the check unpacks into the run's home is used again by the run.
+            let home = (tool.kind == Kind::Agent).then(|| match image {
+                Some(_) => slot_home(temp),
+                None => agent_home(temp),
+            });
+            crate::upkeep::version(tool, program, home.as_deref())
+                .await
+                .ok()
         }
         None => None,
     };
@@ -1105,6 +1128,16 @@ impl Routed {
             None => args,
         }
     }
+}
+
+/// The private home of an external agent on the machine itself, in the run's own temp folder.
+fn agent_home(run_tmp: &Path) -> PathBuf {
+    run_tmp.join("home")
+}
+
+/// The home of a run in a container slot, beside its temp folder.
+fn slot_home(run_tmp: &Path) -> PathBuf {
+    run_tmp.with_file_name("home")
 }
 
 /// Writes the tool's home files into its private `home` (lina#1826), with the run's relay and model put in, so it reads
@@ -1230,7 +1263,7 @@ async fn start(
         let task_work = slot::absolute_mount_path(&folder.work);
         let run_tmp = slot::absolute_mount_path(&run_temp.tmp);
         let allowed_real = allowed.map(allowed_target).transpose()?;
-        let run_home = slot::absolute_mount_path(&run_temp.root).join("home");
+        let run_home = slot_home(&run_tmp);
         fs::create_dir_all(&run_home)?;
         seed_home(&run_home, tool, routed.as_ref())?;
         let (cmd_bin, bin_mount) = slot::container_binary(&binary);
@@ -1473,6 +1506,11 @@ async fn start(
             outbound_port: Some(outbound_port),
         };
         let mut command = mac_slot.start_command(&spec);
+        if tool.kind == Kind::Agent {
+            // The launcher may hand its own environment on: `sudo` keeps SSH_AUTH_SOCK.
+            // The run's secrets are handed as it is spawned.
+            agent_env(&mut command, &run_home);
+        }
         command.process_group(0).stdin(stdin);
         (command, None, Some(mac_slot))
     } else {
@@ -1495,6 +1533,12 @@ async fn start(
             allowed,
             &[outbound_port, dirs.ledger.port()],
         )?;
+        if tool.kind == Kind::Agent {
+            let home = agent_home(&run_temp.tmp);
+            fs::create_dir_all(&home)?;
+            seed_home(&home, tool, routed.as_ref())?;
+            agent_env(&mut command, &home);
+        }
         let oci_shims = run_temp.install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())?;
         let base_path = if oci_shims {
             let mut paths = vec![run_temp.bin.clone()];
@@ -1530,11 +1574,6 @@ async fn start(
         command.envs(preview::variables(port, given.run));
         command.envs(dirs.outbound.host_env());
         command.envs(Routed::env(routed.as_ref()));
-        if !tool.home_files.is_empty() {
-            let home = run_temp.tmp.join("home");
-            seed_home(&home, tool, routed.as_ref())?;
-            command.env("HOME", home);
-        }
         (command, None, None)
     };
     let writer_log = folder.log.try_clone()?;
@@ -2577,6 +2616,44 @@ esac
         });
         let resumed = observed(&given, &folder, tool, program, root, None).await.unwrap();
         assert_eq!(resumed.tool_version, None);
+    }
+
+    // lina#2037: an agent unpacks itself into its home, so its version check uses the home its run gets.
+    #[tokio::test]
+    async fn an_agents_version_check_uses_the_home_of_its_run() {
+        let temp = TempDir::new("agent_check_home");
+        let root = temp.path();
+        script(root, "oci", "#!/bin/sh\necho sha256:retained\n");
+        script(root, "agent", "#!/bin/sh\necho \"$HOME\"\n");
+        let mut cfg = ContainerConfig {
+            image: "stable".into(),
+            runtime: Some(root.join("oci")),
+            memory_mib: 1024,
+            cpus: 1.0,
+        };
+        let tool = lina_core::goals::contract::node_tools::TOOLS
+            .iter()
+            .find(|t| t.kind == Kind::Agent)
+            .unwrap();
+        let task = Uuid::new_v4();
+        let mut given: Given = serde_json::from_value(
+            json!({"run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":task,"goal":Uuid::new_v4()}),
+        )
+        .unwrap();
+        given.setup = Some(lina_core::goals::contract::runtime::setup(Some(tool.name), None, None, None, None));
+        let folder = Folder::open(root, task).unwrap();
+        let owner = Owner::for_run(given.run, given.goal, Duration::from_secs(90)).unwrap();
+        let (run, program) = (root.join("run"), root.join("agent"));
+        let tmp = run.join("tmp");
+        for (container, home) in [
+            (None, tmp.join("home")),
+            (Some((&mut cfg, root, &owner)), run.join("home")),
+        ] {
+            let seen = observed(&given, &folder, tool, &program, &tmp, container).await.unwrap();
+            assert_eq!(seen.tool_version.as_deref(), home.to_str());
+            let mode = std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&home).unwrap().permissions());
+            assert_eq!(mode & 0o777, 0o700, "{home:?}");
+        }
     }
 
     #[tokio::test]
