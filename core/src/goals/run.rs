@@ -17,7 +17,7 @@ use crate::goals::recovery::Cause;
 use crate::goals::run_result::{Outcome as ReportOutcome, RunResult};
 use crate::goals::{self, EndedBy, NewTodo, OpenedBy, RunAnswer, TodoId, node_tools};
 use crate::nodes::{self, MachineId};
-use crate::permissions::{secrets, write_grant};
+use crate::permissions::{outward, secrets, write_grant};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::world::agent::requested_model;
 
@@ -635,22 +635,44 @@ const HELD_BACK: &str = "SELECT FROM goals.runs r JOIN goals.tasks t USING (task
 const NOT_HANDED: &str =
     "the core did not record the person's branch on origin at the commit they handed it back at";
 
+const LOST: &str = "lost";
+const ROUNDS: &str = "round_limit";
+const STOPPED_BY_PERSON: &str = "stopped by the person";
+const BRANCH_TAKEN: &str = "the person took the branch over";
+
+/// The code of a cause the core itself writes on a run, or None when `cause` is any other text. An agent's verdict can hold
+/// the same words, so the caller checks that the core ended the run.
+pub(super) fn recorded_cause(cause: &str) -> Option<&'static str> {
+    match cause {
+        LOST => Some("lost"),
+        ROUNDS => Some("round_limit"),
+        STOPPED_BY_PERSON => Some("stopped_by_person"),
+        BRANCH_TAKEN => Some("branch_taken_by_person"),
+        outward::REFUSED => Some("refused_by_person"),
+        NOT_HANDED => Some("not_handed"),
+        _ => None,
+    }
+}
+
+/// Whether the person ended a run with this cause.
+pub(super) fn by_person(cause: &str) -> bool {
+    matches!(cause, STOPPED_BY_PERSON | BRANCH_TAKEN | outward::REFUSED)
+}
+
+/// What the cause of an unverified run holds when its execution failed.
+pub(super) const EXECUTION_FAILURES: [&str; 6] = [
+    "the run exited with code ",
+    "the run did not exit cleanly",
+    "the run has no exit code",
+    "the run says it is blocked",
+    "RESULT.md is missing or does not parse",
+    "RESULT.md names no files",
+];
+
 fn is_unverified_execution_failure(cause: Option<&str>) -> bool {
     let Some(c) = cause else { return false };
     // Never count normal session-review waits ("... needs review ...") as execution failures.
-    if c.contains("needs review") {
-        return false;
-    }
-    [
-        "the run exited with code ",
-        "the run did not exit cleanly",
-        "the run has no exit code",
-        "the run says it is blocked",
-        "RESULT.md is missing or does not parse",
-        "RESULT.md names no files",
-    ]
-    .iter()
-    .any(|needle| c.contains(needle))
+    !c.contains("needs review") && EXECUTION_FAILURES.iter().any(|needle| c.contains(needle))
 }
 
 /// Every move of a run goes through here. A run that ends with an answer of the person it has not read is not
@@ -884,7 +906,7 @@ pub(super) async fn cancel_taken(tx: &Transaction<'_>, run: RunId) -> Result<(),
     move_run(
         tx,
         run,
-        Move::to(&live, State::Cancelled).cause(Some("the person took the branch over")),
+        Move::to(&live, State::Cancelled).cause(Some(BRANCH_TAKEN)),
     )
     .await?;
     Ok(())
@@ -1428,7 +1450,7 @@ pub(crate) async fn run_round_limit(
 ) -> Result<bool, StoreError> {
     lock(tx).await?;
     let stopped = Move::to(&[State::Running], State::Cancelled)
-        .cause(Some("round_limit"))
+        .cause(Some(ROUNDS))
         .claim(claim);
     let Some(Entered { task, .. }) = move_run(tx, run, stopped).await? else {
         return Ok(false);
@@ -1591,7 +1613,7 @@ pub async fn run_unjoined(
 
 pub async fn run_lost(tx: &Transaction<'_>, run: RunId) -> Result<bool, StoreError> {
     let mut m = Move::to(&[State::Running], State::Rejected)
-        .cause(Some("lost"))
+        .cause(Some(LOST))
         .verified_by(Some(CORE));
     m.lapsed = true;
     move_locked(tx, run, m).await
@@ -1626,7 +1648,7 @@ pub async fn run_cancel_at(
         None => (run, &[State::Running]),
     };
     let stopped = Move::to(leaves, State::Cancelled)
-        .cause(Some("stopped by the person"))
+        .cause(Some(STOPPED_BY_PERSON))
         .at(at);
     Ok(move_run(tx, target, stopped).await?.is_some())
 }
@@ -1762,7 +1784,7 @@ async fn cancel_and_queue(
 ) -> Result<Option<RunId>, StoreError> {
     let cancel = Move::to(&[State::Running], State::Cancelled)
         .claim(lost.claim)
-        .cause(Some("lost"));
+        .cause(Some(LOST));
     if move_run(tx, lost.run, cancel).await?.is_none() {
         return Ok(None);
     }
