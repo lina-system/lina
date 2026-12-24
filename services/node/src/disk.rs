@@ -145,7 +145,9 @@ impl Lock {
     }
 
     fn holder(self, folder: &Path) -> io::Result<Option<String>> {
-        let Some(file) = present(File::open(self.record(folder)))? else {
+        // A run the node does not confine could put a link or a pipe here: neither may be followed or waited for.
+        let name = self.record(Path::new(""));
+        let Some(file) = Dir::open(folder, "")?.regular(name)? else {
             return Ok(None);
         };
         // Shared, so two contenders never mistake each other for the holder.
