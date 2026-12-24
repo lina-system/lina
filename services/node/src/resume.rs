@@ -595,6 +595,60 @@ mod tests {
         assert!(matches!(capture().await, Err(Failure::SessionFiles)));
     }
 
+    #[tokio::test]
+    async fn a_checkpoint_takes_nothing_from_where_a_swapped_folder_leads() {
+        for whole in [false, true] {
+            let temp = TempDir::new("checkpoint_swapped");
+            let given: Given = serde_json::from_value(serde_json::json!({
+                "run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":Uuid::new_v4(),"brief":"",
+                "checkpoint":{"generation":1}
+            }))
+            .unwrap();
+            let run = given.run.to_string();
+            let folder = Folder::open(temp.path(), given.task).unwrap();
+            let other = temp.path().join("other");
+            for (root, whose) in [(&folder.root, "own"), (&other, "other")] {
+                let session = root.join(&run);
+                fs::create_dir_all(root.join("work")).unwrap();
+                fs::create_dir_all(session.join("home/sessions").join(&run).join("local")).unwrap();
+                fs::write(root.join("work/notes.md"), whose).unwrap();
+                fs::write(session.join("session.jsonl"), "{\"line\":\"{}\"}\n").unwrap();
+            }
+            let none = BTreeSet::new();
+            let own = snapshot(&folder, &given, None, &none).await.unwrap();
+            assert_eq!(own.pair.files["notes.md"].bytes, b"own");
+            let (at, to) = if whole {
+                (&folder.root, other)
+            } else {
+                (&folder.work, other.join("work"))
+            };
+            fs::rename(at, temp.path().join("aside")).unwrap();
+            std::os::unix::fs::symlink(to, at).unwrap();
+            let taken = snapshot(&folder, &given, None, &none).await;
+            let taken = taken.is_ok_and(|save| save.pair.files["notes.md"].bytes == b"other");
+            assert!(
+                !taken,
+                "whole {whole}: the checkpoint holds another task's file"
+            );
+        }
+    }
+
+    #[test]
+    fn a_restore_changes_nothing_where_a_swapped_folder_leads() {
+        for whole in [false, true] {
+            let temp = TempDir::new("restore_swapped");
+            let (folder, pair, existing) = replacement(&temp);
+            let other = temp.path().join("other");
+            fs::create_dir(&other).unwrap();
+            let at = if whole { &folder.root } else { &folder.work };
+            fs::rename(at, temp.path().join("aside")).unwrap();
+            std::os::unix::fs::symlink(&other, at).unwrap();
+            let _ = materialize(&folder, &pair, &existing, &[]);
+            let made = fs::read_dir(&other).unwrap().count();
+            assert_eq!(made, 0, "whole {whole}: the restore wrote there");
+        }
+    }
+
     fn replacement(temp: &TempDir) -> (Folder, Pair, BTreeSet<String>) {
         let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
         let target = folder.work.join("reports");
