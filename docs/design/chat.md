@@ -257,8 +257,8 @@ The code of these parts is in `apps/web/src/kit/`; where it comes from is record
 
 - **Tool steps.** The tools an agent used before a reply sit above that reply. The core keeps them in the conversation
   history (`tools` on a history message: step, input, done or failed, time), so a reopened chat draws them as the live
-  turn did. They are plain lines of small text, 22 px each, with no box. One finished step is one row: mark, name and
-  input, time. The row never wraps: a long input is cut, and the time stays beside it. The marks are grey glyphs with
+  turn did. They are plain lines of small text, 22 px each, with no box; on a phone a step that opens is 44 px. One
+  finished step is one row: mark, name and input, time. The row never wraps: a long input is cut, and the time stays beside it. The marks are grey glyphs with
   no colour of their own, so a failed step says `실패` before its time. Several make a summary row (the first step's
   name, how many more, total time) that opens to one row per step. While a step runs, the row says what is going on,
   how many steps are done, and opens by itself.
