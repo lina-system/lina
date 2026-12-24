@@ -15,6 +15,7 @@ use std::fmt;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
@@ -28,7 +29,6 @@ use crate::services::Services;
 use crate::store::{self, AgentId, StoreError, Transaction};
 use crate::talk::records;
 
-const AGENTS: &str = "SELECT id, name FROM world.agent_list WHERE model IS NOT NULL ORDER BY id";
 const CURRENT_AGENT: &str = "SELECT public.lina_current_agent()";
 const NOTE: &str = "INSERT INTO memory.refine_passed (refiner, subject, reason) VALUES ($1, $2, $3)
     ON CONFLICT (refiner, subject) DO NOTHING";
@@ -38,6 +38,12 @@ const SET_MARK: &str =
     ON CONFLICT (refiner, subject) DO UPDATE SET mark = excluded.mark";
 const NIGHT_CALLS: usize = 20;
 const NIGHT_CHARS: usize = 100_000;
+
+/// Reads the id and name of each agent the core serves, in id order. `memory` has no arrow to `world`, so the caller
+/// hands the read in. It is a function and not a list because each use reads the agents as they stand at that point,
+/// in the transaction that acts on them.
+pub type ReadServed =
+    for<'a> fn(&'a Transaction<'a>) -> BoxFuture<'a, Result<Vec<(AgentId, String)>, StoreError>>;
 
 pub trait Refiner: Send + Sync {
     const NAME: &'static str;
@@ -84,7 +90,7 @@ impl ModelSpec {
     }
 }
 
-pub async fn run(services: &Services, night: &Notify) {
+pub async fn run(services: &Services, night: &Notify, read_served: ReadServed) {
     let mut nightly = false;
     loop {
         // Capture clock before pass so deadlines arriving mid-pass still schedule a wake.
@@ -94,14 +100,14 @@ pub async fn run(services: &Services, night: &Notify) {
             .await
             .ok();
         if nightly {
-            batch(services).await;
+            batch(services, read_served).await;
         } else {
-            pass(services).await;
+            pass(services, read_served).await;
         }
         let wait = [
-            person::quiet_wait(&services.store, opened).await,
-            extract::due_wait(&services.store, opened).await,
-            learn::due_wait(&services.store, opened).await,
+            person::quiet_wait(&services.store, read_served, opened).await,
+            extract::due_wait(&services.store, read_served, opened).await,
+            learn::due_wait(&services.store, read_served, opened).await,
         ]
         .into_iter()
         .flatten()
@@ -114,17 +120,6 @@ pub async fn run(services: &Services, night: &Notify) {
     }
 }
 
-pub(in crate::memory) async fn served_rows(
-    tx: &Transaction<'_>,
-) -> Result<Vec<AgentId>, StoreError> {
-    Ok(tx
-        .query(AGENTS, &[])
-        .await?
-        .iter()
-        .map(|r| AgentId::new(r.get::<_, String>(0)))
-        .collect())
-}
-
 pub(in crate::memory) async fn current_agent(
     tx: &Transaction<'_>,
 ) -> Result<Option<(AgentId, ModelSpec)>, StoreError> {
@@ -134,25 +129,28 @@ pub(in crate::memory) async fn current_agent(
         .map(|row| (agent, ModelSpec::from_row(&row))))
 }
 
-async fn served(services: &Services) -> Vec<AgentId> {
+async fn served(services: &Services, read_served: ReadServed) -> Vec<AgentId> {
     services
         .store
-        .shared(async |tx| served_rows(tx).await)
+        .shared(async |tx| read_served(tx).await)
         .await
         .unwrap_or_else(|error| {
             store::report(&error);
             Vec::new()
         })
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
 }
 
-async fn pass(services: &Services) {
-    let agents = served(services).await;
+async fn pass(services: &Services, read_served: ReadServed) {
+    let agents = served(services, read_served).await;
     for agent in &agents {
         drain(services, agent, &extract::Extract::Cited).await;
     }
     for agent in &agents {
         summary::drain(services, agent, &summary::Summary::LOOP).await;
-        drain(services, agent, &person::Person::LOOP).await;
+        drain(services, agent, &person::Person::waiting(read_served)).await;
         drain(services, agent, &peer::Peer).await;
         drain(services, agent, &extract::Extract::Remaining).await;
         // Vectors run last so newly refined rows are embedded in the same pass.
@@ -161,14 +159,14 @@ async fn pass(services: &Services) {
     }
 }
 
-async fn batch(services: &Services) {
-    let agents = served(services).await;
+async fn batch(services: &Services, read_served: ReadServed) {
+    let agents = served(services, read_served).await;
     for agent in &agents {
         drain(services, agent, &extract::Extract::Cited).await;
     }
     for agent in &agents {
         summary::drain(services, agent, &summary::Summary::NIGHT).await;
-        drain(services, agent, &person::Person::NIGHT).await;
+        drain(services, agent, &person::Person::nightly(read_served)).await;
         drain(services, agent, &peer::Peer).await;
         drain(services, agent, &extract::Extract::Remaining).await;
     }

@@ -79,15 +79,14 @@ use crate::permissions::ask::todo;
 use crate::prompt;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::world::others::others;
-use crate::world::responsibilities;
+pub(crate) use crate::world::read::{agent, required_agent};
+use crate::world::{self, responsibilities};
 use failure::Failure;
 use frames::Frame;
 use input::Input;
 use lines::Conversation;
 use point::{Pointer, PointerKind};
 
-const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_name, specialty, workdir, context_window
-     FROM world.agents WHERE agent_id = $1 AND model IS NOT NULL AND deleted_at IS NULL";
 const CREATE_CONVERSATION: &str =
     "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
      VALUES ($1, $2, 'app', $3, $4) ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING";
@@ -450,20 +449,6 @@ pub(crate) async fn stalls_quoted(
     Ok(rows.iter().map(|r| r.get(0)).collect())
 }
 
-pub(crate) async fn agent(
-    tx: &Transaction<'_>,
-    agent: &AgentId,
-) -> Result<Option<Row>, StoreError> {
-    Ok(tx.query_opt(AGENT, &[&agent.as_str()]).await?)
-}
-
-pub(crate) async fn required_agent(
-    tx: &Transaction<'_>,
-    agent: &AgentId,
-) -> Result<Row, StoreError> {
-    Ok(tx.query_one(AGENT, &[&agent.as_str()]).await?)
-}
-
 /// When a compaction placed a summary in each of `conversations` between `after` and `until`: its agent, its
 /// conversation and the epoch milliseconds of the placement (lina#20).
 pub(crate) async fn compacted(
@@ -638,7 +623,7 @@ async fn system_with_tastes(
     let mut rendered = if options.place == briefing::Place::None {
         briefing::Briefing::default()
     } else {
-        briefing::render_with(tx, agent, options.caps).await?
+        briefing::render_with(tx, agent, row.get("timezone"), options.caps).await?
     };
     if options.place != briefing::Place::None
         && let Some(style_block) = crate::memory::style::frozen_block(tx, "owner").await?
@@ -1424,10 +1409,12 @@ pub(crate) async fn keep_prompt_with(
 ) -> Result<(), StoreError> {
     let life = model::CACHE_LIFE.as_secs_f64();
     let Some(stored) = tx.query_opt(PAUSED, &[&turn.conversation, &life]).await? else {
+        let timezone = world::read::timezone(tx, &turn.agent).await?;
+        let timezone = timezone.as_deref();
         if let Some(row) = tx.query_opt(STORED_PROMPT, &[&turn.conversation]).await? {
             let prompt: String = row.get(0);
             let note = responsibilities::prompt_note(tx, &turn.agent).await?;
-            if !briefing::fresh_with(tx, &turn.agent, &prompt, options).await?
+            if !briefing::fresh_with(tx, &turn.agent, timezone, &prompt, options).await?
                 || !responsibilities::prompt_matches(&prompt, note.as_deref())
             {
                 if let Some(agent_row) = agent(tx, &turn.agent).await? {
@@ -1447,7 +1434,7 @@ pub(crate) async fn keep_prompt_with(
                 .await?
         {
             let prompt: &str = row.get(0);
-            let receipts = briefing::prompt_rule_receipts(tx, &turn.agent, prompt).await?;
+            let receipts = briefing::prompt_rule_receipts(tx, timezone, prompt).await?;
             if !receipts.is_empty() {
                 set_prompt_rules(tx, turn.conversation, &receipts).await?;
             }
@@ -1477,7 +1464,8 @@ pub(crate) async fn refresh_prompt_if_stale_with(
     options: briefing::Options,
 ) -> Result<Option<(String, Vec<briefing::RuleReceipt>)>, StoreError> {
     let note = responsibilities::prompt_note(tx, &turn.agent).await?;
-    if briefing::fresh_with(tx, &turn.agent, stored, options).await?
+    let timezone = world::read::timezone(tx, &turn.agent).await?;
+    if briefing::fresh_with(tx, &turn.agent, timezone.as_deref(), stored, options).await?
         && responsibilities::prompt_matches(stored, note.as_deref())
     {
         return Ok(None);

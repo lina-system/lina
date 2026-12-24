@@ -473,7 +473,12 @@ pub async fn serve_with_routine_clock(
     );
     let refining = Arc::clone(&app);
     panics::spawn("refining", async move {
-        refine::run(&refining.services, &refining.night).await
+        refine::run(
+            &refining.services,
+            &refining.night,
+            crate::world::read::served,
+        )
+        .await
     });
     let reading = Arc::clone(&app);
     panics::spawn("channel readers", async move {

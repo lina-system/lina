@@ -533,9 +533,13 @@ async fn give(
         let agent_id = AgentId::new(agent.clone());
         tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
             .await?;
-        let (rules_section, rule_receipts) =
-            crate::memory::briefing::rules_with_receipts_for_goal(tx, &agent_id, claimed.goal.0)
-                .await?;
+        let timezone = crate::world::read::timezone(tx, &agent_id).await?;
+        let (rules_section, rule_receipts) = crate::memory::briefing::rules_with_receipts_for_goal(
+            tx,
+            timezone.as_deref(),
+            claimed.goal.0,
+        )
+        .await?;
         tx.query_one("SELECT set_config('lina.agent_id', '', true)", &[])
             .await?;
         let rules_block = if rules_section.is_empty() {

@@ -2044,9 +2044,14 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["reembed"] => {
             let store = Store::connect(&required("LINA_STORE_DSN")?, 2).await?;
             let model = magpie()?.recording(store.clone());
-            lina_core::memory::reembed::run(&mut owner_client().await?, &store, &model.embedding())
-                .await
-                .map_err(|error| Error::Storage(error.to_string()))
+            lina_core::memory::reembed::run(
+                &mut owner_client().await?,
+                &store,
+                &model.embedding(),
+                lina_core::world::read::served,
+            )
+            .await
+            .map_err(|error| Error::Storage(error.to_string()))
         }
         ["routine", "set", agent, name, flags @ ..] => routine_set(agent, name, flags).await,
         ["secrets", "check", flags @ ..] => secrets_check(flags).await,

@@ -691,7 +691,9 @@ async fn full_multi_session_learning_loop_delivers_cites_and_never_revives_forgo
     let prompts_before = dir_digest(&prompts_dir);
     let briefing_before = store
         .scoped(&agent, async |tx| {
-            Ok(briefing::render(tx, &agent).await?.sections().join("\n"))
+            let timezone = lina_core::world::read::timezone(tx, &agent).await?;
+            let rendered = briefing::render(tx, &agent, timezone.as_deref()).await?;
+            Ok(rendered.sections().join("\n"))
         })
         .await
         .unwrap();
@@ -891,7 +893,9 @@ async fn full_multi_session_learning_loop_delivers_cites_and_never_revives_forgo
     assert_eq!(dir_digest(&prompts_dir), prompts_before);
     let briefing_after = store
         .scoped(&agent, async |tx| {
-            Ok(briefing::render(tx, &agent).await?.sections().join("\n"))
+            let timezone = lina_core::world::read::timezone(tx, &agent).await?;
+            let rendered = briefing::render(tx, &agent, timezone.as_deref()).await?;
+            Ok(rendered.sections().join("\n"))
         })
         .await
         .unwrap();
