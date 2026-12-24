@@ -133,7 +133,7 @@ fn runtime_id(runtime: &owner::Runtime) -> String {
 }
 
 fn container_gone(runtime: &owner::Runtime, node: &str, run: Uuid) -> bool {
-    // Sweep discovery intentionally treats query errors as empty. Exit proof cannot.
+    // Sweep discovery reports a failed query and goes on without it. Exit proof cannot.
     Command::new(&runtime.binary)
         .args([
             "ps",

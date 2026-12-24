@@ -6,6 +6,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -24,7 +25,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::time;
 use uuid::Uuid;
 
-use crate::drive::{child_group, held_command, kill_group};
+use crate::drive::{agent_env, child_group, held_command, kill_group};
 use crate::protocol::Failing;
 use crate::slot::SlotGpu;
 
@@ -604,7 +605,7 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
             p.version != ver || p.at.elapsed() >= age
         })
     };
-    let found = match version(name, &job.binary, private_home(&job).as_deref()).await {
+    let found = match version(job.tool, &job.binary, private_home(&job).as_deref()).await {
         // Only a node that enabled an agent keeps it (lina#1824), so its absence is a fault to show, not silence.
         Err(None) if job.tool.pin.is_some() => {
             Err(Some(fail(FailureKind::NoStart, None, "not installed")))
@@ -681,18 +682,8 @@ fn private_home(job: &Job) -> Option<PathBuf> {
         .then(|| job.folder.join("home"))
 }
 
-async fn run_arg(
-    binary: &Path,
-    arg: &str,
-    limit: Duration,
-    home: Option<&Path>,
-) -> Result<Output, Failure> {
-    let mut cmd = Command::new(binary);
+async fn run_arg(mut cmd: Command, arg: &str, limit: Duration) -> Result<Output, Failure> {
     cmd.arg(arg);
-    if let Some(home) = home {
-        fs::create_dir_all(home).map_err(|e| fail(FailureKind::NoStart, None, e.to_string()))?;
-        isolate(&mut cmd, home);
-    }
     match run_timed(cmd, limit, true).await {
         Ok(out) => Ok(out),
         Err(TimedErr::Io(e)) => Err(fail(FailureKind::NoStart, None, e.to_string())),
@@ -713,7 +704,7 @@ fn combined(out: &Output) -> String {
 }
 
 async fn update(name: &str, binary: &Path) {
-    match run_arg(binary, UPDATE, UPDATE_LIMIT, None).await {
+    match run_arg(Command::new(binary), UPDATE, UPDATE_LIMIT).await {
         Ok(out) if out.status.success() => {
             eprintln!("lina-node: {name} updated: {}", tail(combined(&out).trim()))
         }
@@ -726,21 +717,31 @@ async fn update(name: &str, binary: &Path) {
     }
 }
 
-/// `home` is the private home of a tool that must not see the machine user's own (the engine).
+/// `home` is the private home of a tool that must not see the machine user's own: the engine and every external agent.
 pub(crate) async fn version(
-    name: &str,
+    tool: &Tool,
     binary: &Path,
     home: Option<&Path>,
 ) -> Result<String, Option<Failure>> {
-    if name == SHELL {
+    if tool.name == SHELL {
         return shell_version(binary).await;
     }
     if !binary.exists() {
         return Err(None);
     }
-    let out = run_arg(binary, VERSION, VERSION_LIMIT, home)
-        .await
-        .map_err(Some)?;
+    let mut cmd = Command::new(binary);
+    if let Some(home) = home {
+        // The program runs as this user, so no one else may put files into its home, whatever the node's umask.
+        fs::create_dir_all(home)
+            .and_then(|()| fs::set_permissions(home, fs::Permissions::from_mode(0o700)))
+            .map_err(|e| Some(fail(FailureKind::NoStart, None, e.to_string())))?;
+        if tool.kind == Kind::Agent {
+            agent_env(&mut cmd, home);
+        } else {
+            isolate(&mut cmd, home);
+        }
+    }
+    let out = run_arg(cmd, VERSION, VERSION_LIMIT).await.map_err(Some)?;
     // 127 (Linux) or 126 (macOS bash exec) means a stale shim whose underlying binary is gone.
     if matches!(out.status.code(), Some(126 | 127)) {
         return Err(None);
@@ -969,6 +970,10 @@ async fn proof_run(job: &Job, mode: Mode, brief: &str) -> io::Result<Option<Exit
     };
     let output = File::create(folder.join("output.log"))?;
     let mut cmd = held_command(&job.binary, job.tool, mode, &[folder], None, &[])?;
+    if let Some(home) = private_home(job) {
+        fs::create_dir_all(&home)?;
+        agent_env(&mut cmd, &home);
+    }
     cmd.args(job.tool.args(mode, brief, false))
         .current_dir(folder)
         .process_group(0)
