@@ -63,7 +63,7 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 
 | Check | Pull request and merge queue | Nightly and manual |
 | --- | --- | --- |
-| **Core talk (browser smoke)** | On app, API schema, talk route, mock gateway or `scripts/mock-core.sh` edits, reload during a turn and attach a picture and file. | Replaced by the full suite |
+| **Core talk (browser smoke)** | On app, API schema, talk route, mock gateway, `storage/postgres/compose.yaml` or `scripts/mock-core.sh` edits, reload during a turn and attach a picture and file. | Replaced by the full suite |
 | **Core talk (browser)** | Skip | Run every script, including mid-reply reload and lost-answer recovery. Both jobs start a real core per script and fail on skipped tests. Both budget 8 min until smoke timings are available. |
 | **App glasses lens (simulator)** | Lens sources, shared words, talk text, models, data, fixtures, API and schema inputs, build configuration, version and browser setup (see `_GLASSES_PATHS` and `_GLASSES_FILES`) | Full simulator |
 | **Rust tests (Linux arm64)** | [Selected queue paths](#macos-jobs-run-in-the-merge-queue) and repair PRs | Full Clippy and tests |
@@ -156,7 +156,9 @@ The following checks stay in effect throughout the switch.
 
 ## The tests' Postgres image
 
-`Rust tests (Linux)`, `Rust tests (Linux arm64)`, both parts of `Engine contract`, `Engine contract (goal)` and `App (build, test and capture)` (for `apps/web/tests/oauth.spec.ts`) start Postgres from the pinned `pgvector/pgvector` image of `storage/postgres/compose.yaml`. Before their tests, `.github/actions/test-image` (`scripts/ci/test_image.py`) loads it from the Actions cache, keyed by OS, architecture and the pinned digest, and keeps it only when its id is the one recorded when it was pulled by that digest. On a miss it pulls the image by its digest, up to five times with 15, 30, 60 and 120 seconds between attempts, each failure a warning that names the pull, and checks the digest. It names the image `lina-test-postgres:<digest>` in `LINA_TEST_IMAGE`, which the tests' `support` module runs instead of pulling. `Test image cache (x64)` saves it on push to `main`. `Rust tests (Linux arm64)` saves the ARM copy nightly.
+`Rust tests (Linux)`, `Rust tests (Linux arm64)`, both parts of `Engine contract` and `Engine contract (goal)` start Postgres from the pinned `pgvector/pgvector` image of `storage/postgres/compose.yaml`. Before their tests, `.github/actions/test-image` (`scripts/ci/test_image.py`) loads it from the Actions cache, keyed by OS, architecture and the pinned digest, and keeps it only when its id is the one recorded when it was pulled by that digest. On a miss it pulls the image by its digest, up to five times with 15, 30, 60 and 120 seconds between attempts, each failure a warning that names the pull, and checks the digest. It names the image `lina-test-postgres:<digest>` in `LINA_TEST_IMAGE`, which the tests' `support` module runs instead of pulling. `Test image cache (x64)` saves it on push to `main`. `Rust tests (Linux arm64)` saves the ARM copy nightly.
+
+`App (build, test and capture)` and both `Core talk (browser)` jobs use the runner's own Postgres instead, with the pgvector that `.github/actions/runner-postgres` builds. Chromium drops a page load with `ERR_NETWORK_CHANGED` when a container's network interface appears or disappears, so no container may start or stop while the browser specs run.
 
 ## Runners and toolchain
 
