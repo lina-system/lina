@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,7 +27,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::redact::SecretMasker;
 use super::replay::{Budget, Replay};
-use super::ssrf::{DnsResolver, SystemDnsResolver, check_oauth_endpoint, pinned_client};
+use super::ssrf::{DnsResolver, SsrfError, SystemDnsResolver, check_oauth_endpoint, pinned_client};
 use super::store::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
 
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -42,6 +43,8 @@ pub struct ProxyRouteGrant {
 struct GrantCoordinator {
     pub_lock: AsyncMutex<GrantLiveState>,
     refresh: AsyncMutex<()>,
+    /// Refreshes that failed for a while: requests that waited for one share its outcome.
+    outages: AtomicU64,
 }
 
 struct GrantLiveState {
@@ -71,7 +74,20 @@ impl GrantLiveState {
     }
 }
 
-type RefreshResult = Result<u64, String>;
+enum RefreshError {
+    /// The grant cannot be renewed any more: the person signs in again.
+    Refused(String),
+    /// The token endpoint did not decide. The grant stays, and a later request asks again.
+    Temporary(String),
+}
+
+impl From<String> for RefreshError {
+    fn from(message: String) -> Self {
+        Self::Refused(message)
+    }
+}
+
+type RefreshResult = Result<u64, RefreshError>;
 pub struct McpOAuthProxy {
     store: Arc<GrantStore>,
     hmac_key: [u8; 32],
@@ -236,6 +252,7 @@ impl McpOAuthProxy {
         Arc::clone(guard.entry(record.grant_id).or_insert_with(|| {
             Arc::new(GrantCoordinator {
                 refresh: AsyncMutex::new(()),
+                outages: AtomicU64::new(0),
                 pub_lock: AsyncMutex::new(GrantLiveState {
                     record: record.clone(),
                     issued_at: None,
@@ -294,16 +311,34 @@ impl McpOAuthProxy {
         grant_id: GrantId,
         expected_gen: u64,
     ) -> RefreshResult {
-        let _one = coord.refresh.lock().await;
-        let result = self.run_single_refresh(coord, grant_id, expected_gen).await;
-        if result.is_err() {
-            let mut state = coord.pub_lock.lock().await;
-            if state.record.generation == expected_gen {
-                state.active = false;
-                state.bearers.clear();
+        let (proxy, coord) = (Arc::clone(self), Arc::clone(coord));
+        let outages = coord.outages.load(Ordering::SeqCst);
+        // Its own task: the provider may already have replaced the refresh token when the caller goes away.
+        tokio::spawn(async move {
+            let _one = coord.refresh.lock().await;
+            if coord.outages.load(Ordering::SeqCst) != outages {
+                return Err(RefreshError::Temporary("token refresh just failed".into()));
             }
-        }
-        result
+            let result = proxy
+                .run_single_refresh(&coord, grant_id, expected_gen)
+                .await;
+            match &result {
+                Ok(_) => {}
+                Err(RefreshError::Temporary(_)) => {
+                    coord.outages.fetch_add(1, Ordering::SeqCst);
+                }
+                Err(RefreshError::Refused(_)) => {
+                    let mut state = coord.pub_lock.lock().await;
+                    if state.record.generation == expected_gen {
+                        state.active = false;
+                        state.bearers.clear();
+                    }
+                }
+            }
+            result
+        })
+        .await
+        .expect("MCP token refresh task")
     }
     async fn run_single_refresh(
         &self,
@@ -314,7 +349,7 @@ impl McpOAuthProxy {
         let snapshot = {
             let state = coord.pub_lock.lock().await;
             if !state.active || !self.store.enabled(&state.record).await {
-                return Err("grant is signed out or disabled".to_owned());
+                return Err("grant is signed out or disabled".to_owned().into());
             }
             if state.record.generation != expected_gen {
                 return Ok(state.record.generation);
@@ -346,7 +381,15 @@ impl McpOAuthProxy {
             self.resolver.as_ref(),
         )
         .await
-        .map_err(|e| self.record_diagnostic(&format!("token refresh blocked: {e}")))?;
+        .map_err(|e| {
+            let message = self.record_diagnostic(&format!("token refresh blocked: {e}"));
+            match e {
+                SsrfError::DnsFailed { .. } | SsrfError::EmptyResolution(_) => {
+                    RefreshError::Temporary(message)
+                }
+                _ => RefreshError::Refused(message),
+            }
+        })?;
         let client = pinned_client(&validated)
             .map_err(|e| self.record_diagnostic(&format!("token refresh client error: {e}")))?;
 
@@ -361,15 +404,25 @@ impl McpOAuthProxy {
             form.push(("client_secret", csec.to_owned()));
         }
 
+        let unreachable = |e: reqwest::Error| {
+            RefreshError::Temporary(
+                self.record_diagnostic(&format!("token refresh request failed: {e}")),
+            )
+        };
         let resp = client
             .post(validated.url)
             .form(&form)
             .send()
             .await
-            .map_err(|e| self.record_diagnostic(&format!("token refresh request failed: {e}")))?;
+            .map_err(unreachable)?;
 
         let status = resp.status();
-        let body_text = resp.text().await.unwrap_or_default();
+        let body_text = match resp.text().await {
+            Ok(text) => text,
+            // The new tokens did not arrive. A refusal is one by its status, however much of its body did.
+            Err(e) if status.is_success() => return Err(unreachable(e)),
+            Err(_) => String::new(),
+        };
 
         let parsed: Option<Value> = serde_json::from_str(&body_text).ok();
         if let Some(val) = &parsed {
@@ -381,7 +434,18 @@ impl McpOAuthProxy {
         }
 
         if !status.is_success() {
-            return Err(self.record_diagnostic(&format!("token refresh returned {status}")));
+            let message = self.record_diagnostic(&format!("token refresh returned {status}"));
+            let refused = parsed.is_some_and(|val| val["error"] == "invalid_grant");
+            let busy = status.is_server_error()
+                || matches!(
+                    status,
+                    StatusCode::TOO_MANY_REQUESTS | StatusCode::REQUEST_TIMEOUT
+                );
+            return Err(if busy && !refused {
+                RefreshError::Temporary(message)
+            } else {
+                RefreshError::Refused(message)
+            });
         }
 
         let val =
@@ -405,16 +469,20 @@ impl McpOAuthProxy {
             .map(|secs| issued_at.saturating_add(secs));
 
         if expires_at.is_some_and(|expiry| expiry <= now_epoch_secs()) {
-            return Err(self.record_diagnostic("token refresh returned an expired token"));
+            return Err(self
+                .record_diagnostic("token refresh returned an expired token")
+                .into());
         }
         let mut state = coord.pub_lock.lock().await;
         if !state.active
             || state.record.generation != expected_gen
             || !self.store.enabled(&state.record).await
         {
-            return Err(self.record_diagnostic(
-                "grant was signed out or rotated during refresh; discarding stale tokens",
-            ));
+            return Err(self
+                .record_diagnostic(
+                    "grant was signed out or rotated during refresh; discarding stale tokens",
+                )
+                .into());
         }
 
         let mut updated = state.record.clone();
@@ -427,9 +495,11 @@ impl McpOAuthProxy {
 
         if let Err(err) = self.store.commit(&updated) {
             state.active = false;
-            return Err(self.record_diagnostic(&format!(
-                "failed to commit refreshed OAuth grant {grant_id}: {err}"
-            )));
+            return Err(self
+                .record_diagnostic(&format!(
+                    "failed to commit refreshed OAuth grant {grant_id}: {err}"
+                ))
+                .into());
         }
 
         state.issued_at = Some(issued_at);
@@ -538,17 +608,38 @@ async fn handle_proxy_request(
         return StatusCode::FORBIDDEN.into_response();
     };
     let changed = || json_rpc_error(&body, -32001, "MCP OAuth grant is no longer current");
+    let mut rejected = false;
     let resp = loop {
         if renew {
-            if let Err(err) = proxy
+            match proxy
                 .refresh_coalesced(&coord, grant_id, record.generation)
                 .await
             {
-                let msg = format!(
-                    "MCP OAuth authentication failed for account '{}'; sign-in required ({err})",
-                    record.key.account
-                );
-                return json_rpc_error(&body, -32001, &masks.mask(&msg));
+                Ok(_) => {}
+                Err(RefreshError::Refused(err)) => {
+                    let msg = format!(
+                        "MCP OAuth authentication failed for account '{}'; sign-in required ({err})",
+                        record.key.account
+                    );
+                    return json_rpc_error(&body, -32001, &masks.mask(&msg));
+                }
+                // Renewed ahead of its expiry: the access token still works.
+                Err(RefreshError::Temporary(_))
+                    if !rejected
+                        && record
+                            .tokens
+                            .expires_at
+                            .is_some_and(|at| at > now_epoch_secs()) =>
+                {
+                    renew = false;
+                }
+                Err(RefreshError::Temporary(err)) => {
+                    let msg = format!(
+                        "MCP OAuth access for account '{}' could not be renewed right now; try again later ({err})",
+                        record.key.account
+                    );
+                    return json_rpc_error(&body, -32002, &masks.mask(&msg));
+                }
             }
             let Some((current, _, _)) = authorize().await else {
                 return changed();
@@ -570,6 +661,7 @@ async fn handle_proxy_request(
             );
         }
         renew = true;
+        rejected = true;
     };
     let grant = ResponseGrant {
         coord,

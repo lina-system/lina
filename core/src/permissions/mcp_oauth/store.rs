@@ -109,8 +109,17 @@ impl GrantStore {
         for entry in self.read_index_locked()?.entries {
             let key = entry.key;
             let Some(id) = key.registration else { continue };
-            let Some(record) = self.get_by_id(entry.grant_id)? else {
-                continue;
+            let record = match self.get_by_id(entry.grant_id) {
+                Ok(Some(record)) => record,
+                Ok(None) => continue,
+                // It grants nothing while it cannot be read, so it must not keep the core from starting.
+                Err(error) => {
+                    eprintln!(
+                        "lina-core: mcp server '{}' of agent '{}' is broken: its saved sign-in cannot be read: {error}",
+                        key.route, key.agent
+                    );
+                    continue;
+                }
             };
             if !record.active || record.key != key {
                 continue;
@@ -219,9 +228,13 @@ impl GrantStore {
     pub fn get_by_id(&self, grant_id: GrantId) -> io::Result<Option<GrantRecord>> {
         let path = self.grant_path(grant_id);
         match fs::read_to_string(&path) {
+            // Serde error messages can quote tokens, so report only the line number.
             Ok(text) => serde_json::from_str::<GrantRecord>(&text)
                 .map(Some)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+                .map_err(|e| {
+                    let message = format!("not valid at line {}", e.line());
+                    io::Error::new(io::ErrorKind::InvalidData, message)
+                }),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(err) => Err(err),
         }
