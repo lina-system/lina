@@ -79,7 +79,7 @@ export function useHarness() {
 	beforeAll(async () => { recorder = await startRecorder(); });
 	afterAll(async () => { await recorder.close(); });
 	afterEach(() => { for (const engine of started.splice(0)) engine.kill(); recorder.reset(); });
-	async function start(layout: Layout, env: Record<string, string | undefined> = {}, options?: { preload?: string }): Promise<EngineProcess> {
+	async function start(layout: Layout, env: Record<string, string | undefined> = {}, options?: { preload?: string; realPipes?: boolean }): Promise<EngineProcess> {
 		const engine = new EngineProcess(layout, recorder, env, options);
 		started.push(engine);
 		expect(await engine.next()).toEqual({ type: "hello", version: 1 });
@@ -105,14 +105,16 @@ export class EngineProcess {
 	#cursor = 0;
 	#stderr = "";
 
-	constructor(layout: Layout, recorder: Recorder, env: Record<string, string | undefined> = {}, options: { preload?: string } = {}) {
+	constructor(layout: Layout, recorder: Recorder, env: Record<string, string | undefined> = {}, options: { preload?: string; realPipes?: boolean } = {}) {
 		const merged: Record<string, string | undefined> = {
 			PATH: process.env.PATH, HOME: layout.home, TMPDIR: layout.tmp,
 			BUN_INSTALL_CACHE_DIR: path.join(layout.tmp, "bun-install"),
 			BUN_RUNTIME_TRANSPILER_CACHE_PATH: path.join(layout.tmp, "bun-transpiler"),
 			LINA_AGENT_RUNTIME_HOME: layout.engineHome, ...outboundAtRecorder(recorder), ...env,
 		};
-		this.#child = Bun.spawn(["bun", ...(options.preload ? ["--preload", options.preload] : []), CLI, "lina"], {
+		const command = ["bun", ...(options.preload ? ["--preload", options.preload] : []), CLI, "lina"];
+		// Bun's own pipes are sockets, which /proc does not reopen; the core gives the engine real pipes.
+		this.#child = Bun.spawn(options.realPipes ? ["bash", "-c", 'exec "$@" < <(cat) > >(cat)', "bash", ...command] : command, {
 			cwd: layout.project,
 			env: Object.fromEntries(Object.entries(merged).filter(([, v]) => v !== undefined)) as Record<string, string>,
 			stdin: "pipe", stdout: "pipe", stderr: "pipe",

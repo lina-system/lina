@@ -77,7 +77,7 @@ function Editor({ card, settings }: { card: AgentCard; settings: AgentSettings }
   }
   const edit = (change: Partial<typeof draft>) => { setDraft({ ...draft, ...change }); setSave({ kind: "idle" }); };
   const field = (key: keyof AgentChange) => (
-    <label>{FIELDS[key]}<input name={key} value={draft[key]} spellcheck={false} onInput={(event) => edit({ [key]: event.currentTarget.value })} /></label>
+    <label>{FIELDS[key]}<input name={key} value={draft[key]} data-saved={saved[key]} spellcheck={false} onInput={(event) => edit({ [key]: event.currentTarget.value })} /></label>
   );
   return <form class="agent-settings" onSubmit={(event) => { event.preventDefault(); void submit(); }} autoComplete="off">
     <div class="agent-settings-head"><AgentMark id={card.id} /><strong class="one-line">{card.name}</strong>
