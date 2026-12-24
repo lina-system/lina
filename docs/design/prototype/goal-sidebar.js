@@ -186,6 +186,7 @@ const goalSidebar = (() => {
     updateTree(lastFocus)
   }
   window.addEventListener('resize', () => {
+    if (!squeezed()) held = false
     if (!mobile.matches && !m4 && layer.querySelector('#goal-board') && listWidth() !== mountedWidth) mount()
   })
   document.addEventListener('click', (e) => {
@@ -277,7 +278,7 @@ const goalSidebar = (() => {
     if (e.target.closest('.g-item button')) e.preventDefault()
   })
   document.addEventListener('keydown', (e) => {
-    if (m4 || (!mobile.matches && !open) || $('#share').open || $('#profile-menu').open || e.isComposing) return
+    if (m4 || (!mobile.matches && !listOpen()) || $('#share').open || $('#profile-menu').open || e.isComposing) return
     if (e.key === 'Enter') suppress = null
     if (e.key === 'Escape') {
       e.preventDefault()

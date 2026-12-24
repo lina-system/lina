@@ -39,6 +39,29 @@ test.describe("the chat list", () => {
     for (const [i, name] of [[0, "Pesk"], [2, "Quenna"], [1, "Mirel"]] as const) expect(await navLink(page, i).getAttribute("aria-label")).toBe(`${name} 대화`);
   });
 
+  test("the selected agent's name takes the row's ink, and the unpressed everyone button the label colour", async ({ page }) => {
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await page.goto(`${LIST}#/talk${phoneViewport(page) ? "" : "/ag-1"}`);
+      const token = (name: string) => page.evaluate((each) => { const probe = document.body.appendChild(document.createElement("i")); probe.style.color = `var(${each})`; const colour = getComputedStyle(probe).color; probe.remove(); return colour; }, name);
+      if (!phoneViewport(page)) await expect(navLink(page, 0).locator(".goal-agent-name")).toHaveCSS("color", await token("--flat-ink"));
+      await page.getByRole("button", { name: "Pesk 목표만 보기" }).click();
+      await expect(page.locator(".goal-everyone")).toHaveCSS("color", await token("--label"));
+    }
+  });
+
+  test("the settings menu takes the home list's place when an address opens Settings on the home tab", async ({ page }) => {
+    test.skip(phoneViewport(page), "wide layout only");
+    await page.goto(`${LIST}#/talk/ag-1`);
+    await expect(page.locator(".split > .goal-list")).toBeVisible();
+    await page.evaluate(() => { location.hash = "#/settings"; });
+    const menu = page.locator(".settings-side"), body = page.locator(".split > .content");
+    await expect(menu).toBeVisible();
+    await expect(page.locator(".split > .goal-list")).toHaveCount(0);
+    const [left, right] = [(await menu.boundingBox())!, (await body.boundingBox())!];
+    expect([right.x, right.y]).toEqual([left.x + left.width, left.y]);
+  });
+
   test("the current conversation or rail item has a flat tint in its own ink, with no box and no ring", async ({ page }) => {
     test.skip(phoneViewport(page), "wide rail only");
     for (const [hash, row] of [["#/talk/ag-1", "goal-talk-0"], ["#/todos", "nav-home"], ["#/settings", "nav-preferences"], ["#/me", "nav-settings"]] as const) {

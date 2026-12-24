@@ -105,14 +105,13 @@
 .goal-list .home-todos, .goal-row { border-radius: var(--r-ctl); }
 .home-todos .icon { width: 18px; height: 18px; }
 .home-todos small { margin-left: auto; font-size: var(--t-meta); font-variant-numeric: tabular-nums; font-weight: var(--w-strong); }
-.home-todos[aria-current] > .icon { color: inherit; }
 .stack .home-todos { position: sticky; top: 0; z-index: 1; min-height: var(--touch-min); margin: 0; padding-inline: var(--inset); background: var(--bg); }
 .goal-list .home-todos[aria-current], .goal-agent:has([aria-current]) { color: var(--flat-ink); background: var(--flat-select); }
 .goal-filters { flex: none; gap: 4px; padding: var(--control-gap) var(--inset) 0; overflow-x: auto; scrollbar-width: none; }
 .split .goal-filters { padding-inline: 20px; }
 .goal-filters button { width: 36px; min-height: 36px; border-radius: var(--r-round); color: var(--label); }
 .goal-filters .mark { width: 26px; height: 26px; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
-.goal-filters .goal-everyone { width: 28px; min-width: 28px; min-height: 28px; color: var(--label-2); }
+.goal-filters .goal-everyone { width: 28px; min-width: 28px; min-height: 28px; }
 .goal-everyone > .icon { width: 16px; height: 16px; }
 .split .goal-everyone[aria-pressed=true] { box-shadow: var(--shadow-pressed); }
 .goal-filters [aria-pressed=true] { color: var(--flat-ink); background: var(--flat-select); }
@@ -131,7 +130,6 @@
 .goal-list .goal-agent a { display: grid; grid-template-columns: auto minmax(0, 1fr); flex: 1; min-width: 0; gap: 6px 8px; padding: 7px 0 7px 1px; }
 .goal-list .goal-agent .mark { width: var(--face); height: var(--face); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
 .goal-agent-title { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: var(--face); }
-.goal-agent-name { color: var(--label); }
 .goal-agent-state { color: var(--label-2); }
 .goal-agent-name { flex: 0 1 auto; font-size: var(--t-body); font-weight: var(--w-strong); }
 .goal-agent-state { flex: none; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
