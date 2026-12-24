@@ -460,9 +460,11 @@ async fn a_compiled_text_leaves_receipts_of_the_lines_it_is_written_from() {
     o.batch_execute(include_str!("../fixtures/channels/confirmation.sql"))
         .await
         .unwrap();
-    let add = "SELECT memory.add_channel_line(substr($1, 6), NULL, current_date, 'Ferry at nine', message_id)
-        FROM memory.channel_messages WHERE key = '1'";
-    let outside = sq1::<i64>(&s, "alpha", add, &[&page]).await;
+    let message = "SELECT message_id FROM memory.channel_messages WHERE key = '1'";
+    let message: i64 = o.query_one(message, &[]).await.unwrap().get(0);
+    let add =
+        "SELECT memory.add_channel_line(substr($1, 6), NULL, current_date, 'Ferry at nine', $2)";
+    let outside = sq1::<i64>(&s, "alpha", add, &[&page, &message]).await;
 
     let args = json!({"ref": page});
     let opened = session_calls((&db, &s), (goal, conversation), "open", args.clone()).await;
