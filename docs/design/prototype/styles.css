@@ -2705,9 +2705,9 @@ aside h4 {
   letter-spacing: 0;
 }
 :is(.deskPage, .deskFileBody) > h2 small {
-  color: var(--accent);
+  color: var(--label-2);
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .deskCards {
   display: grid;
