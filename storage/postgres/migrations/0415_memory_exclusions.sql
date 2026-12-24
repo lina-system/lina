@@ -706,11 +706,16 @@ CREATE FUNCTION talk.withheld_at_start() RETURNS TABLE (conversation uuid, since
     GROUP BY t.turn_id;
 $$;
 
--- Whether a text the open turn would write outside itself holds what it withholds there.
+-- Whether a text the open turn would write outside itself holds what it withholds there. A detached job can outlive the
+-- turn. When the turn's end erased the values it also made the job stale, and nothing is left to tell what such a job
+-- writes, so everything counts.
 CREATE FUNCTION talk.withholds(turn uuid, content text) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT EXISTS (SELECT FROM (SELECT memory.signs(content) AS signs OFFSET 0) AS b, talk.withheld_values(withholds.turn) AS w
-                   WHERE w.reach = 'wide' AND CASE WHEN strpos(b.signs, memory.signs(w.value)) > 0 THEN memory.writes(content, w.value) END);
+                   WHERE w.reach = 'wide' AND CASE WHEN strpos(b.signs, memory.signs(w.value)) > 0 THEN memory.writes(content, w.value) END)
+        OR EXISTS (SELECT FROM talk.background_jobs AS j JOIN talk.turns AS t ON t.turn_id = j.origin_turn_id
+                   WHERE j.origin_turn_id = withholds.turn AND j.state = 'stale' AND t.state NOT IN ('queued', 'running')
+                       AND t.agent_id = public.lina_current_agent());
 $$;
 
 -- A page read during the turn that quotes the value goes whole: its passages are offsets into the text.

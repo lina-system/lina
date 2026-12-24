@@ -1003,15 +1003,16 @@ impl Host<'_> {
         let asked = asked_for(ask);
         // A decision row is never deleted, so it names only the tool when the call holds a detail the person excluded.
         let withheld = self.withheld(&json!([asked, block.reason])).await;
-        let (what, reason) = match withheld {
-            Some((_, instead)) => (&ask.tool, instead),
-            None => (&asked, block.reason.as_str()),
+        // A bare tool name is no ground for a later judgment.
+        let (what, reason, stands) = match withheld {
+            Some((_, instead)) => (&ask.tool, instead, false),
+            None => (&asked, block.reason.as_str(), block.stands),
         };
         let refusal = Refusal {
             rule: block.rule,
             what,
             reason,
-            stands: block.stands,
+            stands,
             replaces,
         };
         self.store_refusal(&self.call_of(ask), refusal).await;

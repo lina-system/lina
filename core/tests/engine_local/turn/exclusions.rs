@@ -47,6 +47,56 @@ fn step(id: &str, tool: &str, arguments: Value) -> [Value; 2] {
     ]
 }
 
+/// A detached job started with the value outlives the turn whose end erased it, and still asks for calls that hold it.
+#[tokio::test]
+async fn a_job_that_outlives_the_excluding_turn_stores_no_call_with_the_value() {
+    let c = TurnCtx::new("exclusion_detached").await;
+    let ended = c.stand_in.home.join("turn-ended");
+    let task = awaiting(&json!([
+        {"type": "wait", "file": ended},
+        ask("bg-sh", "bash", json!({"command": format!("grep -r {VALUE} .")}), "exec", None),
+        ask("bg-read", "read", json!({"file_path": format!("{VALUE}.txt")}), "read", None),
+        answer_frame("bg-said", None, "Found.")
+    ]));
+    let mut frames = vec![
+        json!({"type": "detach_task", "id": "d", "call": "d", "label": "Look", "task": task, "context": ""}),
+        json!({"type": "wait", "for": "detach_accepted"}),
+    ];
+    frames.extend(step(
+        "ex",
+        "exclude",
+        json!({"action": "exclude", "detail": "studio room number"}),
+    ));
+    frames.push(answer_frame("said", None, "Started."));
+    c.stand_in.next(&frames);
+    c.post("My studio room number is QZ4471. Look up the way there, but don't keep it.")
+        .await;
+    wait_until("the turn's end never reached its job", async || {
+        c.scalar::<bool>(
+            "SELECT EXISTS (SELECT FROM talk.background_jobs WHERE state = 'stale')",
+            &[],
+        )
+        .await
+        .then_some(())
+    })
+    .await;
+    fs::write(&ended, "").unwrap();
+    for (call, tool) in [("bg-sh", "bash"), ("bg-read", "read")] {
+        let stored = wait_until("the job's verdict was never stored", async || {
+            let rows: Vec<String> = c
+                .col(
+                    "SELECT kind || ' ' || what FROM permissions.decisions WHERE evidence ->> 'call' = $1",
+                    &[&call],
+                )
+                .await;
+            (!rows.is_empty()).then_some(rows)
+        })
+        .await;
+        assert_eq!(stored, [format!("blocked {tool}")], "{call}");
+    }
+    assert_eq!(copies(&c, VALUE).await, Vec::<String>::new());
+}
+
 #[tokio::test]
 async fn an_excluded_value_serves_its_turn_and_reaches_no_store_file_or_later_context() {
     let mut c = TurnCtx::new("exclusion").await;
