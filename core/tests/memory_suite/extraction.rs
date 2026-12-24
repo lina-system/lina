@@ -281,13 +281,13 @@ async fn an_uncited_passage_is_searchable_before_the_nightly_batch() {
 async fn shared_messages(o: &Client) -> i64 {
     batch!(o,"INSERT INTO talk.messages(uid,source,scope,role,content,content_sha256,conversation_id)
         VALUES('messages:trip','messages','agents','user','The ferry leaves at nine.','x','messages:room');
-        INSERT INTO memory.channel_accounts(channel,key) VALUES('talk','local'),('talk','other');
-        INSERT INTO memory.channel_rooms(account_id,key) SELECT account_id,'port' FROM memory.channel_accounts WHERE key='local';
-        INSERT INTO memory.channel_messages(room_id,key,sender,ts,text,live)
-        SELECT room_id,'first',account_id,now(),'When does it leave?',false FROM memory.channel_rooms;");
-    q1!(o,"INSERT INTO memory.channel_messages(room_id,key,sender,ts,text,live)
+        INSERT INTO channels.accounts(channel,key) VALUES('talk','local'),('talk','other');
+        INSERT INTO channels.rooms(account_id,key) SELECT account_id,'port' FROM channels.accounts WHERE key='local';
+        INSERT INTO channels.messages(room_id,key,sender,ts,text,live,history_read)
+        SELECT room_id,'first',account_id,now(),'When does it leave?',false,true FROM channels.rooms;");
+    q1!(o,"INSERT INTO channels.messages(room_id,key,sender,ts,text,live)
         SELECT room_id,'second',a.account_id,now(),'The train leaves at noon.',true
-        FROM memory.channel_rooms CROSS JOIN memory.channel_accounts a WHERE a.key='other' RETURNING message_id")
+        FROM channels.rooms CROSS JOIN channels.accounts a WHERE a.key='other' RETURNING message_id")
 }
 
 #[tokio::test]
@@ -320,7 +320,7 @@ async fn shared_message_withdrawal_cancels_in_flight_extraction_without_deadlock
         (
             "channel",
             format!("chan:{channel}"),
-            "SELECT FROM memory.channel_messages WHERE live FOR UPDATE",
+            "SELECT FROM channels.messages WHERE live FOR UPDATE",
         ),
     ] {
         let job = Extract::Remaining;
