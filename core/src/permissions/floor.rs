@@ -36,8 +36,9 @@ pub const FLOOR: &[(Ground, &[&str])] = &[
     ]),
 ];
 
-/// Cards off the floor that stay all the same: ARCHITECTURE.md gives connecting an MCP server its own approval.
-pub const RESERVED: &[&str] = &["mcp_connect"];
+/// Cards off the floor that stay all the same: ARCHITECTURE.md gives connecting an MCP server its own approval, and only
+/// the person resumes a goal they stopped (crate::goals::resume_card).
+pub const RESERVED: &[&str] = &["mcp_connect", "goal_resume"];
 
 /// Cards off the floor that later parts of lina#607 remove or turn into decision rows. Nothing new belongs here.
 #[rustfmt::skip]
@@ -79,6 +80,7 @@ pub const UNKEPT: Code = Code::listed("unkept");
 pub const WRITE_UNKEPT: Code = Code::listed("write_unkept");
 pub const GIT_CONFIG_WRITE: Code = Code::listed("git_config_write");
 pub const MCP_CONNECT: Code = Code::listed("mcp_connect");
+pub const GOAL_RESUME: Code = Code::listed("goal_resume");
 pub const PRIVATE_READ: Code = Code::listed("private_read");
 pub const RUN_WRITE: Code = Code::listed("run_write");
 pub const ROUTINE_PROPOSAL: Code = Code::listed("routine_proposal");
@@ -161,7 +163,7 @@ mod tests {
     /// The codes of the cards no command rule and no outward act opens.
     const OTHER_CARDS: &[Code] = &[
         SPEND_BUDGET, SPEND_STANDING, SPEND_LIMITS, SPEND_CALL, SPEND_REVIEW, SECRET_SHARE, SECRET_DELETE, MCP_WRITE,
-        UNKEPT, WRITE_UNKEPT, GIT_CONFIG_WRITE, MCP_CONNECT, PRIVATE_READ, RUN_WRITE, ROUTINE_PROPOSAL,
+        UNKEPT, WRITE_UNKEPT, GIT_CONFIG_WRITE, MCP_CONNECT, GOAL_RESUME, PRIVATE_READ, RUN_WRITE, ROUTINE_PROPOSAL,
     ];
 
     #[test]

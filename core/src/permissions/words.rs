@@ -429,6 +429,7 @@ mod tests {
             "spend_limits",
             "spend_call",
             "spend_review",
+            "goal_resume",
             "run_write",
             "routine_proposal",
         ];

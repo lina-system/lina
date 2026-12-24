@@ -8,7 +8,7 @@ pub(crate) mod write;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -689,8 +689,19 @@ pub(crate) fn private_host(host: &Host<&str>) -> bool {
     }
 }
 
+/// The IPv4 address an IPv6 address carries: mapped, translated, NAT64 (RFC 6052) or 6to4 (RFC 3056).
+#[rustfmt::skip]
+pub(crate) fn carried_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
+    match ip.segments() {
+        [0, 0, 0, 0, 0, 0xffff, hi, lo] | [0, 0, 0, 0, 0xffff, 0, hi, lo] | [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] | [0x2002, hi, lo, ..] => {
+            Some(Ipv4Addr::from(u32::from(hi) << 16 | u32::from(lo)))
+        }
+        _ => None,
+    }
+}
+
 /// Whether an address is loopback, private, shared, link-local, unspecified or reserved. An IPv6 address that carries an
-/// IPv4 address (mapped, translated, compatible, NAT64, 6to4) is also judged by the one it carries, where a gateway would take it.
+/// IPv4 address (mapped, translated, NAT64, 6to4) is also judged by the one it carries, where a gateway would take it.
 #[rustfmt::skip]
 pub(crate) fn private_ip(ip: IpAddr) -> bool {
     fn v4(ip: Ipv4Addr) -> bool {
@@ -702,15 +713,11 @@ pub(crate) fn private_ip(ip: IpAddr) -> bool {
         IpAddr::V4(ip) => v4(ip),
         IpAddr::V6(ip) => {
             let f = ip.segments()[0];
-            let carried = match ip.segments() {
-                [0, 0, 0, 0, 0, 0 | 0xffff, hi, lo] | [0, 0, 0, 0, 0xffff, 0, hi, lo] | [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] | [0x2002, hi, lo, ..] => {
-                    v4(Ipv4Addr::from(u32::from(hi) << 16 | u32::from(lo)))
-                }
-                // The NAT64 prefix for use inside one network (RFC 8215).
-                [0x64, 0xff9b, 1, ..] => true,
-                _ => false,
-            };
-            ip.is_loopback() || f & 0xfe00 == 0xfc00 || f & 0xffc0 == 0xfe80 || carried
+            // `::`, `::1` and the deprecated IPv4-compatible addresses, the NAT64 prefix for use inside one network (RFC 8215),
+            // and Teredo, which tunnels to an IPv4 host (RFC 4380).
+            let refused = matches!(ip.segments(), [0, 0, 0, 0, 0, 0, ..] | [0x64, 0xff9b, 1, ..] | [0x2001, 0, ..]);
+            // fe80::/9 is link-local and the deprecated site-local fec0::/10.
+            f & 0xfe00 == 0xfc00 || f & 0xff80 == 0xfe80 || refused || carried_ipv4(ip).is_some_and(v4)
         }
     }
 }

@@ -100,7 +100,11 @@ const IDLE: &str = concat!(
 );
 const RELEASE: &str = "UPDATE goals.todos SET shown_at = now() WHERE todo_id = $1 AND state = 'open' AND shown_at IS NULL";
 /// Core-raised to-dos touch `changed_at` without resetting `wake_tries`, so no-op wakes still count as stuck.
-const RAISED: &str = "UPDATE goals.goals SET changed_at = now() WHERE goal_id = $1";
+const RAISED: &str = concat!(
+    "UPDATE goals.goals SET ",
+    changed_at!(),
+    " WHERE goal_id = $1"
+);
 const LINE: &str = "UPDATE goals.todos SET line = $2 WHERE todo_id = $1";
 const ASSIGN: &str = "UPDATE goals.todos SET assigned_agent = $2 WHERE todo_id = $1 AND assigned_agent IS DISTINCT FROM $2";
 const PREPARE: &str = "UPDATE goals.todos
@@ -113,6 +117,7 @@ const CLOSE: &str = "UPDATE goals.todos SET state = 'done', answer = $2, note = 
         state_at = CASE WHEN $3 = 'person' THEN clock_timestamp() ELSE now() END
     WHERE todo_id = $1 AND state = 'open'
         AND (NOT starts_with(coalesce(once_key, ''), 'spend:') OR ($3 = 'person' AND public.lina_current_agent() IS NULL))
+        AND (NOT starts_with(coalesce(once_key, ''), 'resume:') OR $3 = 'core' OR ($3 = 'person' AND public.lina_current_agent() IS NULL))
     RETURNING goal_id, what, judgement, once_key, created_at, state_at";
 const ONCE_KEY: &str = "SELECT once_key FROM goals.todos WHERE todo_id = $1";
 const WAIT: &str = "UPDATE goals.todos SET auto_at = $2 WHERE todo_id = $1 AND state = 'open' AND on_hold_since IS NULL";
@@ -147,6 +152,7 @@ const WENT_AHEAD: &str =
 const REOPEN: &str = "UPDATE goals.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, auto_at = NULL, state_at = now()
     WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
         AND NOT starts_with(coalesce(once_key, ''), 'spend:')
+        AND NOT starts_with(coalesce(once_key, ''), 'resume:')
         AND NOT starts_with(coalesce(once_key, ''), 'intake:routine_proposal:')
         AND approval->>'code' IS DISTINCT FROM 'mcp_connect'
         AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))
@@ -161,7 +167,7 @@ const REVISE: &str = "UPDATE goals.todos SET what = $2, why = $3, recommend = $4
         on_hold_since = CASE WHEN $4 = '' AND judgement THEN NULL ELSE on_hold_since END, state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
     WHERE todo_id = $1 RETURNING goal_id, keeper, to_char(due, 'YYYY-MM-DD'), on_hold_since IS NOT NULL";
 /// A card that asks for a write outside a task's folder (lina#403) holds an approval and is never asked again in place.
-const ASKED: &str = "SELECT todo_id FROM goals.todos
+const ASKED: &str = "SELECT todo_id, judgement FROM goals.todos
     WHERE keeper = $1 AND what = $3 AND once_key IS NULL AND opened_by = 'agent' AND approval IS NULL
         AND (goal_id IS NULL OR $2::uuid IS NULL OR goal_id = $2)
         AND (task_id IS NULL OR $4::uuid IS NULL OR task_id = $4)
@@ -196,7 +202,7 @@ const HELD: &str = "SELECT w.todo_id, w.what, w.goal_id, g.title, t.n
     WHERE w.keeper = $1 AND w.state = 'open' AND w.once_key IS NULL AND w.opened_by = 'agent'
         AND cardinality(w.options) > 0 AND w.options @> $2 AND w.options <@ $2
     ORDER BY w.created_at, w.todo_id";
-const SAME: &str = "SELECT goal_id, task_id, coalesce(same_as, todo_id), judgement, what, why, material FROM goals.todos
+const SAME: &str = "SELECT goal_id, task_id, coalesce(same_as, todo_id), judgement, what, why, material, recommend <> '' FROM goals.todos
     WHERE todo_id = $1 AND keeper = $2 AND state = 'open' AND once_key IS NULL AND opened_by = 'agent'
         AND approval IS NULL AND cardinality(options) > 0 AND options @> $3 AND options <@ $3";
 const ADOPT: &str = "UPDATE goals.todos
@@ -205,7 +211,6 @@ const ADOPT: &str = "UPDATE goals.todos
         AND (goal_id IS NULL AND $2::uuid IS NOT NULL OR task_id IS NULL AND $3::uuid IS NOT NULL
              OR NOT judgement AND $4)
     RETURNING goal_id";
-const JUDGED: &str = "SELECT judgement FROM goals.todos WHERE todo_id = $1";
 const GROUP: &str =
     "SELECT other.todo_id FROM goals.todos other JOIN goals.todos todo ON todo.todo_id = $1
     WHERE other.todo_id <> todo.todo_id AND other.keeper = todo.keeper AND other.state = 'open'
@@ -694,8 +699,10 @@ pub async fn todo_same(
         emit(tx, Kind::Todo, same_as.0, goal).await?;
     }
     // A question merged into a judgement loses its recommendation, its wait, its hold and the recommended choice of its
-    // push (lina#114): a judgement waits for the person's own answer.
-    if new.judgement && !row.get::<_, bool>(3) {
+    // push (lina#114): a judgement waits for the person's own answer. So does an older judgement that still carries one,
+    // whatever is merged into it (lina#2033).
+    let (kept_judgement, recommends): (bool, bool) = (row.get(3), row.get(7));
+    if new.judgement && !kept_judgement || kept_judgement && recommends {
         let revision = Revision {
             what: row.get(4),
             why: row.get(5),
@@ -1332,20 +1339,24 @@ pub async fn todo_ask_again(
 ) -> Result<Option<TodoId>, StoreError> {
     lock(tx).await?;
     let (goal, task) = (new.goal.map(|g| g.0), new.task.map(|t| t.0));
-    let Some(id) = query_opt_col(tx, ASKED, &[&keeper.as_str(), &goal, &new.what, &task]).await?
+    let Some(row) = tx
+        .query_opt(ASKED, &[&keeper.as_str(), &goal, &new.what, &task])
+        .await?
     else {
         return Ok(None);
     };
-    let todo = TodoId(id);
+    let todo = TodoId(row.get(0));
+    let kept_judgement: bool = row.get(1);
     // The trailing revise emits the event, marks the adopted goal changed, and syncs outgoing.
     exec(tx, ADOPT, &[&todo.0, &goal, &task, &new.judgement]).await?;
     exec(tx, DUE, &[&todo.0, &new.due.map(|d| d.to_string())]).await?;
-    // A judgement stays one when it is asked again as an ordinary question, so it takes no recommendation to go ahead on.
-    let judged: bool = query_col(tx, JUDGED, &[&todo.0]).await?;
     let rev = Revision {
         what: new.what,
         why: new.why,
-        recommend: if judged && !new.judgement {
+        // An ordinary question asked again on a card kept as a judgement loses its recommendation, which would bring
+        // back a default recorded before (lina#2033). A judgement asked again passes through as given: `todo_open`
+        // and `clarify` already refuse a recommendation on one.
+        recommend: if kept_judgement && !new.judgement {
             ""
         } else {
             new.recommend

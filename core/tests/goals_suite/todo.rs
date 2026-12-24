@@ -1,4 +1,4 @@
-use lina_core::goals::{self as cg, EndedBy, NewTodo, OpenedBy, Prepared, Source, TodoId};
+use lina_core::goals::{self as cg, EndedBy, GoalId, NewTodo, OpenedBy, Prepared, Source, TodoId};
 use lina_core::permissions::floor::Code;
 use lina_core::store::{AgentId, Store};
 use reqwest::Method;
@@ -6,11 +6,11 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::magpie::Magpie;
-use crate::server::{Core, NO_OWNER, OTHER_ADDRESS, OWNER_ADDRESS};
+use crate::server::{Core, NO_OWNER, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN};
 use crate::support::Database;
 use crate::{
-    api_get, api_json, close_todo, db_init, events_after, new_task, new_todo, open_goal, open_todo,
-    owner, plan, start_gated, store,
+    api_get, api_json, api_req, close_todo, db_init, events_after, new_task, new_todo, open_goal,
+    open_todo, owner, plan, start_gated, store,
 };
 
 async fn detail(s: &Store, id: Uuid) -> Vec<String> {
@@ -388,6 +388,7 @@ async fn an_item_reads_its_assigned_agent_and_prepared_record_and_keeps_the_agen
     eq! { record(&item_of(&core, todo).await), record(&handed) };
 }
 
+/// Covers an older record: a judgement that went ahead on its recommendation, as one could before lina#114.
 #[tokio::test]
 async fn a_prepare_leaves_a_held_to_do_that_went_ahead_held_and_wakes_nobody() {
     let db = db_init("todo_prepared_held", &["alpha", "beta"]);
@@ -757,5 +758,99 @@ async fn a_hold_set_or_lifted_after_a_hand_over_tells_the_goals_new_agent() {
         eq! { item["todo"]["on_hold"] == true, hold, "{item}" };
         let turns = told_beta(&s, conversation, words).await;
         eq! { turns, 1, "the new agent's session was not told: {words}" };
+    }
+}
+
+#[tokio::test]
+async fn a_late_answer_from_the_glasses_replaces_nothing_and_takes_no_right_the_device_lacks() {
+    let db = db_init("glasses_late_answer", &["alpha"]);
+    let (s, m) = (store(&db, 1).await, Magpie::start(Vec::new()));
+    let (core, _) = start_gated(&db, &m, "glasses-late-answer");
+    let answer = async |todo: TodoId, client: &str, from: &str, option: &str| {
+        let path = format!("/goals/items/{}/answer", todo.0);
+        let sent = api_req(Method::POST, &core, &path, Some(TOKEN), Some(from))
+            .header("x-lina-client", client)
+            .json(&json!({"option": option}))
+            .send()
+            .await
+            .unwrap();
+        let status = sent.status().as_u16();
+        let body: Value = sent.json().await.unwrap();
+        (status, body["error"]["code"].as_str().map(str::to_owned))
+    };
+    let not_open = (409, Some("not_open".to_owned()));
+    for (glasses, may_approve) in [(OWNER_ADDRESS, true), (OTHER_ADDRESS, false)] {
+        let goal = open_goal(&s, "alpha", "Build a shelf", None).await;
+        let ask = async |goal: Option<GoalId>, what: &str, options: &[String], judgement: bool| {
+            let new = NewTodo {
+                recommend: if judgement { "" } else { "Oak" },
+                opened_by: OpenedBy::Agent,
+                options,
+                judgement,
+                ..new_todo(goal, None, what)
+            };
+            open_todo(&s, "alpha", new).await.unwrap()
+        };
+        let woods = ["Oak", "Pine", "Ash"].map(String::from);
+
+        // The core kept the first answer and its reply was lost: the same answer sent again is not a second one.
+        let kept = ask(Some(goal), "Which shelf?", &woods, false).await;
+        assert_eq!(answer(kept, "glasses", glasses, "Pine").await, (200, None));
+        assert_eq!(answer(kept, "glasses", glasses, "Pine").await, not_open);
+        assert_eq!(todo_row(&s, kept).await.1.as_deref(), Some("Pine"));
+
+        // The phone corrected the default first: the glasses' late answer does not replace the correction.
+        let corrected = ask(Some(goal), "Which wood?", &woods, false).await;
+        sh! { &s, |tx| cg::went_ahead(tx, goal, corrected, "Which wood?", "Oak").await };
+        assert_eq!(
+            answer(corrected, "mobile", OWNER_ADDRESS, "Ash").await,
+            (200, None)
+        );
+        assert_eq!(
+            answer(corrected, "glasses", glasses, "Pine").await,
+            not_open
+        );
+        assert_eq!(todo_row(&s, corrected).await.1.as_deref(), Some("Ash"));
+
+        let choices = ["approve", "reject"].map(String::from);
+        let approval = async |what: &str| {
+            let todo = ask(None, what, &choices, true).await;
+            let asked = json!({"target": what});
+            sc!(&s, "alpha", |tx| cg::todo_approval(
+                tx,
+                todo,
+                Code::listed("post_publish"),
+                &asked
+            )
+            .await);
+            todo
+        };
+        let refused = (403, Some("not_owner_device".to_owned()));
+        let waiting = approval(&format!("the plan for {glasses}")).await;
+        let expected = if may_approve {
+            (200, None)
+        } else {
+            refused.clone()
+        };
+        assert_eq!(
+            answer(waiting, "glasses", glasses, "approve").await,
+            expected
+        );
+        let kept = may_approve.then_some("approve");
+        assert_eq!(todo_row(&s, waiting).await.1.as_deref(), kept);
+
+        // The phone rejected first: a late approval changes nothing on either device.
+        let rejected = approval(&format!("the notes for {glasses}")).await;
+        assert_eq!(
+            answer(rejected, "mobile", OWNER_ADDRESS, "reject").await,
+            (200, None)
+        );
+        let late = if may_approve {
+            not_open.clone()
+        } else {
+            refused
+        };
+        assert_eq!(answer(rejected, "glasses", glasses, "approve").await, late);
+        assert_eq!(todo_row(&s, rejected).await.1.as_deref(), Some("reject"));
     }
 }

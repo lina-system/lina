@@ -34,7 +34,7 @@ Every approval card names a code of `floor.rs`, and a code exists only on one of
 | List | What it holds |
 | --- | --- |
 | `FLOOR` | The approval floor by ground: spending, delivery, and what a backup cannot undo. [cards.md](../design/cards.md#questions-and-approvals) lists the codes. |
-| `RESERVED` | A card off the floor that stays: connecting an MCP server (`mcp_connect`). |
+| `RESERVED` | Cards off the floor that stay: connecting an MCP server (`mcp_connect`) and resuming a goal the person stopped (`goal_resume`). |
 | `PENDING` | Cards off the floor that later parts of lina#607 remove or turn into decision rows: the danger rules off the floor, a web read of a private address (`private_read`), a run's write outside its task folder (`run_write`) and a recurring check (`routine_proposal`). |
 
 A new card needs a `floor::Code`. A constant for a code on no list does not compile, and a unit test compares the danger rules and the kinds of outward act with the lists. An MCP tool not marked read-only is `mcp_write`, under delivery, because the core cannot see whom it reaches.
@@ -94,7 +94,7 @@ While an approved write is pending, only the registered node named on the card c
 
 ## Sources and withdrawal
 
-A decision that rests on stored material cites it in `evidence.sources`, a list of `{"kind", "id"}` (migration `0281`). The kind names the table and the id the row: `message` (`talk.messages`), `source` (`memory.sources`), `span` (`memory.spans`), `line` (`memory.lines`), `channel_message` (`memory.channel_messages`). The store refuses any other shape of `sources` and an id that names no stored row. A writer puts no text of a source in a row, in `evidence` or in `what` and `choice`: the store cannot tell such a copy from the writer's own words, and since a row is never rewritten, deleting the source would not remove the copy.
+A decision that rests on stored material cites it in `evidence.sources`, a list of `{"kind", "id"}` (migration `0281`). The kind names the table and the id the row: `message` (`talk.messages`), `source` (`memory.sources`), `span` (`memory.spans`), `line` (`memory.lines`), `channel_message` (`channels.messages`). The store refuses any other shape of `sources` and an id that names no stored row. A writer puts no text of a source in a row, in `evidence` or in `what` and `choice`: the store cannot tell such a copy from the writer's own words, and since a row is never rewritten, deleting the source would not remove the copy.
 
 When a cited row is deleted, the store appends a `withdrawn` row in the deleting transaction, one for each decision and each source that went. This covers the rows a delete takes with it (a message takes its kept sources, their spans and the lines that cite them) and `lina-core keep channels leave-out`, which deletes the room's messages. No caller does anything for it, and a delete that is rolled back withdraws nothing. The `withdrawn` row has the decision's agent and no conversation; its `evidence` is `{"decision": <id>, "gone": {"kind", "id"}}`, and it holds no text of the source.
 
