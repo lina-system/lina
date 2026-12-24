@@ -590,24 +590,18 @@ const MESSAGE: &str = "> Do A and B.";
 #[tokio::test]
 async fn what_a_withheld_turn_carried_comes_with_the_next_message() {
     let late: fn() -> Reply = || Reply::Hold(vec![]);
-    let invalid: fn() -> Reply = || says("Hard to say.");
-    let completes = part(
-        "c_done",
-        json!({"action": "complete", "key": "b", "expected_revision": 1}),
-    );
-    for (name, first, completed, unchecked, owed) in [
-        ("part", leaves_a_part(), None, late, PART),
-        ("message", leaves_the_message(), None, late, MESSAGE),
-        ("answered", leaves_a_part(), Some(completes), invalid, PART),
+    for (name, first, owed) in [
+        ("part", leaves_a_part(), PART),
+        ("message", leaves_the_message(), MESSAGE),
     ] {
         let db = alpha_db(&format!("talk_awaiting_withheld_{name}"));
         db_batch(&db, NO_TEXT).await;
         db_batch(&db, FEELING_LIVE).await;
         let mut replies = rs! { Reply::Hold(vec!["Half of it".into()]) };
         replies.extend(first);
-        replies.extend(completed);
         replies.extend(rs! { says("Here is B."), says("Still here."), says("All of it.") });
-        let mut checks = rs! { ruling("ok"), unchecked(), unchecked(), ruling("ok") }.into_iter();
+        // The first of these turns used a tool, so its reply is work and is not checked.
+        let mut checks = rs! { late(), late(), ruling("ok") }.into_iter();
         let m = judged_by(replies, move |point| match point {
             "bond_reply" => checks.next().expect("no check beyond the scripted ones"),
             _ => ruling("settled"),
@@ -693,10 +687,11 @@ async fn a_withheld_turn_ends_the_limit_wait_and_still_owes_the_message() {
     has! { last; "> And now?" };
 }
 
-/// The part was carried before, by a turn that ended well. A withheld turn that completes it still leaves it to the next.
+/// The turn that completes a part has used a tool, so its reply is work: it is delivered without the check, and the part
+/// is not owed again (lina#1955).
 #[tokio::test]
-async fn a_part_carried_before_comes_again_when_the_turn_that_completed_it_is_withheld() {
-    let db = alpha_db("talk_awaiting_withheld_later");
+async fn a_part_that_a_turn_completes_is_answered_unchecked_and_does_not_come_again() {
+    let db = alpha_db("talk_awaiting_completed_later");
     db_batch(&db, NO_TEXT).await;
     db_batch(&db, FEELING_LIVE).await;
     let mut replies = leaves_a_part();
@@ -706,8 +701,8 @@ async fn a_part_carried_before_comes_again_when_the_turn_that_completed_it_is_wi
         says("Here is B."),
         says("All of it."),
     });
-    let mut checks =
-        rs! { ruling("ok"), ruling("ok"), says("Hard to say."), ruling("ok") }.into_iter();
+    // For "B takes longer." and "All of it.": the other two turns used a tool.
+    let mut checks = rs! { ruling("ok"), ruling("ok") }.into_iter();
     let m = judged_by(replies, move |point| match point {
         "bond_reply" => checks.next().expect("no check beyond the scripted ones"),
         _ => ruling("settled"),
@@ -718,18 +713,14 @@ async fn a_part_carried_before_comes_again_when_the_turn_that_completed_it_is_wi
         (turns(&db).await == ["complete"; 2]).then_some(())
     })
     .await;
-    say(&core, "And B?").await;
-    let mut states = vec!["complete", "complete", "interrupted"];
-    assert_eq!(stored(&db).await.0, states);
+    let answered = say(&core, "And B?").await;
+    done(&answered);
+    assert_eq!(reply_text(&answered), "Here is B.");
     done(&say(&core, "Well?").await);
-    states.push("complete");
-    assert_eq!(stored(&db).await.0, states);
+    assert_eq!(stored(&db).await.0, ["complete"; 4]);
     let told = told_in_turns(&m);
     let last = told.last().unwrap();
-    assert!(
-        last.contains(PART),
-        "carried before: {PART} is not owed in {last}"
-    );
+    assert!(!last.contains(PART), "{PART} is owed again in {last}");
 }
 
 #[tokio::test]
