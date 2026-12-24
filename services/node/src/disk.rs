@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use lina_core::large_files::Sha256;
 
-use crate::folder::LOG;
+use crate::folder::{Dir, LOG};
 
 mod reservation;
 pub(super) use reservation::{Budget, Lease, Workspace};
@@ -75,9 +75,9 @@ pub(super) fn size(path: &Path) -> io::Result<u64> {
         return Ok(0);
     };
     if found.is_dir() {
-        entries(path)?
-            .iter()
-            .try_fold(0, |sum, p| Ok(sum + size(p)?))
+        // A run can take the rights to its own folders away. What is in them then counts only as space that is not free.
+        let inside = entries(path).unwrap_or_default();
+        Ok(inside.iter().map(|p| size(p).unwrap_or(0)).sum())
     } else {
         Ok(if found.is_file() { found.len() } else { 0 })
     }
@@ -115,14 +115,35 @@ pub(super) fn layer_bytes(dir: &Path) -> io::Result<u64> {
         .saturating_add(allocated(&dir.join("source"))?))
 }
 
-fn locked(path: &Path) -> bool {
+fn locked(file: &File) -> bool {
     // Unlock explicitly rather than on drop: a concurrent process spawn can inherit the fd across
     // fork and retain the flock, making a sweep mistake its probe for a running task (lina#2001).
-    File::open(path).is_ok_and(|file| file.try_lock().map_or(true, |()| file.unlock().is_err()))
+    file.try_lock().map_or(true, |()| file.unlock().is_err())
 }
 
+/// The folder of a task, or `None` when a link or anything else is there.
+fn opened(task: &Path) -> io::Result<Option<Dir>> {
+    let (Some(tasks), Some(name)) = (task.parent(), task.file_name()) else {
+        return Ok(None);
+    };
+    Dir::open(tasks, "")?.folder(name)
+}
+
+/// The log of a task. A run can put anything at its name: what is not a plain file of its own counts as no log.
+fn log(folder: &Dir) -> Option<File> {
+    folder.own(LOG).ok().flatten()
+}
+
+/// Whether a run holds the task. The lock on the folder tells, whatever the run did to its log. The log is asked too,
+/// because a node from before the lock on the folder locks only that. A folder that cannot be opened is kept.
 fn running(task: &Path) -> bool {
-    locked(&task.join(LOG))
+    let held = || -> io::Result<bool> {
+        let Some(folder) = opened(task)? else {
+            return Ok(false);
+        };
+        Ok(locked(&folder.file()?) || log(&folder).is_some_and(|log| locked(&log)))
+    };
+    held().unwrap_or(true)
 }
 
 fn pinned(folder: &Path, names: &mut HashSet<OsString>) -> io::Result<()> {
@@ -130,7 +151,7 @@ fn pinned(folder: &Path, names: &mut HashSet<OsString>) -> io::Result<()> {
         if !present(fs::symlink_metadata(&pin_dir))?.is_some_and(|m| m.is_dir()) {
             continue;
         }
-        if locked(&pin_dir.join(FETCH_PIN_LOCK)) {
+        if File::open(pin_dir.join(FETCH_PIN_LOCK)).is_ok_and(|lock| locked(&lock)) {
             for entry in entries(&pin_dir)? {
                 if let Some(name) = entry.file_name()
                     && name.to_str().is_some_and(|n| n.parse::<Sha256>().is_ok())
@@ -180,7 +201,9 @@ pub(super) fn sweep_usage(
     let (mut idle, mut kept) = (Vec::new(), HashSet::new());
     for task in entries(&tasks)? {
         if reserved(&task) || running(&task) {
-            linked(&task.join("work/large"), &mut kept)?;
+            if let Err(e) = linked(&task.join("work/large"), &mut kept) {
+                eprintln!("lina-node: could not look into {}: {e}", task.display());
+            }
         } else if fs::symlink_metadata(&task).is_ok_and(|m| m.is_dir()) {
             idle.push(task);
         }
@@ -229,16 +252,17 @@ fn drop_files(
 fn drop_tasks(tasks: Vec<PathBuf>, mut used: u64, over: impl Fn(u64) -> bool) -> io::Result<u64> {
     let mut held = Vec::new();
     for task in tasks {
-        let log = present(fs::metadata(task.join(LOG)))?;
-        held.push((log.map(|l| l.modified()).transpose()?, task));
+        // A task without a log goes first. That is safe: a live run is told by its lock, not by its log.
+        let log = opened(&task).ok().flatten().and_then(|f| log(&f));
+        let ended = log.and_then(|log| log.metadata().ok()?.modified().ok());
+        held.push((ended, task));
     }
     held.sort();
     for (_, task) in held {
         if !over(used) {
             break;
         }
-        let log = present(File::open(task.join(LOG)))?;
-        if log.as_ref().is_some_and(|l| l.try_lock().is_err()) {
+        if running(&task) {
             continue;
         }
         let len = size(&task)?;

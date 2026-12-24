@@ -171,20 +171,45 @@ impl Dir {
         Ok(File::from(at::openat(&self.0, name, flags, Mode::empty())?))
     }
 
-    /// Opens the file `name` to write at its end and makes it when it is missing. Anything else there, such as a link,
-    /// is removed first. A FIFO does not block.
-    pub fn append(&self, name: impl AsRef<OsStr>) -> io::Result<File> {
+    /// The regular file `name` when that is its only name, so that what is written to it changes no other file.
+    pub fn own(&self, name: impl AsRef<OsStr>) -> io::Result<Option<File>> {
+        let Some(file) = self.regular(name)? else {
+            return Ok(None);
+        };
+        Ok((file.metadata()?.nlink() == 1).then_some(file))
+    }
+
+    /// Opens the file `name` twice: to write at its end, and to read and lock. Anything that is not the node's
+    /// [`own`](Self::own) readable file, such as a link, is removed and the file begun anew.
+    pub fn log(&self, name: impl AsRef<OsStr>) -> io::Result<(File, File)> {
         let name = name.as_ref();
-        if self.regular(name)?.is_none() {
+        let kept = match self.own(name) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => None,
+            kept => kept?,
+        };
+        let flags =
+            OFlags::WRONLY | OFlags::APPEND | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        let new = if kept.is_none() {
             self.remove(name)?;
+            OFlags::CREATE | OFlags::EXCL
+        } else {
+            OFlags::empty()
+        };
+        let log = File::from(at::openat(&self.0, name, flags | new, FILE)?);
+        let read = match kept {
+            Some(kept) => kept,
+            None => self.open_file(name)?,
+        };
+        let (a, b) = (log.metadata()?, read.metadata()?);
+        if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
+            return Err(io::Error::other("the log was replaced while it was opened"));
         }
-        let flags = OFlags::WRONLY
-            | OFlags::CREATE
-            | OFlags::APPEND
-            | OFlags::NOFOLLOW
-            | OFlags::CLOEXEC
-            | OFlags::NONBLOCK;
-        Ok(File::from(at::openat(&self.0, name, flags, FILE)?))
+        Ok((log, read))
+    }
+
+    /// This folder as a file, to lock it. The lock is held until every copy of the descriptor is closed.
+    pub fn file(&self) -> io::Result<File> {
+        Ok(File::from(self.0.try_clone()?))
     }
 
     /// Makes a file in place of anything at `name` and takes the name away again, so whoever else can write to this
@@ -344,8 +369,11 @@ pub struct Folder {
     pub root: PathBuf,
     pub work: PathBuf,
     pub log: File,
-    /// Holds the lock on the log, and reads what this run wrote there: a tool can put another file at its name.
+    /// Reads what this run wrote to the log: a tool can put another file at its name. It is locked too, for a `fetch`
+    /// of an older version, which asks only the log.
     pub lock: File,
+    /// The task's folder, locked as long as a run holds the task.
+    _in_use: File,
 }
 
 pub struct Checkout {
@@ -639,10 +667,13 @@ impl Folder {
         let root = folder.join("tasks").join(task.to_string());
         fs::create_dir_all(&root)?;
         let dir = Dir::open(&root, "")?;
-        let log = dir.append(LOG)?;
+        // A prior drive may need the disk gate for fetch before releasing its folder. Its log is not touched.
+        let in_use = dir.file()?;
+        if !crate::try_lock(&in_use)? {
+            return Ok(Err(in_use));
+        }
         // Separate fd for the lock so child copies of `log` never retain the lock across fork.
-        let lock = dir.open_file(LOG)?;
-        // A prior drive may need the disk gate for fetch before releasing its log.
+        let (log, lock) = dir.log(LOG)?;
         if !crate::try_lock(&lock)? {
             return Ok(Err(lock));
         }
@@ -652,6 +683,7 @@ impl Folder {
             root,
             log,
             lock,
+            _in_use: in_use,
         }))
     }
 
