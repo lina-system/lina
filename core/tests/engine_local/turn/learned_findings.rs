@@ -1373,7 +1373,7 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
         (
             "Count the jars on 2026-12-24.",
             "The visit is on 2026.12.24.",
-            false,
+            true,
         ),
         (
             "Count the jars on 2026-12-24.",

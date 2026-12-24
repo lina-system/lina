@@ -730,7 +730,7 @@ END $$;
 --   an amount. Of a hyphenated code each part that is a code itself counts too (AB-12 in AB-12-CD), and each also
 --   without its hyphens. A code inside an address or path is written with a leading slash, and matches only the same
 --   code outside of one.
--- A date is no mark of its own, with separators (2026-12-24, 2026년 12월 24일) or compact (20261224).
+-- - a date with separators (2026-12-24, 2026년 12월 24일), never a strong one. A compact date (20261224) is no mark.
 -- Without *wanted* the texts are kept ones, and every run of one or two words is added. With *wanted*, the marks of the
 -- kept texts, the texts are forgotten ones: only wanted marks are returned, and one or two words count as a whole.
 -- A *strong* mark is unmistakable: five words, an address or path (not a site alone), a number of five or more digits,
@@ -817,6 +817,8 @@ CREATE FUNCTION memory.quote_marks(texts text[], wanted text[] DEFAULT NULL)
         WHERE wanted IS NOT NULL AND n = 1 AND said ~ CASE WHEN two_run THEN '^[^ ]+ [^ ]+$' ELSE '^[^ ]+$' END
         UNION ALL
         SELECT addresses.at, name, name ~ '[/\\?]' FROM addresses
+        UNION ALL
+        SELECT words.at, ' ' || word, false FROM words WHERE starts_with(word, E'\x02')
     ), lines AS (
         SELECT rest.at, line, false AS inside FROM rest
         UNION ALL
