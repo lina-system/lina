@@ -275,7 +275,7 @@ pre{white-space:pre-wrap}
 .waiting{color:var(--purple)}
 .alert{padding:9px 12px;background:var(--rose);color:var(--red);font-size:14px;margin:0 0 16px}
 .heading-alias{display:block;height:0}
-.heading-alias:target+*{color:var(--green)}
+.heading-alias:target+*,.change>.heading-alias:target~h2{color:var(--green)}
 .toast{position:fixed;z-index:30;bottom:28px;left:50%;transform:translateX(-50%);border-radius:9px;background:var(--ink);color:var(--bg);padding:10px 15px;text-align:center;font-size:14px;box-shadow:0 3px 14px #18294126;max-width:90vw;width:max-content}
 .copyable{position:relative}
 .copy-link{visibility:hidden;display:block;position:absolute;left:-24px;top:.18em;line-height:23px;width:22px;text-align:center;color:var(--blue);font:600 14px/23px var(--mono);border-radius:4px;cursor:pointer!important}

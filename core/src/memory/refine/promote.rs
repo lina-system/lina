@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! The promote refiner (lina#1412, R4): confirms unconfirmed external lines against person messages or second rooms.
 
 use serde_json::Value;
@@ -190,6 +191,16 @@ impl Refiner for Promote {
         let Some(confirms) = confirms else {
             return Ok(());
         };
+        // A forget locks the message and then the page of each line it confirmed. Take them in the same order.
+        let messages: Vec<i64> = confirms
+            .iter()
+            .flat_map(|confirm| &confirm.by)
+            .filter_map(|by| match by {
+                Source::Message(id) => Some(*id),
+                Source::Channel(_) => None,
+            })
+            .collect();
+        records::lock_context_messages(tx, &messages).await?;
         for confirm in confirms {
             for by in confirm.by {
                 tx.batch_execute("SAVEPOINT confirm").await?;

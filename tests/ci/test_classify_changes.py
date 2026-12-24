@@ -139,6 +139,11 @@ def test_a_compiler_bump_alone_still_runs_rust_on_macos(monkeypatch, capsys):
     assert "macos=true" in _main_output(monkeypatch, capsys, ["rust-toolchain.toml"])
 
 
+@pytest.mark.parametrize("path", [".config/nextest.toml", "scripts/ci/cargo_test_parallel.py"])
+def test_what_writes_and_reads_the_macos_archive_runs_rust_on_macos(monkeypatch, capsys, path):
+    assert "macos=true" in _main_output(monkeypatch, capsys, [path])
+
+
 @pytest.mark.parametrize("paths,core,app", [
     (["apps/web/src/screens/talk.tsx", "apps/native/app/src/macos.rs", "apps/package-lock.json"], "false", "true"),
     (["core/src/lib.rs"], "true", "false"),
