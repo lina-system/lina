@@ -964,7 +964,8 @@ async fn wake_turn_delivers_newly_queued_result_at_next_tool_boundary() {
     );
 }
 
-/// The loop waits in its first `detach_task` while the rest queue behind it, and the stop is given before it goes on.
+/// The loop waits in its write of a request's usage while the rest queue behind it, and the stop is given before it goes on.
+/// That write does not look for a stop, so the loop must take the stop before what is queued.
 #[tokio::test]
 async fn nothing_queued_behind_a_stop_starts_work() {
     let stand_in = StandIn::new("engine-bg", "crossing_stop");
@@ -980,40 +981,43 @@ async fn nothing_queued_behind_a_stop_starts_work() {
         .unwrap();
     assert!(listed.status().is_success(), "{}", listed.status());
     locker
-        .batch_execute("BEGIN; LOCK TABLE talk.background_jobs IN SHARE ROW EXCLUSIVE MODE")
+        .batch_execute("BEGIN; LOCK TABLE public.model_calls, talk.background_jobs IN SHARE ROW EXCLUSIVE MODE")
         .await
         .unwrap();
 
-    let mut frames = Vec::new();
+    let mut frames = vec![
+        json!({"type": "usage", "model": "test-model", "input": 10, "output": 2, "cache_read": 0,
+        "cache_write": 0, "started_at": 1_767_225_600_000_u64, "duration_ms": 1, "failed": false}),
+    ];
     for n in 0..6 {
         frames.extend([
-            json!({"type": "detach_task", "id": format!("d{n}"), "call": format!("call_d{n}"), "label": "Job", "task": "await:[]", "context": ""}),
             json!({"type": "ask", "id": format!("a{n}"), "call": format!("call_a{n}"), "tool": "read", "arguments": {"file_path": format!("{n}.txt")}, "tier": "read"}),
             json!({"type": "tool_call", "id": format!("calc{n}"), "call": format!("call_c{n}"), "tool": "calculate", "arguments": {"operation": "sum", "inputs": [
                 {"value": n.to_string(), "unit": "USD", "period": "2024", "link": "message:current"},
                 {"value": "3", "unit": "USD", "period": "2024", "link": "message:current"}
             ]}}),
+            json!({"type": "detach_task", "id": format!("d{n}"), "call": format!("call_d{n}"), "label": "Job", "task": "await:[]", "context": ""}),
         ]);
     }
     frames.push(json!({"type": "wait", "for": "stop"}));
     stand_in.next(&frames);
 
-    let waiting = async |count: i64| {
-        wait_until("a write to the jobs table waits", async || {
-            let sql = "SELECT count(*) FROM pg_locks WHERE relation = 'talk.background_jobs'::regclass AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
-            (scalar::<i64>(&owner, sql, &[]).await >= count).then_some(())
+    let waiting = async |table: &str| {
+        wait_until("a write to the table waits", async || {
+            let sql = "SELECT count(*) FROM pg_locks WHERE relation = $1::text::regclass AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+            (scalar::<i64>(&owner, sql, &[&table]).await > 0).then_some(())
         })
         .await;
     };
     let stop = async {
-        waiting(1).await;
+        waiting("public.model_calls").await;
         let request = client()
             .post(format!("{}/agents/alpha/talk/stop", api(&core)))
             .header("x-lina-token", TOKEN)
             .send();
         // The endpoint signals the turn before it cancels the turn's jobs, which waits for the table.
         let release = async {
-            waiting(2).await;
+            waiting("talk.background_jobs").await;
             assert!(stand_in.of("stop").is_empty());
             locker.batch_execute("COMMIT").await.unwrap();
         };
@@ -1022,9 +1026,8 @@ async fn nothing_queued_behind_a_stop_starts_work() {
     };
     tokio::join!(send_talk(&core, "Go. 0 1 2 3 4 5"), stop);
 
-    // The first job was being started when the stop came; nothing behind it starts.
     let jobs: i64 = scalar(&owner, "SELECT count(*) FROM talk.background_jobs", &[]).await;
-    assert_eq!(jobs, 1, "a job started after the stop");
+    assert_eq!(jobs, 0, "a job started after the stop");
     for n in 0..6 {
         let ask = stand_in.answer(&format!("a{n}"));
         assert_eq!(ask["reason"], "The turn was stopped.", "{ask}");
