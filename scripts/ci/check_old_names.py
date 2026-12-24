@@ -203,6 +203,8 @@ ALLOWED = {
     "core/tests/goals_suite/cors.rs": {"header"},
     # `migrate` moves its ledger from the old schema, and the tests write stores and reports of before the move.
     "core/src/main.rs": {"store"},
+    # Before it goes back to an older release, the restore script reads that release's store.
+    "deploy/server/install.sh": {"store"},
     "core/tests/memory_suite/migrate.rs": {"store", "settings key", "events source"},
     "core/tests/memory_suite/data_report.rs": {"store", "events source"},
     # The core moves each agent's folder once, and the notes say where it was.

@@ -1971,22 +1971,7 @@ async fn storage_reapply(folder: &Path) -> Result<(), Error> {
             withdrawals::FILE
         )));
     }
-    let known: i64 = client
-        .query_one(
-            "SELECT coalesce(max(purge_id), 0) FROM memory.pending_repo_purges",
-            &[],
-        )
-        .await?
-        .get(0);
-    let applied = kept.apply(&mut client).await?;
-    // The Brain repository was never put back, so it has dropped these already. A page of the same name can have been
-    // written since, and must stay.
-    client
-        .execute(
-            "DELETE FROM memory.pending_repo_purges WHERE purge_id > $1",
-            &[&known],
-        )
-        .await?;
+    let applied = kept.apply(&mut client, withdrawals::Brain::Kept).await?;
     println!(
         "withdrawals since the backup: {} forgotten, {} rooms left out, {} access revoked, known through {}",
         applied.forgotten,
