@@ -323,6 +323,14 @@ for (const width of [320, 390]) test(width + ": every phone tab and the round bu
     expect(box.height).toBeGreaterThanOrEqual(44);
     expect(box.right).toBeLessThanOrEqual(width);
   }
-  for (const label of await page.getByTestId("tab-bar").locator("button > span:last-of-type").all())
-    expect(await label.evaluate(el => el.getBoundingClientRect().width - el.parentElement!.getBoundingClientRect().width)).toBeLessThanOrEqual(0);
+  // Text at its own size, then doubled as a phone's text size setting does.
+  for (const scale of [1, 2]) for (const label of await page.getByTestId("tab-bar").locator("button > span:last-of-type").all()) {
+    const { over, lines } = await label.evaluate((el, scale) => {
+      el.style.fontSize = parseFloat(getComputedStyle(el.parentElement!).fontSize) * scale + "px";
+      const box = el.getBoundingClientRect();
+      return { over: box.width - el.parentElement!.getBoundingClientRect().width, lines: Math.round(box.height / parseFloat(getComputedStyle(el).fontSize)) };
+    }, scale);
+    expect(over, scale + "x").toBeLessThanOrEqual(0);
+    expect(lines, scale + "x").toBe(1);
+  }
 });
