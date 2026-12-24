@@ -342,14 +342,24 @@ pub async fn list(client: &Client, levels: &Levels) -> Result<(), tokio_postgres
     Ok(())
 }
 
-/// Each agent with the MCP servers on its list.
+/// Each agent with the MCP servers on its list. Only an agent's own scope sees its row, so each is read in that scope.
 pub(crate) async fn mcp_lists(
     tx: &Transaction<'_>,
 ) -> Result<Vec<(String, Vec<String>)>, StoreError> {
-    let sql = "SELECT agent_id, mcp_servers FROM world.agents
-        WHERE deleted_at IS NULL AND cardinality(mcp_servers) > 0 ORDER BY agent_id";
-    let rows = tx.query(sql, &[]).await?;
-    Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+    let agents = tx
+        .query("SELECT id FROM world.agent_list ORDER BY id", &[])
+        .await?;
+    let sql = "SELECT mcp_servers FROM world.agents WHERE agent_id = $1";
+    let mut lists = Vec::new();
+    for row in agents {
+        let agent: String = row.get(0);
+        let servers = crate::store::within(tx, &AgentId::new(&agent), async || {
+            Ok(tx.query_one(sql, &[&agent]).await?.get(0))
+        })
+        .await?;
+        lists.push((agent, servers));
+    }
+    Ok(lists)
 }
 
 pub(crate) async fn add_mcp_server(
