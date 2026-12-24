@@ -60,11 +60,11 @@ Precedence, highest first: **main core**, **user computer**, **GPU server**, **L
 5. Extra reserve: subtract the memory the person set aside for their own local work (`extra_reserve_mib`, default 0).
 6. Build roles: live capacity from what is left.
 
-Where two roles' items conflict, the higher role wins. A user computer cannot take a build or GPU server role. Only when the owner's sole computer also hosts the main core may the colocated node use spare core capacity for builds while the owner is away.
+Where two roles' items conflict, the higher role wins. A user computer cannot take a build or GPU server role. It runs no worker node and offers no worker capacity, even when idle. The one exception is the owner's sole computer when it also hosts the main core: its colocated node may use spare core capacity for builds, but only while the owner is away.
 
 A person who is recording is not away. They can record for minutes without touching the keyboard, so neither a quiet keyboard nor a charging battery shows that the person left. An active recording keeps new builds off the machine, and missing or unclear evidence counts as present. The node does not read recording activity yet ([#2324](https://github.com/lina-system/lina/issues/2324)). The recording rule applies only to the sole computer that hosts the core. Any other user computer takes no queued work at any time.
 
-A laptop that holds the main core and the user computer roles runs the core and serves its person. Its build runs come from the node colocated with the server, only from what the core leaves, and only while the person is away.
+A laptop that is the owner's sole computer and holds the main core and the user computer roles runs the core and serves its person. Its build runs come from the node colocated with the server, only from what the core leaves, and only while the person is away.
 
 ### Where a step runs
 
