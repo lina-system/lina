@@ -136,6 +136,18 @@ export function withEffort(settings: Settings, runner: string, effort: string): 
   return model ? { worker: { runners: { [runner]: { model: modelValue(model, effort) } } } } : {};
 }
 
+/** The services as the core groups its accounts by them: SERVICES and service_of in core/src/adapters/serve/magpie.rs. */
+export const SERVICES: readonly (readonly [service: string, providers: readonly string[]])[] = [
+  ["OpenAI", ["openai", "codex", "chatgpt"]], ["Claude", ["claude", "anthropic"]], ["Grok", ["grok", "xai"]],
+  ["Gemini", ["gemini"]], ["Antigravity", ["antigravity"]], ["Cursor", ["cursor"]],
+];
+export function serviceOf(provider: string): string {
+  const lower = provider.toLowerCase();
+  // Only the bare name: `google-antigravity` is Antigravity.
+  if (lower === "google") return "Gemini";
+  return SERVICES.find(([, names]) => names.some((name) => lower.includes(name)))?.[0] ?? provider;
+}
+
 export interface ServiceQuota { readonly service: string; readonly name: string; readonly limit: SettingsModel | null; readonly several: boolean; readonly noAccount: boolean; }
 /** One line per service. The core reports a limit per model, and models with the same figures may share one, so only different figures count as several. */
 export function serviceQuotas(models: readonly SettingsModel[]): ServiceQuota[] {

@@ -6,7 +6,7 @@ import { SyntheticSource, type SettingsScript, type StreamScript, type TalkScrip
 
 const TALK_SCRIPTS: readonly string[] = ["busy", "down", "none", "lost", "arrived"] satisfies TalkScript[];
 const STREAM_SCRIPTS: readonly string[] = ["down", "drop", "resync", "token", "talk"] satisfies StreamScript[];
-const SETTINGS_SCRIPTS: readonly string[] = ["readonly", "empty", "stale", "race", "models-down"] satisfies SettingsScript[];
+const SETTINGS_SCRIPTS: readonly string[] = ["readonly", "empty", "stale", "race", "models-down", "accounts"] satisfies SettingsScript[];
 
 export function chooseSource(location: Pick<Location, "search"> = window.location, flag: string | undefined = import.meta.env.VITE_LINA_SOURCE): Source {
   const params = new URLSearchParams(location.search);

@@ -522,7 +522,7 @@ describe("first-screen route discipline", () => {
 
   test("first paint reads lists, notices, and settings only; slow routes follow after paint unless wanted", async () => {
     expect(LIST_ROUTES).toEqual([["items"], ["items", "final:50"], ["agents"]]);
-    expect(SLOW_ROUTES.map(([n]) => n)).toEqual(["settingsModels"]);
+    expect(SLOW_ROUTES.map(([n]) => n)).toEqual(["settingsModels", "quota"]);
 
     const src1 = new SyntheticSource({ now: NOW });
     const names1 = askedRoutes(src1);
@@ -781,12 +781,13 @@ describe("stored copy", () => {
     const setStore = new Store(new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), { stored: copyIn(setMem) });
     const { Live } = await import("../../client/src/data/live");
     const stopSet = new Live(setStore, host).start();
-    setStore.want([["settings"], ["settingsHistory", "5"]]);
+    setStore.want([["settings"], ["settingsHistory", "5"], ["quota"]]);
     await settle(30);
+    expect(setStore.get("quota")).toBeDefined();
     expect(setStore.get("settings")).toBeDefined();
     setStore.refresh();
     await settle(30);
-    expect(Object.keys(kept(setMem).routes).filter((k) => k.startsWith("settings") && k !== "settingsModels")).toEqual([]);
+    expect(Object.keys(kept(setMem).routes).filter((k) => (k.startsWith("settings") && k !== "settingsModels") || k === "quota")).toEqual([]);
     stopSet();
 
     expect(storedKey(ORIGIN, false)).toBe(`lina-app:stored:${ORIGIN}`);

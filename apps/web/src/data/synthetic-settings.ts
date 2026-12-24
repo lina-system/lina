@@ -1,6 +1,6 @@
-import type { Settings, SettingsAuditLine, SettingsHistory, SettingsModelCheck, SettingsModels, SettingsRevision, SettingsView } from "../../../client/src/api/client";
-import type { SettingsScene } from "../fixtures/synthetic";
-import { ACCESS, BUILTIN_RUNNER, diffSettings, findModel, parseModel, RULE_SIZES, runnerTable } from "../../../client/src/model/settings";
+import type { Routes, Settings, SettingsAuditLine, SettingsHistory, SettingsModelCheck, SettingsModels, SettingsRevision, SettingsView } from "../../../client/src/api/client";
+import type { SceneAccount, SettingsScene } from "../fixtures/synthetic";
+import { ACCESS, BUILTIN_RUNNER, diffSettings, findModel, parseModel, RULE_SIZES, runnerTable, serviceOf, SERVICES } from "../../../client/src/model/settings";
 
 export const currentSettings = (scene: SettingsScene): Settings => scene.revisions[scene.revisions.length - 1];
 
@@ -53,6 +53,26 @@ export function modelsView(scene: SettingsScene, at: number): SettingsModels {
   const fallbackCheck = check(FALLBACK_WHO, fallback ?? undefined, null, settings, scene);
   const warnings = [...runners, ...modes, fallbackCheck].map((e) => e.warning).filter((line): line is string => Boolean(line));
   return { version: 1, at, errors: scene.modelsDown ? [MODELS_DOWN] : [], models: scene.modelsDown ? [] : structuredClone(scene.models), runners, modes, fallback: fallbackCheck, warnings };
+}
+
+const mainLimit = ({ limits }: SceneAccount) => limits.find(({ key }) => key === "weekly") ?? limits.find(({ key }) => key === "monthly");
+/** As `quota_view` in core/src/adapters/serve/magpie.rs: accounts grouped by service in its order, without their five-hour limits. */
+export function quotaView(scene: SettingsScene, at: number): Routes["quota"] {
+  if (scene.modelsDown) return { version: 1, at, errors: [{ source: "magpie", message: "magpie GET /quotas: no answer" }], quota: null, missing: null };
+  const known = SERVICES.map(([service]) => service), place = (service: string) => (known.includes(service) ? known.indexOf(service) : known.length);
+  const services = [...new Set(scene.accounts.map(({ provider }) => serviceOf(provider)))].sort((a, b) => place(a) - place(b) || (a < b ? -1 : 1));
+  const quota = services.map((service) => {
+    const own = scene.accounts.filter(({ provider }) => serviceOf(provider) === service), mains = own.flatMap((account) => mainLimit(account)?.percent ?? []);
+    return {
+      service, percent: mains.length ? mains.reduce((sum, percent) => sum + percent, 0) / mains.length : null, ratePerHour: null,
+      accounts: own.map((account, index) => ({
+        id: account.id, number: index + 1, plan: account.plan, paused: account.state === "paused", active: false, state: account.state ?? "ok" as const,
+        unavailable: !account.limits.length, mainWindow: mainLimit(account)?.key ?? null, warn: false,
+        windows: account.limits.filter(({ short }) => !short).map(({ key, percent, resetAt }) => ({ key, percent, left: Math.min(100, Math.max(0, 100 - percent)), resetAt, ratePerHour: null, warn: false })),
+      })),
+    };
+  });
+  return { version: 1, at, errors: [], quota, missing: known.filter((service) => !services.includes(service)) };
 }
 
 const RULE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,40}$/;

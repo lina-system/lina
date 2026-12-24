@@ -5,7 +5,7 @@ import { EVENTS_PATH, EVENTS_TICKET_PATH, finalItems, routePath, type RouteName 
 import { SyntheticSource } from "../src/data/synthetic-source";
 
 export const APP = "/app/?source=synthetic";
-export const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", finalItems()], ["agents"], ["settingsModels"]];
+export const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", finalItems()], ["agents"], ["settingsModels"], ["quota"]];
 export const phoneViewport = (page: Page) => (page.viewportSize()?.width ?? 0) < 900;
 
 export async function gotoSynthetic(page: Page, hash = "", query = "", line: string | null = ""): Promise<void> {
