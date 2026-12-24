@@ -241,6 +241,17 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_named_field_hides_what_is_under_it_beside_the_numbers() {
+        let fields = json!({"password": ["orchard", ["harbor"]], "body": {"pin": 4821, "card": 4_111_111_111_111_111_u64},
+            "login": {"password": {"value": "orchard", "set": true}}, "accountNumbers": ["110234567890", "harbor"]});
+        assert_eq!(
+            captured_json(&fields),
+            json!({"password": [SECRET, [SECRET]], "body": {"pin": SECRET, "card": SECRET},
+                "login": {"password": {"value": SECRET, "set": true}}, "accountNumbers": [SECRET, "harbor"]})
+        );
+    }
+
+    #[test]
     fn a_label_inside_a_field_hides_only_its_number() {
         let fields = json!({"title": "송금 계좌번호 110-234-567890 김하나"});
         let title = format!("송금 계좌번호 {SECRET} 김하나");

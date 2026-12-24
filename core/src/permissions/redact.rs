@@ -716,58 +716,65 @@ pub(crate) fn captured(text: &str) -> String {
     numbers::mask(&stored(text))
 }
 
+/// [`stored`] for every string of a JSON value. A field's name also judges every text and number inside a list or an
+/// object under it, by the same rules as a direct text.
 pub(crate) fn stored_json(content: &Value) -> Value {
-    json(content, stored, |name, text| conceal(name, text, false))
+    json(content, stored, |_, _| false)
 }
 
-/// [`captured`] for a JSON value. A number written as a JSON number is masked too, and the name of an array labels each
-/// number in it.
+/// [`captured`] for a JSON value, with the names of [`stored_json`]. A card, account or ID number written as a JSON
+/// number is masked too, and the name of an array labels each number in it.
 pub(crate) fn captured_json(content: &Value) -> Value {
-    fn hides(name: &str, text: &str) -> bool {
-        conceal(name, text, false) || numbers::named(name, text)
-    }
-    fn digits(name: &str, content: Value) -> Value {
+    json(content, captured, |name, value| match value {
+        Value::String(text) => numbers::named(name, text),
+        Value::Number(n) => {
+            let text = n.to_string();
+            captured(&text) != text || numbers::named(name, &text)
+        }
+        _ => false,
+    })
+}
+
+/// `hides` judges a value by the name of its nearest field, beside the names of secrets.
+fn json(content: &Value, mask: fn(&str) -> String, hides: fn(&str, &Value) -> bool) -> Value {
+    // `above` holds the fields around `content` whose names can convict a value, so ordinary names cost nothing below.
+    fn walk(
+        content: &Value,
+        field: &str,
+        above: &mut Vec<(Label, bool)>,
+        mask: fn(&str) -> String,
+        hides: fn(&str, &Value) -> bool,
+    ) -> Value {
+        let concealed = |text: &str| {
+            above.iter().any(|&(l, pw)| masks(Some(l), text, pw)) || hides(field, content)
+        };
         match content {
-            Value::Number(n)
-                if captured(&n.to_string()) != n.to_string() || hides(name, &n.to_string()) =>
-            {
-                Value::String(SECRET.into())
-            }
-            Value::String(text) if numbers::named(name, &text) => Value::String(SECRET.into()),
-            Value::Array(items) => {
-                Value::Array(items.into_iter().map(|item| digits(name, item)).collect())
-            }
+            Value::String(text) if concealed(text) => Value::String(SECRET.into()),
+            Value::Number(n) if concealed(&n.to_string()) => Value::String(SECRET.into()),
+            Value::String(text) => Value::String(mask(text)),
+            Value::Array(items) => Value::Array(
+                items
+                    .iter()
+                    .map(|item| walk(item, field, above, mask, hides))
+                    .collect(),
+            ),
             Value::Object(map) => Value::Object(
-                map.into_iter()
+                map.iter()
                     .map(|(name, value)| {
-                        let value = digits(&name, value);
-                        (name, value)
+                        let outer = above.len();
+                        if let Some(l) = label(&name_words(name), false) {
+                            above.push((l, named(name, PASSWORD_PARTS)));
+                        }
+                        let value = walk(value, name, above, mask, hides);
+                        above.truncate(outer);
+                        (mask(name), value)
                     })
                     .collect(),
             ),
-            other => other,
+            other => other.clone(),
         }
     }
-    digits("", json(content, captured, hides))
-}
-
-fn json(content: &Value, mask: fn(&str) -> String, hides: fn(&str, &str) -> bool) -> Value {
-    match content {
-        Value::String(text) => Value::String(mask(text)),
-        Value::Array(items) => Value::Array(items.iter().map(|v| json(v, mask, hides)).collect()),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(name, value)| {
-                    let protected = match value {
-                        Value::String(text) if hides(name, text) => Value::String(SECRET.into()),
-                        _ => json(value, mask, hides),
-                    };
-                    (mask(name), protected)
-                })
-                .collect(),
-        ),
-        other => other.clone(),
-    }
+    walk(content, "", &mut Vec::new(), mask, hides)
 }
 
 fn form_decoded(text: &str) -> String {
@@ -956,6 +963,19 @@ mod tests {
     fn memory_results_keep_fields_and_lines_after_a_header() {
         let result = serde_json::json!({"hits": [{"ref": "page:orchard", "text": "X-Api-Key: placeholder\nAmount=42000", "password": "sample"}], "next": 42});
         assert_eq!(stored_json(&result), serde_json::json!({"hits": [{"ref": "page:orchard", "text": format!("X-Api-Key: {SECRET}\nAmount=42000"), "password": SECRET}], "next": 42}));
+    }
+
+    #[test]
+    fn a_secret_named_field_hides_lists_objects_and_numbers_under_it() {
+        for (given, kept) in [
+            (serde_json::json!({"password": ["orchard", ["harbor"]]}), serde_json::json!({"password": [SECRET, [SECRET]]})),
+            (serde_json::json!({"password": {"value": "orchard", "set": true, "old": false, "hint": null}}), serde_json::json!({"password": {"value": SECRET, "set": true, "old": false, "hint": null}})),
+            (serde_json::json!({"body": {"pin": 4821}}), serde_json::json!({"body": {"pin": SECRET}})),
+            (serde_json::json!({"password": "orchard", "note": "harbor"}), serde_json::json!({"password": SECRET, "note": "harbor"})),
+            (serde_json::json!({"key": ["simplicity", 12], "items": [{"quantity": 2}], "paid": true, "sent": false, "next": null}), serde_json::json!({"key": ["simplicity", 12], "items": [{"quantity": 2}], "paid": true, "sent": false, "next": null})),
+        ] {
+            assert_eq!(stored_json(&given), kept);
+        }
     }
 
     #[test]

@@ -1583,6 +1583,27 @@ async fn the_inactive_line_vectors_migration_keeps_existing_rows_and_drops_on_st
 }
 
 #[tokio::test]
+async fn the_withdrawn_confirmation_migration_clears_only_confirmations_by_forgotten_messages() {
+    let (store, c) = store_below(&number_of("_withdrawn_confirmation.sql")).await;
+    batch! { c, "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+            VALUES ('courier', '*', 'concept', 'Courier', 'It comes on Friday.'), ('ferry', '*', 'concept', 'Ferry', 'It is red.');
+        INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, forgotten_at)
+            VALUES ('a:gone', 'agent', 'a', 'user', 'owner', 'agent', '', 'forgotten', now()),
+                   ('a:kept', 'agent', 'a', 'user', 'owner', 'agent', 'The ferry is red.', 'x', NULL);
+        INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, confirmed_by)
+            SELECT '*', slug, current_date, 'external', said, message_id
+            FROM (VALUES ('courier', 'Parcel on Friday.', 'a:gone'), ('ferry', 'The ferry is red.', 'a:kept')) AS l(slug, said, by)
+            JOIN talk.messages ON uid = by" };
+    store.migrate("lina");
+    let after: Vec<(String, bool, String)> = rows! { c, "SELECT l.text, l.confirmed, p.compiled_truth
+    FROM memory.lines AS l JOIN memory.pages AS p ON p.slug = l.page_slug ORDER BY l.line_id" => |r| (r.get(0), r.get(1), r.get(2)) };
+    let row =
+        |text: &str, confirmed, compiled: &str| (text.to_owned(), confirmed, compiled.to_owned());
+    eq! { after, [row("Parcel on Friday.", false, ""), row("The ferry is red.", true, "It is red.")] };
+    eq! { cnt!(c, "memory.line_events WHERE kind = 'unconfirmed'"), 1 };
+}
+
+#[tokio::test]
 async fn the_world_events_migration_keeps_existing_world_rows_and_protects_new_tables() {
     let (store, c) = store_below(&number_of("_world_events.sql")).await;
     batch! { c, "INSERT INTO world.agents (agent_id, model, display_name) VALUES ('alpha', 'test-model', 'Alpha'), ('beta', 'test-model', 'Beta');
