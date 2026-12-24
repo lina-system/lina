@@ -101,6 +101,8 @@ CASES = {
     # The browser task suite is its own Node package: no Rust or engine contract run.
     "browser suite → browser alone": (["tests/browser/src/tasks/tabs.ts", "tests/browser/package-lock.json"],
                                       _only("browser")),
+    "design evaluation → library alone": (["tests/design-eval/correction/judge.mjs", "tests/design-eval/README.md"],
+                                          _only("library")),
     # Fail open: empty / blank diffs run everything.
     "empty diff → all": ([], EVERY),
     "blank lines → all": (["", "  "], EVERY),
@@ -144,9 +146,11 @@ def test_a_compiler_bump_alone_still_runs_rust_on_macos(monkeypatch, capsys):
     (["docs/core/engine.md"], "true", "false"),
     (["contracts/openapi/goals.yaml"], "true", "true"),
     (["contracts/openapi/other.json"], "true", "false"),
+    (["storage/postgres/compose.yaml"], "true", "true"),
+    (["storage/postgres/migrations/0004_work.sql"], "true", "false"),
     (["core/src/lib.rs", "apps/client/src/api/goals.generated.ts"], "true", "true"),
     ([], "true", "true"),
-], ids=["app-only", "core-only", "docs-only", "engine-doc", "api-schema", "other-api-file", "both", "empty-diff"])
+], ids=["app-only", "core-only", "docs-only", "engine-doc", "api-schema", "other-api-file", "postgres-image", "migration", "both", "empty-diff"])
 def test_main_splits_the_app_from_the_core(monkeypatch, capsys, paths, core, app):
     out = _main_output(monkeypatch, capsys, paths)
     assert f"core={core}" in out
