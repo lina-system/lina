@@ -1906,6 +1906,11 @@ async fn poll(
                 let date = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
                     .date_naive();
                 worker.add_date(date);
+                let names: Vec<String> = worker.kit.skills.iter().map(|s| s.name.clone()).collect();
+                if goals::kit::operations::asked(&names) {
+                    worker.system_prompt +=
+                        &goals::kit::operations::allowed_write(given.write.as_deref());
+                }
                 worker.brief.clone_from(&given.brief);
             }
         }

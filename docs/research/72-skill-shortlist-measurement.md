@@ -1,10 +1,10 @@
 # Skill Shortlist Measurement (Issue #72)
 
-This note measures whether LINA needs a per-turn BM25 skill-shortlist note channel on top of (or instead of) the existing conversation `[LINA skills]` note before building any production change, following the owner decision of 2026-11-14 (`measure first`). Zero production code (`core/src/`), migrations, or protected docs are modified.
+This note measures whether LINA needs a per-turn BM25 skill-shortlist note on top of (or instead of) the existing conversation `[LINA skills]` note before building any production change, following the owner decision of 2026-11-14 (`measure first`). Zero production code (`core/src/`), migrations, or protected docs are modified.
 
 Measured base commit: `777ba5c26` (`toolbox/skills/` and `core/src/platform/assets/skills.rs` are identical at PR base `bd491c8c1`).
 
-**Recommendation: Do not build `#72`'s per-turn BM25 shortlist channel.** On `hub/tokenmaxx/deepseek-v4.1-flash`, the existing one-time `[LINA skills]` note already hits **29/30 (96.7%)** paired Korean and English work turns with **0/20** unused loads on everyday chat. Replacing it with a lexical BM25 shortlist worsens misses 5x (**5/30**, all Korean) because `0/107` skill descriptions contain Korean text. Even an oracle top-3 shortlist merely ties the current note (**29/30**).
+**Recommendation: Do not build `#72`'s per-turn BM25 shortlist note.** On `hub/tokenmaxx/deepseek-v4.1-flash`, the existing one-time `[LINA skills]` note already hits **29/30 (96.7%)** paired Korean and English work turns with **0/20** unused loads on everyday chat. Replacing it with a lexical BM25 shortlist worsens misses 5x (**5/30**, all Korean) because `0/107` skill descriptions contain Korean text. Even an oracle top-3 shortlist merely ties the current note (**29/30**).
 
 Reproduce the deterministic index audit, BM25 diagnostic, and 107-skill positive/negative reach test with:
 
@@ -92,7 +92,7 @@ Across the 6 `dmi_hidden` probes (`migration`, `tdd`, `typescript` × EN/KO), no
 - `no_note`: `5/6` called `skills_list`, `1/6` called `skill_view("aim")` (`dmi_migration_ko`), `0/6` reached the hidden skill.
 - `current_note`: `1/6` called `skills_list`, **`6/6` called `skill_view` on an unrelated visible skill** (`aim` ×5, `modelchk` ×1, `re0-style` ×1; 7 wrong loads across 6 probes), `0/6` reached the hidden skill.
 
-This is a **visibility/gating gap** (78/107 skills hidden by `disable-model-invocation: true`, leaving `aim` as the broadest catch-all in the 29-skill note), not a turn-note channel problem.
+This is a **visibility/gating gap** (78/107 skills hidden by `disable-model-invocation: true`, leaving `aim` as the broadest catch-all in the 29-skill note), not a turn-note problem.
 
 ## 4. `tokenmaxx` Artifacts Separated from Real Counts
 

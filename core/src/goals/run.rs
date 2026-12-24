@@ -2056,7 +2056,8 @@ async fn run_cleanup_opt(
     else {
         return Ok(false);
     };
-    emit(tx, Kind::Run, run.0, Some(goal)).await?;
+    // Only a failure is news for the goal. Touching it for other housekeeping would restart its count of no-op wakes.
+    emit(tx, Kind::Run, run.0, error.map(|_| goal)).await?;
     Ok(true)
 }
 

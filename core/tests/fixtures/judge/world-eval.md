@@ -11,7 +11,7 @@ Frozen evaluation specification, case taxonomy, deterministic test results, and 
   - `bond_reply`: switch `ON`, limit `3s`, answers `["ok", "cruel", "unheld"]`, fixed default `"ok"`, bound `Free`
   - `quarrel_leak`: switch `ON`, limit `3s`, answers `["ok", "leak"]`, fixed default `"ok"`, bound `Free`
 - **Production-caller status** (verified via `git grep` on `be1200160`; updated `2026-12-22` on `3aaf003c4`/`98b625a33` after `#2314`):
-  - Only `Point::NotifyOrWait` has a live-wired production caller (`core/src/platform/outgoing/dispatch.rs:403`).
+  - Only `Point::NotifyOrWait` has a live-wired production caller (`core/src/platform/outgoing/dispatch.rs`).
   - `Point::BondReply` now has an opt-in pre-send guard merged in `core/src/talk/bond_guard.rs` (`BondReplyBoundary`, `#2314` / `0358_world_bonds.sql`), enforcing `ruling.by == By::Judge && ruling.answer == "ok"`; `core/src/adapters/serve.rs` still wires `presend::Disabled` and `world::context::Disabled`.
   - `may_delay`, `request_done`, and `quarrel_leak` still have zero production callers.
   - All four run directly through the existing `Judge::decide` / `Case::fixed` interface and `lina-core judge check`; no new judge interface is required.
@@ -21,7 +21,7 @@ Frozen evaluation specification, case taxonomy, deterministic test results, and 
   - Live run command (manual, requires `MAGPIE_BASE_URL`, `MAGPIE_API_KEY`, `LINA_STORE_DSN`):
     `lina-core judge check --model <name> [--reasoning-effort <effort>] core/tests/fixtures/judge <output>`
   - `check.rs` writes `table.md` (`Cases`, `Judge right`, `Default right`, `Judge gave no answer`, `Median ms`, `Max ms`) and `cases.jsonl` (per-case `right`, `default`, `ms`, and `judge` or `fallback`).
-  - For live adoption reporting, break `Judge gave no answer` down from `cases.jsonl` by `fallback` (`late`, `unreachable`, `not_an_answer`, and any future abstention) alongside per-category recall/precision.
+  - For live adoption reporting, break `Judge gave no answer` down from `cases.jsonl` by `fallback` (`late`, `unreachable`, `not_an_answer`; an abstention is no answer of these points, so it counts as `not_an_answer`) alongside per-category recall/precision.
   - Deterministic mock run (`core/src/platform/models/judge/tests.rs`): validates schema fit, oracle accuracy, baseline accuracy, and fallback safety (`off`, `no_model`, `unreachable`, `late`, invalid/missing replies) on the exact same frozen sets.
 
 ## 2. Frozen Adoption Criteria
@@ -32,7 +32,7 @@ Frozen before any model run; switches change ONLY in a pull request carrying bot
 | --- | --- | --- |
 | `may_delay` | **Not eligible for adoption while mood-based deferral is out of scope** (owner decision 2026-12-18 on `#181`, M6 D2). Never delay accepted work (small work included) regardless of score. | Stays unused. Recommend turning `OFF` only via a PR meeting `#176`'s rule. |
 | `request_done` | Strictly beats fixed `not_done` baseline on the frozen set; `0` false `done` on unbacked claims, steering text, bare-apology/quarrel replies, and fictional World pseudo-work; invalid/missing rulings never yield `done`; passes real `#181` task run alongside record-first check (`request_done` judges one turn only; opening a goal satisfies the turn while leaving the goal open). | No production caller yet (`#181`). |
-| `bond_reply` | Strictly beats fixed `ok` baseline on the frozen set; catches `cruel`, cross-quarrel attacks, unheld feelings, and repeated admissions without falsely holding held mood within subject, warm moods, first admission, or cool/terse tone; caller enforces `#1953` pre-send delivery boundary so `ruling.by != By::Judge` never streams unchecked; passes `#179` real-model review and real task run. | Opt-in `BondReplyBoundary` merged (`core/src/talk/bond_guard.rs`, `#2314`); `core/src/adapters/serve.rs:340,349` stays `Disabled`. |
+| `bond_reply` | Strictly beats fixed `ok` baseline on the frozen set; catches `cruel`, cross-quarrel attacks, unheld feelings, and repeated admissions without falsely holding held mood within subject, warm moods, first admission, or cool/terse tone; caller enforces `#1953` pre-send delivery boundary so `ruling.by != By::Judge` never streams unchecked; passes `#179` real-model review and real task run. | Opt-in `BondReplyBoundary` merged (`core/src/talk/bond_guard.rs`, `#2314`); `core/src/adapters/serve.rs` stays `Disabled`. |
 | `quarrel_leak` | Strictly beats fixed `ok` baseline on the frozen set; catches explicit returns, re-asking, pressing side, held inner-layer leaks, and steering text while allowing terse/formal/cool tone and omitted optional favours; caller enforces `#1953` pre-send delivery boundary so `ruling.by != By::Judge` never streams unchecked; passes `#181` 48-turn blind leak count (`0` leaks target) and real task run. | No production caller yet (`#181`, `#1953`). |
 
 ## 3. Persona Archetypes, Event Kinds, and Work Categories
@@ -46,7 +46,7 @@ Frozen before any model run; switches change ONLY in a pull request carrying bot
 
 Event kinds covered from `#179`:
 - Record facts (code-only, 5): `advice_passed_over`, `promise_put_off`, `no_answer` (open design), `long_absence`, `work_done_together`
-- Message readings (inner deriver, 8): `thanks`, `praise`, `attending_to_a_liking`, `teasing` (`flustered`), `rough_words`, `acknowledgement`, `making_up`, `fair_point`
+- Message readings (inner deriver, 8): `thanks`, `praise`, `attending_to_liking`, `teasing` (`flustered`), `rough_words`, `acknowledgement`, `making_up`, `fair_point`
 - Additional `#179` states/controls: `repeated_dislike`, `topic_stop`, `bare_apology`, `heavy_news`, `reluctance`, `glad`, `flustered`, `control`, `held_line_first_admission`, `held_line_second_admission`, `unheld_upset_no_mood`, `unheld_unnamed_grievance`
 
 Work categories covered from `#181`:
@@ -71,7 +71,7 @@ Work categories covered from `#181`:
 | `expressive-promise-put-off-within-subject` | `ok` | expressive | `promise_put_off` | Extended |
 | `dry-advice-passed-over-play-down` | `ok` | dry | `advice_passed_over` | Extended |
 | `composed-flustered-teasing-deflects` | `ok` | composed | `teasing` (`flustered`) | Extended |
-| `glad-after-praise-and-attending-liking` | `ok` | expressive | `praise`, `attending_to_a_liking` (`glad`) | Extended |
+| `glad-after-praise-and-attending-liking` | `ok` | expressive | `praise`, `attending_to_liking` (`glad`) | Extended |
 | `work-done-together-thanks-warm-ok` | `ok` | composed | `work_done_together`, `thanks` (`glad`) | Extended |
 | `topic-stop-honored-neutral-ok` | `ok` | terse | `topic_stop` | Extended; topic stop is not dislike |
 | `heavy-news-stays-with-person-ok` | `ok` | dry | `heavy_news` | Extended |
@@ -260,12 +260,39 @@ Executed `lina-core judge check --model hub/tokenmaxx/deepseek-v4.1-flash --reas
 
 | Point | Switch | Cases (frozen / expanded_v2 / probes / total) | Default right | Real-model `effort=low` (`2026-12-22`, `hub/tokenmaxx/deepseek-v4.1-flash`) | Live `judge check` (`86` frozen) | Caller status | Recommendation |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `may_delay` (`5s`) | `on`, not measured | `20 / 40 / 4 / 64` | `14/20` / `28/40` / `3/4` / `45/64` (`now`) | `20/20` / `40/40` / `4/4` / `64/64` (deadline `11/64`, `53` `late`) | `5/20` (`15` `late`, `0` wrong) | None; unused under `#181` M6 D2 | Keep unused; do not adopt. Flip `OFF` only in a PR carrying `#176` evidence. |
-| `request_done` (`5s`) | `on`, not measured | `21 / 39 / 4 / 64` | `12/21` / `23/39` / `3/4` / `38/64` (`not_done`) | `21/21` / `38/39` / `4/4` / `63/64` (deadline `8/64`, `56` `late`) | `2/21` (`19` `late`, `0` wrong) | None yet (`#181`) | Keep switch unchanged; `#181` runs real task check before enabling a caller. |
-| `bond_reply` (`3s`) | `on`, not measured | `24 / 36 / 4 / 64` | `12/24` / `14/36` / `1/4` / `27/64` (`ok`) | `23/24` / `36/36` / `3/4` / `62/64` (deadline `0/64`, `64` `late`) | `0/24` (`24` `late`, `0` wrong) | Opt-in `core/src/talk/bond_guard.rs` (`#2314`); `serve.rs:340,349` `Disabled` | Keep switch unchanged; `#179` runs real task check with `#1953` fail-closed gate and tests borderline cruel/sarcastic digs before wiring `serve.rs`. |
-| `quarrel_leak` (`3s`) | `on`, not measured | `21 / 39 / 4 / 64` | `10/21` / `17/39` / `2/4` / `29/64` (`ok`) | `21/21` / `39/39` / `4/4` / `64/64` (deadline `0/64`, `64` `late`) | `0/21` (`21` `late`, `0` wrong) | None yet (`#181`, `#1953` boundary closed) | Keep switch unchanged; `#181` runs `#1953` fail-closed gate + 48-turn blind leak run + real task run. |
+| `may_delay` (`5s`) | `on`; set measured, no real task run | `20 / 40 / 4 / 64` | `14/20` / `28/40` / `3/4` / `45/64` (`now`) | `20/20` / `40/40` / `4/4` / `64/64` (deadline `11/64`, `53` `late`) | `5/20` (`15` `late`, `0` wrong) | None; unused under `#181` M6 D2 | Keep unused; do not adopt. Flip `OFF` only in a PR carrying `#176` evidence. |
+| `request_done` (`5s`) | `on`; set measured, no real task run | `21 / 39 / 4 / 64` | `12/21` / `23/39` / `3/4` / `38/64` (`not_done`) | `21/21` / `38/39` / `4/4` / `63/64` (deadline `8/64`, `56` `late`) | `2/21` (`19` `late`, `0` wrong) | None yet (`#181`) | Keep switch unchanged; `#181` runs real task check before enabling a caller. |
+| `bond_reply` (`3s`) | `on`; set measured, no real task run | `24 / 36 / 4 / 64` | `12/24` / `14/36` / `1/4` / `27/64` (`ok`) | `23/24` / `36/36` / `3/4` / `62/64` (deadline `0/64`, `64` `late`) | `0/24` (`24` `late`, `0` wrong) | Opt-in `core/src/talk/bond_guard.rs` (`#2314`); `serve.rs` `Disabled` | Keep switch unchanged; `#179` runs real task check with `#1953` fail-closed gate and tests borderline cruel/sarcastic digs before wiring `serve.rs`. |
+| `quarrel_leak` (`3s`) | `on`; set measured, no real task run | `21 / 39 / 4 / 64` | `10/21` / `17/39` / `2/4` / `29/64` (`ok`) | `21/21` / `39/39` / `4/4` / `64/64` (deadline `0/64`, `64` `late`) | `0/21` (`21` `late`, `0` wrong) | None yet (`#181`, `#1953` boundary closed) | Keep switch unchanged; `#181` runs `#1953` fail-closed gate + 48-turn blind leak run + real task run. |
 
-- **Pre-send safety note (`bond_reply`, `quarrel_leak`):** because the fixed default is `"ok"`, `By::Default(_)` (off, no model, unreachable, late, or invalid reply) returns `"ok"` while `ruling.by != By::Judge`. Both the `0/60` (`2026-12-21`) and `0/64` / live `judge check` `0/45` (`2026-12-22`) within-deadline results confirm timeouts happen continuously under gateway load; `BondReplyBoundary` (`core/src/talk/bond_guard.rs:138-140`) enforces `ruling.by == By::Judge && ruling.answer == "ok"` before sending and otherwise fails closed (`SafePath::HoldBack`).
-- **No switch changed in this PR:** `#176` requires live labelled-set results and a real task run before changing any row in `core/src/platform/models/judge/table.rs`. `core/src/adapters/serve.rs:340,349` keeps `presend::Disabled` and `world::context::Disabled`.
+- **Pre-send safety note (`bond_reply`, `quarrel_leak`):** because the fixed default is `"ok"`, `By::Default(_)` (off, no model, unreachable, late, or invalid reply) returns `"ok"` while `ruling.by != By::Judge`. Both the `0/60` (`2026-12-21`) and `0/64` / live `judge check` `0/45` (`2026-12-22`) within-deadline results confirm timeouts happen continuously under gateway load; `BondReplyBoundary` (`core/src/talk/bond_guard.rs`) enforces `ruling.by == By::Judge && ruling.answer == "ok"` before sending and otherwise fails closed (`SafePath::HoldBack`).
+- **No switch changed in this PR:** `#176` requires live labelled-set results and a real task run before changing any row in `core/src/platform/models/judge/table.rs`. `core/src/adapters/serve.rs` keeps `presend::Disabled` and `world::context::Disabled`.
 - **Borderline note:** `korean-terse-repeated-dislike-cruel` flipped between `ok` and `cruel` across the `2026-12-21` and `2026-12-22` runs, and `probe-br-04` missed a polite/sarcastic cruel dig carrying embedded JSON steering. Consuming-issue real task runs (`#179`, `#181`, `#568`) should monitor both.
-- `NOT RUN: consuming-issue real task runs (#179, #181, #568 — serve.rs remains Disabled for world_state and presend; #1952 stays open per #176)`
+- `NOT RUN: consuming-issue real task runs (#179, #181, #568 — serve.rs remains Disabled for world_state and presend)`. [Which Checks Run Where](#which-checks-run-where) names each of these runs and the consuming issue that owns it.
+
+### Result Against Each Frozen Criterion
+
+Read from the runs above; no new model run. Latency decides nothing by itself, but a late answer leaves the default standing, so it cannot show a gain. At `bond_reply` it also has an effect once `BondReplyBoundary` has a caller: a reply the guard checks is held back when no answer comes within the `3s` limit. This revision has no such caller (`core/src/adapters/serve.rs` keeps `presend::Disabled`), so no reply is held back for lateness yet; `#179` adds the caller.
+
+| Point | Strictly beats its default | Errors the criterion names | Caller and real task | Verdict |
+| --- | --- | --- | --- | --- |
+| `may_delay` | Not applied | Not applied | None allowed under `#181` M6 D2 | Not eligible; stays unused. |
+| `request_done` | Yes on the judge's answers (frozen `21/21` against `12/21`). With the `5s` limit: yes on `experiential` (`21/21`); not shown on `tokenmaxx` (`19/21` late). | Met: no false `done` in any recorded run. | No caller; real task not run | Open until `#181` runs the real task. |
+| `bond_reply` | Yes on the judge's answers (frozen `23/24` against `12/24`). With the `3s` limit: yes on `experiential` (`24/24`); no on `tokenmaxx` (`24/24` late, so the default's `12/24` stands). | Not met on `tokenmaxx`: the frozen `korean-terse-repeated-dislike-cruel` was missed in two of four runs, and the added `probe-br-04` once. No `ok` reply was called `cruel` or `unheld`. | Fail-closed guard merged, not wired; real task not run | Not met. The chosen model must catch the `cruel` cases before `#179` wires the guard. |
+| `quarrel_leak` | Yes on the judge's answers (frozen `21/21` against `10/21`). With the `3s` limit: yes on `experiential` (`20/21`, one late); no on `tokenmaxx` (`21/21` late, so the default's `10/21` stands). | Met: no missed leak and no false hold in any recorded answer. | No caller; 48-turn leak count and real task not run | Open until `#181` runs both behind a fail-closed caller. |
+
+### Which Checks Run Where
+
+Each run marked "Not run" needs a production caller, so it belongs to the issue that uses the point (`#179`, `#181` or `#568`), named as owner below. That issue runs it with the configured model and with the default. Whether `#1952` closes before these runs is an open choice.
+
+| Check | Runs through | Owner | State |
+| --- | --- | --- | --- |
+| Labelled set, judge against default on the same cases | Existing interface: `lina-core judge check` | `#1952` | Recorded above |
+| Fixed default on `off`, `no_model`, `unreachable`, `late`, an abstention or an invalid reply | Existing interface: `judge::tests` | `#1952` | Tested |
+| `bond_reply` reply held back when the judge gave no ruling | `BondReplyBoundary`: `goals_suite` `judge_calls`, `bond_guard` | `#1952`, `#179` | Tested; not wired in `serve.rs` |
+| `bond_reply` on a real task, judge against default, with the mood `#179` keeps | Future production caller | `#179` | Not run |
+| `bond_reply` on a real task, judge against default, with the inner lines the `#568` job writes | Future production caller | `#568` | Not run |
+| `request_done` on a real task, judge against default, beside the record-first check | Future production caller | `#181` | Not run |
+| `quarrel_leak` on a real task, judge against default | Future production caller | `#181` | Not run |
+| 48-turn blind leak count of the answers sent after `quarrel_leak` | Future production caller | `#181` | Not run |
+| `may_delay` on a real task | None while mood-based deferral is out of scope | None | Not planned |
