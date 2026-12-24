@@ -1134,7 +1134,7 @@ mod tests {
         assert!(folder.checkout(&given).await.unwrap().0, "the worker's own commit is kept");
 
         let (program, ran) = (temp.path().join("program"), temp.path().join("ran"));
-        write(&program, &format!("#!/bin/sh\n: > '{}'\nexit 1\n", ran.display()));
+        write(&program, format!("#!/bin/sh\n: > '{}'\nexit 1\n", ran.display()));
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         for (key, value) in [
             ("core.repositoryformatversion", "1"),
@@ -1177,6 +1177,7 @@ mod tests {
                 git_at(&origin, &["checkout", "-q", "-b", &format!("lina/{task}")]);
                 write(&origin.join("README.md"), "two\n");
                 git_at(&origin, &["commit", "-qam", "two"]);
+                git_at(&origin, &["checkout", "-q", "main"]);
                 assert!(std::process::Command::new("mkfifo").arg(&left).status().unwrap().success());
                 send.send(folder.checkout(&given).await.unwrap().0).unwrap();
             });
@@ -1213,7 +1214,7 @@ mod tests {
         let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
         git_at(&folder.work, &["clone", "-q", part.to_str().unwrap(), "part"]);
         let (program, ran) = (temp.path().join("program"), temp.path().join("ran"));
-        write(&program, &format!("#!/bin/sh\n: > '{}'\nexit 1\n", ran.display()));
+        write(&program, format!("#!/bin/sh\n: > '{}'\nexit 1\n", ran.display()));
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         let own = folder.work.join("part");
         git_at(&own, &["config", "core.fsmonitor", program.to_str().unwrap()]);

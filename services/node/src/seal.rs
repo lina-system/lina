@@ -386,7 +386,9 @@ mod tests {
             symlink(other.join(linked.strip_prefix(".git").unwrap().trim_start_matches('/')), &at).unwrap();
             let seal = Seal::create(&work).unwrap();
             if let Some(from) = checkout_git(&work).unwrap() { seal.take(&from).unwrap(); }
-            assert!(files(&seal.git_dir()).is_empty(), "the seal took what {linked} leads to");
+            // Nothing is taken when `.git` itself is the link, so the seal has no git folder then.
+            let nothing = linked == ".git" && !seal.git_dir().exists() || files(&seal.git_dir()).is_empty();
+            assert!(nothing, "the seal took what {linked} leads to");
             assert_eq!(sha_of(&work), None, "{linked}");
         }
     }
