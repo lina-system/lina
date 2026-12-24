@@ -19,9 +19,9 @@ async fn outage(f: &mut Fixture, store: &Store) {
     f.source.lock().unwrap().readable = false;
     advance(605).await;
     f.id=tokio::time::timeout(Duration::from_secs(10),async{loop{
-        lina_core::memory::channel_notices(store,DateTime::from(SystemTime::now())).await;
+        lina_core::upkeep::channel_notices(store,DateTime::from(SystemTime::now())).await;
         let c=f.store.client().await.unwrap();
-        if let Some(row)=c.query_opt("SELECT notice_id::text FROM talk.notices n JOIN memory.channel_passes p ON p.channel='mail' AND p.node='core' AND n.at>=p.held_at WHERE n.kind='channel_failing' AND n.data->>'machine'='core' AND notice_id::text<>$1 ORDER BY n.at DESC LIMIT 1",&[&f.id]).await.unwrap(){break row.get(0);}
+        if let Some(row)=c.query_opt("SELECT notice_id::text FROM talk.notices n JOIN channels.passes p ON p.channel='mail' AND p.node='core' AND n.at>=p.held_at WHERE n.kind='channel_failing' AND n.data->>'machine'='core' AND notice_id::text<>$1 ORDER BY n.at DESC LIMIT 1",&[&f.id]).await.unwrap(){break row.get(0);}
         tokio::time::sleep(Duration::from_millis(60)).await;
     }}).await.unwrap();
 }

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::Client;
 
 use super::{Event, ReadError, store_error};
-use crate::memory::keep::channels::ChannelMessage;
+use crate::channels::intake::ChannelMessage;
 
 const PREFIX: &str = "cancelled occurrence: ";
 
@@ -59,11 +59,14 @@ pub(super) async fn apply(
         && !refresh.is_empty()
     {
         let keys: Vec<_> = refresh.into_iter().collect();
-        let rows = owner.query(
-            "SELECT key, ts, text FROM memory.channel_messages WHERE room_id = $1 AND key = ANY($2)
+        let rows = owner
+            .query(
+                "SELECT key, ts, text FROM channels.messages WHERE room_id = $1 AND key = ANY($2)
              AND text NOT IN ('cancelled', 'unavailable')",
-            &[&room, &keys],
-        ).await.map_err(store_error)?;
+                &[&room, &keys],
+            )
+            .await
+            .map_err(store_error)?;
         for row in rows {
             let ts = DateTime::from(row.get::<_, SystemTime>(1));
             messages.push(Event::row(calendar, row.get(0), ts, row.get(2)));
