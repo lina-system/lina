@@ -204,9 +204,11 @@ pub async fn snapshot<'a>(
 #[cfg(test)]
 #[rustfmt::skip]
 mod tests {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
     use super::*;
     use crate::protocol::from_start;
-    use crate::test_support::{TempDir, handed};
+    use crate::test_support::{TempDir, handed, write};
 
     #[test]
     fn a_value_in_a_calls_arguments_is_masked_at_any_depth_and_nothing_else_changes() {
@@ -230,6 +232,32 @@ mod tests {
         let mut s = Search::new(&secrets);
         assert!(stream.iter().any(|b| s.feed(&[*b]).is_some()));
         assert!(Search::new(&secrets).feed(b"sent mail-pass-7f3 once").is_none());
+    }
+
+    #[test]
+    fn a_secrets_folder_that_cannot_be_removed_keeps_neither_the_node_nor_the_other_tasks_from_being_cleared() {
+        let temp = TempDir::new("secrets-shut");
+        let secrets = |task: &str| temp.path().join("tasks").join(task).join(SECRETS);
+        for task in ["1", "2", "3", "4"] { write(&secrets(task).join("KEY"), "value"); }
+        let shut = secrets("2");
+        let rights = |mode| fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
+        rights(0o500);
+        let cleared = clear(temp.path());
+        rights(0o700);
+        assert!(cleared.is_ok(), "one task's folder keeps the node from starting: {cleared:?}");
+        assert!(shut.join("KEY").exists(), "set-up: the folder could be removed");
+        for task in ["1", "3", "4"] { assert!(!secrets(task).exists(), "the secrets of task {task} are left"); }
+    }
+
+    #[test]
+    fn a_link_in_place_of_a_task_folder_costs_no_secrets_folder_where_it_leads() {
+        let temp = TempDir::new("secrets-link");
+        let (own, other) = (temp.path().join("tasks/own"), temp.path().join("other"));
+        for dir in [&own, &other] { write(&dir.join(SECRETS).join("KEY"), "value"); }
+        symlink(&other, temp.path().join("tasks/linked")).unwrap();
+        clear(temp.path()).unwrap();
+        assert!(!own.join(SECRETS).exists(), "set-up: nothing was cleared");
+        assert!(other.join(SECRETS).join("KEY").exists(), "the node removed a folder where the link leads");
     }
 
     #[tokio::test]
