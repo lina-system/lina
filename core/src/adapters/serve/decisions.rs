@@ -136,8 +136,19 @@ fn refuse_check(refusal: GrantRefusal) -> Refusal {
     }
 }
 
-async fn check_approval(State(app): AppState, body: Json<CheckBody>) -> JsonRes {
+async fn check_approval(
+    State(app): AppState,
+    device: Option<Device>,
+    body: Json<CheckBody>,
+) -> JsonRes {
     let req = body.0;
+    if req.consume && device.is_none() {
+        return Err(Refusal::new(
+            StatusCode::FORBIDDEN,
+            "not_owner_device",
+            "Only an owner device can use up an approval.",
+        ));
+    }
     let owner = &app.owner;
     let result = app
         .shared(async |tx| {

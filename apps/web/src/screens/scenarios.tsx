@@ -25,6 +25,9 @@ const EmptyCard = ({ title }: { title: string }) => <p class="empty scenario-emp
   </span>{title}
 </p>;
 
+/** A read that failed is not an empty catalog, so it never gets the empty card. */
+const ReadFailed = () => <p class="scenario-loading" role="alert">{W.readFailed(S.title)}</p>;
+
 export function ScenarioCatalog() {
   const { store } = useApp();
   const result = useService(store.source.readScenarios);
@@ -33,7 +36,7 @@ export function ScenarioCatalog() {
   const entries = all.filter(item => [item.name, ...item.inputs].join(" ").toLowerCase().includes(words));
   return <div class="scenario-catalog" data-testid="screen-scenarios" data-search>
     {!result && <p class="scenario-loading" role="status">{W.loading}</p>}
-    {result?.kind === "unbuilt" && <EmptyCard title={W.empty} />}
+    {result?.kind === "failed" ? <ReadFailed /> : result && result.kind !== "data" && <EmptyCard title={W.empty} />}
     {all.length > 0 && <input type="search" aria-label={S.search} placeholder={S.search}
       value={query} onInput={event => setQuery(event.currentTarget.value)} />}
     {result?.kind === "data" && !words && !all.some(item => item.mine) && <EmptyCard title={S.none} />}
@@ -71,7 +74,7 @@ export function ScenarioDetail({ id }: { id: string }) {
       <div class="scenario-agent group-card"><AgentMark id={item.agent} />
         <div><strong>{agentName(model, item.agent)}</strong><p class="sub">{item.reason}</p></div>
       </div>
-    </> : result ? <EmptyCard title={W.empty} /> : <p class="scenario-loading" role="status">{W.loading}</p>}
+    </> : result?.kind === "failed" ? <ReadFailed /> : result ? <EmptyCard title={W.empty} /> : <p class="scenario-loading" role="status">{W.loading}</p>}
     <button type="button" class="scenario-start" disabled>{S.start}</button>
   </article>;
 }
