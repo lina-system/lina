@@ -570,6 +570,11 @@ impl Host<'_> {
     /// was may have run its call. When this cannot be stored, the yes stays spent. When it is dropped halfway, a later
     /// call does it.
     pub(crate) async fn give_back(&self, unsent: impl Fn(&str) -> bool) {
+        // A read that was never sent is no check of its server.
+        self.settling
+            .lock()
+            .expect("settling is never poisoned")
+            .retain(|s| !(matches!(s.pending, Pending::Read { .. }) && unsent(&s.call)));
         let due: Vec<(String, String, Option<Spent>)> = self
             .settling
             .lock()

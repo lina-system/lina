@@ -288,12 +288,14 @@ async fn hold_inserts(db: &Database, table: &str, when: &str) -> tokio_postgres:
     owner
 }
 
-/// How many sessions wait for the advisory lock of `key`, an SQL expression.
+/// How many sessions wait for the advisory lock of `key`, an SQL expression. The dispatcher of notifications passes on
+/// its own clock, so its wait is left out.
 async fn waiting_for(owner: &tokio_postgres::Client, key: &str) -> i64 {
     let sql = format!(
         "SELECT count(*) FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
             WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted
-                AND ((classid::bigint << 32) | objid::bigint) = {key}"
+                AND ((classid::bigint << 32) | objid::bigint) = {key}
+                AND pid NOT IN (SELECT pid FROM pg_stat_activity WHERE query LIKE '%/* dispatch */%')"
     );
     owner.query_one(&sql, &[]).await.unwrap().get(0)
 }

@@ -415,6 +415,39 @@ async fn a_false_condition_skips_the_step_and_what_depends_on_it_and_lets_the_go
 }
 
 #[tokio::test]
+async fn a_connection_only_a_skipped_step_waits_for_ends_with_the_goal_and_is_back_when_that_is_undone()
+ {
+    let g = Steps::new("steps_skipped_connection").await;
+    let steps = plan(
+        &g.s,
+        g.goal,
+        &[approval("Review"), when_approved("Publish", 1)],
+    )
+    .await;
+    let agent = AgentId::new("alpha");
+    let todo = sh! { &g.s, |tx| {
+        let todo = goals::connection::wait(tx, g.goal, &agent, "mail", None, None).await?.unwrap();
+        goals::tasks_hold(tx, &steps[1..], &[todo]).await?;
+        Ok(todo)
+    } };
+    g.finish(steps[0], 1, Some(json!({"approved": false})))
+        .await;
+    let state = async || -> String {
+        q1! { &g.s, "SELECT state || coalesce(' by ' || ended_by, '') FROM goals.todos WHERE todo_id = $1", todo.0 }
+    };
+    eq! { state().await, "open" };
+
+    let marked = sh! { &g.s, |tx| goals::goal_done_by_person(tx, g.goal).await };
+    eq! { marked, goals::Marked::Done };
+    eq! { state().await, "done by core" };
+    let undone = sh! { &g.s, |tx| goals::goal_undo_done(tx, g.goal).await };
+    eq! { undone, goals::Undone::Open };
+    eq! { state().await, "open" };
+    ok! { sh! { &g.s, |tx| goals::goal_done(tx, g.goal, Some("Reviewed."), &[], &[]).await } };
+    eq! { state().await, "done by core" };
+}
+
+#[tokio::test]
 async fn a_true_condition_starts_the_step_and_a_field_nobody_recorded_holds_it() {
     let g = Steps::new("steps_condition_true").await;
     let steps = plan(

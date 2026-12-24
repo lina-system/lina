@@ -831,6 +831,7 @@ async fn end(
     if !exec_hit(tx, DONE, &[&goal.0, &line, &why]).await? {
         return Ok(false);
     }
+    super::connection::goal_ended(tx, goal).await?;
     if why == "person" {
         super::ledger::mark_request_person_ended(tx, goal).await?;
     }
@@ -1040,6 +1041,7 @@ pub async fn goal_undo_done(tx: &Transaction<'_>, goal: GoalId) -> Result<Undone
     exec(tx, UNACCEPT, &[&goal.0]).await?;
     exec(tx, UNDO, &[&goal.0]).await?;
     super::ledger::restore_after_undo_done(tx, goal, done_at).await?;
+    super::connection::goal_undone(tx, goal, done_at).await?;
     event(tx, Kind::Goal, goal.0).await?;
     Ok(Undone::Open)
 }

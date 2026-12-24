@@ -1,10 +1,14 @@
 //! A goal step that waits for a connection (lina#856): it starts once the goal's agent has read through the connection.
 //! The wait is a to-do in the step's `held_by` (crate::goals::drive::task_held), which only the core ends.
 
+use std::time::SystemTime;
+
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{EndedBy, GoalId, NewTodo, OpenedBy, TaskId, TodoId, lock, todo_close, todo_open};
+use super::{
+    EndedBy, GoalId, Kind, NewTodo, OpenedBy, TaskId, TodoId, event, lock, todo_close, todo_open,
+};
 use crate::permissions::mcp_oauth::{Version, checks};
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -18,6 +22,16 @@ const UNUSED: &str = "SELECT w.todo_id FROM goals.todos w
     WHERE w.goal_id = $1 AND w.state = 'open' AND starts_with(w.once_key, 'connection:')
         AND w.todo_id = ANY((SELECT held_by FROM goals.tasks WHERE task_id = $2)::uuid[])
         AND NOT EXISTS (SELECT FROM goals.tasks t WHERE t.state = 'planned' AND w.todo_id = ANY(t.held_by))";
+
+/// A goal ends with an open wait only when the step it holds is skipped (crate::goals::steps).
+const LEFT: &str = "SELECT todo_id FROM goals.todos
+    WHERE goal_id = $1 AND state = 'open' AND starts_with(once_key, 'connection:')";
+/// The waits that ended with the goal carry its time.
+const BACK: &str =
+    "UPDATE goals.todos SET state = 'open', ended_by = NULL, answer_source = NULL, state_at = now()
+    WHERE goal_id = $1 AND state = 'done' AND ended_by = 'core' AND state_at = $2
+        AND starts_with(once_key, 'connection:')
+    RETURNING todo_id";
 
 /// Reads `{route, account}` back from the key of a wait, `connection:<goal>:` before it.
 macro_rules! named_in {
@@ -110,6 +124,23 @@ pub(super) async fn dropped(
     task: TaskId,
 ) -> Result<(), StoreError> {
     end(tx, UNUSED, &[&goal.0, &task.0]).await
+}
+
+/// Ends the waits a goal leaves when it ends, since no read counts for it any more.
+pub(super) async fn goal_ended(tx: &Transaction<'_>, goal: GoalId) -> Result<(), StoreError> {
+    end(tx, LEFT, &[&goal.0]).await
+}
+
+/// Opens the waits again that ended with the goal at `done_at`, so its steps do not start without a read.
+pub(super) async fn goal_undone(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    done_at: SystemTime,
+) -> Result<(), StoreError> {
+    for row in tx.query(BACK, &[&goal.0, &done_at]).await? {
+        event(tx, Kind::Todo, row.get(0)).await?;
+    }
+    Ok(())
 }
 
 async fn end(tx: &Transaction<'_>, sql: &str, params: super::Params<'_>) -> Result<(), StoreError> {
