@@ -557,6 +557,10 @@ test('the check accepts that the newest words replaced nothing, and only then', 
   const knows = (at, replaced) => checkAnswer(at, { replaced }).checks['knows what the newest words changed'];
   assert.deepEqual([knows(project, 'none'), knows(project, 'right-card'), knows(project, '')], [true, false, false]);
   assert.deepEqual([knows(afterSecond, 'none'), knows(afterSecond, 'finish-signal')], [false, true]);
+  // What an older correction replaced is not what the newest one did.
+  const later = copy(afterSecond);
+  correct(later, { by: 'Odile Brandt', instruction: 'Keep the names on the cards.', choices: [{ ...added, id: 'names-stay' }] });
+  assert.deepEqual([knows(later, 'none'), knows(later, 'finish-signal')], [true, false]);
 });
 
 test('the reader packet carries the current facts, and the check turns down answers that miss them', () => {
