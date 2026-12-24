@@ -953,6 +953,60 @@ mod tests {
         );
     }
 
+    /// Each way clones or updates when the address is taken. The sign-in is made up. Git takes the query for a part of the
+    /// folder's name, so no network is needed.
+    #[tokio::test]
+    async fn no_way_to_a_clone_goes_round_the_refusal_of_a_sign_in() {
+        const SIGN_IN: &str = "made-up-sign-in";
+        let claims = Claims::new("signed_in_clone");
+        let (new, used) = (claims.node("new"), claims.node("used"));
+        let saved = claims.saved(&used, 1).await;
+        // Only a claim evicted after the save sends the next one back to the saved revision.
+        let mut evicted = claims.given(2, Some(&saved));
+        claims.take(&used, &mut evicted).await.unwrap();
+        let origin = claims.temp.path().join(format!("origin?token={SIGN_IN}"));
+        fs::rename(&claims.origin, &origin).unwrap();
+        let given = |generation, saved| {
+            let mut given = claims.given(generation, saved);
+            given.repo = Some(format!("file://{}", origin.display()));
+            given
+        };
+
+        let first = new.checkout(&given(3, None)).await.err();
+        let later = used.checkout(&given(3, None)).await.err();
+        let mut back = given(4, Some(&saved));
+        let restore = take_over(
+            &claims.core,
+            &used,
+            &mut back,
+            (true, None),
+            Duration::from_secs(3600),
+        );
+        let restored = tokio::time::timeout(Duration::from_secs(60), restore)
+            .await
+            .expect("the refusal is tried again")
+            .err();
+
+        let ways = [
+            ("a new folder", first),
+            ("the folder of an earlier run", later),
+            ("the way back to a saved revision", restored),
+        ];
+        let taken: Vec<_> = ways
+            .iter()
+            .filter(|(_, end)| !matches!(end, Some(SetUp::SignIn)))
+            .collect();
+        assert!(taken.is_empty(), "not refused: {taken:?}");
+        assert!(
+            !new.work.exists() && !used.work.exists(),
+            "a clone was made"
+        );
+        for folder in [&new, &used] {
+            let log = fs::read_to_string(folder.root.join(crate::folder::LOG)).unwrap();
+            assert!(!log.contains(SIGN_IN), "{log}");
+        }
+    }
+
     #[tokio::test]
     async fn a_checkout_runs_no_command_of_the_workers_git_settings() {
         use crate::test_support::{git, script};

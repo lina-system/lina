@@ -2556,6 +2556,8 @@ exec "$REAL_GIT" "$@"
         }))
         .unwrap();
         let folder = Folder::open(&node, task).unwrap();
+        let direct = folder.checkout_with(&given, |_| Ok(u64::MAX)).await;
+        assert!(matches!(direct, Err(SetUp::SignIn)), "a caller that tells the room itself goes round the refusal");
         let made = folder.checkout(&given).await;
         let settings = fs::read_to_string(folder.work.join(".git/config")).unwrap_or_default();
         assert!(!settings.contains(SIGN_IN), "the checkout's settings hold the sign-in: {settings}");
