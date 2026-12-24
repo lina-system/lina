@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Background refine loop: derives summaries, person facts, extracted lines, promotions, consolidations, and vectors.
 
 pub mod consolidate;
