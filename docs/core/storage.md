@@ -327,7 +327,8 @@ Without `withdrawals.json` beside it a set is refused, because nobody could tell
 file and the old store are both gone, `--missing-withdrawals accept` opens the set all the same. **What you made LINA forget,
 left out or revoked after that backup may then be back**, and the restore says so: forget it again. The flag does nothing
 when the file is there. A damaged file or one of another installation still stops the restore; only after you move it
-away does the flag apply. A set from before stores had an id opens without the flag and prints the same warning.
+away does the flag apply. The gap stays for every set from before the loss, but a list that the restored store writes later
+does not name it: a second restore of such a set then gives no warning. A set from before stores had an id opens without the flag and prints the same warning.
 
 `pg_restore` reads no dump of a newer `pg_dump`, so restore with the tools that took the dump, or newer ones: pass
 `--store-container` when the backup had it.

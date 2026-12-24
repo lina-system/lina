@@ -49,6 +49,8 @@ pub enum Error {
     File(#[from] io::Error),
     #[error("{FILE} cannot be read: {0}")]
     Unreadable(String),
+    #[error("{FILE} has format {0} and this program reads format {FORMAT}: use a newer lina-core")]
+    Format(u64),
     #[error("{0} holds the backups of another installation")]
     OtherInstallation(String),
     #[error("a withdrawal could not be applied again: {0}")]
@@ -127,17 +129,20 @@ pub struct Applied {
 pub fn read(folder: &Path) -> Result<Option<Withdrawals>, Error> {
     let text = match fs::read_to_string(folder.join(FILE)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            return Err(Error::Unreadable(e.to_string()));
+        }
         other => other?,
     };
-    let kept: Withdrawals =
-        serde_json::from_str(&text).map_err(|e| Error::Unreadable(e.to_string()))?;
-    if kept.format != FORMAT {
-        return Err(Error::Unreadable(format!(
-            "it has format {}, and this program reads format {FORMAT}",
-            kept.format
-        )));
+    let unreadable = |e: serde_json::Error| Error::Unreadable(e.to_string());
+    let json: Value = serde_json::from_str(&text).map_err(unreadable)?;
+    // First, because another format can lack what this one reads.
+    if let Some(format) = json["format"].as_u64()
+        && format != u64::from(FORMAT)
+    {
+        return Err(Error::Format(format));
     }
-    Ok(Some(kept))
+    Ok(Some(serde_json::from_value(json).map_err(unreadable)?))
 }
 
 /// Brings the folder's withdrawals up to the store's. One that only the folder knows stays, because a store restored
