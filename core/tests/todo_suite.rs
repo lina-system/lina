@@ -591,7 +591,7 @@ async fn a_refused_pass_holds_the_channel_with_one_notice_until_the_person_lifts
 async fn a_channel_on_hold_that_was_never_read_is_told_as_refused_and_not_as_silent() {
     let ch = Ch::start("channel_pass_held_unread", Some(true)).await;
     ch.bad("0 seconds", "signed_out").await;
-    let q = "SELECT kind, data FROM memory.channel_notices_due(now())";
+    let q = "SELECT kind, data FROM channels.notices_due(now())";
     let rows = ch.client.query(q, &[]).await.unwrap();
     let due: Vec<(String, Value)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
     assert_eq!(
