@@ -1,47 +1,54 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! What changed between two snapshots of a thread, in the terms of a list that keeps its place.
 
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 use crate::source::MessageId;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Change {
-    /// Rows of the old snapshot that `count` new rows take the place of.
-    pub replaced: Range<usize>,
-    pub count: usize,
+    /// In order, with rows that stay between them: an older page and a new message can come at once.
+    pub splices: Vec<Splice>,
     /// Rows of the new snapshot that stay but may have another height.
     pub resized: Vec<usize>,
 }
 
-pub fn compare<T: AsRef<MessageId> + PartialEq>(old: &[T], new: &[T]) -> Change {
-    let same_id = |(old, new): &(&T, &T)| old.as_ref() == new.as_ref();
-    let head = old.iter().zip(new).take_while(same_id).count();
-    let tail = old[head..]
-        .iter()
-        .rev()
-        .zip(new[head..].iter().rev())
-        .take_while(same_id)
-        .count();
-    let count = new.len() - head - tail;
-    let replaced = head..old.len() - tail;
+#[derive(Debug, PartialEq, Eq)]
+pub struct Splice {
+    /// Rows of the old snapshot that `count` new rows take the place of.
+    pub replaced: Range<usize>,
+    pub count: usize,
+}
 
-    let kept = (0..head)
-        .map(|row| (row, row))
-        .chain((0..tail).map(|row| (replaced.end + row, head + count + row)));
-    let mut resized: Vec<_> = kept
-        .filter(|&(before, after)| old[before] != new[after])
-        .map(|(_, after)| after)
-        .collect();
-    // Whether a row shows its author depends on the row above it.
-    let below = head + count;
-    if below < new.len() && below > 0 && replaced.len() + count > 0 && !resized.contains(&below) {
-        resized.push(below);
+pub fn compare<T: AsRef<MessageId> + PartialEq>(old: &[T], new: &[T]) -> Change {
+    let places: HashMap<_, _> = old.iter().enumerate().map(|(row, held)| (held.as_ref(), row)).collect();
+    let mut change = Change::default();
+    // The first row of each snapshot that is not dealt with yet.
+    let (mut before, mut after) = (0, 0);
+    for (row, message) in new.iter().enumerate() {
+        // One that moved up past a row that stays counts as new.
+        let Some(&held) = places.get(message.as_ref()).filter(|&&held| held >= before) else {
+            continue;
+        };
+        let moved = change.splice(before..held, row - after);
+        // Whether a row shows its author depends on the row above it.
+        if moved || old[held] != *message {
+            change.resized.push(row);
+        }
+        (before, after) = (held + 1, row + 1);
     }
-    Change {
-        replaced,
-        count,
-        resized,
+    change.splice(before..old.len(), new.len() - after);
+    change
+}
+
+impl Change {
+    /// Says whether there was anything to splice.
+    fn splice(&mut self, replaced: Range<usize>, count: usize) -> bool {
+        let any = !replaced.is_empty() || count > 0;
+        if any {
+            self.splices.push(Splice { replaced, count });
+        }
+        any
     }
 }
 
@@ -67,8 +74,10 @@ mod tests {
         let old = messages(&[("1", "a"), ("2", "b")]);
         let new = messages(&[("1", "a"), ("2", "b and more"), ("3", "c")]);
         let expected = Change {
-            replaced: 2..2,
-            count: 1,
+            splices: vec![Splice {
+                replaced: 2..2,
+                count: 1,
+            }],
             resized: vec![1],
         };
         assert_eq!(compare(&old, &new), expected);
@@ -79,8 +88,30 @@ mod tests {
         let old = messages(&[("3", "c"), ("4", "d")]);
         let new = messages(&[("1", "a"), ("2", "b"), ("3", "c"), ("4", "d")]);
         let expected = Change {
-            replaced: 0..0,
-            count: 2,
+            splices: vec![Splice {
+                replaced: 0..0,
+                count: 2,
+            }],
+            resized: vec![2],
+        };
+        assert_eq!(compare(&old, &new), expected);
+    }
+
+    #[test]
+    fn rows_between_an_older_page_and_a_new_message_stay() {
+        let old = messages(&[("3", "c"), ("4", "d")]);
+        let new = messages(&[("1", "a"), ("2", "b"), ("3", "c"), ("4", "d"), ("5", "e")]);
+        let expected = Change {
+            splices: vec![
+                Splice {
+                    replaced: 0..0,
+                    count: 2,
+                },
+                Splice {
+                    replaced: 2..2,
+                    count: 1,
+                },
+            ],
             resized: vec![2],
         };
         assert_eq!(compare(&old, &new), expected);
@@ -90,8 +121,11 @@ mod tests {
     fn a_removed_message_takes_only_its_row() {
         let old = messages(&[("1", "a"), ("2", "b"), ("3", "c")]);
         let new = messages(&[("1", "a"), ("3", "c")]);
-        let change = compare(&old, &new);
-        assert_eq!((change.replaced, change.count), (1..2, 0));
+        let gone = Splice {
+            replaced: 1..2,
+            count: 0,
+        };
+        assert_eq!(compare(&old, &new).splices, [gone]);
         assert_eq!(compare(&old, &old).resized, Vec::<usize>::new());
     }
 }

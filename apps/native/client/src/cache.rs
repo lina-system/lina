@@ -19,8 +19,8 @@ const FORMAT: u32 = 1;
 
 /// The display cache of one core, in one file.
 ///
-/// Every write carries the generation its data was taken in. A resync ends the generation, so a write that was under
-/// way then cannot bring old data back.
+/// Every write carries the generation its data was taken in. A change from the core ends the generation, so a write that
+/// was under way then cannot bring old data back.
 #[derive(Debug)]
 pub struct Cache {
     path: PathBuf,
@@ -29,7 +29,7 @@ pub struct Cache {
     generation: Mutex<Generation>,
 }
 
-/// The time between two resyncs. Take it before the data it is to stamp.
+/// The time between two changes from the core. Take it before the data it is to stamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Generation(u64);
 
@@ -99,7 +99,7 @@ impl Cache {
             fs::create_dir_all(folder)?;
         }
         // Written beside it first: a crash leaves the old file or the new one, never half of one.
-        let beside = self.path.with_extension("new");
+        let beside = self.beside();
         private_file().open(&beside)?.write_all(&bytes)?;
         fs::rename(&beside, &self.path)?;
         Ok(Stored::Written)
@@ -115,11 +115,17 @@ impl Cache {
         self.delete()
     }
 
+    fn beside(&self) -> PathBuf {
+        self.path.with_extension("new")
+    }
+
+    /// A crash can leave the file beside it too.
     fn delete(&self) -> io::Result<()> {
-        match fs::remove_file(&self.path) {
+        let remove = |path: &PathBuf| match fs::remove_file(path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             Ok(()) | Err(_) => Ok(()),
-        }
+        };
+        remove(&self.path).and(remove(&self.beside()))
     }
 
     fn held(&self) -> MutexGuard<'_, Generation> {

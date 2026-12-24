@@ -542,6 +542,8 @@ async fn a_message_forgotten_while_the_app_was_offline_leaves_the_screen_and_the
         until(&session, "the new message", |state| texts(state).contains(&"text 121.")).await;
         settled(&session).await;
         assert!(!session.read(|state| texts(state).contains(&text)), "{id}");
+        let first = session.read(|state| texts(state)[0].to_owned());
+        assert_eq!(first, "text 21.", "the older page stays loaded");
         session.close().await;
         let kept = std::fs::read_to_string(&path).unwrap();
         assert!(kept.contains("text 121.") && !kept.contains(text), "{id}");
@@ -555,6 +557,9 @@ async fn a_change_that_cannot_be_read_leaves_nothing_old_in_the_cache() {
     let path = folder.path().join("cache.json");
     on_screen(&mut core, Some(&path)).await.close().await;
     assert!(std::fs::read_to_string(&path).unwrap().contains("hello"));
+    // A crash in the middle of a write leaves this one.
+    let beside = path.with_extension("new");
+    std::fs::copy(&path, &beside).unwrap();
     core.forget("alpha", "m1");
     core.fail_reads(true);
 
@@ -567,6 +572,7 @@ async fn a_change_that_cannot_be_read_leaves_nothing_old_in_the_cache() {
     session.close().await;
     let kept = std::fs::read_to_string(&path).unwrap_or_default();
     assert!(!kept.contains("hello"), "{kept}");
+    assert!(!beside.exists());
 }
 
 #[tokio::test]

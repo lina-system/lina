@@ -182,7 +182,9 @@ impl Conversation {
                 next_before = messages.first().map(|first| first.id.clone());
             }
         }
-        if before.first().map(|m| &m.id) != messages.first().map(|m| &m.id) {
+        // An older page that is due is read from the first message held now, if there is anything before it.
+        let same_start = before.first().map(|m| &m.id) == messages.first().map(|m| &m.id);
+        if next_before.is_none() || !(same_start || self.older.is_wanted()) {
             self.older = Freshness::fresh();
         }
 

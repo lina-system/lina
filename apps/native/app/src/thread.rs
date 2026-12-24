@@ -145,12 +145,16 @@ impl Thread {
     fn show(&mut self, history: Vec<Message>, cx: &mut Context<Self>) {
         let before = self.history.take().unwrap_or_default();
         let unsure = self.outbox.follow(&before, &history);
-        let grew_at_the_end = transcript::compare(&before, &history).replaced.end == before.len();
-        self.history = Some(history);
-        let arrived = self.update_rows(cx);
-        if grew_at_the_end && !before.is_empty() && !self.list.is_following_tail() {
-            self.unseen += arrived;
+        if !before.is_empty() && !self.list.is_following_tail() {
+            let change = transcript::compare(&before, &history);
+            let at_the_end = change.splices.last().filter(|last| last.replaced.end == before.len());
+            let arrived = &history[history.len() - at_the_end.map_or(0, |last| last.count)..];
+            // The owner's own messages were drawn before the history had them.
+            let drawn = |message: &Message| self.rows.iter().any(|row| row.message.id == message.id);
+            self.unseen += arrived.iter().filter(|message| !drawn(message)).count();
         }
+        self.history = Some(history);
+        self.update_rows(cx);
         for message in unsure {
             cx.spawn(async move |this, cx| {
                 if (message.arrived)().await {
@@ -166,17 +170,19 @@ impl Thread {
     }
 
     /// The list holds its place by row, so rows that stay keep their identity and only new ones are
-    /// spliced in. It follows the end by itself while the reader is there. Returns how many are new.
-    fn update_rows(&mut self, cx: &mut Context<Self>) -> usize {
+    /// spliced in. It follows the end by itself while the reader is there.
+    fn update_rows(&mut self, cx: &mut Context<Self>) {
         let rows = self.outbox.rows(self.history.as_deref().unwrap_or_default());
         let change = transcript::compare(&self.rows, &rows);
         self.rows = rows;
-        self.list.splice(change.replaced, change.count);
+        // From the end up, so the rows still to splice keep their numbers.
+        for splice in change.splices.into_iter().rev() {
+            self.list.splice(splice.replaced, splice.count);
+        }
         for row in change.resized {
             self.list.remeasure_items(row..row + 1);
         }
         cx.notify();
-        change.count
     }
 
     fn back_to_latest(&mut self, cx: &mut Context<Self>) {
@@ -542,6 +548,21 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(reading_place(&thread, &cx), place);
         assert_eq!(thread.read_with(&cx, |thread, _| thread.unseen), 1);
+    }
+
+    #[gpui::test]
+    fn a_message_that_goes_as_another_comes_does_not_move_what_is_read(cx: &mut TestAppContext) {
+        let (source, id, thread, mut cx) = open_long_thread(cx);
+        scroll(&mut cx, 700.);
+        let place = reading_place(&thread, &cx);
+        // The first one goes when the conversation is longer than a read, any other when it is forgotten.
+        for (row, unseen) in [(0, 1), (2, 2)] {
+            source.forget(&id, row);
+            source.receive(&id, Author::Agent, "A new note");
+            cx.run_until_parked();
+            assert_eq!(reading_place(&thread, &cx), place, "row {row}");
+            assert_eq!(thread.read_with(&cx, |thread, _| thread.unseen), unseen, "row {row}");
+        }
     }
 
     #[gpui::test]

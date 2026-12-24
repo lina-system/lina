@@ -283,6 +283,33 @@ fn an_older_page_asked_for_before_a_change_is_read_again_after_it() {
 }
 
 #[test]
+fn an_older_page_asked_for_before_a_change_begins_where_the_messages_begin_after_it() {
+    let cases = [
+        (vec![("m1", "one"), ("m2", "two"), ("m4", "four")], Some("m4")),
+        // Everything before the first one held was forgotten, so there is no older page any more.
+        (vec![("m3", "three"), ("m4", "four")], None),
+    ];
+    for (left, from) in cases {
+        let mut state = settled(&[("m3", "three"), ("m4", "four")], Some("m3"));
+        state.request_older();
+        only(state.begin_reads());
+        state.ingest_change(batch("c.2", &[("talk", "message", "alpha")]));
+        let live = state.begin_reads().pop().unwrap();
+        state.ingest(live.id, page(&left, None));
+        let asked: Vec<_> = state
+            .begin_reads()
+            .into_iter()
+            .filter_map(|read| match read.request {
+                ReadRequest::Talk { before, .. } => Some(before.map(|id| id.as_str().to_owned())),
+                ReadRequest::Agents | ReadRequest::Items => None,
+            })
+            .collect();
+        let expected: Vec<_> = from.into_iter().map(|id| Some(id.to_owned())).collect();
+        assert_eq!(asked, expected);
+    }
+}
+
+#[test]
 fn a_live_page_that_leaves_a_gap_replaces_the_messages() {
     let mut state = settled(&[("m1", "one"), ("m2", "two")], Some("m1"));
     state.request_older();
