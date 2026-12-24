@@ -2307,6 +2307,10 @@ async fn the_source_entries_migration_keeps_existing_sources_and_their_passages(
     eq! { forced, vec![true, true] };
 }
 
+/// The columns that migration 0387 adds to memory.feed_contributions.
+const CARD_COLUMNS: &str =
+    "'{card,card_event,card_edition,card_figures,card_states,card_words,card_pages}'::text[]";
+
 #[tokio::test]
 async fn the_feed_entry_items_migration_keeps_every_contribution_and_its_repeat_key() {
     let (store, c) = store_below(&number_of("_feed_entry_items.sql")).await;
@@ -2335,7 +2339,9 @@ async fn the_feed_entry_items_migration_keeps_every_contribution_and_its_repeat_
         ids.push(row.get::<_, i64>(1));
     }
     batch! { c, "UPDATE memory.feed_contributions SET withdrawn_at = now(), withdrawn_by = 'person' WHERE event = 'Winter Gala'" };
-    let rows = "SELECT jsonb_agg(to_jsonb(f) - 'entry' ORDER BY contribution_id) FROM memory.feed_contributions AS f";
+    let rows: &str = &format!(
+        "SELECT jsonb_agg(to_jsonb(f) - 'entry' - {CARD_COLUMNS} ORDER BY contribution_id) FROM memory.feed_contributions AS f"
+    );
     let before: Value = q1! { c, rows };
 
     store.migrate("lina");
@@ -2391,10 +2397,12 @@ async fn the_feed_cards_migration_gives_every_contribution_its_card_and_changes_
         eq! { row.get::<_, &str>(0), "added" };
     }
     batch! { c, "UPDATE memory.feed_contributions SET withdrawn_at = now(), withdrawn_by = 'person' WHERE event = 'Winter Gala'" };
-    batch! { c, "INSERT INTO memory.feed_settings (holder) VALUES ('owner');
+    batch! { c, "INSERT INTO memory.feed_settings (holder) VALUES ('owner') ON CONFLICT DO NOTHING;
     INSERT INTO memory.feed_feedback (holder, signal, target_kind, target, target_key)
         VALUES ('owner', 'save', 'item', 'sample-1', 'sample-1'), ('owner', 'fewer', 'topic', 'Chess', 'chess')" };
-    let rows = "SELECT jsonb_agg(to_jsonb(f) - '{card,card_event,card_edition,card_figures,card_states,card_words,card_pages}'::text[] ORDER BY contribution_id) FROM memory.feed_contributions AS f";
+    let rows: &str = &format!(
+        "SELECT jsonb_agg(to_jsonb(f) - {CARD_COLUMNS} ORDER BY contribution_id) FROM memory.feed_contributions AS f"
+    );
     let before: Value = q1! { c, rows };
 
     store.migrate("lina");
