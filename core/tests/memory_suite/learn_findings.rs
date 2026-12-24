@@ -11,6 +11,7 @@ use lina_core::memory::learn::{
     StepOutcome, findings,
 };
 use lina_core::memory::{briefing, pages, reads};
+use lina_core::permissions::floor;
 use lina_core::store::AgentId;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -2246,9 +2247,9 @@ async fn proposal_card_serializes_with_concurrent_withdrawal() {
                 goals::todo_approval(
                     tx,
                     todo,
+                    floor::POST_PUBLISH,
                     &json!({
                         "target": item.target_repo,
-                        "code": "post_publish",
                         "data": {
                             "proposal_id": item.proposal_id,
                             "finding_id": item.finding_id,

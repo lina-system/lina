@@ -368,6 +368,57 @@ async fn day_and_month_are_shared_and_a_one_call_exception_does_not_raise_them()
 }
 
 #[tokio::test]
+async fn each_spending_card_names_its_own_code_on_the_money_floor() {
+    use lina_core::permissions::floor::{self, Ground};
+    let db = db_init("spend_codes", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, _) = start_gated(&db, &m, "spend_codes");
+    let s = store(&db, 3).await;
+    let g = open_goal(&s, "alpha", "Album", None).await;
+    let names = async |todo: TodoId, code: &str| {
+        let card = item(&core, todo.0).await;
+        assert_eq!(card["todo"]["approval"]["code"], code, "{card}");
+        assert_eq!(floor::ground(code), Some(Ground::Money), "{code}");
+    };
+    for (proposal, code) in [
+        (
+            Proposal::Goal {
+                budget: 10 * UNIT,
+                estimate: UNIT,
+            },
+            "spend_budget",
+        ),
+        (
+            Proposal::Standing {
+                service: "photos".into(),
+                monthly: UNIT,
+            },
+            "spend_standing",
+        ),
+        (Proposal::Caps(Caps::default()), "spend_limits"),
+    ] {
+        let card = propose(&s, g, proposal).await;
+        names(card, code).await;
+        answer(&core, card, "approve").await;
+    }
+    let fake = Fake {
+        extra: UNIT,
+        ..Fake::default()
+    };
+    // A purchase, and a metered call with no price yet.
+    for tool in ["buy", "unknown"] {
+        let card = waiting(execute(&s, &call(g, tool, 1), &fake).await);
+        names(card, "spend_call").await;
+        answer(&core, card, "reject").await;
+    }
+    let outcome = execute(&s, &call(g, "image", 1), &fake).await;
+    let Outcome::Paused(review) = outcome else {
+        panic!("expected review, got {outcome:?}")
+    };
+    names(review, "spend_review").await;
+}
+
+#[tokio::test]
 async fn a_stall_stops_the_adapter_and_an_overrun_stops_the_goal_once() {
     let db = db_init("spend_pause", &["alpha"]);
     let m = Magpie::start(vec![]);

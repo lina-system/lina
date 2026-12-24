@@ -383,6 +383,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/goals/items/{id}/hold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description The person puts an open question on hold (`hold: true`) or lifts the hold (`hold: false`), from an owner device (lina#607). While it is on hold the question never goes ahead on its recommendation: only an answer, lifting the hold, or the agent asking it as a judgement ends it. If the person stops the turn that asked, the question is withdrawn, also when it is on hold. A lifted question that still has a recommendation waits again from then, and one its goal's session had gone ahead on goes ahead again. Other cards of the same decision keep their own hold. Asking for what already stands changes nothing. 409 not_holdable when the to-do is not open or does not go ahead by itself: an approval, a judgement, a matching of accounts, or a to-do with no recommendation. */
+        post: operations["holdQuestion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/goals/items/{id}/reopen": {
         parameters: {
             query?: never;
@@ -1878,6 +1895,8 @@ export interface components {
                 material: string;
                 milestone?: string;
                 note: string | null;
+                /** @description This open question is on hold (lina#607), so it does not go ahead on its recommendation. The person put it on hold, or it was asked while the same decision was on hold on another card. Absent when it is not on hold. */
+                on_hold?: boolean;
                 /** @description The `once_key` the item was imported with. This and the next five fields are absent when the item has none. */
                 once_key?: string;
                 /** @enum {string} */
@@ -3050,6 +3069,39 @@ export interface operations {
             };
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    holdQuestion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    hold: boolean;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];

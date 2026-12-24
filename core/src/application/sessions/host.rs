@@ -863,7 +863,7 @@ impl Host<'_> {
                 &rule,
                 Rule::Allow(_)
                     | Rule::Card(Question::Approval {
-                        code: Some("unkept"),
+                        code: floor::UNKEPT,
                         ..
                     })
             )
