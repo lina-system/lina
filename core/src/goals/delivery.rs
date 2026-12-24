@@ -91,14 +91,6 @@ pub(crate) enum Receipt {
     Conflict,
     Stale,
 }
-/// Whether a report still counts when it arrives after the lease.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Late {
-    Refused,
-    /// It names no pushed commit, so it counts for any run but one of a code task.
-    UnlessCode,
-    Counts,
-}
 pub(crate) struct Identity {
     pub run: RunId,
     pub machine: MachineId,
@@ -117,7 +109,7 @@ impl Identity {
         tx: &Transaction<'_>,
         payload: Option<&[u8]>,
         registered: bool,
-        late: Late,
+        finished: bool,
     ) -> Result<Receipt, StoreError> {
         super::lock(tx).await?;
         let (r, n, c) = (self.run.0, self.machine.0, self.claim.0);
@@ -143,15 +135,15 @@ impl Identity {
                 Receipt::Legacy
             });
         };
-        // The claim is the fence. After the lease it still takes finished work. Another late report may only tell that
-        // the core was away, so it is refused and lease recovery queues the run again.
+        // The claim is the fence: it is gone once the run ended or was given out again. After the lease it still takes
+        // finished work. A failure, or a code run that may have missed its last push, waits for a poll to renew the lease.
         let inserted=tx.execute("INSERT INTO goals.end_reports(run_id,node_id,claim,generation,digest,payload,state)
             SELECT run_id,node_id,claim,claim_generation,$4,$5,'pending' FROM goals.runs
             WHERE run_id=$1 AND node_id=$2 AND claim=$3 AND state='running' AND start_accepted
-              AND (lease_until>clock_timestamp() OR $6
-                OR ($7 AND EXISTS (SELECT FROM goals.tasks t WHERE t.task_id=runs.task_id AND t.kind<>'code')))
+              AND (lease_until>clock_timestamp()
+                OR $6 AND EXISTS (SELECT FROM goals.tasks t WHERE t.task_id=runs.task_id AND t.kind<>'code'))
             FOR UPDATE",
-            &[&r,&n,&c,&self.digest,&payload,&(late==Late::Counts),&(late==Late::UnlessCode)]).await?;
+            &[&r,&n,&c,&self.digest,&payload,&finished]).await?;
         Ok(if inserted == 1 {
             Receipt::Registered
         } else {

@@ -14,6 +14,7 @@ use super::lina_node::{self, Runner, Scratch};
 use super::mac_slot::{MacAccountConfig, MacAccountSlot, account_name, sweep_once};
 use super::owner::{Ledger, ObjectKind, Owner, node_id_for_folder, prepare_run_temp};
 use super::slot::unix_now;
+use super::upkeep::{CLEAN_ONLY, HOST_CREDENTIAL};
 use super::{Harness, LEASE, TaskOpts, eventually, write_executable};
 
 fn pid_alive(raw: i32) -> bool {
@@ -291,6 +292,54 @@ async fn mac_account_slot_reclaims_detached_process_and_home_on_exit_and_stop() 
         },
     )
     .await;
+}
+
+/// lina#2037: the program that launches an account slot hands on its own environment, so it holds no variable of the
+/// machine user when the run is an external agent's.
+#[tokio::test]
+async fn an_agent_in_an_account_slot_sees_no_variable_of_the_machine_user() {
+    // The node's sweep after the tool ends calls the helper's `kill` again and no lease is renewed until it is done.
+    // That `kill` reads every process of the host: on a busy one the short LEASE runs out and the report is refused.
+    let h = Harness::with_args("mac_slot_agent", &["--lease", "30"]).await;
+    let scratch = Scratch::new("mac_slot_agent_helper");
+    let homes_dir = scratch.0.join("homes");
+    fs::create_dir_all(&homes_dir).unwrap();
+    let helper = fake_mac_helper(
+        &scratch.0,
+        &scratch.0.join("helper_state"),
+        &scratch.0.join("helper.log"),
+    );
+    let (_, token) = h.join("mac-agent-box").await;
+    let bin = scratch.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    lina_node::install(&bin, "lina-pinned-stand-in", CLEAN_ONLY);
+    let _runner = Runner::start_with_agents(
+        &h.dir("mac-agent-node"),
+        lina_node::base(&h.core),
+        &token,
+        &bin,
+        &[
+            "--mac-account-slots",
+            "--mac-account-helper",
+            helper.to_str().unwrap(),
+            "--mac-account-home-root",
+            homes_dir.to_str().unwrap(),
+        ],
+        &["pinned-stand-in"],
+        &[HOST_CREDENTIAL],
+    );
+    let (_, _, run) = h
+        .queue_one(
+            "Mac slot agent",
+            TaskOpts {
+                tool: Some("pinned-stand-in"),
+                brief: "true",
+                ..Default::default()
+            },
+        )
+        .await;
+    let (_, exit_code, ..) = h.reaches(run, "unverified").await;
+    assert_eq!(exit_code, Some(0));
 }
 
 #[tokio::test]

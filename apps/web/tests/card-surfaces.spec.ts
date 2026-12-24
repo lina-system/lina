@@ -15,9 +15,30 @@ test("raised lists share a tinted pane and a centered column with room inside ea
         inset: getComputedStyle(el).paddingLeft, ground: getComputedStyle(pane).backgroundColor };
     });
     expect.soft(Math.abs(layout.left - layout.right), route).toBeLessThanOrEqual(1);
-    expect.soft(layout.width, route).toBe(Math.min(850, layout.available) - 32);
-    expect.soft(layout.inset, route).toBe("16px");
-    expect.soft(layout.ground, route).toMatch(/^rgb\((243, 246, 244|26, 31, 35)\)$/);
+    const column = route === "scenarios" ? 552 : 850;
+    expect.soft(layout.width, route).toBe(Math.min(column, layout.available) - 32);
+    expect.soft(layout.inset, route).toBe(route === "scenarios" ? "32px" : "16px");
+    expect.soft(layout.ground, route).toMatch(/^rgb\((244, 246, 252|26, 28, 36)\)$/);
+  }
+});
+
+test("a scenario screen fits its pane when an item opens beside it", async ({ page }) => {
+  for (const width of [900, 1024, 1440]) for (const route of ["scenarios", "scenarios/one"]) {
+    await page.setViewportSize({ width, height: 900 });
+    await gotoSynthetic(page, `#/${route}`, `&width=${width}`);
+    const card = page.locator(".list-pane .scenario-empty");
+    await expect(card).toBeVisible();
+    await page.keyboard.press("Control+k");
+    const search = page.getByTestId("search-palette");
+    await search.getByRole("textbox").fill("릴리스 변경");
+    await search.getByText("릴리스 변경 목록 정리", { exact: true }).first().click();
+    await expect(page).toHaveURL(/#\/items\/k-101$/);
+    await expect(page.locator(".detail-pane")).toBeVisible();
+    const layout = await card.evaluate(el => {
+      const pane = el.closest(".list-pane")!, p = pane.getBoundingClientRect(), c = el.getBoundingClientRect();
+      return { overflow: pane.scrollWidth - pane.clientWidth, left: c.left - p.left, right: p.left + pane.clientLeft + pane.clientWidth - c.right };
+    });
+    expect.soft(layout, `${width} ${route}`).toEqual({ overflow: 0, left: 16, right: 16 });
   }
 });
 
