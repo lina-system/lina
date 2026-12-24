@@ -377,6 +377,7 @@ async fn a_good_pass_reported_late_neither_ends_a_refusal_nor_makes_the_next_one
 
     // A good pass from after the refusal does end it.
     source.recovers(&w, 0).await;
+    eq!(pushed(&w.s).await, [close(&w.alerts().await[0], 0)]);
     source.fails(&w, 0).await;
     eq!(w.sent().await, 1);
     let open: Vec<bool> = w.alerts().await.iter().map(|a| a.open).collect();
