@@ -1028,9 +1028,10 @@ BEGIN
     PERFORM goals.erase_withheld_requests(ended.turn_id || ARRAY(
         SELECT substring(m.uid FROM ':([0-9a-f]{32})$')::uuid FROM talk.messages AS m
         WHERE m.turn_id = ended.turn_id AND m.role = 'user' AND m.uid ~ ':[0-9a-f]{32}$'), scopes, gone, marks);
-    -- A detached job started with the value may still answer with it, and nothing is left to know the value by.
+    -- A detached job started with the value may still answer with it, and nothing is left to know the value by. A stop
+    -- cancels the job before its turn ends, while a call of its engine can still be under way.
     UPDATE talk.background_jobs AS j
-    SET state = CASE WHEN j.state IN ('running', 'observed', 'queued') THEN 'stale' ELSE j.state END,
+    SET state = CASE WHEN j.state IN ('running', 'observed', 'queued', 'cancelled') THEN 'stale' ELSE j.state END,
         label = talk.erase_in_text(j.label, gone, marks), result_text = NULL, error_text = NULL
     WHERE j.origin_turn_id = ended.turn_id;
     DELETE FROM talk.withheld AS w WHERE w.turn_id = ended.turn_id;

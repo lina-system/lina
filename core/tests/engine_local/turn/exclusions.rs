@@ -52,10 +52,11 @@ fn step(id: &str, tool: &str, arguments: Value) -> [Value; 2] {
 async fn a_job_that_outlives_the_excluding_turn_stores_no_call_with_the_value() {
     let c = TurnCtx::new("exclusion_detached").await;
     let ended = c.stand_in.home.join("turn-ended");
+    let file = std::path::PathBuf::from(format!("/usr/share/{VALUE}.txt"));
     let task = awaiting(&json!([
         {"type": "wait", "file": ended},
         ask("bg-sh", "bash", json!({"command": format!("grep -r {VALUE} .")}), "exec", None),
-        ask("bg-read", "read", json!({"file_path": format!("{VALUE}.txt")}), "read", None),
+        ask("bg-read", "read", json!({"file_path": file}), "read", Some(&[file.as_path()])),
         answer_frame("bg-said", None, "Found.")
     ]));
     let mut frames = vec![
@@ -81,19 +82,33 @@ async fn a_job_that_outlives_the_excluding_turn_stores_no_call_with_the_value() 
     })
     .await;
     fs::write(&ended, "").unwrap();
-    for (call, tool) in [("bg-sh", "bash"), ("bg-read", "read")] {
+    for (call, kept) in [
+        ("bg-sh", "blocked bash policy.block.turn_limits"),
+        ("bg-read", "blocked read policy.block.excluded"),
+    ] {
         let stored = wait_until("the job's verdict was never stored", async || {
             let rows: Vec<String> = c
                 .col(
-                    "SELECT kind || ' ' || what FROM permissions.decisions WHERE evidence ->> 'call' = $1",
+                    "SELECT kind || ' ' || what || ' ' || (evidence ->> 'rule') FROM permissions.decisions
+                     WHERE evidence ->> 'call' = $1",
                     &[&call],
                 )
                 .await;
             (!rows.is_empty()).then_some(rows)
         })
         .await;
-        assert_eq!(stored, [format!("blocked {tool}")], "{call}");
+        assert_eq!(stored, [kept], "{call}");
     }
+    // The job removes its engine's folder when it ends, and the search below reads every folder.
+    let engines = c.stand_in.home.join("engine/bg");
+    wait_until("the job never ended", async || {
+        fs::read_dir(&engines)
+            .unwrap()
+            .next()
+            .is_none()
+            .then_some(())
+    })
+    .await;
     assert_eq!(copies(&c, VALUE).await, Vec::<String>::new());
 }
 

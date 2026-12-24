@@ -3468,6 +3468,51 @@ async fn a_copy_the_core_made_of_the_turn_loses_the_value_too() {
     );
 }
 
+/// A stop cancels a detached job before its turn ends, and a call of the job can still be under way after the end.
+#[tokio::test]
+async fn a_cancelled_job_of_a_stopped_turn_records_nothing_once_the_values_are_gone() {
+    let db = db_init("exclusion_stopped_job", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let conv = open_conv(&c, "a", "app").await;
+    let mut t = Turns {
+        c: &c,
+        store: &s,
+        said: 0,
+    };
+    let withholds = async |turn: Uuid| -> bool {
+        sc!(s, "a", |tx| {
+            Ok(tx
+                .query_one("SELECT talk.withholds($1, 'grep -r QZ4471 .')", &[&turn])
+                .await?
+                .get(0))
+        })
+    };
+    let mut stop = async |words: &str| {
+        let (turn, _) = t.say("a", conv, words).await;
+        ex!(
+            c,
+            "INSERT INTO talk.background_jobs (job_id, agent_id, conversation_id, session_epoch, origin_turn_id, call_id, label, state, cancelled_at)
+             VALUES (gen_random_uuid(), 'a', $1, 0, $2, 'd', 'Look', 'cancelled', now())",
+            conv,
+            turn
+        );
+        t.end(turn, "cancelled").await;
+        turn
+    };
+    // A turn that withheld nothing leaves its cancelled job's calls alone.
+    let plain = stop("My studio room number is QZ4471.").await;
+    batch!(
+        c,
+        "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'studio room number')"
+    );
+    let excluding = stop("My studio room number is QZ4471.").await;
+    eq!(
+        (withholds(plain).await, withholds(excluding).await),
+        (false, true)
+    );
+}
+
 /// A named value that the message has only inside a longer word is erased from nothing, so the agent hears of it.
 #[tokio::test]
 async fn a_named_value_that_cannot_be_withheld_is_reported() {
