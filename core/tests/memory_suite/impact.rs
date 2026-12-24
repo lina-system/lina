@@ -492,9 +492,9 @@ async fn dropping_the_voice_checks_lines_never_deadlocks_with_a_forget_of_a_page
     depend(&s, work, Input::Milestone(MilestoneId(id))).await;
     let conv = open_conv(&c, "a", "app").await;
     let who = Some("person:owner");
-    let (order, _, _) =
-        insert_turn_msg(&c, conv, "a", "running", "order", who, "Forget the page.").await;
     let (agent, targets) = (AgentId::new("a"), [TargetRef::Page(slug)]);
+    let words = format!("Forget {}.", targets[0].display());
+    let (order, _, _) = insert_turn_msg(&c, conv, "a", "running", "order", who, &words).await;
     // The forget reaches the scope first. The delete must not take the claim's evidence before it waits.
     batch!(c, "BEGIN; SELECT 1 FROM memory.graph_scopes FOR UPDATE");
     let (forgotten, dropped, ()) = tokio::join!(
@@ -553,8 +553,12 @@ async fn forgetting_two_pages_never_deadlocks_with_a_correction_or_loses_a_captu
         }
         let conv = open_conv(&c, "a", "app").await;
         let who = Some("person:owner");
-        let (order, _, _) =
-            insert_turn_msg(&c, conv, "a", "running", "order", who, "Forget both pages.").await;
+        let words = format!(
+            "Forget {} and {}.",
+            targets[0].display(),
+            targets[1].display()
+        );
+        let (order, _, _) = insert_turn_msg(&c, conv, "a", "running", "order", who, &words).await;
         let agent = AgentId::new("a");
         let pid = s
             .shared(async |tx| {
