@@ -141,6 +141,14 @@ impl World {
         .unwrap()
     }
 
+    async fn say_for(&self, holder: &str, signal: Signal, item: &str) -> FeedbackChange {
+        self.as_reader(holder, async |tx| {
+            preferences::signal(tx, Uuid::new_v4(), signal, Target::Item, item).await
+        })
+        .await
+        .unwrap()
+    }
+
     async fn take_back(&self, feedback: i64) -> FeedbackChange {
         self.as_reader("owner", async |tx| {
             preferences::undo(tx, Uuid::new_v4(), feedback).await
@@ -339,15 +347,29 @@ async fn what_the_person_said_outlasts_a_new_report_and_a_replay_and_hides_no_ca
     assert_eq!(w.cards("owner", false).await, []);
 
     let second = w.reported("opening-paper").await;
-    let edited = w.reported("opening-minor-edit").await;
     assert_eq!(w.reported("opening-venue").await, first);
+    assert_eq!(w.cards("owner", false).await, []);
+    // The page has other words now. They join the card, which appears again as unread and stays saved.
+    let edited = w.reported("opening-minor-edit").await;
+    let shown = w.cards("owner", false).await;
+    let [card] = &shown[..] else {
+        panic!("{shown:?}");
+    };
+    assert_eq!(
+        (card.state.read, card.state.saved, card.state.hidden),
+        (false, true, false)
+    );
+    assert_eq!(card.feedback.len(), 1);
+    for signal in [Signal::Read, Signal::Hide] {
+        w.say(signal, Target::Item, &id).await;
+    }
     assert_eq!(w.cards("owner", false).await, []);
     let hidden = w.cards("owner", true).await;
     let [card] = &hidden[..] else {
         panic!("{hidden:?}");
     };
     check! {
-        &card.id => &id;
+        &w.card(&id).await.unwrap().id => &card.id;
         reports(card) => BTreeSet::from([first, second, edited]);
         (card.state.read, card.state.saved, card.state.hidden) => (true, true, true);
         card.feedback.len() => 3;
@@ -365,7 +387,7 @@ async fn what_the_person_said_outlasts_a_new_report_and_a_replay_and_hides_no_ca
         cancelled.change.as_str() => "cancelled";
         cancelled.state => preferences::TargetState::default();
         cancelled.linked.iter().map(|l| (l.card.as_str(), l.change.as_str(), l.hidden, l.unsure)).collect::<Vec<_>>()
-            => [(id.as_str(), "announced", true, false)];
+            => [(card.id.as_str(), "announced", true, false)];
     }
 
     let hide = card.feedback.iter().find(|g| g.signal == Signal::Hide);
@@ -540,7 +562,7 @@ async fn a_card_shows_each_reader_only_what_they_may_read() {
     let w = World::new("feed_cards_readers").await;
     let second = second_person(&w).await;
     // What the second person sees before anyone else has anything.
-    w.reported_for(&second, &example("opening-paper")).await;
+    w.reported_for(&second, &example("opening-venue")).await;
     let alone: Vec<_> = w.cards(&second, false).await.iter().map(seen).collect();
 
     let mine = w.reported("opening-venue").await;
@@ -764,6 +786,8 @@ struct Pairs {
 struct Pair {
     id: String,
     one_card: bool,
+    #[serde(default)]
+    shown_again: bool,
     event: String,
     a: Quote,
     b: Quote,
@@ -771,10 +795,11 @@ struct Pair {
 
 #[derive(Deserialize)]
 struct Quote {
+    address: Option<String>,
     page: String,
     passage: String,
     change: Change,
-    event_on: String,
+    event_on: Option<String>,
     event: Option<String>,
 }
 
@@ -826,6 +851,10 @@ async fn a_pair_shares_a_card_only_where_one_report_says_less_and_neither_says_o
         let holder = second_person(&w).await;
         let mut made = Vec::new();
         for (agent, quote) in [("alpha", &pair.a), ("beta", &pair.b)] {
+            // The person hides the first report before the second comes.
+            if let [first] = &w.cards(&holder, false).await[..] {
+                w.say_for(&holder, Signal::Hide, &first.id).await;
+            }
             let turn = w.turn(agent, &holder).await;
             let body = format!("# News\n\n{}\n", quote.page);
             let source = w
@@ -835,8 +864,10 @@ async fn a_pair_shares_a_card_only_where_one_report_says_less_and_neither_says_o
                     turn,
                     tool: "read",
                     kind: "web_page",
-                    // One address, as when a site changes its text.
-                    origin: "https://example.com/news",
+                    origin: quote
+                        .address
+                        .as_deref()
+                        .unwrap_or("https://example.com/news"),
                     body: Some(&body),
                     published: None,
                 })
@@ -847,7 +878,7 @@ async fn a_pair_shares_a_card_only_where_one_report_says_less_and_neither_says_o
                 title: "News",
                 event: quote.event.as_ref().unwrap_or(&pair.event),
                 change: quote.change,
-                event_on: Some(quote.event_on.parse().unwrap()),
+                event_on: quote.event_on.as_ref().map(|day| day.parse().unwrap()),
                 summary: "It takes place.",
                 reason: "You asked.",
             };
@@ -863,29 +894,21 @@ async fn a_pair_shares_a_card_only_where_one_report_says_less_and_neither_says_o
         if quotes.0 != quotes.1 || (quotes.0 && !pair.one_card) {
             wrong.push(format!("{}: the same quote {quotes:?}", pair.id));
         }
-        let cards = w.cards(&holder, false).await;
+        let mut cards = w.cards(&holder, false).await;
+        cards.extend(w.cards(&holder, true).await);
         if (cards.len() == 1) != pair.one_card {
             wrong.push(format!("{}: {} cards", pair.id, cards.len()));
         }
-        let first = cards
-            .iter()
-            .find(|c| reports(c).contains(&made[0]))
-            .unwrap();
-        w.as_reader(&holder, async |tx| {
-            preferences::signal(tx, Uuid::new_v4(), Signal::Hide, Target::Item, &first.id).await
-        })
-        .await
-        .unwrap();
         let left: BTreeSet<i64> = w
             .cards(&holder, false)
             .await
             .iter()
             .flat_map(reports)
             .collect();
-        let want = if pair.one_card {
-            BTreeSet::new()
-        } else {
-            BTreeSet::from([made[1]])
+        let want = match (pair.one_card, pair.shown_again) {
+            (true, false) => BTreeSet::new(),
+            (true, true) => BTreeSet::from([made[0], made[1]]),
+            (false, _) => BTreeSet::from([made[1]]),
         };
         if left != want {
             wrong.push(format!(
@@ -1429,5 +1452,350 @@ async fn group_reports_and_the_owner_s_own_signal_at_once_take_turns() {
     assert_eq!(
         reports(&card),
         BTreeSet::from([short, first, other.unwrap()])
+    );
+}
+
+const VENUE: &str = "https://harbor.example.com/festival";
+
+/// What *agent* reports from the festival's own page, which holds *page* now.
+fn venue(agent: &str, passage: &str, page: &str) -> (Report, String) {
+    let report = Report {
+        page: VENUE.to_owned(),
+        ..harbor(agent, "venue", passage)
+    };
+    (report, page.to_owned())
+}
+
+impl World {
+    async fn reported_from(&self, (report, page): (Report, String)) -> i64 {
+        let turn = self.turn(&report.agent, "owner").await;
+        let source = self
+            .keep(Read {
+                agent: &report.agent,
+                holder: "owner",
+                turn,
+                tool: "read",
+                kind: "web_page",
+                origin: &report.page,
+                body: Some(&page),
+                published: None,
+            })
+            .await;
+        self.added(&report.agent, turn, source, &report.proposal())
+            .await
+    }
+}
+
+#[tokio::test]
+async fn new_words_of_a_hidden_page_are_shown_until_the_person_hides_them_too() {
+    let w = World::new("feed_cards_reworded").await;
+    let main = "Harbor Festival opens on 5 March 2027 at 19:00 in the main hall.";
+    let east = "Harbor Festival opens on 5 March 2027 at 19:00 in the east hall.";
+    let first = w.reported_from(venue("alpha", main, main)).await;
+    let id = w.card_of(first).await.id;
+    for signal in [Signal::Read, Signal::Save, Signal::Hide] {
+        w.say(signal, Target::Item, &id).await;
+    }
+    // The same words again, and a longer quote of an unchanged page, are no news.
+    let again = w.reported_from(venue("beta", main, main)).await;
+    assert_eq!(w.shown().await, BTreeSet::new());
+
+    let moved = w.reported_from(venue("beta", east, east)).await;
+    let card = w.card_of(first).await;
+    assert_eq!(reports(&card), BTreeSet::from([first, again, moved]));
+    assert_eq!(
+        (card.state.read, card.state.saved, card.state.hidden),
+        (false, true, false)
+    );
+    // Another agent's read of the new page hides nothing the person has not hidden.
+    w.reported_from(venue("alpha", east, east)).await;
+    w.harbor(
+        "alpha",
+        "other",
+        "The Harbor Festival starts on 5 March 2027, 19:00.",
+    )
+    .await;
+    assert_eq!(w.shown().await.len(), 5);
+
+    // The hide already stands. Saying it again covers the new words, and one undo takes it back whole.
+    let hide = w.say(Signal::Hide, Target::Item, &card.id).await;
+    assert!(hide.state.hidden);
+    assert_eq!(w.shown().await, BTreeSet::new());
+    let page = format!("{east} Bring a coat.");
+    w.reported_from(venue("beta", &page, &page)).await;
+    assert_eq!(w.shown().await.len(), 6);
+}
+
+#[tokio::test]
+async fn free_entry_that_a_second_site_adds_is_shown() {
+    let w = World::new("feed_cards_free").await;
+    let short = w.harbor("alpha", "short", SHORT).await;
+    w.say(Signal::Hide, Target::Item, &w.card_of(short).await.id)
+        .await;
+    let free = w
+        .harbor(
+            "beta",
+            "free",
+            "Harbor Festival, 5 March 2027, 19:00. Entry is free.",
+        )
+        .await;
+    assert_eq!(w.shown().await, BTreeSet::from([short, free]));
+    // Beside a price it is another announcement.
+    let priced = w.harbor("beta", "priced", PRICED).await;
+    assert_ne!(w.card_of(priced).await.id, w.card_of(free).await.id);
+}
+
+#[tokio::test]
+async fn a_first_hide_covers_a_report_that_arrives_at_the_same_moment() {
+    let w = World::new("feed_cards_first_hide").await;
+    let second = second_person(&w).await;
+    let group = club(&w).await;
+    let short = w.harbor("alpha", "short", SHORT).await;
+    let theirs = w
+        .reported_for(&second, &harbor("beta", "priced", PRICED))
+        .await;
+    let id = w.card_of(short).await.id;
+
+    // The person's own report, and then one of their group. Each is written and not yet committed when they hide.
+    let pair = harbor("beta", "priced", PRICED);
+    let (turn, source) = w.reads("owner", &pair).await;
+    let writer = Store::connect(&w.db.app_dsn(), 1).await.unwrap();
+    let (wrote, written) = tokio::sync::oneshot::channel();
+    let (go, may_go) = tokio::sync::oneshot::channel();
+    let beta = AgentId::new("beta");
+    let report = writer.scoped(&beta, async |tx| {
+        let done = feed::contribute(tx, turn, source, &pair.proposal()).await;
+        assert!(matches!(done, Ok(Contributed::Added(_))), "{done:?}");
+        wrote.send(()).unwrap();
+        may_go.await.unwrap();
+        Ok::<_, StoreError>(())
+    });
+    let hide = async {
+        written.await.unwrap();
+        tokio::join!(w.say(Signal::Hide, Target::Item, &id), async {
+            w.waiting(1).await;
+            go.send(()).unwrap();
+        })
+        .0
+    };
+    let (report, hide) = tokio::join!(report, hide);
+    report.unwrap();
+    assert!(hide.state.hidden);
+    assert_eq!(w.shown().await, BTreeSet::new());
+    w.take_back(hide.feedback.id).await;
+    run(&w.o, "DELETE FROM memory.feed_signal_parts", &[]).await;
+
+    let member = group_writer(&w, Some(&second)).await;
+    exec(&member, "BEGIN").await;
+    share(&member, &group, theirs).await.unwrap();
+    let (hide, ()) = tokio::join!(w.say(Signal::Hide, Target::Item, &id), async {
+        w.waiting(1).await;
+        exec(&member, "COMMIT").await;
+    });
+    assert!(hide.state.hidden);
+    assert_eq!(w.shown().await, BTreeSet::new());
+}
+
+#[tokio::test]
+async fn an_exclusion_changes_no_hidden_card_for_the_time_after_it() {
+    let w = World::new("feed_cards_excluded_hidden").await;
+    let short = w.harbor("alpha", "short", SHORT).await;
+    w.say(Signal::Hide, Target::Item, &w.card_of(short).await.id)
+        .await;
+    let topic = w
+        .say(Signal::Exclude, Target::Topic, "Harbor Festival")
+        .await;
+    w.harbor("beta", "priced", PRICED).await;
+    w.take_back(topic.feedback.id).await;
+    assert_eq!(w.shown().await, BTreeSet::new());
+
+    // The price it conflicts with is out of sight, but the new one is news all the same.
+    let source = w
+        .say(Signal::Exclude, Target::Source, "priced.example.com")
+        .await;
+    let dearer = w.harbor("beta", "dearer", DEARER).await;
+    assert!(w.shown().await.contains(&dearer));
+    w.take_back(source.feedback.id).await;
+    assert_eq!(w.shown().await, BTreeSet::from([dearer]));
+}
+
+#[tokio::test]
+async fn an_excluded_topic_takes_every_card_of_its_event_whichever_report_named_it() {
+    let w = World::new("feed_cards_excluded_event").await;
+    let short = w.harbor("alpha", "short", SHORT).await;
+    let priced = w.harbor("beta", "priced", PRICED).await;
+    let food = w.reported("food-festival").await;
+    w.label("beta", priced, &["Live Music"], "Paper").await;
+    let topic = w.say(Signal::Exclude, Target::Topic, "Live Music").await;
+    assert_eq!(w.shown().await, BTreeSet::from([food]));
+    // These take the card apart or are cards of their own, and name no topic.
+    let dearer = w.harbor("beta", "dearer", DEARER).await;
+    let off = w.reported("cancelled-venue").await;
+    assert_eq!(w.shown().await, BTreeSet::from([food]));
+    // Nor does leaving out the source that named it bring the event back.
+    let source = w
+        .say(Signal::Exclude, Target::Source, "priced.example.com")
+        .await;
+    assert_eq!(w.shown().await, BTreeSet::from([food]));
+    w.take_back(source.feedback.id).await;
+    w.take_back(topic.feedback.id).await;
+    assert_eq!(
+        w.shown().await,
+        BTreeSet::from([short, priced, food, dearer, off])
+    );
+}
+
+#[tokio::test]
+async fn a_report_without_the_day_joins_the_one_card_whose_words_it_quotes() {
+    let w = World::new("feed_cards_dayless").await;
+    let dayless = |agent: &str, site: &str| Report {
+        event_on: None,
+        ..harbor(agent, site, SHORT)
+    };
+    let short = w.harbor("alpha", "short", SHORT).await;
+    let priced = w.harbor("alpha", "priced", PRICED).await;
+    w.say(Signal::Hide, Target::Item, &w.card_of(short).await.id)
+        .await;
+    let same = w.reported_for("owner", &dayless("beta", "short")).await;
+    assert_eq!(
+        reports(&w.card_of(short).await),
+        BTreeSet::from([short, priced, same])
+    );
+    assert_eq!(w.shown().await, BTreeSet::new());
+
+    // Other words may be about another day, so they stay apart, marked unsure.
+    let reworded = Report {
+        event_on: None,
+        ..harbor(
+            "beta",
+            "other",
+            "At 19:00 on 5 March 2027 the Harbor Festival begins.",
+        )
+    };
+    let other = w.reported_for("owner", &reworded).await;
+    let card = w.card_of(other).await;
+    assert_eq!(reports(&card), BTreeSet::from([other]));
+    assert!(card.linked.iter().all(|l| l.unsure));
+    assert_eq!(card.linked.len(), 1);
+}
+
+#[tokio::test]
+async fn a_later_report_of_split_out_words_follows_the_split() {
+    let w = World::new("feed_cards_split_follow").await;
+    let concert = |agent: &str, city: &str, more: &str| Report {
+        id: city.to_owned(),
+        page: format!("https://{}.example.com/", city.to_lowercase()),
+        agent: agent.to_owned(),
+        passage: format!(
+            "The Spring Concert takes place in {city} on 10 April 2027 at 19:00.{more}"
+        ),
+        summary: "It takes place.".to_owned(),
+        ..example("spring-busan")
+    };
+    let add = async |r: Report| w.reported_for("owner", &r).await;
+    let busan = add(concert("alpha", "Busan", "")).await;
+    let seoul = add(concert("beta", "Seoul", "")).await;
+    let card = w.card_of(busan).await;
+    assert_eq!(reports(&card), BTreeSet::from([busan, seoul]));
+    let split = w.split(&card.id, &[seoul]).await.unwrap();
+    w.say(Signal::Hide, Target::Item, &w.card_of(busan).await.id)
+        .await;
+    let again = add(concert("alpha", "Seoul", "")).await;
+    let priced = add(concert("beta", "Seoul", " Tickets cost 40,000 won.")).await;
+    let stays = add(concert("beta", "Busan", "")).await;
+    assert_eq!(
+        reports(&w.card(&split.card).await.unwrap()),
+        BTreeSet::from([seoul, again])
+    );
+    assert_eq!(w.shown().await, BTreeSet::from([seoul, again, priced]));
+    assert_eq!(
+        reports(&w.card_of(busan).await),
+        BTreeSet::from([busan, stays])
+    );
+    w.undo(split.correction).await.unwrap();
+    assert_eq!(
+        reports(&w.card_of(seoul).await),
+        BTreeSet::from([busan, seoul, again, priced, stays])
+    );
+}
+
+#[tokio::test]
+async fn a_year_in_the_passage_comes_before_the_year_of_the_read() {
+    let w = World::new("feed_cards_year").await;
+    let grant = Report {
+        passage: "Applications for the Riverside Grant open on 1 February 2027 at 9:00.".to_owned(),
+        ..example("grant-city")
+    };
+    let first = w.reported_for("owner", &grant).await;
+    w.say(Signal::Hide, Target::Item, &w.card_of(first).await.id)
+        .await;
+    let later = Report {
+        agent: "beta".to_owned(),
+        page: "https://blog.example.net/money".to_owned(),
+        ..grant
+    };
+    let (turn, source) = w.reads("owner", &later).await;
+    run(
+        &w.o,
+        "UPDATE memory.sources SET read_at = read_at + interval '1 year' WHERE source_id = $1",
+        &[&source],
+    )
+    .await;
+    let second = w.added("beta", turn, source, &later.proposal()).await;
+    assert_eq!(w.shown().await, BTreeSet::new());
+    assert_eq!(
+        reports(&w.card_of(first).await),
+        BTreeSet::from([first, second])
+    );
+}
+
+#[tokio::test]
+async fn a_signal_reaches_a_new_report_only_through_a_card_it_covers_whole() {
+    let w = World::new("feed_cards_partly").await;
+    let short = w.harbor("alpha", "short", SHORT).await;
+    let priced = w.harbor("beta", "priced", PRICED).await;
+    let id = w.card_of(short).await.id;
+    for signal in [Signal::Read, Signal::Hide] {
+        w.say(signal, Target::Item, &id).await;
+    }
+    let dearer = w.harbor("alpha", "dearer", DEARER).await;
+    assert!(w.withdraw(None, priced).await);
+    // The new price shares a card with a report the person read, but they have not read the price.
+    let card = w.card_of(dearer).await;
+    assert_eq!(reports(&card), BTreeSet::from([short, dearer]));
+    assert!(!card.state.read && !card.state.hidden);
+    let more = w
+        .harbor(
+            "beta",
+            "more",
+            "Harbor Festival, 5 March 2027 at 19:00, tickets 60,000 won, 800 seats.",
+        )
+        .await;
+    assert!(w.withdraw(None, dearer).await);
+    assert_eq!(w.shown().await, BTreeSet::from([short, more]));
+}
+
+#[tokio::test]
+async fn the_id_of_another_persons_withdrawn_report_opens_nothing() {
+    let w = World::new("feed_cards_gone").await;
+    let second = second_person(&w).await;
+    let short = w.harbor("alpha", "short", SHORT).await;
+    let theirs = w
+        .reported_for(&second, &harbor("beta", "priced", PRICED))
+        .await;
+    let key: String = one(
+        &w.o,
+        "SELECT card FROM memory.feed_contributions WHERE contribution_id = $1",
+        &[&theirs],
+    )
+    .await;
+    assert_eq!(w.withdraw_key(&key).await, 1);
+    assert_eq!(w.card(&key).await, None);
+    // The reader's own withdrawn report does open the card.
+    let mine = w.harbor("beta", "priced", PRICED).await;
+    assert!(w.withdraw(None, mine).await);
+    assert_eq!(
+        reports(&w.card(&key).await.unwrap()),
+        BTreeSet::from([short])
     );
 }

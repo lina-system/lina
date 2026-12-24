@@ -1,5 +1,5 @@
 {
-  "about": "Pairs of reports by two agents, each with the page it read (lina#818). one_card: one announcement, quoted at another length or by another site. Otherwise the pair stays apart for the reason in why, and hiding the first report hides nothing of the second.",
+  "about": "Pairs of reports by two agents, each with the page it read (lina#818). one_card: one announcement, quoted at another length or by another site. Otherwise the pair stays apart for the reason in why, and hiding the first report hides nothing of the second. Both read one address, as when a site changes its text, unless b names another. shown_again: the page has new words that no rule can weigh, so the pair is one card, and a card the person hid appears again.",
   "pairs": [
     {
       "id": "harbor-price",
@@ -114,6 +114,7 @@
         "event_on": "2027-03-05"
       },
       "b": {
+        "address": "https://other.example.org/a",
         "page": "The Pier Festival starts on March 5, 2027 at 7 pm, the organizers said.",
         "passage": "The Pier Festival starts on March 5, 2027 at 7 pm, the organizers said.",
         "change": "announced",
@@ -131,6 +132,7 @@
         "event_on": "2027-12-01"
       },
       "b": {
+        "address": "https://other.example.org/a",
         "page": "From December 1, 2027 at 5:30 pm, Winter Lights fills the park again.",
         "passage": "From December 1, 2027 at 5:30 pm, Winter Lights fills the park again.",
         "change": "announced",
@@ -335,6 +337,205 @@
         "event": "Harbor Food Festival"
       },
       "why": "A similar name."
+    },
+    {
+      "id": "hall-then-headliner",
+      "one_card": false,
+      "why": "Two changes at the same time of day.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "The Harbor Festival on 5 March 2027 at 19:00 moves to the east hall.",
+        "passage": "The Harbor Festival on 5 March 2027 at 19:00 moves to the east hall.",
+        "change": "changed",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "page": "The Harbor Festival on 5 March 2027 at 19:00 has lost its headliner.",
+        "passage": "The Harbor Festival on 5 March 2027 at 19:00 has lost its headliner.",
+        "change": "changed",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "sold-out",
+      "one_card": false,
+      "why": "Sold out is another condition.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival opens on 5 March 2027 at 19:00.",
+        "passage": "Harbor Festival opens on 5 March 2027 at 19:00.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "page": "Harbor Festival on 5 March 2027 at 19:00 is sold out.",
+        "passage": "Harbor Festival on 5 March 2027 at 19:00 is sold out.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "other-hall",
+      "one_card": true,
+      "shown_again": true,
+      "why": "Only the hall differs, and nothing tells that from a rewording.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival opens on 5 March 2027 at 19:00 in the main hall.",
+        "passage": "Harbor Festival opens on 5 March 2027 at 19:00 in the main hall.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "page": "Harbor Festival opens on 5 March 2027 at 19:00 in the east hall.",
+        "passage": "Harbor Festival opens on 5 March 2027 at 19:00 in the east hall.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "now-free",
+      "one_card": false,
+      "why": "The new page no longer has the price.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival opens on 5 March 2027 at 19:00. Tickets cost 55,000 won.",
+        "passage": "Harbor Festival opens on 5 March 2027 at 19:00. Tickets cost 55,000 won.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "page": "Harbor Festival opens on 5 March 2027 at 19:00. Entry is now free.",
+        "passage": "Harbor Festival opens on 5 March 2027 at 19:00. Entry is now free.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "price-changed-beside-a-short-quote",
+      "one_card": false,
+      "why": "The first page has another price, which its report does not quote.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival opens on 5 March 2027 at 19:00. Tickets cost 55,000 won.",
+        "passage": "Harbor Festival opens on 5 March 2027 at 19:00.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "page": "Harbor Festival opens on 5 March 2027 at 19:00. Tickets cost 60,000 won.",
+        "passage": "Harbor Festival opens on 5 March 2027 at 19:00. Tickets cost 60,000 won.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "cancelled-as-announced",
+      "one_card": false,
+      "why": "A cancellation, whatever the agent calls it.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival opens on 5 March 2027 at 19:00.",
+        "passage": "Harbor Festival opens on 5 March 2027 at 19:00.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "page": "Harbor Festival of 5 March 2027 at 19:00 is cancelled.",
+        "passage": "Harbor Festival of 5 March 2027 at 19:00 is cancelled.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "called-off-as-changed",
+      "one_card": false,
+      "why": "A cancellation, whatever the agent calls it.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "The Harbor Festival on 5 March 2027 at 19:00 moves to the east hall.",
+        "passage": "The Harbor Festival on 5 March 2027 at 19:00 moves to the east hall.",
+        "change": "changed",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "page": "The Harbor Festival of 5 March 2027 at 19:00 is called off.",
+        "passage": "The Harbor Festival of 5 March 2027 at 19:00 is called off.",
+        "change": "changed",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "other-unit",
+      "one_card": false,
+      "why": "50,000 won and 5,000 won.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival 2027년 3월 5일 오후 7시 개막, 입장권 5만원.",
+        "passage": "Harbor Festival 2027년 3월 5일 오후 7시 개막, 입장권 5만원.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "page": "Harbor Festival 2027년 3월 5일 오후 7시 개막, 입장권 5천원.",
+        "passage": "Harbor Festival 2027년 3월 5일 오후 7시 개막, 입장권 5천원.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "other-currency",
+      "one_card": false,
+      "why": "Dollars and euros.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival, 5 March 2027 at 19:00, tickets $20.",
+        "passage": "Harbor Festival, 5 March 2027 at 19:00, tickets $20.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "page": "Harbor Festival, 5 March 2027 at 19:00, tickets €20.",
+        "passage": "Harbor Festival, 5 March 2027 at 19:00, tickets €20.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "other-year-without-a-day",
+      "one_card": false,
+      "why": "Two full dates.",
+      "event": "Riverside Grant",
+      "a": {
+        "page": "Applications for the Riverside Grant open on 1 February 2027 at 9:00.",
+        "passage": "Applications for the Riverside Grant open on 1 February 2027 at 9:00.",
+        "change": "announced",
+        "event_on": null
+      },
+      "b": {
+        "page": "Applications for the Riverside Grant open on 1 February 2028 at 9:00.",
+        "passage": "Applications for the Riverside Grant open on 1 February 2028 at 9:00.",
+        "change": "announced",
+        "event_on": null
+      }
+    },
+    {
+      "id": "cancelled-again",
+      "one_card": false,
+      "why": "It was reinstated in between.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival of 5 March 2027 at 19:00 is cancelled because of the storm.",
+        "passage": "Harbor Festival of 5 March 2027 at 19:00 is cancelled because of the storm.",
+        "change": "cancelled",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "page": "After it was reinstated, the Harbor Festival of 5 March 2027 at 19:00 is cancelled for good.",
+        "passage": "After it was reinstated, the Harbor Festival of 5 March 2027 at 19:00 is cancelled for good.",
+        "change": "cancelled",
+        "event_on": "2027-03-05"
+      }
     }
   ]
 }
