@@ -2221,11 +2221,11 @@ async fn proposal_card_serializes_with_concurrent_withdrawal() {
     let (opened, forgotten, ()) = tokio::join!(
         goals::open_proposal_cards(&s),
         async {
-            crate::forget::waiting(&o, 1).await;
+            crate::impact::waiting(&o, 1).await;
             forget::run(&s, None, &agent, order_b, &targets, Scope::Item).await
         },
         async {
-            crate::forget::waiting(&o, 2).await;
+            crate::impact::waiting(&o, 2).await;
             batch!(holder, "COMMIT");
         }
     );

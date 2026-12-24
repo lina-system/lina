@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-use crate::memory::trust;
+use crate::memory::{impact::LOCK_GRAPH, trust};
 use crate::permissions::floor::FLOOR;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::text::one_line;
@@ -1460,15 +1460,19 @@ pub async fn drop_voice_person_lines(
     owner: &tokio_postgres::Client,
     ids: &[i64],
 ) -> Result<(), tokio_postgres::Error> {
-    if !ids.is_empty() {
-        owner
-            .execute(
-                "DELETE FROM memory.lines WHERE line_id = ANY($1) AND page_slug = 'person:owner' AND agent_id = '*'",
-                &[&ids],
-            )
-            .await?;
+    if ids.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
+    // One batch is one transaction, so the graph lock holds until the delete commits.
+    owner
+        .batch_execute(&format!(
+            "{LOCK_GRAPH};
+             DELETE FROM memory.lines
+             WHERE line_id IN ({}) AND page_slug = 'person:owner' AND agent_id = '*'",
+            ids.join(",")
+        ))
+        .await
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ mod page;
 use tokio_postgres::types::Json;
 
 use crate::forge::{Author, BRAIN, Change, Forge, ForgeError, Git, Purge};
+use crate::memory::{forget, impact};
 use crate::store::{Store, StoreError};
 
 macro_rules! area_records {
@@ -185,6 +186,9 @@ async fn index(store: &Store, forge: &Git, head: &str) -> Result<(), IndexError>
             };
             let versions = history::split(tx, &mut files).await?;
             let pages = page::pages(files);
+            // The index locks messages it cites after lines, and a forget lines after its message.
+            tx.execute(forget::LOCK, &[]).await?;
+            tx.execute(impact::LOCK_GRAPH, &[]).await?;
             tx.execute("SELECT memory.index($1, $2)", &[&head, &Json(&pages)])
                 .await?;
             history::apply(tx, versions).await?;
