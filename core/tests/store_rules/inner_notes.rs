@@ -815,6 +815,7 @@ async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tast
                     made_from_keys: Vec::new(),
                     whereabouts_time: None,
                     whereabouts_days: Vec::new(),
+                    visit: None,
                     note: None,
                     at_rfc3339: Some("2026-12-22T10:00:00Z".to_owned()),
                 },

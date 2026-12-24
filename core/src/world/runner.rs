@@ -353,8 +353,7 @@ impl WorldRunner {
             // Absent agents never enter the encounter prompt, even when a participant knows them.
             // Only include a prior friendship note when its backing event is explicitly cited in
             // `spec.made_from`, keeping independent encounters free of untracked note text so
-            // `world.root_sources` does not collapse distinct meetings while still cascading any
-            // withdrawal of cited prior encounters.
+            // `world.root_sources` does not collapse distinct meetings.
             let known_peers = peers
                 .into_iter()
                 .filter(|f| f.agent_id == *name && allowed_participants.contains(&f.peer_agent_id))
@@ -1046,7 +1045,7 @@ async fn commit_exchange_event(
     expected_friendships: &[(String, String, i32)],
 ) -> Result<Option<ExchangeResult>, StoreError> {
     // Match 0345/0340 lock order (engine_state FOR UPDATE -> shared_events.graph) so no concurrent
-    // correction, withdrawal, or friendship write can land between revalidation and commit.
+    // friendship write can land between revalidation and commit.
     tx.execute(
         "SELECT world.require_active_generation($1, $2::text::timestamptz)",
         &[&expected_generation, &event.occurred_at_rfc3339],

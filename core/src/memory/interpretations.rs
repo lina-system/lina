@@ -72,22 +72,6 @@ pub async fn record(
     })
 }
 
-pub async fn recompute(
-    tx: &Transaction<'_>,
-    interpretation_id: Uuid,
-    expected_revision: i32,
-    text: &str,
-    at_rfc3339: Option<&str>,
-) -> Result<bool, StoreError> {
-    let row = tx
-        .query_one(
-            "SELECT memory.recompute_world_interpretation($1, $2, $3, $4::text::timestamptz)",
-            &[&interpretation_id, &expected_revision, &text, &at_rfc3339],
-        )
-        .await?;
-    Ok(row.get(0))
-}
-
 pub async fn list_for_agent(tx: &Transaction<'_>) -> Result<Vec<WorldInterpretation>, StoreError> {
     let rows = tx
         .query(

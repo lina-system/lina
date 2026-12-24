@@ -23,7 +23,7 @@ In the current server, [conversation code](../core/talk.md) records turns and [g
 
 [Standing duties](../core/goals.md#standing-duties) are an accepted design that is not built yet (#2115). Their records will belong to the core, in the `goals` schema. The scheduler will supply only their due times.
 
-A shared event belongs to the world engine. The cognition engine interprets an agent’s permitted observations. The core checks access and provenance and commits or withdraws the record. Storage preserves the resulting data. Stopping simulation leaves identity and work available.
+A shared event belongs to the world engine (Cradle), which commits it. The cognition engine interprets an agent’s permitted observations. The core checks access and provenance and passes events on. Storage preserves the resulting data. Stopping simulation leaves identity and work available.
 
 ## Compatibility and history
 

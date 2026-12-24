@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Shared World events, per-agent observations, and separate Timeline posts (`docs/core/world.md`).
 //!
-//! Only the World writer (owner role) commits, corrects, or withdraws events, derives observations,
+//! Only the World writer (owner role) commits events, derives observations,
 //! and publishes posts. Agents read only their own observations through RLS and other agents'
 //! published posts through the Timeline's published-post read interface.
 
 use std::collections::BTreeMap;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -71,22 +72,6 @@ pub struct NewEvent {
     pub participant_views: BTreeMap<String, String>,
 }
 
-/// Input to correct an existing shared event. Carries no `origin` field because origin is server-set.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EventCorrection {
-    pub event_id: Uuid,
-    pub expected_revision: i32,
-    pub occurred_at_rfc3339: String,
-    pub participants: Vec<String>,
-    pub cause: String,
-    pub summary: String,
-    pub outcome: Option<PrivateExchangeOutcome>,
-    pub made_from: Vec<String>,
-    pub trust_grade: TrustGrade,
-    pub participant_views: BTreeMap<String, String>,
-    pub corrected_at_rfc3339: Option<String>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventKind {
     Event,
@@ -108,22 +93,6 @@ pub struct CommittedEvent {
     pub revision: i32,
     pub observation_ids: Vec<Uuid>,
     pub origin: FictionOrigin,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CorrectedEvent {
-    pub new_revision: i32,
-    pub new_observation_ids: Vec<Uuid>,
-    pub withdrawn_event_ids: Vec<Uuid>,
-    pub superseded_observation_ids: Vec<Uuid>,
-    pub withdrawn_post_ids: Vec<Uuid>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WithdrawnEvent {
-    pub withdrawn_event_ids: Vec<Uuid>,
-    pub withdrawn_observation_ids: Vec<Uuid>,
-    pub withdrawn_post_ids: Vec<Uuid>,
 }
 
 /// One agent's observation of a shared event (witnessed or heard with its source).
@@ -300,61 +269,6 @@ pub async fn record_heard_from_post(
     Ok(row.get(0))
 }
 
-pub async fn correct_event(
-    tx: &Transaction<'_>,
-    correction: &EventCorrection,
-) -> Result<CorrectedEvent, StoreError> {
-    let outcome = outcome_json(correction.outcome.as_ref());
-    let views = views_json(&correction.participant_views);
-    let row = tx
-        .query_one(
-            "SELECT new_revision, new_observation_ids, withdrawn_event_ids,
-                    superseded_observation_ids, withdrawn_post_ids
-             FROM world.correct_event($1, $2, $3::text::timestamptz, $4, $5, $6, $7, $8, $9, $10, $11::text::timestamptz)",
-            &[
-                &correction.event_id,
-                &correction.expected_revision,
-                &correction.occurred_at_rfc3339,
-                &correction.participants,
-                &correction.cause,
-                &correction.summary,
-                &outcome,
-                &correction.made_from,
-                &correction.trust_grade.as_str(),
-                &views,
-                &correction.corrected_at_rfc3339,
-            ],
-        )
-        .await?;
-    Ok(CorrectedEvent {
-        new_revision: row.get(0),
-        new_observation_ids: row.get(1),
-        withdrawn_event_ids: row.get(2),
-        superseded_observation_ids: row.get(3),
-        withdrawn_post_ids: row.get(4),
-    })
-}
-
-pub async fn withdraw_event(
-    tx: &Transaction<'_>,
-    event_id: Uuid,
-    expected_revision: Option<i32>,
-    withdrawn_at_rfc3339: Option<&str>,
-) -> Result<WithdrawnEvent, StoreError> {
-    let row = tx
-        .query_one(
-            "SELECT withdrawn_event_ids, withdrawn_observation_ids, withdrawn_post_ids
-             FROM world.withdraw_event($1, $2, $3::text::timestamptz)",
-            &[&event_id, &expected_revision, &withdrawn_at_rfc3339],
-        )
-        .await?;
-    Ok(WithdrawnEvent {
-        withdrawn_event_ids: row.get(0),
-        withdrawn_observation_ids: row.get(1),
-        withdrawn_post_ids: row.get(2),
-    })
-}
-
 pub async fn list_active_observations(
     tx: &Transaction<'_>,
 ) -> Result<Vec<Observation>, StoreError> {
@@ -390,6 +304,69 @@ pub async fn list_active_observations(
         });
     }
     Ok(out)
+}
+
+/// One event the calling agent took part in, in its own remembered view.
+pub(crate) struct Witnessed {
+    pub(crate) observation: Uuid,
+    pub(crate) event: Uuid,
+    pub(crate) revision: i32,
+    pub(crate) detail: String,
+    /// The local day and hour it happened.
+    pub(crate) day: String,
+    pub(crate) hour: i32,
+    /// Whether anyone else took part.
+    pub(crate) company: bool,
+}
+
+/// When World was last turned on, or `None` while it is off. It holds the switch until the transaction ends, so a writer
+/// takes it before message and World rows.
+pub(crate) async fn on_since(tx: &Transaction<'_>) -> Result<Option<SystemTime>, StoreError> {
+    Ok(tx.query_one("SELECT world.on_since()", &[]).await?.get(0))
+}
+
+/// The calling agent's oldest witnessed event outside `read`, of those since World was turned on: what happened before
+/// is not made up for.
+pub(crate) async fn next_witnessed(
+    tx: &Transaction<'_>,
+    timezone: &str,
+    read: &[Uuid],
+    since: SystemTime,
+) -> Result<Option<Witnessed>, StoreError> {
+    let row = tx
+        .query_opt(
+            "SELECT observation_id, event_id, event_revision, detail,
+                    to_char(observed_at AT TIME ZONE $1::text, 'YYYY-MM-DD'),
+                    extract(hour FROM observed_at AT TIME ZONE $1::text)::integer,
+                    world.had_company(observation_id)
+             FROM world.observations
+             WHERE agent_id = public.lina_current_agent() AND observed_at >= $3
+                 AND state = 'active' AND how = 'witnessed' AND observation_id <> ALL($2)
+             ORDER BY observed_at, observation_id LIMIT 1",
+            &[&timezone, &read, &since],
+        )
+        .await?;
+    Ok(row.map(|r| Witnessed {
+        observation: r.get(0),
+        event: r.get(1),
+        revision: r.get(2),
+        detail: r.get(3),
+        day: r.get(4),
+        hour: r.get(5),
+        company: r.get(6),
+    }))
+}
+
+/// Whether the calling agent's observation still stands and World has been on since it.
+pub(crate) async fn still_witnessed(
+    tx: &Transaction<'_>,
+    observation: Uuid,
+    since: SystemTime,
+) -> Result<bool, StoreError> {
+    let sql = "SELECT EXISTS (SELECT FROM world.observations
+        WHERE observation_id = $1 AND agent_id = public.lina_current_agent() AND state = 'active'
+            AND observed_at >= $2)";
+    Ok(tx.query_one(sql, &[&observation, &since]).await?.get(0))
 }
 
 pub async fn read_published_post(

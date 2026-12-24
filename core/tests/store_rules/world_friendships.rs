@@ -10,9 +10,7 @@ use lina_core::platform::outgoing::dispatch;
 use lina_core::store::{AgentId, OwnerStore, Store, StoreError};
 use lina_core::talk;
 use lina_core::world::context::{self, FictionOrigin, RequestKind};
-use lina_core::world::events::{
-    self, EventCorrection, EventKind, NewEvent, PrivateExchangeOutcome, TrustGrade,
-};
+use lina_core::world::events::{self, EventKind, NewEvent, PrivateExchangeOutcome, TrustGrade};
 use lina_core::world::friendships::{
     self, Effect, HeardSignal, PeerUpdate, PostReadSignal, SourceKind, Stance,
 };
@@ -490,7 +488,7 @@ async fn asymmetric_two_sided_updates_never_copy_and_respect_fake_clock() {
 }
 
 #[tokio::test]
-async fn retelling_counts_once_stays_distinct_from_direct_and_withdraws_atomically() {
+async fn retelling_counts_once_stays_distinct_from_direct_and_outlives_its_source() {
     let (db, owner) = open_owner("world_friendships_retelling_withdraw").await;
     seed_agents(&owner, &["alpha", "beta", "gamma"]).await;
     let (owner_store, app_store) = stores(&db).await;
@@ -613,21 +611,32 @@ async fn retelling_counts_once_stays_distinct_from_direct_and_withdraws_atomical
     .await
     .unwrap();
 
-    // E2: an independent exchange between alpha and gamma raises gamma's cause count to 2 (Warm).
+    // E2: an independent exchange between alpha and gamma raises gamma's cause count to 2 (Warm). It was made from a
+    // message of the person.
+    let herbs: String = one(
+        &owner,
+        "INSERT INTO talk.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256)
+         VALUES ('alpha:herbs', 'agent', 'alpha', 'agent', 'user', 'owner', 'Basil grows well up here.', 'x')
+         RETURNING 'msg:' || message_id || ':' || message_id || ':' || xmin",
+        &[],
+    )
+    .await;
+    let mut garden = exchange(
+        "2026-12-02T09:00:00Z",
+        &["alpha", "gamma"],
+        "garden_walk",
+        "Compared notes on rooftop herbs.",
+        None,
+        &[
+            ("alpha", "Discussed basil with gamma."),
+            ("gamma", "Discussed basil with alpha."),
+        ],
+    );
+    garden.made_from = vec![herbs];
     let e2 = friendships::record_private_exchange(
         &otx,
         Some(state.generation),
-        &exchange(
-            "2026-12-02T09:00:00Z",
-            &["alpha", "gamma"],
-            "garden_walk",
-            "Compared notes on rooftop herbs.",
-            None,
-            &[
-                ("alpha", "Discussed basil with gamma."),
-                ("gamma", "Discussed basil with alpha."),
-            ],
-        ),
+        &garden,
         &[update(
             "gamma",
             "alpha",
@@ -725,103 +734,38 @@ async fn retelling_counts_once_stays_distinct_from_direct_and_withdraws_atomical
         );
     }
 
-    // Withdrawing E1 atomically scrubs gamma's relayed entries (recomputing from E2 alone) and
-    // resets alpha's friendship with beta (built only on E1).
-    let otx = oc.transaction().await.unwrap();
-    events::withdraw_event(
-        &otx,
-        e1.event.event_id,
-        Some(1),
-        Some("2026-12-02T12:00:00Z"),
-    )
-    .await
-    .unwrap();
-    otx.commit().await.unwrap();
-
-    let gamma_after = app_store
-        .scoped(&AgentId::new("gamma"), async |tx| {
-            friendships::list_for_agent(tx).await
-        })
-        .await
-        .unwrap()
-        .pop()
-        .unwrap();
-    let gamma_events = app_store
-        .scoped(&AgentId::new("gamma"), async |tx| {
-            friendships::list_events_for_agent(tx).await
-        })
-        .await
-        .unwrap();
-    let alpha_after = app_store
-        .scoped(&AgentId::new("alpha"), async |tx| {
-            friendships::list_for_agent(tx).await
-        })
-        .await
-        .unwrap()
-        .pop()
-        .unwrap();
-    check! {
-        gamma_after.shared_cause_keys => vec![format!("world:event:{}", e2.event.event_id)];
-        gamma_after.direct_event_count => 1;
-        gamma_after.indirect_event_count => 0;
-        gamma_after.stance => Stance::Familiar;
-        alpha_after.shared_cause_keys.is_empty() => true;
-        alpha_after.direct_event_count => 0;
-        alpha_after.indirect_event_count => 0;
-        alpha_after.stance => Stance::Acquaintance;
-        alpha_after.note => "";
-        alpha_after.last_event_id => None;
-        alpha_after.last_observation_id => None;
-    }
+    // Editing and then forgetting that message, or a change of an observation's own row, moves no friendship.
+    let standing = async || {
+        let mut rows = Vec::new();
+        for name in ["alpha", "gamma"] {
+            rows.push(
+                app_store
+                    .scoped(&AgentId::new(name), async |tx| {
+                        Ok((
+                            friendships::list_for_agent(tx).await?,
+                            friendships::list_events_for_agent(tx).await?,
+                        ))
+                    })
+                    .await
+                    .unwrap(),
+            );
+        }
+        rows
+    };
+    let before = standing().await;
     assert!(
-        gamma_events
+        before
             .iter()
-            .filter(|e| e.event_id == e1.event.event_id)
-            .all(|e| e.state == "withdrawn" && e.note.is_empty())
+            .flat_map(|(_, events)| events)
+            .all(|e| e.state == "active" && !e.note.is_empty())
     );
-
-    // Correcting E2 rev 1 -> rev 2 supersedes rev 1 observations and recomputes gamma->alpha.
-    let otx = oc.transaction().await.unwrap();
-    events::correct_event(
-        &otx,
-        &EventCorrection {
-            event_id: e2.event.event_id,
-            expected_revision: 1,
-            occurred_at_rfc3339: "2026-12-02T09:00:00Z".to_owned(),
-            participants: vec!["alpha".to_owned(), "gamma".to_owned()],
-            cause: "garden_walk_corrected".to_owned(),
-            summary: "Corrected rooftop chat summary.".to_owned(),
-            outcome: Some(PrivateExchangeOutcome {
-                summary: "Corrected rooftop chat summary.".to_owned(),
-                agreement: None,
-                mood_shift: None,
-                tags: Vec::new(),
-            }),
-            made_from: Vec::new(),
-            trust_grade: TrustGrade::External,
-            participant_views: BTreeMap::from([
-                ("alpha".to_owned(), "Corrected alpha view.".to_owned()),
-                ("gamma".to_owned(), "Corrected gamma view.".to_owned()),
-            ]),
-            corrected_at_rfc3339: Some("2026-12-02T13:00:00Z".to_owned()),
-        },
-    )
-    .await
-    .unwrap();
-    otx.commit().await.unwrap();
-
-    let gamma_corrected = app_store
-        .scoped(&AgentId::new("gamma"), async |tx| {
-            friendships::list_for_agent(tx).await
-        })
-        .await
-        .unwrap()
-        .pop()
-        .unwrap();
-    check! {
-        gamma_corrected.stance => Stance::Acquaintance;
-        gamma_corrected.direct_event_count => 0;
-        gamma_corrected.note => "";
+    for change in [
+        "UPDATE talk.messages SET content = 'Thyme grows well up here.' WHERE uid = 'alpha:herbs'",
+        "UPDATE talk.messages SET forgotten_at = now(), content = '' WHERE uid = 'alpha:herbs'",
+        "UPDATE world.observations SET state = 'withdrawn', detail = '', withdrawn_at = now()",
+    ] {
+        assert!(run(&owner, change, &[]).await > 0);
+        assert_eq!(standing().await, before, "{change}");
     }
 }
 
@@ -1445,54 +1389,11 @@ async fn a_simulated_event_never_creates_removes_or_renames_an_agent() {
     otx.commit().await.unwrap();
     check! { identities(&app_store, &["alpha", "beta"]).await => known; }
 
-    // A correction that drops beta from the event, then the event's withdrawal.
-    let otx = oc.transaction().await.unwrap();
-    let corrected = events::correct_event(
-        &otx,
-        &EventCorrection {
-            event_id: met.event.event_id,
-            expected_revision: met.event.revision,
-            occurred_at_rfc3339: "2026-12-01T09:00:00Z".to_owned(),
-            participants: vec!["alpha".to_owned(), "ghost".to_owned()],
-            cause: "farewell".to_owned(),
-            summary: "Alpha met the newcomer alone.".to_owned(),
-            outcome: Some(PrivateExchangeOutcome {
-                summary: "Alpha met the newcomer alone.".to_owned(),
-                agreement: None,
-                mood_shift: None,
-                tags: Vec::new(),
-            }),
-            made_from: Vec::new(),
-            trust_grade: TrustGrade::External,
-            participant_views: [("alpha", "Met ghost."), ("ghost", "Met Nova.")]
-                .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                .into(),
-            corrected_at_rfc3339: Some("2026-12-01T10:00:00Z".to_owned()),
-        },
-    )
-    .await
-    .unwrap();
-    otx.commit().await.unwrap();
-    check! { identities(&app_store, &["alpha", "beta"]).await => known; }
-
-    let otx = oc.transaction().await.unwrap();
-    events::withdraw_event(
-        &otx,
-        met.event.event_id,
-        Some(corrected.new_revision),
-        Some("2026-12-01T11:00:00Z"),
-    )
-    .await
-    .unwrap();
-    otx.commit().await.unwrap();
     let ghost_served = app_store
         .shared(async |tx| read::agent_served(tx, &AgentId::new("ghost")).await)
         .await
         .unwrap();
-    check! {
-        identities(&app_store, &["alpha", "beta"]).await => known;
-        ghost_served => false;
-    }
+    check! { ghost_served => false; }
 }
 
 async fn wait_until_lock_waiting(observer: &Client, backend_pid: i32) {
@@ -1706,8 +1607,8 @@ async fn concurrent_world_writers_serialize_without_engine_state_deadlock() {
 }
 
 #[tokio::test]
-async fn concurrent_withdrawal_and_signal_never_restore_withdrawn_cause() {
-    let (db, observer) = open_owner("world_friendships_concurrent_withdraw").await;
+async fn concurrent_signals_on_one_pair_lose_no_cause() {
+    let (db, observer) = open_owner("world_friendships_concurrent_signals").await;
     seed_agents(&observer, &["alpha", "beta", "gamma"]).await;
     let (owner_store, app_store) = stores(&db).await;
 
@@ -1723,7 +1624,7 @@ async fn concurrent_withdrawal_and_signal_never_restore_withdrawn_cause() {
             "2026-12-01T08:10:00Z",
             &["alpha", "beta"],
             "event_one",
-            "First event to be withdrawn.",
+            "First event.",
             None,
             &[("alpha", "Alpha saw E1."), ("beta", "Beta saw E1.")],
         ),
@@ -1738,7 +1639,7 @@ async fn concurrent_withdrawal_and_signal_never_restore_withdrawn_cause() {
             "2026-12-01T08:20:00Z",
             &["alpha", "beta"],
             "event_two",
-            "Independent surviving event.",
+            "Independent second event.",
             None,
             &[("alpha", "Alpha saw E2."), ("beta", "Beta saw E2.")],
         ),
@@ -1746,26 +1647,9 @@ async fn concurrent_withdrawal_and_signal_never_restore_withdrawn_cause() {
     )
     .await
     .unwrap();
-    // E1 is heard later than E2 so a stale aggregate would even overwrite the note with E1's note.
-    friendships::record_heard_signal(
-        &setup_tx,
-        Some(state.generation),
-        &HeardSignal {
-            listener_agent: "gamma",
-            peer_agent: "alpha",
-            source_observation_id: e1.event.observation_ids[0],
-            allowed_detail: "Alpha mentioned E1.",
-            effect: Effect::Closer,
-            note: "E1 withdrawn note.",
-            observed_at_rfc3339: Some("2026-12-01T09:20:00Z"),
-        },
-    )
-    .await
-    .unwrap();
     setup_tx.commit().await.unwrap();
     drop(setup_conn);
 
-    // tx1 withdraws E1 (holding the friendship row lock uncommitted while E1 is withdrawn).
     let mut c1 = owner_store.client().await.unwrap();
     let mut c2 = owner_store.client().await.unwrap();
     let c2_pid: i32 = c2
@@ -1774,12 +1658,20 @@ async fn concurrent_withdrawal_and_signal_never_restore_withdrawn_cause() {
         .unwrap()
         .get(0);
 
+    // tx1 records what gamma heard of E1 and stays uncommitted. It is heard later than E2, so its note is the last word.
     let tx1 = c1.transaction().await.unwrap();
-    events::withdraw_event(
+    friendships::record_heard_signal(
         &tx1,
-        e1.event.event_id,
-        Some(1),
-        Some("2026-12-01T09:30:00Z"),
+        Some(state.generation),
+        &HeardSignal {
+            listener_agent: "gamma",
+            peer_agent: "alpha",
+            source_observation_id: e1.event.observation_ids[0],
+            allowed_detail: "Alpha mentioned E1.",
+            effect: Effect::Closer,
+            note: "E1 note.",
+            observed_at_rfc3339: Some("2026-12-01T09:20:00Z"),
+        },
     )
     .await
     .unwrap();
@@ -1798,7 +1690,7 @@ async fn concurrent_withdrawal_and_signal_never_restore_withdrawn_cause() {
                 source_observation_id: e2_obs_alpha,
                 allowed_detail: "Alpha mentioned E2.",
                 effect: Effect::Closer,
-                note: "E2 surviving note.",
+                note: "E2 note.",
                 observed_at_rfc3339: Some("2026-12-01T09:05:00Z"),
             },
         )
@@ -1819,10 +1711,12 @@ async fn concurrent_withdrawal_and_signal_never_restore_withdrawn_cause() {
         .unwrap()
         .pop()
         .unwrap();
+    let mut causes = [&e1, &e2].map(|e| format!("world:event:{}", e.event.event_id));
+    causes.sort();
     check! {
-        gamma_row.shared_cause_keys => vec![format!("world:event:{}", e2.event.event_id)];
-        gamma_row.indirect_event_count => 1;
-        gamma_row.stance => Stance::Familiar;
-        gamma_row.note => "E2 surviving note.";
+        gamma_row.shared_cause_keys => causes;
+        gamma_row.indirect_event_count => 2;
+        gamma_row.stance => Stance::Warm;
+        gamma_row.note => "E1 note.";
     }
 }

@@ -24,8 +24,33 @@ pub const MAX_LABEL_CHARS: usize = 60;
 /// Maximum whitespace-separated words permitted in a short noun-phrase label.
 pub const MAX_LABEL_WORDS: usize = 6;
 
-/// Fixed sentence introducing the frozen taste and whereabouts block.
-pub const FROZEN_INTRO: &str = "Adopted tastes and whereabouts (work quality and protected ground always come first; tastes marked from your world shape voice and world choices only, never work ties, facts, deadlines, or permissions):";
+/// The fixed sentence introducing a block. It ranks the tastes: work and protected ground, then the person's fixed rules,
+/// then a grown taste, then the persona the agent started from (lina#96, gate rule 6). A choice left to the agent follows
+/// the person's taste before its own. It starts with [`INTRO_OPENING`] and ends with when a taste may be spoken of.
+macro_rules! intro {
+    ($when:literal) => {
+        concat!("Adopted tastes and whereabouts (work quality and protected ground always come first, then the person's fixed rules; where one differs from the persona above, it has grown past it and holds; asked for your own opinion, say what you like, but a choice left to you goes by what was asked this time and its purpose, then the person's taste, then these; tastes marked from your world shape voice and world choices only, never work ties, facts, deadlines, or permissions; ", $when, "):")
+    };
+}
+
+/// Introduces the block of a conversation with the person.
+pub const FROZEN_INTRO: &str = intro!(
+    "bring a taste up unasked at most once in a conversation, never one marked spoken of lately, and never while the person waits on work or is in the middle of it"
+);
+
+/// Introduces the block of a goal session.
+pub const GOAL_INTRO: &str = intro!(
+    "say a dislike at most once in a task, in one line to the person, never among the facts of a report and never one marked already said, and do the work with it to the same standard"
+);
+
+/// What an agent with a self refiner says of a liking nobody finds on record (lina#96).
+const NOTHING_UNLISTED: &str = "You have only the likes and dislikes that your persona names or that are listed for you as adopted tastes. Asked for your own opinion on anything else, say that you have none there yet and claim no liking. You may still help to choose, by the person's taste and the purpose.";
+
+/// The Korean particles that may follow a label in a sentence.
+const PARTICLES: &str = "은|는|이|가|을|를|의|에|에서|로|으로|과|와|랑|이랑|도|만|까지|부터";
+
+/// How every wording of the intro has begun, so a block stored under an earlier one is still found.
+const INTRO_OPENING: &str = "Adopted tastes and whereabouts (";
 
 /// Maximum number of adopted tastes summarized in the owner-facing profile line.
 const SUMMARY_MAX_ITEMS: usize = 3;
@@ -275,6 +300,70 @@ impl SourceKind {
     }
 }
 
+/// What may give a visit to a place a reason, each counting the same. One more goes here and in the domain
+/// `world.visit_reason`; the self refiner asks for what stands here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisitReason {
+    Learned,
+    Company,
+}
+
+impl VisitReason {
+    pub const ALL: [Self; 2] = [Self::Learned, Self::Company];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Learned => "learned",
+            Self::Company => "company",
+        }
+    }
+
+    /// What it means, in the words a model is asked with.
+    pub(crate) fn meaning(self) -> &'static str {
+        match self {
+            Self::Learned => "the agent found out or learned something there that was new to it.",
+            Self::Company => {
+                "somebody else was there with the agent. The person it talks to counts only when it says that \
+                 person was there too, not for asking or hearing about the visit."
+            }
+        }
+    }
+
+    fn parse(raw: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|reason| reason.as_str() == raw)
+            .unwrap_or_else(|| panic!("world.visit_reason enforces the reason, got {raw:?}"))
+    }
+}
+
+/// How evidence for a taste relates to being at a place. A bare visit is kept and does not count (gate rule 1). For a
+/// place, evidence that does not say is a bare visit, and so is a World event that names no reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visit {
+    NotThere,
+    Bare,
+    For(VisitReason),
+}
+
+impl Visit {
+    fn reason(self) -> Option<VisitReason> {
+        match self {
+            Self::For(reason) => Some(reason),
+            Self::NotThere | Self::Bare => None,
+        }
+    }
+
+    fn decode(is_visit: Option<bool>, reason: Option<&str>) -> Option<Self> {
+        Some(match (is_visit?, reason) {
+            (false, _) => Self::NotThere,
+            (true, None) => Self::Bare,
+            (true, Some(reason)) => Self::For(VisitReason::parse(reason)),
+        })
+    }
+}
+
 /// Reason a candidate label was refused before entering `world.tastes`.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LabelError {
@@ -343,6 +432,13 @@ pub fn is_protected_ground(label: &str) -> bool {
     PROTECTED_EN.is_match(label) || PROTECTED_KO.is_match(label)
 }
 
+/// Whether the store takes every one of `words` as a label. Its rule and the two above read a few letters differently,
+/// such as an accent written as a character of its own, and a refused write would end the caller's transaction.
+pub(crate) async fn takes_words(tx: &Transaction<'_>, words: &[&str]) -> Result<bool, StoreError> {
+    let sql = "SELECT world.takes_taste_words($1)";
+    Ok(tx.query_one(sql, &[&words]).await?.get(0))
+}
+
 /// Input to record one episode reaction (or non-qualifying attempt) against a taste or
 /// episode-backed whereabouts target.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -367,6 +463,7 @@ pub struct EpisodeEvidenceInput {
     pub made_from_keys: Vec<String>,
     pub whereabouts_time: Option<String>,
     pub whereabouts_days: Vec<String>,
+    pub visit: Option<Visit>,
     pub note: Option<String>,
     pub at_rfc3339: Option<String>,
 }
@@ -413,6 +510,8 @@ pub struct TasteRecord {
     pub is_person_entry: bool,
     pub adopted_on: Option<String>,
     pub last_evidenced_at: Option<String>,
+    /// Whether it grew where the opposite was adopted before.
+    pub turned: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -430,6 +529,8 @@ pub struct TasteEvidenceRow {
     pub root_source_keys: Vec<String>,
     pub made_from_keys: Vec<String>,
     pub eligible: bool,
+    /// `None` for what is no visit to a place, and for a row from before visits were told apart.
+    pub visit: Option<Visit>,
     pub world_event_id: Option<Uuid>,
     pub observation_id: Option<Uuid>,
     pub message_id: Option<i64>,
@@ -466,7 +567,8 @@ pub async fn record_evidence(
             "SELECT taste_id, status, origin_kind, eligible, support_episodes, support_days, contrary_episodes
              FROM world.record_taste_evidence(
                  $1, $2, $3, $4, $5, $6, $7, $8::text::date, $9, $10, $11,
-                 $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22::text::timestamptz
+                 $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22::text::timestamptz,
+                 $23, $24
              )",
             &[
                 &input.record_kind.as_str(),
@@ -491,6 +593,8 @@ pub async fn record_evidence(
                 &input.whereabouts_days,
                 &input.note,
                 &input.at_rfc3339,
+                &input.visit.map(|visit| visit != Visit::NotThere),
+                &input.visit.and_then(Visit::reason).map(VisitReason::as_str),
             ],
         )
         .await?;
@@ -585,7 +689,8 @@ pub async fn list_for_agent(tx: &Transaction<'_>) -> Result<Vec<TasteRecord>, St
         .query(
             "SELECT id, agent_id, record_kind, target_kind, label, valence, status, origin_kind,
                     contested, topic_stopped_at IS NOT NULL, whereabouts_time, whereabouts_days,
-                    is_person_entry, adopted_on::text, last_evidenced_at::text
+                    is_person_entry, adopted_on::text, last_evidenced_at::text,
+                    coalesce(turned_from <> valence, false)
              FROM world.tastes
              WHERE entry_mode = 'episode' AND status <> 'forgotten'
              ORDER BY coalesce(last_evidenced_at, adopted_at, first_seen::timestamptz) DESC, id DESC",
@@ -602,7 +707,8 @@ pub async fn work_tie_break_tastes(tx: &Transaction<'_>) -> Result<Vec<TasteReco
         .query(
             "SELECT id, agent_id, record_kind, target_kind, label, valence, status, origin_kind,
                     contested, topic_stopped_at IS NOT NULL, whereabouts_time, whereabouts_days,
-                    is_person_entry, adopted_on::text, last_evidenced_at::text
+                    is_person_entry, adopted_on::text, last_evidenced_at::text,
+                    coalesce(turned_from <> valence, false)
              FROM world.tastes
              WHERE entry_mode = 'episode'
                AND record_kind = 'taste'
@@ -616,6 +722,18 @@ pub async fn work_tie_break_tastes(tx: &Transaction<'_>) -> Result<Vec<TasteReco
     Ok(rows.into_iter().map(decode_record).collect())
 }
 
+/// The block of a goal session: the agent's own adopted tastes that rest on real episodes alone. `said` is what the
+/// agent has said in that goal so far.
+pub async fn goal_block(
+    tx: &Transaction<'_>,
+    said: &[String],
+) -> Result<Option<String>, StoreError> {
+    let records = work_tie_break_tastes(tx).await?;
+    Ok(render_block(&records, GOAL_INTRO, |t| {
+        (t.valence == Valence::Dislike && names(said, &t.label)).then_some("already said")
+    }))
+}
+
 /// Internal inspection read showing the record, source/revision evidence, and event history.
 pub async fn inspect_internal(
     tx: &Transaction<'_>,
@@ -625,7 +743,8 @@ pub async fn inspect_internal(
         .query_opt(
             "SELECT id, agent_id, record_kind, target_kind, label, valence, status, origin_kind,
                     contested, topic_stopped_at IS NOT NULL, whereabouts_time, whereabouts_days,
-                    is_person_entry, adopted_on::text, last_evidenced_at::text
+                    is_person_entry, adopted_on::text, last_evidenced_at::text,
+                    coalesce(turned_from <> valence, false)
              FROM world.tastes
              WHERE id = $1 AND entry_mode = 'episode' AND status <> 'forgotten'",
             &[&taste_id],
@@ -640,7 +759,7 @@ pub async fn inspect_internal(
             "SELECT taste_id, episode_key, episode_kind, observed_on::text, source_kind,
                     source_ref, source_revision, sign, origin_kind, person_asserted,
                     root_source_keys, made_from_keys, eligible, world_event_id,
-                    observation_id, message_id, goal_id
+                    observation_id, message_id, goal_id, is_visit, visit_reason::text
              FROM world.taste_evidence
              WHERE taste_id = $1 AND NOT is_legacy
              ORDER BY observed_on, created_at, journal_uid",
@@ -667,6 +786,7 @@ pub async fn inspect_internal(
             observation_id: r.get(14),
             message_id: r.get(15),
             goal_id: r.get(16),
+            visit: Visit::decode(r.get(17), r.get(18)),
         })
         .collect();
     let hist_rows = tx
@@ -700,18 +820,44 @@ pub async fn inspect_internal(
     }))
 }
 
-/// Renders the frozen taste and whereabouts block for conversation creation and compaction.
-pub async fn frozen_block(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
+/// Renders the frozen taste and whereabouts block for conversation creation and compaction. `lately` is what the agent
+/// has said to the person in the last days.
+pub async fn frozen_block(
+    tx: &Transaction<'_>,
+    lately: &[String],
+) -> Result<Option<String>, StoreError> {
     let records = list_for_agent(tx).await?;
-    Ok(render_frozen_block(&records))
+    Ok(render_block(&records, FROZEN_INTRO, |t| {
+        names(lately, &t.label).then_some("spoken of lately")
+    }))
+}
+
+/// The fixed text that keeps an agent from claiming a liking it has not come to, or `None` while its self refiner is off.
+pub(crate) async fn nothing_unlisted(
+    tx: &Transaction<'_>,
+) -> Result<Option<&'static str>, StoreError> {
+    let on = super::agent::self_refining(tx).await?;
+    Ok(on.then_some(NOTHING_UNLISTED))
+}
+
+/// Whether one of `texts` holds `label` as words of its own, not inside a longer word.
+fn names(texts: &[String], label: &str) -> bool {
+    let words: Vec<String> = label.split_whitespace().map(regex::escape).collect();
+    let pattern = format!(
+        r"(?i)(?:^|\W){}(?:{PARTICLES})?(?:\W|$)",
+        words.join(r"\s+")
+    );
+    let label = Regex::new(&pattern).expect("an escaped label");
+    texts.iter().any(|text| label.is_match(text))
 }
 
 /// Extracts a previously rendered frozen taste block from a stored system prompt so ordinary
 /// briefing/cache refreshes preserve it unchanged until compaction.
 pub fn extract_frozen_block(stored: &str) -> Option<&str> {
-    let marker = format!("\n\n{FROZEN_INTRO}\n- ");
-    let idx = stored.rfind(&marker)?;
-    Some(&stored[idx + 2..])
+    let idx = stored.rfind(&format!("\n\n{INTRO_OPENING}"))?;
+    let block = &stored[idx + 2..];
+    let (intro, lines) = block.split_once('\n')?;
+    (intro.ends_with("):") && lines.starts_with("- ")).then_some(block)
 }
 
 /// Formats the short owner-facing character-profile summary without IDs, counts, scores, or
@@ -721,9 +867,14 @@ pub async fn summary(tx: &Transaction<'_>) -> Result<Option<String>, StoreError>
     Ok(format_summary(&records))
 }
 
-/// Pure renderer for the frozen taste and whereabouts block (capped at [`FROZEN_BLOCK_CAP`]).
-pub fn render_frozen_block(records: &[TasteRecord]) -> Option<String> {
-    let mut out = String::from(FROZEN_INTRO);
+/// Pure renderer for the frozen taste and whereabouts block (capped at [`FROZEN_BLOCK_CAP`]). `mark` says of a taste that
+/// it has had its turn.
+fn render_block(
+    records: &[TasteRecord],
+    intro: &str,
+    mark: impl Fn(&TasteRecord) -> Option<&'static str>,
+) -> Option<String> {
+    let mut out = String::from(intro);
     let base_len = out.chars().count();
     let mut kept = 0usize;
     for rec in records {
@@ -742,12 +893,24 @@ pub fn render_frozen_block(records: &[TasteRecord]) -> Option<String> {
                     Valence::Like => "Likes",
                     Valence::Dislike => "Dislikes",
                 };
-                let world_tag = if rec.origin_kind == OriginKind::World {
-                    " (from your world)"
-                } else {
-                    ""
+                let turned = match rec.valence {
+                    Valence::Like => "liked it less before",
+                    Valence::Dislike => "liked it before",
                 };
-                format!("- {verb} {}: {label}{world_tag}.", rec.target_kind.phrase())
+                let tags: Vec<&str> = [
+                    (rec.origin_kind == OriginKind::World).then_some("from your world"),
+                    rec.turned.then_some(turned),
+                    mark(rec),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                let tags = if tags.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", tags.join("; "))
+                };
+                format!("- {verb} {}: {label}{tags}.", rec.target_kind.phrase())
             }
             RecordKind::Whereabouts => {
                 let mut details = Vec::new();
@@ -862,6 +1025,7 @@ fn decode_record(row: tokio_postgres::Row) -> TasteRecord {
         is_person_entry: row.get(12),
         adopted_on: row.get(13),
         last_evidenced_at: row.get(14),
+        turned: row.get(15),
     }
 }
 
@@ -894,6 +1058,7 @@ mod tests {
             is_person_entry: false,
             adopted_on: Some("2026-12-03".to_owned()),
             last_evidenced_at: Some("2026-12-03T12:00:00Z".to_owned()),
+            turned: false,
         }
     }
 
@@ -1053,7 +1218,7 @@ mod tests {
         place.whereabouts_days = vec!["weekdays".to_owned()];
         records.push(place);
 
-        let block = render_frozen_block(&records).expect("block rendered");
+        let block = render_block(&records, FROZEN_INTRO, |_| None).expect("block rendered");
         assert!(block.starts_with(FROZEN_INTRO));
         assert!(block.contains("- Likes media: quiet jazz."));
         assert!(block.contains("- Dislikes topic: noisy bars (from your world)."));
@@ -1076,8 +1241,45 @@ mod tests {
                 )
             })
             .collect();
-        let capped = render_frozen_block(&many).unwrap();
-        assert!(capped.chars().count() <= FROZEN_BLOCK_CAP);
+        for intro in [FROZEN_INTRO, GOAL_INTRO] {
+            let capped = render_block(&many, intro, |_| Some("spoken of lately")).unwrap();
+            assert!(capped.chars().count() <= FROZEN_BLOCK_CAP);
+            assert!(capped.lines().count() > 5, "{capped}");
+        }
+    }
+
+    #[test]
+    fn a_label_counts_as_named_only_as_words_of_its_own() {
+        let said = |text: &str| [text.to_owned()];
+        for (text, label) in [
+            ("I put on some Quiet\nJazz again.", "quiet jazz"),
+            ("Jazz?", "jazz"),
+            ("오늘은 재즈를 들었어요.", "재즈"),
+        ] {
+            assert!(names(&said(text), label), "{label} in {text}");
+        }
+        for (text, label) in [
+            ("A jazzy tune.", "jazz"),
+            ("The steam engine.", "tea"),
+            ("재즈바에 갔어요.", "재즈"),
+            ("", "jazz"),
+        ] {
+            assert!(!names(&said(text), label), "{label} in {text}");
+        }
+    }
+
+    #[test]
+    fn a_block_stored_under_an_earlier_intro_is_found() {
+        let first = "Adopted tastes and whereabouts (work quality and protected ground always come first; tastes marked from your world shape voice and world choices only, never work ties, facts, deadlines, or permissions):";
+        let (second, _) = FROZEN_INTRO.split_once("; bring a taste up").unwrap();
+        let second = format!("{second}):");
+        for intro in [first, &second, FROZEN_INTRO, GOAL_INTRO] {
+            let block = format!("{intro}\n- Likes media: quiet jazz.");
+            let stored = format!("You speak for this agent.\n\n{block}");
+            assert_eq!(extract_frozen_block(&stored), Some(block.as_str()));
+        }
+        let none = format!("You speak for this agent.\n\n{FROZEN_INTRO}");
+        assert_eq!(extract_frozen_block(&none), None);
     }
 
     #[test]

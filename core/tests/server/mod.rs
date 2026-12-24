@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use tokio::sync::watch;
+
 use crate::magpie::Magpie;
 use crate::support::Database;
 
@@ -83,6 +85,8 @@ pub struct Core {
     #[allow(dead_code, reason = "only the tests that write into the home read it")]
     pub home: PathBuf,
     stderr: Arc<Mutex<Vec<String>>>,
+    /// How many lines `stderr` holds; it changes with each line, and closes when the core's stderr ends.
+    lines: watch::Receiver<usize>,
     /// Gets a message once its stderr is read to the end.
     read_out: Option<Mutex<Receiver<()>>>,
 }
@@ -262,10 +266,12 @@ impl Core {
         let lines = Arc::clone(&stderr);
         let pipe = child.stderr.take().unwrap();
         let (end, read_out) = mpsc::channel();
+        let (told, heard) = watch::channel(0);
         thread::spawn(move || {
             for line in BufReader::new(pipe).lines().map_while(Result::ok) {
                 eprintln!("{line}");
                 lines.lock().unwrap().push(line);
+                told.send_modify(|count| *count += 1);
             }
             let _ = end.send(());
         });
@@ -277,6 +283,7 @@ impl Core {
         let mut core = Self::listening(child, &line);
         core.home = home;
         core.stderr = stderr;
+        core.lines = heard;
         core.read_out = Some(Mutex::new(read_out));
         core
     }
@@ -292,6 +299,7 @@ impl Core {
             agents: format!("http://{address}/api/lina/agents"),
             home: PathBuf::new(),
             stderr: Arc::default(),
+            lines: watch::channel(0).1,
             read_out: None,
         }
     }
@@ -365,15 +373,37 @@ impl Core {
     /// already saw, so one read of the log races them.
     #[allow(dead_code, reason = "only the tests that wait for a log line call it")]
     pub async fn logged(&self, line: &str) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !self.stderr().iter().any(|entry| entry.contains(line)) {
-            assert!(
-                Instant::now() < deadline,
-                "stderr never held {line:?}: {:?}",
-                self.stderr()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        self.logged_after(0, line).await;
+    }
+
+    /// Like [`Core::logged`], for a line after the first `from` lines: a test counts them before it asks for the
+    /// work whose end the line tells.
+    #[allow(dead_code, reason = "only the tests that wait for a log line call it")]
+    pub async fn logged_after(&self, from: usize, line: &str) {
+        self.logged_within(from, line, Duration::from_secs(60))
+            .await;
+    }
+
+    /// Like [`Core::logged_after`], for work that may take up to `limit`, such as calls to a real model.
+    #[allow(dead_code, reason = "only the tests that wait for a log line call it")]
+    pub async fn logged_within(&self, from: usize, line: &str, limit: Duration) {
+        let mut lines = self.lines.clone();
+        let held = tokio::time::timeout(limit, async {
+            loop {
+                lines.borrow_and_update();
+                if self.stderr().iter().skip(from).any(|l| l.contains(line)) {
+                    return true;
+                }
+                if lines.changed().await.is_err() {
+                    return self.stderr().iter().skip(from).any(|l| l.contains(line));
+                }
+            }
+        });
+        assert!(
+            held.await.unwrap_or(false),
+            "stderr never held {line:?} after its first {from} lines: {:?}",
+            self.stderr()
+        );
     }
 }
 

@@ -140,6 +140,8 @@ pub(crate) struct App {
     lease: Duration,
     activity: Arc<Notify>,
     night: Notify,
+    /// The same nightly wake, for the self refiner.
+    self_night: Notify,
     mail_recovery: Mutex<Option<mail_recovery::Hold>>,
     mail_periods: Mutex<HashMap<Uuid, crate::scheduler::period::Binding>>,
     mail_endpoint: String,
@@ -338,6 +340,7 @@ pub async fn serve_with_routine_clock(
         activity: Arc::default(),
         importing: Mutex::default(),
         night: Notify::new(),
+        self_night: Notify::new(),
         mail_recovery: Mutex::default(),
         mail_periods: Mutex::default(),
         mail_endpoint: endpoints.mail.clone(),
@@ -489,6 +492,10 @@ pub async fn serve_with_routine_clock(
             crate::world::read::served,
         )
         .await
+    });
+    let knowing = Arc::clone(&app);
+    panics::spawn("self refining", async move {
+        crate::application::self_refiner::run(&knowing.services, &knowing.self_night).await;
     });
     let reading = Arc::clone(&app);
     panics::spawn("channel readers", async move {

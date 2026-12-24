@@ -130,6 +130,12 @@ const USER_MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, se
 const PAUSED: &str = "SELECT system_prompt, prompt_rules FROM talk.conversations AS c
      WHERE conversation_id = $1 AND NOT EXISTS (SELECT FROM talk.turns AS t
          WHERE t.conversation_id = c.conversation_id AND t.ended_at > now() - make_interval(secs => $2))";
+/// For how many days a taste the agent spoke of to the person is not brought up unasked again (lina#96).
+const SPOKEN_LATELY_DAYS: i32 = 3;
+const SAID_LATELY: &str = "SELECT m.content FROM talk.messages m
+    JOIN talk.conversations c ON c.conversation_id::text = m.conversation_id AND c.kind = 'app'
+    WHERE m.agent_id = $1 AND m.role = 'assistant' AND m.speaker = 'agent' AND m.forgotten_at IS NULL
+      AND coalesce(m.ts, m.observed_at) > now() - make_interval(days => $2)";
 const STORED_PROMPT: &str =
     "SELECT system_prompt, prompt_rules FROM talk.conversations WHERE conversation_id = $1";
 const WARM_EMPTY_RULES: &str = "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1 AND prompt_rules = '[]'::jsonb";
@@ -609,7 +615,11 @@ pub(crate) async fn system_with(
     row: &Row,
     options: briefing::Options,
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
-    let tastes = crate::world::tastes::frozen_block(tx).await?;
+    let said = tx
+        .query(SAID_LATELY, &[&agent.as_str(), &SPOKEN_LATELY_DAYS])
+        .await?;
+    let said: Vec<String> = said.iter().map(|row| row.get(0)).collect();
+    let tastes = crate::world::tastes::frozen_block(tx, &said).await?;
     system_with_tastes(tx, agent, row, tastes.as_deref(), options).await
 }
 
@@ -642,6 +652,10 @@ async fn system_with_tastes(
     );
     let note = responsibilities::prompt_note(tx, agent).await?;
     let mut text = responsibilities::apply_note(text, note.as_deref());
+    if let Some(fixed) = crate::world::tastes::nothing_unlisted(tx).await? {
+        text.push_str("\n\n");
+        text.push_str(fixed);
+    }
     if let Some(tastes) = tastes
         && !tastes.is_empty()
     {
@@ -1797,6 +1811,27 @@ pub async fn test_refresh_prompt_if_stale(
             .await?
             .map(|(prompt, _)| prompt),
     )
+}
+
+/// Test seam for a goal session's prompt rendered again, or `None` while `stored` is fresh.
+#[cfg(feature = "test-tools")]
+pub async fn test_refresh_goal_prompt_if_stale(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    turn_id: Uuid,
+    stored: &str,
+) -> Result<Option<String>, StoreError> {
+    let turn = Turn::test_new(
+        agent.clone(),
+        conversation,
+        turn_id,
+        String::new(),
+        String::new(),
+        false,
+    );
+    let rendered = crate::goals::session::refresh_prompt_if_stale(tx, &turn, stored).await?;
+    Ok(rendered.map(|(prompt, _)| prompt))
 }
 
 #[cfg(feature = "test-tools")]

@@ -384,6 +384,17 @@ pub async fn run(
     Ok(outcome)
 }
 
+/// Serialize mutations before any target row or page lock so concurrent batch forgets cannot deadlock against
+/// talk.forget_quoted_results' advisory lock. A writer that cites messages takes it too, for the same reason.
+pub(crate) async fn serialize(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
+        &[],
+    )
+    .await?;
+    Ok(())
+}
+
 async fn run_tx(
     tx: &Transaction<'_>,
     turn: Uuid,
@@ -410,13 +421,7 @@ async fn run_tx(
         expected_line = authorize_target(tx, &order, target, &explicit).await?;
     }
 
-    // Serialize mutations before any target row or page lock so concurrent batch
-    // forgets cannot deadlock against talk.forget_quoted_results' advisory lock.
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
-        &[],
-    )
-    .await?;
+    serialize(tx).await?;
 
     // A line or page target locks its page. The promotion holds its messages when it asks for a page, so take every
     // message first.
