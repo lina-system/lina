@@ -661,7 +661,7 @@ mod tests {
             fs::write(&kept, whose).unwrap();
             fs::set_permissions(&kept, PermissionsExt::from_mode(0o444)).unwrap();
             fs::create_dir(work.join("large")).unwrap();
-            symlink(&kept, work.join("large").join(whose)).unwrap();
+            symlink(&kept, work.join("large").join(hash(whose.as_bytes()))).unwrap();
         }
         let work = folder.opened_work().unwrap();
         fs::rename(&folder.work, temp.path().join("aside")).unwrap();
@@ -686,7 +686,8 @@ mod tests {
             "another folder's text is saved"
         );
         let large: Vec<_> = pair.large.keys().collect();
-        assert_eq!(large, ["large/own"], "another folder's large file is saved");
+        let own = format!("large/{}", hash(b"own"));
+        assert_eq!(large, [&own], "another folder's large file is saved");
     }
 
     #[tokio::test]
