@@ -346,6 +346,20 @@ async fn a_stopped_goal_waits_only_once_its_run_in_check_has_ended() {
 }
 
 #[tokio::test]
+async fn a_goal_its_agent_stopped_waits_also_when_the_person_cancelled_one_run() {
+    let db = db_init("board_agent_cancelled", &["alpha"]);
+    let s = store(&db, 2).await;
+    let m = node(&s).await;
+    let goal = open_goal(&s, "alpha", "Tidy the shed", None).await;
+    let (_, run) = started(&s, goal, m).await;
+    ok! { sh! { &s, |tx| goals::run_cancel(tx, run.run).await } };
+    // The agent's own word, the same as the core's reason for a standalone run.
+    stop(&s, goal, "cancelled").await;
+    let read = board(&s).await;
+    eq! { ids(&read, "needs_me"), vec![goal.0], "{read}" };
+}
+
+#[tokio::test]
 async fn a_failed_run_gives_no_claim_or_progress_of_its_own_as_the_reason() {
     let db = db_init("board_reason", &["alpha"]);
     let s = store(&db, 2).await;

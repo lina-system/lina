@@ -60,7 +60,8 @@ const BOARD: &str = concat!("WITH goal AS MATERIALIZED (
             coalesce(g.limit_reason, CASE WHEN g.state = 'stopped' AND g.state_why IN ('runs', 'wakes')
                 THEN g.state_why END) AS limit_reason,
             -- A standalone run the person cancelled ends its goal: that is their own act.
-            g.state_why, g.state_why = 'person' OR (g.state = 'stopped' AND g.state_why = 'cancelled' AND EXISTS (
+            g.state_why, g.state_why = 'person' OR (g.state = 'stopped' AND g.state_why = 'cancelled' AND ",
+                super::drive::no_wake_shell!("g.goal_id"), " AND EXISTS (
                 SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = g.goal_id
                     AND t.state = 'planned' AND r.state = 'cancelled' AND r.cause = 'PERSON_STOPPED')) AS by_person,
             news.at AS news_at,
