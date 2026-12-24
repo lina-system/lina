@@ -938,11 +938,7 @@ impl Folder {
                     let elsewhere =
                         fs::metadata(new.dir())?.dev() != self.in_use.file()?.metadata()?.dev();
                     let made = checkout.make(&new, given, &self.log);
-                    if elsewhere {
-                        while_room(|| disk::free(new.dir()), made).await?;
-                    } else {
-                        made.await?;
-                    }
+                    cloned(elsewhere, || disk::free(new.dir()), made).await?;
                     hold()?;
                     // Across file systems this copies the checkout. The copy keeps the task locked when the run is
                     // stopped meanwhile, so that no later run meets it.
@@ -1083,6 +1079,19 @@ impl Folder {
             brief,
             answers_path: answers.path(),
         })
+    }
+}
+
+/// Runs the clone `made`. When it lies `elsewhere` than the task, its disk is watched meanwhile, see [`while_room`].
+async fn cloned(
+    elsewhere: bool,
+    free: impl Fn() -> io::Result<u64>,
+    made: impl Future<Output = Result<(), SetUp>>,
+) -> Result<(), SetUp> {
+    if elsewhere {
+        while_room(&free, made).await
+    } else {
+        made.await
     }
 }
 
@@ -2722,6 +2731,24 @@ exec "$REAL_GIT" "$@"
         let filling = || { left.set(left.get() - 1); Ok(left.get()) };
         assert!(full(while_room(filling, std::future::pending()).await), "the clone fills the disk");
         assert_eq!(left.get(), CLONE_KEEPS_FREE);
+    }
+
+    /// Git writes the files of a clone in its checkout step, and that step also fails for a commit that origin lacks.
+    #[tokio::test(start_paused = true)]
+    async fn a_checkout_that_fills_the_disk_is_told_apart_from_one_without_its_commit() {
+        for elsewhere in [false, true] {
+            for fills in [true, false] {
+                let left = std::cell::Cell::new(CLONE_KEEPS_FREE + 1);
+                let made = async {
+                    left.set(left.get() - u64::from(fills));
+                    Err(SetUp::Git("checkout".into()))
+                };
+                let end = cloned(elsewhere, || Ok(left.get()), made).await;
+                let as_full = matches!(&end, Err(SetUp::Io(e)) if e.kind() == io::ErrorKind::StorageFull);
+                let as_step = matches!(&end, Err(SetUp::Git(step)) if step == "checkout");
+                assert_eq!((as_full, as_step), (fills, !fills), "elsewhere {elsewhere}, fills {fills}: {end:?}");
+            }
+        }
     }
 
     #[tokio::test]
