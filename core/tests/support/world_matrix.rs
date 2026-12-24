@@ -175,6 +175,8 @@ const ROUTINE: &str = "routine";
 /// Words before a tool call. With World on they are lost when they would have had to wait for a check, which lina#1955
 /// allows: what the turn did, found and answered is compared, these are not.
 const ASIDE: &str = "One moment.";
+/// What the engine that goes on after the call says in its place: the turn is work by then, so nothing holds it back.
+const ASIDE_AGAIN: &str = "Still on it.";
 const QUOTES: &str = "Harbor Print asks 420 and Mill Print asks 465 for the same run.";
 
 fn call(tool: &str, arguments: Value) -> Value {
@@ -208,7 +210,7 @@ fn works() -> Vec<Work> {
             kind: None,
             native: None,
             steps: vec![
-                json!({"do": "say", "text": ASIDE}),
+                json!({"do": "say", "text": ASIDE, "again": ASIDE_AGAIN}),
                 call("todo_open", json!({"what": "Buy ink", "own": true})),
             ],
             reply: "The ink is on your list.",
@@ -741,6 +743,9 @@ async fn outcome(own: &Client, run: &Run, protected: bool, unchecked: bool) -> O
             let value: Value = row.get(0);
             if value["content"] == ASIDE {
                 assert!(!unchecked, "{agent}: words nobody checked are stored");
+                continue;
+            }
+            if value["content"] == ASIDE_AGAIN {
                 continue;
             }
             if part == Part::Effects {

@@ -212,8 +212,9 @@ for n, step in enumerate(plan["steps"]):
     elif step["do"] == "say":
         if step.get("once") and attempt:
             continue
-        send({"type": "piece", "answer": str(stamp(n)), "text": step["text"]})
-        line(f"answer-{n}", {"role": "assistant", "timestamp": stamp(n), "content": text(step["text"])})
+        words = step.get("again", step["text"]) if attempt else step["text"]
+        send({"type": "piece", "answer": str(stamp(n)), "text": words})
+        line(f"answer-{n}", {"role": "assistant", "timestamp": stamp(n), "content": text(words)})
     elif step["do"] == "fail":
         send({"type": "settled", "says": 1, "outcome": "failed",
               "error": {"message": "the model refused the request", "status": 401, "model_call": True}})
