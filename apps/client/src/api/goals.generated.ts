@@ -259,6 +259,7 @@ export interface paths {
         };
         get: operations["listItems"];
         put?: never;
+        /** @description Adds a to-do of the person, or keeps an item of an external tracker as one (lina#1138). With a `once_key` the agent already holds, whatever the state of its to-do, no second one is made: a higher `external_revision` replaces the text, `due`, `external_ref`, `external_state`, `milestone` and `labels` with what this request says, a field left out being empty, and any other request changes nothing. Both answer 200 with the to-do as it is. Name `agent` in every import: a key belongs to one agent, and without a name that is the default agent at that time. A `once_key` is stored and returned as sent, so put no secret in it. A due day moved in LINA stays, and so does an end by the person. The to-do ends when `external_state` turns `closed` and opens again when it turns `open`; a to-do with evidence is left to the person. 400 `invalid_external` for a value out of bounds or an `external_revision` without a `once_key`. */
         post: operations["addItem"];
         delete?: never;
         options?: never;
@@ -342,6 +343,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["markGoalDone"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/goals/items/{id}/forge-issue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Owner device only. Gives a code task its issue number in its Forge repository, or keeps the one it has: a task keeps one number through retries, other branches and a change of agent, and a number is never given out again. The task's first pull request numbers it too. A field left out stays as it is and an empty one is cleared. 409 `not_on_forge` when the task's repository is not an area repository of the Forge. */
+        post: operations["numberForgeIssue"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1203,6 +1221,31 @@ export interface components {
             /** @enum {string} */
             status?: "already_present" | "unsure";
         };
+        /** @description The issue of a code task in its Forge repository (lina#1138). The number belongs to the repository and is not the task's number in its goal. The state is the task's own: open while it is planned. */
+        ForgeIssue: {
+            external_ref: string | null;
+            labels: string[];
+            milestone: string | null;
+            number: number;
+            /** @description The numbered tasks of the goal that this one comes after or replaces. */
+            relationships: {
+                /** @enum {string} */
+                kind: "after" | "replaces";
+                number: number;
+                repo: string;
+                /** Format: uuid */
+                task: string;
+            }[];
+            repo: string;
+            /** @enum {string} */
+            state: "open" | "closed";
+        };
+        ForgeIssueEdit: {
+            /** @description Where the earlier history of the work is, such as an issue of another tracker. It is a link only: the state there never changes this issue. */
+            external_ref?: string | null;
+            labels?: string[] | null;
+            milestone?: string | null;
+        };
         GoalItem: {
             agent: string;
             /** Format: uuid */
@@ -1396,6 +1439,19 @@ export interface components {
             agent?: string;
             /** Format: date */
             due?: string | null;
+            /** @description The address of the item in its tracker or its key there. */
+            external_ref?: string | null;
+            /**
+             * Format: int64
+             * @description Orders the deliveries of one item, such as the time of its last change. For a source that does not order them, read the item there first and send the time of that read.
+             */
+            external_revision?: number | null;
+            /** @enum {string|null} */
+            external_state?: "open" | "closed" | null;
+            labels?: string[] | null;
+            milestone?: string | null;
+            /** @description Names the item among the ones its agent keeps. Build it from the connection, the tracker and the id of the object there, not from its title or number. It is never read as anything else. */
+            once_key?: string | null;
             text: string;
         };
         NewShellRun: {
@@ -1458,6 +1514,12 @@ export interface components {
             head: components["schemas"]["CommitId"];
             /** Format: uuid */
             id: string;
+            /** @description The task that owns the pull request and its issue number in the repository. Every pull request of a task names the same one. */
+            issue: {
+                number: number;
+                /** Format: uuid */
+                task: string;
+            };
             merges: components["schemas"]["PullRequestMerge"][];
             opened_at: number;
             repo: string;
@@ -1718,6 +1780,8 @@ export interface components {
                 /** @description Latest live delivery-time check for a mutable URL task marked at_delivery; null when absent or not applicable. */
                 delivery_check?: (components["schemas"]["DeliveryCheck"] | null) | null;
                 done_when: string;
+                /** @description Null when the task has no issue number on the Forge. */
+                forge_issue?: (components["schemas"]["ForgeIssue"] | null) | null;
                 n: number;
                 owner_branch: components["schemas"]["OwnerBranch"];
                 purpose: string | null;
@@ -1802,9 +1866,22 @@ export interface components {
                     kind: "approval_mail" | "sent_mail" | "approval_notice";
                     line: string;
                 };
+                /** @description The address of the item in its tracker or its key there, as the source gave it. Link it only when it is an http or https address. */
+                external_ref?: string;
+                /** Format: int64 */
+                external_revision?: number;
+                /**
+                 * @description The status in the tracker. It says nothing of a goal, a task or an approval here, and differs from the state of the to-do when the person ended it or opened it again.
+                 * @enum {string}
+                 */
+                external_state?: "open" | "closed";
                 judgement: boolean;
+                labels?: string[];
                 material: string;
+                milestone?: string;
                 note: string | null;
+                /** @description The `once_key` the item was imported with. This and the next five fields are absent when the item has none. */
+                once_key?: string;
                 /** @enum {string} */
                 opened_by: "person" | "agent";
                 options: string[];
@@ -2720,6 +2797,14 @@ export interface operations {
             };
         };
         responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -2912,6 +2997,38 @@ export interface operations {
             404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
+        };
+    };
+    numberForgeIssue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ForgeIssueEdit"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+            502: components["responses"]["ErrorResponse"];
         };
     };
     handBackBranch: {
