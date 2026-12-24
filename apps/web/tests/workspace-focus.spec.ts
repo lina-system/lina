@@ -194,8 +194,8 @@ test("words selected in a chat stay selected, and the keyboard stays in its fiel
   }
 });
 
-/** A chat whose words are selected at 1280 px and whose messages are held back once it is drawn anew at 899 px. */
-async function holdChatAnew(page: Page): Promise<() => Promise<void>> {
+/** A chat whose words are selected at 1280 px and whose messages are held back once it is drawn anew at 899 px, with or without this device's copy. */
+async function holdChatAnew(page: Page, copy = false): Promise<() => Promise<void>> {
   let held: Promise<void> | null = null, release = () => {}, core: Core | null = null;
   core = await openCore(page, "#/talk/ag-1", {
     onApi: async (route, url) => {
@@ -210,8 +210,9 @@ async function holdChatAnew(page: Page): Promise<() => Promise<void>> {
   await field(page).fill("이어서 쓸 말");
   await select(page.locator(".agent-talk-turns"), CHAT_WORDS);
   held = new Promise((resolve) => { release = resolve; });
+  if (!copy) await page.evaluate(() => { for (const key of Object.keys(localStorage)) if (key.endsWith(":talks")) localStorage.removeItem(key); });
   await page.setViewportSize({ width: 899, height: 900 });
-  await expect(byId(page, "talk-loading")).toBeVisible();
+  await expect(byId(page, copy ? "talk-copy" : "talk-loading")).toBeVisible();
   return async () => { release(); await chatDrawn(page); };
 }
 const CHAT_WORDS = "21번째 답이에";
@@ -230,6 +231,16 @@ test("words waiting for their chat are not selected in another agent's chat with
   expect(await selected(page)).toBe("");
   await release();
   expect(await selected(page), "the first chat's late answer").toBe("");
+});
+
+test("words selected in a chat stay selected in this device's copy and when the latest messages replace it", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const release = await holdChatAnew(page, true);
+  await expect.poll(() => selected(page), { message: "in the copy" }).toBe(CHAT_WORDS);
+  await release();
+  await expect(byId(page, "talk-copy")).toHaveCount(0);
+  await chatDrawn(page);
+  expect(await selected(page), "in the latest messages").toBe(CHAT_WORDS);
 });
 
 test("words waiting for their chat give way to what the person selects meanwhile", async ({ page }) => {
