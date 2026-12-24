@@ -820,6 +820,41 @@ async fn a_kept_yes_lets_no_call_of_a_removed_server_run() {
     assert_eq!(kept.ran(REMOTE), 0);
 }
 
+/// A message that replaces the engine waits for a kept result, and the kept yes beside it goes out in that time.
+#[tokio::test]
+async fn a_kept_yes_beside_a_result_lets_no_call_of_a_removed_server_run() {
+    let kept = Kept::with_server("kept_server_steer").await;
+    let c = &kept.c;
+    kept.add_term().await;
+    let list = kept.file("list");
+    let then = [
+        json!({"type": "wait", "file": list}),
+        tool_call("c1", "work_list", json!({})),
+        json!({"type": "wait", "for": "verdict"}),
+        json!({"type": "held"}),
+        json!({"type": "wait", "for": "stop"}),
+    ];
+    let talking = kept
+        .keep("Open the folder.", kept.remote("a1", "kept"), &then)
+        .await;
+    kept.until_answered(async || fs::write(&list, "").unwrap())
+        .await;
+    assert!(c.of("tool_result").is_empty(), "the result was not kept");
+    kept.servers(&[]).await;
+    kept.replace(&[]).await;
+    talking.await.unwrap();
+    assert_eq!(kept.ran(REMOTE), 0, "the server was removed");
+    assert_no_server(c, "a1");
+    assert_eq!(c.of("tool_result").len(), 1);
+    let row: Vec<String> = c
+        .col(
+            "SELECT concat_ws(' ', state, dispatch) FROM talk.tool_calls WHERE call_id = 'kept'",
+            &[],
+        )
+        .await;
+    assert_eq!(row, ["done not_sent"]);
+}
+
 #[tokio::test]
 async fn a_kept_yes_lets_its_call_run_once_while_the_server_is_there() {
     let kept = Kept::with_server("kept_server_there").await;

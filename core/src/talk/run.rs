@@ -422,9 +422,12 @@ impl Setup {
     }
 }
 
+#[derive(Default)]
 struct Steered {
     count: u32,
     reopened: bool,
+    /// What a summary kept for the engine, which waits for it before it is replaced. The caller sends it.
+    kept: Vec<Answer>,
 }
 
 struct Stream<'a> {
@@ -2423,7 +2426,9 @@ impl<'a> Conversing<'a, '_> {
         let mut undoing: FuturesUnordered<BoxFuture<'_, ()>> = FuturesUnordered::new();
         let mut init_length = Length::Idle;
         match self.steers(&host.tools, false, &mut init_length).await {
-            Ok(Steered { count, reopened }) => {
+            Ok(Steered {
+                count, reopened, ..
+            }) => {
                 pending = if reopened { count } else { pending + count };
             }
             Err(failure) => return Ended::Failed(failure),
@@ -2448,14 +2453,14 @@ impl<'a> Conversing<'a, '_> {
                     return Ended::Stopped;
                 }
                 Ok(()) = pushes.changed(), if course == Course::Running => match self.steers(&host.tools, !answers.is_empty(), &mut length).await {
-                    Ok(Steered { count, reopened }) if count > 0 => {
+                    Ok(Steered { count, reopened, .. }) if count > 0 => {
                         self.stream.end_drafts(DraftEnd::Steered);
                         pending = if reopened { count } else { pending + count };
                         let refused = matches!(length, Length::Refused { .. });
                         if refused || reopened { length = Length::Idle; }
                         if again.take().is_some() || refused { retries.tried = 0; }
                     }
-                    Ok(_) => {}
+                    Ok(Steered { kept, .. }) => self.send_kept(host, &mut answers, &mut length, kept),
                     Err(failure) => return Ended::Failed(failure),
                 },
                 Ok(()) = bg_pushes.changed(), if course == Course::Running && self.setup.kind == Kind::App => {
@@ -2473,19 +2478,7 @@ impl<'a> Conversing<'a, '_> {
                     match mem::replace(&mut length, Length::Idle) {
                         Length::Covering { kept, .. } => {
                             if due && again.is_none() { self.handle.hold(); length = Length::Holding; }
-                            for answer in kept {
-                                match answer {
-                                    // The person may have taken its server off the list meanwhile. Until that is read, it is an
-                                    // answer still being made.
-                                    Answer::Verdict { hold, hard_hold, id, call, verdict: frame::Verdict::Allow, note, remote: Some(ask), open } => {
-                                        self.push_answer(&mut answers, &mut length, async move {
-                                            let (verdict, note) = noted(host.ask_again(&ask).await, note);
-                                            Answer::Verdict { hold, hard_hold, id, call, verdict, note, remote: Some(ask), open }
-                                        });
-                                    }
-                                    answer => self.answer(answer),
-                                }
-                            }
+                            self.send_kept(host, &mut answers, &mut length, kept);
                         }
                         Length::Refused { outcome, .. } => {
                             let end = settled(course, outcome, retries.heard);
@@ -2942,6 +2935,46 @@ impl<'a> Conversing<'a, '_> {
                     None => return Ended::Failed(fail(Cause::EndedEarly, "the engine session ended")),
                     }
                 },
+            }
+        }
+    }
+
+    /// Sends what a summary kept to the engine that asked. The person may have taken an allowed call's MCP server off the
+    /// list meanwhile, so that answer is judged again. Until then it is an answer still being made.
+    fn send_kept<'h>(
+        &mut self,
+        host: &'h Host<'h>,
+        answers: &mut FuturesUnordered<BoxFuture<'h, (Arc<watch::Sender<()>>, PendingAnswer)>>,
+        length: &mut Length<'h>,
+        kept: Vec<Answer>,
+    ) where
+        'a: 'h,
+    {
+        for answer in kept {
+            match answer {
+                Answer::Verdict {
+                    hold,
+                    hard_hold,
+                    id,
+                    call,
+                    verdict: frame::Verdict::Allow,
+                    note,
+                    remote: Some(ask),
+                    open,
+                } => self.push_answer(answers, length, async move {
+                    let (verdict, note) = noted(host.ask_again(&ask).await, note);
+                    Answer::Verdict {
+                        hold,
+                        hard_hold,
+                        id,
+                        call,
+                        verdict,
+                        note,
+                        remote: Some(ask),
+                        open,
+                    }
+                }),
+                answer => self.answer(answer),
             }
         }
     }
@@ -3721,17 +3754,11 @@ impl<'a> Conversing<'a, '_> {
         length: &mut Length<'_>,
     ) -> Result<Steered, Failure> {
         if self.turn.routine || self.setup.reset_reply || super::transfer_show::review(self.turn) {
-            return Ok(Steered {
-                count: 0,
-                reopened: false,
-            });
+            return Ok(Steered::default());
         }
         let stored = steer::take(self.services, self.turn, &self.setup.timezone).await?;
         if stored.is_empty() {
-            return Ok(Steered {
-                count: 0,
-                reopened: false,
-            });
+            return Ok(Steered::default());
         }
         // A steer can turn a social turn into protected work (`ref`/`answers`/`kind`), change the
         // subject into or out of a scoped term correction, or arrive after World is disabled or a
@@ -3791,12 +3818,13 @@ impl<'a> Conversing<'a, '_> {
                     steer.steered(self.turn.conversation);
                 }
                 self.handle.hold();
-                if let Length::Covering { kept, .. } = mem::replace(length, Length::Holding) {
-                    self.flush_kept(kept);
-                }
+                let kept = match mem::replace(length, Length::Holding) {
+                    Length::Covering { kept, .. } => kept,
+                    _ => Vec::new(),
+                };
                 return Ok(Steered {
-                    count: 0,
-                    reopened: false,
+                    kept,
+                    ..Steered::default()
                 });
             }
             self.handle.ender().end(End::Reopened);
@@ -3819,6 +3847,7 @@ impl<'a> Conversing<'a, '_> {
             return Ok(Steered {
                 count,
                 reopened: true,
+                kept: Vec::new(),
             });
         }
         let count = u32::try_from(stored.len()).unwrap_or(u32::MAX);
@@ -3835,7 +3864,7 @@ impl<'a> Conversing<'a, '_> {
         }
         Ok(Steered {
             count,
-            reopened: false,
+            ..Steered::default()
         })
     }
 
