@@ -10,7 +10,7 @@ use super::{Ctx, Needs, Step, ToolErr, Tools, err, parse_args};
 use crate::outgoing::{self, OutgoingError};
 use crate::store::Transaction;
 
-const REFUSED: &str = "Nothing was changed. The person's newest message must be only the order, typed on one of their own devices as a new message and not as a reply to a message or an item, for example \"Turn notifications off\", \"Turn notifications on\", \"알림 꺼줘\" or \"알림 켜줘\". The switch covers every notification: none exists for one conversation, one report or a period of time. Tell the person this, or that they can use the switch in Settings.";
+const REFUSED: &str = "Nothing was changed. The person's newest message must be only the order, typed on one of their own devices as a new message and not as a reply to a message or an item, for example \"Turn notifications off\", \"Turn notifications on\", \"알림 꺼줘\" or \"알림 켜줘\". The switch covers every notification: none exists for one conversation, one report or a period of time. Tell the person this, or that they can use the notification switch in the app's profile menu.";
 
 const SWITCH: &str = "notifications.enabled";
 
