@@ -102,7 +102,7 @@ impl Seal {
         }
     }
 
-    /// Copies the folder to another file system. `to` appears only once it is whole.
+    /// Copies the folder to another file system. `to` appears only once it is whole, and a copy that fails leaves nothing.
     fn copy_out(&self, to: &Path) -> io::Result<()> {
         let (Some(parent), Some(name)) = (to.parent(), to.file_name()) else {
             return Err(io::Error::other(format!("{} is no folder", to.display())));
@@ -111,8 +111,20 @@ impl Seal {
         let mut partial = name.to_owned();
         partial.push(".partial");
         parent.remove(&partial)?;
-        Dir::open(&self.dir, "")?.copy_into(&parent.sub(&partial)?)?;
-        parent.rename(&partial, name)
+        let copied = parent
+            .sub(&partial)
+            .and_then(|to| Dir::open(&self.dir, "")?.copy_into(&to))
+            .and_then(|()| parent.rename(&partial, name));
+        // The disk may be full, and other runs need the room.
+        if copied.is_err()
+            && let Err(error) = parent.remove(&partial)
+        {
+            eprintln!(
+                "lina-node: could not remove the part of a copy beside {}: {error}",
+                to.display()
+            );
+        }
+        copied
     }
 
     /// The one place that starts git: isolated from prompts, hooks, replace objects, grafts and background gc, and from
