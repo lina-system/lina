@@ -1086,6 +1086,10 @@ describe.each([true, false])("what is left of each service (wide %s)", (wide) =>
     expect(list(view).querySelector(".settings-value")!.classList.contains("is-red")).toBe(row[1] === "다 씀");
   });
 
+  test("a service without an account whose models are all out is used up", async () => {
+    expect(read(await openAccounts(sourceWith({ anthropic: [[[28]]] }, [model("xai", "out_of_quota", 0, DAY)])))).toEqual([["Claude", "남은 양 72%", 72], ["Grok", "다 씀", null]]);
+  });
+
   test("a failed read of the accounts does not turn an old reading into a stop now", async () => {
     const source = sourceWith({ anthropic: [[[100, 2 * DAY]]] }, [model("anthropic", "out_of_quota", 0, 2 * DAY)], (quota) => unknownNow(quota.quota![0])), view = await openAccounts(source);
     expect(read(view)).toEqual([["Claude", before, null]]);
