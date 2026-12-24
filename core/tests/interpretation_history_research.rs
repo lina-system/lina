@@ -914,9 +914,7 @@ async fn migrate_to_the_measured_store(owner: &Client) {
         .batch_execute(
             "CREATE ROLE honcho LOGIN PASSWORD 'p';
              CREATE SCHEMA ltm AUTHORIZATION honcho; GRANT CREATE ON DATABASE lina TO honcho;
-             GRANT USAGE ON SCHEMA ltm TO lina_app;
-             CREATE TABLE memory.schema_migrations (version text PRIMARY KEY, name text NOT NULL,
-                 applied_at timestamptz NOT NULL DEFAULT now())",
+             GRANT USAGE ON SCHEMA ltm TO lina_app;",
         )
         .await
         .unwrap();
