@@ -675,15 +675,15 @@ CREATE FUNCTION talk.withhold_again(turns uuid[]) RETURNS void
     ON CONFLICT DO NOTHING;
 $$;
 
--- What earlier turns of the same conversation still withhold: their erasure failed or is on its way, or their end could not
--- be stored and they still count as open. These open turns are given what those say, so they withhold the same.
+-- What earlier turns of the same conversation still withhold though they have ended: their erasure failed or is on its way.
+-- These open turns are given what those say, so they withhold the same.
 CREATE FUNCTION talk.withhold_earlier(turns uuid[]) RETURNS void
     LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     INSERT INTO talk.withheld (turn_id, scope, reach, value)
     SELECT DISTINCT o.turn_id, w.scope, w.reach, w.value
     FROM talk.turns AS o JOIN talk.turns AS t USING (conversation_id) JOIN talk.withheld AS w ON w.turn_id = t.turn_id
     WHERE o.turn_id = ANY (turns) AND o.state IN ('queued', 'running')
-        AND t.seq < o.seq
+        AND t.seq < o.seq AND t.state NOT IN ('queued', 'running')
     ORDER BY 1, 2, 3, 4
     ON CONFLICT DO NOTHING;
 $$;

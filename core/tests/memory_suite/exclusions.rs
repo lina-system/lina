@@ -4467,23 +4467,6 @@ async fn a_forget_finds_the_quote_of_a_digest_that_lost_an_excluded_detail() {
     eq!(left, erased.replace(quote, "This item was forgotten."));
 }
 
-/// The end of a turn that withholds something could not be stored, so it still counts as open while the next one runs.
-#[tokio::test]
-async fn a_turn_after_one_whose_end_failed_keeps_nothing_of_an_exclusion_either() {
-    let b = Beside::new("exclusion_failed_end").await;
-    let done = b.exclude().await.unwrap();
-    ok!(done["not_finished"].is_null(), "{done}");
-    b.end_erased().await;
-    batch!(b.ending, "ROLLBACK");
-    ok!(b.withheld().await > 0, "the failed end took the values");
-    let later = b.ask_later().await;
-    b.begin_later(later).await;
-    b.answer_later(later).await;
-    // The next start ends the turn that was left open.
-    batch!(b.c, &b.end());
-    eq!(holders(&b.c, "QZ4471").await, Vec::<String>::new());
-}
-
 /// The end of the turn lets the next one begin and the exclusion go on at the same moment. Both note the values for it.
 #[tokio::test]
 async fn an_exclusion_and_the_opening_of_the_next_turn_both_finish() {
