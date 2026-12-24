@@ -17,16 +17,23 @@ const REASON: &str = "The kit does not authorize this operation at this destinat
     The write was blocked. An answer here cannot authorize delivery.";
 
 /// Decides a send of `size` bytes (unknown when the gate cannot count them) from `run` to the
-/// origin `host`. Unlisted destinations are refused and recorded as a `refused` decision row.
+/// origin `host`. Unlisted destinations are refused and recorded as a `refused` decision row. For a `page`, which
+/// chose the host itself, only the evidence names it.
 pub async fn decide(
     tx: &Transaction<'_>,
     agent: &AgentId,
     run: Uuid,
     host: &str,
     size: Option<u64>,
+    page: bool,
 ) -> Result<(Answer, &'static str), StoreError> {
-    let what = format!("a send from run {run} to {host}");
-    let evidence = json!({"run": run, "host": host, "size": size});
+    let mut evidence = json!({"run": run, "host": host, "size": size});
+    let what = if page {
+        evidence["page"] = json!(true);
+        format!("a send from the browser of run {run}")
+    } else {
+        format!("a send from run {run} to {host}")
+    };
     tx.execute(REFUSED, &[&agent.as_str(), &what, &REASON, &Json(evidence)])
         .await?;
     Ok((Answer::Refuse, REASON))

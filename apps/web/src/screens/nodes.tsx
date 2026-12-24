@@ -200,7 +200,7 @@ function ActionSheet({ kind, node, onClose, onRenewed }: { kind: ActionKind; nod
   return (
       <NodeForm title={[node.name, title].join(SEP)} testid="node-action-sheet" step={kind} onClose={dismiss} busy={busy} error={error} action={action}>
         {kind === "rename" ? (
-          <KoreanInput label={W.nodeName} value={text} onValue={setText} onEnter={rename} disabled={busy} autoFocus />
+          <KoreanInput label={W.nodeName} value={text} saved={node.name} onValue={setText} onEnter={rename} disabled={busy} autoFocus />
         ) : kind === "keeper" ? (
           <ul class="rows settings-sheet-list" aria-label={W.nodeKeeper}>
             {agents.map((agent) => <ChoiceRow key={agent.id} title={agent.name} chosen={agent.id === node.keeper} disabled={busy} onChoose={() => void send((s) => s.updateNode(node.name, { keeper: agent.id }), onClose)} />)}

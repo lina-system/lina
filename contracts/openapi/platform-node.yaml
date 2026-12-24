@@ -366,6 +366,11 @@ paths:
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: ask, in: path, required: true, schema: {type: string, format: uuid}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PreviewAnswer'}}}}
       responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '413': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /large-files:
+    get:
+      operationId: nodeLargeFileThreshold
+      description: The large-file threshold this core was installed with. The node reads it at each try to hand in a file, since a restarted core can have another one. A core from before this route answers 404 and takes 8388608.
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/LargeFileThreshold'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}}
   /large-files/{sha256}:
     get:
       operationId: nodeLargeFile
@@ -730,6 +735,7 @@ components:
       properties:
         host: {type: string, description: 'The destination origin: scheme, host and port, such as https://api.example.com:443.'}
         size: {type: integer, minimum: 0, nullable: true, description: 'The bytes of the request body; null when the gate cannot count them before sending.'}
+        page: {type: boolean, default: false, description: 'A page of the run''s browser sends, not the run''s own work (lina#1206). The core then opens at most one question under a claim, and its text names no host. A core that does not read the field refuses the send all the same.'}
     SendAnswer:
       type: object
       required: [answer, reason]
@@ -998,6 +1004,7 @@ components:
     PreviewAsk: {type: object, required: [ask, method, path, headers, body], properties: {ask: {type: string, format: uuid}, method: {type: string, enum: [GET, HEAD, POST, PUT, PATCH, DELETE]}, path: {type: string}, headers: {$ref: '#/components/schemas/PreviewHeaders'}, body: {type: string, format: byte}}}
     PreviewAnswer: {type: object, required: [status, headers, body], properties: {status: {type: integer, minimum: 200, maximum: 599}, headers: {$ref: '#/components/schemas/PreviewHeaders'}, body: {type: string, format: byte}}}
     PreviewHeaders: {type: array, items: {type: array, minItems: 2, maxItems: 2, items: {type: string}}}
+    LargeFileThreshold: {type: object, required: [pointer_threshold], properties: {pointer_threshold: {type: integer, format: int64, minimum: 1048576, maximum: 14680064, description: 'Bytes. A file of this size or less goes to PUT /runs/{run}/artifacts/{name}, and a larger one to POST /runs/{run}/large-artifacts/{name}.'}}}
     LargeFile: {type: object, required: [sha256, size], properties: {sha256: {type: string}, size: {type: integer, minimum: 0}}}
     Upload: {type: object, required: [url, headers, expires_at], properties: {url: {type: string, description: 'PUT the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store takes the file. Send no node token to either.'}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
     Download: {type: object, required: [url, expires_at], properties: {url: {type: string, description: 'GET the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store holds the file. Send no node token to either.'}, expires_at: {type: integer}}}

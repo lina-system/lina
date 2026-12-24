@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { Settings, SettingsAuditLine, SettingsWritten } from "../../client/src/api/client";
+import { SettingsEdits } from "./ui/settings-edits";
 import { App } from "./app";
 import { HttpSource } from "../../client/src/data/http-source";
 import type { WriteResult } from "../../client/src/data/source";
@@ -8,7 +9,7 @@ import { Store } from "../../client/src/data/store";
 import { SyntheticSource, type SettingsScript } from "./data/synthetic-source";
 import { changesLine, parseModel, WORK_KINDS, workKinds } from "../../client/src/model/settings";
 import { currentSettings, modelsView, revisionOf } from "./data/synthetic-settings";
-import { setWide, typeText } from "./test/helpers";
+import { openGate, setWide, typeText } from "./test/helpers";
 import { KIND_TITLE, W } from "../../client/src/words";
 
 const makeSrc = (settings: SettingsScript | null = null) => new SyntheticSource({ now: Math.floor(Date.now() / 1000), settings });
@@ -521,4 +522,30 @@ test.each([
   await waitFor(() => expect(row.textContent).toContain(label));
   expect(within(row).getByText(W.signIn).hasAttribute("disabled")).toBe(false);
   if (!checked) expect(row.textContent).not.toContain(W.loggedIn);
+});
+
+test("a settings change still queued is dropped when someone else may sign in", async () => {
+  const source = new SyntheticSource(), store = new Store(source), gate = openGate(), patch = source.patchSettings.bind(source);
+  await store.refresh();
+  const sent = vi.spyOn(source, "patchSettings").mockImplementation(async (...args) => { await gate.promise; return patch(...args); });
+  const edits = new SettingsEdits(store, { note() {} }, () => {});
+  edits.change("first", {});
+  edits.change("second", {});
+  await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+  edits.forget();
+  gate.open();
+  await edits["sending"];
+  expect(sent).toHaveBeenCalledTimes(1);
+});
+
+test("a settings change that lost to another save is not offered once someone else may sign in", async () => {
+  const source = new SyntheticSource(), store = new Store(source);
+  await store.refresh();
+  const edits = new SettingsEdits(store, { note() {} }, () => {});
+  await source.patchSettings({ worker: { default_runner: "codex" } }, revisionOf(source.scene.settings).id);
+  edits.change("bell", { notifications: { enabled: false } });
+  await edits["sending"];
+  expect(edits.held?.mine).toHaveLength(1);
+  edits.forget();
+  expect(edits.held).toBeNull();
 });

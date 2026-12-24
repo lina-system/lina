@@ -15,7 +15,7 @@ public struct MessagesStoreConfig: Sendable {
 }
 
 /// Reads the Mac's Messages database (`chat.db` with `-wal`/`-shm`) from a read-only copy.
-/// Supports iMessage, RCS, and SMS; an SMS room is handed in only when the person has written in it.
+/// Supports iMessage, RCS, and SMS, and hands in every room, also one the person never wrote in.
 public enum MessagesReader {
     /// Apple CoreData reference epoch: 2001-01-01T00:00:00Z.
     private static let appleEpochUnixOffset: TimeInterval = 978_307_200
@@ -60,16 +60,6 @@ public enum MessagesReader {
                 LEFT JOIN handle AS h ON h.ROWID = m.handle_id
                 WHERE m.ROWID > ?1
                   AND lower(coalesce(c.service_name, m.service, '')) IN ('imessage', 'rcs', 'sms')
-                  AND (
-                      lower(coalesce(c.service_name, m.service, '')) != 'sms'
-                      OR EXISTS (
-                          SELECT 1
-                          FROM chat_message_join AS cmj2
-                          JOIN message AS m2 ON m2.ROWID = cmj2.message_id
-                          WHERE cmj2.chat_id = c.ROWID
-                            AND m2.is_from_me = 1
-                      )
-                  )
                 ORDER BY m.ROWID ASC
                 """
 
