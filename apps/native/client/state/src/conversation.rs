@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! The open conversation: the newest messages, and older pages in front of them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +10,12 @@ use crate::{AgentId, Change, ItemId, LoadStatus, Message, MessageId, PartialRepl
 
 /// How many of the newest messages are kept for the next start.
 const SAVED_MESSAGES: usize = 100;
+
+/// How many messages a page holds, and how many new ones a read has room for beside the ones held.
+const PAGE: usize = 50;
+
+/// The most messages the core gives in one page (`contracts/openapi/talk.yaml`).
+const LARGEST_PAGE: usize = 500;
 
 /// Which conversation. An agent's chat and each of its goals are separate conversations.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -133,7 +139,7 @@ impl Conversation {
 
     /// Whether older messages are being read.
     pub fn is_loading_older(&self) -> bool {
-        self.older.is_reading()
+        self.older.is_wanted()
     }
 
     /// How the last read of the newest messages went.
@@ -145,6 +151,18 @@ impl Conversation {
         self.next_before.as_ref()
     }
 
+    /// How many of the newest messages to read. The core does not say which message changed or was forgotten, so the
+    /// page covers every message held.
+    pub(crate) fn latest_limit(&self) -> usize {
+        let held = if self.replace { 0 } else { self.messages.len() };
+        (held + PAGE).min(LARGEST_PAGE)
+    }
+
+    /// How many messages to read before the first one held.
+    pub(crate) fn older_limit() -> usize {
+        PAGE
+    }
+
     /// Everything is read again. The messages stay visible until the new page is here.
     pub(crate) fn resync(&mut self) {
         self.replace = true;
@@ -152,20 +170,21 @@ impl Conversation {
         self.older = Freshness::fresh();
     }
 
-    /// Takes the newest page. Older pages stay in front of it where the two meet.
+    /// Takes the newest page. A message held that is not in it was forgotten, or is too far back to be read again with
+    /// the rest, and goes. What the page has before the first one held stays out until it is asked for.
     pub(crate) fn commit_latest(&mut self, page: TalkPage) -> Vec<Change> {
-        let meets = page
-            .messages
-            .first()
-            .filter(|_| !self.replace && page.next_before.is_some())
-            .and_then(|first| self.messages.iter().position(|held| held.id == first.id));
         let before = std::mem::take(&mut self.messages);
-        let (mut messages, next_before) = match meets {
-            Some(at) if at > 0 => (before.get(..at).unwrap_or_default().to_vec(), self.next_before.take()),
-            Some(_) | None => (Vec::new(), page.next_before),
-        };
-        messages.extend(page.messages);
-        if next_before != self.next_before && meets.is_none() {
+        let (mut messages, mut next_before) = (page.messages, page.next_before);
+        if !self.replace && self.next_before.is_some() {
+            let held: HashSet<_> = before.iter().map(|m| &m.id).collect();
+            if let Some(at) = messages.iter().position(|m| held.contains(&m.id)).filter(|at| *at > 0) {
+                messages.drain(..at);
+                next_before = messages.first().map(|first| first.id.clone());
+            }
+        }
+        // An older page that is due is read from the first message held now, if there is anything before it.
+        let same_start = before.first().map(|m| &m.id) == messages.first().map(|m| &m.id);
+        if next_before.is_none() || !(same_start || self.older.is_wanted()) {
             self.older = Freshness::fresh();
         }
 

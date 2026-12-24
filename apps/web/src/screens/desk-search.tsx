@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { DeskSearch as Found } from "../../../client/src/data/source";
 import { KoreanInput } from "../korean-input";
 import { href, linkClick } from "../router";
+import { SearchIcon } from "../ui/icons";
 import { NoMatch } from "../ui/no-match";
 import { useApp } from "../ui/parts";
 import { FILE_WORDS, SEP, W } from "../../../client/src/words";
@@ -14,12 +15,15 @@ type Search =
   | { readonly kind: "searching" }
   | { readonly kind: "hits"; readonly hits: readonly Hit[] }
   | { readonly kind: "none" }
-  | { readonly kind: "failed" };
+  | { readonly kind: "failed"; readonly offline: boolean };
 
 const IDLE: Search = { kind: "idle" };
+/** The keys that open the search over everything (SearchLayer), shown in the empty field. */
+const KEYS = /Mac|iP/.test(navigator.platform) ? "⌘K" : "Ctrl K";
 
-export function DeskSearch({ children }: { children?: ComponentChildren }) {
-  const { store } = useApp(), [text, setText] = useState(""), [search, setSearch] = useState<Search>(IDLE);
+/** `folded` puts the field away until it is asked for; one that holds text or a result stays. */
+export function DeskSearch({ children, folded = false, focused = false }: { children?: ComponentChildren; folded?: boolean; focused?: boolean }) {
+  const { store, wide } = useApp(), [text, setText] = useState(""), [search, setSearch] = useState<Search>(IDLE);
   const running = useRef<AbortController | null>(null);
   const stop = () => { running.current?.abort(); running.current = null; };
   useEffect(() => stop, []);
@@ -41,16 +45,17 @@ export function DeskSearch({ children }: { children?: ComponentChildren }) {
     if (abort.signal.aborted) return;
     running.current = null;
     if (result.kind === "failed" && result.denied) store.credentialRefused();
-    if (result.kind !== "data") return setSearch({ kind: "failed" });
+    if (result.kind !== "data") return setSearch({ kind: "failed", offline: result.kind === "failed" && result.offline });
     const { hits } = result.data;
     setSearch(hits.length ? { kind: "hits", hits } : { kind: "none" });
   };
 
   return (
     <section class="desk-search" data-testid="desk-search" data-search>
-      <form class="desk-search-form" role="search" onSubmit={(event) => void submit(event)}>
-        <KoreanInput label={FILE_WORDS.search} value={text} onValue={edit} onEscape={clear} inline />
-        <button type="submit" class="settings-save" disabled={!text.trim()}>{W.search}</button>
+      <form class="desk-search-form" role="search" hidden={folded && !text && search.kind === "idle"} onSubmit={(event) => void submit(event)}>
+        <KoreanInput label={FILE_WORDS.search} value={text} onValue={edit} onEscape={clear} autoFocus={focused} inline />
+        {wide && !focused && !text && <span class="desk-search-keys" aria-hidden="true"><kbd>{KEYS}</kbd></span>}
+        <button type="submit" class={wide ? "desk-search-go" : "settings-save"} aria-label={wide ? W.search : undefined} disabled={!text.trim()}>{wide ? <SearchIcon /> : W.search}</button>
         {text || search.kind !== "idle" ? <button type="button" class="text-button is-plain" onClick={clear}>{W.cancel}</button> : null}
         {children}
       </form>
@@ -64,7 +69,7 @@ function Results({ search, brain, onClear }: { search: Search; brain: string | n
     case "idle": return null;
     case "searching": return <p class="empty" role="status" aria-busy="true">{W.loading}</p>;
     case "none": return <NoMatch onClear={onClear} />;
-    case "failed": return <p class="empty" role="status">{W.readFailed()}</p>;
+    case "failed": return <p class="empty" role="status">{search.offline ? W.offline : W.readFailed()}</p>;
     case "hits":
       return (
         <ul class="rows desk-search-list" aria-label={FILE_WORDS.search} data-testid="desk-search-hits">

@@ -178,15 +178,15 @@ export class HttpSource implements Source {
       if (!response.ok) return { ok: false, status: response.status };
       const etag = response.headers.get("ETag") ?? undefined;
       if ((response.headers.get("Content-Type") ?? "").startsWith("application/vnd.lina.large-file+json")) {
-        const { size, url, expires_at } = await response.json();
+        const { size, url, expires_at } = (await response.json()) ?? {};
         const served = Date.parse(response.headers.get("Date") ?? "");
         if (typeof expires_at === "number" && expires_at * 1000 <= served) return { ok: false, status: 410 };
-        if (typeof size !== "number") return { ok: false, status: 0 };
+        if (typeof size !== "number") return { ok: false, status: response.status };
         return { ok: true, kind: "large", size, etag, url: typeof url === "string" && url.trim() ? url : null };
       }
       const blob = await response.blob(), size = pointerSize(new Uint8Array(await blob.slice(0, 129).arrayBuffer()));
       return size === null ? { ok: true, kind: "bytes", size: blob.size, blob, etag } : { ok: true, kind: "large", size, url: null, etag };
-    } catch { return { ok: false, status: 0 }; }
+    } catch (error) { return { ok: false, status: error instanceof SyntaxError ? 200 : 0 }; }
   }
 
   pushKey = () => this.get<PushKey>(PUSH_KEY_PATH, undefined, false);

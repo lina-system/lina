@@ -48,6 +48,7 @@ struct Records {
     agents: Vec<Value>,
     items: Vec<Value>,
     talk: HashMap<String, Vec<Value>>,
+    fail_reads: bool,
     refuse_sends: bool,
     lose_answers: bool,
     route_sends: bool,
@@ -154,6 +155,18 @@ impl FakeCore {
         });
     }
 
+    /// Forgets a reply: it leaves the history, and the event is the one a new message has
+    /// (`storage/postgres/migrations/0360_talk_queued_edits.sql`).
+    pub fn forget(&self, conversation: &str, id: &str) {
+        self.commit(|records| {
+            let held = records.talk.get_mut(conversation).unwrap();
+            let before = held.len();
+            held.retain(|message| message["id"] != id);
+            assert_eq!(held.len() + 1, before, "{id} was there");
+            records.event("talk", "message", conversation);
+        });
+    }
+
     pub fn add_agent(&self, id: &str) {
         self.commit(|records| {
             records.agents.push(agent(id));
@@ -212,6 +225,11 @@ impl FakeCore {
         let mut reached = self.core.sends.subscribe();
         let reached = timeout(LIMIT, reached.wait_for(|reached| *reached >= sends)).await;
         reached.expect("the message reaches the core").unwrap();
+    }
+
+    /// While set, every read is refused with 503. The events socket goes on.
+    pub fn fail_reads(&self, fail: bool) {
+        self.core.records().fail_reads = fail;
     }
 
     /// While set, no read is answered. The events socket goes on.
@@ -343,6 +361,9 @@ async fn gate(
         if request.method() == Method::GET && request.uri().path() != "/events" {
             let mut held = core.reads_held.subscribe();
             held.wait_for(|held| !held).await.unwrap();
+            if core.records().fail_reads {
+                return refusal(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+            }
         }
         next.run(request).await
     } else {
