@@ -17,6 +17,7 @@ function keepSafeLinks(root: ParentNode) {
 const keepChart = (chart: ECharts) => {
   const node = chart.getDom();
   if (node.isConnected && node.closest(".desk-slides")) chart.dispose = () => {};
+  else if (node.classList.contains("chart-node")) queueMicrotask(() => chart.dispose());
 };
 
 const RENDER: Readonly<Record<Office, (bytes: ArrayBuffer, holder: HTMLElement) => Promise<(() => void) | void>>> = {
@@ -40,8 +41,9 @@ const RENDER: Readonly<Record<Office, (bytes: ArrayBuffer, holder: HTMLElement) 
       for (const node of holder.querySelectorAll<HTMLElement>(".chart-node")) {
         const chart = getInstanceByDom(node);
         if (chart) { Reflect.deleteProperty(chart, "dispose"); chart.dispose(); }
+        node.remove();
       }
-      // Charts of a deck closed while it was drawn are on no page; this ends them.
+      // Also ends charts that other closed decks left behind.
       slides.destroy();
     };
   },
