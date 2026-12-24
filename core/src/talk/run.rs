@@ -2285,7 +2285,7 @@ pub(super) async fn scrub_racy_tool_result(
 ) -> Result<(), Failure> {
     turn.scoped(store, async |tx| {
         // A forget holds this lock from before its first message row to its end, so neither ever waits for the other
-        // half way. The events lock would not do: a forget locks the rows of a pass before it takes that one.
+        // half way. The events lock would not do: a forget locks the messages it names before it takes that one.
         tx.execute(crate::memory::forget::LOCK, &[]).await?;
         scrub_racy_tool_result_in_tx(
             tx,
