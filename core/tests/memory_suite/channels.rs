@@ -399,6 +399,9 @@ async fn the_core_names_the_left_out_rooms_among_those_asked_in_the_form_given()
     eq! { ask("messages", &ALL_ROOMS).await, left };
     eq! { ask("messages", &[KEPT_ROOM, UNKNOWN_ROOM]).await, json!({"rooms": []}) };
     eq! { ask("kakao", &ALL_ROOMS).await, json!({"rooms": []}) };
+    // The store drops a NUL and keeps no empty id.
+    let with_nul = format!("{MASKED_ROOM}\0");
+    eq! { ask("messages", &["", &with_nul]).await, json!({"rooms": [with_nul]}) };
     let mut most = vec![UNKNOWN_ROOM; 499];
     most.push(MASKED_ROOM);
     eq! { ask("messages", &most).await, json!({"rooms": [MASKED_ROOM]}) };
@@ -482,7 +485,10 @@ async fn a_question_about_left_out_rooms_leaves_no_room_id_in_the_log_or_a_row()
     assert!(!text.contains("iMessage"), "{text}");
 
     let log = core.stop_reading().join("\n");
-    assert!(log.contains("looking up left-out rooms"), "{log}");
+    assert!(
+        log.contains("left_out does not exist"),
+        "the log gives no cause: {log}"
+    );
     assert!(
         !log.contains("sk-planning") && !log.contains("stranger@"),
         "{log}"

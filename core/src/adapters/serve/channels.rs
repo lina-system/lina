@@ -1,5 +1,6 @@
 //! Owner read progress and helper channel intake.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -16,7 +17,8 @@ use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, query};
 use crate::memory::keep::{self, KeepError, channels::ExportLine};
 use crate::memory::people::{self, PeopleError};
-use crate::memory::readers::{self, ReaderState};
+use crate::memory::readers::ReaderState;
+use crate::permissions::redact;
 
 /// The most rooms one question may name. The API's body limit holds as well.
 const MAX_ASKED_ROOMS: usize = 500;
@@ -84,22 +86,14 @@ async fn which_left_out(
         return Err(bad(format!("rooms must name 1 to {MAX_ASKED_ROOMS} rooms")));
     }
     let client = app.owner_store.client().await.map_err(Refusal::store)?;
-    let mut rooms = Vec::new();
-    for room in asked.rooms {
-        if readers::left_out(&client, &asked.channel, None, &room)
-            .await
-            .map_err(|error| {
-                eprintln!("lina-core: looking up left-out rooms: {error}");
-                Refusal::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    crate::store::STORE_FAILED,
-                )
-            })?
-        {
-            rooms.push(room);
-        }
-    }
+    let left_out: HashSet<String> = keep::channels::left_out_rooms(&client, &asked.channel)
+        .await
+        .map_err(|error| Refusal::store(error.into()))?
+        .into_iter()
+        .map(|(_, room)| room)
+        .collect();
+    let mut rooms = asked.rooms;
+    rooms.retain(|room| left_out.contains(&redact::stored(room)));
     Ok((
         [("cache-control", "no-store")],
         Json(json!({"rooms": rooms})),

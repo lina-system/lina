@@ -206,8 +206,7 @@ fn store_error(error: tokio_postgres::Error) -> ReadError {
 
 /// Whether `room` is left out now. A reader asks right before each call that returns content, because a pass can last
 /// longer than the owner's decision. An error ends the pass, so an unknown answer fetches nothing.
-/// Mail is matched by its account too: without `mail_account` no mail room is ever found.
-pub(crate) async fn left_out(
+async fn left_out(
     client: &Client,
     channel: &str,
     mail_account: Option<&str>,
