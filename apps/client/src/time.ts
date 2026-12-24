@@ -31,10 +31,12 @@ export function clock(epochSeconds: number): string {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
-export function dateClock(epochSeconds: number): string {
+export function dateLabel(epochSeconds: number): string {
   const date = new Date(epochSeconds * 1000);
-  return T.dayClock(T.monthDay(date.getMonth() + 1, date.getDate()), clock(epochSeconds));
+  return T.monthDay(date.getMonth() + 1, date.getDate());
 }
+
+export const dateClock = (epochSeconds: number): string => T.dayClock(dateLabel(epochSeconds), clock(epochSeconds));
 
 export function clockAt(epochSeconds: number, now: number): string {
   const key = (seconds: number) => new Date(seconds * 1000).toDateString();

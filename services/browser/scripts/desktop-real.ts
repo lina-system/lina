@@ -2,11 +2,13 @@
 // `--desktop-apps <apps dir>`, serves a small control server, and runs the five real-app desktop tasks through the
 // host's HTTP API, one run per task. Every check reads the state files of the apps, never what the host says.
 // After each release it proves that no process of the desktop remains and that its private folder is gone.
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
+import { startGate } from "../../../tests/browser/src/gate.ts";
+import { listening } from "../../../tests/browser/src/targets/fresh-host.ts";
 import type { AccessibleNode } from "../src/desktop.ts";
 import { leftovers } from "./desktop-leftovers.ts";
 import { type Driver, person, settle, tasks } from "./desktop-tasks.ts";
@@ -14,19 +16,6 @@ import { type Driver, person, settle, tasks } from "./desktop-tasks.ts";
 const [appsDir, ...only] = process.argv.slice(2);
 if (!appsDir) throw new Error("usage: desktop-real.ts <apps dir> [task id...]");
 const root = path.join(import.meta.dirname, "..");
-
-const daemon: ChildProcess = spawn("node", ["src/main.ts", "--port", "0", "--desktop-apps", path.resolve(appsDir)], { cwd: root, stdio: ["ignore", "pipe", "inherit"] });
-const stopped = new Promise<void>((resolve) => daemon.once("exit", () => resolve()));
-const hostUrl = await (async () => {
-  let seen = "";
-  for await (const chunk of daemon.stdout!) {
-    seen += chunk;
-    const m = /listening on (http:\/\/\S+)/.exec(seen);
-    if (m) return m[1]!;
-  }
-  throw new Error("the browser host exited before it listened");
-})();
-daemon.stdout!.resume();
 
 interface Current {
   runDir: string;
@@ -69,6 +58,15 @@ const control = http.createServer((req, res) => {
 });
 await new Promise<void>((resolve) => control.listen(0, "127.0.0.1", resolve));
 const controlPort = (control.address() as { port: number }).port;
+
+const gate = await startGate([`http://127.0.0.1:${controlPort}`]);
+const daemon = spawn("node", ["src/main.ts", "--port", "0", "--desktop-apps", path.resolve(appsDir)], {
+  cwd: root,
+  stdio: ["ignore", "pipe", "inherit"],
+  env: { ...process.env, HTTP_PROXY: gate.url },
+});
+const stopped = new Promise<void>((resolve) => daemon.once("exit", () => resolve()));
+const hostUrl = await listening(daemon);
 
 const start = (id: string, runDir: string, desktopApps?: string[]) => ({
   id,

@@ -3,9 +3,10 @@ import { createElement } from "preact";
 import { expect, vi } from "vitest";
 import type { AgentTalkEvent, GoalItem, Run, TaskItem, TodoItem } from "../../../client/src/api/client";
 import { App } from "../app";
-import type { AppLabel } from "../../../client/src/data/http-source";
+import { type AppLabel, HttpSource } from "../../../client/src/data/http-source";
 import type { Source } from "../../../client/src/data/source";
 import { Store } from "../../../client/src/data/store";
+import { TOKEN_KEY } from "../../../client/src/data/token";
 import { SyntheticSource } from "../data/synthetic-source";
 import type { PushHost } from "../push";
 import { GOAL_TAB_WORD } from "../../../client/src/words";
@@ -16,12 +17,12 @@ export function setWide(wide = true): void {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: wide, media: query, addEventListener() {}, removeEventListener() {} }));
 }
 
-export async function openApp<S extends Source = SyntheticSource>(hash = "#/", options: { wide?: boolean; source?: S; waitDetail?: boolean; label?: AppLabel | null; pushHost?: PushHost } = {}) {
+export async function openApp<S extends Source = SyntheticSource>(hash = "#/", options: { wide?: boolean; source?: S; waitDetail?: boolean; label?: AppLabel | null; pushHost?: PushHost; restart?: () => void } = {}) {
   setWide(options.wide ?? true);
   window.history.replaceState(null, "", `/app/${hash}`);
   const source = (options.source ?? new SyntheticSource({ now: Math.floor(Date.now() / 1000) })) as S;
   const store = new Store(source);
-  const view = render(createElement(App, { store, label: options.label, pushHost: options.pushHost }));
+  const view = render(createElement(App, { store, label: options.label, pushHost: options.pushHost, restart: options.restart }));
   await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
   if (options.waitDetail ?? /^#\/(goals|items|cards)\//.test(hash)) {
     await waitFor(() => expect(view.container.querySelector("article.detail")).not.toBeNull());
@@ -119,4 +120,17 @@ export function makeTodo(fields: Partial<Omit<TodoItem, "todo">> & { todo?: Part
     ...rest,
     todo: { answer: null, answered_by: null, answer_source: null, judgement: false, material: "", note: null, opened_by: "agent", options: [], reason: "", shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, ...todo },
   };
+}
+
+// The app signs in with a token, which only the real source takes; what it reads comes from the synthetic scene.
+// Methods in `real` go out through the app's own requests, to `request`.
+export function signedIn(core: SyntheticSource, real: readonly string[] = [], request: typeof fetch = async () => new Response(null, { status: 404 })): HttpSource {
+  localStorage.setItem(TOKEN_KEY, "token-a");
+  const source = new HttpSource("web", { fetch: request });
+  for (let at: object = core; at !== Object.prototype; at = Object.getPrototypeOf(at)) {
+    for (const [key, { value }] of Object.entries(Object.getOwnPropertyDescriptors(at))) {
+      if (typeof value === "function" && key !== "constructor" && !real.includes(key)) Object.defineProperty(source, key, { configurable: true, writable: true, value: (...args: unknown[]) => (core as unknown as Record<string, (...each: unknown[]) => unknown>)[key](...args) });
+    }
+  }
+  return source;
 }
