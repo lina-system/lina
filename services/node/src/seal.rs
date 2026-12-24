@@ -430,6 +430,24 @@ mod tests {
         assert_eq!(fs::read(seal.git_dir().join("packed-refs")).unwrap(), kept);
     }
 
+    #[test]
+    fn a_copied_index_keeps_its_time() {
+        let temp = TempDir::new("seal-index-time");
+        let work = temp.path().join("work");
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let names = ["index", "sharedindex.a"];
+        for name in names {
+            write(&work.join(".git").join(name), "entries");
+            File::options().write(true).open(work.join(".git").join(name)).unwrap().set_modified(then).unwrap();
+        }
+        let seal = Seal::create(&work).unwrap();
+        seal.take(&checkout_git(&work).unwrap().unwrap()).unwrap();
+        for name in names {
+            let copied = fs::metadata(seal.git_dir().join(name)).unwrap().modified().unwrap();
+            assert_eq!(copied, then, "{name} has a new time");
+        }
+    }
+
     fn sha_of(work: &Path) -> Option<String> {
         ["HEAD", "refs/heads/main", "refs/heads/packed"].iter().find_map(|name| sha(&work.join(".git"), name))
     }
