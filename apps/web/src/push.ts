@@ -1,5 +1,7 @@
 import type { PushSubscriptionRequest, SeenRequest } from "../../client/src/api/client";
+import { HttpSource } from "../../client/src/data/http-source";
 import type { Source } from "../../client/src/data/source";
+import { readToken } from "../../client/src/data/token";
 import { isStandalone } from "./standalone";
 import { W } from "../../client/src/words";
 
@@ -44,15 +46,27 @@ export function subscriptionBody(subscription: PushSubscriptionLike): PushSubscr
   return !json.endpoint || !p256dh || !auth ? null : { endpoint: json.endpoint, expirationTime: json.expirationTime ?? null, keys: { p256dh, auth } };
 }
 
+/** The windows of a browser share its subscription and its icon: a page may change them for its own sign-in, or when nobody is signed in. */
+const mayChange = (source: Source) => !(source instanceof HttpSource) || source.current || readToken() === null;
+
 export type PushState = "loading" | "unknown" | "off" | "home" | "unsupported" | "blocked" | "ready" | "on";
 
 export class Push {
   state: PushState = "loading"; busy = false; error: string | null = null;
   private key: string | null = null; private subscription: PushSubscriptionLike | null = null;
+  private signOuts = 0;
   constructor(private readonly source: Source, private readonly host: PushHost, private readonly onChange: () => void) {}
   private set(state: PushState, error: string | null = null): void { this.state = state; this.error = error; this.busy = false; this.onChange(); }
 
+  /** The device was forgotten: it gets no more notifications. The next sign-in reads the state again. */
+  signedOut(): void {
+    this.signOuts += 1; this.subscription = null; this.set("unknown");
+    void this.host.manager().then((manager) => manager?.getSubscription()).then(async (held) => { if (held && readToken() === null) await held.unsubscribe(); })
+      .catch((error: unknown) => console.warn("push: the subscription of the forgotten device was not ended", error));
+  }
+
   async start(): Promise<void> {
+    const signOuts = this.signOuts;
     if (this.host.ios && !this.host.standalone()) return this.set("home");
     const key = await this.source.pushKey();
     if (key.kind === "missing") return this.set("off");
@@ -65,6 +79,7 @@ export class Push {
     const current = permission === "granted" ? await manager.getSubscription() : null, body = current ? subscriptionBody(current) : null;
     if (!current || !body) return this.set("ready");
     const saved = await this.source.savePushSubscription(body);
+    if (signOuts !== this.signOuts) return;
     if (!saved.ok && saved.status === 503) return this.set("off");
     this.subscription = current;
     this.set("on");
@@ -72,6 +87,7 @@ export class Push {
 
   async turnOn(): Promise<void> {
     if (this.busy || this.state !== "ready" || !this.key) return;
+    const signOuts = this.signOuts;
     this.set("ready"); this.busy = true; this.onChange();
     let permission = this.host.permission();
     if (permission === "default") permission = await this.host.requestPermission();
@@ -83,17 +99,21 @@ export class Push {
     try { subscription = await manager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlBytes(this.key) }); }
     catch (error) { console.warn("push: subscribe failed", error); return this.set("ready", W.pushOnFailed); }
     const body = subscriptionBody(subscription), saved = body ? await this.source.savePushSubscription(body) : null;
-    if (!saved?.ok) { await subscription.unsubscribe(); return saved?.status === 503 ? this.set("off") : this.set("ready", W.pushOnFailed); }
-    this.subscription = subscription; this.set("on");
+    if (saved?.ok && signOuts === this.signOuts) { this.subscription = subscription; return this.set("on"); }
+    if (mayChange(this.source)) await subscription.unsubscribe();
+    if (signOuts !== this.signOuts) return;
+    if (saved && !saved.ok && saved.status === 503) this.set("off"); else this.set("ready", W.pushOnFailed);
   }
 
   async turnOff(): Promise<void> {
     const subscription = this.subscription;
     if (this.busy || this.state !== "on" || !subscription) return;
+    const signOuts = this.signOuts;
     this.busy = true; this.error = null; this.onChange();
     const removed = await this.source.removePushSubscription({ endpoint: subscription.endpoint });
+    if (signOuts !== this.signOuts) return;
     if (!removed.ok) return this.set("on", W.pushOffFailed);
-    await subscription.unsubscribe();
+    if (mayChange(this.source)) await subscription.unsubscribe();
     this.subscription = null; this.set("ready");
   }
 }
@@ -110,8 +130,11 @@ export class Outgoing {
     return this.refresh();
   }
 
-  /** Signed out: no number, whatever a read still under way answers. */
-  clear(): void { this.clears += 1; this.stale = false; this.host.badge?.(0); }
+  /** The windows of a device share its icon, so one whose token is gone or replaced has no number to show there. */
+  private signedIn = () => !(this.source instanceof HttpSource) || this.source.current;
+
+  /** Signed out: no number, whatever a read still under way answers. The number of a sign-in stored since stays. */
+  clear(): void { this.clears += 1; this.stale = false; if (mayChange(this.source)) this.host.badge?.(0); }
 
   /** One read at a time: a change during a read is read once more after it, so the last number shown is the newest. */
   private async refresh(): Promise<void> {
@@ -122,7 +145,7 @@ export class Outgoing {
     while (this.stale) {
       this.stale = false;
       const clears = this.clears, read = await this.source.outgoingBadge();
-      if (read.kind === "data" && clears === this.clears) this.host.badge(read.data.count);
+      if (read.kind === "data" && clears === this.clears && this.signedIn()) this.host.badge(read.data.count);
     }
     this.reading = false;
   }

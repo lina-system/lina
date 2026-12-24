@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import { talkPath, type CoreReportSummary } from "../../client/src/api/client";
+import { type AgentTalkHistory, type CoreReportSummary, routePath, talkPath } from "../../client/src/api/client";
+import { SyntheticSource } from "../src/data/synthetic-source";
 import { drawnContrast, gotoSynthetic, LIST_ROUTES, serveCore, settledAnimations } from "./helpers";
 import { longTalk } from "./long-talk";
 
@@ -859,6 +860,53 @@ test.describe("reading up while the thread changes size (lina#745)", () => {
       expect(after.sized, JSON.stringify(after)).toBeLessThanOrEqual(30);
       expect(after.top, JSON.stringify(after)).toBeLessThanOrEqual(30);
       await expect(page.getByTestId("talk-jump")).toBeVisible();
+    });
+  }
+});
+
+test.describe("lists that arrive after the chat is drawn (lina#2665)", () => {
+  test.use({ serviceWorkers: "block" });
+  for (const size of [SIZES[0], SIZES[1], SIZES[2]]) for (const up of [false, true]) {
+    test(`${size.name}: a chat ${up ? "read further up stays where the person reads" : "at its end stays there"} when the lists arrive and a card docks`, async ({ page }) => {
+      const layout = new SyntheticSource({ layout: true }), history = await layout.agentTalkHistory("ag-1");
+      if (history.kind !== "data") throw new Error("no history");
+      const lists = new Map<string, unknown>();
+      for (const [name, id] of LIST_ROUTES) { const read = await layout.read(name, id); if (read.kind === "data") lists.set(routePath(name, id), read.data); }
+      let arrive = () => {};
+      const arrived = new Promise<void>((done) => { arrive = done; });
+      await serveCore(page, {
+        talk: history.data as AgentTalkHistory,
+        mutate: (_source, bodies) => { for (const [path, body] of lists) bodies.set(path, body); },
+        onApi: async (_route, url) => { if (lists.has(`${url.pathname}${url.search}`)) await arrived; return false; },
+      });
+      await page.setViewportSize(size.viewport);
+      await page.goto(`/app/#/talk/ag-1${size.viewport.width >= 1280 ? "/me" : ""}`);
+      const scroller = page.locator(size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns"), docked = page.locator(".item-card.is-docked");
+      const fromEnd = () => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
+      await expect(page.getByTestId("talk-mine").last()).toBeAttached();
+      await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+      await expect(docked).toHaveCount(0);
+      // Halfway up, so that there is thread above the place as well as below it. The message at the window's top edge is the
+      // one that stays: a card further down is drawn empty until its item is read, and moves what follows it.
+      const key = up ? await scroller.evaluate((el) => {
+        el.scrollTo({ top: Math.round((el.scrollHeight - el.clientHeight) / 2), behavior: "instant" });
+        const edge = el.getBoundingClientRect().top;
+        return [...el.querySelectorAll(".talk-group")].find((group) => group.getBoundingClientRect().bottom > edge + 1)!.getAttribute("data-thread-key")!;
+      }) : "";
+      const top = () => scroller.evaluate((el, key) => el.querySelector(`[data-thread-key="${key}"]`)!.getBoundingClientRect().top - el.getBoundingClientRect().top, key);
+      if (up) await expect(page.getByTestId("talk-jump")).toBeVisible();
+      const before = up ? await top() : 0;
+      arrive();
+      await expect(docked).toBeVisible();
+      await expect(page.getByTestId("talk-waiting")).toBeVisible();
+      await settledAnimations(page);
+      if (up) {
+        await expect.poll(async () => Math.abs((await top()) - before)).toBeLessThanOrEqual(1);
+        await expect(page.getByTestId("talk-jump")).toBeVisible();
+      } else {
+        await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+        await expect(page.getByTestId("talk-jump")).toHaveCount(0);
+      }
     });
   }
 });

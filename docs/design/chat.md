@@ -24,6 +24,17 @@ drawn page.
   label dates them.
 - A turn that continues after a card does not repeat the face and the name.
 
+## Opening a conversation
+
+- An agent's chat or a goal's conversation opens with the copy this device keeps. The line above the field says
+  `최신 내용을 가져오는 중` until the core has answered. Without the core the copy stays, and the line says that the latest
+  content could not be read. When the core answers with a failure, the copy goes.
+- The device keeps the newest 200 messages of each conversation, within one limit for all of them. A reply under way is
+  not kept.
+- Every kept conversation is dropped and read again each time the core is reached, and when a message changes it. So a
+  forgotten message does not outlive the next contact. Forgetting the device and a refused token clear the conversations
+  and the lists. A kept conversation belongs to the sign-in it was read under and is shown to nobody else.
+
 ## Widths
 
 - Text, tables, code, every card and the composer span the column. A goal or a to-do is a flat row, not a box.

@@ -157,7 +157,7 @@ describe("todo list, grouping, quick add, finished paging and kept cards", () =>
     }
 
     let snapshot: StoredSnapshot | null = null;
-    const stored: StoredCopy = { load: () => snapshot, save(next) { snapshot = next; }, clear() { snapshot = null; } };
+    const stored: StoredCopy = { load: () => snapshot, save(next) { snapshot = next; }, loadTalks: () => ({}), saveTalks() {}, mark: () => null, clear() { snapshot = null; } };
     class ChatWithDoneTask extends SyntheticSource {
       override async agentTalkHistory(agent: string) {
         const res = await super.agentTalkHistory(agent);
