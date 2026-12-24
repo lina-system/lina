@@ -163,69 +163,93 @@ async fn a_saved_edit_runs_when_the_client_disconnects_before_the_answer() {
         .unwrap();
     assert_eq!(third.await.unwrap().unwrap().status(), 200);
 
+    // Nobody repeats the save: the first one wakes the queue although its client is gone.
+    read(&mut second, &mut second_body, None).await;
+    assert_eq!(reply_text(&frames(&second_body)), "Edited reply.");
     let again: Value = post_edit(&core, &second_id, "save", body)
         .await
         .json()
         .await
         .unwrap();
     assert_eq!((&again["state"], &again["replayed"]), (&json!("saved"), &json!(true)));
-    read(&mut second, &mut second_body, None).await;
-    assert_eq!(reply_text(&frames(&second_body)), "Edited reply.");
     let sent = m.requests()[1].body["messages"].to_string();
     assert!(sent.contains("Fresh edited text"), "{sent}");
     assert!(!sent.contains("Stale draft"), "{sent}");
 }
 
-#[tokio::test]
-async fn a_repeated_cancel_runs_a_message_whose_first_cancel_woke_nothing() {
+/// Waits until `n` requests wait for the table lock on the edits.
+async fn waiting_for_edits(db: &Database, n: i64) {
+    until("requests to wait for the edits", || async {
+        let q = "SELECT count(*) FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database WHERE datname = current_database() AND relation = 'talk.queued_edits'::regclass AND NOT granted";
+        (db_one::<i64>(db, q).await == n).then_some(())
+    })
+    .await;
+}
+
+/// The queue reads that the second message is held. Then the edit ends without waking it, as when the request ended
+/// right after its commit, and the client repeats the request.
+async fn repeat_wakes(name: &str, op: &str, ended: &str, again: Value) {
     let (release_first, gate_first) = mpsc::channel();
     let replies = rs! {
         Reply::Gated(vec!["First answer.".into()], gate_first),
-        says("Original reply.")
+        says("Second reply.")
     };
-    let (db, m, core) = start_alpha("talk_queued_edit_cancel_again", replies);
-    let own = owner(&db).await;
+    let (db, m, core) = start_alpha(name, replies);
 
     let (mut first, mut first_body) = (send(&core, "alpha", "First.").await, String::new());
     read(&mut first, &mut first_body, Some("First answer.")).await;
     let (mut second, mut second_body) = (
-        talk(&core, "alpha", typed_after("Keep original")).await,
+        talk(&core, "alpha", typed_after("Second message")).await,
         String::new(),
     );
     read(&mut second, &mut second_body, Some("event: talk.started")).await;
     let second_id = vs(&frames(&second_body)[0].data, "message_id").to_owned();
-    let edit = json!({"edit_id": "lost-cancel"});
-    let held = post_edit(&core, &second_id, "hold", edit.clone()).await;
+    let held = post_edit(&core, &second_id, "hold", json!({"edit_id": "lost-answer"})).await;
     assert_eq!(held.status(), 200);
 
-    // The queue reads the hold behind the first lock. The second lock is granted once that read has ended.
+    // The queue reads the edits twice: for the turn that ended, then for the held message. Each lock waits behind one
+    // read, so the last one is granted only after the queue has read the hold.
     let lock = "BEGIN; LOCK TABLE talk.queued_edits IN ACCESS EXCLUSIVE MODE";
-    own.batch_execute(lock).await.unwrap();
+    let (a, b) = (owner(&db).await, owner(&db).await);
+    a.batch_execute(lock).await.unwrap();
     release_first.send(()).unwrap();
-    until("the queue to read the hold", || async {
-        let q = "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database WHERE datname = current_database() AND relation = 'talk.queued_edits'::regclass AND NOT granted)";
-        db_one::<bool>(&db, q).await.then_some(())
-    })
-    .await;
-    own.batch_execute("COMMIT").await.unwrap();
-    own.batch_execute(lock).await.unwrap();
-    // A cancel that is stored without waking the queue, as when its request ended right after the commit.
-    own.batch_execute(
-        "UPDATE talk.queued_edits SET state = 'cancelled', finished_at = clock_timestamp(); COMMIT",
-    )
-    .await
-    .unwrap();
+    waiting_for_edits(&db, 1).await;
+    let ((), ()) = tokio::join!(async { b.batch_execute(lock).await.unwrap() }, async {
+        waiting_for_edits(&db, 2).await;
+        a.batch_execute("COMMIT").await.unwrap();
+    });
+    waiting_for_edits(&db, 1).await;
+    let ((), ()) = tokio::join!(async { a.batch_execute(lock).await.unwrap() }, async {
+        waiting_for_edits(&db, 2).await;
+        b.batch_execute("COMMIT").await.unwrap();
+    });
+    let end = format!(
+        "UPDATE talk.queued_edits SET state = '{ended}', finished_at = clock_timestamp(); COMMIT"
+    );
+    a.batch_execute(&end).await.unwrap();
     read(&mut first, &mut first_body, None).await;
-    assert_eq!(m.requests().len(), 1, "nothing woke the queue yet");
+    assert_eq!(m.requests().len(), 1);
 
-    let again: Value = post_edit(&core, &second_id, "cancel", edit)
+    let again: Value = post_edit(&core, &second_id, op, again)
         .await
         .json()
         .await
         .unwrap();
-    assert_eq!((&again["state"], &again["replayed"]), (&json!("cancelled"), &json!(true)));
+    assert_eq!((&again["state"], &again["replayed"]), (&json!(ended), &json!(true)));
     read(&mut second, &mut second_body, None).await;
-    assert_eq!(reply_text(&frames(&second_body)), "Original reply.");
+    assert_eq!(reply_text(&frames(&second_body)), "Second reply.");
+}
+
+#[tokio::test]
+async fn a_repeated_cancel_runs_a_message_whose_first_cancel_woke_nothing() {
+    let again = json!({"edit_id": "lost-answer"});
+    repeat_wakes("talk_queued_edit_cancel_again", "cancel", "cancelled", again).await;
+}
+
+#[tokio::test]
+async fn a_repeated_save_runs_a_message_whose_first_save_woke_nothing() {
+    let again = json!({"edit_id": "lost-answer", "parts": [{"type": "text", "text": "Second message"}]});
+    repeat_wakes("talk_queued_edit_save_again", "save", "saved", again).await;
 }
 
 #[tokio::test]
