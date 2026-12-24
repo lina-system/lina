@@ -18,8 +18,8 @@ const LIBRARY_NOTE: &str = "[LINA skills]\n\nThe library skills a worker is give
                             line. These are the names a task in plan may carry: a name that is not here is refused, \
                             and no run is made. This list stands in for skills_list, \
                             which this session does not have.\n";
-const NOTE_DESCRIPTION: usize = 60;
-/// Scalar-character cap on the skills index note (all 107 bundled skills fit with headroom).
+const NOTE_DESCRIPTION: usize = 100;
+/// Scalar-character cap on the skills index note (the bundled skills a conversation can see fit with headroom).
 pub const SKILLS_NOTE_CAP: usize = 10_000;
 const KEPT: &[&str] = &[
     "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "BASH_ENV", "ENV", "IFS", "SHELL", "PWD",
@@ -28,6 +28,8 @@ const KEPT_PREFIXES: &[&str] = &["LD_", "LINA_", "PI_"];
 
 pub struct Skill {
     pub description: String,
+    /// What the conversation note says instead of the description.
+    pub session_note: Option<String>,
     pub dir: PathBuf,
     pub name: String,
     pub required: Vec<Required>,
@@ -54,6 +56,8 @@ struct Frontmatter {
     #[serde(default)]
     required_environment_variables: Vec<Variable>,
     roles: Option<Vec<String>>,
+    #[serde(rename = "session-note")]
+    session_note: Option<String>,
     #[serde(rename = "disable-model-invocation", default)]
     person_only: bool,
 }
@@ -259,9 +263,10 @@ fn read(dir: PathBuf) -> Skill {
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| dir_name(&dir));
     let roles = front.as_ref().and_then(marked_roles);
-    let (description, vars) = front.map_or_else(Default::default, |f| {
+    let (description, session_note, vars) = front.map_or_else(Default::default, |f| {
         (
             f.description.unwrap_or_default(),
+            f.session_note,
             f.required_environment_variables,
         )
     });
@@ -274,6 +279,7 @@ fn read(dir: PathBuf) -> Skill {
         .partition(|v| settable(&v.name));
     Skill {
         description,
+        session_note,
         dir,
         name,
         required,
@@ -431,7 +437,7 @@ fn one_line(text: &str) -> String {
 }
 
 fn line(skill: &Skill) -> String {
-    let desc = one_line(&skill.description);
+    let desc = one_line(skill.session_note.as_deref().unwrap_or(&skill.description));
     if desc.is_empty() {
         return format!("- {}", skill.name);
     }

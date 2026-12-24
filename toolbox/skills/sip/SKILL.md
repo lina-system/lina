@@ -1,6 +1,7 @@
 ---
 name: sip
 description: "After you create or change an artifact or skill, taste-test it with our own skills instead of trusting your in-session judgment. Use right after writing or editing anything, before calling it done, committing, or handing it off."
+session-note: "Taste-test an artifact or skill just made or changed. (방금 만든 것 바로 점검)"
 ---
 
 Taste-test what you just made with this suite's own clarity and truth checks before you call it done.
