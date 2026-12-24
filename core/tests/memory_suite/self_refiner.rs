@@ -1602,6 +1602,50 @@ async fn a_forget_takes_the_days_of_a_candidate_place_that_another_message_suppo
     eq!(left, 0);
 }
 
+/// A person's liking of `topic`, then their `stop`; the stop is still there once the message of the liking is forgotten.
+async fn stop_outlives_liking(
+    database: &str,
+    liking: &'static str,
+    topic: &str,
+    stop: &'static str,
+) {
+    let life = Life::start(
+        database,
+        &["alpha"],
+        vec![
+            likes(liking, "media", topic, "own"),
+            about(stop, topic, "stop"),
+        ],
+    )
+    .await;
+    life.switch("alpha", "on");
+    let (_, liked) = life
+        .turn("alpha", "2026-12-01T20:00:00Z", "Well?", liking)
+        .await;
+    life.night().await;
+    life.turn("alpha", "2026-12-02T20:00:00Z", stop, "Fine.")
+        .await;
+    life.night().await;
+    let before = life.taste("alpha", topic).await.unwrap();
+    ok!(before.record.topic_stopped);
+    life.forget("alpha", &[&liked]).await;
+    let after = life.taste("alpha", topic).await;
+    ok!(after.is_some_and(|t| t.record.topic_stopped));
+}
+
+#[tokio::test]
+async fn a_stop_with_a_wide_space_in_its_topic_outlives_the_liking_too() {
+    let stop = "No more quiet\u{a0}jazz";
+    stop_outlives_liking("self_refiner_forget_wide_space", JAZZ, "quiet jazz", stop).await;
+}
+
+#[tokio::test]
+async fn a_stop_with_a_zero_width_space_in_its_topic_outlives_the_liking_too() {
+    let (liking, stop) = ("I do love quiet\u{200b}jazz", "No more quiet\u{200b}jazz");
+    let topic = "quiet\u{200b}jazz";
+    stop_outlives_liking("self_refiner_forget_zero_width", liking, topic, stop).await;
+}
+
 #[tokio::test]
 async fn a_stop_outlives_the_message_of_the_liking_it_stopped() {
     let kites = "I do love kites";
