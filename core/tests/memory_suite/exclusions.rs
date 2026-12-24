@@ -4685,7 +4685,7 @@ async fn an_old_message_brings_no_closed_line_back_and_no_excluded_detail_in() {
     let (turn, old) = t
         .say("a", conv, "I live in Oslo, own a boat and keep bees.")
         .await;
-    t.end(turn, "completed").await;
+    t.end(turn, "done").await;
     let oslo = add(OSLO, old).await.unwrap();
     let boat = add(BOAT, old).await.unwrap();
     let bees = add(BEES, old).await.unwrap();
@@ -4705,16 +4705,16 @@ async fn an_old_message_brings_no_closed_line_back_and_no_excluded_detail_in() {
         Ok((row.get(0), row.get(1)))
     });
     eq! { closed, ("added".to_owned(), true) };
-    t.end(turn, "completed").await;
+    t.end(turn, "done").await;
     let (turn, _) = t.say("a", conv, &format!("Forget line:{bees}")).await;
     t.forget(turn, bees).await.unwrap();
-    t.end(turn, "completed").await;
+    t.end(turn, "done").await;
     let case = &CASES[0];
     let (turn, asked) = t.say("a", conv, case.ask).await;
     t.change("a", turn, Change::Exclude, case.detail)
         .await
         .unwrap();
-    t.end(turn, "completed").await;
+    t.end(turn, "done").await;
 
     for text in [OSLO, BOAT, BEES] {
         eq! { add(text, old).await, None, "{text}" };
@@ -4725,7 +4725,7 @@ async fn an_old_message_brings_no_closed_line_back_and_no_excluded_detail_in() {
     ok! { add("The kiln is blue.", asked).await.is_some() };
     let (turn, back) = t.say("a", conv, "I moved back to Oslo.").await;
     ok! { add(OSLO, back).await.is_some(), "said again after the correction" };
-    t.end(turn, "completed").await;
+    t.end(turn, "done").await;
 }
 
 #[tokio::test]
