@@ -507,7 +507,7 @@ pub fn api(core: &Core) -> &str {
     core.agents.strip_suffix("/agents").unwrap()
 }
 pub fn http() -> reqwest::Client {
-    reqwest::Client::builder()
+    lina_core::http_client::builder()
         .no_proxy()
         .default_headers(crate::support::client_headers("web"))
         .build()
@@ -560,6 +560,22 @@ pub async fn answer_item(core: &Core, id: Uuid, words: &str) {
     let r = send(req_api(reqwest::Method::POST, url).json(&json!({"text": words}))).await;
     assert_eq!(r.status(), StatusCode::OK);
 }
+/// Taps `option` on a card, from the device whose address is `from`.
+pub async fn tap(core: &Core, card: TodoId, option: &str, from: Option<&str>) -> (u16, Value) {
+    let url = format!("{}/goals/items/{}/answer", api(core), card.0);
+    let mut q = req_api(reqwest::Method::POST, url).json(&json!({"option": option}));
+    if let Some(from) = from {
+        q = q.header("x-forwarded-for", from);
+    }
+    let r = send(q).await;
+    (r.status().as_u16(), r.json().await.unwrap())
+}
+/// The open cards that ask whether the stopped goal goes on.
+pub async fn resume_cards(s: &Store, goal: GoalId) -> Vec<TodoId> {
+    let sql = "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND state = 'open' AND starts_with(once_key, 'resume:')";
+    let ids: Vec<Uuid> = col1(s, sql, &[&goal.0]).await;
+    ids.into_iter().map(TodoId).collect()
+}
 pub async fn talk_agent(core: &Core, agent: &str, msg: &str) -> Vec<(String, Value)> {
     talk_parts(core, agent, json!([{"type": "text", "text": msg}])).await
 }
@@ -571,7 +587,16 @@ pub async fn talk_item(core: &Core, id: Uuid, msg: &str) -> Vec<(String, Value)>
     talk_to(url, json!([{"type": "text", "text": msg}])).await
 }
 pub async fn talk_to(url: String, parts: Value) -> Vec<(String, Value)> {
-    let r = send(req_api(reqwest::Method::POST, url).json(&json!({"parts": parts}))).await;
+    talk_with(req_api(reqwest::Method::POST, url), parts).await
+}
+/// Writes in `agent`'s chat from the owner's registered device.
+pub async fn owner_talk(core: &Core, agent: &str, msg: &str) -> Vec<(String, Value)> {
+    let url = format!("{}/{agent}/talk", core.agents);
+    let q = req_api(reqwest::Method::POST, url).header("x-forwarded-for", OWNER_ADDRESS);
+    talk_with(q, json!([{"type": "text", "text": msg}])).await
+}
+async fn talk_with(q: reqwest::RequestBuilder, parts: Value) -> Vec<(String, Value)> {
+    let r = send(q.json(&json!({"parts": parts}))).await;
     assert_eq!(r.status(), StatusCode::OK);
     let body = r.text().await.unwrap();
     assert!(body.contains("event: run.completed"), "{body}");
@@ -583,6 +608,20 @@ pub async fn talk_to(url: String, parts: Value) -> Vec<(String, Value)> {
         ))
     };
     body.split("\n\n").filter_map(ev).collect()
+}
+/// Writes in `agent`'s chat, from the device whose address is `from`, a message that intake routes to a goal. Its stream
+/// ends once the goal's session has the message, without a turn of its own.
+pub async fn talk_routed(core: &Core, agent: &str, msg: &str, from: Option<&str>) {
+    let url = format!("{}/{agent}/talk", core.agents);
+    let mut q = req_api(reqwest::Method::POST, url)
+        .json(&json!({"parts": [{"type": "text", "text": msg}]}));
+    if let Some(from) = from {
+        q = q.header("x-forwarded-for", from);
+    }
+    let r = send(q).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = r.text().await.unwrap();
+    assert!(body.contains(r#""delivery":"routed""#), "{body}");
 }
 pub async fn talk(core: &Core, msg: &str) -> Vec<(String, Value)> {
     talk_agent(core, "alpha", msg).await
@@ -706,12 +745,18 @@ pub fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    lina_core::artifacts::sha256(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    base16ct::lower::encode_string(&lina_core::artifacts::sha256(bytes))
 }
 pub fn owner_core(db: &Database, m: &Magpie, tag: &str, driver_on: bool) -> Core {
+    owner_core_with(db, m, tag, driver_on, &[])
+}
+pub fn owner_core_with(
+    db: &Database,
+    m: &Magpie,
+    tag: &str,
+    driver_on: bool,
+    more: &[&str],
+) -> Core {
     let dir = temp_dir(&format!("{tag}-{}", process::id()));
     let owner = owner_args(&dir);
     let mut args = if driver_on {
@@ -720,6 +765,7 @@ pub fn owner_core(db: &Database, m: &Magpie, tag: &str, driver_on: bool) -> Core
         Vec::new()
     };
     args.extend(owner.iter().map(String::as_str));
+    args.extend(more);
     Core::start_with_args(db, m, &args)
 }
 pub fn stand_in_engine(home: &Path) -> PathBuf {

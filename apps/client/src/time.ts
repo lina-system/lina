@@ -31,16 +31,25 @@ export function clock(epochSeconds: number): string {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
-export function dateClock(epochSeconds: number): string {
+export function dateLabel(epochSeconds: number): string {
   const date = new Date(epochSeconds * 1000);
-  return `${date.getMonth() + 1}월 ${date.getDate()}일 ${clock(epochSeconds)}`;
+  return `${date.getMonth() + 1}월 ${date.getDate()}일`;
 }
+
+export const dateClock = (epochSeconds: number): string => `${dateLabel(epochSeconds)} ${clock(epochSeconds)}`;
 
 export function clockAt(epochSeconds: number, now: number): string {
   const key = (seconds: number) => new Date(seconds * 1000).toDateString();
   if (key(epochSeconds) === key(now)) return clock(epochSeconds);
   if (key(epochSeconds) === key(now - 86_400)) return `${W.yesterday} ${clock(epochSeconds)}`;
   return dateClock(epochSeconds);
+}
+
+/** A due day as the days left within a week, the days past, and else its date. */
+export function dueLabel(day: string, today: string): string {
+  const left = Math.round((Date.parse(day) - Date.parse(today)) / (DAY * 1000));
+  if (left < 0) return W.duePast(-left);
+  return left === 0 ? W.dueToday : left === 1 ? W.dueTomorrow : left < 7 ? W.dueIn(left) : dayLabel(day);
 }
 
 export function dayLabel(day: string): string {

@@ -44,7 +44,7 @@ function phoneDesk() {
   const cols = { name: '파일', a: '수정자', date: '수정일', size: '크기', type: '종류' }
   const val = (x) => (sortKey === 'a' ? names[x.a] : x[sortKey])
   list.sort((x, y) => order * String(val(x)).localeCompare(String(val(y)), 'ko', { numeric: true }))
-  return `<div class="wide">${savedLinks()}${files.some((f) => f.pin) ? '<h2>핀 고정</h2>' : ''}<div class="pins">${files
+  return `<div class="wide">${savedLinks()}${toolRows()}${files.some((f) => f.pin) ? '<h2>핀 고정</h2>' : ''}<div class="pins">${files
     .filter((x) => x.pin)
     .map((x) =>
       btn('file:' + x.id, `<div>${preview(x)}</div><b>${x.name}</b><small>${x.type}</small>`, 'pin'),

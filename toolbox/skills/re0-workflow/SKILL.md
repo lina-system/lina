@@ -1,6 +1,7 @@
 ---
 name: re0-workflow
 description: "Read one stated intent, pick and order the installed skills that serve it, show that order, then run the steps the session may run and stop where a person must act. Use when someone states a goal but does not know which skills serve it or in what order, asks which skills to use, or wants a job that needs several skills run end to end."
+session-note: "Pick and order several skills for one goal. (여러 스킬을 순서대로 실행)"
 ---
 Turn one stated intent into an ordered skill graph, show it, and run the steps the session may run.
 

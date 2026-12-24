@@ -38,7 +38,6 @@ pub const TABLE: [Row; POINTS] = [
     row(Point::Refusal, ON, 5),
     row(Point::ConflictPick, ON, 5),
     row(Point::SourceTrust, ON, 5),
-    row(Point::NotifyOrWait, ON, 5),
     row(Point::Routing, OFF, 5),
     row(Point::Escalation, OFF, 5),
     row(Point::AskOrProceed, OFF, 5),

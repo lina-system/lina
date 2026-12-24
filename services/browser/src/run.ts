@@ -2,9 +2,10 @@
 // staging folder. `Runs` holds them by id. Calls of one run are served one at a time, in arrival order.
 import * as fs from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Browser, BrowserContext, Download as PageDownload, Frame, Locator, Page, Request, Route } from "playwright-core";
+import type { BrowserContext, Download as PageDownload, Frame, Locator, Page, Request, Route } from "playwright-core";
 import { scan } from "./contain.ts";
 import { Desktop, type LaunchDesktop } from "./desktop.ts";
+import { type GatedBrowser, refusal } from "./egress.ts";
 import { type Download, downloadsDir, listDownloads, profileDir, resolveUploads, safeName, uploadsDir } from "./files.ts";
 import { type Ask, clickFollows, DOWNLOAD_WINDOW_MS, focusIn, hitAt, oauthAuthorize, typingInto } from "./guard.ts";
 import { request } from "./http.ts";
@@ -46,6 +47,12 @@ const ON_TAB = new Set<Call["action"]>([
   "goto", "use", "close", "keep", "sign_in", "snapshot", "read_text", "wait_for_text", "click", "fill", "select", "press", "upload", "screenshot", "click_at",
 ]);
 
+/** Something that happened outside a call. A dialog's note names its tab, and in `bare` leaves out what it said. */
+interface Note {
+  text: string;
+  dialog?: { tab: string; bare: string };
+}
+
 interface Resolved {
   locator: Locator;
   /** Names the element in the result text. */
@@ -54,6 +61,8 @@ interface Resolved {
 
 const LOCATE_TIMEOUT_MS = 10_000;
 const SIGN_IN_MS = 8_000;
+/** How many refused requests of its pages one result names. */
+const REFUSED_LINES = 10;
 const DEFAULT_PROFILE = "default";
 /** A one-time code this close to its expiry waits for the next one. */
 const CODE_MARGIN_MS = 3_000;
@@ -70,7 +79,7 @@ export class Run {
   readonly start: Start;
   steps = 0;
   readonly observations: Observation[] = [];
-  readonly #browser: Browser;
+  readonly #browser: GatedBrowser;
   /** The run's profiles by name. Each is its own browser context, so no cookie crosses between them. */
   readonly #profiles = new Map<string, Profile>();
   #profile = DEFAULT_PROFILE;
@@ -89,7 +98,10 @@ export class Run {
   readonly #saving: Promise<Error | null>[] = [];
   /** What happened outside a call since the last call ended: dismissed dialogs, blocked navigations, refused
    * downloads. The next result names them. */
-  readonly #notes: string[] = [];
+  readonly #notes: Note[] = [];
+  /** The refused requests the next result names, and how many more there were. */
+  readonly #refused = new Set<string>();
+  #moreRefused = 0;
   #nextTab = 1;
   #active: string | null = null;
   /** Tabs handed to the person. No call reaches one until a hand_off of it returns. */
@@ -99,15 +111,16 @@ export class Run {
   #ending = false;
   #released: Promise<void> | null = null;
 
-  private constructor(id: string, start: Start, browser: Browser, context: BrowserContext, launch?: LaunchDesktop) {
+  private constructor(id: string, start: Start, browser: GatedBrowser, context: BrowserContext, launch?: LaunchDesktop) {
     this.id = id;
     this.#desktop = new Desktop(start, launch);
     this.start = start;
     this.#browser = browser;
     this.#profiles.set(DEFAULT_PROFILE, { context, persistent: false });
+    this.#noteRefusals(context);
   }
 
-  static async create(id: string, start: Start, browser: Browser, launch?: LaunchDesktop): Promise<Run> {
+  static async create(id: string, start: Start, browser: GatedBrowser, launch?: LaunchDesktop): Promise<Run> {
     await fs.mkdir(downloadsDir(start.runDir), { recursive: true });
     await fs.mkdir(uploadsDir(start.runDir), { recursive: true });
     const context = await browser.newContext({ acceptDownloads: true });
@@ -117,13 +130,42 @@ export class Run {
 
   async #newProfile(name: string, persistent: boolean): Promise<Profile> {
     const context = persistent
-      ? await this.#browser.browserType().launchPersistentContext(await profileDir(this.start.runDir, name), { chromiumSandbox: true, acceptDownloads: true })
+      ? await this.#browser.openProfile(await profileDir(this.start.runDir, name))
       : await this.#browser.newContext({ acceptDownloads: true });
     context.setDefaultTimeout(LOCATE_TIMEOUT_MS);
+    this.#noteRefusals(context);
     // A persistent Chromium starts with a blank page that is no tab of the run.
     for (const page of context.pages()) await page.close();
     if (this.#secrets.size > 0) await this.#guardNavigations(context);
     return { context, persistent };
+  }
+
+  #noteRefusals(context: BrowserContext): void {
+    context.on("requestfailed", (request) => this.#noteRefusal(request, request.failure()?.errorText ?? ""));
+  }
+
+  /** Names a request the gate did not let through in the next result, without its address when it may hold a secret. */
+  #noteRefusal(request: Request, error: string): void {
+    const page = frameOf(request)?.page();
+    const tab = [...this.#tabs.values()].find((t) => t.page === page);
+    this.#note(refusal(error, request.method(), (tab ? tab.vault === "none" : this.#secrets.size === 0) ? request.url() : null));
+  }
+
+  /** A page that repeats a refused request adds its line once. A page chooses what these lines name and how many there
+   * are, so one result names only the first few. */
+  #note(line: string | null): void {
+    if (line === null || this.#refused.has(line)) return;
+    if (this.#refused.size < REFUSED_LINES) this.#refused.add(line);
+    else this.#moreRefused++;
+  }
+
+  /** What the next result says beside its own text. */
+  #takeNotes(): string[] {
+    const notes = [...this.#notes.splice(0).map((n) => n.text), ...this.#refused];
+    if (this.#moreRefused > 0) notes.push(`and ${this.#moreRefused} more requests got no answer`);
+    this.#refused.clear();
+    this.#moreRefused = 0;
+    return notes;
   }
 
   #enqueue<T>(work: () => Promise<T>): Promise<T> {
@@ -164,7 +206,7 @@ export class Run {
       this.#acted();
       const result = await this.#dispatch(parsed, epoch);
       if (parsed.action !== "hand_off") this.#acted();
-      const notes = this.#notes.splice(0);
+      const notes = this.#takeNotes();
       if (notes.length) result.text += `\n${notes.join("\n")}`;
       const masked = this.#mask(result);
       this.observations.push({ kind: masked.kind, text: masked.text });
@@ -176,7 +218,7 @@ export class Run {
 
   /** Adds the error to the observations, with the notes since the last call, and returns what the model reads. */
   #record(error: unknown): ToolError {
-    const notes = this.#notes.splice(0);
+    const notes = this.#takeNotes();
     const text = this.#secrets.mask([firstLineOf(error instanceof Error ? error.message : String(error)), ...notes].join("\n"));
     this.observations.push({ kind: "result", text: `error: ${text}` });
     return new ToolError(text);
@@ -268,11 +310,16 @@ export class Run {
     this.#tabs.set(tab.id, tab);
     page.on("download", (download) => this.#saving.push(this.#download(tab, download)));
     page.on("dialog", (dialog) => {
-      // A page a sign-in reached can print a secret in a dialog: only its kind is named then.
-      this.#notes.push(tab.vault !== "none" ? `dialog: ${dialog.type()} was dismissed` : `dialog: ${dialog.type()} "${dialog.message()}" was dismissed`);
+      const bare = `dialog: ${dialog.type()} was dismissed`;
+      // A page a sign-in reached, or one the person types into, can print a secret in a dialog: only its kind is named then.
+      const text = tab.vault !== "none" || this.#held.has(tab.id) ? bare : `dialog: ${dialog.type()} "${dialog.message()}" was dismissed`;
+      this.#notes.push({ text, dialog: { tab: tab.id, bare } });
       // The page can close while the dialog is open, which makes dismiss fail; nothing is left to dismiss then.
       dialog.dismiss().catch(() => {});
     });
+    page.on("websocket", (socket) =>
+      socket.on("socketerror", (error) => this.#note(refusal(error, "WebSocket", tab.vault === "none" ? socket.url() : null))),
+    );
     page.on("framenavigated", () => this.#newDocument(tab.id));
     page.on("framedetached", () => this.#newDocument(tab.id));
     page.on("popup", (popup) => this.#adopt(popup, "popup", profile, tab));
@@ -326,7 +373,7 @@ export class Run {
       const granted = await this.#ask(tab, { act: "download a file", detail: `${name} from ${new URL(download.url()).origin}` }).catch(() => false);
       if (!granted) {
         await download.cancel();
-        this.#notes.push(`the download of ${name} was not approved and was dropped`);
+        this.#notes.push({ text: `the download of ${name} was not approved and was dropped` });
         return null;
       }
     }
@@ -508,7 +555,10 @@ export class Run {
         return this.#act(call, `uploaded ${call.files.join(", ")} to`, (l) => l.setInputFiles(files));
       }
       case "screenshot":
-        return this.#screenshot(call);
+        return this.#screenshot(call).catch((error) => {
+          this.#maskNotes(null, null);
+          throw error;
+        });
       case "click_at": {
         const tab = this.#tab();
         const page = tab.page;
@@ -637,7 +687,10 @@ export class Run {
   async #navigation(route: Route, request: Request): Promise<void> {
     if (!request.isNavigationRequest()) return route.fallback();
     if (this.#secrets.inUrl(request.url())) return this.#block(route, request, request.url());
-    const response = await route.fetch({ maxRedirects: 0 }).catch(() => null);
+    const response = await route.fetch({ maxRedirects: 0 }).catch((error: Error) => {
+      this.#noteRefusal(request, error.message);
+      return null;
+    });
     // The request may have reached the server: sending it again could repeat what it did.
     if (!response) return route.abort();
     try {
@@ -660,7 +713,7 @@ export class Run {
   /** Blocks the navigation before it is sent. The frame goes on to the same address without the parts that carry a
    * secret, when anything is left. A popup's first navigation has no frame yet, so the popup stays blank. */
   async #block(route: Route, request: Request, url: string): Promise<void> {
-    this.#notes.push("the host blocked a navigation whose address carried a vault value");
+    this.#notes.push({ text: "the host blocked a navigation whose address carried a vault value" });
     const frame = frameOf(request);
     const clean = this.#secrets.sanitize(url);
     if (frame !== null && clean !== null) this.#follow(frame, clean);
@@ -704,6 +757,15 @@ export class Run {
     return { kind: "diff", text: diffLines(header, previous, lines) };
   }
 
+  /** Masks the notes that go with a screenshot of the tab with what its image was masked with. A dialog of another tab,
+   * or any dialog when that is not known, keeps only its kind, because it can repeat a field the host did not read. */
+  #maskNotes(tab: Tab | null, secrets: Secrets | null): void {
+    for (const note of this.#notes) {
+      if (note.dialog && (secrets === null || note.dialog.tab !== tab?.id)) note.text = note.dialog.bare;
+      else if (secrets) note.text = secrets.mask(note.text);
+    }
+  }
+
   async #screenshot(call: Extract<Call, { action: "screenshot" }>): Promise<Result> {
     const tab = await this.#readable(this.#tab());
     const element = call.ref ? (await this.#locate(tab, { ref: call.ref }, "", false)).locator : undefined;
@@ -714,9 +776,11 @@ export class Run {
       save: call.save,
       runDir: this.start.runDir,
       browser: this.#browser,
+      secrets: this.#secrets,
       onSnapshot: (lines) => this.#refs.mint(tab.id, lines, true),
     });
-    const value = { width: shot.width, height: shot.height, legend: shot.legend, ...(shot.saved ? { saved: shot.saved } : {}) };
+    this.#maskNotes(tab, shot.secrets);
+    const value = { width: shot.width, height: shot.height, legend: shot.legend, painted: shot.painted, ...(shot.saved ? { saved: shot.saved } : {}) };
     return {
       kind: "result",
       text: describe(shot),
@@ -746,10 +810,10 @@ export class Runs {
   /** Creations in flight by id: taken before the first await, so two creates of one id cannot both start, and a
    * release that arrives meanwhile waits for the run to exist and then closes it. */
   readonly #creating = new Map<string, Promise<Run>>();
-  readonly #browser: Browser;
+  readonly #browser: GatedBrowser;
   readonly #launch: LaunchDesktop | undefined;
 
-  constructor(browser: Browser, launch?: LaunchDesktop) {
+  constructor(browser: GatedBrowser, launch?: LaunchDesktop) {
     this.#browser = browser;
     this.#launch = launch;
   }

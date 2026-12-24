@@ -89,6 +89,7 @@ test("saving and restoring on a Desk link each refresh the file and its mark onc
     const { pathname } = new URL(String(url), location.href);
     if (pathname.endsWith("/history")) return Response.json({ versions: ["new", "old"].map((commit) => ({ commit, at: 123, author: { kind: "person", name: "Editor" }, message: "Save" })) });
     if (pathname.endsWith("/diff")) return Response.json({ diff: "Compared lines" });
+    if (pathname.endsWith("/large-files")) return Response.json({ pointer_threshold: 8 * 1024 * 1024 });
     if (pathname.endsWith("/file") && init?.method !== "PUT") return new Response(content, { headers: { ETag: tag() } });
     versions.push(new Headers(init?.headers).get("If-Match") ?? "");
     if (pathname.endsWith("/restore") && JSON.parse(String(init?.body)).commit === "old") content = original;

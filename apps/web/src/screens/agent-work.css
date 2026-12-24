@@ -1,27 +1,95 @@
-.agent-work { padding: 0 var(--inset); }
-.side-panel:has(> .side-body > .agent-work), .side-panel > .side-body:has(> .agent-work) { background: var(--talk-ground); }
+.agent-work { padding: var(--inset) var(--inset) 0; }
 /* Pushed pages share the phone's ground. Define the raised edge on the card itself. */
 .phone-page .agent-work .group-card { box-shadow: inset 0 0 0 var(--line) var(--separator), var(--card-shadow); }
-.side-body .agent-work .group-card { margin-inline: 0; padding-inline: var(--inset); }
-.agent-work h3 { margin: var(--section-top) 0 var(--section-bottom); color: var(--label-2); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
+.side-body .agent-work :is(.rows, .group-card) { margin-inline: 0; }
+.side-body .agent-work .rows.group-card { padding: var(--compact-gap); }
+.agent-work h3 { margin-block: calc(var(--gap) - var(--leading)); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .side-activity { padding-inline: var(--inset); }
-.side-body .agent-work .rows .row > :is(.row-button, .row-body) { gap: var(--control-gap); min-height: 0; padding: var(--control-gap) 0; border-radius: var(--r-block); }
+.side-body .agent-work .rows .row > :is(.row-button, .row-body), .routine-line > .row-button { gap: var(--gap); min-height: 0; padding: var(--gap); border-radius: var(--r-block); }
 .agent-work .row > .row-button:hover { background: var(--hover); }
-.agent-work .title { font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); }
+.agent-work .title { font-size: var(--t-body); line-height: var(--lh-label); letter-spacing: var(--ls-body); font-weight: var(--w-regular); }
 .agent-work .sub { font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
-.agent-work .row-button > :first-child:not(.lines) { flex: none; width: 18px; height: 18px; }
+.agent-work .row-mark { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--r-block); background: var(--soft); color: var(--flat-ink); }
+.agent-work .row-mark > .icon { width: 18px; height: 18px; }
 /* Unknown progress stays a dash. Give it the same ink and span as the neighbouring goal marks. */
 .agent-work .item-card-ring-dash { stroke: var(--accent); transform-origin: center; transform: scaleX(1.75); }
+.agent-work .item-card-ring-fill { stroke: var(--accent); }
 .agent-work .item-card-mark.is-done { background: var(--accent); border: 0; mask: var(--check) center / contain no-repeat; }
-.agent-work .row-button > .icon { color: var(--accent); }
 .side-body .agent-work .disclosure { color: var(--label-2); }
-.agent-work .disclosure > .icon { width: 15px; height: 15px; }
-.agent-work > p, .agent-work > section > p { margin: 0; padding: 12px 10px; }
-.automation-summary { padding: 18px 0 0; }
-.automation-summary > .sub { display: block; }
-.automation-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
-.automation-actions button { min-height: var(--hit, 42px); padding: 0 14px; border-radius: var(--r-box); color: var(--accent); font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); font-weight: var(--w-strong); }
-.automation-actions button:hover:not(:disabled) { background: var(--hover); }
-.automation-actions .is-filled, .automation-actions .is-filled:hover:not(:disabled) { background: var(--accent-fill); color: var(--on-accent); }
-.automation-actions button:disabled { color: var(--label-2); }
-.automation-actions .is-filled:disabled { background: var(--bg-2); }
+.agent-work .disclosure > .icon { width: 18px; height: 18px; }
+.agent-work > p:only-child, .agent-work > section > p { margin: 0; padding: 12px 10px; }
+
+.agent-person { display: grid; gap: var(--inset); padding: 22px; }
+.side-body .agent-work .agent-person { padding-inline: 22px; }
+.agent-person-head { display: flex; align-items: center; gap: 14px; }
+.agent-work .agent-person-head > .mark { width: 56px; height: 56px; font-size: var(--t-large-title); }
+.agent-person-head strong { font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); }
+.agent-now { display: flex; align-items: center; gap: 8px; width: 100%; min-height: var(--hit, 0); padding: 8px 12px; border-radius: var(--r-block); background: var(--bg-2); color: var(--label); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); text-align: left; }
+.agent-now::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: var(--r-round); background: var(--grey); }
+.agent-now.is-going::before { background: var(--green); }
+button.agent-now:hover { background: var(--hover); }
+.agent-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; justify-self: start; min-height: var(--control); padding: 0 var(--inset); border: var(--line) solid var(--separator); border-radius: var(--r-block); background: var(--raised); color: var(--label); font-weight: var(--w-strong); }
+.agent-button > .icon { flex: none; width: 16px; height: 16px; }
+.agent-button:hover:not(:disabled) { background: var(--hover); }
+.agent-button.is-filled, .agent-button.is-filled:hover:not(:disabled) { border-color: transparent; background: var(--accent-fill); color: var(--on-accent); }
+.agent-button:disabled { opacity: 0.45; }
+
+/* The routines stand on the panel itself: a line under each, then its schedule and last run. */
+.row.routine + .row.routine .lines::before { content: none; }
+.routine + .routine { margin-top: var(--gap); }
+.routine-line { display: flex; align-items: center; gap: var(--gap); border-bottom: var(--line) solid var(--separator); }
+.routine-line > .row-button { display: flex; flex: 1; align-items: center; min-width: 0; padding-inline: 0; text-align: left; }
+/* The next run gives way before the name does: its clock takes a line of its own. */
+.routine-line .lines { flex: 1 1 auto; }
+.routine-line > .row-button:hover { background: var(--hover); }
+.routine .title { font-size: var(--t-label); font-weight: var(--w-strong); }
+.routine.is-off .row-mark { background: var(--fill); color: var(--label-2); }
+.routine-last { margin-left: 6px; color: var(--accent); }
+.routine-last.is-failed { color: var(--red-text); }
+.routine-last > .icon { width: 13px; height: 13px; vertical-align: middle; }
+.routine-next { flex: 0 1000 auto; display: flex; flex-direction: column; align-items: flex-end; text-align: right; gap: 2px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
+.routine-next > .sub, .routine-day { white-space: nowrap; }
+.routine-next > .sub { font-weight: var(--w-regular); }
+.routine-next > .sub, .agent-work .routine > p { font-size: var(--t-meta); line-height: var(--lh-meta); }
+.routine > p { padding-top: var(--gap); }
+.routine-refused { color: var(--error-text); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+
+.routine-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.routine-head > strong { font-size: var(--t-large-title); line-height: 1.3; }
+.routine-tag { padding: 3px 8px; border-radius: var(--r-row); background: var(--soft); color: var(--flat-ink); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
+.routine-facts { margin: var(--gap) 0; padding-block: 8px; }
+.side-body .agent-work :is(.routine-facts, .fires) { padding-inline: 22px; }
+.routine-facts > div { display: flex; align-items: center; justify-content: space-between; gap: var(--inset); min-height: var(--row); padding-block: 8px; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
+.routine-facts > div + div { border-top: var(--line) solid var(--separator); }
+.routine-facts dt { flex: none; color: var(--label-2); }
+.routine-facts dd { min-width: 0; margin: 0; text-align: right; overflow-wrap: anywhere; }
+.routine-facts .is-next { min-height: var(--row-tall); }
+.routine-facts .is-next > dt { font-weight: var(--w-strong); }
+.routine-facts .is-next > dd { font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--w-strong); }
+.automation-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: var(--gap); }
+.fires { padding-block: 18px 20px; }
+.agent-work .fires > h3 { margin: 0 0 var(--inset); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
+.fires > ol { display: grid; grid-template-columns: max-content 20px minmax(0, 1fr); column-gap: var(--gap); margin: 0; padding: 0; list-style: none; }
+.fire { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; padding-bottom: 20px; }
+.fire:last-child { padding-bottom: 0; }
+.fire-day { min-width: 52px; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-label); letter-spacing: var(--ls-small); text-align: right; }
+/* The line to the next mark shares the mark's cell, so the mark names its column. */
+.fire-dot { grid-column: 2; display: grid; place-items: center; align-self: start; width: 20px; height: 20px; border: 2px solid var(--accent-fill); border-radius: var(--r-round); background: var(--accent-fill); color: var(--on-accent); }
+.fire:not(:last-child)::after { content: ""; grid-area: 1 / 2; justify-self: center; width: 2px; margin: 20px 0 -20px; background: var(--accent-fill); }
+.fire:is(.is-failed, .is-skipped)::after { background: var(--separator); }
+.fire > * { grid-row: 1; }
+.fire-dot > .icon { width: 12px; height: 12px; }
+.fire strong { font-size: var(--t-body); line-height: var(--lh-label); letter-spacing: var(--ls-body); }
+.fire.is-failed .fire-dot { border-color: var(--red-text); background: var(--red-text); color: var(--raised); }
+.fire.is-failed strong { color: var(--red-text); }
+.fire.is-skipped .fire-dot { border-color: var(--separator); background: var(--card-raised); }
+.fire.is-skipped strong { color: var(--label-2); }
+
+.agent-talk-turns .item-card.is-row.monitor-card { border: 1px solid var(--edge); text-align: left; }
+.talk-card > .item-card.is-row.monitor-card > .item-card-row { min-height: 66px; gap: 12px; }
+.monitor-card-mark { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: var(--r-block); background: var(--soft); color: var(--flat-ink); }
+.monitor-card-mark > .icon { width: 17px; height: 17px; }
+.monitor-card .item-card-title { font-size: var(--t-body); line-height: var(--lh-label); letter-spacing: var(--ls-body); }
+.monitor-card .item-card-status { font-size: var(--t-sub); line-height: var(--lh-sub); }
+.monitor-card .disclosure { color: var(--label-2); }
+.monitor-card .disclosure > .icon { width: 18px; height: 18px; }

@@ -50,7 +50,7 @@ fn sender(client: Option<&str>) -> reqwest::Client {
     if let Some(client) = client {
         headers.insert("x-lina-client", client.parse().unwrap());
     }
-    reqwest::Client::builder()
+    lina_core::http_client::builder()
         .no_proxy()
         .default_headers(headers)
         .build()
@@ -356,6 +356,36 @@ async fn a_secret_in_any_part_reaches_neither_the_row_nor_the_model() {
         let target = steered_input(&db).await[0]["parts"][2]["target"].to_string();
         assert!(target.contains(&format!("{addr}/page.txt")), "{target}");
     }
+}
+
+/// Owner decision on lina#2035: the words are masked, and a picture the owner attaches goes to the model as sent.
+#[tokio::test]
+async fn a_secret_in_the_words_is_masked_and_one_in_an_attached_picture_reaches_the_model_as_sent() {
+    // The picture shows "Deploy key" and `fake("ghp_", 36)`. Its size is within what the engine passes on unresized.
+    let shown = format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(include_bytes!("../fixtures/talk/key.png"))
+    );
+    let typed = fake("sk-", 30);
+    let (db, m, core) = start_alpha("input_secret_picture", rs! { says("Noted.") });
+    let body = json!({"parts": [
+        text_part(&format!("Use {typed} for the deploy.")),
+        {"type": "image", "url": shown},
+    ]});
+    done(&frames(&whole(talk_as(&core, "web", &body).await).await));
+
+    let masked = "Use «redacted:sk-…» for the deploy.";
+    assert_eq!(holders(&db, &m, &typed).await, (0, 0));
+    let content: String =
+        db_one(&db, "SELECT content FROM talk.messages WHERE role = 'user'").await;
+    assert!(content.contains(masked), "{content}");
+    let sent = requests(&m);
+    let asked = text_of(sent[0].last().unwrap());
+    assert!(asked.contains(masked), "{asked}");
+    assert!(
+        images(&sent[0]) == [shown.as_str()],
+        "the model was not sent the picture's own bytes"
+    );
 }
 
 async fn steered_with(name: &str, parts: Value) -> (Database, Magpie) {
@@ -1025,7 +1055,7 @@ fn film() -> (Vec<u8>, Value) {
 }
 
 async fn put_signed(answer: &Value, body: &[u8]) -> u16 {
-    let mut put = reqwest::Client::new()
+    let mut put = lina_core::http_client::new()
         .put(answer["url"].as_str().unwrap())
         .body(body.to_vec());
     for (name, value) in answer["headers"].as_object().unwrap() {
@@ -1239,7 +1269,7 @@ async fn a_core_with_no_store_named_takes_a_talk_file_through_its_own_signed_pat
     assert!(st == 202 && url.starts_with(&signed), "{upload}");
     let origin = api(&core);
     let origin = origin.strip_suffix("/api/lina").unwrap();
-    let put = reqwest::Client::new()
+    let put = lina_core::http_client::new()
         .put(format!("{origin}{url}"))
         .body(bytes);
     assert_eq!(put.send().await.unwrap().status(), 204);

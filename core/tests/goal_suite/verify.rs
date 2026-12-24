@@ -224,6 +224,13 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_run_result_that_names_
         let p = lina_core::artifacts::blob(&home, run, &lina_core::artifacts::sha256(kept));
         assert_eq!(fs::read(p).unwrap(), kept);
     }
+    let stored = lina_core::artifacts::blob(&home, run, &lina_core::artifacts::sha256(other_b));
+    fs::write(&stored, b"changed on disk").unwrap();
+    assert_eq!(
+        err_code(get_art(&core, run, "notes.md").await).await,
+        (StatusCode::INTERNAL_SERVER_ERROR, json!("changed_artifact"))
+    );
+    fs::write(&stored, other_b).unwrap();
 
     end(&s, &claimed, named).await;
     wait_run_state(&s, run, "proven").await;

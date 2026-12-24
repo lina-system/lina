@@ -1,13 +1,13 @@
-import { readFeed, readTimeline, readScenarios, readScenario } from "../api/unbuilt";
+import { readFeed, readTimeline } from "../api/unbuilt";
+import { scenarioDetail, scenarioSummary } from "../api/scenarios";
 import {
   agentPath, notebookPath, type NotebookDetail, type NotebookEntries, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_CHECK_PATH, ITEMS_PATH,
-  noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, runActivityPath, runCancelPath, takeOverPath, handBackPath, reportImagePath,
+  noticeReadPath, NOTICES_READ_PATH, OUTGOING_BADGE_PATH, OUTGOING_SEEN_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, runActivityPath, runCancelPath, takeOverPath, handBackPath, reportImagePath,
   routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, talkSourcesPath, titlePath,
-  type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type EventsTicket, type Item,
-  type Items, type NewItem, type NewTitle, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type WorkSearch,
-  type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes,
-  type DndState, type DndStatus, type ModelUsesPatch, type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest, type TalkSources,
+  type CallDecision, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type EventsTicket, type Item,
+  type Items, type NewItem, type NewTitle, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type Notice, type NoticeUnread, type OutgoingBadge, type PreviewAddress, type PushKey, type PushRemoveRequest, type WorkSearch, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SeenRequest, type SeenResult, type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest, type TalkSources,
 } from "../api/client";
+import { SCENARIOS_PATH, scenarioPath, type ScenarioCatalog, type ScenarioDetail } from "../api/client";
 import { automationPath, type Automation, type AutomationAction } from "../api/client";
 import { activityBatch } from "../activity/lines";
 import { pointerSize } from "../model/desk";
@@ -46,12 +46,11 @@ const REFUSED_CODES: ReadonlySet<number> = new Set([1008, 4401, 4403]), NOT_THE_
 export class HttpSource implements Source {
   readonly readFeed = readFeed;
   readonly readTimeline = readTimeline;
-  readonly readScenarios = readScenarios;
-  readonly readScenario = readScenario;
   readonly deskVersions;
   private readonly etags = new Map<string, string>();
   private readonly fetchImpl: typeof fetch;
   private readonly token: () => string | null;
+  private signedIn: string | null = null;
   private readonly webSocket: (url: string) => WebSocket;
   private readonly href: () => string;
 
@@ -84,9 +83,18 @@ export class HttpSource implements Source {
     return { close: () => { ended = true; socket?.close(); } };
   }
 
-  read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id));
+  // Reads of the core's version can cross, and the store leaves out the older one. A tag kept from it would pin the older version by a 304.
+  read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id), undefined, name !== "status");
+  /**
+   * Binds this source to the first token it is given: a request goes out only while the stored token is that one, so work
+   * one person started never goes on as another (lina#832). False for any other token, which needs a source of its own.
+   */
+  signInAs(token: string): boolean { this.signedIn ??= token; return this.signedIn === token; }
+  /** Whether the token stored now is one this source may use. */
+  get current(): boolean { const token = this.token(); return !!token && (this.signedIn === null || token === this.signedIn); }
   private withToken(headers: Record<string, string>): Record<string, string> | null {
     const token = this.token();
+    if (this.signedIn !== null && token !== this.signedIn) return null;
     if (!token) return headers;
     if (!headerToken(token)) return null;
     headers["X-Lina-Token"] = token;
@@ -105,11 +113,22 @@ export class HttpSource implements Source {
   talkImage = (agent: string, message: string, position: number, signal?: AbortSignal, version?: number) => this.loadImage(talkImagePath(agent, message, position, version), signal);
   picture = (path: string, signal?: AbortSignal) => this.loadImage(path, signal);
   goalSources = (goal: string, instruction?: string, signal?: AbortSignal) => this.get<GoalSources>(`${ITEMS_PATH}/${encodeURIComponent(goal)}/sources${instruction ? `?${new URLSearchParams({ instruction })}` : ""}`, signal, false);
+  callDecision = (id: number) => this.get<CallDecision>(`${BOARD_BASE}/decisions/${id}`, undefined, false);
   deskLookup = (repo: string, path: string, signal?: AbortSignal) => this.get<Lookup>(`${BOARD_BASE}/desk/lookup?${new URLSearchParams({ repo, path })}`, signal, false);
   deskSearch = (q: string, signal?: AbortSignal) => this.get<DeskSearch>(`${BOARD_BASE}/desk/search?${new URLSearchParams({ q })}`, signal, false);
   deskFile = (repo: string, path: string, commit?: string) => this.file(deskFilePath(repo, path, commit));
   runFile = (run: string, name: string) => this.file(runFilePath(run, name));
   searchWork = (query: string, signal?: AbortSignal) => this.post<WorkSearch>(`${BOARD_BASE}/goals/search`, { query }, { signal });
+
+  readScenarios: Source["readScenarios"] = async () => {
+    const r = await this.get<ScenarioCatalog>(SCENARIOS_PATH, undefined, false);
+    return r.kind === "data" ? { kind: "data", data: r.data.scenarios.map(scenarioSummary) } : { kind: "failed" };
+  };
+  readScenario: Source["readScenario"] = async (id) => {
+    const r = await this.get<ScenarioDetail>(scenarioPath(id), undefined, false);
+    if (r.kind === "data") return { kind: "data", data: scenarioDetail(r.data.scenario) };
+    return { kind: r.kind === "missing" ? "missing" : r.kind === "failed" && r.gone ? "retired" : "failed" };
+  };
 
   // Views (#26 contract v0.1): opened by an id that survives moves; every write is one edit over the version shown.
   async views(): Promise<ViewList> {
@@ -117,9 +136,13 @@ export class HttpSource implements Source {
     return r.kind === "data" ? { ok: true, views: r.data.views } : { ok: false, status: r.kind === "failed" && r.denied ? 403 : r.kind === "missing" ? 404 : 0 };
   }
   async openView(id: string): Promise<ViewOpen> {
-    const r = await this.get<ViewRead>(viewPath(id), undefined, false);
-    if (r.kind === "data") return { ok: true, view: r.data };
-    return { ok: false, code: r.kind === "missing" ? "unknown_view" : r.kind === "failed" && r.denied ? "not_allowed" : "failed" };
+    const res = await this.request(viewPath(id), { method: "GET", accept: "application/json" });
+    const status = "err" in res ? res.err.status : res.response.status;
+    if (!("err" in res) && res.response.ok) {
+      try { return { ok: true, view: (await res.response.json()) as ViewRead }; } catch { return { ok: false, code: "failed" }; }
+    }
+    // The core refuses a definition or records it cannot read with 400 or 422. Anything else is a read to try again.
+    return { ok: false, code: status === 404 ? "unknown_view" : status === 401 || status === 403 ? "not_allowed" : status === 400 || status === 422 ? "unreadable" : "failed" };
   }
   async editView(edit: ViewEdit): Promise<ViewEditResult> {
     const res = await this.request(VIEW_EDIT_PATH, { method: "POST", accept: "application/json", body: edit });
@@ -166,9 +189,11 @@ export class HttpSource implements Source {
     } catch (error) { return { ok: false, status: error instanceof SyntaxError ? 200 : 0 }; }
   }
 
-  pushKey = () => this.get<PushKey>(PUSH_KEY_PATH);
+  pushKey = () => this.get<PushKey>(PUSH_KEY_PATH, undefined, false);
   savePushSubscription = (body: PushSubscriptionRequest) => this.post<PushSubscriptionResult>(PUSH_SUBSCRIPTIONS_PATH, body);
   removePushSubscription = (body: PushRemoveRequest) => this.post<PushRemoveResult>(PUSH_REMOVE_PATH, body);
+  outgoingBadge = () => this.get<OutgoingBadge>(OUTGOING_BADGE_PATH, undefined, false);
+  markOutgoingSeen = (body: SeenRequest) => this.post<SeenResult>(OUTGOING_SEEN_PATH, body);
 
   private async get<T>(url: string, signal?: AbortSignal, tagged = true, retryStatuses?: readonly number[]): Promise<ReadResult<T>> {
     const headers = this.withToken({ Accept: "application/json" });
@@ -180,6 +205,7 @@ export class HttpSource implements Source {
     const at = nowSeconds();
     if (response.status === 304) return { kind: "unchanged", at };
     if (response.status === 404 || response.status === 405) return { kind: "missing", at };
+    if (response.status === 410) return { kind: "failed", offline: false, at, gone: true };
     if (response.status === 401 || response.status === 403) return { kind: "failed", offline: false, at, denied: true };
     if (retryStatuses?.includes(response.status)) return { kind: "failed", offline: false, at, retryable: true };
     if (!response.ok) return { kind: "failed", offline: false, at };
@@ -266,10 +292,6 @@ export class HttpSource implements Source {
   notebookEntry = (agent: string, id: string) => this.get<NotebookDetail>(`${notebookPath(agent)}/${encodeURIComponent(id)}`, undefined, false);
   agentSettings = (agent: string) => this.get<AgentSettings>(agentPath(agent), undefined, false);
   patchAgent = (agent: string, patch: AgentChange) => this.post<AgentCard>(agentPath(agent), patch, { method: "PATCH" });
-  putDnd(state: DndState) { return this.post<DndStatus>(routePath("dnd"), state, { method: "PUT" }); }
-  patchModelUses(patch: ModelUsesPatch, revision: string): Promise<WriteResult<SettingsWritten>> {
-    return this.withSettingsTag(revision, (ifMatch) => this.post(routePath("modelUses"), patch, { method: "PATCH", ifMatch }));
-  }
   patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>> {
     return this.withSettingsTag(revision, (ifMatch) => this.post(SETTINGS_PATH, patch, { method: "PATCH", contentType: "application/merge-patch+json", ifMatch }));
   }
@@ -280,7 +302,7 @@ export class HttpSource implements Source {
     const tag = this.etags.get(SETTINGS_PATH), named = tag?.match(/^(?:W\/)?"(r\d+)-/)?.[1];
     return named === undefined || named === revision ? send(tag) : Promise.resolve(NOT_THE_READ);
   }
-  private async request(path: string, opt: { method: "POST" | "PATCH" | "PUT"; accept: string; body?: unknown; contentType?: string; ifMatch?: string; signal?: AbortSignal; keepalive?: boolean; client?: boolean }): Promise<{ response: Response } | { err: Extract<WriteResult<never>, { ok: false }> }> {
+  private async request(path: string, opt: { method: "GET" | "POST" | "PATCH" | "PUT"; accept: string; body?: unknown; contentType?: string; ifMatch?: string; signal?: AbortSignal; keepalive?: boolean; client?: boolean }): Promise<{ response: Response } | { err: Extract<WriteResult<never>, { ok: false }> }> {
     const base: Record<string, string> = { Accept: opt.accept };
     if (opt.body !== undefined) base["Content-Type"] = opt.contentType ?? "application/json";
     if (opt.ifMatch) base["If-Match"] = opt.ifMatch;

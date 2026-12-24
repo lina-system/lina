@@ -248,13 +248,13 @@ async fn seed_world(o: &Client) -> Seed {
     let channel_msg_id: i64 = one(
         o,
         "WITH own AS (
-             INSERT INTO memory.channel_accounts (channel, key, read_since)
+             INSERT INTO channels.accounts (channel, key, read_since)
              VALUES ('sms', 'me', now()) RETURNING account_id
          ), room AS (
-             INSERT INTO memory.channel_rooms (account_id, key, name)
+             INSERT INTO channels.rooms (account_id, key, name)
              SELECT account_id, 'r1', 'Inbox' FROM own RETURNING room_id, account_id
          )
-         INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live)
+         INSERT INTO channels.messages (room_id, key, sender, ts, text, live)
          SELECT room_id, 'k1', account_id, now(), 'ownerchan secret', true FROM room
          RETURNING message_id",
         &[],
@@ -510,10 +510,10 @@ async fn lina_app_cannot_write_another_person_or_group_and_writers_take_no_holde
         "SELECT p.oid::regprocedure::text
          FROM pg_proc AS p
          JOIN pg_namespace AS n ON n.oid = p.pronamespace
-         WHERE n.nspname = 'memory'
+         WHERE n.nspname IN ('memory', 'channels')
              AND p.proname IN (
                  'page_for', 'page_of', 'write_line', 'add_line',
-                 'add_channel_line', 'add_channel_line_sources', 'remember_line'
+                 'add_channel_line_sources', 'remember_line'
              )
              AND 'holder' = ANY (coalesce(p.proargnames, '{}'::text[]))",
         &[],
@@ -583,7 +583,7 @@ async fn lina_app_cannot_write_another_person_or_group_and_writers_take_no_holde
         "SELECT memory.index('deadbeef', '[]'::jsonb)".to_owned(),
         "SELECT memory.record_standing_rule(gen_random_uuid(), 'alpha:other-msg', 'conduct', 'agent', 'agent:alpha', NULL, 'no', 'active')".to_owned(),
         format!(
-            "SELECT memory.add_channel_line('{}', NULL, current_date, 'bad', {})",
+            "SELECT channels.add_line('{}', NULL, current_date, 'bad', {})",
             s.other_page_slug, s.channel_msg_id
         ),
         format!(
@@ -800,12 +800,15 @@ async fn roster_briefing_and_consolidation_use_active_person_and_skip_group_page
                 &[&s.other_holder],
             )
             .await?;
-            let rendered = briefing::render(tx, &alpha).await?;
+            let timezone = lina_core::world::read::timezone(tx, &alpha).await?;
+            let rendered = briefing::render(tx, &alpha, timezone.as_deref()).await?;
             let joined = rendered.sections().join("\n\n");
             let next = Consolidate::default().next(tx).await?;
             let promote = Promote::default().next(tx).await?;
             let summary = Summary::NIGHT.next(tx).await?;
-            let person = Person::NIGHT.next(tx).await?;
+            let person = Person::nightly(lina_core::world::read::served)
+                .next(tx)
+                .await?;
             Ok((
                 joined,
                 next.is_some(),

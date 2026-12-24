@@ -10,9 +10,11 @@ use super::{Needs, Step, Tools, arg_str, err, refuse, scoped_tx, store_err};
 use crate::artifacts;
 use crate::forge::Git;
 use crate::goals::{self, RunId};
+use crate::memory::expand;
 use crate::memory::learn::findings;
 use crate::memory::reads;
 use crate::memory::trust;
+use crate::permissions::redact::{stored, stored_json};
 use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store};
 
@@ -20,20 +22,21 @@ use crate::store::{AgentId, Store};
 /// 24 KiB `tools.artifactSpillThreshold` (and `RESULT_MAX`) so multi-byte, escaped, or quoted pages stay intact pageable JSON.
 const PAGE_CHARS: i32 = 8_000;
 const OPEN_MAX_BYTES: usize = 24 * 1024;
+/// Text on each side of a cut that is looked at so the cut does not split a secret: more than a 4096-bit RSA key block.
+const MASK_CHARS: i32 = 4_000;
+const READ_CHARS: i32 = PAGE_CHARS + MASK_CHARS;
+/// Places a cut tries, each of which masks the text again. A 4096-bit RSA key block has about 300, one for each line
+/// break and each side of a `+` or `/`.
+const CUT_TRIES: usize = 400;
+/// Characters of the line that holds today shown beside a replaced one: enough for any remembered fact, and small enough
+/// to leave the page to the replaced line's own text. The rest is behind that line's own ref.
+const NOW_CHARS: usize = 2_000;
+/// What a page holds beside its text is bounded too, so that every page has room for text.
+const LABEL_CHARS: usize = 1_000;
+const REFS_BYTES: usize = 4 * 1024;
 
 const CHANNEL: &str =
     "SELECT date, text, length, origin FROM memory.open_channel_message($1, $2, $3)";
-
-const LINE: &str = "SELECT l.at::text, l.grade, 'page:' || l.page_slug, substr(l.text, $2 + 1, $3) AS text,
-        length(l.text) AS length,
-        memory.line_channel_refs(l.line_id),
-        coalesce('line of page:' || l.page_slug, 'line about ' || l.who) AS origin,
-        l.state, l.replaced_by, successor.grade AS successor_grade, left(successor.text, $3) AS successor_text,
-        to_char(l.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at, l.end_reason,
-        l.contested_with,
-        ARRAY(SELECT s.message_id FROM memory.line_sources AS s WHERE s.line_id = l.line_id AND s.message_id IS NOT NULL ORDER BY s.message_id)
-    FROM memory.lines AS l LEFT JOIN memory.lines AS successor ON successor.line_id = l.replaced_by
-    WHERE l.line_id = $1";
 
 const SPAN: &str = "SELECT to_char(s.read_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
         'external'::text AS grade, substr(checked.text, $2 + 1, $3) AS text, length(checked.text) AS length, s.origin
@@ -46,15 +49,17 @@ const PAGE: &str = "WITH entries AS (
         SELECT l.line_id, l.at,
             '[line:' || l.line_id || '] ' || l.at || ' ' || l.grade
                 || CASE l.state
-                       WHEN 'replaced' THEN ' replaced' || coalesce(' by line:' || l.replaced_by, '')
+                       WHEN 'replaced' THEN ' replaced' || coalesce(' by line:' || successor.line_id, '')
                        WHEN 'ended' THEN ' ended ' || to_char(l.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
                                          || ' ' || l.end_reason
-                       ELSE CASE WHEN l.state = 'contested' THEN ' contested with line:' || l.contested_with
+                       ELSE CASE WHEN rival.line_id IS NOT NULL THEN ' contested with line:' || rival.line_id
                                  ELSE '' END
                             || CASE WHEN l.grade = 'external' THEN '' ELSE ' ' || l.text END
                    END AS entry
         FROM memory.pages AS p
         JOIN memory.lines AS l ON l.page_slug = p.slug
+        LEFT JOIN memory.lines AS successor ON successor.line_id = l.replaced_by
+        {rival}
         WHERE p.slug = $1
     ), spanned AS (
         SELECT e.line_id,
@@ -185,7 +190,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         needs.services.learned_findings,
     );
     let mut desc = format!(
-        "Open the whole text behind the ref of a search hit ({REFS}), at most {PAGE_CHARS} characters per call. A sum: ref is a summary of older turns: it opens to the messages it stands for, or to the summaries under it, each behind its own ref. A line: ref is a line of a brain page: it gives its page's ref and the msg: refs of its sources. A page: ref is a brain page: it opens to its text, then its lines, each behind its own ref; a replaced or ended line shows its state in place of its text. A goal, to-do or decision ref is a row of the work record, and every agent may open every one of them. Its text is the text search indexes. A decision's grade says who made it: owner the person, agent the agent's assumption, default the default. A goal ref may carry the goal's title instead of its id: one goal of that title opens, several answer with their refs. A file:<run id>/<name> ref is a file a proven run of a goal of yours handed in, by the name its result gives; its text comes in pages like a message, and only the goal's own agent may open it. When 'next' is a number, call again with at=next for the rest. A person's shared page and your own page about the same person are two pages, and opening one names the other when it exists."
+        "Open the whole text behind the ref of a search hit ({REFS}), at most {PAGE_CHARS} characters per call. A sum: ref is a summary of older turns: it opens to the messages it stands for, or to the summaries under it, each behind its own ref. To read from a summary down to the original messages in one call, pass the same ref to expand. A line: ref is a line of a brain page: it gives its page's ref and the msg: refs of its sources. A page: ref is a brain page: it opens to its text, then its lines, each behind its own ref; a replaced or ended line shows its state in place of its text. A replaced line: ref gives its immediate replacement as 'replaced_by', and as 'current' and 'now' the ref and text of the line that holds today; a 'now_next' beside a long 'now' is the position to pass as 'at' when you open 'current' for the rest. A null 'current' means no value is known to hold today: 'last' and 'last_state' then name the last correction you may read, if there is one, and whether it was ended, is contested or was itself replaced. A goal, to-do or decision ref is a row of the work record, and every agent may open every one of them. Its text is the text search indexes. A decision's grade says who made it: owner the person, agent the agent's assumption, default the default. A goal ref may carry the goal's title instead of its id: one goal of that title opens, several answer with their refs. A file:<run id>/<name> ref is a file a proven run of a goal of yours handed in, by the name its result gives; its text comes in pages like a message, and only the goal's own agent may open it. When 'next' is a number, call again with at=next for the rest. A person's shared page and your own page about the same person are two pages, and opening one names the other when it exists."
     );
     if needs.services.learned_findings {
         desc.push_str(
@@ -253,17 +258,18 @@ pub(super) async fn open(
                 .ok_or_else(|| err(format!("{reference} is not readable.")))?;
             reads::record_findings(tx, receipt, "open", &[(item.finding_id, item.version)]).await?;
             let formatted_ref = item.reference();
-            let sources: Vec<String> = item
-                .span_ids
-                .iter()
-                .map(|sid| format!("span:{sid}"))
-                .chain(item.source_keys.iter().cloned())
-                .collect();
-            let origin = item.sources_label();
+            let (sources, omitted) = refs(
+                item.span_ids
+                    .iter()
+                    .map(|sid| format!("span:{sid}"))
+                    .chain(item.source_keys.iter().cloned())
+                    .collect(),
+            );
+            let origin = label(&item.sources_label());
             let body = item.body_text();
             let total_chars = body.chars().count();
             let start = (at as usize).min(total_chars);
-            let full_slice: String = body.chars().skip(start).take(PAGE_CHARS as usize).collect();
+            let full_slice: String = body.chars().skip(start).take(READ_CHARS as usize).collect();
             let build = |slice: &str| {
                 let end = start + slice.chars().count();
                 let next = (end < total_chars).then_some(end);
@@ -276,7 +282,7 @@ pub(super) async fn open(
                         text: slice,
                     }],
                 );
-                let answer = json!({
+                let mut answer = json!({
                     "ref": formatted_ref,
                     "kind": "finding",
                     "date": item.date,
@@ -285,34 +291,12 @@ pub(super) async fn open(
                     "external": external,
                     "next": next,
                 });
-                crate::permissions::redact::stored_json(&answer)
-            };
-            let mut masked = build(&full_slice);
-            let max_bytes = super::RESULT_MAX.min(OPEN_MAX_BYTES);
-            if serde_json::to_string(&masked).is_ok_and(|s| s.len() > max_bytes) {
-                let slice_chars = full_slice.chars().count();
-                let byte_at = |chars: usize| -> usize {
-                    full_slice
-                        .char_indices()
-                        .nth(chars)
-                        .map_or(full_slice.len(), |(i, _)| i)
-                };
-                let (mut lo, mut hi) = (0usize, slice_chars);
-                let mut best = build("");
-                while lo <= hi {
-                    let mid = (lo + hi) / 2;
-                    let cand = build(&full_slice[..byte_at(mid)]);
-                    if serde_json::to_string(&cand).is_ok_and(|s| s.len() <= max_bytes) {
-                        best = cand;
-                        lo = mid + 1;
-                    } else if mid == 0 {
-                        break;
-                    } else {
-                        hi = mid - 1;
-                    }
+                if omitted > 0 {
+                    answer["sources_omitted"] = json!(omitted);
                 }
-                masked = best;
-            }
+                stored_json(&answer)
+            };
+            let (masked, ()) = paged(&full_slice, |slice| (build(slice), ()))?;
             Ok(masked)
         })
         .await);
@@ -324,7 +308,14 @@ pub(super) async fn open(
                 match goals.as_slice() {
                     [] => return refuse(format!("{reference} is not readable.")),
                     [id] => (Target::Goal(*id), Some(format!("goal:{id}"))),
-                    _ => return Err(json!({"ref": reference, "goals": goals.iter().map(|id| format!("goal:{id}")).collect::<Vec<_>>()}).into()),
+                    _ => {
+                        let (goals, omitted) = refs(goals.iter().map(|id| format!("goal:{id}")).collect());
+                        let mut answer = json!({"ref": label(reference), "goals": goals});
+                        if omitted > 0 {
+                            answer["goals_omitted"] = json!(omitted);
+                        }
+                        return Err(answer.into());
+                    }
                 }
             }
             other => (other, None),
@@ -332,19 +323,19 @@ pub(super) async fn open(
         let reference = resolved.as_deref().unwrap_or(reference);
         let row = match target {
             Target::Message(uid) => {
-                crate::talk::queries::open_message_row(tx, uid, at, PAGE_CHARS).await?
+                crate::talk::queries::open_message_row(tx, uid, at, READ_CHARS).await?
             }
-            Target::Channel(id) => tx.query_opt(CHANNEL, &[&id, &at, &PAGE_CHARS]).await?,
+            Target::Channel(id) => tx.query_opt(CHANNEL, &[&id, &at, &READ_CHARS]).await?,
             Target::Summary(id) => {
-                tx.query_opt(&crate::memory::summaries::open(), &[&id, &at, &PAGE_CHARS])
+                tx.query_opt(&crate::memory::summaries::open(), &[&id, &at, &READ_CHARS])
                     .await?
             }
-            Target::Line(id) => tx.query_opt(LINE, &[&id, &at, &PAGE_CHARS]).await?,
-            Target::Span(id) => tx.query_opt(SPAN, &[&id, &at, &PAGE_CHARS]).await?,
-            Target::Page(slug) => tx.query_opt(PAGE, &[&slug, &at, &PAGE_CHARS]).await?,
-            Target::Goal(id) => tx.query_opt(GOAL, &[&id, &at, &PAGE_CHARS]).await?,
-            Target::Todo(id) => tx.query_opt(TODO, &[&id, &at, &PAGE_CHARS]).await?,
-            Target::Decision(id) => tx.query_opt(DECISION, &[&id, &at, &PAGE_CHARS]).await?,
+            Target::Line(id) => crate::memory::lines::open(tx, id, at, READ_CHARS).await?,
+            Target::Span(id) => tx.query_opt(SPAN, &[&id, &at, &READ_CHARS]).await?,
+            Target::Page(slug) => tx.query_opt(&PAGE.replace("{rival}", trust::RIVAL), &[&slug, &at, &READ_CHARS]).await?,
+            Target::Goal(id) => tx.query_opt(GOAL, &[&id, &at, &READ_CHARS]).await?,
+            Target::Todo(id) => tx.query_opt(TODO, &[&id, &at, &READ_CHARS]).await?,
+            Target::Decision(id) => tx.query_opt(DECISION, &[&id, &at, &READ_CHARS]).await?,
             Target::Title(_) | Target::File(..) | Target::Finding(..) => unreachable!("resolved or answered above"),
         }
         .ok_or_else(|| err(format!("{reference} is not readable.")))?;
@@ -356,7 +347,7 @@ pub(super) async fn open(
         }
         let full_text: String = row.get("text");
         let total_len: i32 = row.get("length");
-        type PageBound<'a> = (&'a str, String, i32, Vec<i32>);
+        type PageBound<'a> = (&'a str, &'a str, String, i32, Vec<i32>);
         let line_meta = match target {
             Target::Line(id) => {
                 let verdict = if row.get::<_, &str>("state") == "contested"
@@ -366,23 +357,21 @@ pub(super) async fn open(
                 } else {
                     None
                 };
-                let message_ids: Vec<i64> = row.get(14);
+                let message_ids: Vec<i64> = row.get("message_ids");
                 let mut sources =
                     crate::talk::queries::message_refs_by_ids(tx, &message_ids).await?;
                 sources.extend(row.get::<_, Vec<String>>(5));
-                Some((sources, verdict))
+                let now = row.get::<_, Option<&str>>("last_text").map(now);
+                Some((refs(sources), verdict, now))
             }
             _ => None,
         };
         let page_meta = match target {
             Target::Page(slug) => {
                 let leading_line: Option<String> = row.get("leading_line");
-                let leading_len = leading_line
-                    .as_ref()
-                    .map_or(0, |prefix| prefix.chars().count() as i32);
                 let compiled_len: i32 = row.get("compiled_len");
                 let entry_starts: Vec<i32> = row.get("entry_starts");
-                Some((slug, leading_line, leading_len, compiled_len, entry_starts))
+                Some((slug, leading_line, compiled_len, entry_starts))
             }
             _ => None,
         };
@@ -395,30 +384,30 @@ pub(super) async fn open(
                 Target::Channel(_) => json!({"ref": reference, "kind": "chan", "date": row.get::<_, String>(0), "grade": "external", "text": slice, "next": next}),
                 Target::Summary(_) => json!({"ref": reference, "kind": "sum", "depth": row.get::<_, i32>(0), "date": row.get::<_, String>(1), "grade": row.get::<_, String>(2), "text": slice, "next": next}),
                 Target::Line(_) => {
-                    let (sources, verdict) = line_meta.as_ref().expect("line meta loaded");
-                    line_open(reference, &row, slice, next, sources.clone(), verdict.as_ref())
+                    let (sources, verdict, now) = line_meta.as_ref().expect("line meta loaded");
+                    line_open(reference, &row, slice, next, sources, verdict.as_ref(), now.as_ref())
                 }
                 Target::Span(_) => json!({"ref": reference, "kind": "span", "date": row.get::<_, String>(0), "grade": row.get::<_, String>(1), "text": slice, "next": next}),
                 Target::Page(_) => {
                     // Repeat the originating [line:<id>] header on mid-line continuation slices so forget can identify it without touching kept lines.
-                    let (slug, leading_line, leading_len, compiled_len, entry_starts) =
+                    let (slug, leading_line, compiled_len, entry_starts) =
                         page_meta.as_ref().expect("page meta loaded");
-                    let shown = leading_line.as_ref().map(|prefix| format!("{prefix}{slice}"));
-                    let shown_text = shown.as_deref().unwrap_or(slice);
-                    let shown_len = shown_text.chars().count() as i32;
+                    let header = leading_line.as_deref().unwrap_or_default();
+                    let slice_len = slice.chars().count() as i32;
                     let raw_compiled = if leading_line.is_some() {
                         0
                     } else {
-                        (*compiled_len - at).clamp(0, shown_len)
+                        (*compiled_len - at).clamp(0, slice_len)
                     };
                     let raw_entry_starts: Vec<i32> = entry_starts
                         .iter()
                         .copied()
-                        .map(|off| if off == 0 { 0 } else { off + *leading_len })
-                        .filter(|&off| off < shown_len)
+                        .filter(|&off| off < slice_len)
                         .collect();
-                    page_bound = Some((*slug, shown_text.to_owned(), raw_compiled, raw_entry_starts));
-                    let mut p = json!({"ref": reference, "kind": "page", "title": row.get::<_, String>(0), "text": shown_text, "next": next});
+                    page_bound = Some((*slug, header, slice.to_owned(), raw_compiled, raw_entry_starts));
+                    // Masked before the header goes in front of it: a `NAME=value` is known only at the start of its line.
+                    let text = format!("{header}{}", stored(slice));
+                    let mut p = json!({"ref": reference, "kind": "page", "title": label(row.get(0)), "text": text, "next": next});
                     if let Some(other) = row.get::<_, Option<String>>("other") {
                         p[if row.get::<_, bool>("is_shared") { "own" } else { "shared" }] = json!(other);
                     }
@@ -433,48 +422,32 @@ pub(super) async fn open(
             let (k, g) = (answer["kind"].as_str().unwrap_or_default(), answer["grade"].as_str().unwrap_or_default());
             if quoted::external(k, g) {
                 let date = answer["date"].as_str().unwrap_or_default();
-                let q = [Quoted { source: reference, date, origin: row.get("origin"), text: slice }];
+                let origin = label(row.get("origin"));
+                let q = [Quoted { source: reference, date, origin: &origin, text: slice }];
                 answer["external"] = json!(quoted::block(&q));
                 answer.as_object_mut().expect("an answer is an object").remove("text");
             }
-            (crate::permissions::redact::stored_json(&answer), page_bound)
-        };
-        let (mut masked, mut page_bound) = build(&full_text);
-        let max_bytes = super::RESULT_MAX.min(OPEN_MAX_BYTES);
-        // Trim multi-byte, escaped, or quoted slices so open stays intact pageable JSON under both RESULT_MAX and the runtime spill threshold.
-        if serde_json::to_string(&masked).is_ok_and(|s| s.len() > max_bytes) {
-            let full_chars = full_text.chars().count();
-            let byte_at = |chars: usize| -> usize {
-                full_text
-                    .char_indices()
-                    .nth(chars)
-                    .map_or(full_text.len(), |(i, _)| i)
-            };
-            let (mut lo, mut hi) = (0usize, full_chars);
-            let mut best = build("");
-            while lo <= hi {
-                let mid = (lo + hi) / 2;
-                let cand = build(&full_text[..byte_at(mid)]);
-                if serde_json::to_string(&cand.0).is_ok_and(|s| s.len() <= max_bytes) {
-                    best = cand;
-                    lo = mid + 1;
-                } else if mid == 0 {
-                    break;
-                } else {
-                    hi = mid - 1;
-                }
+            if matches!(target, Target::Summary(_)) && total_len == 0 {
+                answer["note"] = json!(expand::NO_SOURCE);
             }
-            (masked, page_bound) = best;
-        }
+            (stored_json(&answer), page_bound)
+        };
+        let (masked, page_bound) = paged(&full_text, build)?;
         if let (
             Some((conv, call_id)),
             reads::Target::Turn(turn_id),
-            Some((slug, raw_text, raw_compiled, raw_entry_starts)),
+            Some((slug, header, raw_text, raw_compiled, raw_entry_starts)),
         ) = (call, receipt, page_bound)
         {
+            // Mapped without the header, as the text was masked, then moved behind it.
             let delivered = masked["text"].as_str().unwrap_or_default();
-            let (compiled_chars, entry_starts) =
+            let delivered = delivered.strip_prefix(header).unwrap_or(delivered);
+            let (compiled_chars, mut entry_starts) =
                 masked_page_bounds(&raw_text, raw_compiled, &raw_entry_starts, delivered);
+            let header_len = header.chars().count() as i32;
+            for start in entry_starts.iter_mut().filter(|start| **start > 0) {
+                *start += header_len;
+            }
             crate::talk::record_page_open_bound(
                 tx,
                 conv,
@@ -521,7 +494,7 @@ fn masked_page_bounds(
     for &off in raw_entry_starts {
         let next_byte = byte_at(off);
         if next_byte > prev_byte {
-            let piece = crate::permissions::redact::stored(&raw[prev_byte..next_byte]);
+            let piece = stored(&raw[prev_byte..next_byte]);
             rebuilt_chars += piece.chars().count() as i32;
             rebuilt.push_str(&piece);
             prev_byte = next_byte;
@@ -529,7 +502,7 @@ fn masked_page_bounds(
         mapped.push(rebuilt_chars);
     }
     if prev_byte < raw.len() {
-        rebuilt.push_str(&crate::permissions::redact::stored(&raw[prev_byte..]));
+        rebuilt.push_str(&stored(&raw[prev_byte..]));
     }
     if rebuilt == delivered {
         mapped.retain(|&off| off >= compiled_chars);
@@ -543,8 +516,8 @@ fn masked_page_bounds(
             continue;
         }
         let split = byte_at(off);
-        let masked_prefix = crate::permissions::redact::stored(&raw[..split]);
-        let masked_rest = crate::permissions::redact::stored(&raw[split..]);
+        let masked_prefix = stored(&raw[..split]);
+        let masked_rest = stored(&raw[split..]);
         if delivered.len() == masked_prefix.len() + masked_rest.len()
             && delivered.starts_with(&masked_prefix)
             && delivered.ends_with(&masked_rest)
@@ -569,8 +542,8 @@ fn masked_compiled_chars(raw: &str, raw_compiled: i32, delivered: &str) -> i32 {
     if raw_rest.is_empty() {
         return delivered.chars().count() as i32;
     }
-    let masked_prefix = crate::permissions::redact::stored(raw_prefix);
-    let masked_rest = crate::permissions::redact::stored(raw_rest);
+    let masked_prefix = stored(raw_prefix);
+    let masked_rest = stored(raw_rest);
     if delivered.len() == masked_prefix.len() + masked_rest.len()
         && delivered.starts_with(&masked_prefix)
         && delivered.ends_with(&masked_rest)
@@ -604,7 +577,7 @@ async fn file(
     ensure!(
         !art.large,
         format!(
-            "{reference} is {} bytes, kept in the large-file store; open reads files up to 8 MiB. It is on the Desk.",
+            "{reference} is {} bytes, kept in the large-file store, which open does not read. It is on the Desk.",
             art.bytes
         )
     );
@@ -616,13 +589,116 @@ async fn file(
     let text: String = whole
         .chars()
         .skip(at as usize)
+        .take(READ_CHARS as usize)
+        .collect();
+    let total = whole.chars().count();
+    let build = |slice: &str| {
+        let end = at as usize + slice.chars().count();
+        let next = (end < total).then_some(end);
+        json!({"ref": reference, "kind": "file", "goal": format!("goal:{}", art.goal), "bytes": art.bytes, "text": slice, "next": next})
+    };
+    paged(&text, |slice| (build(slice), ())).map(|(answer, ())| answer)
+}
+
+/// The answer with as much of `text` as makes a page: at most `PAGE_CHARS`, intact pageable JSON under both `RESULT_MAX`
+/// and the runtime spill threshold, and no secret split at its end. `text` reads on past the page to show such a secret.
+/// A text of which not one character fits is refused: a page whose `next` is its own start never ends.
+fn paged<T>(text: &str, build: impl Fn(&str) -> (Value, T)) -> Result<(Value, T), Value> {
+    let max_bytes = super::RESULT_MAX.min(OPEN_MAX_BYTES);
+    let fits = |end: &usize| {
+        serde_json::to_string(&build(&text[..*end]).0).is_ok_and(|s| s.len() <= max_bytes)
+    };
+    let starts = text.char_indices().map(|(i, _)| i).skip(1);
+    let ends: Vec<usize> = starts
+        .chain([text.len()])
         .take(PAGE_CHARS as usize)
         .collect();
-    let end = at as usize + text.chars().count();
-    let next = (end < whole.chars().count()).then_some(end);
-    Ok(
-        json!({"ref": reference, "kind": "file", "goal": format!("goal:{}", art.goal), "bytes": art.bytes, "text": text, "next": next}),
-    )
+    let end = match ends.last().filter(|end| fits(end)) {
+        Some(&end) => end,
+        None => match ends.partition_point(fits) {
+            0 => {
+                return Err(err(
+                    "What belongs to this item beside its text already fills a whole answer, so open cannot show it.",
+                ));
+            }
+            n => ends[n - 1],
+        },
+    };
+    let quoted = build(&text[..end]).0["external"].is_string();
+    Ok(build(match clean_cut(text, end, quoted) {
+        0 => &text[..end],
+        cut => &text[..cut],
+    }))
+}
+
+/// The last place up to `end` that splits no secret: both parts, masked alone, read as the masked whole does.
+/// 0 when the last `MASK_CHARS` bytes before `end` have no such place among the first `CUT_TRIES` tried. `quoted` text is
+/// judged as `quoted::block` shows it, because its marks decide what is at the start of a line.
+fn clean_cut(text: &str, end: usize, quoted: bool) -> usize {
+    if end == text.len() {
+        return end;
+    }
+    let mark = if quoted { "> " } else { "" };
+    let shown = |part: &str| {
+        stored(&format!(
+            "{mark}{}",
+            part.replace('\n', &format!("\n{mark}"))
+        ))
+    };
+    let whole = shown(text);
+    let clean = |cut: &usize| {
+        shown(&text[*cut..])
+            .strip_prefix(mark)
+            .and_then(|rest| whole.strip_suffix(rest))
+            .is_some_and(|head| head == shown(&text[..*cut]))
+    };
+    // A place inside a word is passed over unless it is `end`: a long key would otherwise be masked once per character.
+    let in_word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let earlier = text[..end].char_indices().rev().map(|(i, _)| i);
+    std::iter::once(end)
+        .chain(
+            earlier.filter(|&i| !(text[..i].ends_with(in_word) && text[i..].starts_with(in_word))),
+        )
+        .take_while(|cut| end - cut <= MASK_CHARS as usize)
+        .take(CUT_TRIES)
+        .find(clean)
+        .unwrap_or(0)
+}
+
+/// The start of the line that holds today, and where that line reads on when this is not all of it.
+fn now(text: &str) -> (String, Option<usize>) {
+    match text.char_indices().nth(NOW_CHARS) {
+        Some((end, _)) => {
+            let shown = &text[..clean_cut(text, end, false)];
+            (shown.to_owned(), Some(shown.chars().count()))
+        }
+        None => (text.to_owned(), None),
+    }
+}
+
+/// A title or an origin in at most `LABEL_CHARS` characters; "..." marks a cut one. Masked first, so that the cut
+/// leaves no part of a secret.
+fn label(text: &str) -> String {
+    let mut text = stored(text);
+    if let Some((end, _)) = text.char_indices().nth(LABEL_CHARS) {
+        text.replace_range(end.., "...");
+    }
+    text
+}
+
+/// The first refs that fit in `REFS_BYTES`, and how many are left out.
+fn refs(mut all: Vec<String>) -> (Vec<String>, usize) {
+    let mut used = 0;
+    let kept = all
+        .iter()
+        .take_while(|r| {
+            used += r.len() + 3;
+            used <= REFS_BYTES
+        })
+        .count();
+    let omitted = all.len() - kept;
+    all.truncate(kept);
+    (all, omitted)
 }
 
 fn line_open(
@@ -630,20 +706,40 @@ fn line_open(
     row: &tokio_postgres::Row,
     text: &str,
     next: Option<i32>,
-    sources: Vec<String>,
+    (sources, omitted): &(Vec<String>, usize),
     verdict: Option<&trust::Verdict>,
+    now: Option<&(String, Option<usize>)>,
 ) -> Value {
     let state: String = row.get("state");
     let mut line = json!({
         "ref": reference, "kind": "line", "date": row.get::<_, String>(0), "grade": row.get::<_, String>(1),
         "page": row.get::<_, Option<String>>(2), "state": state, "text": text, "next": next, "sources": sources,
     });
+    if *omitted > 0 {
+        line["sources_omitted"] = json!(omitted);
+    }
     match state.as_str() {
         "replaced" => {
             if let Some(s) = row.get::<_, Option<i64>>("replaced_by") {
                 line["replaced_by"] = json!(format!("line:{s}"));
-                if row.get::<_, Option<String>>("successor_grade").as_deref() != Some("external") {
-                    line["now"] = json!(row.get::<_, Option<String>>("successor_text"));
+            }
+            line["current"] = Value::Null;
+            if let Some(last) = row.get::<_, Option<i64>>("last_id") {
+                let (last, last_state) =
+                    (format!("line:{last}"), row.get::<_, String>("last_state"));
+                if last_state == "current" {
+                    line["current"] = json!(last);
+                    if let Some((now, next)) = now
+                        && row.get::<_, String>("last_grade") != "external"
+                    {
+                        line["now"] = json!(now);
+                        if let Some(next) = next {
+                            line["now_next"] = json!(next);
+                        }
+                    }
+                } else {
+                    line["last"] = json!(last);
+                    line["last_state"] = json!(last_state);
                 }
             }
         }

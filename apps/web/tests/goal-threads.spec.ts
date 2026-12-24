@@ -156,7 +156,7 @@ test("the face row sits above personal tasks and every group offers chat, status
   await expect(filters).toHaveCount(4);
   expect(await filters.evaluateAll(buttons => buttons.map(b => b.getAttribute("aria-label")))).toEqual(["전체 에이전트", "Pesk 목표만 보기", "Mirel 목표만 보기", "Quenna 목표만 보기"]);
   await expect(filters.first()).toHaveAttribute("aria-pressed", "true");
-  expect((await filters.first().boundingBox())!.x).toBe((await list(page).boundingBox())!.x + 16);
+  expect((await filters.first().boundingBox())!.x).toBe((await list(page).boundingBox())!.x + (phone ? 16 : 20));
   const tasks = (await list(page).getByTestId("home-todos").boundingBox())!;
   for (const button of await filters.all()) {
     const box = (await button.boundingBox())!;
@@ -176,6 +176,23 @@ test("the face row sits above personal tasks and every group offers chat, status
     await page.reload();
     await expect(first).toBeVisible();
   }
+});
+
+test("on a phone a goal's text keeps clear of its related-work button while that is pressed", async ({ page }) => {
+  test.skip(!phoneViewport(page), "phone layout only");
+  await page.goto(`${APP}#/talk/ag-1`);
+  await openList(page);
+  const button = await related(page, "G1");
+  await button.focus();
+  await button.hover();
+  // WebKit takes the focus off a pressed button, so the press alone has to keep the room.
+  await page.mouse.down();
+  await expect(button).toHaveCSS("opacity", "1");
+  const room = await button.evaluate((el) => {
+    const link = el.parentElement!.querySelector("a")!;
+    return el.getBoundingClientRect().left - (link.getBoundingClientRect().right - parseFloat(getComputedStyle(link).paddingRight));
+  });
+  expect(room).toBeGreaterThanOrEqual(0);
 });
 
 test("goal filter, independent menu, solo, private drafts and return", async ({ page }) => {

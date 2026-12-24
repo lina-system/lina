@@ -1,6 +1,7 @@
 ---
 name: re0
 description: "Refresh an existing artifact into the current best v0. Use when the person asks to clean up, sync up, dedupe, de-noise, smooth, rewrite, or update an artifact after iteration; when nearby artifacts may have drifted; or when changes in one place should be reflected across related artifacts while keeping the result minimal."
+session-note: "Clean up or refresh an existing artifact into its best v0. (문서나 결과물 정리, 최신화)"
 ---
 
 Refresh the target artifact as if it were the first clean version.

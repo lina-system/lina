@@ -153,7 +153,7 @@ test.each([true, false])("forgetting this device leaves no pinned or visited fil
   act(() => navigate({ name: "file", repo: "inbox", path: "quote.pdf" }));
   act(() => navigate("#/settings/devices"));
   await act(() => store.refresh());
-  const kept = () => [localStorage, sessionStorage].flatMap((storage) => Object.keys(storage).filter((key) => key.startsWith("lina-app:stored:") || storage.getItem(key)!.includes("quote.pdf")).map((key) => key.replace(window.location.origin, "")));
+  const kept = () => [localStorage, sessionStorage].flatMap((storage) => Object.keys(storage).filter((key) => (key.startsWith("lina-app:stored:") && !key.endsWith(":mark")) || storage.getItem(key)!.includes("quote.pdf")).map((key) => key.replace(window.location.origin, "")));
   await waitFor(() => expect(kept().sort()).toEqual(["lina-app:desk-pins", "lina-app:paths", "lina-app:stored:"]));
   fireEvent.click(await view.findByTestId("forget-device"));
   await view.findByTestId("token-entry");

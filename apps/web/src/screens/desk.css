@@ -121,7 +121,7 @@
 .split .desk-cards { margin-bottom: -4px; }
 .split .desk .desk-recent .section-head, .desk-body-head, .split .desk .desk-files + .list-section .section-head { font-weight: var(--w-title); }
 .split .desk .desk-recent .section-head, .desk-body-head { font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
-.desk-count { color: var(--accent); font-variant-numeric: tabular-nums; }
+.desk-count { color: var(--label-2); font-weight: var(--w-row); font-variant-numeric: tabular-nums; }
 .desk-card { position: relative; flex: 0 0 calc((100% + var(--gap)) / var(--visible) - var(--gap)); min-width: 0; margin-bottom: 4px; padding-bottom: 14px; overflow: hidden; border: var(--line) solid var(--edge); border-radius: var(--r-bubble); background: var(--raised); box-shadow: var(--card-shadow); text-align: left; scroll-snap-align: start; }
 .desk-card:hover { background: var(--hover); }
 .desk-card:focus-visible { outline-offset: calc(-1 * var(--ring-width)); }
@@ -147,7 +147,8 @@
 .split .desk-table { --pin-width: 48px; --desk-columns: 3fr 1.5fr 1.5fr 1fr 1fr; }
 /* The Desk's window is drawn 20 px in from its pane, its title with it. */
 .split .desk { --inset: 20px; }
-.toolbar:has(+ .panes > .list-pane > .desk) { --head-start: 20px; }
+.toolbar:has(~ .panes > .list-pane > .desk) { --head-start: 20px; }
+.version-notice:has(~ .panes > .list-pane > .desk) { --column-start: 20px; }
 /* A window's Desk keeps one rhythm: 16 px above the search, 14 px between blocks, a 44 px heading over the cards. */
 .split .desk:has(> .desk-search > .desk-search-form:not([hidden])) { padding-top: 4px; }
 .split .desk > :is(.desk-filter, .desk-recent, .desk-trail, .desk-scroll) { margin-top: 14px; }
@@ -189,16 +190,17 @@
 .split .desk .view-list .desk-row > .icon { width: 17px; height: 17px; color: var(--accent); }
 
 /* An open file or tool: the Desk is one column under its own title, and the rest of the window is the file's. */
-.content:has(> .panes:not(.is-folded) > .list-pane > .desk) { grid-template: var(--toolbar) minmax(0, 1fr) / var(--list) minmax(0, 1fr); }
+.content:has(> .panes:not(.is-folded) > .list-pane > .desk) { grid-template: var(--toolbar) auto minmax(0, 1fr) / var(--list) minmax(0, 1fr); }
 .content > .panes:not(.is-folded):has(> .list-pane > .desk) { display: contents; }
-.toolbar:has(+ .panes:not(.is-folded) > .list-pane > .desk) { grid-area: 1 / 1; border-right: var(--line) solid var(--pane-divider); }
-.panes:not(.is-folded) > .list-pane:has(> .desk) { grid-area: 2 / 1; }
-.panes:not(.is-folded):has(> .list-pane > .desk) > .detail-pane { grid-area: 1 / 2 / 3 / 3; }
+:is(.toolbar, .version-notice):has(~ .panes:not(.is-folded) > .list-pane > .desk) { grid-area: 1 / 1; border-right: var(--line) solid var(--pane-divider); }
+.version-notice:has(~ .panes:not(.is-folded) > .list-pane > .desk) { grid-row: 2; }
+.panes:not(.is-folded) > .list-pane:has(> .desk) { grid-area: 3 / 1; }
+.panes:not(.is-folded):has(> .list-pane > .desk) > .detail-pane { grid-area: 1 / 2 / 4 / 3; }
 .toolbar .desk-filter-toggle.tool { background: none; }
-.toolbar:has(+ .panes > .list-pane > .desk) .toolbar-tools > .tool { width: 28px; }
-.toolbar:has(+ .panes > .list-pane > .desk) .toolbar-tools > .tool > .icon { width: 16px; height: 16px; }
-.toolbar:has(+ .panes > .list-pane > .desk) .toolbar-tools > .tool:is(:hover, [aria-expanded=true]) { background: var(--hover); }
-.toolbar:has(+ .panes > .list-pane > .desk) .toolbar-tools > .tool.desk-filter-toggle[data-active] { background: var(--flat-select); color: var(--flat-ink); }
+.toolbar:has(~ .panes > .list-pane > .desk) .toolbar-tools > .tool { width: 28px; }
+.toolbar:has(~ .panes > .list-pane > .desk) .toolbar-tools > .tool > .icon { width: 16px; height: 16px; }
+.toolbar:has(~ .panes > .list-pane > .desk) .toolbar-tools > .tool:is(:hover, [aria-expanded=true]) { background: var(--hover); }
+.toolbar:has(~ .panes > .list-pane > .desk) .toolbar-tools > .tool.desk-filter-toggle[data-active] { background: var(--flat-select); color: var(--flat-ink); }
 .desk-search:has(> .desk-search-form[hidden]) + .desk-filter { margin-top: 0; }
 :is(.desk-search:has(> .desk-search-form:not([hidden])), .desk-filter) + .desk-files { margin-top: var(--control-gap); }
 .desk-files { margin-inline: var(--inset); padding: 0 10px 10px; border: var(--line) solid var(--edge); border-radius: var(--r-box); background: var(--raised); }

@@ -7,6 +7,8 @@ import { App } from "./app";
 import { BACKOFF_MAX_MS, LIVE_SETTLE_MS } from "../../client/src/data/live";
 import type { ReadResult, Source } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
+import { runnerName, runnerTable } from "../../client/src/model/settings";
+import { currentSettings } from "./data/synthetic-settings";
 import { AGENT_REPLY_DELTAS, APP_FIRST_LINE, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
 import { navigate } from "./router";
 import { FAKE_TIMERS, setWide } from "./test/helpers";
@@ -14,7 +16,7 @@ import { APP_VERSION } from "./version";
 import { BANNED_WORDS } from "../../client/src/words";
 
 const SCREENS = ["#/", "#/goals/G2", "#/goals/G4", "#/items/T2", "#/items/T3", "#/talk", "#/talk/ag-1"] as const;
-const SETTINGS_SCREENS = ["#/settings", ...["alerts", "agents", "agent/ag-1", "models", "default-runner", "fallback", "usage", "connections", "devices", "history", "advanced", "runner/claude", "runner/codex", "runner/codex/model"].map((page) => `#/settings/${page}`)];
+const SETTINGS_SCREENS = ["#/settings", ...["alerts", "agents", "agent/ag-1", "default-runner", "accounts", "usage", "connections", "devices", "history", "advanced", "runner/claude", "runner/codex", "runner/codex/effort"].map((page) => `#/settings/${page}`)];
 const REPLY = AGENT_REPLY_DELTAS.join("");
 
 afterEach(() => {
@@ -127,7 +129,7 @@ function screenText(root: Element): string {
 
 const STATE_LINE = new RegExp(`^(?:(?:${["결정 필요", "승인 필요", "다른 일 대기", "대기열", "머신 없음", "검증 중", "검증 안 됨"].join("|")}|(?:${["예정", "진행 중", "대기", "중단됨", "완료"].join("|")})(?: · (?:${["결정 필요", "피드백", "검증 중", "보류", "진행 대기", "응답 없음", "실패", "결과 누락", "결정 필요", "승인 필요", "다른 일 대기"].join("|")}))?)(?: · [가-힣 ]+)*(?: · 지남)?|지남)$`);
 const LATIN_WORDS = ["LINA", "CPU", "Claude", "ChatGPT", "Gemini", "Grok", "Cursor"];
-const ALLOWED_LATIN = ["LINA", "CPU", "CLI", "Claude", "ChatGPT", "Gemini", "Grok", "Cursor"];
+const ALLOWED_LATIN = ["LINA", "CPU", "GPU", "GB", "CLI", "Claude", "ChatGPT", "Gemini", "Grok", "Cursor"];
 const DENIED = [/\d+\s*(?:분|시간|일)째/, /끝남|끝난 것|작업 마침|소식이 끊김|오래됨|검토 반려/, /설정 r\d+/, /\bOCX\b/, /\b(?:omo|claude|codex|dsh|quick|docs)\b/, /\b(?:machine|files|laptop|phone)-[a-z]\b/, /\b(?:owner|local)\b/, /(?:^|\n)카드(?: · |\n|$)/, /(?:^|\n| )나 확인 필요/];
 
 describe.each([["1280", true], ["390", false]])("at %s", (_width, wide) => {
@@ -156,11 +158,14 @@ describe("in the default scene", () => {
   const routes = [...SCREENS, "#/goals/G5", ...SETTINGS_SCREENS, `#/settings/device/${encodeURIComponent(device)}`];
   const latinData = new Set([...scene.agents.agents.map((a) => a.name), ...scene.settings.models.map((m) => m.id), "UTC", ...Object.values(rev?.worker?.runners ?? {}).flatMap((r) => [r.model ?? "", r.fallback_model ?? ""].map((v) => v.split("/").at(-1)?.split(":")[0] ?? ""))].flatMap((n) => n.match(/[A-Za-z]{2,}/g) ?? []));
 
+  // Settings name a runner by its tool, or by its key where the tool is unknown. Any other internal name still fails.
+  const settings = currentSettings(scene.settings), tools = runnerTable(settings).map(([key]) => runnerName(key, settings)).sort((a, b) => b.length - a.length);
+
   test.each(routes.flatMap((r) => [[r, true] as const, [r, false] as const]))("%s (wide %s) reads only table words and no internal name", async (hash, wide) => {
     const view = await open(hash, { wide, source: new SyntheticSource({ now: Math.floor(Date.now() / 1000) }) });
     if (hash.startsWith("#/settings")) await waitFor(() => expect(view.container.querySelector("[data-testid=screen-settings], [data-testid=setting-page], [data-testid=device-page]")).not.toBeNull());
     await waitFor(() => expect(view.container.textContent).not.toContain("불러오는 중"));
-    const text = screenText(view.container);
+    const shown = screenText(view.container), text = hash.startsWith("#/settings") ? tools.reduce((rest, tool) => rest.replaceAll(tool, ""), shown) : shown;
     expect(text, "an address with no screen").not.toContain("찾을 수 없음");
     expect(DENIED.filter((p) => p.test(text)).map((p) => `${p} → ${text.match(p)?.[0]}`)).toEqual([]);
     expect(BANNED_WORDS.filter((w) => text.includes(w))).toEqual([]);
@@ -543,7 +548,8 @@ describe("agent talk", () => {
     }
   });
 
-  test("doing-line phases, preview rollback/race, unreachable timeout, slow history & clock-skew dedup", async () => {
+  test("the doing line names the sending and the answering and is a plain button again after", async () => {
+    vi.useFakeTimers(FAKE_TIMERS);
     let ans = () => {};
     const gAns = new Promise<void>((r) => (ans = r)), sH = new SyntheticSource(), tH = sH.agentTalk.bind(sH);
     sH.agentTalk = async (a, b, sig) => { await gAns; return tH(a, b, sig); };
@@ -560,19 +566,24 @@ describe("agent talk", () => {
     await waitFor(() => expect(box.getAllByTestId("talk-live")).toHaveLength(1));
     expect([send.disabled, line()?.textContent]).toEqual([true, "답하는 중"]);
     expect(vH.getByTestId("agent-talk").querySelector(".agent-talk-turns")?.textContent).not.toContain("답하는 중");
+    await tick(TALK_FRAME_MS * 20);
     await waitFor(() => expect(box.queryAllByTestId("talk-live")).toHaveLength(0), { timeout: 5000 });
-    expect(line()?.tagName).toBe("BUTTON");
+    expect([line()?.tagName, line()?.textContent]).toEqual(["BUTTON", "릴리스 노트 정리"]);
     vH.unmount();
+  });
 
+  test("a refused message gives the goal list its last line back without another history read", async () => {
     let refP = () => {}, readingP = true;
+    const readsP: Promise<unknown>[] = [];
     const gP = new Promise<void>((r) => (refP = r)), sP = new SyntheticSource(), rP = sP.agentTalkHistory.bind(sP);
     sP.agentTalk = async () => { await gP; return { ok: false as const, status: 503, code: null }; };
-    sP.agentTalkHistory = (a) => (readingP ? rP(a) : new Promise<never>(() => undefined));
+    sP.agentTalkHistory = (a) => { const read = readingP ? rP(a) : new Promise<never>(() => undefined); if (readingP) readsP.push(read); return read; };
     const vP = await open("#/talk/ag-1", { wide: true, source: sP });
     const prevP = () => vP.getByTestId("goal-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
     const before = "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.";
     await waitFor(() => expect(prevP()).toBe(before));
-    await act(async () => { await new Promise((r) => setTimeout(r, 200)); });
+    // A read still open here could bring the old line back in the rollback's place.
+    await act(async () => { await Promise.all(readsP); });
     readingP = false;
     fieldValueClick(vP, "오늘 어디까지 했어요?");
     await waitFor(() => expect(prevP()).toBe("오늘 어디까지 했어요?"));
@@ -580,22 +591,28 @@ describe("agent talk", () => {
     await waitFor(() => expect(parts(vP).box.getByTestId("write-error")).toBeTruthy());
     expect(prevP()).toBe(before);
     vP.unmount();
+  });
 
-    let relL = () => {}, cutL = () => {}, readsL = 0;
+  test("a first history read that answers late does not replace the sent message in the goal list", async () => {
+    let relL = () => {}, cutL = () => {}, lateL: Promise<unknown> | undefined;
     const sL = new SyntheticSource(), rL = sL.agentTalkHistory.bind(sL);
     sL.agentTalk = async () => ({ ok: true as const, events: (async function* () { await new Promise<void>((r) => (cutL = r)); throw new Error("stream cut"); })() });
-    sL.agentTalkHistory = async (a) => { const r = await rL(a); if (a === "ag-1" && (readsL += 1) === 1) await new Promise<void>((res) => (relL = res)); return r; };
+    const gL = new Promise<void>((r) => (relL = r));
+    sL.agentTalkHistory = (a) => { if (a !== "ag-1" || lateL) return rL(a); const read = rL(a).then(async (r) => { await gL; return r; }); lateL = read; return read; };
     const vL = await open("#/talk/ag-1", { wide: true, source: sL });
     const prevL = () => vL.getByTestId("goal-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
     await waitFor(() => expect(parts(vL).send).toBeTruthy());
     fieldValueClick(vL, "오늘 어디까지 했어요?");
     await waitFor(() => expect(prevL()).toBe("오늘 어디까지 했어요?"));
     relL();
-    await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
+    // The app took this promise first, so it has dealt with the late answer once the promise ends here.
+    await act(async () => { await lateL; });
     cutL();
     await waitFor(() => expect(prevL()).toBe("오늘 어디까지 했어요?"));
     vL.unmount();
+  });
 
+  test("an unreachable agent keeps the message sending until the answer, then gives its text back", async () => {
     vi.useFakeTimers(FAKE_TIMERS);
     const sU = new SyntheticSource(), rU = sU.agentTalkHistory.bind(sU);
     let postsU = 0;
@@ -612,7 +629,10 @@ describe("agent talk", () => {
     await tick(35_000);
     expect([parts(vU).box.getByTestId("write-error").textContent, parts(vU).box.queryAllByTestId("talk-mine").length, parts(vU).field.value]).toEqual(["에이전트 연결 안 됨", 0, "지금 상태 알려 주세요"]);
     vU.unmount();
+  });
 
+  test("a slow history does not repeat a message answered meanwhile", async () => {
+    vi.useFakeTimers(FAKE_TIMERS);
     const sH1 = new SyntheticSource(), rH1 = sH1.agentTalkHistory.bind(sH1);
     sH1.agentTalkHistory = async (a) => { await new Promise((r) => setTimeout(r, 30_000)); return rH1(a); };
     const vH1 = await open("#/talk/ag-1", { wide: true, source: sH1 });
@@ -621,7 +641,10 @@ describe("agent talk", () => {
     await tick(30_000);
     expect([mineOf(parts(vH1).box), parts(vH1).box.getAllByTestId("talk-reply").length]).toEqual([["어디까지 왔어요?", "오늘 어디까지 했어요?"], 2]);
     vH1.unmount();
+  });
 
+  test("a refused message with the words of an older one leaves only the older one of a slow history", async () => {
+    vi.useFakeTimers(FAKE_TIMERS);
     const sH2 = new SyntheticSource(), rH2 = sH2.agentTalkHistory.bind(sH2);
     sH2.agentTalkHistory = async (a) => { await new Promise((r) => setTimeout(r, 30_000)); return rH2(a); };
     sH2.agentTalk = async () => { await new Promise((r) => setTimeout(r, 40_000)); return { ok: false as const, status: 503, code: "gateway_unreachable" }; };
@@ -631,7 +654,10 @@ describe("agent talk", () => {
     await tick(15_000);
     expect([mineOf(parts(vH2).box), parts(vH2).box.getAllByTestId("talk-reply").length]).toEqual([["어디까지 왔어요?"], 1]);
     vH2.unmount();
+  });
 
+  test("a repeated message is shown once beside a slow history stamped by another clock", async () => {
+    vi.useFakeTimers(FAKE_TIMERS);
     const sSnap = new SyntheticSource(), rSnap = sSnap.agentTalkHistory.bind(sSnap), tSnap = sSnap.agentTalk.bind(sSnap);
     let took: string | null = null, tookId: string | undefined;
     (sSnap as unknown as { talked: () => void }).talked = () => undefined;

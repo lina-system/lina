@@ -369,8 +369,19 @@ async fn briefing_freezes_within_cache_life_and_updates_on_compression_or_pause(
             "talk_briefing_pause_same",
             rs! { says("Noted."), says("Noted.") },
         );
+        // The person's zone puts the rule and the page on other dates than the agent's; the prompt is written and
+        // checked by one of them.
+        db.lina_core(&["person", "set", "--timezone", "Pacific/Kiritimati"]);
         let own = owner(&db).await;
         rule(&own, "*", "2026-11-02", "Answer in short sentences.").await;
+        page(
+            &own,
+            FILE,
+            "*",
+            Some("people/rowan-vale.md"),
+            "Rowan Vale keeps bees on the roof.",
+        )
+        .await;
         say(&core, "hi").await;
         let q = "SELECT xmin::text FROM talk.conversations WHERE agent_id = 'alpha'";
         let before: String = db_one(&db, q).await;
@@ -427,7 +438,7 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
             json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey.", "expected": "A harvest date is picked.", "how": "proceed"}),
         )
     };
-    let r = rs! { ("app", open("first")), ("app", says("Opened.")), ("app", open("second")), ("app", says("Opened.")), ("app", says("Ready.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")) };
+    let r = rs! { ("app", open("first")), ("app", says("Opened.")), ("app", open("second")), ("app", says("Opened.")), ("app", says("Ready.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")) };
     let m = Magpie::keyed(session, r);
     let core = Core::start(&db, &m);
     for a in ["a", "b"] {
@@ -491,6 +502,8 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
     let of_b = told("b").await;
     lacks! { &of_b; "## You and the person", "Rowan asks a about bees." };
     assert!(section(&of_a, "## The person") == section(&of_b, "## The person"));
+    // The person's own zone, where noon UTC is the next day, does not date the rules.
+    db.lina_core(&["person", "set", "--timezone", "Pacific/Kiritimati"]);
     rule(&own, "*", "2026-11-27", "Name the weather first.").await;
     let again = told("a").await;
     assert!(
@@ -508,5 +521,17 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
             "password: orchidDemo",
             &lina_core::permissions::redact::stored("password: orchidDemo")
         ) == again
+    );
+    // Noon UTC is already the next day where b is.
+    own.execute(
+        "UPDATE world.agents SET timezone = 'Pacific/Kiritimati' WHERE agent_id = 'b'",
+        &[],
+    )
+    .await
+    .unwrap();
+    let of_b = told("b").await;
+    assert!(
+        section(&of_b, "## The person's fixed rules")
+            == "## The person's fixed rules\n- Name the weather first. (2026-11-28)"
     );
 }

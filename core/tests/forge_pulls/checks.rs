@@ -116,6 +116,103 @@ async fn fast_check_queue_time_does_not_expire_verification() {
     assert_eq!(c.seen(run).await.cause, REVIEW);
 }
 
+fn offer() -> Request {
+    Request::Offer {
+        platform: "linux-x64".into(),
+        memory: 4096,
+        cpus: 2.0,
+        live: Live {
+            warm: Vec::new(),
+            pressure: Pressure::Ok,
+            avail_memory_mib: 8192,
+            avail_cpus: 4.0,
+            free_gpus: vec![],
+            disk_mib: Some(32768),
+            idle_memory_mib: None,
+            cap: None,
+            build_runs: 0,
+            unrealized_memory_mib: 0,
+        },
+    }
+}
+
+/// The regular poll of the node `box`, as a node of `build` with no free memory.
+async fn poll_as(base: &str, build: &str) -> reqwest::Response {
+    lina_core::http_client::new().post(format!("{base}/node/poll"))
+        .bearer_auth("synthetic-token-box")
+        .json(&serde_json::json!({
+            "build":build,"room":0,"claims":[],"tools":["claude"],
+            "live":{"avail_memory_mib":0,"avail_cpus":2,"pressure":"ok","free_gpus":[],
+                "disk_mib":32768,"build_runs":0,"unrealized_memory_mib":0},
+            "facts":{"os":"linux","arch":"x86_64","cpus":4,"memory":16384,"slots":1,"steady":true,"fast_link":true}
+        })).send().await.unwrap()
+}
+
+#[tokio::test]
+async fn a_node_that_gets_no_new_work_ends_its_check_and_offers_for_no_other() {
+    let mut c = Ctx::setup("limited").await;
+    let tip = c.push_branch("origin/main", "main", "forge-checks.json", POLICY);
+    let (run, _) = c.worker_push(&tip, "change", "new").await;
+    c.accept(run).await;
+    c.drive().await;
+    let job = c.slot(c.machine).await.unwrap();
+    let magpie = Magpie::start(Vec::new());
+    let core = c.reviewer(&magpie);
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    let check = async |request: &Request| {
+        let sent = lina_core::http_client::new()
+            .post(format!("{base}/node/forge/check"))
+            .bearer_auth("synthetic-token-box")
+            .json(request)
+            .send()
+            .await
+            .unwrap();
+        sent.error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    // The Forge waits for a node that offered lately, so an offer that gets no check must not count.
+    let offered = async || {
+        c.shared(async |tx| {
+            let sql = "SELECT seen_at FROM goals.forge_offers WHERE node_id = $1";
+            Ok(tx
+                .query_one(sql, &[&c.machine.0])
+                .await?
+                .get::<_, std::time::SystemTime>(0))
+        })
+        .await
+    };
+    let before = offered().await;
+    // After a start the core knows no version until the node polls.
+    assert!(check(&offer()).await.is_null());
+    assert_eq!(offered().await, before);
+    let refused = poll_as(base, "0.0.1-alpha.1").await;
+    assert_eq!(refused.status(), StatusCode::UPGRADE_REQUIRED);
+    let end = Request::End {
+        claim: job.claim,
+        passed: None,
+        log: String::new(),
+    };
+    assert!(check(&end).await.is_null());
+    assert!(check(&offer()).await.is_null());
+    let older = poll_as(base, &releases::previous()).await;
+    assert_eq!(older.status(), StatusCode::OK);
+    assert!(check(&offer()).await.is_null());
+    assert_eq!(offered().await, before);
+
+    // The ended check waits again, and the node gets it once it is upgraded.
+    assert!(
+        poll_as(base, lina_core::VERSION)
+            .await
+            .status()
+            .is_success()
+    );
+    assert_eq!(check(&offer()).await["tree"], serde_json::json!(job.tree));
+    assert!(offered().await > before);
+}
+
 #[tokio::test]
 async fn queued_agent_reclaims_the_check_even_when_no_memory_is_free() {
     let mut c = Ctx::setup("reclaim").await;
@@ -144,18 +241,14 @@ async fn queued_agent_reclaims_the_check_even_when_no_memory_is_free() {
     let core = c.reviewer(&magpie);
     let base = core.agents.strip_suffix("/agents").unwrap();
     let poll = async || {
-        reqwest::Client::new().post(format!("{base}/node/poll"))
-        .bearer_auth("synthetic-token-box")
-        .json(&serde_json::json!({
-            "build":lina_core::VERSION,"room":0,"claims":[],"tools":["claude"],
-            "live":{"avail_memory_mib":0,"avail_cpus":2,"pressure":"ok","free_gpus":[],
-                "disk_mib":32768,"build_runs":0,"unrealized_memory_mib":0},
-            "facts":{"os":"linux","arch":"x86_64","cpus":4,"memory":16384,"slots":1,"steady":true,"fast_link":true}
-        })).send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap()
+        let answer = poll_as(base, lina_core::VERSION).await.error_for_status();
+        answer.unwrap().json::<Value>().await.unwrap()
     };
     let response = poll().await;
     assert!(response["prepare"].is_null());
     assert_eq!(response["reclaim_check"], true, "{response}");
+    let older = poll_as(base, &releases::previous()).await;
+    assert!(older.json::<Value>().await.unwrap()["reclaim_check"].is_null());
     c.shared(async |tx| {
         tx.execute(
             "WITH hold AS (INSERT INTO goals.todos(todo_id,keeper,task_id,what,opened_by,state)
@@ -172,6 +265,66 @@ async fn queued_agent_reclaims_the_check_even_when_no_memory_is_free() {
         tx.execute(
             "UPDATE goals.tasks SET held_by='{}' WHERE task_id=$1",
             &[&task.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    assert_eq!(poll().await["reclaim_check"], true);
+    // A run the claim holds for the person's words on a vault item takes no check's place either.
+    let names = async |secrets: Value| {
+        c.shared(async |tx| {
+            tx.execute(
+                "UPDATE goals.tasks SET secrets=$2 WHERE task_id=$1",
+                &[&task.0, &secrets],
+            )
+            .await?;
+            Ok(())
+        })
+        .await;
+    };
+    names(serde_json::json!([{"item":"mail","field":"password","env":"MAIL_PASSWORD"}])).await;
+    let held = poll().await;
+    assert!(
+        held["prepare"].is_null() && held["reclaim_check"].is_null(),
+        "{held}"
+    );
+    names(serde_json::json!([])).await;
+    assert_eq!(poll().await["reclaim_check"], true);
+    // Nor does a run after a step whose act nobody has confirmed.
+    c.shared(async |tx| {
+        let mailed: Uuid = tx
+            .query_one(
+                "INSERT INTO goals.tasks(task_id,goal_id,n,title,done_when,kind,brief,state)
+                SELECT gen_random_uuid(),goal_id,90,'Send mail','sent','other','send','done'
+                FROM goals.tasks WHERE task_id=$1 RETURNING task_id",
+                &[&task.0],
+            )
+            .await?
+            .get(0);
+        tx.execute(
+            "INSERT INTO goals.acts(act_id,task_id,run_id,key,kind,summary,floor,state)
+            VALUES(gen_random_uuid(),$1,$2,repeat('a',64),'mail','Mail the vendors',false,'outcome_unknown')",
+            &[&mailed, &run.0],
+        )
+        .await?;
+        tx.execute(
+            "UPDATE goals.tasks SET after='{90}' WHERE task_id=$1",
+            &[&task.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    let held = poll().await;
+    assert!(
+        held["prepare"].is_null() && held["reclaim_check"].is_null(),
+        "{held}"
+    );
+    c.shared(async |tx| {
+        tx.execute(
+            "UPDATE goals.acts SET state='done' WHERE summary='Mail the vendors'",
+            &[],
         )
         .await?;
         Ok(())
@@ -210,6 +363,38 @@ async fn queued_agent_reclaims_the_check_even_when_no_memory_is_free() {
     assert!(poll().await["reclaim_check"].is_null());
     c.finish(job.claim, None, "").await;
     assert_eq!(c.main_tip(), tip);
+}
+
+#[tokio::test]
+async fn a_core_that_only_reports_takes_no_check_and_offers_no_platform() {
+    use lina_core::nodes::roster::{self, Edit, Written};
+    let mut c = Ctx::setup("reporting_core").await;
+    let tip = c.push_branch("origin/main", "main", "forge-checks.json", POLICY);
+    let (run, _) = c.worker_push(&tip, "change", "new").await;
+    c.accept(run).await;
+    c.drive().await;
+    let hold = async |role: &str| {
+        let machines = serde_json::json!([{"name": "box", "roles": [role], "lifecycle": "joined"}]);
+        c.shared(async |tx| {
+            let base = roster::current(tx).await?.rev;
+            let by = serde_json::json!({"kind": "cli"});
+            let written = roster::edit(tx, base, Edit::Replace(&machines), &by, "Role").await?;
+            assert!(matches!(written, Written::Written(_)), "{written:?}");
+            Ok(())
+        })
+        .await;
+    };
+    hold("main_core").await;
+    assert!(c.slot(c.machine).await.is_none());
+    let offers: i64 = c
+        .shared(async |tx| {
+            let sql = "SELECT count(*) FROM goals.forge_offers";
+            Ok(tx.query_one(sql, &[]).await?.get(0))
+        })
+        .await;
+    assert_eq!(offers, 0);
+    hold("linux_build_server").await;
+    assert!(c.slot(c.machine).await.is_some());
 }
 
 #[tokio::test]
@@ -378,24 +563,7 @@ impl Ctx {
     }
 
     async fn slot(&self, node: MachineId) -> Option<Job> {
-        let request = Request::Offer {
-            platform: "linux-x64".into(),
-            memory: 4096,
-            cpus: 2.0,
-            live: Live {
-                warm: Vec::new(),
-                pressure: Pressure::Ok,
-                avail_memory_mib: 8192,
-                avail_cpus: 4.0,
-                free_gpus: vec![],
-                disk_mib: Some(32768),
-                idle_memory_mib: None,
-                cap: None,
-                build_runs: 0,
-                unrealized_memory_mib: 0,
-            },
-        };
-        self.shared(async |tx| exchange(tx, node, &request).await)
+        self.shared(async |tx| exchange(tx, node, &offer()).await)
             .await
     }
 
@@ -495,7 +663,14 @@ async fn lost_and_preempted_claims_do_not_spend_the_flaky_retry() {
     let link = c.seen(run).await.pull_request.unwrap();
     c.accept(run).await;
     c.drive().await;
-    let other = MachineId(Uuid::new_v4());
+    let other = c
+        .shared(async |tx| {
+            let owner = AgentId::new("alpha");
+            nodes::machine_invite(tx, "other", &owner, "second", Duration::from_secs(60)).await?;
+            nodes::machine_join(tx, "second", "synthetic-second").await
+        })
+        .await
+        .unwrap();
     let lost = c.slot(other).await.unwrap();
     assert!(c.slot(c.machine).await.is_none());
     c.shared(async |tx| {

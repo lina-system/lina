@@ -21,7 +21,7 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SKILLS = REPO_ROOT / "toolbox" / "skills"
 DEFAULT_CASES = Path(__file__).resolve().parent / "skill_reach_cases.json"
-NOTE_DESCRIPTION = 60
+NOTE_DESCRIPTION = 100
 
 STOPWORDS = frozenset({
     "a", "an", "and", "are", "as", "at", "be", "before", "but", "by", "can", "do", "does",
@@ -60,12 +60,14 @@ def load_skills(skills_root: Path = DEFAULT_SKILLS) -> list[dict[str, Any]]:
         desc_match = re.search(r"^description:\s*(.+)$", frontmatter, re.M)
         desc = desc_match.group(1).strip().strip("\"'") if desc_match else ""
         desc = " ".join(desc.split())
+        note_match = re.search(r'^session-note:\s*"(.+)"$', frontmatter, re.M)
         name_match = re.search(r"^name:\s*(.+)$", frontmatter, re.M)
         skill_name = name_match.group(1).strip().strip("\"'") if name_match else name
         skills.append({
             "folder": name,
             "name": skill_name,
             "description": desc,
+            "note": note_match.group(1) if note_match else "",
             "dmi": dmi,
         })
     return skills
@@ -135,7 +137,7 @@ def truncate_desc(desc: str, limit: int = NOTE_DESCRIPTION) -> str:
 
 def render_note(skills: list[dict[str, Any]]) -> str:
     lines = [
-        f"- {s['name']}: {truncate_desc(s['description'])}" if s["description"] else f"- {s['name']}"
+        f"- {s['name']}: {truncate_desc(s['note'] or s['description'])}" if s["note"] or s["description"] else f"- {s['name']}"
         for s in skills
     ]
     return CURRENT_NOTE_HEADER + "\n".join(lines)
@@ -158,6 +160,10 @@ def check_reach(skills_root: Path, cases_path: Path, top_k: int = 3) -> tuple[bo
         failures.append(f"Missing cases: {missing}")
     if extra:
         failures.append(f"Extra cases: {extra}")
+
+    for s in skills:
+        if not s["dmi"] and not (0 < len(s["note"]) <= NOTE_DESCRIPTION and re.search(r"[가-힣]", s["note"])):
+            failures.append(f"NOTE {s['name']}: needs a session-note of 1 to {NOTE_DESCRIPTION} characters with a Korean cue")
 
     index = BM25Index(skills)
     pos_hit = 0
@@ -202,8 +208,8 @@ def diagnose(skills_root: Path) -> dict[str, Any]:
         "model_invocable": len(invocable),
         "dmi_hidden": len(all_skills) - len(invocable),
         "missing_descriptions": sum(1 for s in all_skills if not s["description"]),
-        "invocable_desc_over_60": sum(1 for s in invocable if len(s["description"]) > NOTE_DESCRIPTION),
-        "all_desc_over_60": sum(1 for s in all_skills if len(s["description"]) > NOTE_DESCRIPTION),
+        "invocable_desc_over_limit": sum(1 for s in invocable if len(s["description"]) > NOTE_DESCRIPTION),
+        "all_desc_over_limit": sum(1 for s in all_skills if len(s["description"]) > NOTE_DESCRIPTION),
         "korean_descriptions": sum(1 for s in all_skills if re.search(r"[가-힣]", s["description"])),
         "current_note_chars": len(render_note(invocable)),
         "all_skills_note_chars": len(render_note(all_skills)),

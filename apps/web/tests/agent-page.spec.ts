@@ -28,6 +28,7 @@ test("the agent page keeps running goals ahead of recent completions and opens t
   await expect(goals).toHaveCount(2);
   await expect(goals.first()).toContainText("릴리스 노트 정리");
   await expect(goals.last()).toContainText("온보딩 문서 갱신");
+  expect((await side.locator(".agent-person .mark").boundingBox())!.width).toBe(56);
   const settings = side.getByRole("button", { name: "에이전트 설정", exact: true });
   await expect(settings).toHaveCount(1);
   const routines = side.getByRole("button", { name: /^반복 작업/ });
@@ -38,6 +39,16 @@ test("the agent page keeps running goals ahead of recent completions and opens t
   await expect(side.getByTestId("side-title")).toHaveText("반복 작업");
   await expect(side.getByRole("button", { name: /아침 요약/ })).toBeVisible();
   expect(await findClippedText(side)).toEqual([]);
+  const list = await side.locator(".agent-work").evaluate((el) => {
+    const boxes = (selector: string) => [...el.querySelectorAll(selector)].map((node) => node.getBoundingClientRect());
+    return { labels: boxes("h3").map((box) => box.left), rows: boxes(".routine").map((box) => box.left), names: boxes(".routine .title").map((box) => box.height) };
+  });
+  expect(list.rows).toHaveLength(3);
+  expect(new Set([...list.rows, ...list.labels]).size).toBe(1);
+  // A routine closes with its own line, so the shared line between rows is not drawn as well.
+  expect(await side.locator(".routine + .routine .lines").evaluateAll((all) => all.map((lines) => getComputedStyle(lines, "::before").content))).toEqual(["none"]);
+  // The mark of a failed last run stays on the name's line.
+  expect(list.names[1]).toBeLessThan(list.names[0] * 1.5);
   await side.getByTestId("side-back").click();
   await settings.click();
   await expect(side.getByTestId("side-title")).toHaveText("에이전트 설정");
@@ -54,8 +65,8 @@ test("the agent page keeps running goals ahead of recent completions and opens t
 test("pause, run once while paused and resume in the same agent's history", async ({ page }) => {
   await gotoSynthetic(page, "#/talk/ag-1/automations");
   const side = page.getByTestId("side-panel");
-  const routine = side.getByRole("button", { name: /아침 요약/ });
-  await expect(routine).toContainText("정기 실행");
+  const row = side.getByRole("list", { name: "정기 실행" }).getByRole("listitem");
+  const routine = row.getByRole("button", { name: /아침 요약/ });
   await routine.click();
   await expect(page).toHaveURL(/#\/talk\/ag-1\/automations\//);
   await side.getByRole("button", { name: "일시 중지" }).click();
@@ -69,10 +80,10 @@ test("pause, run once while paused and resume in the same agent's history", asyn
   await resume.click();
   await expect(side.getByRole("button", { name: "일시 중지" })).toBeEnabled();
   expect(await findClippedText(side)).toEqual([]);
-  await checkCorners(side.getByTestId("automation-detail"), "12px");
+  await checkCorners(side.getByTestId("automation-detail"), "10px");
   await side.getByTestId("side-back").click();
   await expect(routine).toContainText("사용 중");
-  await expect(routine).toContainText("최근 실행");
+  await expect(row).toContainText("최근 실행");
   await page.goto("/app/?source=synthetic#/talk/ag-2/me");
   await expect(side.getByRole("heading", { name: "Mirel" })).toBeVisible();
   await side.getByRole("button", { name: /^반복 작업/ }).click();
@@ -83,15 +94,24 @@ test("pause, run once while paused and resume in the same agent's history", asyn
 test("a monitor shows its condition and keeps earlier outcomes across manual checks", async ({ page }) => {
   await gotoSynthetic(page, "#/talk/ag-1/automations");
   const side = page.getByTestId("side-panel");
-  const monitor = side.getByRole("button", { name: /Inventory/ });
-  await expect(monitor).toContainText("모니터");
-  await expect(monitor).toContainText("Stock below 10");
+  const row = side.getByRole("list", { name: "모니터" }).getByRole("listitem").filter({ hasText: "Inventory" });
+  const monitor = row.getByRole("button", { name: /Inventory/ });
+  await expect(row).toContainText("Stock below 10");
   await monitor.click();
   const rows = side.getByRole("list", { name: "실행 기록" }).getByRole("listitem");
   await expect(rows.first()).toContainText("실패");
   await expect(rows.first()).toContainText("Inventory unavailable");
   await expect(rows.nth(1)).toContainText("사전 확인으로 건너뜀");
   await expect(rows.last()).toContainText("변경 없음");
+  const columns = await rows.evaluateAll((items) => items.map((item) => {
+    const left = (selector: string) => Math.round(item.querySelector(selector)!.getBoundingClientRect().left);
+    // The line is a pseudo-element, which has no box to measure: it stands under the mark when both name one column.
+    const line = getComputedStyle(item, "::after"), column = getComputedStyle(item.querySelector(".fire-dot")!).gridColumnStart;
+    return { mark: left(".fire-dot"), title: left("strong"), line: line.content === "none" ? "last" : line.gridColumnStart === column ? "under the mark" : "aside" };
+  }));
+  const { mark, title } = columns[0];
+  expect(title - mark).toBe(32);
+  expect(columns).toEqual(["under the mark", "under the mark", "last"].map((line) => ({ mark, title, line })));
   expect(await findClippedText(side)).toEqual([]);
   await side.getByRole("button", { name: "일시 중지" }).click();
   const resume = side.getByRole("button", { name: "재개" });
@@ -102,7 +122,7 @@ test("a monitor shows its condition and keeps earlier outcomes across manual che
   await expect(rows.nth(2)).toContainText("사전 확인으로 건너뜀");
   await resume.click();
   await expect(side.getByRole("button", { name: "일시 중지" })).toBeEnabled();
-  await checkCorners(side.getByTestId("automation-detail"), "12px");
+  await checkCorners(side.getByTestId("automation-detail"), "10px");
   await side.getByTestId("side-back").click();
   await expect(monitor).toContainText("사용 중");
 });

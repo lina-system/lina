@@ -3,9 +3,10 @@
 Usage: flaky_checks.py <run id>   (GH_TOKEN, REPO; the Flaky checks workflow runs it after each CI run)
 
 A passed CI run is compared with the earlier attempts of the same run and, for a merge-queue or push run, with the
-failed or cancelled merge-queue and push runs of the last LOOKBACK days whose head commit has the same tree. Every job that failed there and passed here is flaky: one comment in
-the ledger issue (LEDGER_TITLE) names the check, the failed and passed runs and the tests the failed log names. A test
-(or a check without test names) recorded REPEAT times within LOOKBACK days gets one Upkeep issue (lina#2005).
+failed or cancelled merge-queue and push runs of the last LOOKBACK days whose head commit has the same tree. Every job
+that failed or hit its time limit there and passed here is flaky: one comment in the ledger issue
+(LEDGER_TITLE) names the check, the failed and passed runs and the tests the failed log names. A test (or a check
+without test names) recorded REPEAT times within LOOKBACK days gets one Upkeep issue (lina#2005).
 """
 
 from __future__ import annotations
@@ -25,8 +26,9 @@ Api = Callable[..., object]
 LEDGER_TITLE = "CI: checks that failed and then passed on the same tree"
 UPKEEP_MILESTONE = "Upkeep (rolling)"
 LOOKBACK, REPEAT = timedelta(days=7), 2
-# Fails only when one of its parts fails, and that part is recorded itself.
-GATES = frozenset({"Engine contract"})
+# Fails only when one of its parts failed or hit its time limit, and that part is recorded itself, or when the parts were
+# cancelled with their run, as in an entry the merge queue dropped.
+GATES = frozenset({"Engine contract", "Engine contract (goal)", "Rust tests (Linux)", "Rust tests (macOS)"})
 MARK = re.compile(r"<!-- flaky-check (\{.*?\}) -->")
 _TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
 _COLOR = re.compile(r"\x1b\[[\d;]*m")
@@ -60,10 +62,10 @@ def failed_tests(log: str) -> list[str]:
 
 
 def flaky_jobs(passed_jobs: Iterable[dict], failed_jobs: Iterable[dict]) -> list[dict]:
-    """The failed jobs whose check passed afterwards: a failure after the pass is no recovery."""
+    """The failed or cancelled jobs whose check passed afterwards: a failure after the pass is no recovery."""
     green = {job["name"]: job for job in passed_jobs if job.get("conclusion") == "success"}
     return [job for job in failed_jobs
-            if job.get("conclusion") == "failure" and job["name"] in green and job["name"] not in GATES
+            if job.get("conclusion") in ("failure", "cancelled") and job["name"] in green and job["name"] not in GATES
             and job["completed_at"] <= green[job["name"]]["completed_at"]]
 
 
@@ -157,6 +159,11 @@ def ledger(api: Api, repo: str) -> dict:
     return _open_once(api, repo, {"title": LEDGER_TITLE, "body": body}, "open")[0]
 
 
+def of_candidate(run: dict) -> bool:
+    """Whether the core asked for the run to check a Forge merge candidate, which must create no issue (lina#1139)."""
+    return (run["head_branch"] or "").startswith("lina-checks-")
+
+
 def failed_counterparts(api: Api, repo: str, run: dict, attempts: list[list[dict]]) -> list[tuple[dict, list[dict]]]:
     found = [({**run, "run_attempt": attempt}, jobs) for attempt, jobs in enumerate(attempts[:-1], 1)]
     since = (datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")) - LOOKBACK).date().isoformat()
@@ -169,13 +176,20 @@ def failed_counterparts(api: Api, repo: str, run: dict, attempts: list[list[dict
     if run["event"] == "pull_request":
         return found
     for other in others:
-        if (other["id"] != run["id"] and other["event"] != "pull_request"
+        if (other["id"] != run["id"] and other["event"] != "pull_request" and not of_candidate(other)
                 and other["head_commit"]["tree_id"] == run["head_commit"]["tree_id"]):
             # A failed or cancelled run is never recorded itself, so each of its attempts is read here.
             for attempt in range(1, int(other["run_attempt"]) + 1):
                 jobs = _paged(api, f"repos/{repo}/actions/runs/{other['id']}/attempts/{attempt}/jobs", "jobs")
                 found.append(({**other, "run_attempt": attempt}, jobs))
     return found
+
+
+def timed_out(api: Api, repo: str, job: dict) -> bool:
+    """Whether a cancelled job hit its ``timeout-minutes``. GitHub concludes it like a job cancelled with its run; only
+    the annotation on the job names the reason."""
+    return any("exceeded the maximum execution time" in (annotation["message"] or "")
+               for annotation in _paged(api, f"repos/{repo}/check-runs/{job['id']}/annotations"))
 
 
 def milestone_number(api: Api, repo: str) -> int | None:
@@ -187,14 +201,14 @@ def milestone_number(api: Api, repo: str) -> int | None:
 
 def record(api: Api, log: Callable[[int], str], repo: str, run_id: int, now: datetime) -> list[str]:
     run = api(f"repos/{repo}/actions/runs/{run_id}")
-    if run.get("conclusion") != "success":
+    if run.get("conclusion") != "success" or of_candidate(run):
         return []
     attempts = [_paged(api, f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
                 for attempt in range(1, int(run["run_attempt"]) + 1)]
     # A rerun of failed jobs lists only those jobs, so a check's result is its latest one across the attempts.
     passed = list({job["name"]: job for jobs in attempts for job in jobs}.values())
     pairs = [(failed_run, job) for failed_run, jobs in failed_counterparts(api, repo, run, attempts)
-             for job in flaky_jobs(passed, jobs)]
+             for job in flaky_jobs(passed, jobs) if job["conclusion"] == "failure" or timed_out(api, repo, job)]
     if not pairs:
         return []
     issue = ledger(api, repo)

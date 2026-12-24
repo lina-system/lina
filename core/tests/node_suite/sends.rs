@@ -14,7 +14,7 @@ async fn ask(
     claim: &str,
     body: &Value,
 ) -> (StatusCode, Value) {
-    let resp = reqwest::Client::new()
+    let resp = lina_core::http_client::new()
         .post(format!(
             "{}/api/lina/node/runs/{run}/sends",
             lina_node::base(&h.core)
@@ -94,6 +94,153 @@ async fn a_run_gets_the_outbound_host_of_its_selected_work_kit() {
         h.shared(async |tx| super::goals::goal_stop(tx, goal, "person").await)
             .await;
     }
+}
+
+/// A node of write policy 1 would allow the private kit's host every write of the bundled kit that names it too.
+#[tokio::test]
+async fn a_private_kits_host_goes_only_to_a_node_that_reads_the_kits_own_writes() {
+    use lina_core::goals::private_kits;
+    use lina_core::goals::run_skills::{Skill, SkillFile};
+    let h = Harness::with_args("send_private", &["--lease", LEASE]).await;
+    let (_, token) = h.join("box").await;
+    let node = h.scripted(&token);
+    let manifest = "kind: quiet-kit\n\
+        skills: {entry: [workflow], listed: [], on_request: [], never: []}\n\
+        tools: [read]\n\
+        machine: {}\n\
+        outbound: [rental.example]\n\
+        writes: []\n\
+        secrets: []\n\
+        spend_limit: none\n\
+        paid_tools: []\n\
+        ask_first: []\n\
+        checks: {proof: [{rerun: workflow/scripts/check.mjs}], judged: []}\n\
+        result: {artifacts: [out.txt]}\n\
+        origin: {source: private, commit: private, approval: owner, sandbox: true}\n";
+    let file = |path: &str, text: &str| SkillFile {
+        path: path.to_owned(),
+        executable: false,
+        content: text.as_bytes().to_vec(),
+    };
+    let skills = [Skill {
+        name: "workflow".to_owned(),
+        files: vec![
+            file("SKILL.md", "---\nname: workflow\n---\n# Workflow\n"),
+            file("scripts/check.mjs", "process.exit(0);\n"),
+        ],
+    }];
+    let owner = super::AgentId::new("alpha");
+    let kit = h
+        .store
+        .scoped(&owner, async |tx| {
+            Ok(private_kits::create_kit(tx, "quiet-kit", manifest, &skills)
+                .await
+                .unwrap())
+        })
+        .await
+        .unwrap();
+    for (policy, hosts) in [("1", json!([])), ("2", json!(["rental.example"]))] {
+        let engine = TaskOpts {
+            tool: Some("lina-engine"),
+            ..Default::default()
+        };
+        let (goal, _, run) = h.queue_one("quiet", engine).await;
+        h.store
+            .scoped(&owner, async |tx| {
+                private_kits::pin_run(tx, run, kit.kit_id, None)
+                    .await
+                    .unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let poll = node
+            .client
+            .post(format!("{}/poll", node.base))
+            .bearer_auth(&token)
+            .header("x-lina-write-policy", policy);
+        let offer = json!({"room":1,"tools":["lina-engine"],"claims":[],"facts":super::facts()});
+        let given = super::runner::poll_and_start(poll, offer).await;
+        assert_eq!(given["run"]["run"], json!(run.0), "{given}");
+        assert_eq!(given["run"]["outbound"]["writes"], json!([]));
+        assert_eq!(given["run"]["outbound"]["hosts"], hosts, "policy {policy}");
+        h.shared(async |tx| super::goals::goal_stop(tx, goal, "person").await)
+            .await;
+    }
+}
+
+/// Every card about the run's task, open or not: its id and all its text.
+async fn cards(h: &Harness, run: &str) -> Vec<(Uuid, String)> {
+    let run = Uuid::parse_str(run).unwrap();
+    h.shared(async |tx| {
+        Ok(tx
+            .query(
+                "SELECT todo_id, concat_ws(' | ', what, why, recommend, material, options::text) FROM goals.todos
+                 WHERE task_id=(SELECT task_id FROM goals.runs WHERE run_id=$1)",
+                &[&run],
+            )
+            .await?
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_pages_of_a_run_open_one_card_without_a_word_of_theirs() {
+    let h = Harness::with_args("sends_page", &["--lease", LEASE]).await;
+    let (_, token) = h.join("box").await;
+    h.queue_one("browse", TaskOpts::default()).await;
+    let given = h.scripted(&token).poll(1, &[]).await;
+    let (run, claim) = (
+        given["run"]["run"].as_str().unwrap(),
+        given["run"]["claim"].as_str().unwrap(),
+    );
+    let page = async |n: u32| {
+        let host = format!("http://confirm-payment-{n}.example.com:{}", 8000 + n);
+        let send = json!({"host": host, "size": 4242, "page": true});
+        let (status, body) = ask(&h, &token, run, claim, &send).await;
+        assert_eq!(
+            (status, &body["answer"]),
+            (StatusCode::OK, &json!("refuse"))
+        );
+    };
+    // Two at once first, then many origins one after the other.
+    tokio::join!(page(1), page(2));
+    for n in 3..20 {
+        page(n).await;
+    }
+    let opened = cards(&h, run).await;
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    let (todo, text) = &opened[0];
+    assert!(
+        !text.contains("confirm-payment") && !text.contains("4242"),
+        "{text}"
+    );
+    assert_eq!(decisions(&h).await.len(), 19);
+    assert!(
+        decisions(&h).await.iter().all(
+            |(_, what, evidence)| !what.contains("confirm-payment") && evidence["page"] == true
+        )
+    );
+
+    // An answer does not buy the page another card.
+    let closed = h
+        .shared(async |tx| {
+            let todo = super::goals::TodoId(*todo);
+            super::goals::todo_close(tx, todo, Some("go on"), super::goals::EndedBy::Person, None)
+                .await
+        })
+        .await;
+    assert!(closed);
+    page(20).await;
+    assert_eq!(cards(&h, run).await.len(), 1);
+
+    // The run's own send still opens its card.
+    let own = json!({"host": "https://other.example.com:443", "size": 1});
+    ask(&h, &token, run, claim, &own).await;
+    assert_eq!(cards(&h, run).await.len(), 2);
 }
 
 #[tokio::test]

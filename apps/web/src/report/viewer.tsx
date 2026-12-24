@@ -6,7 +6,7 @@ import { href, plainClick } from "../router";
 import type { SideItem } from "../side";
 import { ago, dateClock } from "../../../client/src/time";
 import { ChevronIcon, ReportIcon } from "../ui/icons";
-import { AgentMark, agentName, Box, CloseButton, useApp, useDismiss, useResize } from "../ui/parts";
+import { AgentMark, agentName, Box, CloseButton, useApp, useDismiss, useOutgoingSeen, useResize } from "../ui/parts";
 import { useLinkClick, useOpen } from "../ui/side-nav";
 import { REPORT_WORD, SEP, W } from "../../../client/src/words";
 import { ReportBody } from "./body";
@@ -68,6 +68,7 @@ export function ReportView({ id, version, onClose, onEscape, head = true }: { id
   const key = reportKey(id, version), report = store.get("report", key), status = store.status("report", key);
   const [size, setSize] = useState<TextSize>(savedSize), [seen, setSeen] = useState<number | null>(null);
   useEscape(onEscape ?? onClose);
+  useOutgoingSeen("report", report ? id : null);
   useEffect(() => { if (report && seen === null && version === undefined) setSeen(report.version); }, [report?.version]);
   const choose = (next: TextSize) => { setSize(next); writeStorage(SIZE_KEY, next); };
   const close = onClose ? <CloseButton onClose={onClose} testid="report-close" /> : null;
