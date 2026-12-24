@@ -10,7 +10,7 @@ use chrono_tz::Tz;
 use lina_core::goals::deadline::{self, DeadlineSpec};
 use lina_core::goals::{self, GoalId, NewTodo, OpenedBy, TodoId};
 use lina_core::memory::milestones::Due;
-use lina_core::store::Store;
+use lina_core::store::{AgentId, Store};
 use reqwest::Method;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -417,6 +417,32 @@ async fn one_assignment_changes_at_a_time_and_to_dos_keep_who_asked_and_who_prep
     eq! { new_todos("unchosen").await, (of("alpha", "alpha"), of("beta", "operations")) };
     team.changed(json!({"todo_agent": "gamma"})).await;
     eq! { new_todos("chosen").await, (of("gamma", "gamma"), of("beta", "gamma")) };
+}
+
+/// An import that names no agent chooses who prepares the to-do once; what the person moved since stays (lina#1138).
+#[tokio::test]
+async fn a_newer_import_without_an_agent_keeps_who_prepares_the_to_do() {
+    let team = Team::new("lead_import_again", &["alpha", "beta"]).await;
+    let delivered = async |revision: i64| {
+        let body = json!({"text": format!("Fix the gate, revision {revision}"),
+            "once_key": "github:conn-1:issue:9001", "external_revision": revision});
+        team.send(Method::POST, "/goals/items", Some(&body)).await
+    };
+    let (status, first) = delivered(1).await;
+    eq! { (status, &first["agent"], &first["todo"]["assignedAgent"]), (201, &json!("alpha"), &json!("alpha")) };
+
+    let todo = TodoId(first["id"].as_str().unwrap().parse().unwrap());
+    let beta = AgentId::new("beta");
+    let moved = team
+        .s
+        .shared(async |tx| goals::todo_assign(tx, todo, &beta).await)
+        .await
+        .unwrap();
+    ok! { moved };
+
+    let (status, again) = delivered(2).await;
+    eq! { (status, &again["id"], &again["title"]), (200, &first["id"], &json!("Fix the gate, revision 2")) };
+    eq! { again["todo"]["assignedAgent"], "beta" };
 }
 
 /// The arguments of a core whose engine is the stand-in with its record in `dir`.
