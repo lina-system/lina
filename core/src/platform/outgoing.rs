@@ -15,7 +15,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use crate::store::{StoreError, Transaction};
+use crate::store::{Store, StoreError, Transaction};
 
 pub use classify::{ClassifyInput, can_upgrade, classify, counts_for_badge, interruption_level};
 pub(crate) use dispatch::suppress;
@@ -464,13 +464,15 @@ const DROP_BY_ONCE_KEY: &str = "UPDATE public.outgoing
         updated_at = now()
     WHERE once_key = $1 AND state IN ('pending', 'held')";
 
-const DROP_FOR_AGENT_TALK: &str = "UPDATE public.outgoing
-    SET state = CASE WHEN state IN ('pending', 'held') THEN 'dropped' ELSE state END,
-        resolved_at = now(),
-        updated_at = now()
+const OPEN_FOR_AGENT_TALK: &str = "SELECT id FROM public.outgoing
     WHERE agent = $1
       AND (item_kind = 'conversation' OR kind = 'reach_out')
       AND resolved_at IS NULL";
+const DROP_OPEN: &str = "UPDATE public.outgoing
+    SET state = CASE WHEN state IN ('pending', 'held') THEN 'dropped' ELSE state END,
+        resolved_at = now(),
+        updated_at = now()
+    WHERE id = $1 AND resolved_at IS NULL";
 
 const MARK_APPROVAL: &str = "UPDATE public.outgoing
     SET kind = 'approval', updated_at = now()
@@ -922,10 +924,24 @@ pub async fn drop_by_once_key(tx: &Transaction<'_>, once_key: &str) -> Result<u6
 
 /// Marks unsent conversation or `reach_out` outgoing rows for `agent` as `dropped` when the
 /// person sends a message in that agent's chat.
-pub async fn drop_for_agent_talk(tx: &Transaction<'_>, agent: &str) -> Result<u64, StoreError> {
-    // Turning World off changes the same `reach_out` rows, so this takes the lock before the first of them.
-    tx.execute(crate::events::LOCK, &[]).await?;
-    Ok(tx.execute(DROP_FOR_AGENT_TALK, &[&agent]).await?)
+///
+/// The message waits for this, so it does not take the events lock. Each row is dropped in a transaction of its own:
+/// one that never holds a row while it waits for another cannot deadlock with what changes several of them, such as the
+/// dispatcher or turning World off. A row written after the open ones are listed is not dropped, so it can still go out.
+pub async fn drop_for_agent_talk(store: &Store, agent: &str) -> Result<u64, StoreError> {
+    let open = store
+        .shared(async |tx| Ok(tx.query(OPEN_FOR_AGENT_TALK, &[&agent]).await?))
+        .await?;
+    // A row that cannot be dropped keeps none of the others open.
+    let mut dropped = Ok(0);
+    for row in open {
+        let id: Uuid = row.get(0);
+        let one = store
+            .shared(async |tx| Ok(tx.execute(DROP_OPEN, &[&id]).await?))
+            .await;
+        dropped = dropped.and_then(|n| one.map(|m| n + m));
+    }
+    dropped
 }
 
 /// Upgrades a pending/held todo outgoing row's kind from `question` to `approval` when

@@ -29,11 +29,13 @@ use lina_core::model::Magpie as Gateway;
 use lina_core::model::world::{WorldCallError, WorldClient, WorldRequest};
 use lina_core::outgoing::{self, Kind, NewOutgoing, OutgoingError, Purpose};
 use lina_core::store::{AgentId, OwnerStore, Store};
+use lina_core::talk::bond_guard::{BondReplyBoundary, EmptyInner};
 use lina_core::talk::presend::{self, Boundary, CheckOutcome, DraftReply, NeedsCheck, TurnContext};
 use lina_core::talk::{self, TestServices, Turn};
 use lina_core::world::bonds::{BondEventInput, EventKind};
 use lina_core::world::context::{
     self, FictionOrigin, PrivateFeeling, Provider, Snapshot, SnapshotFuture, WorldEventRecall,
+    system_clock,
 };
 use lina_core::world::events::{self, NewEvent, TrustGrade};
 use lina_core::world::friendships;
@@ -85,6 +87,21 @@ impl Provider for Offering {
             }),
         };
         Box::pin(async move { Ok(snapshot) })
+    }
+}
+
+/// World recall alone, without private feeling.
+struct Recalling;
+
+impl Provider for Recalling {
+    fn snapshot<'a>(&'a self, agent: &'a AgentId) -> SnapshotFuture<'a> {
+        Box::pin(async move {
+            let offered = Offering.snapshot(agent).await?;
+            Ok(Snapshot {
+                private_feeling: None,
+                ..offered
+            })
+        })
     }
 }
 
@@ -163,7 +180,8 @@ async fn talk_once(
     label: &str,
 ) -> (Turn, Played) {
     let turn = seed_turn(own, "alpha", conversation, "How was your afternoon?", None).await;
-    let services = services(store, label, Arc::new(presend::Disabled));
+    // Private feeling goes only into a request whose reply is checked.
+    let services = services(store, label, Arc::new(Passing));
     let played = play(
         &services,
         label,
@@ -256,20 +274,16 @@ async fn turning_world_off_during_a_reply_takes_its_state_out_before_the_next_re
 
     let meet = json!({"do": "meet"});
     let sum = json!({"do": "call", "tool": "calculate", "arguments": {"expression": "2 + 2"}});
-    let cases: [(&str, Arc<dyn Boundary>, Vec<Value>); 2] = [
-        (
-            "tool",
-            Arc::new(presend::Disabled),
-            vec![meet.clone(), sum, say("It is 4.")],
-        ),
-        ("checked", Arc::new(Passing), vec![meet, say("It is 4.")]),
+    let cases: [(&str, Vec<Value>); 2] = [
+        ("tool", vec![meet.clone(), sum, say("It is 4.")]),
+        ("checked", vec![meet, say("It is 4.")]),
     ];
     let mut conversation = None;
-    for (label, boundary, steps) in cases {
+    for (label, steps) in cases {
         switch(&own, true).await;
         let turn = seed_turn(&own, "alpha", conversation, "What is 2 + 2?", None).await;
         conversation = Some(turn.conversation);
-        let services = services(&store, label, boundary);
+        let services = services(&store, label, Arc::new(Passing));
         let (meeting, port) = Meeting::open().await;
         let engine = Engine::new(&format!("mid-{label}"), &steps, port);
         let runs = talk::test_engine(
@@ -320,6 +334,451 @@ async fn turning_world_off_during_a_reply_takes_its_state_out_before_the_next_re
             .map(|r| r.get(0))
             .collect();
         assert_eq!(replies, ["It is 4."], "{label}");
+    }
+}
+
+/// All that a client which connects now reads of the talk, with every notice and event written so far.
+async fn read_anew(own: &Client, services: &TestServices, turn: &Turn) -> String {
+    let history = talk::test_history_json(services, &turn.agent)
+        .await
+        .unwrap()
+        .expect("the agent has a talk");
+    let told = "SELECT coalesce(string_agg(said, ' '), '') FROM (
+            SELECT o::text AS said FROM public.outgoing AS o
+            UNION ALL SELECT p::text FROM public.pushes AS p
+            UNION ALL SELECT e::text FROM public.events AS e) AS all_said";
+    let told: String = own.query_one(told, &[]).await.unwrap().get(0);
+    format!("{history} {told}")
+}
+
+/// What an agent does behind words that wait for the `bond_reply` check stands as with World off, and is done once. The
+/// words themselves reach nobody (lina#181, lina#1953).
+#[tokio::test(flavor = "multi_thread")]
+async fn work_behind_unchecked_words_stands_and_is_done_once_and_the_words_reach_nobody() {
+    const RUDE: &str = "Only a fool would need that.";
+    const REPLY: &str = "The ink is on your list.";
+    let call =
+        |tool: &str, arguments: Value| json!({"do": "call", "tool": tool, "arguments": arguments});
+    let rude = json!({"do": "say", "text": RUDE, "once": true});
+    let ink = call("todo_open", json!({"what": "Buy ink", "own": true}));
+    let kind = call("kind", json!({"how": "organize", "what": "record"}));
+    let sum = call("calculate", json!({"expression": "2 + 2"}));
+    let report = call(
+        "report",
+        json!({"title": "Ink", "summary": "Two shops.", "body": "Both sell it.", "line": "Read about the ink."}),
+    );
+    let meet = json!({"do": "meet"});
+    let cases = [
+        (
+            "one-step",
+            vec![
+                json!({"do": "calls", "words": RUDE, "calls": [kind, ink]}),
+                say(REPLY),
+            ],
+        ),
+        (
+            "pointed-at",
+            vec![rude.clone(), ink.clone(), meet.clone(), sum, say(REPLY)],
+        ),
+        (
+            "switched-off",
+            vec![rude.clone(), ink.clone(), meet.clone(), say(REPLY)],
+        ),
+        ("stopped", vec![rude, ink, report, meet]),
+    ];
+    for (case, steps) in cases {
+        let db = support::database(&format!("world_words_{}", case.replace('-', "_")));
+        let own = owner(&db).await;
+        seed_agent(&own, "alpha").await;
+        switch(&own, true).await;
+        own.batch_execute(
+            r#"INSERT INTO public.settings (rev, by, base, settings, changes) VALUES (1, '{"kind": "test"}', 0,
+                   '{"model_uses": {"judge": {"model": "test-judge", "reasoning_effort": "low"}}}', '[]')"#,
+        )
+        .await
+        .unwrap();
+        let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+        let turn = seed_turn(&own, "alpha", None, "Put ink on my list.", None).await;
+        // No judge answers here, so any words the check had to pass would be held back.
+        let boundary = Arc::new(BondReplyBoundary::new(
+            store.clone(),
+            Arc::new(Gateway::new("http://127.0.0.1:9/v1", "test-key").unwrap()),
+            Arc::new(EmptyInner),
+            system_clock(),
+        ));
+        let services = services(&store, &format!("words-{case}"), boundary);
+        let (meeting, port) = Meeting::open().await;
+        let engine = Engine::new(&format!("words-{case}"), &steps, port);
+        let runs = talk::test_engine(
+            engine.program(),
+            Engine::home(&format!("words-engine-{case}")),
+        );
+        let (frames, mut sent) = mpsc::unbounded_channel();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let person = async {
+            match case {
+                "pointed-at" => {
+                    let here = meeting.arrived().await;
+                    let read = read_anew(&own, &services, &turn).await;
+                    assert!(!read.contains(RUDE), "{case}, while it runs: {read}");
+                    let _stopping = talk::test_steer(&services, &turn, "This one.", Uuid::new_v4());
+                    // The model starts over without World state and reaches the same step again.
+                    let again = meeting.arrived().await;
+                    drop(here);
+                    again.go().await;
+                }
+                "switched-off" => {
+                    let here = meeting.arrived().await;
+                    switch(&own, false).await;
+                    here.go().await;
+                }
+                "stopped" => {
+                    let _here = meeting.arrived().await;
+                    let read = read_anew(&own, &services, &turn).await;
+                    assert!(!read.contains(RUDE), "{case}, while it runs: {read}");
+                    stop.send(()).unwrap();
+                    std::future::pending().await
+                }
+                _ => {}
+            }
+        };
+        let running = talk::test_run_turn(&services, &runs, turn.clone(), frames, async {
+            if stopped.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        });
+        let whole = async {
+            if case == "stopped" {
+                tokio::select! { () = running => {}, () = person => {} }
+            } else {
+                tokio::join!(running, person);
+            }
+        };
+        tokio::time::timeout(WAIT, whole)
+            .await
+            .expect("the turn ends in time");
+
+        assert_eq!(
+            count(&own, "SELECT count(*) FROM goals.todos").await,
+            1,
+            "{case}: to-dos"
+        );
+        let unsure =
+            "SELECT count(*) FROM talk.messages WHERE native ->> 'outcome_unknown' = 'true'";
+        assert_eq!(
+            count(&own, unsure).await,
+            0,
+            "{case}: every call has its result"
+        );
+        let reports = i64::from(case == "stopped");
+        assert_eq!(
+            count(&own, "SELECT count(*) FROM goals.reports").await,
+            reports,
+            "{case}: reports"
+        );
+        let told = format!(
+            "SELECT count(*) FROM talk.messages WHERE role = 'assistant' AND content = '{REPLY}'"
+        );
+        assert_eq!(
+            count(&own, &told).await,
+            i64::from(case != "stopped"),
+            "{case}: the reply"
+        );
+        let read = read_anew(&own, &services, &turn).await;
+        assert!(!read.contains(RUDE), "{case}, read again: {read}");
+        assert_eq!(read.contains(REPLY), case != "stopped", "{case}: {read}");
+        let kept = format!(
+            "SELECT (SELECT count(*) FROM talk.messages WHERE content LIKE '%{RUDE}%')
+                 + (SELECT count(*) FROM talk.session_lines WHERE line LIKE '%{RUDE}%')"
+        );
+        assert_eq!(count(&own, &kept).await, 0, "{case}: the words are stored");
+        let mut shown = String::new();
+        while let Ok(frame) = sent.try_recv() {
+            match frame {
+                talk::TestFrame::AssistantDelta { delta: text, .. }
+                | talk::TestFrame::AssistantCompleted { content: text, .. } => {
+                    shown.push_str(&text)
+                }
+                _ => {}
+            }
+        }
+        assert!(!shown.contains("fool"), "{case}: {shown}");
+        let played = engine.played();
+        let later = serde_json::to_string(&played.frames[1..]).unwrap();
+        assert!(
+            played.frames.len() > 1 && !later.contains(RUDE),
+            "{case}: the next request holds the words"
+        );
+        assert!(
+            PRIVATE[..3].iter().all(|p| !later.contains(p)),
+            "{case}: private feeling"
+        );
+    }
+}
+
+/// An engine whose shell left a process behind does not pause at a call. Its reply follows words that nobody saw or
+/// checked, so the reply is written again without them (lina#1953).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_that_follows_dropped_words_is_written_again() {
+    const RUDE: &str = "Only a fool would need that.";
+    const FOLLOWS: &str = "As I said, the ink is on your list.";
+    const REPLY: &str = "The ink is on your list.";
+    let db = support::database("world_words_unpaused");
+    let own = owner(&db).await;
+    seed_agent(&own, "alpha").await;
+    switch(&own, true).await;
+    own.batch_execute(
+        r#"INSERT INTO public.settings (rev, by, base, settings, changes) VALUES (1, '{"kind": "test"}', 0,
+               '{"model_uses": {"judge": {"model": "test-judge", "reasoning_effort": "low"}}}', '[]')"#,
+    )
+    .await
+    .unwrap();
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let turn = seed_turn(&own, "alpha", None, "Put ink on my list.", None).await;
+    let boundary = Arc::new(BondReplyBoundary::new(
+        store.clone(),
+        Arc::new(Gateway::new("http://127.0.0.1:9/v1", "test-key").unwrap()),
+        Arc::new(EmptyInner),
+        system_clock(),
+    ));
+    let home = Engine::home("unpaused");
+    let services =
+        TestServices::with_world_state(store.clone(), home, boundary, Arc::new(Recalling));
+    let steps = [
+        json!({"do": "linger"}),
+        json!({"do": "say", "text": RUDE, "once": true}),
+        json!({"do": "call", "tool": "todo_open", "arguments": {"what": "Buy ink", "own": true}}),
+        json!({"do": "say", "text": FOLLOWS, "once": true}),
+        say(REPLY),
+    ];
+    let played = play(&services, "unpaused", &turn, &steps, End::Completed).await;
+    assert_eq!(played.prompts().len(), 2, "the turn starts over once");
+    let read = read_anew(&own, &services, &turn).await;
+    assert!(!read.contains(RUDE) && !read.contains(FOLLOWS), "{read}");
+    assert!(read.contains(REPLY), "{read}");
+    let todos = "SELECT count(*) FROM goals.todos";
+    assert_eq!(count(&own, todos).await, 1);
+}
+
+/// A message about an item takes World state out of the turn. A command of the engine that runs at that moment ends first,
+/// as with World off, and is not run again. What an earlier command left running lives on (lina#181, lina#1955).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_about_an_item_waits_for_a_command_that_runs() {
+    const REPLY: &str = "The build is green.";
+    let db = support::database("world_switch_running_command");
+    let own = owner(&db).await;
+    seed_agent(&own, "alpha").await;
+    switch(&own, true).await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let turn = seed_turn(&own, "alpha", None, "Is the build green?", None).await;
+    let services = services(&store, "running-command", Arc::new(presend::Disabled));
+    let (meeting, port) = Meeting::open().await;
+    let steps = [
+        json!({"do": "leave"}),
+        json!({"do": "ask", "tool": "bash", "tier": "exec", "arguments": {"command": "true"}, "until_held": true}),
+        json!({"do": "call", "tool": "calculate", "arguments": {"expression": "2 + 2"}}),
+        say(REPLY),
+    ];
+    let engine = Engine::new("running-command", &steps, port);
+    let runs = talk::test_engine(engine.program(), Engine::home("running-command-engine"));
+    let (frames, _kept) = mpsc::unbounded_channel();
+    let person = async {
+        let here = meeting.arrived().await;
+        let stopping = talk::test_steer(&services, &turn, "This one.", Uuid::new_v4());
+        (here, stopping)
+    };
+    let running = talk::test_run_turn(
+        &services,
+        &runs,
+        turn.clone(),
+        frames,
+        std::future::pending(),
+    );
+    let whole = async { tokio::join!(running, person) };
+    let _ = tokio::time::timeout(WAIT, whole)
+        .await
+        .expect("the turn ends in time");
+    let left = engine.left();
+    let lives = std::path::Path::new("/proc").join(&left).exists();
+    let _ = std::process::Command::new("kill").arg(&left).status();
+    assert!(lives, "what an earlier command left running was ended");
+    let played = engine.played();
+    let opens: Vec<&Value> = played
+        .frames
+        .iter()
+        .flatten()
+        .filter(|f| f["type"] == "open")
+        .collect();
+    assert_eq!(opens.len(), 2);
+    assert_eq!(opens[1]["takes_over"], true);
+    let sent = |kind: &str| -> Vec<&Value> {
+        let all = played.frames.iter().flatten();
+        all.filter(|frame| frame["type"] == kind).collect()
+    };
+    assert_eq!(sent("verdict").len(), 1, "the command ran once");
+    assert_eq!(
+        sent("hold"),
+        [&json!({"type": "hold", "hard": true, "keep_subagents": true})]
+    );
+    assert!(played.everything().contains("This one."));
+    let unsure = "SELECT count(*) FROM talk.messages WHERE native ->> 'outcome_unknown' = 'true'";
+    assert_eq!(count(&own, unsure).await, 0);
+    let told = format!("SELECT count(*) FROM talk.messages WHERE content = '{REPLY}'");
+    assert_eq!(count(&own, &told).await, 1);
+}
+
+/// Checks social replies until the turn works, as `BondReplyBoundary` does while a feeling is live.
+struct Social;
+
+impl Boundary for Social {
+    fn needs_check<'a>(&'a self, turn: &'a TurnContext) -> NeedsCheck<'a> {
+        Box::pin(async { turn.checked })
+    }
+
+    fn check<'a>(
+        &'a self,
+        _turn: &'a TurnContext,
+        _draft: &'a DraftReply,
+    ) -> Pin<Box<dyn Future<Output = CheckOutcome> + Send + 'a>> {
+        Box::pin(async { CheckOutcome::Pass })
+    }
+}
+
+/// A message that changes a scoped term cuts off a command that runs. The call already made the turn work, so the engine
+/// that goes on is told nothing of what the agent feels (lina#1955).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_that_replaces_one_at_its_first_command_gets_no_private_feeling() {
+    const REPLY: &str = "It is due on Friday.";
+    let db = support::database("world_switch_term_at_command");
+    let own = owner(&db).await;
+    seed_agent(&own, "alpha").await;
+    switch(&own, true).await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let asked = "When is the payment schedule due?";
+    let turn = seed_turn(&own, "alpha", None, asked, None).await;
+    let services = services(&store, "term-at-command", Arc::new(Social));
+    let (meeting, port) = Meeting::open().await;
+    let steps = [
+        json!({"do": "ask", "tool": "bash", "tier": "exec", "arguments": {"command": "true"}, "cut_off": true}),
+        say(REPLY),
+    ];
+    let engine = Engine::new("term-at-command", &steps, port);
+    let runs = talk::test_engine(engine.program(), Engine::home("term-at-command-engine"));
+    let (frames, _kept) = mpsc::unbounded_channel();
+    let person = async {
+        let here = meeting.arrived().await;
+        own.execute(
+            "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail)
+             SELECT gen_random_uuid(), 'alpha', conversation_id::uuid, uid, content, 'work',
+                 jsonb_build_object('terms', jsonb_build_array(jsonb_build_object(
+                     'id', gen_random_uuid(), 'avoid', 'slot', 'use', 'time', 'subject', 'payment schedule',
+                     'person', coalesce(nullif(btrim(speaker_ref), ''), speaker), 'status', 'active', 'source_uid', uid)))
+             FROM talk.messages WHERE role = 'user' ORDER BY message_id LIMIT 1",
+            &[],
+        )
+        .await
+        .unwrap();
+        let more = "The payment schedule of this month.";
+        (here, talk::test_steer(&services, &turn, more, None))
+    };
+    let running = talk::test_run_turn(
+        &services,
+        &runs,
+        turn.clone(),
+        frames,
+        std::future::pending(),
+    );
+    let whole = async { tokio::join!(running, person) };
+    let ended = tokio::time::timeout(WAIT, whole).await;
+    let sent: Vec<String> = engine
+        .played()
+        .frames
+        .iter()
+        .map(|frames| serde_json::to_string(frames).unwrap())
+        .collect();
+    // Before the end of the turn: with the feeling the engine is replaced once more, and the scripted one does not end.
+    for felt in &PRIVATE[..3] {
+        assert!(sent[0].contains(felt), "{felt}");
+        assert!(!sent[1].contains(felt), "the next engine is told: {felt}");
+    }
+    let _ = ended.expect("the turn ends in time");
+    assert_eq!(sent.len(), 2, "the engine is replaced once");
+    let told = format!("SELECT count(*) FROM talk.messages WHERE content = '{REPLY}'");
+    assert_eq!(count(&own, &told).await, 1);
+}
+
+/// The engine may have written its last reply when such a message comes: it settles and does not pause. The person has
+/// been told that the turn took the message, so the turn goes on with it and answers it, once (lina#1955).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_comes_as_the_engine_settles_is_answered_once_in_that_turn() {
+    const REPLY: &str = "The build is green.";
+    const ANSWER: &str = "That item is done too.";
+    let reply = json!({"do": "say", "text": REPLY, "again": ANSWER});
+    let crossing = vec![
+        // The result, the reply and the end come after the core has asked for the pause, as when they were on their way
+        // already: `linger` makes the engine pass the pause over.
+        json!({"do": "linger"}),
+        json!({"do": "ask", "tool": "bash", "tier": "exec", "arguments": {"command": "true"}, "until_held": true}),
+        reply.clone(),
+    ];
+    // The core has kept the reply and waits for the end.
+    let before = vec![reply, json!({"do": "meet", "once": true})];
+    for (name, steps, passes_the_pause) in [("crossing", crossing, true), ("before", before, false)]
+    {
+        let db = support::database(&format!("world_switch_settled_{name}"));
+        let own = owner(&db).await;
+        seed_agent(&own, "alpha").await;
+        switch(&own, true).await;
+        let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+        let turn = seed_turn(&own, "alpha", None, "Is the build green?", None).await;
+        let label = format!("settled-{name}");
+        let services = services(&store, &label, Arc::new(presend::Disabled));
+        let (meeting, port) = Meeting::open().await;
+        let engine = Engine::new(&label, &steps, port);
+        let runs = talk::test_engine(engine.program(), Engine::home(&format!("{label}-engine")));
+        let (frames, _kept) = mpsc::unbounded_channel();
+        let person = async {
+            let here = meeting.arrived().await;
+            let stopping = talk::test_steer(&services, &turn, "This one.", Uuid::new_v4());
+            (here, stopping)
+        };
+        let running = talk::test_run_turn(
+            &services,
+            &runs,
+            turn.clone(),
+            frames,
+            std::future::pending(),
+        );
+        let whole = async { tokio::join!(running, person) };
+        let _ = tokio::time::timeout(WAIT, whole)
+            .await
+            .expect("the turn ends in time");
+        let played = engine.played();
+        assert_eq!(
+            played.frames.len(),
+            2,
+            "{name}: an engine is given the message"
+        );
+        let of = |engine: usize, kind: &str| -> Vec<&Value> {
+            let all = played.frames[engine].iter();
+            all.filter(|frame| frame["type"] == kind).collect()
+        };
+        assert_eq!(of(0, "say").len(), 1, "{name}");
+        let said = of(1, "say");
+        assert_eq!(said.len(), 1, "{name}");
+        assert!(said[0]["text"].as_str().unwrap().contains("This one."));
+        // The real engine has nothing to run again after a whole reply, and would fail the turn.
+        assert!(of(1, "retry").is_empty(), "{name}");
+        assert_eq!(of(0, "open")[0]["takes_over"], Value::Null);
+        assert_eq!(of(1, "open")[0]["takes_over"] == true, passes_the_pause);
+        let ran = of(0, "verdict").len() + of(1, "verdict").len();
+        assert_eq!(ran, usize::from(passes_the_pause), "{name}");
+        for words in [REPLY, ANSWER] {
+            let told = format!("SELECT count(*) FROM talk.messages WHERE content = '{words}'");
+            assert_eq!(count(&own, &told).await, 1, "{name}: {words}");
+        }
+        let complete = "SELECT count(*) FROM talk.turns WHERE state = 'complete'";
+        assert_eq!(count(&own, complete).await, 1, "{name}");
     }
 }
 
@@ -1275,14 +1734,14 @@ async fn turning_world_off_and_what_drops_several_reach_outs_do_not_deadlock() {
         let (go, start) = oneshot::channel();
         let dropping = async {
             start.await.unwrap();
-            let statement = async |tx: &lina_core::store::Transaction<'_>| {
-                if by_message {
-                    outgoing::drop_for_agent_talk(tx, "alpha").await
-                } else {
+            if by_message {
+                outgoing::drop_for_agent_talk(&world.store, "alpha").await
+            } else {
+                let seen = async |tx: &lina_core::store::Transaction<'_>| {
                     outgoing::seen_for_items(tx, "conversation", &["harbor"]).await
-                }
-            };
-            world.store.shared(statement).await
+                };
+                world.store.shared(seen).await
+            }
         };
         let order = async {
             blocked(&world.own, 1).await;
@@ -1305,6 +1764,43 @@ async fn turning_world_off_and_what_drops_several_reach_outs_do_not_deadlock() {
         let open = "SELECT count(*) FROM public.outgoing WHERE state IN ('pending', 'held')";
         assert_eq!(count(&world.own, open).await, 0);
     }
+}
+
+/// The dispatcher sends the rows in the order they were written, in one transaction. A message drops the same rows
+/// without the events lock, and here it finds them in the other order.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_drops_what_the_dispatcher_sends_does_not_deadlock() {
+    let world = World::new("world_switch_dispatch_drop").await;
+    let rows = "INSERT INTO public.outgoing (id, agent, kind, purpose, item_kind, item_id, class, title, once_key,
+            created_at)
+        SELECT gen_random_uuid(), 'alpha', 'notice', 'answer', 'conversation', 'harbor', 'now', 'Hello', name,
+            now() - age * interval '1 minute'
+        FROM (VALUES ('newest', 1), ('middle', 2), ('oldest', 3)) AS r (name, age)";
+    world.own.batch_execute(rows).await.unwrap();
+
+    let holder = owner(&world._db).await;
+    let hold = "BEGIN; SELECT FROM public.outgoing WHERE once_key = 'middle' FOR UPDATE";
+    holder.batch_execute(hold).await.unwrap();
+    let (go, start) = oneshot::channel();
+    let dropping = async {
+        start.await.unwrap();
+        outgoing::drop_for_agent_talk(&world.store, "alpha").await
+    };
+    let sweep = world
+        .store
+        .shared(async |tx| outgoing::dispatch_due(tx, now(), "UTC").await);
+    let order = async {
+        blocked(&world.own, 1).await;
+        go.send(()).unwrap();
+        blocked(&world.own, 2).await;
+        holder.batch_execute("COMMIT").await.unwrap();
+    };
+    let ends = async { tokio::join!(sweep, dropping, order) };
+    let (sent, dropped, ()) = tokio::time::timeout(WAIT, ends).await.expect("both end");
+    sent.expect("the dispatcher runs");
+    assert_eq!(dropped.expect("the message drops the rows"), 3);
+    let open = "SELECT count(*) FROM public.outgoing WHERE resolved_at IS NULL";
+    assert_eq!(count(&world.own, open).await, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

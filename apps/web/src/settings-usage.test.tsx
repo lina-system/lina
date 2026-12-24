@@ -115,7 +115,8 @@ test("connection rows expose only names and status, and usage offers nothing but
 });
 
 type Purposes = Routes["agentUsage"]["purposes"];
-const PURPOSES: readonly Purposes[number]["purpose"][] = ["turn", "goal_turn", "summary", "extraction", "promotion", "consolidation", "person", "sentence", "subagent", "comparison", "index", "search", "probe", "worker", "judge"];
+const PURPOSES: readonly Purposes[number]["purpose"][] = ["turn", "goal_turn", "summary", "extraction", "promotion", "consolidation", "person", "sentence", "subagent", "comparison", "index", "search", "probe", "worker", "judge", "learning_review", "intake", "ask", "self"];
+const OTHER: readonly (typeof PURPOSES)[number][] = ["sentence", "learning_review", "intake", "ask", "self"];
 
 describe("usage by use", () => {
   const none = { today: 0, week: 0, month: 0 };
@@ -168,11 +169,11 @@ describe("usage by use", () => {
   });
 
   test("every purpose of the core counts once and the rows add up to the total, a purpose the contract does not list included", async () => {
-    const sent = [...PURPOSES, "learning_review" as "turn"].map((purpose, index) => ({ purpose, ...sums(2 ** index, { failed: { today: 0, week: 0, month: 1 } }) }));
+    const sent = [...PURPOSES, "not_in_the_contract" as "turn"].map((purpose, index) => ({ purpose, ...sums(2 ** index, { failed: { today: 0, week: 0, month: 1 } }) }));
     const uses = usesOf({ purposes: sent }, "month");
     expect(uses.reduce((all, { tokens }) => all + tokens, 0)).toBe(add(sent).month);
     expect(uses.reduce((all, { failed }) => all + failed, 0)).toBe(sent.length);
-    expect(uses.find(({ use }) => use === "other")!.tokens).toBe(2 ** PURPOSES.indexOf("sentence") + 2 ** PURPOSES.length);
+    expect(uses.find(({ use }) => use === "other")!.tokens).toBe(OTHER.reduce((all, purpose) => all + 2 ** PURPOSES.indexOf(purpose), 2 ** PURPOSES.length));
     const view = await open(sent, true);
     expect(rows(view)).toHaveLength(uses.length);
     expect(uses).toHaveLength(7);

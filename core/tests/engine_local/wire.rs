@@ -108,7 +108,7 @@ fn core_frame(kind: &str) -> ToEngine {
                 edit: Default::default(),
                 compaction: false,
                 worker_activity: false,
-                worker_commands: false, browser: None, request_ids: false, async_jobs: false,
+                worker_commands: false, browser: None, request_ids: false, async_jobs: false, takes_over: false,
             }),
         },
         "note" => ToEngine::Note {
@@ -131,7 +131,10 @@ fn core_frame(kind: &str) -> ToEngine {
             images: Some(false),
             may_end_empty: false,
         },
-        "hold" => ToEngine::Hold { hard: false },
+        "hold" => ToEngine::Hold {
+            hard: false,
+            keep_subagents: false,
+        },
         "tool_result" => ToEngine::ToolResult {
             id: "c1".into(),
             text: "The last build passed.".into(),

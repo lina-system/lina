@@ -84,6 +84,12 @@ A start request without `redirect_mode` uses the callback page when the core reg
 
 Open the sign-in link on the device that started the flow. The page refuses any other device, an unknown state, and an expired, cancelled or used flow. It passes only the query to the flow and then redirects to `/oauth/done`. Closing or reloading the page does not stop an exchange that has started. A reloaded page answers `409`, and the flow still ends as completed or failed.
 
+### Sign-in link in chat
+
+With `--public-url` set, the core hands the agent a link after you approve a [connection request](#connect-in-chat), and the agent gives it to you in its reply. If the reply has no link, ask the agent for it. A connection approved without the flag gets no link, so sign in from Settings. The address is `<origin>/oauth/sign-in/<registration>`. Open it on any owner device, such as a phone. The core starts a sign-in for that device and sends its browser to the provider, which returns to the [callback page](#callback-page). The link holds no credential. It refuses other devices, a removed connection and a server that is no longer on the agent's list. If you refuse the sign-in or it expires, open the link again.
+
+A connection made in chat belongs to one agent. To use one account from several agents, [configure the server](#configure-a-connection) in `mcp.json`. Each agent then signs in separately.
+
 ### Flow API
 
 The [owner API](../../contracts/openapi/permissions.yaml) starts a flow at `POST /oauth/flows`. Read its status with `GET /oauth/flows/{flow_id}`. Post to its `/complete` or `/cancel` path within ten minutes. Completion consumes the flow before exchange. A failed exchange requires a fresh sign-in. The core selects the destination and keeps the PKCE verifier. Restarting the core ends pending flows.

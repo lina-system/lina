@@ -141,8 +141,7 @@ async fn a_reply_no_judge_checked_in_time_is_held_back_not_sent_on_the_default()
     owner(&db)
         .await
         .batch_execute(
-            r#"SELECT world.set_enabled(true, now());
-               INSERT INTO public.settings (rev, by, base, settings, changes) VALUES (1, '{"kind": "test"}', 0,
+            r#"INSERT INTO public.settings (rev, by, base, settings, changes) VALUES (1, '{"kind": "test"}', 0,
                    '{"model_uses": {"judge": {"model": "judge-small", "reasoning_effort": "low"}}}', '[]')"#,
         )
         .await
@@ -168,11 +167,11 @@ async fn a_reply_no_judge_checked_in_time_is_held_back_not_sent_on_the_default()
     let draft = DraftReply {
         messages: vec!["It was quiet by the harbor.".into()],
     };
-    assert!(guard.needs_check(&turn).await);
     // While World is off the reply was written with no feeling, so it needs no judge.
     assert_eq!(guard.check(&turn, &draft).await, CheckOutcome::Pass);
     assert!(magpie.requests().is_empty());
     db.world_on();
+    assert!(guard.needs_check(&turn).await);
     assert_eq!(guard.check(&turn, &draft).await, CheckOutcome::Pass);
     for name in &names {
         assert_eq!(

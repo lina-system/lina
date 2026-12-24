@@ -42,6 +42,8 @@ pub enum Outcome {
     DumpFailed,
     BundleFailed,
     FolderFailed,
+    /// The set was not finished for another reason, such as a file that could not be copied.
+    SetFailed,
     /// The check found a row or a pointer with nothing behind it.
     Lost,
     /// The check could not look everywhere, so it shows neither a loss nor its absence.
@@ -56,6 +58,7 @@ impl Outcome {
             Self::DumpFailed => Some("dump_failed"),
             Self::BundleFailed => Some("bundle_failed"),
             Self::FolderFailed => Some("folder_failed"),
+            Self::SetFailed => Some("set_failed"),
             Self::Lost => Some("lost"),
             Self::Unfinished => Some("unfinished"),
         }
@@ -68,6 +71,7 @@ impl Outcome {
             Self::DumpFailed => Some("The database dump was not written."),
             Self::BundleFailed => Some("A repository could not be copied."),
             Self::FolderFailed => Some("The backup folder could not be written."),
+            Self::SetFailed => Some("The backup was not finished."),
             Self::Lost => Some("Some stored records name files or commits that are missing."),
         }
     }

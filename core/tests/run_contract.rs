@@ -251,6 +251,7 @@ fn open(session: Uuid) -> Open {
         browser: None,
         request_ids: true,
         async_jobs: false,
+        takes_over: false,
     }
 }
 

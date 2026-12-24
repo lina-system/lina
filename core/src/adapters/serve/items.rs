@@ -1316,9 +1316,23 @@ async fn deliver_registration(
     let Some(row) = chat::agent(tx, keeper).await? else {
         return Ok(None);
     };
+    // The app shows this message as the answered card, without its words, so the owner gets the link from the agent's
+    // reply. It is finished Markdown because the app draws a bare address as plain text.
+    let link = app
+        .services
+        .mcp_oauth
+        .as_ref()
+        .and_then(|oauth| oauth.relay.sign_in_link(card))
+        .map(|link| {
+            let route = data["route"].as_str().unwrap_or_default();
+            format!(
+                " This link starts the sign-in on any owner device. Give it to the owner in your reply, unchanged: [Sign in to {route}]({link})"
+            )
+        })
+        .unwrap_or_default();
     let mut input = Input::from_words(
         client,
-        &format!("My answer to the MCP connection request: {APPROVE}.\n\n{SAVED}"),
+        &format!("My answer to the MCP connection request: {APPROVE}.\n\n{SAVED}{link}"),
     );
     input.owner_device = true;
     let native = json!({"answers":card,"approval_answer_id":answer});

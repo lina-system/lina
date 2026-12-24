@@ -77,6 +77,8 @@ impl OwnerStore {
     }
 }
 
+const TRY_LOCK: &str = "SELECT pg_try_advisory_lock(hashtextextended('lina.core', 0))";
+
 /// Covers TCP close detection on a crashed prior core while refusing a living second core soon.
 pub const LOCK_WAIT: Duration = Duration::from_secs(5);
 
@@ -104,8 +106,7 @@ impl CoreLock {
         });
         let deadline = tokio::time::Instant::now() + LOCK_WAIT;
         loop {
-            let sql = "SELECT pg_try_advisory_lock(hashtextextended('lina.core', 0))";
-            if client.query_one(sql, &[]).await?.get::<_, bool>(0) {
+            if client.query_one(TRY_LOCK, &[]).await?.get::<_, bool>(0) {
                 break;
             }
             if tokio::time::Instant::now() >= deadline {
@@ -118,6 +119,16 @@ impl CoreLock {
             queue,
             connection,
         })
+    }
+
+    /// Whether a core serves the store `client` is connected to. Takes nothing.
+    pub async fn is_held(client: &Client) -> Result<bool, StoreError> {
+        if !client.query_one(TRY_LOCK, &[]).await?.get::<_, bool>(0) {
+            return Ok(true);
+        }
+        let unlock = "SELECT pg_advisory_unlock(hashtextextended('lina.core', 0))";
+        client.query_one(unlock, &[]).await?;
+        Ok(false)
     }
 
     pub async fn execute(&self, sql: &str) -> Result<u64, StoreError> {

@@ -195,7 +195,7 @@ pub(crate) async fn waiting(tx: &Transaction<'_>, goals: &[Uuid]) -> Result<Wait
     if goals.is_empty() {
         return Ok(Waiting(found));
     }
-    for row in tx.query(&*SHOWN, &[&goals]).await? {
+    for row in super::query_standing(tx, &SHOWN, &[&goals]).await? {
         let line = Cause::recorded(row.get(4)).line();
         let why = match (row.get::<_, Option<&str>>(2), row.get::<_, Option<&str>>(3)) {
             (Some(what), Some(step)) => {

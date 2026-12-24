@@ -236,10 +236,11 @@ pub(crate) async fn stopped(tx: &Transaction<'_>, turn: &Turn) -> Result<(), Sto
 }
 
 /// The check withheld the reply of `turn`, so the person heard nothing: what the turn carried and what they said in it
-/// await the next turn. The open request parts it carried do so by its state.
+/// await the next turn. The open request parts it carried do so by its state. It completed none: that takes a tool, and
+/// a turn that used one is not checked.
 pub(super) async fn held_back(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
     tx.execute(UNCARRY, &[&turn.conversation, &turn.id]).await?;
-    super::request_parts::held_back(tx, turn).await
+    Ok(())
 }
 
 async fn is_owed(

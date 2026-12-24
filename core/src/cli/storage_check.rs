@@ -12,7 +12,7 @@ use lina_core::storage_results::{self, Operation, Outcome};
 use lina_core::store::{Store, StoreError};
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
-use tokio_postgres::Config;
+use tokio_postgres::{Config, GenericClient};
 use uuid::Uuid;
 
 use crate::{
@@ -43,9 +43,9 @@ struct Row {
     ended: bool,
 }
 
-struct Repo {
-    name: String,
-    head: Option<(String, i64)>,
+pub struct Repo {
+    pub name: String,
+    pub head: Option<(String, i64)>,
     commits: HashSet<String>,
     pointers: Vec<(Pointer, String, String)>,
 }
@@ -184,9 +184,9 @@ async fn clone_forge(
     url: &str,
     areas: &[String],
     current: &[String],
-    home: &Path,
+    scratch: &Path,
 ) -> Result<Vec<Repo>, Error> {
-    let scratch = home.join("forge").join(Uuid::new_v4().to_string());
+    let scratch = scratch.join(Uuid::new_v4().to_string());
     let extra = areas
         .iter()
         .map(String::as_str)
@@ -227,6 +227,33 @@ fn epoch(seconds: i64) -> String {
 
 fn keys(objects: &[Object]) -> HashSet<(&str, u64)> {
     objects.iter().map(|o| (o.key.as_str(), o.size)).collect()
+}
+
+/// The files behind a database: where its repositories, its staged uploads and its large files are.
+pub struct Places<'a> {
+    pub forge: &'a str,
+    pub home: &'a Path,
+    pub store: &'a LargeFiles,
+    /// Where the repositories are cloned to be read. The clones are removed again.
+    pub scratch: &'a Path,
+}
+
+pub struct Found {
+    newest: Option<SystemTime>,
+    pub repos: Vec<Repo>,
+    lost_rows: Vec<String>,
+    lost_pointers: Vec<String>,
+    unheld: Vec<String>,
+    unnamed: Vec<String>,
+}
+
+impl Found {
+    /// What the database names and nothing holds, one line each.
+    pub fn lost(&self) -> Vec<String> {
+        let rows = self.lost_rows.iter().map(|l| format!("row\t{l}"));
+        rows.chain(self.lost_pointers.iter().map(|l| format!("pointer\t{l}")))
+            .collect()
+    }
 }
 
 pub async fn run(flags: &[&str]) -> Result<(), Error> {
@@ -284,11 +311,59 @@ async fn check(
     store: &LargeFiles,
     snapshot: Option<&str>,
 ) -> Result<(), Error> {
-    // Read DB before forge before large-file store so writes arrive in reverse check order.
     let cfg: Config = dsn.parse().map_err(|_| Error::Connect)?;
     let (client, _) = pg_connect(cfg).await?;
+    let places = Places {
+        forge,
+        home,
+        store,
+        scratch: &home.join("forge"),
+    };
+    let found = inspect(&client, &places).await?;
+    println!("snapshot {}", snapshot.unwrap_or("-"));
+    println!(
+        "db {}",
+        found.newest.map_or_else(
+            || "-".into(),
+            |t| DateTime::<Utc>::from(t).to_rfc3339_opts(SecondsFormat::Secs, true)
+        )
+    );
+    for repo in &found.repos {
+        match &repo.head {
+            Some((commit, at)) => println!("head {} {commit} {}", repo.name, epoch(*at)),
+            None => println!("head {} -", repo.name),
+        }
+    }
+    for (heading, lines) in [
+        ("rows whose commit the forge lacks", &found.lost_rows),
+        (
+            "pointers whose object the store lacks",
+            &found.lost_pointers,
+        ),
+        (
+            "pull request commits the forge's history lacks",
+            &found.unheld,
+        ),
+        ("objects no pointer names", &found.unnamed),
+    ] {
+        println!("{heading}");
+        for line in lines {
+            println!("{line}");
+        }
+    }
+    if found.lost().is_empty() {
+        Ok(())
+    } else {
+        Err(Error::CheckFound)
+    }
+}
+
+/// Checks every reference in the database against the repositories and the files that should hold it.
+pub async fn inspect(client: &impl GenericClient, places: &Places<'_>) -> Result<Found, Error> {
+    let (home, store) = (places.home, places.store);
+    // Read DB before forge before large-file store so writes arrive in reverse check order.
     let newest: Option<SystemTime> = client.query_one(NEWEST, &[]).await?.get(0);
-    let (current, areas) = area_repos(&client).await?;
+    let (current, areas) = area_repos(client).await?;
     let db_rows: Vec<Row> = client
         .query(ROWS, &[])
         .await?
@@ -318,7 +393,7 @@ async fn check(
         .map(|r| (r.get(0), r.get::<_, i64>(1).cast_unsigned()))
         .collect();
 
-    let repos = clone_forge(forge, &areas, &current, home).await?;
+    let repos = clone_forge(places.forge, &areas, &current, places.scratch).await?;
     let held: [Vec<Object>; 2] = [
         store
             .list(Bucket::Files)
@@ -417,34 +492,12 @@ async fn check(
         }
     }
 
-    println!("snapshot {}", snapshot.unwrap_or("-"));
-    println!(
-        "db {}",
-        newest.map_or_else(
-            || "-".into(),
-            |t| DateTime::<Utc>::from(t).to_rfc3339_opts(SecondsFormat::Secs, true)
-        )
-    );
-    for repo in &repos {
-        match &repo.head {
-            Some((commit, at)) => println!("head {} {commit} {}", repo.name, epoch(*at)),
-            None => println!("head {} -", repo.name),
-        }
-    }
-    for (heading, lines) in [
-        ("rows whose commit the forge lacks", &lost_rows),
-        ("pointers whose object the store lacks", &lost_pointers),
-        ("pull request commits the forge's history lacks", &unheld),
-        ("objects no pointer names", &unnamed),
-    ] {
-        println!("{heading}");
-        for line in lines {
-            println!("{line}");
-        }
-    }
-    if lost_rows.is_empty() && lost_pointers.is_empty() {
-        Ok(())
-    } else {
-        Err(Error::CheckFound)
-    }
+    Ok(Found {
+        newest,
+        repos,
+        lost_rows,
+        lost_pointers,
+        unheld,
+        unnamed,
+    })
 }
