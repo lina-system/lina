@@ -23,7 +23,7 @@ test("Home groups stay flat and settings family sections are raised", async ({ p
       const sections = page.locator(selector);
       await expect(sections.first(), route).toBeVisible();
       for (const section of await sections.all()) {
-        await expect(section).toHaveCSS("background-color", colorScheme === "dark" ? "rgb(36, 42, 47)" : "rgb(255, 255, 255)");
+        await expect(section).toHaveCSS("background-color", colorScheme === "dark" ? "rgb(35, 37, 48)" : "rgb(255, 255, 255)");
         await expect(section).toHaveCSS("border-radius", "16px");
         await expect(section).toHaveCSS("box-shadow", colorScheme === "dark" ? /inset.*0px 2px 8px|0px 2px 8px.*inset/ : /0px 1px 2px.*0px 3px 10px/);
       }
@@ -62,8 +62,8 @@ test("the desktop frame keeps its geometry, two shadows and quieter dividers", a
     expect(surface.shadow).toContain("0px 1px 2px");
     expect(surface.shadow).toContain(colorScheme === "dark" ? "0px 16px 40px -12px" : "0px 12px 32px -12px");
     if (colorScheme === "dark") {
-      await expect(page.getByTestId("nav-home")).toHaveCSS("background-color", "rgb(43, 56, 56)");
-      await expect(page.getByTestId("nav-home")).toHaveCSS("color", "rgb(170, 214, 199)");
+      await expect(page.getByTestId("nav-home")).toHaveCSS("background-color", "rgb(44, 49, 69)");
+      await expect(page.getByTestId("nav-home")).toHaveCSS("color", "rgb(190, 203, 255)");
     }
   }
 });
