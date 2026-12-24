@@ -13,8 +13,8 @@ import { serveCore, withToken } from "./helpers";
  * without a request, long enough for the second round of reads that follows the first; `settledMs` leaves that wait out.
  * A plain reconnect missed no event. The core asks for a resync only when it cannot replay what was missed: after a
  * restart, for a cursor it does not know or past 500 events (docs/core/events.md). `openedMs` runs inside the page, from
- * the click or the start of a direct link to the report's first line in the window. After a click on a phone the report is
- * still sliding in then with 10 and 50 cards; with 150 the slide has ended.
+ * the click or the start of a direct link to the report's first line in the window. `sliding` says whether a
+ * phone's report was still sliding in then.
  * LINA_REPORT_CARDS=1 runs it, after `npm run build`.
  */
 test.skip(process.env.LINA_REPORT_CARDS !== "1", "A measurement, run on request with LINA_REPORT_CARDS=1");
@@ -67,7 +67,7 @@ async function conversation(page: Page, cards: number) {
 }
 
 /** Page times, from the start of the navigation: the last click, and when a message and a report with words first stood in the window. */
-interface Times { clicked?: number; firstMessage?: number; reportShown?: number; }
+interface Times { clicked?: number; firstMessage?: number; reportShown?: number; sliding?: boolean; }
 async function watchTimes(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const times = window as unknown as Times;
@@ -75,7 +75,9 @@ async function watchTimes(page: Page): Promise<void> {
     const watch = (key: "firstMessage" | "reportShown", selector: string) => {
       const seen = () => {
         const shown = [...document.querySelectorAll<HTMLElement>(selector)].some((el) => { const box = el.getBoundingClientRect(); return el.innerText.trim() && box.bottom > 0 && box.top < innerHeight && box.right > 0 && box.left < innerWidth; });
-        if (shown) times[key] = performance.now(); else requestAnimationFrame(seen);
+        if (!shown) return void requestAnimationFrame(seen);
+        times[key] = performance.now();
+        if (key === "reportShown") times.sliding = document.getAnimations().some((one) => one instanceof CSSAnimation && one.animationName === "stack-in");
       };
       requestAnimationFrame(seen);
     };
@@ -84,12 +86,15 @@ async function watchTimes(page: Page): Promise<void> {
   });
 }
 const firstMessage = async (page: Page) => Math.round(await (await page.waitForFunction(() => (window as unknown as Times).firstMessage, null, { timeout: 60_000 })).jsonValue() as number);
-const reportOpened = async (page: Page) => Math.round(await (await page.waitForFunction(() => { const { clicked = 0, reportShown } = window as unknown as Times; return reportShown && reportShown - clicked; }, null, { timeout: 60_000 })).jsonValue() as number);
+const reportOpened = async (page: Page) => (await page.waitForFunction(() => {
+  const { clicked = 0, reportShown, sliding } = window as unknown as Times;
+  return reportShown && { openedMs: Math.round(reportShown - clicked), sliding };
+}, null, { timeout: 60_000 })).jsonValue() as Promise<{ openedMs: number; sliding: boolean }>;
 
 for (const width of [390, 1280]) for (const cards of [10, 50, 150]) {
   test(`${cards} report cards at ${width} px`, async ({ browser }, info) => {
     test.setTimeout(300_000);
-    const rows: Record<string, number | string>[] = [];
+    const rows: Record<string, number | string | boolean>[] = [];
     for (let run = 1; run <= RUNS; run++) {
       const record = (step: string, values: object) => rows.push({ width, cards, run, step, ...values });
       const visit = async () => {
@@ -118,12 +123,12 @@ for (const width of [390, 1280]) for (const cards of [10, 50, 150]) {
       await page.reload();
       const again = await firstMessage(page);
       await page.locator(`[data-testid=report-card][data-report="${core.newest}"]`).click();
-      record("reload, then open the newest report at once", { firstMessageMs: again, openedMs: await reportOpened(page), ...(await core.step(from)) });
+      record("reload, then open the newest report at once", { firstMessageMs: again, ...(await reportOpened(page)), ...(await core.step(from)) });
 
       const direct = async (step: string, { page, core }: Pick<Awaited<ReturnType<typeof visit>>, "page" | "core">) => {
         const from = core.begin();
         await page.goto(`/app/#/reports/${core.newest}`);
-        record(step, { openedMs: await reportOpened(page), ...(await core.step(from, core.newest)) });
+        record(step, { ...(await reportOpened(page)), ...(await core.step(from, core.newest)) });
       };
       await page.goto("about:blank");
       await direct("direct link after a visit that opened this report", { page, core });
