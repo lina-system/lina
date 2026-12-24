@@ -5,6 +5,7 @@ pub mod inner_deriver;
 pub mod inner_life;
 pub mod intake;
 pub mod relationship_line;
+pub(crate) mod self_refiner;
 pub(crate) mod services;
 pub(crate) mod sessions;
 pub mod upkeep;

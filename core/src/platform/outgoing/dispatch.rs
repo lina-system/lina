@@ -167,7 +167,8 @@ pub async fn dispatch_due(
     now: DateTime<Utc>,
     zone: &str,
 ) -> Result<DispatchBatch, StoreError> {
-    // A settings write holds the same lock, so a pass never sends on a switch that is being turned off.
+    // Before any outgoing row, as a settings write and the World switch take it (`0427_world_switch.sql`), so a pass never
+    // sends on a switch that is being turned off.
     tx.execute(LOCK, &[]).await?;
     super::end_closed_todos(tx).await?;
     let settings = settings::settings_revision(tx, None)

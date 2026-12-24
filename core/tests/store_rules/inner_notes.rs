@@ -789,7 +789,8 @@ async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tast
     assert!(remaining_ids.contains(&note_correct));
     assert!(remaining_ids.contains(&note_timer));
 
-    // 3. An inner note is never eligible evidence for a taste (#96).
+    // 3. An inner note is never eligible evidence for a taste (#96). The gate judges it only while World is on.
+    db.world_on();
     let taste_out = store
         .scoped(&alpha, async |tx| {
             tastes::record_evidence(
@@ -815,6 +816,7 @@ async fn inner_notes_withdraw_on_correction_remove_on_forget_and_never_feed_tast
                     made_from_keys: Vec::new(),
                     whereabouts_time: None,
                     whereabouts_days: Vec::new(),
+                    visit: None,
                     note: None,
                     at_rfc3339: Some("2026-12-22T10:00:00Z".to_owned()),
                 },

@@ -528,6 +528,7 @@ async fn upgrade_only_promotion_with_fake_clock_and_no_downgrade() {
 #[tokio::test(flavor = "multi_thread")]
 async fn one_switch_silences_every_class_on_every_channel_and_replays_nothing() {
     let db = db_init("outgoing_one_switch", &["alpha"]);
+    db.world_on();
     let s = store(&db, 2).await;
     subscribe(&s).await;
     revise_settings(&s, &json!({"todos": {"times": ["12:00"]}})).await;
@@ -779,6 +780,7 @@ fn sent_titles(batch: &DispatchBatch) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_labelled_set_is_sent_at_once_at_the_set_time_or_never() {
     let db = db_init("outgoing_labelled", &["alpha"]);
+    db.world_on();
     let s = store(&db, 2).await;
     revise_settings(&s, &json!({"todos": {"times": ["12:00"]}})).await;
     let (morning, noon) = (utc("2099-01-01T10:00:00Z"), utc("2099-01-01T12:00:00Z"));

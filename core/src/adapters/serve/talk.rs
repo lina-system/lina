@@ -149,7 +149,10 @@ pub(super) async fn routines(app: Arc<App>, now: impl Fn() -> SystemTime) {
             match job {
                 Job::Keep => keep(&app),
                 // The refine loop runs it, so no refiner runs twice at once.
-                Job::Nightly => app.night.notify_one(),
+                Job::Nightly => {
+                    app.night.notify_one();
+                    app.self_night.notify_one();
+                }
             }
         }
         let mut waiting = app.waiting.lock().await;

@@ -35,6 +35,7 @@ covered core/src/memory/relationship.rs
 covered core/src/memory/refine.rs
 covered core/src/memory/refine/consolidate.rs
 covered core/src/memory/refine/embed.rs
+covered core/src/memory/refine/episodes.rs
 covered core/src/memory/refine/extract.rs
 covered core/src/memory/refine/peer.rs
 covered core/src/memory/refine/person.rs

@@ -864,7 +864,9 @@ pub enum BondError {
     MissingSourceRevision,
     #[error("bond phrase must be a single plain line of at most {MAX_PHRASE_CHARS} characters")]
     InvalidPhrase,
-    #[error("slip sentence must appear verbatim in the agent persona")]
+    #[error(
+        "slip sentence must appear verbatim in the agent persona and fit within {SLIP_SENTENCE_MAX} characters"
+    )]
     InvalidSlipSentence,
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -885,12 +887,14 @@ pub fn validate_phrase(phrase: &str) -> Result<String, BondError> {
 /// Checks that a slip sentence stands in `persona` as a sentence, a line or the text after a label, copied exactly, and
 /// that the store takes it. Its closing mark may be left out. It cannot tell a sentence end from the dot of "e.g.".
 pub fn validate_slip_sentence(persona: &str, slip: &str) -> bool {
+    slip.trim().chars().count() <= SLIP_SENTENCE_MAX && holds_sentence(persona, slip)
+}
+
+/// Whether `sentence` stands in `persona` as [`validate_slip_sentence`] says, however long it is.
+pub(crate) fn holds_sentence(persona: &str, sentence: &str) -> bool {
     const CLOSING: [char; 7] = ['.', '!', '?', '…', '。', '！', '？'];
-    let needle = slip.trim();
-    if needle.is_empty()
-        || needle.chars().count() > SLIP_SENTENCE_MAX
-        || needle.chars().any(char::is_control)
-    {
+    let needle = sentence.trim();
+    if needle.is_empty() || needle.chars().any(char::is_control) {
         return false;
     }
     let parts = |c: char| matches!(c, '\n' | '•') || CLOSING.contains(&c);
@@ -919,6 +923,14 @@ pub fn validate_slip_sentence(persona: &str, slip: &str) -> bool {
         };
         starts && ends
     })
+}
+
+/// The calling agent's persona while no display rule stands: neither its first reading nor a fixed rule (#89).
+pub(crate) async fn unread_persona(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
+    let sql = "SELECT persona FROM world.agents
+        WHERE agent_id = public.lina_current_agent() AND deleted_at IS NULL
+            AND display_rule_source IS NULL AND btrim(persona) <> ''";
+    Ok(tx.query_opt(sql, &[]).await?.map(|row| row.get(0)))
 }
 
 /// The longest slip sentence `world.agents` stores.
@@ -966,7 +978,8 @@ pub async fn read(
 
     let agent_row = tx
         .query_opt(
-            "SELECT mood_pace, display_reveal, display_covers, display_slip_sentence, display_rule_source,
+            "SELECT mood_pace, coalesce(feeling_rule_reveal, display_reveal), display_covers, display_slip_sentence,
+                    CASE WHEN feeling_rule_reveal IS NULL THEN display_rule_source ELSE 'fixed_rule' END,
                     minds_unanswered_first
              FROM world.agents
              WHERE agent_id = $1 AND deleted_at IS NULL",
@@ -1298,6 +1311,21 @@ pub async fn set_reading(
             &minds_unanswered_first,
             &moods_start_stronger,
         ],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Sets how much of a feeling the calling agent shows, as the person's fixed rule `rule_id` says (#89). It holds until that
+/// rule is changed, ended or forgotten. The persona's reading, which gives everything else, stays beside it.
+pub(crate) async fn set_feeling_rule(
+    tx: &Transaction<'_>,
+    rule_id: Uuid,
+    reveal: DisplayReveal,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "SELECT world.set_feeling_rule($1, $2)",
+        &[&rule_id, &reveal.as_str()],
     )
     .await?;
     Ok(())
@@ -1687,6 +1715,14 @@ mod tests {
         assert!(validate_slip_sentence(&long, &long));
         let longer = "a".repeat(SLIP_SENTENCE_MAX + 1);
         assert!(!validate_slip_sentence(&longer, &longer));
+        assert!(!validate_slip_sentence(
+            persona,
+            "replies become noticeably shorter."
+        ));
+        assert!(validate_slip_sentence(
+            "Calm.\n- Goes quiet when hurt\n- Likes maps",
+            "Goes quiet when hurt"
+        ));
         assert!(!validate_slip_sentence(persona, ""));
     }
 

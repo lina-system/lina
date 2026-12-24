@@ -5,10 +5,14 @@
 //! each participant's own directional stance and note). There is no conversation session, room, or
 //! transcript, no numeric gauge, no automatic change to `#179` affection, and no work authority.
 
+use std::time::SystemTime;
+
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::events::LOCK as EVENTS_LOCK;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::world::context::{FictionOrigin, PrivateFeeling, Snapshot, WorldEventRecall};
 use crate::world::events::{self, CommittedEvent, EventKind, NewEvent};
@@ -221,6 +225,16 @@ pub async fn is_enabled(tx: &Transaction<'_>) -> Result<bool, StoreError> {
     Ok(tx.query_one("SELECT world.is_enabled()", &[]).await?.get(0))
 }
 
+/// When World was last turned on, or `None` while it is off. A World writer takes this before its first
+/// write: it holds the switch until the transaction ends, and what happened before that time is never made up for.
+pub async fn active_since(tx: &Transaction<'_>) -> Result<Option<DateTime<Utc>>, StoreError> {
+    let since: Option<SystemTime> = tx
+        .query_one("SELECT world.active_since()", &[])
+        .await?
+        .get(0);
+    Ok(since.map(DateTime::<Utc>::from))
+}
+
 pub async fn engine_state(tx: &Transaction<'_>) -> Result<EngineState, StoreError> {
     let row = tx
         .query_one(
@@ -263,6 +277,40 @@ pub async fn set_enabled(
         resumed_at: row.get(3),
         last_processed_at: row.get(4),
     })
+}
+
+/// The owner's change of the switch: the state it left, or the newer state it did not expect.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SwitchWrite {
+    Written(EngineState),
+    Stale(EngineState),
+}
+
+/// Turns World on or off for an owner who last read `expected_generation`, and appends one settings
+/// event when it changed. The triggers of `0427_world_switch.sql` withdraw the World work still open.
+pub async fn switch(
+    tx: &Transaction<'_>,
+    expected_generation: i64,
+    enabled: bool,
+) -> Result<SwitchWrite, StoreError> {
+    tx.execute("SELECT FROM world.engine_state FOR UPDATE", &[])
+        .await?;
+    let current = engine_state(tx).await?;
+    if current.generation != expected_generation {
+        return Ok(SwitchWrite::Stale(current));
+    }
+    if current.enabled == enabled {
+        return Ok(SwitchWrite::Written(current));
+    }
+    // Before the job and outgoing rows the triggers change: the lock order of 0427.
+    tx.execute(EVENTS_LOCK, &[]).await?;
+    let written = set_enabled(tx, enabled, None).await?;
+    tx.execute(
+        "INSERT INTO public.events (source, kind, id) VALUES ('settings', 'revised', 'world')",
+        &[],
+    )
+    .await?;
+    Ok(SwitchWrite::Written(written))
 }
 
 /// Records a 2-agent or group (3+) private exchange strictly as World state (no session, room, or

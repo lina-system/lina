@@ -26,7 +26,7 @@ use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::goals::{self as talk, Input, Kind, Opener, Said, Turn};
 use crate::text::one_line;
 use crate::world::others::{Other, others};
-use crate::world::{self, responsibilities};
+use crate::world::{self, responsibilities, tastes};
 
 const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE conversation_id = $1";
 const OF_GOAL: &str =
@@ -264,11 +264,24 @@ async fn system(
     let b = briefing::render(tx, agent, row.get("own_timezone")).await?;
     let others = others(tx, agent).await?;
     let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
+    let text = with_own(tx, agent, text, &[]).await?;
+    Ok((text, b.rule_receipts().to_vec()))
+}
+
+/// Adds what is the agent's own: the work it handles by default, and its tastes from real episodes, marked by what it has
+/// `said` in this goal.
+async fn with_own(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    text: String,
+    said: &[String],
+) -> Result<String, StoreError> {
     let note = responsibilities::prompt_note(tx, agent).await?;
-    Ok((
-        responsibilities::apply_note(text, note.as_deref()),
-        b.rule_receipts().to_vec(),
-    ))
+    let text = responsibilities::apply_note(text, note.as_deref());
+    Ok(match tastes::goal_block(tx, said).await? {
+        Some(block) => format!("{text}\n\n{block}"),
+        None => text,
+    })
 }
 
 async fn system_for_goal(
@@ -287,11 +300,9 @@ async fn system_for_goal(
     let b = briefing::render_for_goal(tx, agent, row.get("own_timezone"), goal).await?;
     let others = others(tx, agent).await?;
     let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
-    let note = responsibilities::prompt_note(tx, agent).await?;
-    Ok((
-        responsibilities::apply_note(text, note.as_deref()),
-        b.rule_receipts().to_vec(),
-    ))
+    let said = talk::said_in(tx, agent, conversation).await?;
+    let text = with_own(tx, agent, text, &said).await?;
+    Ok((text, b.rule_receipts().to_vec()))
 }
 
 pub(crate) fn render_prompt(

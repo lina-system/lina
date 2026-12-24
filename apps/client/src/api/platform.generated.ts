@@ -1668,7 +1668,7 @@ export interface components {
         };
         PurposeUsage: components["schemas"]["UsageSums"] & {
             /** @enum {string} */
-            purpose: "turn" | "goal_turn" | "summary" | "extraction" | "promotion" | "consolidation" | "person" | "sentence" | "subagent" | "comparison" | "index" | "search" | "probe" | "worker" | "judge";
+            purpose: "turn" | "goal_turn" | "summary" | "extraction" | "promotion" | "consolidation" | "person" | "sentence" | "subagent" | "comparison" | "index" | "search" | "probe" | "worker" | "judge" | "learning_review" | "intake" | "ask" | "self";
         };
         PushKey: {
             enabled: boolean;

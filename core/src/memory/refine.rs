@@ -3,6 +3,7 @@
 
 pub mod consolidate;
 pub mod embed;
+pub(crate) mod episodes;
 pub mod extract;
 pub mod peer;
 pub mod person;
@@ -72,12 +73,12 @@ pub trait Refiner: Send + Sync {
 }
 
 #[derive(Clone)]
-pub(super) struct ModelSpec {
-    pub(super) name: String,
-    pub(super) effort: String,
-    pub(super) timezone: String,
+pub(crate) struct ModelSpec {
+    pub(crate) name: String,
+    pub(crate) effort: String,
+    pub(crate) timezone: String,
     /// The agent's own setting, which dates the rules it is shown.
-    pub(super) own_timezone: String,
+    pub(crate) own_timezone: String,
     pub(super) context_window: i32,
 }
 
@@ -124,7 +125,7 @@ pub async fn run(services: &Services, night: &Notify, read_served: ReadServed) {
     }
 }
 
-pub(in crate::memory) async fn current_agent(
+pub(crate) async fn current_agent(
     tx: &Transaction<'_>,
 ) -> Result<Option<(AgentId, ModelSpec)>, StoreError> {
     let agent = AgentId::new(tx.query_one(CURRENT_AGENT, &[]).await?.get::<_, String>(0));
@@ -191,7 +192,7 @@ async fn batch(services: &Services, read_served: ReadServed) {
     );
 }
 
-async fn drain<R: Refiner>(services: &Services, agent: &AgentId, refiner: &R) {
+pub(crate) async fn drain<R: Refiner>(services: &Services, agent: &AgentId, refiner: &R) {
     let mut passed = 0;
     loop {
         match step(services, agent, refiner).await {
@@ -247,7 +248,7 @@ pub async fn step<R: Refiner>(
     Ok(Advance { more: true, passed })
 }
 
-pub(super) async fn note(
+pub(crate) async fn note(
     tx: &Transaction<'_>,
     refiner: &str,
     subject: &str,
@@ -314,7 +315,7 @@ pub(super) fn json_object(answer: &str) -> Option<Map<String, Value>> {
     serde_json::from_str(json).ok()
 }
 
-pub(in crate::memory) fn parse_json<T: DeserializeOwned>(answer: &str) -> Option<T> {
+pub(crate) fn parse_json<T: DeserializeOwned>(answer: &str) -> Option<T> {
     serde_json::from_str(answer.get(answer.find('{')?..=answer.rfind('}')?)?).ok()
 }
 
@@ -403,6 +404,13 @@ pub fn digest(system: &str, input: &str) -> String {
     hash.update([0]);
     hash.update(input.as_bytes());
     base16ct::lower::encode_string(&hash.finalize())
+}
+
+/// Every subject `refiner` has marked in the caller's scope.
+pub(crate) async fn marked(tx: &Transaction<'_>, refiner: &str) -> Result<Vec<String>, StoreError> {
+    let sql = "SELECT subject FROM memory.refine_marks WHERE refiner = $1";
+    let rows = tx.query(sql, &[&refiner]).await?;
+    Ok(rows.iter().map(|r| r.get(0)).collect())
 }
 
 pub async fn set_mark(

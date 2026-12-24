@@ -137,6 +137,12 @@ async fn open_owner(name: &str) -> (support::Database, Client) {
     (db, o)
 }
 
+async fn open_world(name: &str) -> (support::Database, Client) {
+    let (db, o) = open_owner(name).await;
+    db.world_on();
+    (db, o)
+}
+
 #[allow(dead_code)]
 async fn exec(c: &Client, sql: &str) {
     c.batch_execute(sql).await.unwrap();

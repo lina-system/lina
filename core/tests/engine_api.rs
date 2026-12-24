@@ -507,6 +507,7 @@ async fn owner_agent_settings_returns_taste_summary_after_adoption_only() {
                         made_from_keys: Vec::new(),
                         whereabouts_time: None,
                         whereabouts_days: Vec::new(),
+                        visit: None,
                         note: None,
                         at_rfc3339: Some(format!("{day}T12:00:00Z")),
                     },
@@ -543,6 +544,7 @@ async fn owner_agent_settings_hides_bond_internals_and_updates_relationship_line
     use lina_core::world::bonds::{self, BondEventInput, EventKind};
 
     let e = Env::owner("agent_settings_bonds_privacy", &[], Vec::new(), true);
+    e.db.world_on();
     let path = "/agents/alpha";
     let (st, before) = e.ocall(Method::GET, path, None).await;
     assert_eq!(st, 200);

@@ -18,7 +18,7 @@ use tokio::sync::watch;
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
-use crate::model::world::{WorldClient, WorldRequest};
+use crate::model::world::{WorldCallError, WorldClient, WorldRequest};
 use crate::store::{AgentId, OwnerStore, Store, StoreError, Transaction};
 use crate::world::events::{
     self, CommittedEvent, EventKind, NewEvent, PrivateExchangeOutcome, TrustGrade,
@@ -353,8 +353,7 @@ impl WorldRunner {
             // Absent agents never enter the encounter prompt, even when a participant knows them.
             // Only include a prior friendship note when its backing event is explicitly cited in
             // `spec.made_from`, keeping independent encounters free of untracked note text so
-            // `world.root_sources` does not collapse distinct meetings while still cascading any
-            // withdrawal of cited prior encounters.
+            // `world.root_sources` does not collapse distinct meetings.
             let known_peers = peers
                 .into_iter()
                 .filter(|f| f.agent_id == *name && allowed_participants.contains(&f.peer_agent_id))
@@ -401,9 +400,14 @@ impl WorldRunner {
                 input: &input,
             })
             .await;
-        let completion = answer
-            .result
-            .map_err(|e| RunnerError::Model(e.into_message()))?;
+        let completion = match answer.result {
+            Ok(completion) => completion,
+            Err(WorldCallError::Off) => return Ok(ExchangeOutcome::Disabled),
+            Err(WorldCallError::Store(error)) => return Err(error.into()),
+            Err(error @ WorldCallError::Model(_)) => {
+                return Err(RunnerError::Model(error.to_string()));
+            }
+        };
         let draft = parse_pair_exchange_draft(&completion.text, &allowed_participants)?;
 
         let event = NewEvent {
@@ -570,9 +574,14 @@ impl WorldRunner {
                 input: &input,
             })
             .await;
-        let completion = answer
-            .result
-            .map_err(|e| RunnerError::Model(e.into_message()))?;
+        let completion = match answer.result {
+            Ok(completion) => completion,
+            Err(WorldCallError::Off) => return Ok(DayOutcome::Disabled),
+            Err(WorldCallError::Store(error)) => return Err(error.into()),
+            Err(error @ WorldCallError::Model(_)) => {
+                return Err(RunnerError::Model(error.to_string()));
+            }
+        };
         let draft = parse_day_entry_draft(&completion.text, &allowed_refs)?;
         let mut made_from: BTreeSet<String> = draft.made_from.into_iter().collect();
         made_from.extend(note_refs);
@@ -1046,7 +1055,7 @@ async fn commit_exchange_event(
     expected_friendships: &[(String, String, i32)],
 ) -> Result<Option<ExchangeResult>, StoreError> {
     // Match 0345/0340 lock order (engine_state FOR UPDATE -> shared_events.graph) so no concurrent
-    // correction, withdrawal, or friendship write can land between revalidation and commit.
+    // friendship write can land between revalidation and commit.
     tx.execute(
         "SELECT world.require_active_generation($1, $2::text::timestamptz)",
         &[&expected_generation, &event.occurred_at_rfc3339],

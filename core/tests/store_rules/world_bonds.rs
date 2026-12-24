@@ -85,7 +85,7 @@ async fn insert_msg(
 
 #[tokio::test]
 async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates() {
-    let (db, owner) = open_owner("world_bonds_schema").await;
+    let (db, owner) = open_world("world_bonds_schema").await;
     seed_agent(&owner, "alpha", "Alpha stays concise.").await;
     seed_agent(&owner, "beta", "Beta speaks warmly.").await;
 
@@ -226,7 +226,7 @@ async fn schema_matches_code_table_has_no_scores_and_enforces_rls_and_dml_gates(
 
 #[tokio::test]
 async fn gates_reject_deriver_record_facts_agent_caused_indirect_and_inadmissible_kinds() {
-    let (db, owner) = open_owner("world_bonds_gates").await;
+    let (db, owner) = open_world("world_bonds_gates").await;
     seed_agent(&owner, "alpha", "Alpha speaks clearly.").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let alpha_id = AgentId::new("alpha");
@@ -321,7 +321,7 @@ async fn gates_reject_deriver_record_facts_agent_caused_indirect_and_inadmissibl
 
 #[tokio::test]
 async fn transitions_enforce_dedupe_warm_cross_easing_decay_habituation_and_slow_affection() {
-    let (db, owner) = open_owner("world_bonds_transitions").await;
+    let (db, owner) = open_world("world_bonds_transitions").await;
     seed_agent(&owner, "alpha", "Alpha speaks calmly.").await;
     owner
         .execute(
@@ -567,7 +567,7 @@ async fn transitions_enforce_dedupe_warm_cross_easing_decay_habituation_and_slow
 
 #[tokio::test]
 async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
-    let (db, owner) = open_owner("world_bonds_display_withdraw").await;
+    let (db, owner) = open_world("world_bonds_display_withdraw").await;
     let p_alpha = "Alpha stays terse. When upset, replies shrink to one dry line.";
     let p_beta = "Beta stays warm. When worried, asks twice about details.";
     seed_agent(&owner, "alpha", p_alpha).await;
@@ -1438,7 +1438,7 @@ async fn a_message_that_goes_takes_the_bond_lock_of_an_agent_with_only_an_inner_
 
 #[tokio::test]
 async fn habituation_and_recovery_apply_across_every_kind_without_shifting_affection() {
-    let (db, owner) = open_owner("world_bonds_habituation_all").await;
+    let (db, owner) = open_world("world_bonds_habituation_all").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let base = ts("2026-12-01T10:00:00Z");
 

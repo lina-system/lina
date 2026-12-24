@@ -110,6 +110,14 @@ impl Levels {
     }
 }
 
+/// Whether the self refiner is on for the calling agent. It is off until the owner turns it on, which
+/// docs/core/world.md allows once the agent's voice check has a stable score.
+pub(crate) async fn self_refining(tx: &Transaction<'_>) -> Result<bool, StoreError> {
+    let sql = "SELECT EXISTS (SELECT FROM world.agents
+        WHERE agent_id = public.lina_current_agent() AND deleted_at IS NULL AND self_refiner)";
+    Ok(tx.query_one(sql, &[]).await?.get(0))
+}
+
 pub(crate) use crate::wire::frame::EFFORTS;
 
 #[derive(Default)]
@@ -124,6 +132,8 @@ pub struct Settings<'a> {
     pub role: Option<&'a str>,
     pub color: Option<&'a str>,
     pub mcp_servers: Option<&'a str>,
+    /// `on` or `off`.
+    pub self_refiner: Option<&'a str>,
 }
 
 impl<'a> Settings<'a> {
@@ -142,6 +152,7 @@ impl<'a> Settings<'a> {
                 "--role" => &mut s.role,
                 "--color" => &mut s.color,
                 "--mcp-servers" => &mut s.mcp_servers,
+                "--self-refiner" => &mut s.self_refiner,
                 _ => return None,
             };
             *col = Some(value);
@@ -165,6 +176,7 @@ impl<'a> Settings<'a> {
             && s.role.is_none()
             && s.color.is_none()
             && s.mcp_servers.is_none()
+            && s.self_refiner.is_none()
     }
 }
 
@@ -192,6 +204,8 @@ pub enum Fault {
     },
     #[error("reasoning_effort must be one of {}", EFFORTS.join(", "))]
     EffortWord,
+    #[error("the self refiner is on or off")]
+    SelfRefiner,
     #[error("no agent has this id")]
     Missing,
 }
@@ -204,6 +218,7 @@ impl Fault {
             Fault::TimeZone(_) => "timezone",
             Fault::Unlisted(_) => "model",
             Fault::Effort { .. } | Fault::EffortWord => "reasoning_effort",
+            Fault::SelfRefiner => "self_refiner",
             Fault::Missing => "agent",
         }
     }
@@ -263,6 +278,12 @@ pub async fn set(
     }) {
         return Err(Fault::Color.into());
     }
+    let self_refiner = match s.self_refiner {
+        None => None,
+        Some("on") => Some(true),
+        Some("off") => Some(false),
+        Some(_) => return Err(Fault::SelfRefiner.into()),
+    };
     let event = !s.is_empty();
     let tx = client.transaction().await?;
     if event {
@@ -289,7 +310,8 @@ pub async fn set(
     let sql = "UPDATE world.agents SET model = coalesce($2, model), reasoning_effort = coalesce($3, reasoning_effort),
         persona = coalesce($4, persona), display_name = coalesce($5, display_name), specialty = coalesce($6, specialty),
         timezone = coalesce($7, timezone), workdir = coalesce($8, workdir), role = coalesce($9, role),
-        color = coalesce($10, color), mcp_servers = coalesce($11, mcp_servers)
+        color = coalesce($10, color), mcp_servers = coalesce($11, mcp_servers),
+        self_refiner = coalesce($13, self_refiner)
         WHERE agent_id = $1 AND ($12 OR deleted_at IS NULL)";
     let changed = tx
         .execute(
@@ -307,6 +329,7 @@ pub async fn set(
                 &s.color,
                 &servers,
                 &upsert,
+                &self_refiner,
             ],
         )
         .await?;
@@ -347,7 +370,7 @@ pub(crate) async fn requested_model(
 }
 
 pub async fn list(client: &Client, levels: &Levels) -> Result<(), tokio_postgres::Error> {
-    let sql = "SELECT agent_id, model, reasoning_effort FROM world.agents WHERE deleted_at IS NULL ORDER BY agent_id";
+    let sql = "SELECT agent_id, model, reasoning_effort, self_refiner FROM world.agents WHERE deleted_at IS NULL ORDER BY agent_id";
     for row in client.query(sql, &[]).await? {
         let (agent, model, effort): (&str, Option<&str>, &str) =
             (row.get(0), row.get(1), row.get(2));
@@ -358,7 +381,8 @@ pub async fn list(client: &Client, levels: &Levels) -> Result<(), tokio_postgres
             }),
             None => String::new(),
         };
-        println!("{agent}\t{}\t{effort}{mark}", model.unwrap_or("-"));
+        let refined = if row.get(3) { "\tself refiner on" } else { "" };
+        println!("{agent}\t{}\t{effort}{mark}{refined}", model.unwrap_or("-"));
     }
     Ok(())
 }

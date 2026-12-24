@@ -169,6 +169,10 @@ async fn a_reply_no_judge_checked_in_time_is_held_back_not_sent_on_the_default()
         messages: vec!["It was quiet by the harbor.".into()],
     };
     assert!(guard.needs_check(&turn).await);
+    // While World is off the reply was written with no feeling, so it needs no judge.
+    assert_eq!(guard.check(&turn, &draft).await, CheckOutcome::Pass);
+    assert!(magpie.requests().is_empty());
+    db.world_on();
     assert_eq!(guard.check(&turn, &draft).await, CheckOutcome::Pass);
     for name in &names {
         assert_eq!(

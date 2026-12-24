@@ -137,6 +137,35 @@ pub(crate) struct WorkRow {
     pub(crate) text: String,
 }
 
+/// A goal the calling agent finished, and the session it worked in.
+pub(crate) struct FinishedGoal {
+    pub(crate) id: Uuid,
+    pub(crate) conversation: Uuid,
+    /// The day it was finished in the time zone asked for.
+    pub(crate) day: String,
+}
+
+pub(crate) async fn finished_goals(
+    tx: &Transaction<'_>,
+    timezone: &str,
+) -> Result<Vec<FinishedGoal>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT goal_id, conversation_id, to_char(state_at AT TIME ZONE $1::text, 'YYYY-MM-DD')
+             FROM goals.goals WHERE agent = public.lina_current_agent() AND state = 'done'",
+            &[&timezone],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| FinishedGoal {
+            id: r.get(0),
+            conversation: r.get(1),
+            day: r.get(2),
+        })
+        .collect())
+}
+
 /// Returns live snapshots (matching `memory.search` columns plus `<id>:<xmin>`) for readable
 /// `goal:<uuid>`, `todo:<uuid>`, and `decision:<i64>` refs.
 pub(crate) async fn work_snapshots(

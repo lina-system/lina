@@ -34,6 +34,8 @@ const STORED_PROMPT: &str =
 const SET_RENDERED_PROMPT: &str = "UPDATE talk.conversations SET system_prompt = $2, prompt_rules = $3 WHERE conversation_id = $1";
 const OWNER_ROWS: &str = "SELECT turn_id, message_id, coalesce(content, ''), forgotten_at IS NOT NULL FROM talk.messages
     WHERE (turn_id = ANY($1) OR message_id = ANY($2)) AND role = 'user' AND speaker = 'owner' ORDER BY message_id";
+const SAID_IN: &str = "SELECT content FROM talk.messages
+    WHERE agent_id = $1 AND conversation_id = $2 AND role = 'assistant' AND speaker = 'agent' AND forgotten_at IS NULL";
 const OPENING_MESSAGE: &str = "SELECT m.message_id FROM talk.messages m
     WHERE m.agent_id = $1 AND m.role = 'user' AND m.speaker = 'owner'
       AND m.native -> 'opened' ? $2
@@ -197,6 +199,18 @@ pub(crate) async fn create_conversation(
     )
     .await?;
     Ok(conv)
+}
+
+/// What the agent itself has said in `conversation`.
+pub(crate) async fn said_in(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+) -> Result<Vec<String>, StoreError> {
+    let params: [&(dyn tokio_postgres::types::ToSql + Sync); 2] =
+        [&agent.as_str(), &conversation.to_string()];
+    let rows = tx.query(SAID_IN, &params).await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
 }
 
 pub(crate) async fn stored_prompt(

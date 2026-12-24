@@ -20,6 +20,7 @@ use crate::platform::settings;
 use crate::store::{AgentId, Store};
 use crate::world::bonds::{self, OWNER_PERSON_ID};
 use crate::world::context::{self, Clock};
+use crate::world::friendships;
 
 /// Held and already-admitted lines of the inner layer, supplied by `#567` once wired. `held` is only what the inner
 /// text of the request carries; held lines rendered outside it come with the attempt ([`TurnContext::held_lines`]).
@@ -102,15 +103,22 @@ impl Boundary for BondReplyBoundary {
     ) -> Pin<Box<dyn Future<Output = CheckOutcome> + Send + 'a>> {
         Box::pin(async move {
             let now = (self.clock)();
-            let Ok((state, model)) = self
+            let Ok(read) = self
                 .store
                 .scoped(&turn.agent, async |tx| {
+                    if !friendships::is_enabled(tx).await? {
+                        return Ok(None);
+                    }
                     let state = bonds::read(tx, &turn.agent, OWNER_PERSON_ID, now).await?;
-                    Ok((state, settings::judge_model(tx).await?))
+                    Ok(Some((state, settings::judge_model(tx).await?)))
                 })
                 .await
             else {
                 return CheckOutcome::Unavailable;
+            };
+            // With World off the reply was written with no feeling to check it against.
+            let Some((state, model)) = read else {
+                return CheckOutcome::Pass;
             };
             let inner = self.inner.lines_for(&turn.agent, OWNER_PERSON_ID).await;
             let mood_json = if turn.attempt > 0 {

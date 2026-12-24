@@ -49,7 +49,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core agent set <agent> [--model <name>] [--reasoning-effort <effort>] [--persona <text>]
                                [--display-name <text>] [--specialty <text>] [--timezone <zone>]
                                [--workdir <absolute path>] [--role <role>] [--color <#rrggbb>]
-                               [--mcp-servers <name,name>]
+                               [--mcp-servers <name,name>] [--self-refiner on|off]
        lina-core data lines
        lina-core data read-back --engine <lina-agent-runtime>
        lina-core data report <file> [--before <report>]

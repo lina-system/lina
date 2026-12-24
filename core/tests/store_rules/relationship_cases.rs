@@ -123,6 +123,7 @@ struct Lived {
 impl Lived {
     async fn open(name: &str) -> Self {
         let db = support::database(name);
+        db.world_on();
         let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
             .await
             .unwrap();
