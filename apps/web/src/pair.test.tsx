@@ -227,6 +227,15 @@ describe("the device that opens the QR's address", () => {
     expect(JSON.stringify(log.map((spy) => spy.mock.calls))).not.toMatch(new RegExp(`${CODE}|${TOKEN}`));
   });
 
+  test("a pairing without an answer can be left, and an answer that comes after that signs nobody in", async () => {
+    const gate = openGate(), { view, sent } = await open(async () => { await gate.promise; return accepted(); });
+    expect(view.getByRole("status").textContent).toBe(P.pairing);
+    fireEvent.click(view.getByTestId("pair-leave"));
+    expect(view.getByTestId("token-entry")).toBeTruthy();
+    await act(async () => { gate.open(); await settle(); });
+    expect([view.queryByTestId("pair-entry"), view.queryByTestId("token-entry") === null, localStorage.getItem(TOKEN_KEY), sent().length]).toEqual([null, false, null, 1]);
+  });
+
   test("a typed code is redeemed as a scanned one, and a token shaped like a code is still a token", async () => {
     const { view, requests, sent } = await open(accepted, { hash: "" });
     const type = (label: string, text: string) => { typeText(view.getByLabelText(label) as HTMLInputElement, text); fireEvent.click(view.getByRole("button", { name: W.enter })); };

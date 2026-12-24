@@ -60,7 +60,7 @@ export function PairEntry({ store, code, connected, onKept, onLeave }: { store: 
           </div>
         </>
       ) : unkept ? <><p class="write-error" role="alert">{W.appTokenUnkept}</p><div class="pair-actions">{leave}</div></>
-        : <p role="status">{P.pairing}</p>}
+        : <><p role="status">{P.pairing}</p><div class="pair-actions">{leave}</div></>}
     </section>
   );
 }
