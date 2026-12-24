@@ -3,7 +3,7 @@
 //! A hold pauses dispatch of the queued turn in the database (`talk.queued_edits`)
 //! until the owner saves a replacement or cancels using the matching `edit_id`.
 //! `hold`, `save`, `cancel`, and `talk::begin` serialize in `edit_id` -> `talk.turns` (ascending `seq`)
-//! -> `talk.messages` -> `events::LOCK` order. The start of a goal turn and a `save` in a goal conversation
+//! -> `talk.messages` -> `events::LOCK` order. The start of a goal turn, and a `hold` or `save` in a goal conversation,
 //! keep forgets out first (`forget::hold_off`). A `save` of a message with a pasted or forwarded part takes
 //! `forget::LOCK` before all of them, and the graph lock after `events::LOCK` if it deletes that part.
 
@@ -297,6 +297,22 @@ async fn missing_edit_error(
     }
 }
 
+/// Keeps forgets out if the message is in a goal conversation, the only kind with digests. A turn never changes its
+/// conversation. A forget that changes a digest twice locks the digest's turn while it has `events::LOCK`.
+async fn keep_digests(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    message_uid: &str,
+) -> Result<(), StoreError> {
+    let in_goal = tx
+        .query_one(IN_GOAL, &[&agent.as_str(), &message_uid])
+        .await?;
+    if in_goal.get(0) {
+        forget::hold_off(tx).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn hold(
     store: &Store,
     agent: &AgentId,
@@ -308,6 +324,7 @@ pub(crate) async fn hold(
             if tx.query_opt(AGENT, &[&agent.as_str()]).await?.is_none() {
                 return Ok(Err(EditError::UnknownAgent));
             }
+            keep_digests(tx, agent, message_uid).await?;
             if let Some(existing) = tx.query_opt(LOCK_EDIT, &[&edit_id]).await? {
                 let held_uid: String = existing.get("message_uid");
                 let state: String = existing.get("state");
@@ -482,14 +499,7 @@ pub(crate) async fn save(
                 {
                     tx.execute(forget::LOCK, &[]).await?;
                 }
-                // Only a goal conversation has digests to render again. A turn never changes its conversation.
-                if tx
-                    .query_one(IN_GOAL, &[&agent.as_str(), &message_uid])
-                    .await?
-                    .get::<_, bool>(0)
-                {
-                    forget::hold_off(tx).await?;
-                }
+                keep_digests(tx, agent, message_uid).await?;
                 let timezone: String = agent_row.get("timezone");
                 let context_window: i32 = agent_row.get("context_window");
                 let Some(edit) = tx.query_opt(LOCK_EDIT, &[&edit_id]).await? else {
