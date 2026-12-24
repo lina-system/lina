@@ -97,16 +97,18 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
 
 const PLANNED_TOOLS: &str = "SELECT DISTINCT tool FROM goals.tasks WHERE goal_id = $1 AND state = 'planned' AND tool IS NOT NULL";
 
-/// Agent's goals, or all goals when `$1` is `watch_agent` (lina#1416, lina#1697).
+/// Agent's goals, or all goals when `$1` is `watch_agent` (lina#1416, lina#1697). It reads `goals.goal_stand` once and
+/// not `goals.items`, which reads that view too: with both joined, PostgreSQL, which underestimates the goals behind the
+/// row policy, worked out the standing of all goals again for each goal.
 const GOALS: &str = concat!(
-    "SELECT i.item_id, i.title, i.state, s.detail, i.line, coalesce(a.name, i.agent), w.watches
-    FROM goals.items i JOIN goals.goal_stand s ON s.goal_id = i.item_id ",
-    world::read::join_listed!("i.agent"),
+    "SELECT g.goal_id, g.title, s.reading, s.detail, g.line, coalesce(a.name, g.agent), w.watches
+    FROM goals.goals g JOIN goals.goal_stand s USING (goal_id) ",
+    world::read::join_listed!("g.agent"),
     "
     CROSS JOIN (SELECT ",
     world::read::watches!("$1"),
     " AS watches) w
-    WHERE i.kind = 'goal' AND (w.watches OR i.agent = $1) ORDER BY i.born, i.item_id"
+    WHERE w.watches OR g.agent = $1 ORDER BY g.created_at, g.goal_id"
 );
 
 macro_rules! place {
