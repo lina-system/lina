@@ -563,7 +563,7 @@ export const TalkNameLine = ({ name, nameClass, waiting, running = false }: { na
 );
 
 const boxGoing = (box: Outbox, ignoreOpenWindow = false) =>
-  !(ignoreOpenWindow && box.window) && (box.turns.some((t) => t.state === "sending" || t.state === "streaming" || t.state === "queued") || (!outboxOwns(box.turns) && box.historyGoing));
+  !(ignoreOpenWindow && box.window) && (box.turns.some((t) => t.state === "sending" || t.state === "streaming" || t.state === "queued") || (!outboxOwns(box.turns) && !!box.historyGoing));
 
 export function TalkPreview({ agent, unseen = false }: { agent: string; unseen?: boolean }) {
   const { store } = useApp(), changes = store.talkChanges(agent);
@@ -587,10 +587,11 @@ export function TalkPreview({ agent, unseen = false }: { agent: string; unseen?:
   return <span class="talk-preview-line">{text && <span class="sub talk-preview" data-testid="talk-preview" title={text}>{text}</span>}{unseen && <span class="talk-unseen" data-testid="talk-unseen" aria-hidden="true" />}</span>;
 }
 
-export function useTurnWord(agent: string): string | null {
+/** The step of the turn that is going, null when none is, undefined while no history has said. */
+export function useTurnWord(agent: string): string | null | undefined {
   const { store } = useApp(), box = outbox(store.source, agent);
   useLastLineRedraw();
-  return boxGoing(box) ? doingWord(box.turns) : null;
+  return boxGoing(box) ? doingWord(box.turns) : box.historyGoing === null ? undefined : null;
 }
 
 interface HistoryFlight { readonly streaming: boolean; readonly opening?: string; readonly queued: boolean; readonly waiting?: string; readonly failure?: string; }
@@ -668,7 +669,7 @@ export interface Sent {
 }
 interface Refusal { readonly replyTo?: ReplyTo; readonly question?: string; readonly line: string; readonly message: string; readonly attached: Attached; readonly quote: Quoted | null; readonly overPrior?: true; readonly goal?: TalkTarget; }
 interface TalkWindow { closed(question: string): void; redraw(): void; failed(line?: string): void; reread(): void; refused(refusal: Refusal): void; }
-interface Outbox extends ReadingPosition { readingPictures: number; draft: Draft; readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: Refusal | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; goalSends: GoalSend[]; }
+interface Outbox extends ReadingPosition { readingPictures: number; draft: Draft; readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: Refusal | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean | null; revision: number; goalSends: GoalSend[]; }
 const outboxes = new WeakMap<Source, Map<string, Outbox>>(), replyFor = new WeakMap<Sent, Sent>(), liveOwner = new WeakMap<Sent, Sent>(), handedOff = new WeakSet<Sent>();
 let sentKeys = 0;
 
@@ -713,7 +714,7 @@ function outbox(source: Source, agent: string): Outbox {
   let box = agents.get(agent);
   if (!box) {
     const turns = keptSteers(agent).map((s): Sent => ({ key: `t${++sentKeys}`, message: s.message, bubbles: [], state: "done", id: s.id, after: null, prior: null, base: null, from: null, at: s.at, replyAt: s.at, told: true, restored: true }));
-    agents.set(agent, (box = { readingPictures: 0, draft: EMPTY_DRAFT, turns, window: null, known: null, last: null, started: 0, applied: 0, refusal: null, hasHeld: false, historyGoing: false, revision: 0, goalSends: [] }));
+    agents.set(agent, (box = { readingPictures: 0, draft: EMPTY_DRAFT, turns, window: null, known: null, last: null, started: 0, applied: 0, refusal: null, hasHeld: false, historyGoing: null, revision: 0, goalSends: [] }));
   }
   return box;
 }
@@ -1199,6 +1200,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
       drop(confirmed);
       Object.assign(boxNow, { known: kept.length, last: kept.at(-1)?.id ?? null, applied: number });
       setFlight(nextFlight);
+      keepHistoryGoing(store.source, agent, nextFlight.streaming || nextFlight.queued);
       setLines(drawsOwnDraft(boxNow.turns) ? kept : withKeptDraft(kept, result.data, agent));
       if (!boxNow.turns.length) keepLastLine(store.source, agent, lastLineOf(result.data));
     });
@@ -1218,7 +1220,8 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
         }
       },
     };
-    boxNow.window = open; tellRows(); opened.current += 1;
+    // What the last visit read says nothing of now.
+    boxNow.window = open; boxNow.historyGoing = null; tellRows(); opened.current += 1;
     if (boxNow.refusal) { open.refused(boxNow.refusal); boxNow.refusal = null; }
     if (boxNow.turns.some((t) => t.state === "failed" && !t.told)) {
       for (const t of boxNow.turns) if (t.state === "failed") t.told = true;

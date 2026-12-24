@@ -84,7 +84,6 @@ function Editor({ card, settings }: { card: AgentCard; settings: AgentSettings }
       <button type="button" class="text-button" onClick={talk}>{W.byTalking}</button>
     </div>
     <dl>
-      {settings.taste_summary && <><dt>{W.tastes}</dt><dd>{settings.taste_summary}</dd></>}
       <dt>{W.relationship}</dt><dd>{settings.relationship}</dd>
     </dl>
     <fieldset class="settings-form" disabled={save.kind === "saving"}>

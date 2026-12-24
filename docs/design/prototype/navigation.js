@@ -1,6 +1,6 @@
 const host = $('#app'),
   stack = [],
-  scrollAreas = ['main', '.daily .reader', '.rail', '.digest', '.pins', '.scrollX', '.hints', '.faces']
+  scrollAreas = ['main', '.agent-state', '.daily .reader', '.rail', '.digest', '.pins', '.scrollX', '.hints', '.faces']
 let current,
   shownKey = null, // the conversation on screen
   depth = 0,
@@ -40,7 +40,7 @@ function parse(route) {
     !(
       (collections[p] && ['comments', 'share'].includes(sub)) ||
       (p === 'talk' &&
-        (['assign', 'attach'].includes(sub) || isRun || (sub === 'monitor' && monitors.some((m) => m.a === id))))
+        (['assign', 'attach', ...besideChat].includes(sub) || isRun || (sub === 'monitor' && monitors.some((m) => m.a === id))))
     )
   )
     sub = undefined
@@ -171,6 +171,7 @@ function ancestors(route) {
   else if (route.page === 'view') up.push('desk')
   else if (route.id != null && !listed.includes(route.page)) up.push(route.page)
   if (route.sub) up.push(route.key)
+  if (route.sub === 'routines') up.push(route.key + '/state')
   if (route.pick) up.push(route.key + '/' + route.sub)
   return up
 }
