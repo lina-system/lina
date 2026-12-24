@@ -1217,7 +1217,8 @@ async fn forgetting_the_message_that_confirmed_a_line_withdraws_the_line_until_c
         for name in ["a", "b"] {
             let agent = AgentId::new(name);
             texts.push(sc! { &s, name, |tx| {
-                Ok(briefing::render(tx, &agent).await?.sections().join("\n"))
+                let timezone = lina_core::world::read::timezone(tx, &agent).await?;
+                Ok(briefing::render(tx, &agent, timezone.as_deref()).await?.sections().join("\n"))
             } });
         }
         texts
