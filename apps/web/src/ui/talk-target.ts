@@ -32,6 +32,8 @@ export function setTalkTarget(store: Store, agent: string, target: TalkTarget | 
 
 export const talkTarget = (store: Store, agent: string): TalkTarget | null => targetsOf(store).by.get(agent) ?? null;
 
+export const clearTalkTargets = (store: Store) => stores.delete(store);
+
 export function useTalkTarget(store: Store, agent: string): TalkTarget | null {
   const [, redraw] = useState(0);
   useEffect(() => {

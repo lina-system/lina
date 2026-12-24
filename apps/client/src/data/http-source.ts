@@ -52,6 +52,7 @@ export class HttpSource implements Source {
   private readonly etags = new Map<string, string>();
   private readonly fetchImpl: typeof fetch;
   private readonly token: () => string | null;
+  private signedIn: string | null = null;
   private readonly webSocket: (url: string) => WebSocket;
   private readonly href: () => string;
 
@@ -86,8 +87,16 @@ export class HttpSource implements Source {
 
   // Reads of the core's version can cross, and the store leaves out the older one. A tag kept from it would pin the older version by a 304.
   read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id), undefined, name !== "status");
+  /**
+   * Binds this source to the first token it is given: a request goes out only while the stored token is that one, so work
+   * one person started never goes on as another (lina#832). False for any other token, which needs a source of its own.
+   */
+  signInAs(token: string): boolean { this.signedIn ??= token; return this.signedIn === token; }
+  /** Whether the token stored now is one this source may use. */
+  get current(): boolean { const token = this.token(); return !!token && (this.signedIn === null || token === this.signedIn); }
   private withToken(headers: Record<string, string>): Record<string, string> | null {
     const token = this.token();
+    if (this.signedIn !== null && token !== this.signedIn) return null;
     if (!token) return headers;
     if (!headerToken(token)) return null;
     headers["X-Lina-Token"] = token;
