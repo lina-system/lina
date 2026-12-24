@@ -223,7 +223,7 @@ RETURN CASE WHEN is_item THEN ': ' || regexp_replace(regexp_replace(sentence, me
 -- ("My number changed. The new one is ..."), and a list that belongs to it up to the empty line after it. A sentence that
 -- only asks states nothing, unless the next one answers it. Text cleaned before states nothing either.
 CREATE FUNCTION memory.statements(content text, scope text) RETURNS SETOF text
-    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp SET jit = off AS $$
+    LANGUAGE plpgsql IMMUTABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET jit = off AS $$
 DECLARE
     named CONSTANT text[] := ARRAY(SELECT memory.scope_pattern(scope, w) FROM regexp_split_to_table(scope, '\s+') AS w);
     asked CONSTANT text := memory.scope_pattern(scope);
@@ -412,7 +412,7 @@ $$;
 -- name, dana_reed, are codes also without a digit, but "e.g.", "and/or" and "km/h" are none. Compiling this query would take
 -- longer than running it.
 CREATE FUNCTION memory.stated(content text, scope text) RETURNS TABLE (reach text, value text)
-    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp SET jit = off AS $$
+    LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET jit = off AS $$
     WITH said AS MATERIALIZED (
         SELECT row_number() OVER () AS id, s AS raw, translate(s, E'\u00a0\u2007\u202f', '   ') AS s
         FROM (SELECT DISTINCT s FROM memory.statements(content, stated.scope) AS s) AS d
@@ -936,7 +936,8 @@ BEGIN
                            remember_line.keeps, remember_line.subject_key) AS w;
 END $$;
 
--- The core calls these nine. The others run only inside them, a trigger or a line writer, and check no caller.
+-- The core calls these nine, as the app's role, so each runs with its owner's rights. The others run only inside them, a
+-- trigger or a line writer, and check no caller.
 REVOKE ALL ON FUNCTION memory.statements(text, text), memory.stated(text, text), memory.exclude(text, bigint, text),
     memory.release_exclusion(text, bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid),
     talk.withheld_at_start(), talk.withholds(uuid, text), memory.without_excluded(text, text),
