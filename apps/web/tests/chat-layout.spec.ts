@@ -453,7 +453,7 @@ test.describe("conversation surfaces", () => {
     }
   });
 
-  test("the agent panel close button shares the identity row and the ground fills the panel", async ({ page }) => {
+  test("the agent panel close button shares the identity row and the page's ground fills the panel", async ({ page }) => {
     for (const width of [1024, 1440]) {
       await page.setViewportSize({ width, height: 900 });
       await gotoSynthetic(page, "#/talk/ag-1/me", "&chats=demo&todos=prepared");
@@ -464,7 +464,7 @@ test.describe("conversation surfaces", () => {
         return box.top + box.height / 2;
       });
       expect.soft(await center("side-close")).toBeCloseTo(await center("side-agent"), 0);
-      await expect.soft(panel).toHaveCSS("background-color", await page.locator(".agent-talk-turns").evaluate(el => getComputedStyle(el).backgroundColor));
+      await expect.soft(panel).toHaveCSS("background-color", await page.locator("body").evaluate(el => getComputedStyle(el).backgroundColor));
     }
   });
 
@@ -612,14 +612,14 @@ test.describe("conversation surfaces", () => {
       const left = (selector: string) => el.querySelector(selector)!.getBoundingClientRect().left;
       const dash = el.querySelector(".item-card-ring-dash")!;
       return {
-        ground: getComputedStyle(el).backgroundColor, chat: getComputedStyle(document.querySelector(".agent-talk-turns")!).backgroundColor,
-        edge: left(".group-card") - left("h3"), divider: left(".row") - left(".item-card-ring"),
+        ground: getComputedStyle(el.closest(".side-panel")!).backgroundColor, page: getComputedStyle(document.body).backgroundColor,
+        edge: left(".rows.group-card") - left("h3"), inset: left(".row-mark") - left(".row"),
         dash: dash.getBoundingClientRect().width, ink: getComputedStyle(dash).stroke,
       };
     });
-    expect.soft(panel.ground).toBe(panel.chat);
+    expect.soft(panel.ground).toBe(panel.page);
     expect.soft(panel.edge).toBe(0);
-    expect.soft(panel.divider).toBe(0);
+    expect.soft(panel.inset).toBe(12);
     expect.soft(panel.dash).toBeGreaterThanOrEqual(12);
     expect.soft(panel.ink).not.toContain("rgba");
     for (const selector of [".talk-waiting button span", ".talk-card .item-card-status span"]) {
@@ -674,6 +674,8 @@ test.describe("conversation surfaces", () => {
   for (const colorScheme of ["light", "dark"] as const) {
     test(`${colorScheme}: transcript cards stand apart from the page and message bubbles`, async ({ page }) => {
       await page.emulateMedia({ colorScheme });
+      // The scene's messages are minutes old: shortly after midnight a date line would part the two cards.
+      await page.clock.setFixedTime(new Date(2026, 11, 20, 12));
       await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=many&finished=many&chat=long");
       const chat = page.getByTestId("agent-talk");
       await expect(chat.locator(".talk-card .is-question").first()).toBeVisible();

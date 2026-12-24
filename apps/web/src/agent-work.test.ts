@@ -8,7 +8,9 @@ test("an open monitor keeps its outcomes when another device runs it", async () 
   try {
     const panel = within(await view.findByTestId("side-panel"));
     fireEvent.click(await panel.findByRole("button", { name: /^반복 작업/ }));
-    fireEvent.click(await panel.findByRole("button", { name: /Stock below 10/ }));
+    const [monitor] = within(await panel.findByRole("list", { name: "모니터" })).getAllByRole("listitem");
+    expect(monitor.textContent).toContain("Stock below 10");
+    fireEvent.click(within(monitor).getByRole("button", { name: /^Inventory/ }));
     const history = within(await panel.findByRole("list", { name: "실행 기록" }));
     const rows = () => history.getAllByRole("listitem").map((row) => row.textContent);
     expect(rows()[0]).toContain("실패");
@@ -37,11 +39,12 @@ test("a monitor's card shows its name and value and opens the monitor above the 
     const panel = within(await view.findByTestId("side-panel"));
     const detail = within(await panel.findByTestId("automation-detail"));
     expect(detail.getByText("Paper stock")).toBeTruthy();
-    expect(detail.getByText("모니터 · 조건 도달")).toBeTruthy();
+    expect(detail.getByText("모니터")).toBeTruthy();
+    expect(detail.getByText("조건 도달")).toBeTruthy();
     expect(detail.queryAllByRole("button")).toEqual([]);
     expect(location.hash).toMatch(/^#\/talk\/ag-1\/automations\/.+/);
     fireEvent.click(panel.getByTestId("side-back"));
-    await panel.findByRole("list", { name: "반복 작업" });
+    await panel.findByRole("list", { name: "모니터" });
     fireEvent.click(panel.getByTestId("side-back"));
     await panel.findByTestId("side-agent");
   } finally {

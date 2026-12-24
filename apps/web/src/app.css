@@ -787,7 +787,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .side-grab { flex: none; display: flex; justify-content: center; padding: 8px 0 4px; cursor: grab; touch-action: none; }
 .stack { position: relative; --chat-controls: calc(var(--chat-controls-height, 60px) + var(--phone-end) + 16px); }
 .phone-page > .side-body { overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--safe-right) max(24px + var(--safe-bottom), var(--offer-end, 0px)) var(--safe-left); scroll-padding-bottom: var(--offer-end, auto); }
-.stack .side-body > :is(.rows, .detail, .side-activity), .stack .side-body > .agent-work > .rows { margin-top: var(--list-start); }
+.stack .side-body > :is(.rows, .detail, .side-activity) { margin-top: var(--list-start); }
 @media (hover: hover) { .row > .row-button:hover, .todo-line > .row-button:hover, .item-card-row:hover, .flat-row:hover, .output-card:is(a, button):hover, a.report-card:hover { background: var(--fill); } .choice:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 16%, transparent); } .choice.is-filled:hover:not(:disabled) { background: var(--accent-fill); } }
 @media (prefers-reduced-motion: reduce) {
   .talk-typing > span { animation: none; opacity: 0.6; }

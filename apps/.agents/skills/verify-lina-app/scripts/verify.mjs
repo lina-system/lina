@@ -955,6 +955,57 @@ const drivers = {
     });
   },
 
+  // lina#1982: what the agent's page says about the agent, from the records the other screens read.
+  async "agent-panel"(page, step) {
+    const side = page.getByTestId("side-panel");
+    const list = (name) => side.getByRole("list", { name, exact: true });
+    const button = (name) => side.getByRole("button", { name, exact: true });
+    const open = async (hash) => {
+      await openApp(page, hash);
+      await side.getByTestId("side-agent").waitFor();
+    };
+    await step("the panel button shows the running goal and the tastes, with no number or gauge", async () => {
+      await openApp(page, "#/talk/ag-1");
+      await page.getByTestId("talk-panel").click();
+      await list("취향").waitFor();
+      const now = await text(side.getByTestId("agent-now")), tastes = await text(list("취향"));
+      check(now.includes("릴리스 노트 정리") && now.includes("진행 중"), "now reads " + now);
+      check(tastes === "짧은 목록을 좋아해요.", "tastes read " + tastes);
+      check(!/\d/.test(now + tastes) && (await side.locator("meter, progress, [role=meter], [role=progressbar]").count()) === 0, "the agent's state holds a number or a gauge");
+      check((await side.getByText("요즘 사이").count()) === 0, "the page shows the fixed relationship line");
+      return `${now}; ${tastes}`;
+    });
+    await step("the goal it works on opens above the page", async () => {
+      await side.getByTestId("agent-now").getByRole("button").click();
+      await waitHash(page, "#/talk/ag-1/items/G1", "the goal opened " + hashOf(page));
+      await side.getByTestId("side-back").click();
+      await side.getByTestId("side-agent").waitFor();
+      return "items/G1 and back";
+    });
+    await step("a pause in the list shows on the routine's page, and a resume there shows in the list", async () => {
+      const toggle = (checked) => side.getByRole("switch", { name: "아침 요약 사용 중", exact: true, checked });
+      await side.getByRole("button", { name: /^반복 작업/ }).click();
+      await toggle(true).click();
+      await toggle(false).waitFor();
+      await list("정기 실행").getByRole("button", { name: /아침 요약.*일시 중지됨/ }).click();
+      await button("재개").click();
+      await button("일시 중지").waitFor();
+      await side.getByTestId("side-back").click();
+      await toggle(true).waitFor();
+      await side.getByTestId("side-back").click();
+      return "paused in the list, resumed on the routine's page";
+    });
+    await step("an agent without tastes has no section for them, and no routine to list", async () => {
+      await open("#/talk/ag-2/me");
+      await side.getByRole("button", { name: /^반복 작업.*없음/ }).waitFor();
+      check((await list("취향").count()) === 0, "an empty section is drawn");
+      const shown = await side.getByRole("heading", { level: 3 }).allInnerTexts();
+      await open("#/talk/ag-1/me");
+      await list("취향").waitFor();
+      return shown.join(", ");
+    });
+  },
+
   // lina-app#514: the agent's sidebar, a stack of what the chat opened, beside the chat or on its own page, and the
   // chat list's order and dot. The first agent's chat holds goal cards and a report card (`&cards=demo&reports=demo`).
   async sidebar(page, step) {
@@ -988,8 +1039,8 @@ const drivers = {
       const settings = async () => {
         await panel().click();
         await side().getByRole("button", { name: "에이전트 설정" }).click();
-        await side().getByText("짧은 목록을 좋아해요.").waitFor();
         await side().getByText("요즘 함께 계획을 짜고 있어요.").waitFor();
+        check(await side().getByText("취향").count() === 0, "the settings show the tastes");
       };
       await settings();
       const edits = { 이름: "Elm", "다른 색": "#325680", 역할: "Notes", "기본 모델": "example", "생각 깊이": "low", 시간대: "Asia/Seoul" };
@@ -1030,7 +1081,6 @@ const drivers = {
       await field.fill("");
       await openApp(page, "#/talk/ag-2/settings", QUERY);
       await side().getByText("아직 관계 기록이 없어요.").waitFor();
-      check(await side().getByText("취향").count() === 0, "empty tastes section");
     });
     await step("the agent's page has one way back to chat; a card's item has back and close; back returns; closing clears the stack", async () => {
       await openChat();
@@ -1082,7 +1132,7 @@ const drivers = {
       await pause.waitFor();
       await side().getByTestId("side-back").click();
       await side().getByRole("button", { name: /아침 요약.*사용 중/ }).waitFor();
-      await side().getByRole("button", { name: /Stock below 10/ }).click();
+      await side().getByRole("button", { name: /^Inventory/ }).click();
       await fires.nth(1).getByText(/사전 확인으로 건너뜀/).waitFor();
       const history = await fires.allTextContents();
       check(history[0].includes("Inventory unavailable") && history[2].includes("변경 없음"), "monitor history out of order");
@@ -1098,7 +1148,7 @@ const drivers = {
       await side().getByTestId("automation-detail").getByText("Paper stock", { exact: true }).waitFor();
       check((await text(side().getByTestId("side-title"))) === "반복 작업", "the head reads " + (await text(side().getByTestId("side-title"))));
       await side().getByTestId("side-back").click();
-      await side().getByRole("list", { name: "반복 작업" }).waitFor();
+      await side().getByRole("list", { name: "모니터" }).waitFor();
       await side().getByTestId("side-back").click();
       await side().getByTestId("side-agent").waitFor();
       return opened + " -> recurring work -> the agent's page";

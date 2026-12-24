@@ -11,7 +11,7 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
 - **Marks:**
   - Owner to-do: solid empty square with rounded corners (checkbox).
   - Question or approval: no mark in the chat. It is a bordered card of its own that spans the column. A question starts with a small line above its title, behind a question icon (its kind, the agent and the goal; a judgement's kind is `판단`, in orange); an approval's title is the action. Answered, a question folds in place to its title, its reason and the answer on the last line, behind a small check. In the to-do list a question's mark is a dashed circle with a question mark, and an approval's is a lock.
-  - Active goal: progress ring in the agent's color showing verified tasks over planned tasks from `goals.items` (empty before a plan exists, never an estimate; stuck goals hold their current ring without adding a badge). On a wide window a goal with no count shows the goal icon on a tile.
+  - Active goal: progress ring in the agent's color ([its tile's ink](chat.md#what-it-shows) in the agent panel) showing verified tasks over planned tasks from `goals.items` (empty before a plan exists, never an estimate; stuck goals hold their current ring without adding a badge). On a wide window a goal with no count shows the goal icon on a tile.
   - Question with no options, in a wide thread: a question icon.
   - Completed card: green check with a struck-through title.
   - Report: document mark; the whole card opens the report view.

@@ -17,7 +17,6 @@ test("an owner sends only changed fields, retains a refused edit, and sees the r
   const app = await openApp("#/talk/ag-2/settings", { source });
   const panel = within(await app.findByTestId("side-panel"));
   await panel.findByText("아직 관계 기록이 없어요.");
-  expect(panel.queryByText("취향")).toBeNull();
   expect(Array.from(app.getByTestId("side-panel").querySelectorAll<HTMLInputElement | HTMLSelectElement>("input:not([type=radio], [type=color]), select"), (field) => field.name)).toEqual(["display_name", "specialty", "model", "reasoning_effort", "timezone"]);
   const name = panel.getByLabelText("이름"), color = panel.getByLabelText<HTMLInputElement>("다른 색"), save = panel.getByRole("button", { name: "저장" });
   const held = app.getByTestId("agent-talk-name").textContent;
@@ -84,8 +83,17 @@ test("a pending or failed owner read cannot submit, and a late response cannot p
   expect((await panel.findByLabelText<HTMLSelectElement>("생각 깊이")).value).toBe("medium");
   await act(async () => { gate.open(); await gate.promise; });
   expect(panel.getByLabelText<HTMLSelectElement>("생각 깊이").value).toBe("medium");
-  expect(panel.queryByText("취향")).toBeNull();
+  expect(panel.getByText("아직 관계 기록이 없어요.")).toBeTruthy();
+  expect(panel.queryByText("요즘 함께 계획을 짜고 있어요.")).toBeNull();
   expect(write).not.toHaveBeenCalled();
+});
+
+test("the settings of an agent with tastes show its relationship line and leave the tastes to its page", async () => {
+  const app = await openApp("#/talk/ag-1/settings", { source: new SyntheticSource() });
+  const panel = within(await app.findByTestId("side-panel"));
+  await panel.findByText("요즘 함께 계획을 짜고 있어요.");
+  expect(panel.queryByText("취향")).toBeNull();
+  expect(panel.queryByText("짧은 목록을 좋아해요.")).toBeNull();
 });
 
 test("a device denied access sees no agent settings or summary", async () => {
