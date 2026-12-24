@@ -153,14 +153,18 @@ needs no app and no account:
 4. Put the store passwords you chose into `$LINA_HOME/env`, because the restored file has the old ones. Check the owner
    devices in `LINA_SERVE_FLAGS` and `LINA_APP_TOKEN` there too: a device you took off the line, or a token you changed after
    the backup, is back. Check `mcp.json` in `$LINA_HOME` too: a tool server you took out of it after the backup is back, and
-   signed in. A question you put on hold after the backup is not on hold any more and can be answered with its
-   recommendation right after the start. If there is one, add `--goal-driver off` to `LINA_SERVE_FLAGS` before the first
-   start, put the question on hold, take the flag out and restart. If `LINA_SERVE_FLAGS` has `--screen-summaries` and you switched that source off after the backup, it is on
-   again: take the flag out, start the server, switch the source off
-   ([capture.md](../core/capture.md#another-tools-screen-summaries)), then put the flag back and
-   restart the server. If the restore said that approvals need a passkey and the store has none, run `lina-core passkey off`,
-   and later add a passkey and turn the check on again. Then start `lina-server` if it does not run yet, and open
-   a conversation.
+   signed in.
+
+   Change `LINA_SERVE_FLAGS` before the first start in these two cases, both at once if you have both:
+   - You switched the screen summaries off after the backup: that source is on again, so take `--screen-summaries` out.
+   - You put a question on hold after the backup: it is not on hold any more and can be answered with its recommendation
+     right after the start, so add `--goal-driver off`.
+
+   Then start `lina-server`. Switch the source off ([capture.md](../core/capture.md#another-tools-screen-summaries)) and put
+   the question on hold, give the flags back their old values, and restart.
+
+   If the restore said that approvals need a passkey and the store has none, run `lina-core passkey off`, and later add a
+   passkey and turn the check on again. Then open a conversation.
    [Renew](../core/nodes.md#removing-a-node-or-replacing-its-token) each node whose token you replaced after the backup, and
    invite each node that joined after it.
 5. When the old server is gone for good, run `lina-core storage backup` once with the same folder and
