@@ -38,7 +38,7 @@ enum CuaTargetRefusal: Error {
         case .foreground: "hands.excluded_app: the pointer can hit any window in the foreground; leave delivery_mode out or use background, without foreground_fallback"
         case .foregroundKeys: "hands.excluded_app: keys can reach any app in the foreground; leave delivery_mode out or use background, without foreground_fallback"
         case .desktopKeys: "hands.excluded_app: keys and text for the whole desktop can reach any app; leave scope out and name a pid or window_id"
-        case .lockedKeys: "hands.excluded_app: typing while the Mac is locked is not allowed; leave locked_input out"
+        case .lockedKeys: "hands.excluded_app: typing while the Mac is locked is not allowed, with or without locked_input"
         case .drag: "hands.excluded_app: drag is not available, because its end point cannot be checked"
         case .browserDrag: "hands.excluded_app: a drag in a web page works only with input_route \"dom_event\" and refs, as a single call"
         }
@@ -65,6 +65,7 @@ enum CuaTargetRefusal: Error {
 struct CuaTargetGuard: Sendable {
     let owners: WindowOwners
     let apps: AppLookup
+    let locked: @Sendable () -> Bool
 
     /// Every other action of `page` runs code or changes a browser that is named by bundle id.
     private static let pageActions: Set<String> = ["get_text", "query_dom", "click_element", "insert_text", "type_keystrokes"]
@@ -123,21 +124,23 @@ struct CuaTargetGuard: Sendable {
         let needsFront = ["run_steps", "run_actions"].contains(name)
             ? try Self.stepsNeedFront(args) : try Self.needsFront(name, args, Self.named(args, target: Self.targetTools.contains(name)))
         if needsFront { try check(owners.front()) }
-        try Self.refuseUnaimedKeys(name, args)
+        try refuseKeys(name, args)
     }
 
     /// In the foreground, or for the whole desktop, the driver posts keys to the queue of the whole Mac, which names no
     /// process. What holds the keyboard gets them, and that can be an open panel of another app than the one in front.
     /// In the foreground `type_text` is posted to the named process, except for Screen Sharing and the iOS Simulator.
-    private static func refuseUnaimedKeys(_ name: String, _ args: [String: JSONValue]) throws {
+    /// The driver looks for a locked screen only when a background call has a window, so the gate looks for every call.
+    private func refuseKeys(_ name: String, _ args: [String: JSONValue]) throws {
         var calls = [(name, args)], batch: [String: JSONValue]?
         if ["run_steps", "run_actions"].contains(name), case .array(let steps) = args["steps"] {
-            calls = try steps.compactMap { step in try action(of: step.object ?? [:]) }
+            calls = try steps.compactMap { step in try Self.action(of: step.object ?? [:]) }
             batch = args
         }
         for (tool, args) in calls where ["press_key", "hotkey", "type_text"].contains(tool) {
-            guard !wholeDesktop(args) else { throw CuaTargetRefusal.desktopKeys }
-            guard tool == "type_text" || onlyBackground(args, batch: batch) else { throw CuaTargetRefusal.foregroundKeys }
+            guard !Self.wholeDesktop(args) else { throw CuaTargetRefusal.desktopKeys }
+            guard tool == "type_text" || Self.onlyBackground(args, batch: batch) else { throw CuaTargetRefusal.foregroundKeys }
+            guard !locked() else { throw CuaTargetRefusal.lockedKeys }
         }
     }
 

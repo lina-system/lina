@@ -83,7 +83,7 @@ Under `operate`, the gate at `cua.sock` refuses input aimed at a window of an ex
 | Uses the pointer (`click`, `double_click`, `right_click`, `scroll`, `move_cursor`) | Only in the background, which is the default. `delivery_mode` and its old name `dispatch` must be absent or exactly `background`, in the call, in a step and on the batch, and `foreground_fallback` absent or `false`. This holds by element too. In the foreground the driver sends real pointer input to a point of the screen and does not check that it lies in the named window. |
 | Sends text or keys with `x` and `y` in the foreground | Refused for the same reason: they click that point first. |
 | Sends keys (`press_key`, `hotkey`) | `delivery_mode` must allow the background, by the same rule as for the pointer. In the foreground the driver sends keys to whatever holds the keyboard, which can be an open panel of another app. With `scope: "desktop"` or a `target` of kind `desktop` the driver does that in every mode, so such a call is refused, and so is such a `type_text`. `type_text` without a point works in the foreground too: the driver sends the text to the named app, except for Screen Sharing and the iOS Simulator. |
-| Has `locked_input`, anywhere in the call | Refused, unless it is exactly `false`. With it the driver sends keys and text while the Mac is locked. |
+| Sends keys or text (`press_key`, `hotkey`, `type_text`) while the Mac is locked | Refused. The gate looks itself, because the driver looks only when a background call has a window. `locked_input`, with which the driver types on a locked Mac, is refused anywhere in a call unless it is exactly `false`. |
 | `run_steps` (old name `run_actions`) | Every step is checked by the rules above before the first one runs. One step that is refused, or that the gate does not understand, refuses the whole call. A step counts as aimed only at the target it names itself or at the `pid` or `window_id` of the batch, never at that of an earlier step. So put the `pid` on the batch when steps have only an `element_token`, or a `role` or `name`. |
 | `run_script`, `replay_trajectory`, and a `page` action that runs code or changes a browser setting | Always refused. |
 | `browser_prepare` with a `strategy` | Attaches to a browser that runs, so it must name its `pid` or `window_id`. |
@@ -94,7 +94,7 @@ Such a refusal has `exit_code` 77 and an `error` that starts with `hands.exclude
 This does not protect the excluded apps fully:
 
 - LINA's web app in a browser is not recognised (lina#654).
-- A window can change between the check and the input, also between two steps.
+- A window can change, or the Mac can lock, between the check and the input, also between two steps.
 - An app, or a LINA build, that is signed with another identifier and has another bundle id is not recognised.
 
 The cost: agents cannot drag in any app. In a web page the gate lets only a drag made of page events through (`browser_pointer` with `input_route: "dom_event"`), and only as a single call; no `browser_*` tool can act on a page today, see "Allowed tools" above. Shortcuts for the whole Mac do not work, because keys must go to an app. Agents cannot type while the Mac is locked. A click with modifier keys needs the foreground, so it does not work in any app, and neither do foreground clicks by coordinates. Keys that an app takes only in the foreground, as some browser fields do, do not reach it.

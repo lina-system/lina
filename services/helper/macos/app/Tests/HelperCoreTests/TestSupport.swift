@@ -73,7 +73,8 @@ extension CuaGate {
         allowed.otherTools.formUnion(allowed.readTools.union(["clipboard_read", "future_tool"]))
         allowed.readTools = []
         try! self.init(runtime: RuntimeDirectory(path: home + "/run"), audit: audit, lease: lease, windows: windows,
-                       apps: AppLookup(bundleID: { _ in "com.example.Other" }, windowOwner: { _ in nil }), allowed: allowed, own: own,
+                       apps: AppLookup(bundleID: { _ in "com.example.Other" }, windowOwner: { _ in nil }), locked: { false },
+                       allowed: allowed, own: own,
                        development: development, capacity: capacity, readTimeout: readTimeout, relayTimeout: relayTimeout,
                        now: now, inspect: inspect, connect: connect)
     }

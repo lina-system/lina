@@ -867,16 +867,16 @@ final class CuaGateTests: XCTestCase {
         try JSONDecoder().decode([String: JSONValue].self, from: data)
     }
     /// With the helper's own list of allowed calls, which the gates of the tests above widen.
-    private func listedGate(_ home: String, front: pid_t? = 500, connect: @escaping @Sendable (String) throws -> Int32) throws -> CuaGate {
+    private func listedGate(_ home: String, front: pid_t? = 500, locked: Bool = false, connect: @escaping @Sendable (String) throws -> Int32) throws -> CuaGate {
         let peer = peer()
         return try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: AuditLog(directory: home + "/logs"),
-                           windows: Self.owners(front: front), apps: Self.apps, own: own, inspect: { _ in peer }, connect: connect)
+                           windows: Self.owners(front: front), apps: Self.apps, locked: { locked }, own: own, inspect: { _ in peer }, connect: connect)
     }
 
-    private func assertAllRefused(_ requests: [String], _ reason: String, exitCode: JSONValue? = nil, front: pid_t? = 500,
+    private func assertAllRefused(_ requests: [String], _ reason: String, exitCode: JSONValue? = nil, front: pid_t? = 500, locked: Bool = false,
                                   file: StaticString = #filePath, line: UInt = #line) throws {
         let home = try home()
-        let gate = try listedGate(home, front: front) { _ in XCTFail("refused request connected", file: file, line: line); return -1 }
+        let gate = try listedGate(home, front: front, locked: locked) { _ in XCTFail("refused request connected", file: file, line: line); return -1 }
         for request in requests {
             let response = try exchange(gate, json(Data(request.utf8)))
             XCTAssertEqual(response["ok"], .bool(false), request, file: file, line: line)
@@ -1022,6 +1022,16 @@ final class CuaGateTests: XCTestCase {
         let values = ["true", #""true""#, #""false""#, "null", "1", "0", "{}"]
         try assertAllRefused(values.flatMap { callsWithKeys(",\"locked_input\":\($0)") }, "while the Mac is locked is not allowed",
                              exitCode: .number(77))
+    }
+
+    /// The driver would not notice the lock in the calls that name no window, nor in a foreground `type_text`.
+    func testKeysAndTextAreRefusedWhileTheScreenIsLocked() throws {
+        let foreground = #"{"pid":500,"window_id":50,"text":"secret","delivery_mode":"foreground"}"#
+        try assertAllRefused(callsWithKeys("") + [
+            call("press_key", #"{"pid":500,"key":"a"}"#), call("hotkey", #"{"pid":500,"keys":["cmd","v"]}"#),
+            call("type_text", #"{"pid":500,"text":"secret"}"#), call("type_text", #"{"text":"secret"}"#),
+            call("type_text", foreground), call("run_steps", "{\"steps\":[{\"type_text\":\(foreground)}]}"),
+        ], "while the Mac is locked is not allowed", exitCode: .number(77), locked: true)
     }
 
     func testTheSameKeysWithoutLockedInputReachDaemon() throws {

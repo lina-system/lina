@@ -73,7 +73,8 @@ public final class CuaGate: @unchecked Sendable {
     private var connections: [Int32: GateConnection] = [:]
 
     init(runtime: RuntimeDirectory, audit: AuditLog, lease: CuaInputLease = CuaInputLease(), windows: WindowOwners = .system,
-         apps: AppLookup = .system, allowed: CuaAllowList = CuaAllowList(),
+         apps: AppLookup = .system, locked: @escaping @Sendable () -> Bool = ScreenDependencies.screenIsLocked,
+         allowed: CuaAllowList = CuaAllowList(),
          own: CodeIdentity = PeerAuthorization.ownIdentity(),
          development: Bool = false, capacity: Int = 16, readTimeout: TimeInterval = 10,
          relayTimeout: TimeInterval = 120,
@@ -82,7 +83,7 @@ public final class CuaGate: @unchecked Sendable {
          connect: @escaping @Sendable (String) throws -> Int32 = Transport.connect(path:)) throws {
         path = try runtime.socket("cua.sock"); daemonPath = try runtime.socket("cua-daemon.sock")
         self.audit = audit; self.apps = apps; self.allowed = allowed; self.own = own; self.development = development
-        self.lease = lease; self.now = now; targets = CuaTargetGuard(owners: windows, apps: apps)
+        self.lease = lease; self.now = now; targets = CuaTargetGuard(owners: windows, apps: apps, locked: locked)
         self.capacity = capacity; self.readTimeout = readTimeout; self.relayTimeout = relayTimeout
         self.inspect = inspect; self.connect = connect
     }

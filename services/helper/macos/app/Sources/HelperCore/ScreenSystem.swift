@@ -44,6 +44,10 @@ enum Browser {
 }
 
 extension ScreenDependencies {
+    static func screenIsLocked() -> Bool {
+        (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+    }
+
     static func system(apps: AppLookup, probe: @escaping @Sendable () -> [String: JSONValue]) -> Self {
         // The hardware state leaves out input that cua-driver posts, which is not the person's.
         let source = CGEventSourceStateID.hidSystemState
@@ -53,7 +57,7 @@ extension ScreenDependencies {
             idle: { CGEventSource.secondsSinceLastEventType(source, eventType: anyInput) },
             keyIdle: { CGEventSource.secondsSinceLastEventType(source, eventType: .keyDown) },
             keyPresses: { CGEventSource.counterForEventType(source, eventType: .keyDown) },
-            locked: { (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false },
+            locked: ScreenDependencies.screenIsLocked,
             secureInput: { IsSecureEventInputEnabled() },
             frontKey: { context in
                 let app = try SystemAccessibilityElement.running("frontmost", apps: apps, context: context)
