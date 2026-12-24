@@ -1051,8 +1051,12 @@ impl PollDriver for Runner {
             .into();
             if self.takes_no_run() {
                 if let Some(live) = &mut self.live {
-                    live.pressure = Pressure::Backpressure;
-                    live.avail_cpus = 0.0;
+                    // A higher level stays: at `drain` the core moves runs away.
+                    if live.pressure == Pressure::Ok {
+                        live.pressure = Pressure::Backpressure;
+                        live.avail_memory_mib = 0;
+                        live.avail_cpus = 0.0;
+                    }
                     live.free_gpus.clear();
                 }
                 return 0;
