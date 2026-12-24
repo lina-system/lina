@@ -21,7 +21,7 @@ pub async fn send(
     body: Option<&Value>,
 ) -> (u16, Value) {
     let api = core.agents.strip_suffix("/agents").unwrap();
-    let http = reqwest::Client::builder()
+    let http = lina_core::http_client::builder()
         .no_proxy()
         .default_headers(client_headers("web"))
         .build()
