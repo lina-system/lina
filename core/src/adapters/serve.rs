@@ -386,6 +386,7 @@ pub async fn serve_with_routine_clock(
         .route("/events", get(changes))
         .merge(intake::routes())
         .merge(items::routes())
+        .merge(large_files::app_routes())
         .route("/goals/search", post(work_search::search))
         .merge(magpie::routes())
         .merge(notebook::routes())

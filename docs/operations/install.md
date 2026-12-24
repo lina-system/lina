@@ -84,6 +84,12 @@ LINA_SERVE_FLAGS=--owner-login <your Tailscale login> --owner-devices <device,de
 
 The install command never rewrites `env`, so the line stays through later runs.
 
+Files above 8 MiB go to the large-file store instead of Git. To move that limit, add `--large-files-threshold <bytes>` to
+the same line, from `1048576` (1 MiB) to `14680064` (14 MiB). The core does not start with another value and says so in its
+log (`journalctl --user -u lina-server`). The app, `lina-telegram` and `lina-node` read the value from the core, and files saved
+earlier stay readable ([docs/core/storage.md](../core/storage.md#large-file-threshold)). Clients from before this setting always
+split at 8 MiB, so upgrade every `lina-node` and `lina-telegram` before you change the value.
+
 ## Upgrade
 
 Manual upgrade steps for `lina-server` ([docs/core/storage.md](../core/storage.md),

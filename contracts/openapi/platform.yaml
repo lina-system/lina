@@ -181,6 +181,11 @@ paths:
         - {$ref: '#/components/parameters/IfNoneMatch'}
         - {name: date, in: query, description: 'Optional local day filter, YYYY-MM-DD, in the person''s time zone.', schema: {type: string, format: date}}
       responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/WorldUsageView'}}}}, '304': {}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /large-files:
+    get:
+      operationId: getLargeFileThreshold
+      description: The large-file threshold this core was installed with (docs/core/storage.md). Read it before each upload, since a restarted core can have another one. A core from before this route answers 404 and takes 8388608.
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/LargeFileThreshold'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}}
   /settings:
     get:
       operationId: getWorkSettings
@@ -343,6 +348,7 @@ components:
     Stale: {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     InvalidSettings: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
+    LargeFileThreshold: {type: object, additionalProperties: false, required: [pointer_threshold], properties: {pointer_threshold: {type: integer, format: int64, minimum: 1048576, maximum: 14680064, description: 'Bytes. A file of this size or less is sent to the core as it is, and a larger one goes to the large-file store.'}}}
     MailCountDeclaration:
       type: object
       additionalProperties: false
