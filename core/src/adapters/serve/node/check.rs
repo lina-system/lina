@@ -190,9 +190,16 @@ async fn deliver(
             "Send a nonblank class key of at most 256 bytes, nonnegative memory and CPU time, and positive wall time.",
         ));
     }
+    let finished = report.as_ref().is_some_and(|r| {
+        r.cause == Cause::Exit
+            && r.exit_code == Some(0)
+            && r.limit_until.is_none()
+            && r.leak.is_none()
+            && r.resume_error.is_none()
+    });
     let result = app
         .shared(async |tx| {
-            let receipt = id.receive(tx, payload, registered).await?;
+            let receipt = id.receive(tx, payload, registered, finished).await?;
             match receipt {
                 Receipt::Stale | Receipt::Registered | Receipt::Unknown | Receipt::Conflict => {
                     return Ok((receipt, Ended::Skipped));
