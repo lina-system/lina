@@ -331,7 +331,12 @@ async fn a_similar_text_is_answered_through_remember_and_written_through_add_lin
         kind == "added" && kept != line => true;
         c.add("the ferry to the island leaves at nine weekly", third).await.is_some() => true;
         c.rem("no ferry runs this winter", third, Some(line), None).await.0 => "added";
-        c.add(base, second).await.unwrap() != line => true;
+        // Said before the message that replaced the line, so it does not bring the line back; a later one does.
+        c.add(base, second).await => None;
+    }
+    let fourth = said(&c.o, "alpha:fourth").await;
+    check! {
+        c.add(base, fourth).await.unwrap() != line => true;
     }
 }
 

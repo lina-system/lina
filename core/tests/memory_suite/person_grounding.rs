@@ -228,7 +228,8 @@ async fn an_old_message_does_not_bring_back_a_replaced_or_ended_fact() {
         let o = owner(&db).await;
         let s = crate::store(&db, 1).await;
         let unread = open_conv(&o, "a", "app").await;
-        let read = open_conv(&o, "a", "app").await;
+        // An agent has one app conversation; the refiner reads what the person says in a goal's too.
+        let read = open_conv(&o, "a", "goal").await;
         owner_says(&o, unread, "oslo", "I live in Oslo and own a boat.").await;
         // The line does not cite this message, which is older than the correction too.
         owner_says(
@@ -241,7 +242,7 @@ async fn an_old_message_does_not_bring_back_a_replaced_or_ended_fact() {
         owner_says(&o, read, "bergen", "I moved to Bergen and sold the boat.").await;
         owner_says(&o, unread, "weather", "What is the weather tomorrow?").await;
         // Sent after the correction, but stored before the agent acts on it.
-        let later = open_conv(&o, "a", "app").await;
+        let later = open_conv(&o, "a", "goal").await;
         owner_says(&o, later, "back", "I moved back to Oslo.").await;
         for conv in [read, later] {
             ex!(
@@ -301,7 +302,7 @@ async fn a_forgotten_line_does_not_stop_the_facts_beside_it() {
         owner_says(&o, conv, "facts", "I keep bees and I like green tea.").await;
         owner_says(&o, conv, "honey", "They gave a lot of honey this year.").await;
         let line = remembered(&s, "facts", BEES).await;
-        let elsewhere = open_conv(&o, "a", "app").await;
+        let elsewhere = open_conv(&o, "a", "goal").await;
         let (order, _, _) = crate::forget::insert_turn_msg(
             &o,
             elsewhere,
