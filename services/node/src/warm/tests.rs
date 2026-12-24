@@ -383,6 +383,46 @@ async fn stopped_or_killed_layer_owner_needs_only_one_sweep() {
     }
 }
 
+#[tokio::test]
+async fn an_object_changed_under_its_old_name_never_reaches_the_cache() {
+    for on_a_branch in [true, false] {
+        for changed in [true, false] {
+            let (_temp, store, cfg, job) = fixture();
+            let work = job.source.clone();
+            let old = git(&work, &["rev-parse", "HEAD:.lina/warm.json"]);
+            if !on_a_branch {
+                // Then only origin's branch leads to the base commit, as when the task's branch is older.
+                git(&work, &["checkout", "-q", "--orphan", "other"]);
+                git(&work, &["rm", "-qrf", "."]);
+                git(&work, &["commit", "-q", "--allow-empty", "-m", "other"]);
+                let base = job.base.commit.as_str();
+                let left = git(&work, &["branch", "--contains", base]);
+                for branch in left.lines() {
+                    git(&work, &["branch", "-qD", branch.trim()]);
+                }
+            }
+            if changed {
+                let marker = work.join("marker");
+                write(&marker, r#"{"version":1,"commands":[["changed"]]}"#);
+                let new = git(&work, &["hash-object", "-w", "marker"]);
+                let object = |name: &str| {
+                    let (folder, file) = name.split_at(2);
+                    work.join(".git/objects").join(folder).join(file)
+                };
+                fs::remove_file(object(&old)).unwrap();
+                fs::copy(object(&new), object(&old)).unwrap();
+            }
+            let built = store.build(job, cfg, core(), Uuid::new_v4()).await;
+            let published = store.root.join("gen").read_dir().unwrap().count();
+            assert_eq!(
+                (built.is_ok(), published),
+                (!changed, usize::from(!changed)),
+                "changed: {changed}, on a branch: {on_a_branch}, {built:?}"
+            );
+        }
+    }
+}
+
 /// What the recipe or a worker leaves in its folder starts no program of the node's git. The test runs itself again with
 /// a `git` in front of the real one that leaves it in every folder the recipe can write by then, before each call.
 #[tokio::test]
