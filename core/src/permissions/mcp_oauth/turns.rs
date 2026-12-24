@@ -457,6 +457,7 @@ async fn a_failed_sign_in_says_why() {
         ("signed out during", "account_changed"),
         ("no token", "exchange_failed"),
         ("disk full", "not_saved"),
+        ("unreadable", "not_saved"),
     ] {
         let a = Account::start().await;
         let config = a.home.join("mcp.json");
@@ -474,6 +475,10 @@ async fn a_failed_sign_in_says_why() {
             "disk full" => {
                 a.rt.store
                     .set_write_hook(Some(Box::new(|_| Err(std::io::Error::other("disk full")))));
+            }
+            "unreadable" => {
+                let file = format!("{}.json", a.record.grant_id);
+                fs::write(a.rt.store.grants_dir().join(file), "{").unwrap();
             }
             _ => {}
         }

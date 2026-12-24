@@ -30,6 +30,9 @@ pub struct Ended {
 pub struct Revocation {
     pub at: i64,
     pub outcome: Revoked,
+    /// Whether a check ran after it. The times are in seconds and cannot tell.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checked: bool,
 }
 
 /// The provider's answer to a revocation, from the best to the worst. A sign-in with several copies of old access has
@@ -99,10 +102,11 @@ impl Ended {
         revocable && matches!(self.revoked(), None | Some(Revoked::Failed))
     }
 
-    /// What is left to do. Nothing only after a revocation that the provider took and a check that proves it.
+    /// What is left to do. Nothing only after a revocation that the provider took and a later check that proves it.
     pub(crate) fn remaining(&self, held: bool, revocable: bool) -> Vec<&'static str> {
         let revoke = self.can_revoke(revocable);
         let proved = self.revoked() == Some(Revoked::Taken)
+            && self.revoke.as_ref().is_some_and(|revoke| revoke.checked)
             && self.check.as_ref().is_some_and(|check| {
                 check.outcome == Outcome::Refused && check.expired == Some(false)
             });

@@ -8,8 +8,13 @@ use super::store::GrantRecord;
 
 /// One request (RFC 7009) as the client that got the tokens: for the refresh token, because a provider ends the access
 /// tokens with it, and for the access token if there is no other. Nothing the provider says is kept or logged but its
-/// status.
-pub(super) async fn ask(record: &GrantRecord, resolver: &dyn DnsResolver) -> Revoked {
+/// status. `held` says whether the core still holds the tokens; it is asked last, because the lookup before the request
+/// takes time.
+pub(super) async fn ask(
+    record: &GrantRecord,
+    resolver: &dyn DnsResolver,
+    held: impl Fn() -> bool,
+) -> Revoked {
     let Some(endpoint) = record.revocation_endpoint.as_deref() else {
         return Revoked::Refused;
     };
@@ -28,6 +33,9 @@ pub(super) async fn ask(record: &GrantRecord, resolver: &dyn DnsResolver) -> Rev
     form.extend(record.client_id.as_deref().map(|id| ("client_id", id)));
     let secret = record.client_secret.as_deref();
     form.extend(secret.map(|secret| ("client_secret", secret)));
+    if !held() {
+        return Revoked::Failed;
+    }
     // The error of a request names its address, so it is not logged.
     let Ok(reply) = client.post(target.url).form(&form).send().await else {
         return Revoked::Failed;

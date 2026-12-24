@@ -6,7 +6,10 @@ use super::*;
 use crate::services::mcp::{NotEnded, disconnect, ended, revoke};
 use crate::store::Store;
 use futures_util::future::join;
-use std::{net::SocketAddr, pin::Pin};
+use std::{
+    net::SocketAddr,
+    pin::{Pin, pin},
+};
 use uuid::Uuid;
 
 /// What a revocation of `token` sends for `client`, which has no secret.
@@ -254,6 +257,78 @@ async fn a_revocation_is_refused_after_another_sign_in_of_the_same_client() {
 }
 
 #[tokio::test]
+async fn a_late_sign_in_of_a_client_that_is_signed_in_elsewhere_is_not_revoked() {
+    let a = account("working-access").await;
+    configure(&a, |servers| {
+        servers["mail"]["oauth"]["client_id"] = json!("second");
+    });
+    let flow = a.begin_sign_in().await;
+    let answering = a.provider.held.lock().await;
+    let signing_in = a.finish_sign_in(&flow);
+    soon(a.provider.reached.notified()).await;
+    // The check finds out nothing, so the core goes on holding the old access.
+    *a.provider.server_fails.lock().unwrap() = Some(StatusCode::SERVICE_UNAVAILABLE);
+    assert!(a.rt.proxy.revoke_grant(a.record.grant_id).await.unwrap());
+    let id = a.stored().ended.unwrap().id;
+
+    let mut beta = a.record.clone();
+    beta.key.agent = "beta".into();
+    beta.grant_id = a.rt.store.ensure_grant_id(&beta.key).unwrap();
+    beta.client_id = Some("second".into());
+    sign_in_again(&a, &beta).await;
+    // Until the late tokens come, the ending has nothing in common with that sign-in.
+    assert!(!a.rt.proxy.made_again(id));
+    drop(answering);
+    assert!(soon(signing_in).await.unwrap().is_err());
+    soon(a.rt.proxy.checked.notified()).await;
+    assert!(refused_as_signed_in_again(&a, id).await);
+    assert!(a.provider.revoked().is_empty());
+
+    // Once that sign-in is ended too, nothing is left to protect.
+    assert!(a.rt.proxy.revoke_grant(beta.grant_id).await.unwrap());
+    soon(a.rt.proxy.checked.notified()).await;
+    assert_eq!(revoked(&a, id).await[0]["revoke"]["outcome"], "taken");
+    assert_eq!(
+        a.provider.revoked(),
+        [sent("first-token", "mail"), sent("sign-in-token", "second")]
+    );
+    a.end();
+}
+
+#[tokio::test]
+async fn no_revocation_starts_after_the_ten_minutes() {
+    let a = account("working-access").await;
+    let flow = a.begin_sign_in().await;
+    let answering = a.provider.held.lock().await;
+    let signing_in = a.finish_sign_in(&flow);
+    soon(a.provider.reached.notified()).await;
+    assert!(a.rt.proxy.revoke_grant(a.record.grant_id).await.unwrap());
+    drop(answering);
+    assert!(soon(signing_in).await.unwrap().is_err());
+    soon(a.rt.proxy.checked.notified()).await;
+    let id = a.stored().ended.unwrap().id;
+
+    // The time runs out while the provider answers for the first of the two sign-ins.
+    let answering = a.provider.held.lock().await;
+    let mut revoking = pin!(revoke(&a.rt, id));
+    tokio::select! {
+        _ = &mut revoking => panic!("the provider has not answered yet"),
+        () = soon(a.provider.reached.notified()) => {}
+    }
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(601)).await;
+    tokio::time::resume();
+    drop(answering);
+    let Ok(answer) = soon(revoking).await else {
+        panic!("the revocation is not refused");
+    };
+    assert_eq!(a.provider.revoked(), [sent("first-token", "mail")]);
+    assert_eq!(answer["ended"][0]["revoke"]["outcome"], "failed");
+    assert_eq!(answer["ended"][0]["remaining"], json!(["at_provider"]));
+    a.end();
+}
+
+#[tokio::test]
 async fn an_answer_about_a_replaced_copy_is_not_kept_for_the_new_one() {
     let a = account("working-access").await;
     let id = sign_out(&a).await;
@@ -311,34 +386,44 @@ async fn a_revocation_needs_an_address_and_the_old_access() {
 
 #[test]
 fn remaining_is_empty_only_after_a_proved_revocation() {
-    let left =
-        |held, revocable, revoke: Option<Revoked>, check: Option<(Outcome, Option<bool>)>| {
-            let ended = Ended {
-                id: Uuid::nil(),
+    let left = |held,
+                revocable,
+                revoke: Option<(Revoked, bool)>,
+                check: Option<(Outcome, Option<bool>)>| {
+        let ended = Ended {
+            id: Uuid::nil(),
+            at: 0,
+            access_expires_at: None,
+            revoke: revoke.map(|(outcome, checked)| Revocation {
                 at: 0,
-                access_expires_at: None,
-                revoke: revoke.map(|outcome| Revocation { at: 0, outcome }),
-                check: check.map(|(outcome, expired)| Check {
-                    at: 0,
-                    outcome,
-                    why: None,
-                    expired,
-                }),
-            };
-            ended.remaining(held, revocable).join(" ")
+                outcome,
+                checked,
+            }),
+            check: check.map(|(outcome, expired)| Check {
+                at: 0,
+                outcome,
+                why: None,
+                expired,
+            }),
         };
+        ended.remaining(held, revocable).join(" ")
+    };
     let refused = |expired| Some((Outcome::Refused, expired));
     let accepted = Some((Outcome::Accepted, None));
     let unchecked = Some((Outcome::Unchecked, None));
-    let taken = Some(Revoked::Taken);
+    // The times are all the same, as for a check in the same second. Only the flag says that it came after.
+    let taken = Some((Revoked::Taken, true));
+    let taken_unchecked = Some((Revoked::Taken, false));
+    let failed = Some((Revoked::Failed, true));
+    let final_refusal = Some((Revoked::Refused, true));
     for (held, revocable, revoke, check, steps) in [
         (true, true, None, None, "revoke check"),
         (true, true, None, refused(Some(false)), "revoke"),
         (true, true, None, accepted, "revoke"),
-        (true, true, Some(Revoked::Failed), unchecked, "revoke check"),
-        (true, true, Some(Revoked::Refused), accepted, "at_provider"),
+        (true, true, failed, unchecked, "revoke check"),
+        (true, true, final_refusal, accepted, "at_provider"),
         (true, false, None, None, "check at_provider"),
-        (true, false, Some(Revoked::Failed), accepted, "at_provider"),
+        (true, false, failed, accepted, "at_provider"),
         (false, false, None, unchecked, "at_provider"),
         (true, true, taken, None, "check at_provider"),
         (true, true, taken, accepted, "check at_provider"),
@@ -347,6 +432,20 @@ fn remaining_is_empty_only_after_a_proved_revocation() {
         (true, true, taken, refused(Some(true)), "at_provider"),
         (true, true, taken, refused(Some(false)), ""),
         (false, false, taken, refused(Some(false)), ""),
+        (
+            true,
+            true,
+            taken_unchecked,
+            refused(Some(false)),
+            "at_provider",
+        ),
+        (
+            false,
+            false,
+            taken_unchecked,
+            refused(Some(false)),
+            "at_provider",
+        ),
         (false, false, None, refused(Some(false)), "at_provider"),
     ] {
         assert_eq!(left(held, revocable, revoke, check), steps);

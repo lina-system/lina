@@ -867,7 +867,10 @@ async fn an_expired_callback_leaves_the_step_waiting() {
     let magpie = Magpie::start(vec![]);
     let origin = core_here(&db, &magpie, dir).await;
     let late = late_callback(&origin).await;
+    // Before the body is read: a sign-in that works is answered with a redirect, which has none.
+    assert_eq!(late.status().as_u16(), 410);
     assert_eq!(refusal(late).await, (410, "flow_expired".into()));
+    // A guard only: no sign-in ends the wait, so this holds after one that works too.
     let state: String = owner(&db)
         .await
         .query_one("SELECT state FROM goals.todos WHERE todo_id = $1", &[&wait])

@@ -716,13 +716,25 @@ impl OAuthRelay {
         }
         masker.register_opt(exchange.client_secret.as_deref());
         masker.register_opt(exchange.code_verifier.as_deref());
-        let Ok((_turn, existing, replaced)) = self
+        let (_turn, existing, replaced) = match self
             .proxy
             .begin_sign_in(exchange.grant_id, &exchange.key, exchange.previous)
             .await
-        else {
-            self.mark_failed(flow_id, FlowError::AccountChanged, "Account changed.");
-            return Err(RelayError::conflict("account_conflict", "Account changed."));
+        {
+            Ok(begun) => begun,
+            // Only the kind: a parse error may quote the file.
+            Err(Unpublished::NotSaved(error)) => {
+                let msg = self.record_diagnostic(
+                    &masker,
+                    &format!("stored OAuth grant cannot be read: {}", error.kind()),
+                );
+                self.mark_failed(flow_id, FlowError::NotSaved, &msg);
+                return Err(RelayError::bad_gateway("grant_store_error", msg));
+            }
+            Err(Unpublished::SignedOut { .. } | Unpublished::Disconnected) => {
+                self.mark_failed(flow_id, FlowError::AccountChanged, "Account changed.");
+                return Err(RelayError::conflict("account_conflict", "Account changed."));
+            }
         };
         if let Some(existing) = &existing {
             masker.register(&existing.tokens.access_token);

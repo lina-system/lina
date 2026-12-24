@@ -45,11 +45,28 @@ struct Kept {
     until_at: i64,
 }
 
-/// The grants that were signed in after an ending and that a revocation of its old access could end.
+/// The grants that are signed in and that a revocation of the old access of an ending could end.
 struct Again {
     by: HashSet<GrantId>,
+    /// The stored grants could not be read, so others can be signed in too. No sign-out lifts the mark then.
+    unread: bool,
     until: Instant,
     until_at: i64,
+}
+
+impl Again {
+    /// The mark of the ending that `kept` is part of. It lasts at least as long as that copy.
+    fn of<'a>(again: &'a mut HashMap<Uuid, Self>, kept: &Kept) -> &'a mut Self {
+        let mark = again.entry(kept.ending).or_insert_with(|| Self {
+            by: HashSet::new(),
+            unread: false,
+            until: kept.until,
+            until_at: kept.until_at,
+        });
+        mark.until = mark.until.max(kept.until);
+        mark.until_at = mark.until_at.max(kept.until_at);
+        mark
+    }
 }
 
 #[derive(Default)]
@@ -58,6 +75,8 @@ struct State {
     copies: HashMap<GrantId, Kept>,
     /// By ending. It outlasts the copies, so the core can still say why it does not revoke.
     again: HashMap<Uuid, Again>,
+    /// How many sign-ins were ended so far.
+    sign_outs: u64,
 }
 
 /// The lock is taken last and never held across an await.
@@ -68,7 +87,7 @@ impl Held {
     /// What is still held now.
     fn current(&self) -> MutexGuard<'_, State> {
         let mut held = self.0.lock().expect("held lock");
-        let State { copies, again } = &mut *held;
+        let State { copies, again, .. } = &mut *held;
         let (now, at) = (Instant::now(), now_epoch_secs());
         copies.retain(|_, kept| now < kept.until && at < kept.until_at);
         again.retain(|ending, again| {
@@ -194,12 +213,45 @@ impl Held {
         Some((kept.ending, kept.access.record.clone()))
     }
 
+    pub(super) fn sign_outs(&self) -> u64 {
+        self.current().sign_outs
+    }
+
+    /// Marks `ending`, which a late sign-in joined, for the `others` that are signed in as the same client. They were
+    /// read from the store after `sign_outs` was; None when they could not be read. Returns the grants of the copies
+    /// in the ending if it was marked, and None when a sign-in was ended since, because it can be one of `others`.
+    pub(super) fn shared(
+        &self,
+        ending: Uuid,
+        others: Option<&HashSet<GrantId>>,
+        sign_outs: u64,
+    ) -> Option<Vec<GrantId>> {
+        let mut held = self.current();
+        if held.sign_outs != sign_outs {
+            return None;
+        }
+        let mut left = Vec::new();
+        if others.is_some_and(HashSet::is_empty) {
+            return Some(left);
+        }
+        let State { copies, again, .. } = &mut *held;
+        for (grant_id, kept) in copies.iter().filter(|(_, kept)| kept.ending == ending) {
+            let mark = Again::of(again, kept);
+            match others {
+                Some(others) => mark.by.extend(others),
+                None => mark.unread = true,
+            }
+            left.push(*grant_id);
+        }
+        Some(left)
+    }
+
     /// Drops the copy of a grant that was signed in again as `record`, and marks every ending whose revocation could end
     /// that sign-in: `before`, the one the grant had until then, and those that hold access of the same client. Returns
     /// the grants of the copies that are left in marked endings.
     pub(super) fn signed_in(&self, record: &GrantRecord, before: Option<Uuid>) -> Vec<GrantId> {
         let mut held = self.current();
-        let State { copies, again } = &mut *held;
+        let State { copies, again, .. } = &mut *held;
         for (grant_id, kept) in copies.iter() {
             let mut records = std::iter::once(&kept.access.record)
                 .chain(kept.late.iter().map(|late| &late.record));
@@ -207,14 +259,7 @@ impl Held {
                 || before == Some(kept.ending)
                 || records.any(|old| old.same_client(record));
             if endangers {
-                let mark = again.entry(kept.ending).or_insert_with(|| Again {
-                    by: HashSet::new(),
-                    until: kept.until,
-                    until_at: kept.until_at,
-                });
-                mark.by.insert(record.grant_id);
-                mark.until = mark.until.max(kept.until);
-                mark.until_at = mark.until_at.max(kept.until_at);
+                Again::of(again, kept).by.insert(record.grant_id);
             }
         }
         copies.remove(&record.grant_id);
@@ -225,11 +270,13 @@ impl Held {
             .collect()
     }
 
-    /// A sign-in that is ended again needs no protection from a revocation.
+    /// A sign-in that is ended again needs no protection from a revocation. Its file must say so by then.
     pub(super) fn signed_out(&self, grant_id: GrantId) {
-        self.current().again.retain(|_, again| {
+        let mut held = self.current();
+        held.sign_outs += 1;
+        held.again.retain(|_, again| {
             again.by.remove(&grant_id);
-            !again.by.is_empty()
+            again.unread || !again.by.is_empty()
         });
     }
 
