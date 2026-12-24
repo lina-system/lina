@@ -16,7 +16,7 @@
 //! the answer: the engine itself never walks.
 
 use std::{
-	collections::HashMap,
+	collections::{HashMap, HashSet},
 	fs::FileType,
 	path::{Path, PathBuf},
 	sync::Arc,
@@ -27,7 +27,7 @@ use crate::{
 	engine::{FileOp, Location, Resolved},
 	error::{EditError, EditResult, Rejection},
 	notebook,
-	path_policy::{PathPolicy, RecoveryGlob, UrlAnswer},
+	path_policy::{PathPolicy, RecoveryGlob, UrlAnswer, canonical_key},
 	text::{LineEnding, detect_line_ending, normalize_to_lf, restore_line_endings, strip_bom},
 };
 
@@ -156,6 +156,9 @@ pub struct FileCache {
 	recovered:       HashMap<String, Option<Resolved>>,
 	/// Authored paths that missed `recovered`, deduped in first-seen order.
 	recovery_misses: Vec<String>,
+	/// Canonical paths of the files the host judged this call by; `None` when
+	/// no host judged it.
+	judged:          Option<HashSet<String>>,
 }
 
 impl FileCache {
@@ -169,7 +172,35 @@ impl FileCache {
 			unresolved: Vec::new(),
 			recovered: HashMap::new(),
 			recovery_misses: Vec::new(),
+			judged: None,
 		}
+	}
+
+	/// From here on read only files among `judged` and those the host itself
+	/// named for a URL. An error quotes the lines of the file it is about, so
+	/// a file is refused before it is read, not only before it is written.
+	pub fn set_judged(&mut self, judged: Option<Vec<String>>) {
+		self.judged = judged.map(|files| files.into_iter().collect());
+	}
+
+	fn is_judged(&self, path: &Path) -> bool {
+		let Some(judged) = &self.judged else {
+			return true;
+		};
+		if self
+			.urls
+			.values()
+			.any(|answer| matches!(answer, UrlAnswer::Backed { path: backing, .. } if backing == path))
+		{
+			return true;
+		}
+		let key = canonical_key(path).to_string_lossy().into_owned();
+		// The host folds case on Windows.
+		judged.contains(&if cfg!(windows) {
+			key.to_lowercase()
+		} else {
+			key
+		})
 	}
 
 	/// Record the host answer for `url`, dropping cached resolutions and
@@ -231,6 +262,12 @@ impl FileCache {
 
 	fn read_resolved(&mut self, resolved: &Resolved) -> EditResult<Option<Arc<FileRead>>> {
 		let Location::Disk(path) = &resolved.location;
+		if !self.is_judged(path) {
+			return Err(EditError::apply(
+				"Not done: this path leads to another file than when the call was checked. Repeat the \
+				 call in your next message with the file's plain path.",
+			));
+		}
 		let Some(current) = stamp(path) else {
 			return Ok(None);
 		};
@@ -383,6 +420,33 @@ mod tests {
 		files.resolve("src/a.ts", true).unwrap();
 		assert_eq!(files.take_recovery_misses(), ["src/a.ts"]);
 		assert!(files.take_recovery_misses().is_empty());
+	}
+
+	#[test]
+	fn a_judged_call_reads_only_judged_files_and_those_the_host_named() {
+		let tmp = tempfile::tempdir().unwrap();
+		std::fs::write(tmp.path().join("a.txt"), "quoted line\n").unwrap();
+		let key = canonical_key(&tmp.path().join("a.txt"));
+		let key = key.to_string_lossy();
+		let key = if cfg!(windows) {
+			key.to_lowercase()
+		} else {
+			key.into_owned()
+		};
+		let mut files = cache(tmp.path());
+		files.set_judged(Some(Vec::new()));
+		let error = files.read("a.txt").unwrap_err().to_string();
+		assert!(!error.contains("quoted line"), "{error}");
+		files.set_judged(Some(vec![key]));
+		assert_eq!(files.read("a.txt").unwrap().text, "quoted line\n");
+		files.set_judged(Some(Vec::new()));
+		files
+			.urls
+			.insert("local://a.txt".to_owned(), UrlAnswer::Backed {
+				path:          tmp.path().join("a.txt"),
+				plan_writable: false,
+			});
+		assert_eq!(files.read("a.txt").unwrap().text, "quoted line\n");
 	}
 
 	#[test]

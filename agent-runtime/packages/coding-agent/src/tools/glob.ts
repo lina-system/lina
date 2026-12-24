@@ -1,5 +1,6 @@
 import { type GlobToolDetails, globSearchPath } from "./details/glob";
 import { earlierCalls, OBSERVED_BY } from "./earlier-calls";
+import { assertSearchedJudged, assertTargetsJudged, assertTreesJudged, judgedCall } from "./judged-targets";
 import * as fs from "node:fs";
 import { type } from "@lina-agent-runtime/schema";
 import type {
@@ -21,6 +22,7 @@ import { resolveToolTier } from "./approval";
 import { applyListLimit } from "./list-limit";
 import {
 	assertNotFilesystemRoot,
+	delimitedPathParts,
 	expandDelimitedPathEntries,
 	formatPathRelativeToCwd,
 	normalizePathLikeInput,
@@ -117,6 +119,14 @@ export interface GlobToolOptions {
 	timeoutMs?: number;
 }
 
+/**
+ * Whether `globPattern` looks into the folders of its base. A bare pattern does (`*.ts` matches at any depth); only a
+ * one-segment pattern under an explicit base (`dir/*.ts`) stays inside the folder's own entries.
+ */
+function searchesBelow(globPattern: string): boolean {
+	return globPattern === "" || globPattern.includes("**") || globPattern.includes("/");
+}
+
 interface GlobTarget {
 	searchPath: string;
 	globPattern: string;
@@ -143,12 +153,16 @@ export class GlobTool implements AgentTool<typeof findSchema, GlobToolDetails> {
 		return searchApprovalCacheTargets(
 			toPathList(globSearchPath(args)),
 			this.session.cwd,
-			entry => parseFindPattern(entry).basePath,
+			// As the search does: a list is split as it is written, then a backslash in an entry is a slash.
+			entry => parseFindPattern(entry.replace(/\\/g, "/")).basePath,
 			entry => {
-				const { globPattern } = parseFindPattern(entry);
-				// A bare pattern recurses (`*.ts` matches at any depth); only a one-segment pattern
-				// under an explicit base (`dir/*.ts`) stays inside the folder's own entries.
-				return globPattern === "" || globPattern.includes("**");
+				const { basePath, globPattern } = parseFindPattern(entry.replace(/\\/g, "/"));
+				// A list is searched entry by entry, so a slash in it says nothing about its first entry. A separator in
+				// the base belongs to a folder's name.
+				const isList =
+					!/[;,]/.test(basePath) &&
+					(delimitedPathParts(entry, "semicolon") !== null || delimitedPathParts(entry, "comma") !== null);
+				return isList ? globPattern === "" || globPattern.includes("**") : searchesBelow(globPattern);
 			},
 		);
 	};
@@ -202,14 +216,16 @@ export class GlobTool implements AgentTool<typeof findSchema, GlobToolDetails> {
 	}
 
 	async execute(
-		_toolCallId: string,
+		toolCallId: string,
 		params: typeof findSchema.infer,
 		signal?: AbortSignal,
 		onUpdate?: AgentToolUpdateCallback<GlobToolDetails>,
 		context?: AgentToolContext,
 	): Promise<AgentToolResult<GlobToolDetails>> {
+		const judged = judgedCall(this.session, toolCallId);
 		const earlier = earlierCalls(context, signal, OBSERVED_BY.read);
 		if (earlier) await earlier;
+		assertTargetsJudged(judged);
 		const undeclared = Object.keys(params).filter(key => !GLOB_ARGUMENTS.has(key));
 		if (undeclared.length > 0) {
 			const keys = undeclared.map(key => `\`${key}\``).join(", ");
@@ -306,7 +322,13 @@ export class GlobTool implements AgentTool<typeof findSchema, GlobToolDetails> {
 					];
 			const scopePath = multiPattern?.scopePath ?? formatScopePath(targets[0].searchPath);
 
-			assertNotFilesystemRoot(targets.map(target => target.searchPath));
+			const searched = targets.map(target => target.searchPath);
+			assertNotFilesystemRoot(searched);
+			assertSearchedJudged(judged, searched);
+			assertTreesJudged(
+				judged,
+				targets.filter(target => searchesBelow(target.globPattern)).map(target => target.searchPath),
+			);
 
 			const effectiveLimit = Math.min(limit ?? DEFAULT_LIMIT, MAX_LIMIT);
 			// Reported with the reached-limit notice so a caller that asked for more learns why a larger limit cannot help (#13263).

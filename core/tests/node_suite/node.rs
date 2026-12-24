@@ -1871,10 +1871,9 @@ async fn planted_git_is_not_run(name: &str, unconfined: bool) {
         git(&origin, &["show", &format!("{head}:planted.txt")]),
         "planted"
     );
-    let seals: Vec<_> = fs::read_dir(&tf)
+    let seals: Vec<_> = fs::read_dir(h.dir("machine").join("seals"))
         .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with("seal-"))
+        .map(|e| e.unwrap().file_name())
         .collect();
     assert!(seals.is_empty(), "{seals:?}");
 }

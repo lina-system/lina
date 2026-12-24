@@ -1,10 +1,13 @@
 /** `always-ask-cached` grant keys shared by every path-based tool: one approved target, one key. */
 import { isReadableUrlPath } from "./details/read";
 import * as fs from "node:fs";
+import * as path from "node:path";
+import { parseArchivePathCandidates } from "@lina-agent-runtime/utils/ar";
 import { InternalUrlRouter } from "../internal-urls/router";
 import { bareHost, isPrivateHostName } from "../web/private-address";
-import { approvalCacheKeyForPath } from "./approval-cache";
+import { approvalCacheKeyForPath, approvalCacheKeysForPath } from "./approval-cache";
 import { resolveToCwd } from "./path-utils";
+import { parseSqlitePathCandidates, parseSqliteSelectorBoundaryCandidates } from "./sqlite-reader";
 
 /** Key prefix for a recursive search of a tree: opaque, so no folder or file grant matches it. */
 const APPROVAL_TREE_SEARCH_PREFIX = "tree\0";
@@ -60,6 +63,47 @@ export function approvalTargetKey(cwd: string, target: string): string | undefin
 	} catch {
 		return target;
 	}
+}
+
+/** {@link approvalTargetKey} for every file `target` can open ({@link approvalCacheKeysForPath}). */
+export function approvalTargetKeys(cwd: string, target: string): string[] {
+	const key = approvalTargetKey(cwd, target);
+	if (key === undefined) return [];
+	if (!path.isAbsolute(key)) return [key];
+	return approvalCacheKeysForPath(resolveToCwd(target, cwd));
+}
+
+/** Whether `file` is a file or could be made one; a text that is too long for a name is neither. */
+function mayBecomeFile(file: string): boolean {
+	try {
+		return fs.statSync(file, { throwIfNoEntry: false })?.isFile() ?? true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Keys of the archives and databases `target` may name a part of (`a.zip:dir/f.txt`, `x.db:table:key`). The part is no
+ * file of its own, so the key of the whole text says nothing about the file that is opened. With `sniffed`, also those
+ * of files whose name does not show what they are, which reads tell by their first bytes; an earlier call of the same
+ * message may still make such a file.
+ */
+export function approvalContainerKeys(cwd: string, target: string, sniffed = false): string[] {
+	if (isReadableUrlPath(target)) return [];
+	const files = new Set([
+		...parseArchivePathCandidates(target).map(candidate => candidate.archivePath),
+		...parseSqlitePathCandidates(target).map(candidate => candidate.sqlitePath),
+	]);
+	const keys = new Set([...files].filter(file => file !== target).flatMap(file => approvalTargetKeys(cwd, file)));
+	const router = InternalUrlRouter.instance();
+	if (sniffed && !router.canHandle(router.normalize(target))) {
+		for (const { sqlitePath } of parseSqliteSelectorBoundaryCandidates(target)) {
+			for (const key of approvalTargetKeys(cwd, sqlitePath)) {
+				if (mayBecomeFile(key)) keys.add(key);
+			}
+		}
+	}
+	return [...keys];
 }
 
 /** What a folder grant on a directory reaches: its own entries, `limit` of them named. */
