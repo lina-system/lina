@@ -8,12 +8,15 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::{App, AppState, JsonRes, Refusal, Res, gate::Device};
-use crate::memory::readers::{mail, read_secret};
+use crate::channels::{
+    passes,
+    readers::{mail, read_secret},
+};
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new().route("/notices/{id}/mail-recovery", get(question).post(answer))
@@ -65,15 +68,6 @@ fn unavailable() -> Refusal {
     )
 }
 
-const UNCHANGED_MAIL_HOLD: &str = "SELECT s.settings #> '{channel_readers,mail}' FROM memory.channel_passes p
-    CROSS JOIN LATERAL (SELECT settings, rev FROM public.settings WHERE at <= p.held_at ORDER BY rev DESC LIMIT 1) s
-    WHERE p.channel='mail' AND p.node='core' AND p.held_at=$1::text::timestamptz
-        AND p.told AND s.settings #> '{channels,mail}'='true'::jsonb
-        AND $2::timestamptz >= p.held_at AND $3::text=p.channel AND $4::text=p.node AND $5::text=p.failed_code
-        AND NOT EXISTS (SELECT FROM public.settings later WHERE later.rev > s.rev
-            AND (later.settings #> '{channels,mail}' IS DISTINCT FROM 'true'::jsonb
-                OR later.settings #> '{channel_readers,mail}' IS DISTINCT FROM s.settings #> '{channel_readers,mail}'))";
-
 async fn question(State(app): AppState, device: Device, Path(id): Path<String>) -> Res {
     let notice = Uuid::parse_str(&id).map_err(|_| unavailable())?;
     let mut pending = app.mail_recovery.lock().await;
@@ -83,17 +77,7 @@ async fn question(State(app): AppState, device: Device, Path(id): Path<String>) 
         .await
         .map_err(|e| Refusal::store(e.into()))?
         .ok_or_else(unavailable)?;
-    client
-        .query_opt(
-            UNCHANGED_MAIL_HOLD,
-            &[
-                &hold.at,
-                &found.at,
-                &found.channel,
-                &found.machine,
-                &found.code,
-            ],
-        )
+    passes::unchanged_mail_hold(&client, &hold.at, &found)
         .await
         .map_err(|e| Refusal::store(e.into()))?
         .ok_or_else(unavailable)?;
@@ -177,48 +161,21 @@ async fn answer(
         .await
         .map_err(|e| Refusal::store(e.into()))?
         .ok_or_else(unavailable)?;
-    let row = client
-        .query_opt(
-            UNCHANGED_MAIL_HOLD,
-            &[
-                &hold.at,
-                &found.at,
-                &found.channel,
-                &found.machine,
-                &found.code,
-            ],
-        )
+    let config = passes::unchanged_mail_hold(&client, &hold.at, &found)
         .await
         .map_err(|e| Refusal::store(e.into()))?
         .ok_or_else(unavailable)?;
-    let config = serde_json::from_value(row.get::<_, Option<Value>>(0).ok_or_else(unavailable)?)
-        .map_err(|_| unavailable())?;
+    let config =
+        serde_json::from_value(config.ok_or_else(unavailable)?).map_err(|_| unavailable())?;
     let token = read_secret(app.services.secrets.as_deref(), &config)
         .await
         .map_err(|_| unavailable())?;
     mail::recheck(&hold.base, &token, hold.account)
         .await
         .map_err(|_| unavailable())?;
-    let update = format!(
-        "UPDATE memory.channel_passes SET held_at = NULL, good_at = clock_timestamp(),
-            good_messages = 0, told = false, lifted = false
-         WHERE channel = 'mail' AND node = 'core' AND held_at = $1::text::timestamptz
-            AND EXISTS ({UNCHANGED_MAIL_HOLD})"
-    );
-    if client
-        .execute(
-            &update,
-            &[
-                &hold.at,
-                &found.at,
-                &found.channel,
-                &found.machine,
-                &found.code,
-            ],
-        )
+    if !passes::end_mail_hold(&client, &hold.at, &found)
         .await
         .map_err(|e| Refusal::store(e.into()))?
-        != 1
     {
         return Err(unavailable());
     }

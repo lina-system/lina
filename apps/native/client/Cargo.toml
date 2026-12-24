@@ -1,9 +1,26 @@
 # SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 [package]
 name = "lina-native-client"
-description = "Skeleton platform-free core for future LINA native apps (M10 #35, M11)."
+description = "Client library of the native LINA apps: client API, live sync and display cache (M10 #35, M11)."
 version.workspace = true
 edition.workspace = true
 license-file.workspace = true
 publish.workspace = true
 rust-version.workspace = true
+
+[dependencies]
+futures-util = { version = "0.3.31", default-features = false }
+lina-native-state.workspace = true
+# Certificates are checked against the system's trust store.
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror = "2.0.18"
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
+uuid = { version = "1.20.0", features = ["serde", "v4"] }
+
+[dev-dependencies]
+lina-native-fake-core.workspace = true
+tempfile = "3.24.0"
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "test-util"] }
