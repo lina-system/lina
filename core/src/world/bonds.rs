@@ -903,7 +903,10 @@ pub fn validate_slip_sentence(persona: &str, slip: &str) -> bool {
             .len()..];
         let line = before[..before.len() - lead.len()].rsplit('\n').next();
         let numbered = lead.starts_with(')')
-            && line.is_some_and(|l| l.trim().chars().all(|c| c.is_ascii_digit()));
+            && line.is_some_and(|l| {
+                let mark = l.trim_matches(|c: char| c.is_whitespace() || c == '(');
+                mark.chars().count() == 1 || mark.chars().all(|c| c.is_ascii_digit())
+            });
         let starts =
             lead.len() == before.len() || numbered || lead.contains(|c| c == ':' || parts(c));
         let rest = after.trim_start_matches(|c: char| !c.is_alphanumeric());
@@ -1622,6 +1625,8 @@ mod tests {
             ("1) Goes quiet when hurt.", "Goes quiet when hurt."),
             ("## Goes quiet when hurt", "Goes quiet when hurt"),
             ("Calm.\n2) Goes quiet when hurt.", "Goes quiet when hurt."),
+            ("Calm.\n(12) Goes quiet when hurt.", "Goes quiet when hurt."),
+            ("a) Goes quiet when hurt.", "Goes quiet when hurt."),
             (
                 "• Calm • Goes quiet when hurt • Likes tea",
                 "Goes quiet when hurt",
