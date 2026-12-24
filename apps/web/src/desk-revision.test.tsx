@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Store } from "../../client/src/data/store";
 import type { DeskTree } from "../../client/src/api/client";
@@ -184,4 +184,54 @@ test("an earlier version's page and the history name a version by its run's titl
   cleanup();
   const file = within(await (await openApp(href({ name: "file", ...take }), { source })).findByTestId("screen-file"));
   expect((await file.findByText(/^월간 보고서/)).textContent).toBe("월간 보고서 (run 2)");
+});
+
+/** A take opened at a commit its history lacks, whose compares wait until each is answered. */
+async function unlisted() {
+  const source = new SyntheticSource({ deskVersions: true }), api = source.deskVersions!, known = await commits(source), text = new Blob(["take text"], { type: "text/plain" });
+  const asked: { to: string; answer: (result: Awaited<ReturnType<typeof api.diff>>) => void }[] = [];
+  vi.spyOn(source, "deskFile").mockResolvedValue({ ok: true, kind: "bytes", size: text.size, blob: text });
+  vi.spyOn(api, "diff").mockImplementation((_file, _from, to) => new Promise((answer) => { asked.push({ to, answer }); }));
+  const app = await openApp(address("elsewhere"), { source }), file = within(await app.findByTestId("screen-file"));
+  await waitFor(() => expect(asked).toHaveLength(1));
+  return { source, known, asked, file };
+}
+const data = (diff: string) => ({ kind: "data", at: 1, data: { diff } }) as const;
+
+test("the versions show while an unlisted commit is compared, and leaving the page ends the compares", async () => {
+  const { known, asked, file } = await unlisted();
+  expect(asked[0].to).toBe(known[0]);
+  await file.findByRole("button", { name: /^v3/ });
+  await act(async () => cleanup());
+  await act(async () => asked[0].answer(data("changed")));
+  expect(asked).toHaveLength(1);
+});
+
+test("a compare that failed says so and is tried again, and a refused one ends the access", async () => {
+  const refused = vi.spyOn(Store.prototype, "credentialRefused").mockImplementation(() => {});
+  const { asked, file } = await unlisted();
+  await act(async () => asked[0].answer({ kind: "failed", offline: false, at: 1 }));
+  fireEvent.click(await file.findByRole("button", button("다시 시도")));
+  await waitFor(() => expect(asked).toHaveLength(2));
+  await act(async () => asked[1].answer(data("")));
+  expect((await file.findByTestId("version-line")).textContent).toMatch(/^v3 · /);
+  expect(refused).not.toHaveBeenCalled();
+  cleanup();
+  const again = await unlisted();
+  await act(async () => again.asked[0].answer({ kind: "failed", offline: false, at: 1, denied: true }));
+  expect(refused).toHaveBeenCalled();
+  refused.mockRestore();
+});
+
+test("an earlier image stands beside the current one to compare, each under its version", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), image = { repo: "studio", path: "notes/mix/cover.png" };
+  Object.assign(source, { deskVersions: new SyntheticVersions({ "studio/notes/mix/cover.png": ["old", "new"] }, () => Math.floor(Date.now() / 1000)) });
+  const [, first] = await commits(source, image), reads = vi.spyOn(source, "deskFile").mockImplementation(async (_repo, _path, commit) => ({ ok: true, kind: "large", size: 9, url: `/pictures/${commit ? "old" : "new"}.png` }));
+  const app = await openApp(href({ name: "file", ...image, commit: first }), { source }), file = within(await app.findByTestId("screen-file"));
+  fireEvent.click(await file.findByRole("button", button("현재 버전과 비교")));
+  const [older, newer] = [...(await file.findByTestId("version-pair")).querySelectorAll("figure")];
+  await waitFor(() => expect(newer.querySelector("img")?.getAttribute("src")).toContain("new.png"));
+  expect(older.querySelector("img")?.getAttribute("src")).toContain("old.png");
+  expect([older, newer].map((el) => el.querySelector("figcaption")!.textContent)).toEqual(["v1", "v2 현재"]);
+  expect(reads.mock.calls).toEqual([[image.repo, image.path, first], [image.repo, image.path]]);
 });

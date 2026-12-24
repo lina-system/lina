@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { Address, Version, VersionSource } from "../../../client/src/data/desk-versions";
+import type { Address, Version } from "../../../client/src/data/desk-versions";
 import { previewOf } from "../../../client/src/model/desk";
 import { FILE_VERSION_WORD as V, REPORT_WORD, SEP } from "../../../client/src/words";
 import { href, linkClick, navigate } from "../router";
@@ -11,21 +11,9 @@ import { useResultSource } from "./file-context";
 
 export type Saved = Address & { readonly commit: string };
 type History = readonly Version[] | ReadFailure | null;
-/** Where a commit stands among a file's versions, newest first (-1: not known), and whether a newer version exists. */
-interface Place { readonly at: number; readonly older: boolean }
+/** Where a commit stands among a file's versions, newest first (-1: not known), whether a newer version exists, and why it could not be found out. */
+interface Place { readonly at: number; readonly older: boolean; readonly failure?: ReadFailure }
 const NO_PLACE: Place = { at: -1, older: false };
-
-/** A run's one commit covers all its files, so the history of a file it left unchanged lacks it: then the version with the same content is the one it holds. */
-async function placeOf(api: VersionSource, { repo, path, commit }: Saved, versions: readonly Version[]): Promise<Place> {
-  const listed = versions.findIndex((v) => v.commit === commit);
-  if (listed >= 0) return { at: listed, older: listed > 0 };
-  for (const [at, version] of versions.entries()) {
-    const result = await api.diff({ repo, path }, commit, version.commit);
-    if (result.kind !== "data") return { at: -1, older: at > 0 };
-    if (!result.data.diff) return { at, older: at > 0 };
-  }
-  return { at: -1, older: versions.length > 0 };
-}
 
 /** The versions of the file `saved` belongs to, newest first, how to read them again, whether that is under way, and the place of `saved`; null until they are read or where there are none to read. */
 export function useHistory(saved: Saved | null): readonly [History, () => void, boolean, Place] {
@@ -33,15 +21,28 @@ export function useHistory(saved: Saved | null): readonly [History, () => void, 
   useEffect(() => {
     if (!api || !saved) return;
     let live = true;
-    void api.history({ repo: saved.repo, path: saved.path }).then(async (result) => {
+    const { repo, path, commit } = saved;
+    void (async () => {
+      const result = await api.history({ repo, path });
       if (!live) return;
       if (result.kind === "failed" && result.denied) { setAgain(false); return store.credentialRefused(); }
       const versions = result.kind === "data" && result.data.versions.length ? result.data.versions : failureOf(result);
-      const place = typeof versions === "string" ? NO_PLACE : await placeOf(api, saved, versions);
-      if (!live) return;
-      setAgain(false);
-      setRead({ saved, versions, place });
-    });
+      const place = (now: Place) => { setAgain(false); setRead({ saved, versions, place: now }); };
+      if (typeof versions === "string") return place(NO_PLACE);
+      const listed = versions.findIndex((v) => v.commit === commit);
+      if (listed >= 0) return place({ at: listed, older: listed > 0 });
+      // A run's one commit covers all its files, so the history of a file it left unchanged lacks it: it holds the version with the same content.
+      setRead((was) => ({ saved, versions, place: was?.saved === saved ? was.place : NO_PLACE }));
+      for (const [at, version] of versions.entries()) {
+        const compared = await api.diff({ repo, path }, commit, version.commit);
+        if (!live) return;
+        if (compared.kind === "failed" && compared.denied) { setAgain(false); return store.credentialRefused(); }
+        if (compared.kind !== "data") return place({ at: -1, older: at > 0, failure: failureOf(compared) });
+        if (!compared.data.diff) return place({ at, older: at > 0 });
+        if (!at) setRead({ saved, versions, place: { at: -1, older: true } });
+      }
+      place({ at: -1, older: true });
+    })();
     return () => { live = false; };
   }, [store, api, saved, reads]);
   const now = read?.saved === saved ? read : null;
@@ -49,8 +50,8 @@ export function useHistory(saved: Saved | null): readonly [History, () => void, 
 }
 
 /** One version read on its own. `saved` may come after the preview, which stays mounted so that a reading or a playing file goes on. */
-export function RevisionPanel({ saved, versions, at, readAgain, reading, download, frame, preview, toCurrent }: {
-  saved: Saved | null; versions: History; at: number; readAgain: () => void; reading: boolean; download?: (label: ComponentChildren) => ComponentChildren; frame?: Frame; preview: ComponentChildren; toCurrent: boolean;
+export function RevisionPanel({ saved, versions, place: { at, failure }, readAgain, reading, download, frame, preview, newest, toCurrent }: {
+  saved: Saved | null; versions: History; place: Place; readAgain: () => void; reading: boolean; download?: (label: ComponentChildren) => ComponentChildren; frame?: Frame; preview: ComponentChildren; newest: ComponentChildren; toCurrent: boolean;
 }) {
   const { store } = useApp(), api = store.source.deskVersions, [comparing, setComparing] = useState(false);
   if (!saved) return frame ? <>{frame.bar(null)}{frame.body(<>{null}{preview}</>)}</> : <>{null}{preview}</>;
@@ -59,19 +60,23 @@ export function RevisionPanel({ saved, versions, at, readAgain, reading, downloa
   const kind = previewOf(path), text = kind === "text" || kind === "markdown", current = { name: "file", repo, path } as const;
   const actions = <div class="file-actions">
     {toCurrent && <a class="is-main" href={href(current)} onClick={linkClick}>{REPORT_WORD.newest}</a>}
-    {api && text && listed.length > 0 && at !== 0 && <button type="button" aria-expanded={comparing} onClick={() => setComparing(!comparing)}>{comparing ? V.closeCompare : V.compareCurrent}</button>}
+    {api && listed.length > 0 && at !== 0 && <button type="button" aria-expanded={comparing} onClick={() => setComparing(!comparing)}>{comparing ? V.closeCompare : V.compareCurrent}</button>}
     {download?.(<>{frame && <DownloadIcon />}{shown ? V.downloadOf(number) : V.downloadShown}</>)}
   </div>;
   const section = <section class="desk-versions" aria-label={V.label}>
     <div class="version-head">
       <VersionRow versions={listed} shown={shown} pick={(v) => navigate(v === listed[0] ? current : { ...current, commit: v.commit })} />
-      {shown ? <VersionLine version={shown} number={number} /> : typeof versions === "string" ? <FailedLine failure={versions} what={REPORT_WORD.history} busy={reading} retry={readAgain} /> : null}
+      {shown ? <VersionLine version={shown} number={number} /> : typeof versions === "string" || failure ? <FailedLine failure={typeof versions === "string" ? versions : failure!} what={REPORT_WORD.history} busy={reading} retry={readAgain} /> : null}
     </div>
     {message && <p class="version-note">{message}</p>}
     {!frame && actions}
-    {api && comparing && listed.length > 0 && <Diff key={`${commit} ${listed[0].commit}`} api={api} file={{ repo, path }} from={commit} to={listed[0].commit} label={`${shown ? REPORT_WORD.version(number) : V.shown} → ${REPORT_WORD.version(listed.length)}`} head={frame && path.slice(path.lastIndexOf("/") + 1)} />}
+    {api && comparing && text && listed.length > 0 && <Diff key={`${commit} ${listed[0].commit}`} api={api} file={{ repo, path }} from={commit} to={listed[0].commit} label={`${shown ? REPORT_WORD.version(number) : V.shown} → ${REPORT_WORD.version(listed.length)}`} head={frame && path.slice(path.lastIndexOf("/") + 1)} />}
   </section>;
-  const body = <>{section}{!comparing && preview}</>;
+  // What has no lines to compare stands beside the file as it is now.
+  const pair = comparing && !text && <div class="version-pair" data-testid="version-pair">
+    <figure><figcaption>{shown ? REPORT_WORD.version(number) : V.shown}</figcaption>{preview}</figure><figure><figcaption>{REPORT_WORD.currentVersion(listed.length)}</figcaption>{newest}</figure>
+  </div>;
+  const body = <>{section}{pair || (!comparing && preview)}</>;
   return frame ? <>{frame.bar(actions)}{frame.body(body)}</> : body;
 }
 
