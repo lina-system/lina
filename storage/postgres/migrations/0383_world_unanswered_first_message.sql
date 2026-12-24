@@ -1,8 +1,8 @@
 -- No answer to a message the agent sent first (lina#179). Whether that bothers the agent is read from its persona with
 -- the display rule, and only for such an agent does the silence count for affection.
 -- world.bond_set_reading takes one more answer. Two things are new in world.bond_recompute: the kind added to the NOT IN
--- list, because a silence is not a time they spoke, and that silence, this one or a long absence, never counts toward the
--- lowest affection step. The rest is the function of 0382.
+-- list, because a silence is not a time they spoke, and that silence, this one or a long absence, does not count while
+-- affection is at the lowest step or one above it. The rest is the function of 0382.
 -- Rollback, once no world.bond_events row has the kind: run the CREATE OR REPLACE statement of 0382;
 --     DROP FUNCTION world.bond_set_reading(text, text, text, text[], text, text, text, boolean), then run the
 --     CREATE FUNCTION, REVOKE and GRANT statements of 0380 for the old one;
@@ -240,9 +240,10 @@ BEGIN
                     v_down_count := 0;
                     v_down_days := '{}'::date[];
                 END IF;
-            -- Silence never counts toward the lowest step, where an agent stops writing first.
+            -- Silence does not count at the lowest step, where an agent does not write first, or one step above it.
             ELSIF v_ev.direction = 'down'
-                  AND NOT (v_affection = 'guarded' AND v_ev.kind IN ('long_absence', 'first_message_unanswered')) THEN
+                  AND NOT (v_affection IN ('guarded', 'distant')
+                           AND v_ev.kind IN ('long_absence', 'first_message_unanswered')) THEN
                 v_down_count := v_down_count + 1;
                 IF NOT (v_ev.observed_on = ANY(v_down_days)) THEN
                     v_down_days := array_append(v_down_days, v_ev.observed_on);

@@ -1170,19 +1170,33 @@ async fn the_same_silences_move_only_the_agent_whose_persona_minds_them() {
         assert!(!state.has_shared_history, "{name}");
     }
 
-    // A long absence is silence too. Three other causes lead to the lowest step, and the silences before give no start.
-    let sore = AgentId::new("sore");
+    // Three other causes lead to the lowest step, a week after the last step at the earliest. A long absence is silence
+    // too: it does not lead there, and once there it does not wipe the way back up.
+    seed_agent(&owner, "cross", "Plain speaker.").await;
+    let cross = AgentId::new("cross");
+    read_as(&cross, true).await;
+    for (n, step) in [(0, Steady), (3, Steady), (6, Guarded)] {
+        let at = start + TimeDelta::days(n);
+        assert_eq!(silence(&cross, n, at).await.affection, step, "day {n}");
+    }
     for (kind, after_days, step) in [
-        (EventKind::LongAbsence, 20, Guarded),
-        (EventKind::PromisePutOff, 21, Guarded),
-        (EventKind::PromisePutOff, 22, Guarded),
-        (EventKind::PromisePutOff, 23, Distant),
+        (EventKind::PromisePutOff, 7, Guarded),
+        (EventKind::PromisePutOff, 8, Guarded),
+        (EventKind::PromisePutOff, 9, Guarded),
+        (EventKind::LongAbsence, 13, Guarded),
+        (EventKind::PromisePutOff, 14, Distant),
+        (EventKind::LongAbsence, 21, Distant),
+        (EventKind::WorkDoneTogether, 22, Distant),
+        (EventKind::LongAbsence, 29, Distant),
+        (EventKind::WorkDoneTogether, 30, Distant),
+        (EventKind::LongAbsence, 37, Distant),
+        (EventKind::WorkDoneTogether, 38, Guarded),
     ] {
         let at = start + TimeDelta::days(after_days);
         let key = format!("day {after_days}");
         let event = BondEventInput::record_fact(kind, key, at.date_naive(), at);
         let applied = store
-            .scoped(&sore, async |tx| {
+            .scoped(&cross, async |tx| {
                 Ok(bonds::apply(tx, &event).await.unwrap())
             })
             .await
