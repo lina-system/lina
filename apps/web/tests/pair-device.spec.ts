@@ -276,6 +276,32 @@ test("a code typed on the token screen pairs a device that has no camera", async
   await second.page.context().close();
 });
 
+for (const signedIn of [true, false]) test(`a second press on the button that sends the code does not leave the pairing (${signedIn ? "signed in" : "new device"})`, async ({ page, browser }) => {
+  const core = new SharedCore(), code = await codeOf(core);
+  let answer!: () => void;
+  const held = new Promise<void>((resolve) => { answer = resolve; }), at = signedIn ? page : (await newDevice(browser, core)).page;
+  if (signedIn) await core.serve(page);
+  await at.route(`**${PAIR}`, async (route) => { await held; await route.fallback(); });
+  await at.goto("/app/#/todos");
+  if (signedIn) {
+    await expect(at.getByTestId("freshness-line")).toHaveText("");
+    await goTo(at, `#pair=${code}`);
+  } else {
+    await at.getByRole("button", { name: "연결 코드 입력" }).click();
+    await at.getByRole("textbox", { name: "연결 코드" }).fill(code);
+  }
+  const box = (await at.getByRole("button", { name: signedIn ? "연결 바꾸기" : "들어가기" }).boundingBox())!, press = () => at.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await press();
+  await expect(at.getByTestId("pair-entry").getByRole("status")).toHaveText("연결 중");
+  await expect(at.getByTestId("pair-leave")).toBeVisible();
+  await press();
+  await expect(at.getByTestId("pair-entry").getByRole("status")).toHaveText("연결 중");
+  answer();
+  await expect.poll(() => keptToken(at)).toBe("synthetic-paired");
+  expect(core.redeemed).toEqual([code]);
+  if (!signedIn) await at.context().close();
+});
+
 test("after declining a QR, Back leads to the screen before the one it was opened on", async ({ page }) => {
   const core = new SharedCore(), hash = () => new URL(page.url()).hash;
   await core.serve(page);

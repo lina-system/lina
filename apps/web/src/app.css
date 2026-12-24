@@ -691,6 +691,8 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .pair-checks { margin: 0; padding: 0; list-style: none; }
 .pair-checks > li { display: flex; align-items: center; justify-content: space-between; gap: var(--gap); min-height: var(--touch-min); border-bottom: var(--line) solid var(--separator); }
 .pair-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--control-gap); }
+/* While the code is being checked, the way out keeps clear of the button that sent it: a second press there must not leave. */
+.token-entry > [role=status] + .pair-actions { justify-content: flex-end; }
 .pair-actions > .settings-plain, .device-limits > .toast-undo { min-height: var(--touch-min); }
 .device-limits > .toast-undo { flex: none; min-width: var(--touch-min); }
 /* This notice stays until it is read, so it sits above the message field and the phone bar rather than on them. */
