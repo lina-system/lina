@@ -1427,7 +1427,7 @@ mod real_linux_container {
     #[tokio::test]
     async fn real_linux_container_run_cannot_reach_the_old_files_of_its_task() {
         let test = "real_linux_container_run_cannot_reach_the_old_files_of_its_task";
-        let Some((runtime, image)) = real_slot(test, &["sh"]) else {
+        let Some((runtime, image)) = real_slot(test, &["perl"]) else {
             return;
         };
         let rt_str = runtime.to_string_lossy().into_owned();
@@ -1437,7 +1437,7 @@ mod real_linux_container {
         let node_dir = h.dir("kept-node");
         let (_, token) = h.join("kept-box").await;
         let probe = "k=../kept-work\n\
-            t() { what=$1; shift; \"$@\" > /dev/null 2>&1 && echo \"allowed: $what\" >> notes.md; }\n\
+            t() { what=$1; shift; if \"$@\" > /dev/null 2>&1; then echo \"allowed: $what\" >> notes.md; fi; }\n\
             echo \"container $(cat /etc/hostname)\" > notes.md\n\
             t read cat $k/old/plan.md\n\
             t list sh -c \"ls -A $k | grep .\"\n\
