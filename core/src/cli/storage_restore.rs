@@ -17,7 +17,7 @@ use lina_core::forge::{self, Git};
 use lina_core::large_files::Address;
 use lina_core::memory::pages;
 use lina_core::store::{CoreLock, Store};
-use lina_core::withdrawals::{self, Withdrawals};
+use lina_core::withdrawals::{self, NO_PASSKEY_LEFT, Withdrawals};
 use serde::{Deserialize, Serialize};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, Config, IsolationLevel};
@@ -594,6 +594,9 @@ impl Restore<'_> {
             applied.revoked + signed_out,
             withdrawals.through.format("%F %H:%M:%S UTC")
         );
+        if applied.no_passkey_left {
+            println!("{}", NO_PASSKEY_LEFT);
+        }
         Ok(())
     }
 

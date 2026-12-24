@@ -410,7 +410,8 @@ impl GrantStore {
     pub(crate) fn sign_out_again(&self, ended: &[SignedOut]) -> io::Result<u64> {
         let mut count = 0;
         for one in ended {
-            let record = match self.get_by_id(one.grant) {
+            // `known`, as in `revoke`: the account may have been signed out before its first sign-in ended.
+            let record = match self.known(one.grant) {
                 // No server can use a grant it cannot read.
                 Err(e) if e.kind() == io::ErrorKind::InvalidData => {
                     eprintln!(

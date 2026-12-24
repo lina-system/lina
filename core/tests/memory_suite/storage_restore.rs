@@ -84,6 +84,8 @@ impl Rig {
             ("env".to_owned(), b"LINA_APP_TOKEN=synthetic\n", 0o600),
             ("skills/standup/SKILL.md".to_owned(), b"stand up", 0o644),
             ("scratch/left.txt".to_owned(), b"scratch", 0o644),
+            ("assets/avatar.png".to_owned(), b"a picture", 0o644),
+            ("notes.md".to_owned(), b"a note", 0o644),
         ] {
             let path = home.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -366,6 +368,9 @@ async fn a_restore_into_a_clean_cluster_brings_the_whole_installation_back() {
     eq! { (mode("env"), mode("skills/standup/SKILL.md")), (0o600, 0o644) };
     eq! { fs::read_to_string(home.join("skills/daily/SKILL.md")).unwrap(), "stand up" };
     ok! { !home.join("scratch").exists() && !home.join(".restoring").exists() };
+    // What the default agent keeps in the home itself.
+    eq! { fs::read_to_string(home.join("assets/avatar.png")).unwrap(), "a picture" };
+    eq! { fs::read_to_string(home.join("notes.md")).unwrap(), "a note" };
 
     // The app role was made again with its login, its grants and its row-level security.
     let store = Store::connect(&r.target.app_dsn("lina"), 1).await.unwrap();
@@ -728,6 +733,30 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
         git_cfg(&bare, &[], &["log", "--all", "--format=%H", "--", path])
     };
     ok! { history("people/ivy.md").is_empty() && !history("people/oak.md").is_empty() };
+}
+
+#[tokio::test]
+async fn a_restore_that_leaves_no_passkey_for_approvals_says_how_to_give_them_again() {
+    let r = Rig::new("restore_no_passkey").await;
+    let add = "INSERT INTO permissions.passkeys (credential_id, public_key, name, registered_by) VALUES (convert_to($1, 'UTF8'), decode(repeat('00', 65), 'hex'), $1, '{}')";
+    ex! { r.c, add, "first" };
+    ex! { r.c, "INSERT INTO public.settings (rev, by, base, settings) VALUES (1, '{\"kind\": \"cli\"}', 0, '{\"approvals\": {\"passkey\": true}}')" };
+    cli_ok(&r.backup());
+    ex! { r.c, add, "second" };
+    ex! { r.c, "UPDATE permissions.passkeys SET removed_at = now() WHERE name = 'first'" };
+    cli_ok(&r.storage(&["storage", "withdrawals", r.backups().to_str().unwrap()]));
+
+    let said = cli_ok(&r.restore());
+    ok! { said.contains(withdrawals::NO_PASSKEY_LEFT), "{said}" };
+    let c = r.restored().await;
+    eq! { cnt!(c, "permissions.passkeys WHERE removed_at IS NULL"), 0 };
+    let dsn = r.target.app_dsn("lina");
+    cli_ok(&lina_cli(&[("LINA_STORE_DSN", &dsn)], &["passkey", "off"]));
+    let on: Option<bool> = q1!(
+        c,
+        "SELECT (settings #>> '{approvals,passkey}')::boolean FROM public.settings ORDER BY rev DESC LIMIT 1"
+    );
+    ok! { on != Some(true) };
 }
 
 /// The store's clock, which also dates what is forgotten.
@@ -1418,6 +1447,10 @@ async fn a_tool_server_signed_out_after_the_backup_is_signed_out_in_the_restored
         grant_id
     };
     let (left, again, same) = (sign_in("left", 3), sign_in("again", 1), sign_in("same", 1));
+    // Its first sign-in was begun and has not ended.
+    let begun = grants
+        .ensure_grant_id(&GrantKey::new("alpha", "mail", "begun"))
+        .unwrap();
     fs::create_dir(&folder).unwrap();
     cli_ok(&r.storage(&["storage", "schedule", folder.to_str().unwrap()]));
 
@@ -1451,7 +1484,12 @@ async fn a_tool_server_signed_out_after_the_backup_is_signed_out_in_the_restored
     // Its tokens are renewed some times, and then the person signs out.
     eq! { sign_in("left", 7), left };
     ok! { grants.revoke(left).unwrap() };
-    let both = [(again.to_string(), 2), (left.to_string(), 8)];
+    ok! { grants.revoke(begun).unwrap() };
+    let both = [
+        (begun.to_string(), 1),
+        (again.to_string(), 2),
+        (left.to_string(), 8),
+    ];
     eq! { listed().await, both };
 
     // What the list has stays when the files are damaged or gone.
@@ -1471,6 +1509,7 @@ async fn a_tool_server_signed_out_after_the_backup_is_signed_out_in_the_restored
     let now = |grant| restored.get_by_id(grant).unwrap().unwrap();
     // The next sign-in must be above every end the list has.
     eq! { (now(left).active, now(left).generation), (false, 8) };
+    eq! { (now(begun).active, now(begun).generation), (false, 1) };
     let file = restored.grants_dir().join(format!("{left}.json"));
     ok! { !fs::read_to_string(&file).unwrap().contains("synthetic-") };
     eq! { fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600 };

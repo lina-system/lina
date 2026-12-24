@@ -24,7 +24,7 @@ pub const FORMAT: u32 = 1;
 
 /// What of `LINA_HOME` is in a set: the installation, what the person and the agents keep there, and the uploads no
 /// commit holds yet. The repositories and the database are in the set in their own form.
-const KEPT: [&str; 23] = [
+const KEPT: [&str; 24] = [
     "env",
     "lina-core",
     "lina-node",
@@ -41,6 +41,7 @@ const KEPT: [&str; 23] = [
     "skills",
     "store",
     "agents",
+    "assets",
     "profiles",
     "person",
     "mcp.json",
@@ -282,11 +283,30 @@ pub fn copies(home: &Path, folder: &Path) -> io::Result<bool> {
     }))
 }
 
+/// The names in `home`. A Markdown file there is a note of the default agent, whose folder the home itself is.
+fn names(home: &Path) -> io::Result<Vec<String>> {
+    let mut names = fs::read_dir(home)?
+        .filter_map(|e| e.map(|e| e.file_name().into_string().ok()).transpose())
+        .collect::<io::Result<Vec<_>>>()?;
+    names.sort();
+    Ok(names)
+}
+
+fn is_note(name: &str) -> bool {
+    Path::new(name).extension().is_some_and(|e| e == "md")
+}
+
 /// The parts of `home` a set copies.
 fn places(home: &Path) -> io::Result<Vec<PathBuf>> {
     let home = fs::canonicalize(home)?;
     let objects = OBJECTS.map(|bucket| home.join(large_files::FOLDER).join(bucket));
-    Ok(KEPT.iter().map(|n| home.join(n)).chain(objects).collect())
+    let notes = names(&home)?.into_iter().filter(|name| is_note(name));
+    Ok(KEPT
+        .iter()
+        .map(|n| home.join(n))
+        .chain(notes.map(|n| home.join(n)))
+        .chain(objects)
+        .collect())
 }
 
 /// Mirrors what of `home` a set holds into `into`. A file that goes away meanwhile is left out: whether the database
@@ -306,7 +326,9 @@ pub fn copy_home(
         entries: Vec::new(),
     };
     fs::create_dir_all(into)?;
-    for name in KEPT {
+    let (notes, others): (Vec<_>, Vec<_>) =
+        names(home)?.into_iter().partition(|name| is_note(name));
+    for name in KEPT.into_iter().chain(notes.iter().map(String::as_str)) {
         copy.top(Path::new(name))?;
     }
     if objects {
@@ -315,11 +337,10 @@ pub fn copy_home(
             copy.top(&Path::new(large_files::FOLDER).join(bucket))?;
         }
     }
-    let mut unknown: Vec<String> = fs::read_dir(home)?
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+    let unknown: Vec<String> = others
+        .into_iter()
         .filter(|name| !KEPT.contains(&name.as_str()) && !LEFT.contains(&name.as_str()))
         .collect();
-    unknown.sort();
     if !unknown.is_empty() {
         eprintln!(
             "lina-core: not in the backup, because LINA does not know them: {}",
