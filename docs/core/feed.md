@@ -186,10 +186,12 @@ A signal on a card covers the keys of all its reports (`memory.feed_signal_parts
 
 `read` and `hide` do not reach a report that brings news to its card (`memory.feed_news`). The card then appears again as unread, with the new words, and stays saved. News is:
 
-- words that did not stand on the page when it was last read before, from an address that a report of the event was read at, on whichever card. So a page that returns to its earlier words is news, and so is a page that now says what another site said first. A page that alternates between two texts appears again at each change. Unchanged text stays hidden after a refresh;
+- words that did not stand on the page when it was last read before, from an address that a report of the event was read at, on whichever card. So a page that returns to its earlier words is news, and so is a page that now says what another site said first. A page that alternates between two texts appears again at each change. Unchanged text stays hidden after a refresh, also when only its spacing, its quote marks or its upper and lower case are different;
 - the word "free" that no other report of the card has.
 
-When an agent proposes its own item again from a later read, the item stays as it was made and `memory.feed_read_again` notes that read (`card_read_at`, `card_source`). A report of an older read than one already known is news only if no known page has its words. One case is missed: a page changes, an agent reports something else from it, and only a later read of the unchanged page brings the words that belong on the hidden card.
+When an agent proposes its own item again from a later read, the item stays as it was made and `memory.feed_read_again` notes that read (`card_read_at`, `card_source`). A new report of an older read than one already known is news only if no known page has its words. But when an agent repeats its own item from a read that is older than another agent's newest one, the card is shown again.
+
+Two cases are missed. Of an item's reads only the first and the latest are kept, so a line that was on the page at first, was gone at a later read by the same agent and is back now stays hidden. And a page changes, an agent reports something else from it, and only a later read of the unchanged page brings the words that belong on the hidden card.
 
 `memory.feed_page_figures` keeps the times and numbers of each page a report rests on, so that a page is not read again for each comparison. The rows and the notes of a later read go when their source is forgotten.
 

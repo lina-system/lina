@@ -777,24 +777,30 @@ END $$;
 -- Whether a report brings the current person news, also when they are done with its card: words that did not stand on its
 -- page when an agent last read that before, whichever card the report of that read is on, or free entry that none of
 -- *p_known* mentions, the other reports of its card. A read older than one already known brings news only if no known page
--- has its words. With *p_since* its own agent said the same after an earlier read, at that time, and only reads since then
--- count. Provisional. Of reports from different sites that share a card, no rule here can tell that one names another hall.
+-- has its words. The read the report itself is from tells nothing of the page before it: what was first reported from it is
+-- left out, and an earlier report that its agent repeated from it counts with its first read. Other spacing, quote marks or
+-- upper and lower case are the same words. With *p_since* its own agent said the same after an earlier read, at that time,
+-- and only reads since then count. Provisional. Of reports from different sites that share a card, no rule here can tell
+-- that one names another hall.
 CREATE FUNCTION memory.feed_news(p_report memory.feed_contributions, p_known bigint[], p_since timestamptz) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     WITH known AS MATERIALIZED (
-        SELECT f.contribution_id, f.card_read_at, f.card_states, f.card_pages && p_report.card_pages AS one_page,
-            coalesce(strpos(coalesce(s.body, q.page), m.words) > 0, false) AS told
+        SELECT f.contribution_id, CASE WHEN f.card_source = n.source_id THEN f.read_at ELSE f.card_read_at END AS card_read_at,
+            f.card_states, f.card_pages && p_report.card_pages AND f.source_id <> n.source_id AS one_page,
+            -- Most pages have the very words, and only the others are folded.
+            coalesce(CASE WHEN strpos(g.body, m.words) > 0 THEN true
+                          ELSE strpos(memory.feed_plain(g.body), p_report.card_words) > 0 END, false) AS told
         FROM memory.feed_contributions AS f
+        CROSS JOIN (SELECT coalesce(p_report.card_source, p_report.source_id) AS source_id) AS n
         CROSS JOIN LATERAL memory.feed_quote(f) AS q
         CROSS JOIN memory.feed_quote(p_report) AS m
         -- A later read of an entry shows the same words, or it is another entry.
-        LEFT JOIN memory.sources AS s ON s.source_id = f.card_source AND f.entry IS NULL
+        LEFT JOIN memory.sources AS s ON s.source_id = f.card_source AND f.card_source <> n.source_id AND f.entry IS NULL
+        CROSS JOIN LATERAL (SELECT coalesce(s.body, q.page) AS body) AS g
         WHERE f.holder = ANY ((SELECT public.lina_current_holders())::text[]) AND f.withdrawn_at IS NULL
             AND f.contribution_id <> p_report.contribution_id
             AND (f.contribution_id = ANY (p_known)
-                 OR (f.card_event = p_report.card_event AND f.card_pages && p_report.card_pages
-                     -- Another quote of the very same read tells nothing of the page before it.
-                     AND coalesce(f.card_source, f.source_id) <> coalesce(p_report.card_source, p_report.source_id)))
+                 OR (f.card_event = p_report.card_event AND f.card_pages && p_report.card_pages))
     ), reads AS (
         SELECT k.* FROM known AS k WHERE k.one_page AND (p_since IS NULL OR k.card_read_at > p_since)
     )
