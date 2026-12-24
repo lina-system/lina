@@ -1900,7 +1900,7 @@ export interface components {
             requests: number | null;
             tokens: components["schemas"]["UsageTokens"];
         };
-        /** @description Tokens counted from the usage the gateway sent in the person's day, week and month, and per window the calls those tokens leave out. `unmeasured` calls answered with no token count; `failed` calls did not answer. The tokens are the whole spend only when both are zero. */
+        /** @description Tokens counted from the usage the gateway sent in the person's day, week and month, and per window the calls whose tokens may be missing. `unmeasured` calls answered with no token count; `failed` calls did not answer in full, and the sums hold only the tokens the gateway still gave for them. The tokens are the whole spend only when both are zero. */
         UsageSums: {
             failed: components["schemas"]["UsageCounts"];
             month: number;
