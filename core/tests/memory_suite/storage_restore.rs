@@ -1194,6 +1194,8 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
         ex! { r.c, "UPDATE world.agents SET mcp_servers = $1::text::text[] WHERE agent_id = 'alpha'", servers };
         eq! { listed().await.contains("\"parcels\""), off, "{servers}" };
     }
+    approve_spending(&r.c, Some("images"), 3, None).await;
+    ok! { listed().await.contains("\"images\"") };
     let again = join(&s, "gone", "third-token").await;
     ok! { again != ids[0] };
     listed().await;
@@ -1665,6 +1667,70 @@ async fn a_tool_server_the_person_put_back_later_survives_an_older_list_of_remov
         "SELECT mcp_servers FROM world.agents WHERE agent_id = 'alpha'"
     );
     eq! { listed, ["again"] };
+}
+
+/// Approves an allowance for `service`, or the limits for all goals when there is none.
+async fn approve_spending(c: &Client, service: Option<&str>, amount: i64, caps: Option<[i64; 2]>) {
+    let (day, month) = (caps.map(|c| c[0]), caps.map(|c| c[1]));
+    ex! { c, "WITH asked AS (INSERT INTO goals.todos (todo_id, keeper, what, opened_by, state, ended_by, answer)
+            VALUES (gen_random_uuid(), 'alpha', 'limit', 'agent', 'done', 'person', 'approve') RETURNING todo_id)
+        INSERT INTO goals.spend_cards (todo_id, goal_id, kind, service, amount, day_cap, month_cap, margin, approved, answered_at)
+            SELECT todo_id, (SELECT goal_id FROM goals.goals LIMIT 1), CASE WHEN $1::text IS NULL THEN 'caps' ELSE 'standing' END,
+                $1, $2, $3, $4, CASE WHEN $1 IS NULL THEN 50 END, true, clock_timestamp() FROM asked", service, amount, day, month };
+}
+
+/// The allowances and limits in force: the newest approved one of each.
+async fn spending(c: &Client) -> Vec<String> {
+    rows! { c, "SELECT concat_ws(' ', coalesce(service, 'caps'), amount, day_cap, month_cap, margin) FROM (
+        SELECT DISTINCT ON (kind, service) * FROM goals.spend_cards WHERE approved AND kind IN ('standing', 'caps')
+        ORDER BY kind, service, answered_at DESC) AS newest ORDER BY 1" }
+}
+
+#[tokio::test]
+async fn spending_lowered_after_the_backup_is_lowered_in_the_restored_store_and_none_is_raised() {
+    let r = Rig::new("restore_spending").await;
+    approve_spending(&r.c, Some("images"), 10, None).await;
+    approve_spending(&r.c, Some("voice"), 5, None).await;
+    approve_spending(&r.c, None, 0, Some([100, 600])).await;
+    cli_ok(&r.backup());
+    approve_spending(&r.c, Some("images"), 3, None).await;
+    approve_spending(&r.c, Some("voice"), 9, None).await;
+    approve_spending(&r.c, Some("rental"), 7, None).await;
+    approve_spending(&r.c, None, 0, Some([40, 900])).await;
+    let folder = r.backups();
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+
+    cli_ok(&r.restore());
+    let c = r.restored().await;
+    eq! { spending(&c).await, ["caps 0 40 600 50", "images 3", "voice 5"] };
+}
+
+#[tokio::test]
+async fn first_spending_limits_set_after_the_backup_hold_and_an_older_allowance_does_not() {
+    let r = Rig::new("restore_first_limits").await;
+    let folder = r.backups();
+    fs::create_dir(&folder).unwrap();
+    let list = folder.join("withdrawals.json");
+    let write = || cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    approve_spending(&r.c, Some("images"), 2, None).await;
+    write();
+    let older = read_json(&list)["spending"].clone();
+    approve_spending(&r.c, Some("images"), 8, None).await;
+    cli_ok(&r.backup());
+    // The month is above the default, which holds in a store without a card.
+    approve_spending(&r.c, None, 0, Some([20_000_000, 900_000_000])).await;
+    write();
+    // As if the list had last seen the allowance before the person raised it, and the backup after that.
+    let mut json = read_json(&list);
+    if let Some(spending) = json["spending"].as_array_mut() {
+        spending.retain(|one| one["service"].is_null());
+        spending.extend(older.as_array().unwrap().iter().cloned());
+        fs::write(&list, json.to_string()).unwrap();
+    }
+
+    cli_ok(&r.restore());
+    let c = r.restored().await;
+    eq! { spending(&c).await, ["caps 0 20000000 600000000 50", "images 8"] };
 }
 
 #[tokio::test]

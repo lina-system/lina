@@ -1,8 +1,8 @@
 //! What the person withdrew, kept beside the backups (docs/core/storage.md). A backup cannot know what was forgotten,
 //! left out or revoked after it was taken, so the folder that holds the backups holds these ids too, and a restore
 //! applies them again before anyone can read the restored store. It holds ids, digests, the names and paths of forgotten
-//! pages, the keys of rooms and messages and the names of tool servers, never the text of anything or a token, and only
-//! its owner can read it.
+//! pages, the keys of rooms and messages, the names of tool servers and spending limits, never the text of anything or a
+//! token, and only its owner can read it.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -21,6 +21,7 @@ use uuid::Uuid;
 use super::backup;
 use crate::channels::intake::{self, Room};
 use crate::goals::browser_profiles;
+use crate::goals::spend::lowered;
 use crate::memory::forget::ForgetError;
 use crate::memory::forget::withdrawn::{self, Forgotten};
 use crate::permissions::withdrawn::{self as access, Revoked, SignedOut, revoke_again, revoked};
@@ -92,6 +93,9 @@ pub struct Withdrawals {
     /// The tool servers taken off an agent's list, each with the time.
     #[serde(default)]
     agent_servers: Vec<Value>,
+    /// The newest approved spending allowance of each service and the newest limits, each with the time.
+    #[serde(default)]
+    spending: Vec<Value>,
 }
 
 /// The folder's list while it is brought up to date. No other writer gets in meanwhile. Only [`open`] and
@@ -240,6 +244,13 @@ impl Beside {
                     .map_or_else(Vec::new, |k| k.agent_servers.clone()),
             )
             .await?,
+            spending: lowered::newest(
+                &tx,
+                self.kept
+                    .as_ref()
+                    .map_or_else(Vec::new, |k| k.spending.clone()),
+            )
+            .await?,
         };
         if let Some(kept) = self.kept.clone() {
             now.keep(&tx, kept, since).await?;
@@ -276,7 +287,10 @@ pub async fn mark(tx: &Transaction<'_>) -> Result<String, StoreError> {
     let access = access::mark(tx).await?;
     let nodes = nodes::mark(tx).await?;
     let servers = agent::servers_mark(tx).await?;
-    Ok(format!("{forgotten} {rooms} {access} {nodes} {servers}"))
+    let spending = lowered::mark(tx).await?;
+    Ok(format!(
+        "{forgotten} {rooms} {access} {nodes} {servers} {spending}"
+    ))
 }
 
 /// Whether the withdrawal made at `at` can be missing from a dump of the folder.
@@ -350,7 +364,8 @@ impl Withdrawals {
         }
         let revoked = revoke_again(&tx, &self.revoked).await?
             + nodes::withdraw_again(&tx, &self.nodes).await?
-            + agent::servers_off_again(&tx, &self.agent_servers).await?;
+            + agent::servers_off_again(&tx, &self.agent_servers).await?
+            + lowered::lower_again(&tx, &self.spending).await?;
         // Also of a device that was removed before the backup already.
         for pairing in &self.revoked.pairings {
             crate::push::push_remove_pairing(&tx, PairingId(*pairing)).await?;

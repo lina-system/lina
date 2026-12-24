@@ -1,5 +1,7 @@
 -- Scheduled backups and a restore that keeps newer withdrawals (lina#2225).
 -- Rollback: DROP TRIGGER keep_server_changes ON world.agents; DROP FUNCTION world.keep_server_changes();
+--     DELETE FROM goals.spend_cards WHERE goal_id IS NULL; ALTER TABLE goals.spend_cards
+--         DROP CONSTRAINT spend_cards_goal, ALTER COLUMN goal_id SET NOT NULL;
 --     DROP TABLE world.agent_server_changes, public.backup_runs, public.installation;
 --     recreate memory.forget_check_order(bigint, text) as in 0321_forget_source.sql;
 --     recreate memory.extraction_page(text, text, text, bigint) as in 0384_channel_records.sql;
@@ -63,6 +65,11 @@ END $$;
 REVOKE ALL ON FUNCTION world.keep_server_changes() FROM PUBLIC;
 CREATE TRIGGER keep_server_changes AFTER INSERT OR UPDATE OF mcp_servers ON world.agents
     FOR EACH ROW EXECUTE FUNCTION world.keep_server_changes();
+
+-- An allowance or limit lowered after a backup is lowered again by the restore. The goal it was approved in can be newer
+-- than the backup, and both hold for all goals.
+ALTER TABLE goals.spend_cards ALTER COLUMN goal_id DROP NOT NULL,
+    ADD CONSTRAINT spend_cards_goal CHECK (goal_id IS NOT NULL OR kind IN ('standing', 'caps'));
 
 -- A withdrawal made after a backup is replayed into the restored store, which lacks the message that ordered it.
 ALTER TABLE memory.forgotten ALTER COLUMN order_message_id DROP NOT NULL;
