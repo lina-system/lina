@@ -198,7 +198,12 @@ function settingsScene(now: number, variant: SettingsVariant | null): SettingsSc
   const claude = account("anthropic", 1, [{ key: "fiveHour", percent: 10, resetAt: now + 3 * HOUR - 10 * MIN, short: true }, { key: "weekly", percent: 28, resetAt: now + 5 * DAY }, { key: "custom:model-b · 7 days", percent: 60, resetAt: now + 2 * DAY }]);
   let accounts = [claude, account("openai", 1, [{ key: "weekly", percent: 100, resetAt: now + 5 * HOUR }])];
   if (variant === "accounts") {
-    accounts = [account("anthropic", 0, [{ key: "weekly", percent: 100, resetAt: now + 3 * DAY }]), claude, account("anthropic", 2, [], "reauth"), account("openai", 1, [], "paused"), account("openai", 2, [], "reauth"), account("google", 1, [])];
+    accounts = [account("anthropic", 0, [{ key: "weekly", percent: 100, resetAt: now + 3 * DAY }]), claude, account("anthropic", 2, [], "reauth"), account("openai", 1, [], "paused"), account("openai", 2, [], "reauth"), account("google", 1, []),
+      account("anthropic", 3, [{ key: "weekly", percent: 10, resetAt: now + 4 * DAY, readAt: now - 9 * HOUR }], "unknown"),
+      account("xai", 1, [{ key: "weekly", percent: 60, resetAt: now + 3 * DAY, readAt: now - 7 * HOUR }, { key: "monthly", percent: 20, resetAt: now + 20 * DAY, readAt: now - 7 * HOUR }], "unknown"),
+      account("antigravity", 1, [{ key: "weekly", percent: 0, resetAt: null, readAt: now - 9 * HOUR, notReadSince: now - HOUR }]),
+      account("antigravity", 2, [{ key: "weekly", percent: 45, resetAt: now - HOUR, readAt: now - 9 * HOUR }], "unknown"),
+      account("cursor", 1, [{ key: "monthly", percent: 45, resetAt: now + 9 * DAY, readAt: null }], "unknown")];
     models[2] = { ...models[2], state: "unknown", left: null, resetAt: null };
   }
   const modelsDown = variant === "models-down";

@@ -1388,10 +1388,11 @@ const drivers = {
       const lines = page.getByTestId("settings-remaining").getByTestId("service-quota");
       await lines.first().waitFor();
       const read = (await lines.allInnerTexts()).map((line) => line.replace(/\s+/g, " ").trim());
-      const wanted = [/^ChatGPT 쓸 수 있는 계정 없음 계정 1 일시 중지됨 계정 2 로그인 필요$/, /^Claude 가장 적은 한도 · 남은 양 40% · \d+일 후 계정 1 다 씀 · \d+일 후 계정 3 로그인 필요$/, /^Gemini 확인 못 함$/];
+      const wanted = [/^ChatGPT 쓸 수 있는 계정 없음 계정 1 일시 중지됨 계정 2 로그인 필요$/, /^Claude 가장 적은 한도 · 남은 양 40% · \d+일 후 계정 1 다 씀 · \d+일 후 계정 3 로그인 필요 계정 4 확인 못 함 · 9시간 전 측정 · 남은 양 90%$/, /^Grok 확인 못 함 · 7시간 전 측정 · 가장 적은 한도 · 남은 양 40%$/, /^Gemini 확인 못 함$/, /^Antigravity 확인 못 함$/, /^Cursor 확인 못 함 · 측정 시각 모름 · 남은 양 55%$/];
       check(read.length === wanted.length && wanted.every((line, index) => line.test(read[index])), "the services read " + JSON.stringify(read));
       const html = await page.getByTestId("settings-remaining").innerHTML();
-      check(!/digest-|plan-max|weekly|custom:|model-/.test(html), "a line shows an id, a plan or a limit's key");
+      check(!/digest-|plan-max|weekly|monthly|custom:|model-/.test(html), "a line shows an id, a plan or a limit's key");
+      check(await lines.locator("progress").count() === 1, "a service without a current amount has a bar");
       return read.join(" / ");
     });
     await step("read a gateway that could not be read as a failed read, not as no service", async () => {
