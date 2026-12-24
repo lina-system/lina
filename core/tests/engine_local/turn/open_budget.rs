@@ -2,6 +2,8 @@
 
 use super::line_chain::{parsed, turn};
 use super::*;
+use lina_core::artifacts;
+use lina_core::goals::RunId;
 
 const LIMIT: usize = 24 * 1024;
 
@@ -125,6 +127,7 @@ async fn no_fixed_field_of_any_kind_stops_the_text() {
         .await
         .unwrap();
     let handed = long("📎", "handed");
+    let sha256 = artifacts::sha256(handed.as_bytes());
     let run: Uuid = c
         .scalar(
             "WITH talked AS (
@@ -145,14 +148,18 @@ async fn no_fixed_field_of_any_kind_stops_the_text() {
         .await;
     c.owner
         .execute(
-            "INSERT INTO goals.artifacts (run_id, name, sha256, bytes) VALUES ($1, 'notes.md', '\\x00', $2)",
-            &[&run, &i64::try_from(handed.len()).unwrap()],
+            "INSERT INTO goals.artifacts (run_id, name, sha256, bytes) VALUES ($1, 'notes.md', $2, $3)",
+            &[
+                &run,
+                &sha256.as_slice(),
+                &i64::try_from(handed.len()).unwrap(),
+            ],
         )
         .await
         .unwrap();
-    let staged = c.core.home.join("artifacts").join(run.to_string());
-    fs::create_dir_all(&staged).unwrap();
-    fs::write(staged.join("00"), &handed).unwrap();
+    let staged = artifacts::blob(&c.core.home, RunId(run), &sha256);
+    fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    fs::write(staged, &handed).unwrap();
 
     for (name, reference, text, omitted) in [
         ("sourced", format!("line:{many}"), &sourced, true),
