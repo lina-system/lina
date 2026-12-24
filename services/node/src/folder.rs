@@ -41,7 +41,7 @@ pub const KEPT: &str = "kept-work";
 const OBJECT: &str = "--batch=%(objectname) %(objecttype) %(objectsize) %(rest)";
 
 /// What a clone leaves free on the disk of the node's folder when `tasks` is on another file system. On every node, a
-/// clone that failed with no more than this left counts as one that found the disk full.
+/// clone for a run that started before counts as one that found the disk full when it failed with no more than this left.
 const CLONE_KEEPS_FREE: u64 = 1 << 30;
 
 const DIR_FLAGS: OFlags = OFlags::RDONLY
@@ -959,7 +959,8 @@ impl Folder {
                     let elsewhere =
                         fs::metadata(new.dir())?.dev() != self.in_use.file()?.metadata()?.dev();
                     let made = checkout.make(&new, given, &self.log);
-                    cloned(elsewhere, || free(new.dir()), made).await?;
+                    let started = given.pinned.is_some();
+                    cloned(elsewhere, started, || free(new.dir()), made).await?;
                     hold()?;
                     // Across file systems this copies the checkout. The copy keeps the task locked when the run is
                     // stopped meanwhile, so that no later run meets it.
@@ -1107,9 +1108,11 @@ impl Folder {
 }
 
 /// Runs the clone `made`. When it lies `elsewhere` than the task, its disk is watched meanwhile, see [`while_room`].
-/// Git tells only which step failed, so a step that failed is taken for a full disk when the disk has no room after it.
+/// Git tells only which step failed. For a run that has `started` before, whose start may be accepted already, a step that
+/// failed is taken for a full disk when the disk has no room after it. A first set-up ends with the step that failed.
 async fn cloned(
     elsewhere: bool,
+    started: bool,
     free: impl Fn() -> io::Result<u64>,
     made: impl Future<Output = Result<(), SetUp>>,
 ) -> Result<(), SetUp> {
@@ -1119,7 +1122,7 @@ async fn cloned(
         made.await
     };
     match done {
-        Err(SetUp::Git(_)) if free().is_ok_and(|free| free <= CLONE_KEEPS_FREE) => {
+        Err(SetUp::Git(_)) if started && free().is_ok_and(|free| free <= CLONE_KEEPS_FREE) => {
             Err(no_room().into())
         }
         done => done,
@@ -2769,17 +2772,18 @@ exec "$REAL_GIT" "$@"
     /// Git writes the files of a clone in its checkout step, and that step also fails for a commit that origin lacks.
     #[tokio::test(start_paused = true)]
     async fn a_checkout_that_fills_the_disk_is_told_apart_from_one_without_its_commit() {
-        for elsewhere in [false, true] {
+        for (elsewhere, started) in [(false, true), (true, true), (false, false), (true, false)] {
             for fills in [true, false] {
                 let left = std::cell::Cell::new(CLONE_KEEPS_FREE + 1);
                 let made = async {
                     left.set(left.get() - u64::from(fills));
                     Err(SetUp::Git("checkout".into()))
                 };
-                let end = cloned(elsewhere, || Ok(left.get()), made).await;
+                let end = cloned(elsewhere, started, || Ok(left.get()), made).await;
                 let as_full = matches!(&end, Err(SetUp::Io(e)) if e.kind() == io::ErrorKind::StorageFull);
                 let as_step = matches!(&end, Err(SetUp::Git(step)) if step == "checkout");
-                assert_eq!((as_full, as_step), (fills, !fills), "elsewhere {elsewhere}, fills {fills}: {end:?}");
+                let full = started && fills;
+                assert_eq!((as_full, as_step), (full, !full), "elsewhere {elsewhere}, fills {fills}, started {started}: {end:?}");
             }
         }
     }
