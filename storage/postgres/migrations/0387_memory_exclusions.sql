@@ -65,7 +65,7 @@ CREATE FUNCTION memory.when_pattern(kind text DEFAULT NULL) RETURNS text
     FROM (SELECT '(?:0?[1-9]|1[0-2])' AS month, '(?:0?[1-9]|[12][0-9]|3[01])' AS day, '(?:19|20)[0-9]{2}' AS year) AS p,
         LATERAL (SELECT year || '(?:[/-]' || month || '(?:[/-]' || day || ')?|[.] ?' || month || '[.] ?' || day || '[.]?)'
             || '|(?:' || month || '[./-]' || day || '|' || day || '[./-]' || month || ')(?:[./-](?:' || year || '|[0-9]{2}))?' AS date,
-            '(?:[01]?[0-9]|2[0-4])[:.][0-5][0-9](?::[0-5][0-9](?:[.][0-9]+)?)?(?:[AaPp][Mm]|Z|[+-][0-9]{2}:[0-9]{2})?' AS time) AS k,
+            '(?:[01]?[0-9]|2[0-4])[:.][0-5][0-9](?::[0-5][0-9](?:[.][0-9]+)?)?(?:[AaPp][Mm]|Z|[+-][0-9]{2}:[0-9]{2})?|(?:0?[1-9]|1[0-2])[AaPp][Mm]' AS time) AS k,
         LATERAL (SELECT date || '|' || year || '|' || time AS one) AS o;
 $$;
 
@@ -476,8 +476,12 @@ CREATE FUNCTION memory.stated(content text, scope text) RETURNS TABLE (reach tex
             '(?<![0-9A-Za-z])([0-9]{2,4}(?: [0-9]{3,4}){2,}(?: [0-9]{1,4})?)(?![0-9A-Za-z])',
             -- AB12 CDE: short groups of capitals or digits beside one that holds both, but no "3PM EST" and no "QZ4471 IS".
             '(?<![0-9A-Za-z])((?:' || beside || ' )*(?![0-9]+(?:[AP]M|ST|ND|RD|TH|[KMGT]B|[KCM]?M|[KM]?G|[KLHX])\y)(?=[A-Z]*[0-9])(?=[0-9]*[A-Z])[0-9A-Z]{2,7}(?: '
-                || beside || ')+)(?![0-9A-Za-z])']) AS p,
-            regexp_matches(s, p, 'g') AS t
+                || beside || ')+)(?![0-9A-Za-z])',
+            -- LB 19 XYZ, but no "DEC 24 THU".
+            '(?<![0-9A-Za-z])((?!(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|MON|TUE|WED|THU|FRI|SAT|SUN)\y)(?=[A-Z])' || beside
+                || ' [0-9]{1,4} (?=[A-Z])' || beside || ')(?![0-9A-Za-z])']) AS p,
+            -- A time such as 10AM belongs to no code.
+            regexp_matches(regexp_replace(s, '(?<![0-9A-Za-z])[0-9]{1,2}[AP]M(?![0-9A-Za-z])', ',', 'g'), p, 'g') AS t
         WHERE t[1] ~ '[A-Za-z가-힣]|^[0-9]{2,4}(?: [0-9]{3,4}){2}' AND t[1] !~ '^[0-9]+ ?(?:년|월|일|시|분|초|시간|개월|주년|주일|박|명|개|원|천|만|억|천원|만원|살|세|대|장|권|쪽|번|회|차|동|층|평|등)[가-힣]? ?[0-9]'
             AND t[1] !~* '^(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun|am|pm) [0-9]{1,4}$'
             AND regexp_replace(t[1], '\y[A-Z]+ ', '', 'g') !~ whole
@@ -876,33 +880,38 @@ END $$;
 
 -- The person's reply to a card is stored as the to-do's answer, as the answer of the call that asked, often in an earlier turn,
 -- and as a decision of the goal. A reply points to its card, or its turn ended the to-do with the whole message. An option
--- chosen on the card is the agent's text and stays. "replies" are the person's messages of the turn, each with its
--- content and native. Returns the answers it changed.
+-- offered on the card is the agent's text and stays. The core ends the card first and queues the turn after it in one
+-- transaction, so "since" is when that transaction began. A card reopened since then has lost its answer, but the decision and
+-- the call keep theirs. "replies" are the person's messages of the turn, each with its content and native. Returns the
+-- cards with what each offered.
 CREATE FUNCTION goals.erase_withheld_answers(agent text, conversation uuid, since timestamptz, replies jsonb, scopes text[], gone text[],
-        marks text[]) RETURNS TABLE (once_key text, answer text, rest text)
+        marks text[]) RETURNS TABLE (once_key text, offered text[])
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 #variable_conflict use_column
 DECLARE
     card record;
 BEGIN
     FOR card IN
-        SELECT w.todo_id, w.what, w.once_key, w.answer, talk.without_withheld(w.answer, scopes, gone, marks) AS rest,
-            talk.erase_in_text(w.note, gone, marks) AS note
+        SELECT w.todo_id, w.what || ' -> ' AS asked, w.once_key, w.options || w.recommend AS offered, w.answer,
+            talk.without_withheld(w.answer, scopes, gone, marks) AS rest
         FROM goals.todos AS w
-        WHERE w.state = 'done' AND w.state_at >= since AND w.answer <> '' AND EXISTS (
+        WHERE w.state_at >= since AND (w.state = 'open' OR w.answer <> '') AND EXISTS (
             SELECT FROM jsonb_to_recordset(replies) AS m(content text, native jsonb)
-            WHERE m.native #>> '{ref,id}' = w.todo_id::text
-                OR m.native ->> 'answers' = w.todo_id::text AND w.answer <> ALL (w.options || w.recommend)
+            WHERE w.todo_id::text IN (m.native #>> '{ref,id}', m.native ->> 'answers')
                 OR (w.answer_source = 'this_turn' AND w.keeper = erase_withheld_answers.agent
                     OR starts_with(w.once_key, 'question:' || conversation || ':clarify:')) AND strpos(m.content, w.answer) > 0)
     LOOP
-        UPDATE goals.todos AS w SET answer = card.rest, note = card.note WHERE w.todo_id = card.todo_id;
+        UPDATE goals.todos AS w SET answer = card.rest, note = talk.erase_in_text(w.note, gone, marks)
+        WHERE w.todo_id = card.todo_id AND w.answer <> ALL (card.offered);
         -- "<question> -> <answer>", or "<question> -> <the agent's line> (the person: <answer>)".
         UPDATE goals.decisions AS d
-        SET sentence = left(d.sentence, char_length(card.what))
-            || talk.erase_in_text(replace(substr(d.sentence, char_length(card.what) + 1), card.answer, card.rest), gone, marks)
-        WHERE d.todo_id = card.todo_id AND d.at >= since AND starts_with(d.sentence, card.what || ' -> ');
-        RETURN QUERY SELECT card.once_key, card.answer, card.rest;
+        SET sentence = card.asked || CASE WHEN strpos(o.said, card.answer) > 0
+            THEN talk.erase_in_text(replace(o.said, card.answer, card.rest), gone, marks)
+            ELSE talk.without_withheld(o.said, scopes, gone, marks) END
+        FROM (SELECT e.decision_id, substr(e.sentence, char_length(card.asked) + 1) AS said FROM goals.decisions AS e
+              WHERE e.todo_id = card.todo_id AND e.at >= since AND starts_with(e.sentence, card.asked)) AS o
+        WHERE d.decision_id = o.decision_id AND o.said <> ALL (card.offered);
+        RETURN QUERY SELECT card.once_key, card.offered;
     END LOOP;
     -- A message that corrects a done goal's result opens the next goal with its words.
     UPDATE goals.goals AS g SET direction = talk.erase_in_text(g.direction, gone, marks)
@@ -920,6 +929,10 @@ DECLARE
     wide text[];
     ended talk.turns;
     copied record;
+    -- When the transaction that brought the person's first message of the turn began.
+    heard timestamptz;
+    -- The prompt writes a rule on one line: one_line in core/src/platform/text.rs.
+    spaces CONSTANT text := '[\s\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+';
     -- What the core reads back of its own rows: enum words, addresses and keys. Every other string is text.
     native_fixed CONSTANT text := '^[.](?:(?:input[.])?parts[.](?:type|kind|media_type|sha256|data|image_url)|input[.]client|kind[.](?:how|what)|desk_source'
         || '|source|dispatch|request_ref)$';
@@ -950,18 +963,20 @@ BEGIN
             ARRAY(SELECT m.uid FROM talk.messages AS m WHERE m.turn_id = ended.turn_id AND m.role = 'user'), scopes, gone, marks)
     LOOP
         UPDATE talk.conversations AS c
-        SET system_prompt = replace(c.system_prompt, copied.statement, copied.rest), stale = true,
+        SET system_prompt = replace(replace(c.system_prompt, copied.statement, copied.rest),
+                btrim(regexp_replace(copied.statement, spaces, ' ', 'g')), btrim(regexp_replace(copied.rest, spaces, ' ', 'g'))), stale = true,
             prompt_rules = replace(c.prompt_rules::text, to_jsonb(copied.statement)::text, to_jsonb(copied.rest)::text)::jsonb
         WHERE c.prompt_rules @> jsonb_build_array(jsonb_build_object('rule_id', copied.rule_id, 'version', copied.version));
     END LOOP;
+    SELECT min(m.ts) INTO heard FROM talk.messages AS m WHERE m.turn_id = ended.turn_id AND m.role = 'user' AND m.speaker = 'owner';
     FOR copied IN
-        SELECT * FROM goals.erase_withheld_answers(ended.agent_id, ended.conversation_id, ended.created_at,
+        SELECT * FROM goals.erase_withheld_answers(ended.agent_id, ended.conversation_id, heard,
             (SELECT coalesce(jsonb_agg(jsonb_build_object('content', m.content, 'native', m.native)), '[]') FROM talk.messages AS m
              WHERE m.turn_id = ended.turn_id AND m.role = 'user'), scopes, gone, marks)
     LOOP
-        UPDATE talk.tool_calls AS c SET answer = copied.rest
-        WHERE starts_with(copied.once_key, 'question:' || c.conversation_id || ':') AND c.question ->> 'version' = split_part(copied.once_key, ':', 4)
-            AND c.answered_at >= ended.created_at AND c.answer = copied.answer;
+        UPDATE talk.tool_calls AS c SET answer = talk.without_withheld(c.answer, scopes, gone, marks)
+        WHERE starts_with(copied.once_key, 'question:' || c.conversation_id || ':') AND c.question ->> 'version' = split_part(copied.once_key, ':', 4) AND c.answered_at >= heard
+            AND c.answer <> ALL (copied.offered);
     END LOOP;
     UPDATE talk.message_parts AS p SET content = talk.erase_in_text(p.content, gone, marks)
     FROM talk.messages AS m WHERE m.message_id = p.message_id AND m.turn_id = ended.turn_id;

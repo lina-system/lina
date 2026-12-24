@@ -28,11 +28,11 @@ struct Arguments {
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
         "exclude",
-        "Stop keeping one kind of detail from now on, when the person says to use it now without keeping it, or not to keep it in future. Call it in that same turn: the value then serves this turn only, and when the turn ends the whole sentence that states it leaves the records. It binds every agent, also when the person states the detail again, until they release it in words. It erases nothing kept before: use forget for that. When it is unclear whether they mean the past record or the future, ask, and call neither.",
+        "Stop keeping one kind of detail from now on, when the person says to use it now without keeping it, or not to keep it in future. Call it in that same turn, before any other tool that writes or sends something: the value then serves this turn only, and when the turn ends the whole sentence that states it leaves the records. A to-do, goal, report, routine or note that you wrote with the value before this call keeps it. It binds every agent, also when the person states the detail again, until they release it in words. It erases nothing kept before: use forget for that. When it is unclear whether they mean the past record or the future, ask, and call neither.",
         obj!({
             "action": {"type": "string", "enum": ["exclude", "release", "list"], "description": "release only when the person says LINA may keep the detail again; stating it again is no release"},
             "detail": {"type": "string", "description": "The kind of detail in the person's own words and never its value, such as studio room number"},
-            "values": {"type": "array", "items": {"type": "string"}, "description": "The value itself in the exact words of the current message, such as QZ4471 or Dana Reed. Pass it whenever the message states it: only then is it surely erased from everything else this turn read or wrote"}
+            "values": {"type": "array", "items": {"type": "string"}, "description": "The value itself in the exact words of the current message, such as QZ4471 or Dana Reed. Pass it whenever the message states it: then the turn's other messages and results, the pages it read and its notices lose it too, and later calls that would write it are refused"}
         }, "action"),
         Step::Memory,
         Some(BUDGET),

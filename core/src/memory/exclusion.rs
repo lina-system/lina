@@ -371,7 +371,7 @@ static WHEN: LazyLock<(Regex, [String; 3])> = LazyLock::new(|| {
         "{year}(?:[/-]{month}(?:[/-]{day})?|[.] ?{month}[.] ?{day}[.]?)\
         |(?:{month}[./-]{day}|{day}[./-]{month})(?:[./-](?:{year}|[0-9]{{2}}))?"
     );
-    let time = "(?:[01]?[0-9]|2[0-4])[:.][0-5][0-9](?::[0-5][0-9](?:[.][0-9]+)?)?(?:[AaPp][Mm]|Z|[+-][0-9]{2}:[0-9]{2})?";
+    let time = "(?:[01]?[0-9]|2[0-4])[:.][0-5][0-9](?::[0-5][0-9](?:[.][0-9]+)?)?(?:[AaPp][Mm]|Z|[+-][0-9]{2}:[0-9]{2})?|(?:0?[1-9]|1[0-2])[AaPp][Mm]";
     let one = format!("{date}|{year}|{time}");
     (
         Regex::new(&format!("^(?:{one})(?:[T~–-](?:{one}))*$")).unwrap(),
@@ -829,8 +829,11 @@ mod tests {
             ("12/28", "due 2026/12/28", false),
             ("2026-12-28", "20261228", false),
             ("14:30", "14:30으로", true),
+            ("10AM", "opens 10am, closes 6PM", true),
+            ("10AM", "gate 10AM5", false),
             // Or as one end of a span of its kind.
             ("10:30", "open 10:30-11:30", true),
+            ("10AM", "open 9AM-10AM.", true),
             ("10:30", "open 9:00~10:30.", true),
             ("1990", "from 1990-2000", true),
             ("1990", "born 1990-05-03", false),
