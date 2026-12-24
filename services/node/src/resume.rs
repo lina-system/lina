@@ -1189,6 +1189,37 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_claim_taken_over_changes_nothing_where_a_swapped_folder_leads() {
+        let claims = Claims::new("take_over_swapped");
+        let node = claims.node("node");
+        let mut evicted = claims.given(1, None);
+        claims.take(&node, &mut evicted).await.unwrap();
+        claims.session(&node);
+        let mut next = claims.given(2, None);
+        let workspace = node.checkout(&next).await.unwrap();
+        let (own, other) = (
+            claims.temp.path().join("aside"),
+            claims.temp.path().join("other"),
+        );
+        let run = claims.run.to_string();
+        fs::create_dir_all(other.join(&run)).unwrap();
+        // The node cuts a record off that was not written to its end.
+        let session = other.join(&run).join("session.jsonl");
+        fs::write(&session, "{\"line\":\"{}\"}\n{\"li").unwrap();
+        fs::rename(&node.root, &own).unwrap();
+        std::os::unix::fs::symlink(&other, &node.root).unwrap();
+        let limit = Duration::from_secs(3600);
+        let taken = take_over(&claims.core, &node, &mut next, workspace, limit).await;
+        assert_eq!(
+            fs::read_to_string(&session).ok().as_deref(),
+            Some("{\"line\":\"{}\"}\n{\"li"),
+            "the session of another task was changed or moved"
+        );
+        assert!(taken.unwrap().0);
+        assert!(own.join(format!("{run}.before-2/session.jsonl")).exists());
+    }
+
     #[test]
     fn a_restore_changes_nothing_where_a_swapped_folder_leads() {
         for whole in [false, true] {
