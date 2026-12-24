@@ -1215,6 +1215,8 @@ struct Moved {
     path: String,
     before: Option<String>,
     after: Option<String>,
+    /// Something was there, a link or a submodule too, and no regular file is there now.
+    gone: bool,
 }
 
 /// A commit that touched a path, with its parents among such commits, and what it changed.
@@ -1299,10 +1301,12 @@ fn steps(log: &[u8]) -> Vec<Step> {
                 (steps.last_mut(), fields.next(), raw.as_slice())
             {
                 let file = |mode: &str, id: &str| mode.starts_with("100").then(|| id.to_owned());
+                let after = file(new, after);
                 step.moved.push(Moved {
                     path: String::from_utf8_lossy(path).into_owned(),
                     before: file(old, before),
-                    after: file(new, after),
+                    gone: old != "000000" && after.is_none(),
+                    after,
                 });
             }
         }
@@ -1336,7 +1340,7 @@ fn put_by(steps: Vec<Step>, path: &str) -> String {
                 match before.as_slice() {
                     [(was, by)] if step.parents.len() == 1 => {
                         let replaced = step.moved.iter().filter(|m| m.path != path).any(|m| {
-                            (m.before.is_some() && m.after.is_none())
+                            m.gone
                                 || m.before.as_ref() == Some(&content)
                                 || m.after.as_ref() == Some(was)
                         });

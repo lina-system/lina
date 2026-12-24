@@ -397,6 +397,17 @@ async fn a_file_moved_over_an_allowed_one_has_no_allowance() {
     outside.commit();
     outside.push();
     assert_eq!(desk.may("beta", &notes).await, (false, false), "in a merge");
+
+    // A link goes away with the change, as a submodule does when a file moves out of it.
+    std::os::unix::fs::symlink("side.json", outside.0.join("link.json")).unwrap();
+    outside.commit();
+    outside.push();
+    allowed().await;
+    outside.git(&["rm", "--quiet", "link.json"]);
+    outside.write(&notes.path, b"[5]\n");
+    outside.commit();
+    outside.push();
+    assert_eq!(desk.may("beta", &notes).await, (false, false), "for a link");
 }
 
 #[tokio::test]
