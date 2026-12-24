@@ -1089,18 +1089,18 @@ async fn repeated_channel_evidence_counts_independent_rooms_for_trust_verdict() 
         let o = &o;
         async move {
             let q = "WITH account AS (
-                        INSERT INTO memory.channel_accounts (channel, key)
+                        INSERT INTO channels.accounts (channel, key)
                         VALUES ('signal', 'me')
                         ON CONFLICT (channel, key) DO UPDATE SET key = excluded.key
                         RETURNING account_id
                      ),
                      room AS (
-                        INSERT INTO memory.channel_rooms (account_id, key)
+                        INSERT INTO channels.rooms (account_id, key)
                         SELECT account_id, $1 FROM account
                         ON CONFLICT (account_id, key) DO UPDATE SET key = excluded.key
                         RETURNING room_id, account_id
                      )
-                     INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live)
+                     INSERT INTO channels.messages (room_id, key, sender, ts, text, live)
                      SELECT room_id, $2, account_id, now(), $3, true FROM room
                      RETURNING message_id";
             one::<i64>(o, q, &[&room_key, &msg_key, &text]).await
@@ -1113,13 +1113,13 @@ async fn repeated_channel_evidence_counts_independent_rooms_for_trust_verdict() 
 
     let line_a: i64 = one(
         &a,
-        "SELECT memory.add_channel_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 42M USD.', $2, 'q1_revenue')",
+        "SELECT channels.add_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 42M USD.', $2, 'q1_revenue')",
         &[&page, &cm1],
     )
     .await;
     let repeat_ret: Option<i64> = a
         .query_one(
-            "SELECT memory.add_channel_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 42M USD.', $2, 'q1_revenue')",
+            "SELECT channels.add_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 42M USD.', $2, 'q1_revenue')",
             &[&page, &cm2],
         )
         .await
@@ -1129,7 +1129,7 @@ async fn repeated_channel_evidence_counts_independent_rooms_for_trust_verdict() 
 
     let line_b: i64 = one(
         &a,
-        "SELECT memory.add_channel_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 38M USD.', $2, 'q1_revenue')",
+        "SELECT channels.add_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 38M USD.', $2, 'q1_revenue')",
         &[&page, &cm3],
     )
     .await;

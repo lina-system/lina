@@ -1,0 +1,6 @@
+# The tests start these programs from the build folder. An archive leaves out programs of packages without integration tests.
+[profile.default]
+archive.include = [
+    { path = "debug/lina-node", relative-to = "target", on-missing = "error" },
+    { path = "debug/lina-telegram", relative-to = "target", on-missing = "error" },
+]

@@ -1,0 +1,56 @@
+# The timetable lookup is not adopted (lina#873), so this entry is an example with the official link.
+id: book-korail-train
+version: 1
+category: travel
+name: {ko: "코레일 기차 예매", en: "Book a train on Korail"}
+summary:
+  ko: "KTX 계획 시간표를 보고 코레일에서 예매를 이어 가는 예시입니다."
+  en: "An example of reading the planned KTX timetable and going on to book with Korail."
+search_words:
+  ko: ["기차", "열차", "코레일", "시간표", "예매"]
+  en: ["train", "rail", "KTX", "timetable", "booking"]
+inputs:
+  - key: origin
+    type: text
+    label: {ko: "출발역", en: "From"}
+    required: true
+    max_length: 40
+  - key: destination
+    type: text
+    label: {ko: "도착역", en: "To"}
+    required: true
+    max_length: 40
+    differs_from: origin
+  - key: date
+    type: date
+    label: {ko: "가는 날", en: "Date"}
+    required: true
+  - key: departure
+    type: time_window
+    label: {ko: "출발 시간대", en: "Departure window"}
+    required: true
+playbook: {how: investigate, what: topic}
+kits: []
+connections: []
+effects: {reads: [public_web], changes_source: false, writes: [], delivers: false, charges: false}
+modes: [once]
+availability:
+  status: example_only
+  reason:
+    ko: "시간표 조회가 아직 없어 예시만 볼 수 있습니다. 열차 조회와 예매는 코레일에서 직접 하세요."
+    en: "Example only: LINA has no timetable lookup yet. Look up and book trains with Korail yourself."
+steps:
+  - by: lina
+    text: {ko: "역, 날짜, 시간대에 맞는 KTX 계획 시간표를 보여 줍니다.", en: "Show planned KTX trains for the stations, date and time window."}
+  - by: person
+    text: {ko: "코레일에서 운행 여부, 좌석, 운임을 확인하고 예매합니다.", en: "Check service, seats and fares with Korail, and book there."}
+result:
+  synthetic: true
+  text:
+    ko: "지어낸 시간표로 만든 예시: 서울에서 부산, 08:10 출발 열차 1편. 좌석과 운임은 코레일에서 확인."
+    en: "Example from an invented timetable: Seoul to Busan, one train leaving at 08:10. Check seats and fares with Korail."
+handoff:
+  text:
+    ko: "인원, 좌석, 운임 확인과 예매, 결제는 코레일 공식 화면에서 직접 합니다."
+    en: "You check passengers, seats and fares, then book and pay, on Korail's official page."
+  url: https://www.korail.com/ticket/main
