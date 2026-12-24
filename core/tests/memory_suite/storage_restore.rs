@@ -1166,6 +1166,8 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     let folder = r.backups();
     fs::create_dir(&folder).unwrap();
     cli_ok(&r.storage(&["storage", "schedule", folder.to_str().unwrap()]));
+    let reads = serde_json::json!({"channels": {"calendar": true}, "intake": {"accept_mode": {"outside": "auto"}}});
+    set_settings(&r.c, &reads).await;
     cli_ok(&r.backup());
     // Five more runs used the profile, and its node opens none of these generations again.
     ex! { r.c, "UPDATE goals.browser_profiles SET generation = 15" };
@@ -1196,9 +1198,16 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     }
     approve_spending(&r.c, Some("images"), 3, None).await;
     ok! { listed().await.contains("\"images\"") };
-    let reads = serde_json::json!({"channels": {"parrot": true}});
+    let switches = |list: String| {
+        let list: serde_json::Value = serde_json::from_str(&list).unwrap();
+        let reading = list["switches"]["reading"].as_object().unwrap();
+        let reading: Vec<String> = reading.keys().cloned().collect();
+        (reading, list["switches"]["accept"]["outside"].clone())
+    };
+    eq! { switches(listed().await), (vec!["calendar".to_owned()], "auto".into()) };
+    let reads = serde_json::json!({"channels": {"calendar": false, "parrot": true}, "intake": {"accept_mode": {"outside": "observe"}}});
     set_settings(&r.c, &reads).await;
-    ok! { listed().await.contains("\"parrot\"") };
+    eq! { switches(listed().await), (vec!["parrot".to_owned()], "observe".into()) };
     let again = join(&s, "gone", "third-token").await;
     ok! { again != ids[0] };
     listed().await;
@@ -1218,6 +1227,9 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     }
     eq! { by_token(&copy, "same-token").await, Some(ids[2]) };
     let c = r.restored().await;
+    let (read, accept) = intake_switches(&c).await;
+    eq! { read, Vec::<String>::new() };
+    eq! { accept, serde_json::json!({"outside": "observe"}) };
     let generation: i64 = q1!(c, "SELECT generation FROM goals.browser_profiles");
     ok! { generation > 15, "the node has closed generation {generation}" };
     let runs: Vec<String> = rows! { c, "SELECT state FROM goals.runs ORDER BY state" };
