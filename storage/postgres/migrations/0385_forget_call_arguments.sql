@@ -346,6 +346,8 @@ DECLARE
     found_call record;
     found_turn record;
     emptied_turns uuid[] := '{}';
+    new_callers text[];
+    caller bigint;
     gone_sums text[] := '{}';
     gone_msgs text[] := '{}';
     orig_map jsonb := '{}'::jsonb;
@@ -427,6 +429,7 @@ BEGIN
         -- Its turn ended before a result was stored.
         PERFORM talk.empty_call(found_call.made, found_call.call_id);
         emptied_turns := array_append(emptied_turns, found_call.turn_id);
+        gone_refs := gone_refs || ARRAY(SELECT 'msg:' || m.uid FROM talk.messages AS m WHERE m.message_id = found_call.made);
         SELECT t.turn_id, t.conversation_id::text AS conv, t.seq INTO found_turn
         FROM talk.messages AS m JOIN talk.turns AS t USING (turn_id) WHERE m.message_id = found_call.made;
         conv_seqs := jsonb_set(conv_seqs, ARRAY[found_turn.conv],
@@ -434,11 +437,12 @@ BEGIN
         gone_sums := gone_sums || ARRAY(
             SELECT 'sum:' || id FROM unnest(memory.withdraw_summaries_returning(found_turn.turn_id)) AS id);
     END LOOP;
-    needles := needles || gone_sums;
+    needles := needles || gone_refs || gone_sums;
 
     LOOP
         new_sums := '{}';
         new_msgs := '{}';
+        new_callers := '{}';
         new_orig := '{}'::jsonb;
 
         SELECT coalesce(array_agg(m.message_id ORDER BY m.message_id), '{}') INTO cand_ids
@@ -658,7 +662,10 @@ BEGIN
             WHERE message_id = msg_row.message_id;
 
             IF msg_row.tool_name = ANY(keeping_tools) THEN
-                PERFORM talk.empty_call(talk.calling_message(msg_row.message_id), msg_row.tool_call_id);
+                caller := talk.calling_message(msg_row.message_id);
+                PERFORM talk.empty_call(caller, msg_row.tool_call_id);
+                -- An expand result names the message whose calls it shows, also where it was cut inside a call.
+                new_callers := new_callers || ARRAY(SELECT 'msg:' || m.uid FROM talk.messages AS m WHERE m.message_id = caller);
             END IF;
             emptied_turns := array_append(emptied_turns, msg_row.turn_id);
 
@@ -715,7 +722,8 @@ BEGIN
             SELECT m FROM unnest(new_msgs) AS m WHERE NOT (m = ANY(gone_msgs))
         );
         orig_map := orig_map || new_orig;
-        needles := new_sums || new_msgs;
+        gone_refs := gone_refs || new_callers;
+        needles := new_sums || new_msgs || new_callers;
     END LOOP;
 
     FOR conv_key, conv_min_seq IN
