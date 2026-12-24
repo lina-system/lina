@@ -3,7 +3,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use uuid::Uuid;
 
 use crate::disk::present;
-use crate::folder::{Dir, FILE_MAX, whole};
+use crate::folder::{Dir, FILE, FILE_MAX, whole};
 
 pub struct Seal {
     dir: PathBuf,
@@ -207,7 +207,7 @@ pub fn tracks(work: &Path, path: &Path) -> io::Result<bool> {
     let seal = Seal::init(work, from.as_ref())?;
     if let Some(from) = from {
         let to = Dir::open(seal.dir(), ".git")?;
-        copy_file(&from, &to, "index")?;
+        copy_index(&from, &to, "index")?;
         copy_shared_indexes(&from, &to)?;
     }
     let work_abs = fs::canonicalize(work).unwrap_or_else(|_| work.to_path_buf());
@@ -292,14 +292,30 @@ fn copy_refs(from: &Dir, to: &Dir) -> io::Result<()> {
 
 fn copy_worktree_state(from: &Dir, to: &Dir) -> io::Result<()> {
     copy_file(from, to, "HEAD")?;
-    copy_file(from, to, "index")?;
+    copy_index(from, to, "index")?;
     copy_shared_indexes(from, to)
+}
+
+/// The copy keeps the time of the index file it was read from. Git reads a file again when its time is not before the
+/// index's, and may compare whole seconds only. In a copy with a new time, a change of equal size within the second in
+/// which git recorded the file is missed, and unsaved work counts as clean.
+fn copy_index(from: &Dir, to: &Dir, name: impl AsRef<OsStr>) -> io::Result<()> {
+    let name = name.as_ref();
+    let Some(index) = from.regular(name)? else {
+        return Ok(());
+    };
+    let modified = index.metadata()?.modified()?;
+    let bytes = whole(index, FILE_MAX)?;
+    to.put(name, FILE, |copy| {
+        copy.write_all(&bytes)?;
+        copy.set_modified(modified)
+    })
 }
 
 fn copy_shared_indexes(from: &Dir, to: &Dir) -> io::Result<()> {
     for name in from.names()? {
         if name.to_str().is_some_and(|n| n.starts_with("sharedindex.")) {
-            copy_file(from, to, &name)?;
+            copy_index(from, to, &name)?;
         }
     }
     Ok(())
@@ -428,6 +444,24 @@ mod tests {
         let seal = Seal::create(&work).unwrap();
         seal.take(&checkout_git(&work).unwrap().unwrap()).unwrap();
         assert_eq!(fs::read(seal.git_dir().join("packed-refs")).unwrap(), kept);
+    }
+
+    #[test]
+    fn a_copied_index_keeps_its_time() {
+        let temp = TempDir::new("seal-index-time");
+        let work = temp.path().join("work");
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let names = ["index", "sharedindex.a"];
+        for name in names {
+            write(&work.join(".git").join(name), "entries");
+            File::options().write(true).open(work.join(".git").join(name)).unwrap().set_modified(then).unwrap();
+        }
+        let seal = Seal::create(&work).unwrap();
+        seal.take(&checkout_git(&work).unwrap().unwrap()).unwrap();
+        for name in names {
+            let copied = fs::metadata(seal.git_dir().join(name)).unwrap().modified().unwrap();
+            assert_eq!(copied, then, "{name} has a new time");
+        }
     }
 
     fn sha_of(work: &Path) -> Option<String> {
