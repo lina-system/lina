@@ -19,7 +19,8 @@ use crate::settings;
 use crate::store::{StoreError, Transaction};
 
 /// The events lock, tagged so that `pg_stat_activity` tells a waiting dispatcher from the core's other writers.
-const LOCK: &str = "SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0)) /* dispatch */";
+const LOCK: &str =
+    "SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0)) /* dispatch */";
 
 /// Periodic sweep interval for the single dispatcher (in addition to immediate commit wakeups).
 pub const DISPATCH_TICK: Duration = Duration::from_secs(10);
