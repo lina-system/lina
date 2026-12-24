@@ -1013,3 +1013,64 @@ async fn a_step_skipped_on_a_result_that_was_corrected_stays_skipped_for_what_th
     assert_eq!(g.waits("skipped").await, [wait("Publish", unmet)]);
     assert!(runs(&g.s, g.tasks[1]).await.is_empty());
 }
+
+#[tokio::test]
+async fn a_correction_inside_the_review_window_sends_the_run_back_and_starts_nothing_on_its_result()
+{
+    let tasks = [
+        counting("Collect", &[]),
+        counting("Report", &[1]),
+        step("Send", &[2]),
+    ];
+    let mut g = Steps::planned("steps_window", &tasks, Vec::new()).await;
+    let home = g.home.to_str().unwrap().to_owned();
+    let env = [
+        ("LINA_HOME", home.as_str()),
+        ("LINA_REVIEW_WINDOW_SECS", "600"),
+    ];
+    g.core = Some(Core::launch(&g.db, &g.magpie, &env, GOAL_DRIVER_ON));
+    let deadline_passes = async |given: &Given| {
+        let sql =
+            "UPDATE goals.runs SET review_deadline = now() - interval '1 second' WHERE run_id = $1";
+        exec(&g.s, sql, &[&given.run.0]).await;
+    };
+    let in_window = async |given: &Given| -> (String, Option<String>) {
+        let sql = "SELECT state, verification_outcome FROM goals.runs WHERE run_id = $1";
+        row2(&g.s, sql, &[&given.run.0]).await
+    };
+    let waiting = ("checking".to_owned(), Some("proven".to_owned()));
+    let collect = g.runner().take().await;
+    g.record(&collect, br#"{"count": 3}"#).await;
+    assert_eq!(in_window(&collect).await, waiting);
+    deadline_passes(&collect).await;
+    let report = g.runner().take().await;
+    assert_eq!(report.task, g.tasks[1]);
+    g.record(&report, br#"{"count": 3}"#).await;
+    assert_eq!(in_window(&report).await, waiting);
+
+    let mut again = counting("Collect again", &[]);
+    again.needs.replaces = Some(1);
+    g.correct(collect.task, again).await;
+    deadline_passes(&report).await;
+    until("the report is not judged", async || {
+        runs(&g.s, report.task).await[0].state != "checking"
+    })
+    .await;
+    let judged = runs(&g.s, report.task).await;
+    let why = "its input from task 1 no longer counts, since the target or method was corrected; \
+               a retry takes the result of the task that replaces it";
+    assert_eq!(
+        (judged[0].state.as_str(), judged[0].cause.as_str()),
+        ("rejected", why)
+    );
+    assert_eq!(
+        judged.len(),
+        1,
+        "the core does not repeat it on the old input"
+    );
+    assert_eq!(task_state(&g.s, report.task).await, "planned");
+    assert!(
+        runs(&g.s, g.tasks[2]).await.is_empty(),
+        "nothing starts on it"
+    );
+}
