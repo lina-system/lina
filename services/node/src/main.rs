@@ -2220,6 +2220,18 @@ mod tests {
             let sweep_gate = Arc::default();
             for down in [true, true, false, true] {
                 if down {
+                    // Only the ledger makes a node without slots ask a runtime.
+                    if container.is_none() {
+                        let owner = owner::Owner::new(Uuid::new_v4(), Some(Uuid::new_v4()), 1);
+                        owner::Ledger::in_folder(&dir.join("node"))
+                            .record_in_runtime(
+                                owner::ObjectKind::Volume,
+                                "left",
+                                &owner.unwrap(),
+                                Path::new("docker"),
+                            )
+                            .unwrap();
+                    }
                     fs::write(dir.join("down"), "").unwrap();
                 } else {
                     fs::remove_file(dir.join("down")).unwrap();
@@ -2245,8 +2257,6 @@ mod tests {
                 dir.path().join("down").display()
             ),
         );
-        // A node without slots lists every installed runtime. This one answers, whatever the machine has.
-        test_support::script(dir.path(), "podman", "#!/bin/sh\nexit 0\n");
         let mut path = dir.path().as_os_str().to_owned();
         path.push(":");
         path.push(std::env::var_os("PATH").unwrap());
