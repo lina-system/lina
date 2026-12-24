@@ -328,8 +328,11 @@ pub fn copy_home(
     fs::create_dir_all(into)?;
     let (notes, others): (Vec<_>, Vec<_>) =
         names(home)?.into_iter().partition(|name| is_note(name));
-    for name in KEPT.into_iter().chain(notes.iter().map(String::as_str)) {
+    for name in KEPT {
         copy.top(Path::new(name))?;
+    }
+    for name in &notes {
+        copy.note(Path::new(name))?;
     }
     if objects {
         for bucket in OBJECTS {
@@ -410,6 +413,32 @@ impl Copy<'_> {
         self.put(path, &fs::metadata(&from)?)
     }
 
+    /// Adds a note. One that is a link to nothing readable stays that link: unlike a folder of `KEPT`, whose disk may
+    /// not be mounted, it must not stop every backup.
+    fn note(&mut self, path: &Path) -> Result<(), Error> {
+        let from = self.home.join(path);
+        match fs::read_link(&from) {
+            Ok(target) if File::open(&from).is_err() => {
+                eprintln!(
+                    "lina-core: not in the backup, only the link to it: {} -> {}",
+                    from.display(),
+                    target.display()
+                );
+                self.link(path, target)
+            }
+            _ => self.top(path),
+        }
+    }
+
+    fn link(&mut self, path: &Path, target: PathBuf) -> Result<(), Error> {
+        let mode = fs::symlink_metadata(self.home.join(path))?
+            .permissions()
+            .mode()
+            & 0o7777;
+        symlink(&target, self.into.join(path))?;
+        self.push(path, mode, Is::Link(target))
+    }
+
     fn add(&mut self, path: &Path) -> Result<(), Error> {
         match self.try_add(path) {
             Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -432,8 +461,7 @@ impl Copy<'_> {
                 target.display()
             );
         }
-        symlink(&target, self.into.join(path))?;
-        self.push(path, found.permissions().mode() & 0o7777, Is::Link(target))
+        self.link(path, target)
     }
 
     fn put(&mut self, path: &Path, found: &fs::Metadata) -> Result<(), Error> {

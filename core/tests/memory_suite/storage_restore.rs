@@ -93,6 +93,7 @@ impl Rig {
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         }
         symlink("standup", home.join("skills/daily")).unwrap();
+        symlink("moved-away.txt", home.join("gone.md")).unwrap();
 
         // A run's upload that no commit holds yet, and a message that names the film.
         let run = run_in_films(&db, &c).await;
@@ -371,6 +372,7 @@ async fn a_restore_into_a_clean_cluster_brings_the_whole_installation_back() {
     // What the default agent keeps in the home itself.
     eq! { fs::read_to_string(home.join("assets/avatar.png")).unwrap(), "a picture" };
     eq! { fs::read_to_string(home.join("notes.md")).unwrap(), "a note" };
+    eq! { fs::read_link(home.join("gone.md")).unwrap(), Path::new("moved-away.txt") };
 
     // The app role was made again with its login, its grants and its row-level security.
     let store = Store::connect(&r.target.app_dsn("lina"), 1).await.unwrap();
