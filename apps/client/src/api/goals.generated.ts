@@ -259,7 +259,7 @@ export interface paths {
         };
         get: operations["listItems"];
         put?: never;
-        /** @description Adds a to-do of the person, or keeps an item of an external tracker as one (lina#1138). With a `once_key` the agent already holds, whatever the state of its to-do, no second one is made: a higher `external_revision` replaces the text, `due`, `external_ref`, `external_state`, `milestone` and `labels` with what this request says, a field left out being empty, and any other request changes nothing. Both answer 200 with the to-do as it is. Name `agent` in every import: a key belongs to one agent, and without a name that is the default agent at that time. A `once_key` is stored and returned as sent, so put no secret in it. A due day moved in LINA stays, and so does an end by the person. The to-do ends when `external_state` turns `closed` and opens again when it turns `open`; a to-do with evidence is left to the person. 400 `invalid_external` for a value out of bounds or an `external_revision` without a `once_key`. */
+        /** @description Adds a to-do of the person, or keeps an item of an external tracker as one (lina#1138). With a `once_key` the agent already holds, whatever the state of its to-do, no second one is made: a higher `external_revision` replaces the text, `due`, `external_ref`, `external_state`, `milestone` and `labels` with what this request says, a field left out being empty, and any other request changes nothing. Both answer 200 with the to-do as it is. Name `agent` in every import: a key belongs to one agent, and without a name that is the agent that keeps the person's to-dos at that time, so the same key opens a second to-do after they choose another. A `once_key` is stored and returned as sent, so put no secret in it. A due day moved in LINA stays, and so does an end by the person. The to-do ends when `external_state` turns `closed` and opens again when it turns `open`; a to-do with evidence is left to the person. 400 `invalid_external` for a value out of bounds or an `external_revision` without a `once_key`. */
         post: operations["addItem"];
         delete?: never;
         options?: never;
@@ -1290,7 +1290,7 @@ export interface components {
                     result: string | null;
                 } | null;
                 /**
-                 * @description Set only when something is wrong, the first that holds of: a limit was hit (limit), the goal stopped or a task's last run was rejected or cancelled and nothing takes it up again (stopped), wakes changed nothing (stuck), a due day of the goal or of an open to-do of it is before the person's own date, in the time zone of their LINA agent or UTC when none is set (overdue), a run is left unverified (check_left). Time without news never sets it.
+                 * @description Set only when something is wrong, the first that holds of: a limit was hit (limit), the goal stopped or a task's last run was rejected or cancelled and nothing takes it up again (stopped), wakes changed nothing (stuck), a due day of the goal or of an open to-do of it is before the person's own date, in their time zone or UTC when none is set (overdue), a run is left unverified (check_left). Time without news never sets it.
                  * @enum {string|null}
                  */
                 flag: "limit" | "stopped" | "stuck" | "overdue" | "check_left" | null;

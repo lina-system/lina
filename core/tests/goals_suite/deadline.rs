@@ -79,7 +79,7 @@ async fn set_agent_zone(db: &crate::support::Database, agent: &str, zone: &str) 
     .unwrap();
 }
 
-async fn seed_milestone(
+pub(crate) async fn seed_milestone(
     db: &crate::support::Database,
     s: &Store,
     deliverable: &str,
@@ -161,7 +161,11 @@ async fn seed_milestone(
     .unwrap()
 }
 
-async fn plan_bound_tasks(s: &Store, goal: GoalId, specs: &[(&str, DeadlineSpec)]) -> Vec<TaskId> {
+pub(crate) async fn plan_bound_tasks(
+    s: &Store,
+    goal: GoalId,
+    specs: &[(&str, DeadlineSpec)],
+) -> Vec<TaskId> {
     let tasks: Vec<_> = specs
         .iter()
         .map(|(title, _)| new_task(title, &[]))

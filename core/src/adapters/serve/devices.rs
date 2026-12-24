@@ -93,15 +93,13 @@ async fn node_invite(
         .ok_or_else(|| Refusal::bad_request("invalid_name", "name must be 1 to 64 characters"))?;
     let code = nodes::invite_code();
     app.shared(async |tx| {
-        let Some(keeper) = goals::person(tx).await?.lina_agent else {
+        let Some(keeper) = goals::cards::keeper(tx).await? else {
             return Ok(Err(Refusal::conflict(
                 "no_keeper",
                 "the person has no agent to keep a node",
             )));
         };
-        let invited =
-            nodes::machine_invite(tx, &name, &AgentId::new(keeper), &code, nodes::INVITE_LIFE)
-                .await?;
+        let invited = nodes::machine_invite(tx, &name, &keeper, &code, nodes::INVITE_LIFE).await?;
         Ok(invited.map(drop).ok_or_else(|| {
             Refusal::conflict("node_exists", "a node with this name has already joined")
         }))

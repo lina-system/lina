@@ -80,6 +80,8 @@ mod home;
 mod image_kit;
 #[path = "goals_suite/judge_calls.rs"]
 mod judge_calls;
+#[path = "goals_suite/lead.rs"]
+mod lead;
 #[path = "goals_suite/mcp_oauth.rs"]
 mod mcp_oauth;
 #[path = "goals_suite/model_free.rs"]

@@ -431,20 +431,18 @@ async fn add(State(app): AppState, client: Client, body: Bytes) -> Res {
         .map(|d| NaiveDate::parse_from_str(&d, "%Y-%m-%d"))
         .transpose()
         .map_err(|_| Refusal::bad_request("invalid_due", "due must be a date as YYYY-MM-DD"))?;
-    let named = new.agent;
+    let named = new.agent.map(AgentId::new);
     let (item, opened) = app
         .shared(async |tx| {
-            let agent = match named {
-                Some(id) => AgentId::new(id),
-                None => match goals::person(tx).await?.lina_agent {
-                    Some(id) => AgentId::new(id),
-                    None => {
-                        return Ok(Err(Refusal::bad_request(
-                            "no_agent",
-                            "name an agent, or set lina_agent",
-                        )));
-                    }
-                },
+            let kept = match &named {
+                Some(_) => named.clone(),
+                None => goals::cards::keeper(tx).await?,
+            };
+            let Some(agent) = kept else {
+                return Ok(Err(Refusal::bad_request(
+                    "no_agent",
+                    "name an agent, or set lina_agent",
+                )));
             };
             if !goals::agent_served(tx, &agent).await? {
                 return Ok(Err(Refusal::unknown_agent(&agent)));
@@ -464,6 +462,9 @@ async fn add(State(app): AppState, client: Client, body: Bytes) -> Res {
                 opened_by: OpenedBy::Person,
             };
             let (todo, opened) = goals::todo_import(tx, &agent, new, external).await?;
+            if opened && named.is_none() {
+                goals::todo_assign(tx, todo, &agent).await?;
+            }
             Ok(goals::item(tx, todo.0, app.hold)
                 .await?
                 .map(|item| (item, opened))

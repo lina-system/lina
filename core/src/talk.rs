@@ -86,8 +86,12 @@ use input::Input;
 use lines::Conversation;
 use point::{Pointer, PointerKind};
 
-const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_name, specialty, workdir, context_window
-     FROM world.agents WHERE agent_id = $1 AND model IS NOT NULL AND deleted_at IS NULL";
+const AGENT: &str = concat!(
+    "SELECT model, reasoning_effort, persona, ",
+    crate::world::turn_zone!(),
+    " AS timezone, display_name, specialty, workdir, context_window
+     FROM world.agents WHERE agent_id = $1 AND model IS NOT NULL AND deleted_at IS NULL"
+);
 const CREATE_CONVERSATION: &str =
     "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
      VALUES ($1, $2, 'app', $3, $4) ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING";
