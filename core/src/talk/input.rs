@@ -242,6 +242,7 @@ impl Input {
         if self.owner_device {
             native["owner_device"] = json!(true);
         }
+        // talk.handoff_origins accepts only the fields it knows, and this one only in this form.
         if let Some(at) = self.received_at {
             native["received_at"] = json!(DateTime::<Utc>::from(at).to_rfc3339());
         }
