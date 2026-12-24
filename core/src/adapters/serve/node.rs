@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::large_files::{FileBody, header_claim, pointer_as_file, stored};
-use super::{App, AppState, JsonRes, Refusal, Res, hex, mint};
+use super::{App, AppState, JsonRes, Refusal, Res, mint};
 use crate::artifacts::{self, KeepError};
 use crate::goals::activity::{self, Append, Line};
 use crate::goals::recovery::ReportCause as Cause;
@@ -2181,7 +2181,8 @@ async fn upload(
     }
     let sha256 = artifacts::sha256(&body);
     let sent = headers.get("x-lina-sha256").and_then(|v| v.to_str().ok());
-    if sent.is_none_or(|sent| !sent.eq_ignore_ascii_case(&hex(&sha256))) {
+    if sent.is_none_or(|sent| !sent.eq_ignore_ascii_case(&base16ct::lower::encode_string(&sha256)))
+    {
         return Err(Refusal::unprocessable(
             "hash_mismatch",
             "x-lina-sha256 is not the hash of the body",

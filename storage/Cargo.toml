@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+base16ct = { version = "1.0.0", features = ["alloc"] }
 base64 = "0.23.1"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 deadpool-postgres = "0.15.0"

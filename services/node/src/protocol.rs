@@ -779,10 +779,7 @@ impl Core {
 
     pub async fn upload(&self, held: Held, name: &str, bytes: Vec<u8>) -> Result<(), CallError> {
         let url = self.run_url(held, "artifacts", name)?;
-        let sha: String = artifacts::sha256(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let sha = base16ct::lower::encode_string(&artifacts::sha256(&bytes));
         let timeout = CALL_TIMEOUT + Duration::from_secs(bytes.len() as u64 / SLOWEST_UPLOAD);
         let req = self
             .req(Method::PUT, url)

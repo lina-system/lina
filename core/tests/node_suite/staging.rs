@@ -40,7 +40,7 @@ async fn a_file_that_would_take_the_staging_over_its_limit_is_refused_until_ther
 
     let body = b"synthetic notes\n";
     let sha256 = artifacts::sha256(body);
-    let hex: String = sha256.iter().map(|b| format!("{b:02x}")).collect();
+    let hex = base16ct::lower::encode_string(&sha256);
     let put = async || {
         m.client
             .put(format!("{}/runs/{run}/artifacts/notes.md", m.base))

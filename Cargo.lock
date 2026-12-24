@@ -1375,6 +1375,7 @@ name = "lina-storage"
 version = "0.1.0-alpha.2"
 dependencies = [
  "axum",
+ "base16ct",
  "base64 0.23.1",
  "chrono",
  "deadpool-postgres",

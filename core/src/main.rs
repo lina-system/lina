@@ -275,9 +275,6 @@ fn switch(value: &str) -> Result<bool, Error> {
         _ => Err(Error::Usage),
     }
 }
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
 
 fn large_files(
     address: Option<Address>,

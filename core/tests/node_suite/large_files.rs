@@ -21,7 +21,7 @@ use super::{
     ScriptedRunner, TaskOpts, env, eventually, join_machine, queue_one, run_state, shared,
 };
 
-use super::support::s3::{DAY, Fake, KEY_ID, SECRET, base64_sha256, hex, unix_now};
+use super::support::s3::{DAY, Fake, KEY_ID, SECRET, base64_sha256, unix_now};
 pub(super) const BIG_SIZE: u64 = 8 * 1024 * 1024 + 100;
 
 pub(super) async fn queued_task(store: &Store, brief: &str) -> (GoalId, TaskId, RunId) {
@@ -85,7 +85,10 @@ impl ScriptedRunner {
             .put(format!("{}/runs/{run}/artifacts/{name}", self.base))
             .bearer_auth(&self.token)
             .header("x-lina-claim", claim)
-            .header("x-lina-sha256", hex(&Sha256::digest(&body)))
+            .header(
+                "x-lina-sha256",
+                base16ct::lower::encode_string(&Sha256::digest(&body)),
+            )
             .body(body)
             .send()
             .await
@@ -224,7 +227,7 @@ async fn a_runs_file_over_8_mib_goes_to_the_store_and_the_forge_holds_its_pointe
         fs::read(work.join("notes.md")).unwrap(),
     );
     assert_eq!(big.len() as u64, BIG_SIZE);
-    let big_hex = hex(&Sha256::digest(&big));
+    let big_hex = base16ct::lower::encode_string(&Sha256::digest(&big));
     assert_eq!(fake.keys("files"), std::slice::from_ref(&big_hex));
     assert!(!sizes(&core.home.join("artifacts")).contains(&BIG_SIZE));
     let row = async |name: &str| {
@@ -278,7 +281,7 @@ async fn a_large_file_is_fetched_once_for_the_machine_and_linked_read_only_into_
     let (db, store, magpie) = env("large_files_fetch").await;
     let scratch = Scratch::new("large-files-fetch");
     let film: Vec<u8> = (0..300_000_u32).map(|at| (at % 251) as u8).collect();
-    let sha256 = hex(&Sha256::digest(&film));
+    let sha256 = base16ct::lower::encode_string(&Sha256::digest(&film));
     let fake = Fake::start().await;
     fake.put("files", &sha256, &film);
     let runner_bin = crate::support::sibling_bin("lina-node");
@@ -347,7 +350,7 @@ async fn the_core_refuses_what_is_not_a_large_file_and_records_one_only_once_the
     let (run, claim) = m.take().await;
     let bytes: Vec<u8> = (0..=BIG_SIZE).map(|at| (at % 251) as u8).collect();
     let size = bytes.len() as u64;
-    let sha256 = hex(&Sha256::digest(&bytes));
+    let sha256 = base16ct::lower::encode_string(&Sha256::digest(&bytes));
     let name = "film.mp4";
 
     refused(
@@ -462,7 +465,7 @@ async fn a_desk_file_over_8_mib_goes_to_the_store_and_the_forge_holds_its_pointe
 
     let bytes: Vec<u8> = (0..9 * 1024 * 1024).map(|at| (at % 251) as u8).collect();
     let size = bytes.len() as u64;
-    let sha256 = hex(&Sha256::digest(&bytes));
+    let sha256 = base16ct::lower::encode_string(&Sha256::digest(&bytes));
     let path = "media/talk.mp4";
     let ask = async |repo: &str, size: u64| {
         desk_write(
@@ -568,7 +571,10 @@ async fn a_brain_pointer_is_refused_on_a_runners_download_path() {
     let core = with_store(&db, &magpie, &fake, &[]);
     let m = ScriptedRunner::of(&core, token);
     let (brain, film) = (b"a page of the brain", b"a film");
-    let (brain_hex, film_hex) = (hex(&Sha256::digest(brain)), hex(&Sha256::digest(film)));
+    let (brain_hex, film_hex) = (
+        base16ct::lower::encode_string(&Sha256::digest(brain)),
+        base16ct::lower::encode_string(&Sha256::digest(film)),
+    );
     fake.put("files-brain", &brain_hex, brain);
     fake.put("files", &film_hex, film);
 
@@ -709,7 +715,7 @@ fn init_repo(forge: &Path, name: &str, pointer_bytes: Option<&[u8]>) {
 fn pointer(bytes: &[u8]) -> Vec<u8> {
     format!(
         "lina-large-file 1\nsha256 {}\nsize {}\n",
-        hex(&Sha256::digest(bytes)),
+        base16ct::lower::encode_string(&Sha256::digest(bytes)),
         bytes.len()
     )
     .into_bytes()
@@ -780,7 +786,7 @@ async fn message_naming(db: &Database, uid: &str, bytes: &[u8]) {
     let native = json!({"input": {"client": "web", "parts": [
         {"type": "text"},
         {"type": "file", "name": "film.mp4", "media_type": "video/mp4", "size": bytes.len(),
-         "sha256": hex(&Sha256::digest(bytes))},
+         "sha256": base16ct::lower::encode_string(&Sha256::digest(bytes))},
     ]}});
     let q = "INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts, native) VALUES ($1, 'agent', 'alpha', 'user', 'agent', 'see the film', 'x', now(), $2::text::jsonb)";
     owner
