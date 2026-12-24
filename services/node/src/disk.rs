@@ -96,13 +96,13 @@ impl Lock {
     pub fn hold(self, folder: &Path, by: &str) -> io::Result<Held> {
         let file = self.open(folder)?;
         file.lock()?;
-        Ok(self.held(folder, file, by))
+        Ok(self.held(folder, file, by, |_| {}))
     }
 
     pub fn try_hold(self, folder: &Path, by: &str) -> io::Result<Result<Held, Busy>> {
         let file = self.open(folder)?;
         if crate::try_lock(&file)? {
-            return Ok(Ok(self.held(folder, file, by)));
+            return Ok(Ok(self.held(folder, file, by, |_| {})));
         }
         Ok(Err(Busy {
             lock: match self {
@@ -117,11 +117,12 @@ impl Lock {
         }))
     }
 
-    fn held(self, folder: &Path, file: File, by: &str) -> Held {
+    /// Calls `made` with the new name file before that is locked, so that a test can lock it first.
+    fn held(self, folder: &Path, file: File, by: &str, made: impl FnOnce(&Path)) -> Held {
         let lock = UnlockOnDrop(file);
         // The record is a diagnostic. A full disk must not stop the sweep that would free it.
         let record = self
-            .publish(folder, by)
+            .publish(folder, by, made)
             .inspect_err(|e| eprintln!("lina-node: could not record the lock holder: {e}"))
             .ok();
         Held {
@@ -132,11 +133,17 @@ impl Lock {
 
     /// Each holder locks a new file before renaming it into place, so a locked record always
     /// names a live holder. Release and a crash both leave it unlocked, which `holder` ignores.
-    fn publish(self, folder: &Path, by: &str) -> io::Result<UnlockOnDrop> {
+    fn publish(
+        self,
+        folder: &Path,
+        by: &str,
+        made: impl FnOnce(&Path),
+    ) -> io::Result<UnlockOnDrop> {
         let path = self.record(folder);
         let next = path.with_extension("next");
         present(fs::remove_file(&next))?;
         let file = File::create_new(&next)?;
+        made(&next);
         file.lock()?;
         let mut record = UnlockOnDrop(file);
         write!(record.0, "{by} (pid {})", process::id())?;
@@ -493,6 +500,36 @@ mod tests {
             assert_eq!(busy(), format!("lock contention: the {name} is held by second (pid {})", process::id()));
         }
         assert_eq!(fs::read_to_string(&other).unwrap(), "words of another file", "a record was written where the link leads");
+    }
+
+    #[test]
+    fn a_name_file_locked_by_another_does_not_make_the_holder_wait() {
+        let temp = TempDir::new("lock-holder-waits");
+        let root = temp.path();
+        for (lock, name) in [(Lock::Gate, "disk gate"), (Lock::Downloads, "downloads lock")] {
+            let busy = || lock.try_hold(root, "contender").unwrap().err().unwrap().to_string();
+            let folder = root.to_owned();
+            let file = lock.open(root).unwrap();
+            file.lock().unwrap();
+            let (locked, other) = mpsc::channel();
+            let (taken, held) = mpsc::channel();
+            thread::spawn(move || {
+                // Another open file locks the new name file before its maker can.
+                let made = |next: &Path| {
+                    let other = File::open(next).unwrap();
+                    other.lock_shared().unwrap();
+                    locked.send(other).unwrap();
+                };
+                let _ = taken.send(lock.held(&folder, file, "first", made));
+            });
+            let bound = Duration::from_secs(10);
+            let _other = other.recv_timeout(bound).expect("set-up: no name file was made");
+            let held = held.recv_timeout(bound).expect("the holder waited for the lock on its name file");
+            assert_eq!(busy(), format!("lock contention: the {name} is held by an unrecorded holder"));
+            drop(held);
+            let _held = lock.hold(root, "second").unwrap();
+            assert_eq!(busy(), format!("lock contention: the {name} is held by second (pid {})", process::id()));
+        }
     }
 
     #[test]
