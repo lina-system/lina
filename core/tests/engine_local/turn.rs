@@ -465,8 +465,11 @@ async fn each_host_tool_answers_through_the_boundary() {
     ));
 
     // Send in batches so the combined tool-call script stays under the talk route's body limit.
-    for chunk in calls.chunks(16) {
-        c.post(&awaiting(&Value::Array(chunk.to_vec()))).await;
+    // Each ends with a reply, or the core runs one more turn for the unanswered message and the next batch joins that.
+    for (n, chunk) in calls.chunks(16).enumerate() {
+        let mut frames = chunk.to_vec();
+        frames.push(answer_frame(&format!("done-{n}"), None, "Done."));
+        c.post(&awaiting(&Value::Array(frames))).await;
     }
 
     for tool in &tools {

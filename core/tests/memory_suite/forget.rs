@@ -1245,7 +1245,7 @@ async fn forget_refuses_a_korean_sentence_that_is_no_command() {
     // "Do not remember it" may mean the past or the future, so the core asks (lina#2323).
     let wrong = korean_outcomes(
         "ko_not_kept",
-        false,
+        "asks",
         &[("국화 기억하지 마", &["국화를 심었다."])],
     )
     .await;
