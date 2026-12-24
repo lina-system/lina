@@ -5,6 +5,7 @@ import type { Answer, GoalItem, Item } from "../../../client/src/api/client";
 import { KoreanInput } from "../korean-input";
 import { WORK_ONLY } from "../mode";
 import { chatHolding, itemChoices, itemContext, itemLine, itemWords, ownTitle, storedTitle, type Model } from "../../../client/src/model";
+import { optionAnswer } from "../../../client/src/model/card";
 import { nowMayShow } from "../../../client/src/model/fold";
 import { endable, stopResult } from "../../../client/src/model/items";
 import { plainText } from "../../../client/src/model/plain";
@@ -52,13 +53,13 @@ export function FrameClose() {
 
 const itemHead = (model: Model, item: Item) => itemContext(model.items, item) || item.title;
 
-function AnswerPlace({ answerKey, target, label, choices = [], labelOf = (c) => c, recommended = null, draft = null, onSend, testid }: { answerKey: string; target: { kind: "item" | "card"; id: string }; label: string; choices?: readonly string[]; labelOf?: (c: string) => string; recommended?: string | null; draft?: string | null; onSend?: (a: string) => void; testid: string }) {
+function AnswerPlace({ answerKey, target, label, choices = [], answerFor = (option) => ({ option }), labelOf = (c) => c, recommended = null, draft = null, onSend, testid }: { answerKey: string; target: { kind: "item" | "card"; id: string }; label: string; choices?: readonly string[]; answerFor?: (option: string) => Answer; labelOf?: (c: string) => string; recommended?: string | null; draft?: string | null; onSend?: (a: string) => void; testid: string }) {
   const actions = useActions(), error = actions.error(answerKey), busy = actions.busy(answerKey), [text, setText] = useState(error?.text ?? draft ?? "");
   const send = (answer: string) => {
     const body = answer.trim();
     if (!body || busy) return;
     onSend?.(body);
-    actions.answer(answerKey, target, choices.includes(body) ? { option: body } : { text: body } satisfies Answer);
+    actions.answer(answerKey, target, choices.includes(body) ? answerFor(body) : { text: body });
   };
   return (
     <div class="answer-place" data-testid={testid}>
@@ -88,7 +89,7 @@ function ItemDecision({ item }: { item: Item }) {
   return (
     <>
       <Box testid="decision"><span class="sub">{agentName(model, item.agent)}</span></Box>
-      <AnswerPlace key={key} answerKey={key} target={{ kind: "item", id: item.id }} label={W.answerField} choices={itemChoices(item)} labelOf={labelOf} recommended={item.todo.recommend || null} draft={sent} onSend={setSent} testid="decision-answer" />
+      <AnswerPlace key={key} answerKey={key} target={{ kind: "item", id: item.id }} label={W.answerField} choices={itemChoices(item)} answerFor={(option) => optionAnswer(item, option)} labelOf={labelOf} recommended={item.todo.recommend || null} draft={sent} onSend={setSent} testid="decision-answer" />
     </>
   );
 }
@@ -140,7 +141,7 @@ export function GoalTitle({ item, shown, bar = false }: { item: Item; shown: str
   };
   const leave = () => { if (!field.current || actions.busy(key)) return; if (field.current.text === field.current.from) close(); else void send(false); };
   if (text === null) return <button type="button" class={bar ? "detail-title-edit one-line" : "detail-title-edit"} aria-label={W.renameGoal(shown)} title={bar ? W.renameGoal(shown) : undefined} onClick={open}>{shown}</button>;
-  const input = <KoreanInput label={W.goalTitle} value={text} onValue={(next) => { if (field.current) field.current.text = next; setText(next); }} onEnter={() => void send(true)} onEscape={close} onBlur={bar ? undefined : leave} autoFocus={holdFocus} disabled={actions.busy(key)} inline />;
+  const input = <KoreanInput label={W.goalTitle} value={text} saved={field.current?.from} onValue={(next) => { if (field.current) field.current.text = next; setText(next); }} onEnter={() => void send(true)} onEscape={close} onBlur={bar ? undefined : leave} autoFocus={holdFocus} disabled={actions.busy(key)} inline />;
   if (!bar) return input;
   // The buttons take a press without taking the focus, so a press on `취소` is not first a leave that saves.
   const keepFocus = (event: MouseEvent) => event.preventDefault();
@@ -179,7 +180,7 @@ function TodoBody({ item }: { item: Item }) {
   return (
     <article class="detail" data-testid="screen-item">
       <Header title={title}><DoneHead item={item} /><DueLine item={item} />{WORK_ONLY ? null : <TodoKeeper item={item} />}{parent?.kind === "goal" && !parentTitle && <Link href={href({ name: "goal", id: parent.id })}>{W.agentGoals}</Link>}</Header>
-      {!WORK_ONLY && heldQuestion(item) && <ItemCard id={item.id} selected />}
+      {!WORK_ONLY && heldQuestion(item) && <ItemCard id={item.id} selected reasonShown />}
       {item.kind === "todo" && <PreparedLines item={item} class="prepared" box />}
       {(item.kind === "task" || (item.kind === "todo" && item.task_id)) && <CardResults item={item} />}
       <StoryBoxes id={item.id} />

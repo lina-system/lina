@@ -11,10 +11,10 @@ import { useApp } from "../ui/parts";
 import { href, linkClick } from "../router";
 import { CODE_WORD, FILE_VERSION_WORD, FILE_WORDS, REPORT_WORD, SEP, W } from "../../../client/src/words";
 import { CopyIcon, DownloadIcon, EyeIcon, FileCodeIcon, OpenOutIcon, SourceIcon } from "./desk-icons";
-import { AudioPreview, download, fetchContent, PreviewStatus, readFailure, RetryPreview, useAddress, VideoPreview, type Content } from "./desk-media";
+import { AudioPreview, download, fetchContent, mediaFailure, PreviewStatus, readFailure, RetryPreview, useAddress, VideoPreview, type Content } from "./desk-media";
 import { OfficePreview } from "./desk-office";
 import { PdfPages } from "./desk-pdf";
-import { DeskVersions, fileState } from "./desk-versions";
+import { DeskVersions, FailedLine, failureOf, fileState } from "./desk-versions";
 import { FrameClose, Header } from "./details";
 import { FileContext, useResultSource } from "./file-context";
 import { GoalSourceLinks } from "./goal-sources";
@@ -34,7 +34,7 @@ export function DeskFileScreen(props: FileProps) {
 
 function FileView({ repo, run, path, read, head = true, reload, notice }: FileProps & { reload: (notice?: string) => void; notice: string }) {
   const { store, wide } = useApp(), [file, setFile] = useState<DeskFile | null>(null);
-  const lookup = useFileLookup(repo, path, file), origin = useResultSource(run, path);
+  const { lookup, again, retry } = useFileLookup(repo, path, file), origin = useResultSource(run, path);
   const data = lookup?.kind === "data" ? lookup.data : undefined;
   useEffect(() => {
     let live = true;
@@ -58,7 +58,7 @@ function FileView({ repo, run, path, read, head = true, reload, notice }: FilePr
   const versions = repo ? { repo, path, file, lookup: data, onChanged: reload, download } : null;
   const links = <>
     {data && file?.ok && <FileContext lookup={data} />}
-    {lookup?.kind === "failed" && !lookup.denied && <p class="sub" role="status">{W.readFailed(W.cards)}</p>}
+    {lookup?.kind === "failed" && !lookup.denied && <FailedLine failure={failureOf(lookup)} what={W.cards} busy={again} retry={retry} />}
     {origin && file?.ok && <GoalSourceLinks goal={origin.goal} lookup={origin.lookup} />}
   </>;
   const source = origin && file?.ok && <footer class="file-actions file-foot">
@@ -102,7 +102,7 @@ function ExternalDownload({ url, name, label }: { url: string; name: string; lab
     if (state !== "loading") return;
     const controller = new AbortController();
     const { signal } = controller;
-    void download(url, { signal }).then((response) => response.blob()).then((blob) => {
+    void download(url, (response) => response.blob(), { signal }).then((blob) => {
       if (signal.aborted) return;
       const link = document.createElement("a");
       link.href = URL.createObjectURL(blob);
@@ -152,7 +152,7 @@ function TextPreview({ content, markdown, sheet }: { content: Content; markdown:
   const [read, setRead] = useState<{ text: string } | { state: "loading" | ReturnType<typeof readFailure> }>({ state: "loading" });
   useEffect(() => {
     let live = true;
-    void fetchContent(content).then((r) => r.text()).then(
+    void fetchContent(content, (r) => r.text()).then(
       (text) => live && setRead({ text }),
       (error: unknown) => live && setRead({ state: readFailure(error) }),
     );
@@ -200,6 +200,6 @@ function TextSheet({ text, name, kind, about, content }: Sheet & { text: string;
 }
 
 function ImagePreview({ name, content }: { name: string; content: Content }) {
-  const url = useAddress(content), [failed, setFailed] = useState(false);
-  return failed ? <PreviewStatus state="failed" /> : url ? <img class="desk-image" alt={name} src={url} onError={() => setFailed(true)} /> : null;
+  const url = useAddress(content), [failure, setFailure] = useState<ReturnType<typeof mediaFailure> | null>(null);
+  return failure ? <PreviewStatus state={failure} /> : url ? <img class="desk-image" alt={name} src={url} onError={() => setFailure(mediaFailure(content))} /> : null;
 }

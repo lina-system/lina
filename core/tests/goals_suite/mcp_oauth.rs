@@ -147,7 +147,7 @@ async fn owner_completes_a_remote_sign_in_once() {
     );
     if let Some(port) = browser {
         let origin = core.agents.strip_suffix("/api/lina/agents").unwrap();
-        let response = reqwest::Client::builder()
+        let response = lina_core::http_client::builder()
             .no_proxy()
             .timeout(std::time::Duration::from_secs(90))
             .build()

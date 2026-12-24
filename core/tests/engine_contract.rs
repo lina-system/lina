@@ -237,7 +237,7 @@ impl Served {
         db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
         let core = server::Core::start_with_args(&db, &m, extra);
         let owner = owner_of(&db).await;
-        let http = Http::builder()
+        let http = lina_core::http_client::builder()
             .no_proxy()
             .default_headers(support::client_headers("web"))
             .build()
@@ -728,7 +728,7 @@ async fn three_turns_keep_the_prompt_bytes_and_each_turns_notes_stay_in_its_mess
         assert_eq!(asked["role"], "user");
         let full = text_of(asked);
         let notes = full.strip_suffix(&format!("\n\n{opening}")).unwrap();
-        assert!(notes.starts_with("Today is ") && notes.contains("Model: test-model."));
+        assert!(notes.starts_with("Today is ") && !notes.contains("test-model"));
     }
     for pair in reqs.windows(2) {
         let (earlier, later) = (msgs(&pair[0]), msgs(&pair[1]));
@@ -834,7 +834,9 @@ async fn a_command_that_asks_ends_the_turn_with_one_card_and_runs_once_in_the_tu
     let id = items[0]["id"].as_str().unwrap();
     let u = format!("{}/goals/items/{id}/answer", s.api());
     let body = json!({"option": "approve"});
-    let r = auth(s.http.post(u)).json(&body);
+    let r = auth(s.http.post(u))
+        .header("x-forwarded-for", server::OWNER_ADDRESS)
+        .json(&body);
     assert_eq!(r.send().await.unwrap().status(), 200);
 
     assert!(s.ended(2).await[1].1 == "complete");

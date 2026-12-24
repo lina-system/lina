@@ -1,5 +1,5 @@
 use super::ssrf::{SystemDnsResolver, check_oauth_endpoint, is_public_mcp_url, pinned_client};
-use crate::permissions::{ask::Question, redact};
+use crate::permissions::{ask::Question, floor, redact};
 use crate::quoted::{self, Quoted};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -186,7 +186,7 @@ impl Registration {
                 "Connect {} ({}) via OAuth as {} for {} only. Untrusted. Sign-in required.\nRequested scopes: none specified. The default scopes are unknown.\n{details}",
                 self.route, self.url, self.account, agent
             ),
-            code: Some("mcp_connect"),
+            code: floor::MCP_CONNECT,
             data: Some(json!(self)),
         }
     }

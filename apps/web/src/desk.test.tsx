@@ -276,7 +276,9 @@ test("an external Desk download saves the fetched bytes under the original name"
   const source = new SyntheticSource();
   const url = "https://storage.example.com/objects/abc123?signature=test";
   source.deskFile = async () => ({ ok: true, kind: "large", size: 4, url });
-  const fetchFile = vi.fn(async () => new Response("data"));
+  // A file of several gigabytes fits in a blob, which the browser keeps out of memory, but not in one buffer.
+  const answer = Object.assign(new Response("data"), { arrayBuffer: () => Promise.reject(new TypeError("Failed to fetch")) });
+  const fetchFile = vi.fn(async () => answer);
   vi.stubGlobal("fetch", fetchFile);
   const created = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:desk-download");
   const saved: string[][] = [];
@@ -428,5 +430,20 @@ test("a file whose address cannot be fetched says so as a lost connection only w
   online.mockReturnValue(true);
   const refused = await openApp("#/desk/inbox/notes.txt", { source });
   await refused.findByText(/읽기 실패/);
+  online.mockRestore();
+});
+
+test.each([["notes.txt", "a large text"], ["pic.png", "a picture"], ["take.mp3", "a sound"], ["clip.mp4", "a video"]])("%s, %s that breaks off, is a lost connection only while the device is offline", async (name) => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  source.deskFile = async () => ({ ok: true, kind: "large", size: 4, url: "/large" });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(new ReadableStream({ start: (body) => body.error(new TypeError("network")) }))));
+  const online = vi.spyOn(navigator, "onLine", "get");
+  for (const [on, words] of [[false, /연결 끊김/], [true, /읽기 실패/]] as const) {
+    online.mockReturnValue(on);
+    const app = await openApp(`#/desk/inbox/${name}`, { source }), screen = await app.findByTestId("screen-file");
+    if (name !== "notes.txt") fireEvent.error(await waitFor(() => screen.querySelector("img.desk-image, audio, video")!));
+    await within(screen).findByText(words);
+    app.unmount();
+  }
   online.mockRestore();
 });

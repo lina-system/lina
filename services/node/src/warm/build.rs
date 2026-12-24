@@ -45,9 +45,10 @@ impl Store {
             .map_err(io::Error::other)?
             .with_node(owner::node_id_for_folder(&self.node));
         let store = self.clone();
+        let rt = cfg.resolve_runtime().map_err(io::Error::other)?;
         let image = cfg.image.clone();
         let (dir, owner) = tokio::task::spawn_blocking(move || {
-            store.reserve(&owner, &image, None).map(|d| (d, owner))
+            store.reserve(&owner, &rt, &image, None).map(|d| (d, owner))
         })
         .await
         .map_err(io::Error::other)??;
@@ -61,28 +62,48 @@ impl Store {
             for (_, dir) in CACHES {
                 fs::create_dir_all(output.join("cache").join(dir))?;
             }
-            let clone = command(&dir)
+            let source = Seal::of(&job.source)?;
+            let copy = Seal::at(dir.join("source.partial"))?;
+            let clone = command(&copy)
                 .args(["clone", "--local", "--no-hardlinks", "--no-checkout", "--"])
-                .arg(&job.source)
-                .arg(&work)
+                .arg(fs::canonicalize(source.dir())?)
+                .arg(".")
                 .kill_on_drop(true)
                 .output()
                 .await?;
             if !clone.status.success() {
                 return Err(io::Error::other("local clone failed"));
             }
-            let checkout = command(&work)
-                .args(["checkout", "--detach", &job.base.commit])
+            let commit = &job.base.commit;
+            // `^0` names the commit itself and nothing else.
+            let checkout = command(&copy)
+                .args(["checkout", "--detach", &format!("{commit}^0")])
                 .kill_on_drop(true)
                 .output()
                 .await?;
             if !checkout.status.success() {
                 return Err(io::Error::other("base checkout failed"));
             }
-            let blob = command(&work)
+            if seal::sha(&copy.git_dir(), "HEAD").as_ref() != Some(commit) {
+                return Err(io::Error::other("the checkout is not at the base commit"));
+            }
+            // A checkout leaves out a file whose object is missing and still succeeds.
+            let missing = command(&copy)
+                .args(["ls-files", "--deleted"])
+                .kill_on_drop(true)
+                .output()
+                .await?;
+            if !missing.status.success() {
+                return Err(io::Error::other("listing missing files failed"));
+            }
+            if !missing.stdout.is_empty() {
+                return Err(io::Error::other("a file of the base commit is missing"));
+            }
+            let blob = command(&copy)
                 .args(["show", "HEAD:.lina/warm.json"])
                 .output()
                 .await?;
+            copy.hand_over(&work)?;
             let recipe = Recipe::parse(&blob.stdout)?;
             let key = hash(&serde_json::to_vec(&(
                 &cfg.image,

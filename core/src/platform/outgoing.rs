@@ -1,9 +1,9 @@
-//! Single outgoing notification record (`public.outgoing`), pacing, required purposes, and
-//! do-not-disturb policy (lina#177).
+//! Single outgoing notification record (`public.outgoing`), pacing, required purposes, and the one
+//! notification switch (lina#177).
 
 pub mod classify;
+pub mod clock;
 pub mod dispatch;
-pub mod dnd;
 pub mod pacing;
 
 use std::time::SystemTime;
@@ -18,11 +18,11 @@ use uuid::Uuid;
 use crate::store::{StoreError, Transaction};
 
 pub use classify::{ClassifyInput, can_upgrade, classify, counts_for_badge, interruption_level};
+pub(crate) use dispatch::suppress;
 pub use dispatch::{
-    DISPATCH_TICK, DigestEntry, DispatchBatch, Released, dispatch_due, drop_due_for_reenable,
-    notifications_enabled, released_since,
+    DISPATCH_TICK, DigestEntry, DispatchBatch, Released, dispatch_due, notifications_enabled,
+    released_since,
 };
-pub use dnd::{DndState, DndStatus, DndWriteResult, dnd_allows, read_dnd, write_dnd};
 pub use pacing::{DEFAULT_MAX_DELAY_SECS, DeliverAfterInput, compute_deliver_after};
 
 /// Unique identifier for a row in `public.outgoing`.
@@ -250,8 +250,8 @@ pub enum OutgoingError {
     RiskCoreOnly,
     #[error("outgoing class cannot be downgraded from {from:?} to {to:?}")]
     ClassDowngradeNotAllowed { from: Class, to: Class },
-    #[error("invalid dnd settings: {0}")]
-    InvalidDnd(String),
+    #[error("invalid notification settings: {0}")]
+    InvalidSettings(String),
     #[error("store error: {0}")]
     Store(#[from] StoreError),
 }
@@ -364,13 +364,9 @@ const HAS_ACKNOWLEDGEMENT: &str = "SELECT EXISTS (
 
 const PROMOTE_DUE_TODAY: &str = "UPDATE public.outgoing
     SET class = 'now',
-        state = CASE WHEN state = 'sent' THEN 'pending' ELSE state END,
+        state = CASE WHEN $3 AND seen_at IS NULL THEN 'pending' ELSE state END,
         updated_at = $1
     WHERE resolved_at IS NULL
-      AND (
-          state IN ('pending', 'held')
-          OR (state = 'sent' AND delivery_kind IN ('later_digest', 'dnd_summary'))
-      )
       AND class = 'later'
       AND kind IN ('question', 'approval', 'hand_over')
       AND due_at IS NOT NULL
@@ -397,8 +393,8 @@ const SYNC_FOR_ITEM: &str = "UPDATE public.outgoing
         END,
         state = CASE
             WHEN $10 THEN 'pending'
-            WHEN state = 'sent'
-                 AND delivery_kind IN ('later_digest', 'dnd_summary')
+            WHEN state IN ('sent', 'dropped')
+                 AND seen_at IS NULL
                  AND class = 'later'
                  AND kind IN ('question', 'approval', 'hand_over')
                  AND $7::timestamptz IS NOT NULL
@@ -406,27 +402,59 @@ const SYNC_FOR_ITEM: &str = "UPDATE public.outgoing
             THEN 'pending'
             ELSE state
         END,
+        seen_at = CASE WHEN $10 THEN NULL ELSE seen_at END,
         resolved_at = CASE WHEN $10 THEN NULL ELSE resolved_at END,
         delivery_kind = CASE WHEN $10 THEN 'single' ELSE delivery_kind END,
         delivery_tag = CASE WHEN $10 THEN NULL ELSE delivery_tag END,
         updated_at = $8
     WHERE item_kind = $1
       AND item_id = $2
-      AND (
-          (resolved_at IS NULL AND state IN ('pending', 'held', 'sent'))
-          OR ($10 AND state IN ('dropped', 'sent'))
-      )";
+      AND (resolved_at IS NULL OR $10)";
 
 const SELECT_CLASS: &str = "SELECT class FROM public.outgoing WHERE id = $1";
 const UPDATE_CLASS: &str =
     "UPDATE public.outgoing SET class = $2, updated_at = now() WHERE id = $1";
 
-const DROP_FOR_ITEM: &str = "UPDATE public.outgoing
+const DROP_FOR_ITEMS: &str = "UPDATE public.outgoing
     SET state = CASE WHEN state IN ('pending', 'held') THEN 'dropped' ELSE state END,
-        resolved_at = coalesce(resolved_at, now()),
+        resolved_at = now(),
         updated_at = now()
-    WHERE item_kind = $1 AND item_id = $2
-      AND (state IN ('pending', 'held') OR (state = 'sent' AND resolved_at IS NULL))";
+    WHERE item_kind = $1 AND item_id = ANY($2) AND resolved_at IS NULL
+    RETURNING class, kind";
+
+const REOPEN_FOR_ITEM: &str = "UPDATE public.outgoing
+    SET resolved_at = NULL, seen_at = coalesce(seen_at, now()), updated_at = now()
+    WHERE item_kind = $1 AND item_id = $2 AND resolved_at IS NOT NULL
+      AND kind IN ('question', 'approval', 'hand_over')
+    RETURNING class, kind";
+
+const UNRESOLVED_TODOS: &str = "SELECT DISTINCT item_id FROM public.outgoing
+    WHERE item_kind = 'todo' AND item_id IS NOT NULL AND resolved_at IS NULL";
+
+/// What the person can answer stays open once seen, so the icon counts it until its item is over. Nothing ends any other
+/// row, so seeing it does.
+const SEEN_FOR_ITEMS: &str = "UPDATE public.outgoing
+    SET state = CASE WHEN state IN ('pending', 'held') THEN 'dropped' ELSE state END,
+        seen_at = now(),
+        resolved_at = CASE WHEN kind IN ('question', 'approval', 'hand_over') THEN NULL ELSE now() END,
+        updated_at = now()
+    WHERE item_kind = $1 AND item_id = ANY($2) AND seen_at IS NULL AND resolved_at IS NULL
+    RETURNING CASE WHEN resolved_at IS NULL THEN 'listed' ELSE class END, kind, sent_at IS NOT NULL";
+
+const UNSEEN: &str = "SELECT EXISTS (SELECT FROM public.outgoing
+    WHERE item_kind = $1 AND item_id = ANY($2) AND seen_at IS NULL AND resolved_at IS NULL)";
+
+const OTHERS: &str = "SELECT EXISTS (SELECT FROM public.outgoing
+    WHERE item_kind = $1 AND item_id <> $2 AND resolved_at IS NULL)";
+const END_OTHERS: &str = "UPDATE public.outgoing
+    SET state = CASE WHEN state IN ('pending', 'held') THEN 'dropped' ELSE state END,
+        resolved_at = now(),
+        updated_at = now()
+    WHERE item_kind = $1 AND item_id <> $2 AND resolved_at IS NULL
+    RETURNING class, kind";
+
+const EVENT_COUNTED: &str =
+    "INSERT INTO public.events (source, kind, id) VALUES ('outgoing', 'counted', $1)";
 
 const DROP_BY_ONCE_KEY: &str = "UPDATE public.outgoing
     SET state = 'dropped',
@@ -436,22 +464,20 @@ const DROP_BY_ONCE_KEY: &str = "UPDATE public.outgoing
 
 const DROP_FOR_AGENT_TALK: &str = "UPDATE public.outgoing
     SET state = CASE WHEN state IN ('pending', 'held') THEN 'dropped' ELSE state END,
-        resolved_at = coalesce(resolved_at, now()),
+        resolved_at = now(),
         updated_at = now()
     WHERE agent = $1
       AND (item_kind = 'conversation' OR kind = 'reach_out')
-      AND (state IN ('pending', 'held') OR (state = 'sent' AND resolved_at IS NULL))";
+      AND resolved_at IS NULL";
 
 const MARK_APPROVAL: &str = "UPDATE public.outgoing
     SET kind = 'approval', updated_at = now()
     WHERE item_kind = 'todo' AND item_id = $1 AND state IN ('pending', 'held')";
 
-const OPEN_NOW_BADGE: &str = "SELECT count(*)::bigint
+/// The open `now` rows, each with its to-do if it is about one.
+const OPEN_NOW: &str = "SELECT CASE WHEN item_kind = 'todo' THEN item_id END
     FROM public.outgoing
-    WHERE class = 'now'
-      AND kind <> 'reach_out'
-      AND state IN ('pending', 'sent', 'held')
-      AND resolved_at IS NULL";
+    WHERE class = 'now' AND kind <> 'reach_out' AND resolved_at IS NULL";
 
 /// Records a non-risk outgoing notification inside the caller's transaction.
 ///
@@ -664,12 +690,14 @@ async fn insert_row(
 }
 
 /// Promotes `later` blocking `question`/`approval`/`hand_over` rows whose `due_at` is today or
-/// earlier in `zone` to `now`. Unresolved rows previously sent in a `later_digest` or
-/// `dnd_summary` re-enter `pending` for a single urgent delivery. Strictly upgrade-only.
+/// earlier in `zone` to `now`. With `deliver`, a row a digest already named, or one a silence took back, re-enters
+/// `pending` for a single urgent delivery; without it, or once the person has seen the item, only the class rises.
+/// Strictly upgrade-only.
 pub async fn promote_due_today(
     tx: &Transaction<'_>,
     now: DateTime<Utc>,
     zone: &str,
+    deliver: bool,
 ) -> Result<Vec<OutgoingId>, StoreError> {
     let now_sys = SystemTime::from(now);
     let tz = dispatch::parse_zone(zone);
@@ -683,7 +711,7 @@ pub async fn promote_due_today(
         .1,
     );
     Ok(tx
-        .query(PROMOTE_DUE_TODAY, &[&now_sys, &day_end])
+        .query(PROMOTE_DUE_TODAY, &[&now_sys, &day_end, &deliver])
         .await?
         .iter()
         .map(|row| OutgoingId(row.get(0)))
@@ -770,14 +798,114 @@ pub async fn upgrade_class(
     Ok(true)
 }
 
-/// Marks unsent (`pending` or `held`) outgoing rows for `(item_kind, item_id)` as `dropped`
-/// when the person views, answers, or closes the item.
+/// Ends the open outgoing rows for `(item_kind, item_id)` when the item is answered, withdrawn or closed: an unsent one
+/// is `dropped`, the notice of a sent one is withdrawn, and the icon stops counting it. The caller holds the event lock.
 pub async fn drop_for_item(
     tx: &Transaction<'_>,
     item_kind: &str,
     item_id: &str,
 ) -> Result<u64, StoreError> {
-    Ok(tx.execute(DROP_FOR_ITEM, &[&item_kind, &item_id]).await?)
+    let ended = tx
+        .query(DROP_FOR_ITEMS, &[&item_kind, &[item_id].as_slice()])
+        .await?;
+    recounted(tx, &ended).await
+}
+
+/// The person's answer to `(item_kind, item_id)` was taken back, so it waits again and the icon counts it. They have
+/// seen it, so nothing is sent until it is asked again. The caller holds the event lock.
+pub(crate) async fn reopen_for_item(
+    tx: &Transaction<'_>,
+    item_kind: &str,
+    item_id: &str,
+) -> Result<u64, StoreError> {
+    let open = tx.query(REOPEN_FOR_ITEM, &[&item_kind, &item_id]).await?;
+    recounted(tx, &open).await
+}
+
+/// The to-dos that rows are still open for.
+pub(crate) async fn unresolved_todos(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
+    let rows = tx.query(UNRESOLVED_TODOS, &[]).await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
+/// Ends the rows of to-dos that are over. A store function can close one without [`drop_for_item`], as when a proposal
+/// is withdrawn. The caller holds the event lock.
+pub(crate) async fn end_closed_todos(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let closed = crate::goals::todos_closed(tx, &unresolved_todos(tx).await?).await?;
+    if !closed.is_empty() {
+        tx.execute(DROP_FOR_ITEMS, &[&"todo", &closed]).await?;
+        // Told even when the count stays: the notice of a sent row is still to be withdrawn.
+        event_counted(tx).await?;
+    }
+    Ok(())
+}
+
+/// The person saw items of one kind: nothing about them is sent any more, and what was sent is withdrawn. A question, an
+/// approval or a hand-over still counts on the icon until [`drop_for_item`] ends it; anything else is over.
+pub async fn seen_for_items(
+    tx: &Transaction<'_>,
+    item_kind: &str,
+    item_ids: &[&str],
+) -> Result<u64, StoreError> {
+    // Every read of an item comes here, so the lock waits until there is a row to change. It comes before the row, as in
+    // the dispatcher, so the two never wait for each other.
+    if !tx
+        .query_one(UNSEEN, &[&item_kind, &item_ids])
+        .await?
+        .get::<_, bool>(0)
+    {
+        return Ok(0);
+    }
+    tx.execute(crate::events::LOCK, &[]).await?;
+    let seen = tx.query(SEEN_FOR_ITEMS, &[&item_kind, &item_ids]).await?;
+    // Told even when the count stays: the notice of a sent row is still to be withdrawn or updated.
+    if seen.iter().any(|row| counted(row) || row.get(2)) {
+        event_counted(tx).await?;
+    }
+    Ok(seen.len() as u64)
+}
+
+/// Ends the open rows of `item_kind` about any item but `current`, for an alert that no screen opens and that is true
+/// only for its own time.
+pub async fn end_others(
+    tx: &Transaction<'_>,
+    item_kind: &str,
+    current: &str,
+) -> Result<u64, StoreError> {
+    if !tx
+        .query_one(OTHERS, &[&item_kind, &current])
+        .await?
+        .get::<_, bool>(0)
+    {
+        return Ok(0);
+    }
+    tx.execute(crate::events::LOCK, &[]).await?;
+    let ended = tx.query(END_OTHERS, &[&item_kind, &current]).await?;
+    recounted(tx, &ended).await
+}
+
+/// The number of `rows` (class, kind) an update changed, after telling the clients when that changed the icon's count.
+async fn recounted(tx: &Transaction<'_>, rows: &[Row]) -> Result<u64, StoreError> {
+    if rows.iter().any(counted) {
+        event_counted(tx).await?;
+    }
+    Ok(rows.len() as u64)
+}
+
+/// Whether a row (class, kind) is one the icon counts.
+pub(crate) fn counted(row: &Row) -> bool {
+    match (Class::parse(row.get(0)), Kind::parse(row.get(1))) {
+        (Some(class), Some(kind)) => counts_for_badge(kind, class),
+        _ => false,
+    }
+}
+
+/// Tells the clients that the number of open `now` items changed, and the push sender that a sent row is seen or over,
+/// where nothing else does. The caller holds the event lock.
+pub(crate) async fn event_counted(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let count = open_now_badge_count(tx).await?;
+    tx.execute(EVENT_COUNTED, &[&count.to_string()]).await?;
+    Ok(())
 }
 
 /// Drops pending or held outgoing rows matching the exact `once_key` without touching other rows
@@ -806,19 +934,22 @@ pub async fn read_notifications_enabled(tx: &Transaction<'_>) -> Result<bool, St
         .is_none_or(|r| notifications_enabled(&r.settings)))
 }
 
-/// Persists `notifications.enabled` in `public.settings` using the caller's clock `now`.
-/// When turning notifications back on, drops already-due pending/held rows (except future-gated
-/// follow-ups) so re-enabling never replays missed alerts or emits a catch-up digest.
+/// Turns notifications on or off for every delivery and class, and returns whether that changed anything. Nothing from
+/// before the change is sent after it, in either direction. The app, the API and core tools all write this one value.
 pub async fn write_notifications_enabled(
     tx: &Transaction<'_>,
     enabled: bool,
     by: &Value,
     now: DateTime<Utc>,
 ) -> Result<bool, OutgoingError> {
+    // Read under the lock settings_write takes, so two writers do not meet.
+    tx.execute(crate::events::LOCK, &[]).await?;
     let current = crate::settings::settings_revision(tx, None)
         .await?
         .expect("the newest revision always exists: no row is r0");
-    let was_enabled = notifications_enabled(&current.settings);
+    if notifications_enabled(&current.settings) == enabled {
+        return Ok(false);
+    }
     let patch = json!({ "notifications": { "enabled": enabled } });
     let person = crate::goals::person(tx).await?;
     let areas = crate::world::responsibilities::list_areas(tx).await?;
@@ -833,11 +964,10 @@ pub async fn write_notifications_enabled(
     )
     .await?
     {
-        crate::settings::SettingsWrite::Written { changes, .. } => {
-            if enabled && !was_enabled {
-                drop_due_for_reenable(tx, now).await?;
-            }
-            Ok(!changes.is_empty() || was_enabled != enabled)
+        crate::settings::SettingsWrite::Written { .. } => {
+            let zone = crate::goals::drive::person_zone_in_tx(tx).await?;
+            suppress(tx, now, &zone).await?;
+            Ok(true)
         }
         crate::settings::SettingsWrite::Invalid(faults) => {
             let msg = faults
@@ -845,20 +975,26 @@ pub async fn write_notifications_enabled(
                 .map(|(p, f)| if p.is_empty() { f } else { format!("{p}: {f}") })
                 .collect::<Vec<_>>()
                 .join("; ");
-            Err(OutgoingError::InvalidDnd(msg))
+            Err(OutgoingError::InvalidSettings(msg))
         }
-        crate::settings::SettingsWrite::Stale { .. } => {
-            tx.execute(crate::events::LOCK, &[]).await?;
-            Err(OutgoingError::InvalidDnd(
-                "concurrent settings update; retry".to_owned(),
-            ))
-        }
+        // The ETag also covers the person's names, which another writer can change without this lock.
+        crate::settings::SettingsWrite::Stale { .. } => Err(OutgoingError::InvalidSettings(
+            "concurrent settings update; retry".to_owned(),
+        )),
     }
 }
 
-/// Count of open `now` items excluding `reach_out` (used for the iPhone web app badge).
+/// Count of open `now` items for the iPhone web app badge ([`counts_for_badge`]). A to-do its agent still holds back is
+/// not in the person's list, so it is not counted before it is shown.
 pub async fn open_now_badge_count(tx: &Transaction<'_>) -> Result<i64, StoreError> {
-    Ok(tx.query_one(OPEN_NOW_BADGE, &[]).await?.get(0))
+    let rows = tx.query(OPEN_NOW, &[]).await?;
+    let todos: Vec<Option<&str>> = rows.iter().map(|row| row.get(0)).collect();
+    let named: Vec<&str> = todos.iter().flatten().copied().collect();
+    let hidden = crate::goals::todos_hidden(tx, &named).await?;
+    let shown = todos
+        .iter()
+        .filter(|todo| todo.is_none_or(|id| !hidden.contains(id)));
+    Ok(i64::try_from(shown.count()).expect("a count of rows fits"))
 }
 
 pub(crate) fn row_from_pg(row: &Row) -> OutgoingRow {
@@ -899,9 +1035,9 @@ pub(crate) fn row_from_pg(row: &Row) -> OutgoingRow {
         title: row.get(8),
         body: row.get(9),
         attention,
-        due_at_rfc3339: due_at.map(dnd::format_rfc3339),
-        deliver_after_rfc3339: deliver_after.map(dnd::format_rfc3339),
-        sent_at_rfc3339: sent_at.map(dnd::format_rfc3339_micros),
+        due_at_rfc3339: due_at.map(clock::format_rfc3339),
+        deliver_after_rfc3339: deliver_after.map(clock::format_rfc3339),
+        sent_at_rfc3339: sent_at.map(clock::format_rfc3339_micros),
         once_key: row.get(14),
         delivery_kind,
         delivery_tag,

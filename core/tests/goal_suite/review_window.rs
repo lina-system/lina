@@ -914,6 +914,7 @@ async fn cleanup_failure_is_recorded_separately_from_verification_outcome() {
 
     // Report cleanup failure through the real node /poll endpoint.
     let poll_body = json!({
+        "build": lina_core::VERSION,
         "tools": ["claude"],
         "free_gpus": [],
         "room": 0,
@@ -993,7 +994,17 @@ async fn cleanup_failure_is_recorded_separately_from_verification_outcome() {
     assert_eq!(goal_item["goal"]["tasks_verified"], json!(1));
     assert_ne!(goal_item["goal"]["flag"], json!("check_left"));
 
-    // Later clean reclaim clears cleanup_error without touching verification.
+    // Three wakes that change nothing leave the goal stuck.
+    shared(&s, async |tx| {
+        for _ in 0..3 {
+            assert!(goals::goal_wake(tx, goal).await?);
+        }
+        Ok(())
+    })
+    .await;
+    assert_eq!(stand(&s, goal).await.reading, Reading::Stuck);
+
+    // Later clean reclaim clears cleanup_error without touching verification. It is no progress on the goal either.
     assert!(
         shared(&s, async |tx| {
             goals::run_cleanup_at(
@@ -1013,6 +1024,24 @@ async fn cleanup_failure_is_recorded_separately_from_verification_outcome() {
     assert_eq!(after["verification_outcome"], json!("proven"));
     assert_eq!(after["cleanup_outcome"], json!("ok"));
     assert!(after["cleanup_error"].is_null());
+    assert_eq!(stand(&s, goal).await.reading, Reading::Stuck);
+
+    // A new failure is something the goal can act on, so it is due another wake.
+    assert!(
+        shared(&s, async |tx| {
+            goals::run_cleanup_at(
+                tx,
+                machine,
+                cl.run,
+                cl.claim_generation,
+                CleanupOutcome::Failed("volume still mounted"),
+                t0 + Duration::from_secs(50),
+            )
+            .await
+        })
+        .await
+    );
+    assert_eq!(stand(&s, goal).await.reading, Reading::Running);
 }
 
 #[tokio::test]

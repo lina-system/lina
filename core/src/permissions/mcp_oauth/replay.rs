@@ -275,7 +275,7 @@ mod tests {
         request.extend_from_slice(br#""}}"#);
         let retry = Replay::receive(Body::from(request), &budget).await.unwrap();
         assert_eq!(retry.request_id_from_first_block(), 17);
-        let uploading = retry.attach(reqwest::Client::new().post("http://127.0.0.1/"));
+        let uploading = retry.attach(crate::http_client::new().post("http://127.0.0.1/"));
         drop(retry);
         assert_eq!(budget.requests.available_permits(), ACTIVE_REQUESTS - 1);
         drop(uploading);

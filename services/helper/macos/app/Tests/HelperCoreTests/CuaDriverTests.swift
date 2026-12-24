@@ -153,6 +153,17 @@ final class CuaDriverTests: XCTestCase {
         XCTAssertEqual(f.launches.count, 2)
     }
 
+    func testStatusNamesTheRestartLimitInForce() throws {
+        let f = fixture(); f.operate(); _ = f.supervisor.checkPolicy()
+        XCTAssertEqual(f.supervisor.status()["blocked_reason"], .null)
+        f.dead.insert(f.nextPID); f.supervisor.poll()
+        XCTAssertEqual(f.supervisor.status()["blocked_reason"], .string("restart_backoff"))
+        f.signatureOK = false; f.now += 1; f.supervisor.poll()
+        XCTAssertEqual(f.supervisor.status()["blocked_reason"], .string("restart_required"))
+        f.signatureOK = true; try f.supervisor.restart()
+        XCTAssertEqual(f.supervisor.status()["blocked_reason"], .null)
+    }
+
     func testPermissionsSignatureFailureAlsoLatches() {
         let f = fixture(); f.permissionsSignatureOK = false; f.operate(); _ = f.supervisor.checkPolicy()
         XCTAssertEqual(f.supervisor.status()["running"], .bool(false))

@@ -10,10 +10,7 @@ const goalTalk = (() => {
       sessionStorage.setItem(sessionKey, JSON.stringify(records))
     } catch {}
   }
-  const positions = new Map()
-  const rememberPosition = (id, el) => positions.set(id, el.scrollTop)
-  const restore = (id, el) =>
-    (el.scrollTop = positions.get(id) ?? (records[id].log.length ? el.scrollHeight : 0))
+  const hasNew = (id) => records[id].log.length > 0
   const initial = (g) => {
     const [time, question, reply, time2, question2, reply2] = historySamples[g.id]
     return `<div class="date">12월 15일</div>${bubble(g, question)}${bubble(g, reply, time)}${bubble(g, question2)}${bubble(g, reply2, time2)}`
@@ -47,7 +44,7 @@ const goalTalk = (() => {
     const g = goals[id],
       rec = records[id],
       destination = g.title + '에 메시지'
-    return `<section class="workspace gt-view"><header class="gt-header">${btn('back', icon('back'), 'square', '뒤로')}<div class="gt-title"><h1>${g.title}</h1><small>${goalStatus(g)}</small></div>${btn('talk:' + g.a, portrait(g.a) + '<span class="keeper-name">' + names[g.a] + '</span>', 'gt-general', names[g.a] + ' 일반 대화')}</header><main><div class="page chat gt-log">${initial(g)}${progress(g)}<div class="gt-new" aria-live="polite">${rec.log.map((m) => bubble(g, m.body, m.time)).join('')}</div></div></main><div class="dock"><form class="composer glass" id="goal-send"><div class="chips">${replyChip('goal:' + id)}</div><div class="gt-target"><span>보낼 곳</span><b>${g.title}</b></div><div class="field"><textarea name="goalText" rows="1" aria-label="${destination}" placeholder="${destination}" required>${esc(rec.draft)}</textarea><button class="primary send" aria-label="${g.title}에 보내기">${icon('send')}</button></div></form></div></section>`
+    return `<section class="workspace gt-view"><header class="gt-header">${btn('back', icon('back'), 'square', '뒤로')}<div class="gt-title"><h1>${g.title}</h1><small>${goalStatus(g)}</small></div>${btn('talk:' + g.a, portrait(g.a) + '<span class="keeper-name">' + names[g.a] + '</span>', 'gt-general', names[g.a] + ' 일반 대화')}</header>${coreNotice}<main><div class="page chat gt-log">${initial(g)}${progress(g)}<div class="gt-new" aria-live="polite">${rec.log.map((m) => bubble(g, m.body, m.time)).join('')}</div></div></main><div class="dock"><form class="composer glass" id="goal-send"><div class="chips">${replyChip('goal:' + id)}</div><div class="gt-target"><span>보낼 곳</span><b>${g.title}</b></div><div class="field"><textarea name="goalText" rows="1" aria-label="${destination}" placeholder="${destination}" required>${esc(rec.draft)}</textarea><button class="primary send" aria-label="${g.title}에 보내기">${icon('send')}</button></div></form></div></section>`
   }
   document.addEventListener('input', (e) => {
     if (e.target.name === 'goalText' && current.page === 'goal') {
@@ -82,7 +79,7 @@ const goalTalk = (() => {
             : `「${g.title}」에 남겨 뒀어요. ${g.steps[g.done]} 단계에서 함께 볼게요.`
     const additions = [{ body }, { body: answer, time }]
     records[g.id].log.push(...additions)
-    positions.delete(g.id)
+    readingPlace.drop('goal:' + g.id)
     saveMessages()
     return additions
   }
@@ -100,8 +97,7 @@ const goalTalk = (() => {
     input.focus({ preventScroll: true })
     const main = host.querySelector('main')
     main.scrollTop = main.scrollHeight
-    rememberPosition(g.id, main)
   }
 
-  return { conversation, post, append, rememberPosition, restore }
+  return { conversation, post, append, hasNew }
 })()

@@ -7,13 +7,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::permissions::floor::Code;
 use crate::permissions::redact;
 
 pub enum Question {
     Approval {
         target: String,
         summary: String,
-        code: Option<&'static str>,
+        code: Code,
         data: Option<Value>,
     },
     Clarify {
@@ -112,7 +113,7 @@ impl Question {
                 recommend: None,
                 judgement: true,
                 target: Some(redact::card(target, &[])),
-                code: *code,
+                code: Some(code.as_str()),
                 data: data.clone(),
                 secret: None,
                 act: None,

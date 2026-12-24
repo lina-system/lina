@@ -18,6 +18,8 @@ export type Route =
 
 const LISTS: readonly ListName[] = ["threads", "settings", "talks", "todos", "desk", "nodes"];
 const RETIRED_LISTS: Readonly<Record<string, Route>> = { home: { name: "todos" }, running: { name: "todos" }, inbox: { name: "todos" }, today: { name: "todos" }, due: { name: "todos" }, goals: { name: "todos" }, done: { name: "todos" }, status: { name: "settings" } };
+// The pages that chose a model are gone: the service side fixes the models.
+const isModelPage = ([kind, , field]: readonly string[]) => kind === "models" || kind === "fallback" || (kind === "runner" && (field === "model" || field === "fallback"));
 const PATHS: Record<string, Route["name"]> = { agents: "talk", goals: "goal", items: "item", cards: "item", group: "item", talk: "talk" };
 const SEGMENT: Record<string, string> = { goal: "goals", item: "items", talk: "talk" };
 const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["feed", "article", "scenarios", "scenario", "threads", "thread", "talks", "talk", "settings", "setting", "report", "desk", "file", "view", "nodes"]);
@@ -27,6 +29,13 @@ export type Tab = "talk" | "work" | "status";
 export const tabOf = (route: Route): Tab => (route.name === "talks" || route.name === "talk" ? "talk" : route.name === "settings" || route.name === "setting" || route.name === "nodes" ? "status" : "work");
 const versionOf = (q: URLSearchParams) => { const v = q.get("v"); return v && /^[1-9]\d*$/.test(v) ? { version: Number(v) } : {}; };
 const segs = (...parts: string[]) => parts.map(encodeURIComponent).join("/");
+
+/** The name of a node or a coding tool may hold a slash, so all that follows `device/` or `runner/` is the name, but for a tool's own `effort` page. */
+export function pageParts(page: string): string[] {
+  const [, kind, name] = /^(device|runner)\/(.+)$/.exec(page) ?? [], effort = "/effort";
+  if (!kind) return page.split("/");
+  return kind === "runner" && name.endsWith(effort) ? [kind, name.slice(0, -effort.length), "effort"] : [kind, name];
+}
 
 export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
   const root: Route = { name: workOnly ? "todos" : "talks" };
@@ -49,6 +58,7 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
   else if (parts.length >= 2 && parts[0] === "talk") route = talkRoute(parts[1], parts.slice(2), q);
   else if (parts.length === 1 && (LISTS as readonly string[]).includes(parts[0]) && parts[0] !== "talks") route = { name: parts[0] as ListName };
   else if (parts.length === 3 && parts[0] === "threads") route = { name: "thread", agent: parts[1], id: parts[2] };
+  else if (parts[0] === "settings" && isModelPage(parts.slice(1))) route = { name: "settings" };
   else if (parts[0] === "settings") route = { name: "setting", page: parts.slice(1).join("/") };
   else if (parts[0] === "desk" && parts.length >= 3) route = { name: "file", repo: parts[1], path: parts.slice(2).join("/") };
   else if (parts[0] === "runs" && parts.length >= 3) route = { name: "result", run: parts[1], path: parts.slice(2).join("/") };
@@ -96,8 +106,7 @@ export function href(route: Route): string {
     case "scenario": return `#/scenarios/${encodeURIComponent(route.id)}`;
     case "home": return "#/";
     case "thread": return `#/threads/${segs(route.agent, route.id)}`;
-    // A node's name is one segment even when it holds slashes, so `node/` stays `node/`.
-    case "setting": return route.page === "me" ? "#/me" : route.page.startsWith("device/") ? `#/settings/device/${encodeURIComponent(route.page.slice("device/".length))}` : `#/settings/${segs(...route.page.split("/"))}`;
+    case "setting": return route.page === "me" ? "#/me" : `#/settings/${segs(...pageParts(route.page))}`;
     case "talk": { const side = route.side ? sidePath(route.side) : { path: "", query: {} }, query = new URLSearchParams({ ...side.query, ...(route.card ? { card: route.card } : {}), ...(route.message ? { session: route.message.session, message: route.message.id } : {}) }).toString(); return `#/talk/${encodeURIComponent(route.id)}${side.path}${query ? `?${query}` : ""}`; }
     case "file": return `#/desk/${segs(route.repo, ...route.path.split("/"))}`;
     case "result": return `#/runs/${segs(route.run, ...route.path.split("/"))}`;
@@ -192,10 +201,16 @@ export function forgetPaths() {
   paths = {}; recent = {}; positions.clear();
   writeJson("session", sessionKey, null);
 }
+/** An address of Settings as it reads today, so that no entry Back returns to keeps one of a removed page. */
+function living(hash: string) {
+  if (parse(hash).name !== "settings") return hash;
+  const page = pageOf(hash);
+  return page ? `#/settings?page=${page}` : "#/settings";
+}
 function externalAddress(hash: string) {
   if (WORK_ONLY && isHiddenInWork(parse(hash, false).name)) return "#/";
   const route = parse(hash);
-  return (route.name === "feed" || (route.name === "todos" && hash.startsWith("#/talk?"))) && !pageOf(hash) ? href(route) : hash;
+  return (route.name === "feed" || (route.name === "todos" && hash.startsWith("#/talk?"))) && !pageOf(hash) ? href(route) : living(hash);
 }
 function startSession() {
   shownDepth = history.state?.i ?? 0;
@@ -203,7 +218,9 @@ function startSession() {
   const hash = currentHash(), route = parse(hash);
   const saved = readJson<{ active: Destination; paths: Paths } | null>("session", sessionKey, null);
   if (saved && Number.isInteger(history.state?.i) && saved.paths?.[saved.active]?.at(-1) === hash) {
-    active = saved.active; paths = saved.paths;
+    active = saved.active;
+    paths = Object.fromEntries(Object.entries(saved.paths).map(([tab, stack]) => [tab, stack.map(living)]));
+    if (living(hash) !== hash) history.replaceState(history.state, "", living(hash));
     return;
   }
   const target = externalAddress(hash);
@@ -287,12 +304,12 @@ function popped() {
     commit({ tab: root ? "home" : active, stack: root ? [roots.home] : path.slice(0, -delta), direction }, depth);
   } else if (hash !== path.at(-1)) {
     const tab = tabRoot(parse(hash)) ? tabFor(parse(hash)) : active;
-    commit({ tab, stack: tab !== active ? [hash] : nextPath(path, hash), direction: "none" }, depth);
+    commit({ tab, stack: tab !== active ? [living(hash)] : nextPath(path, living(hash)), direction: "none" }, depth);
   }
 }
 export function navigate(to: Route | string, options: { replace?: boolean; direction?: Direction; again?: boolean; pick?: Destination } = {}): void {
   const path = currentPath(), tab = options.pick ?? active;
-  let hash = typeof to === "string" ? to : href(to);
+  let hash = typeof to === "string" ? living(to) : href(to);
   if (hash === currentHash() && (!options.replace || options.again)) {
     if (options.again) opensAgain += 1;
     if (options.again || (typeof to !== "string" && to.name === "talk" && to.message)) for (const listener of listeners) listener("none");

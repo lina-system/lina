@@ -614,6 +614,17 @@ async fn artifact(State(app): AppState, Path((run, name)): Path<(Uuid, String)>)
     .map_err(Refusal::store)?
     .map_err(|unread| match unread {
         Unread::Missing => unknown_artifact(),
+        Unread::Changed => {
+            eprintln!(
+                "lina-core: run {}: the stored file {name:?} does not match its hash",
+                run.0
+            );
+            Refusal::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "changed_artifact",
+                "the stored file is not the one the run uploaded",
+            )
+        }
         Unread::Forge(error) => forge_error(
             "reading a file from the forge",
             "the forge that holds the file cannot be read",
@@ -623,7 +634,7 @@ async fn artifact(State(app): AppState, Path((run, name)): Path<(Uuid, String)>)
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
 }
 
-pub(super) async fn committing(app: Arc<App>, mut sync: Option<OutsideSync>) {
+pub(super) async fn committing(app: Arc<App>) {
     let forge = app
         .services
         .forge
@@ -638,9 +649,22 @@ pub(super) async fn committing(app: Arc<App>, mut sync: Option<OutsideSync>) {
         interval.tick().await;
         forge::drive(&app.services.store, &app.services.home, forge).await;
         forge::pulls::drive(&app.services.store, forge, &mut pulls_failed).await;
-        if let Some(sync) = &mut sync {
-            sync.drive(forge).await;
-        }
+    }
+}
+
+/// Apart from the commit pass, so an outside host that is slow to answer holds up no commit and no merge.
+pub(super) async fn copying(app: Arc<App>, mut sync: OutsideSync) {
+    let forge = app
+        .services
+        .forge
+        .as_deref()
+        .expect("the core copies only a forge");
+    let mut interval = tokio::time::interval(TICK);
+    loop {
+        interval.tick().await;
+        sync.drive(&app.services.store, forge).await;
+        // A pass can take many ticks. The next one waits a whole tick after it all the same.
+        interval.reset();
     }
 }
 

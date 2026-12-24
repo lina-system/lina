@@ -20,18 +20,32 @@ use super::{
 mod agent_skill;
 #[path = "turn/approval_check.rs"]
 mod approval_check;
+#[path = "turn/feed.rs"]
+mod feed;
 #[path = "turn/figure_checks.rs"]
 mod figure_checks;
+#[path = "turn/forgotten_reads.rs"]
+mod forgotten_reads;
+#[path = "turn/kept_approval.rs"]
+mod kept_approval;
 #[path = "turn/learned_findings.rs"]
 mod learned_findings;
+#[path = "turn/line_chain.rs"]
+mod line_chain;
 #[path = "turn/node_undo.rs"]
 mod node_undo;
 #[path = "notebook.rs"]
 mod notebook;
+#[path = "turn/open_budget.rs"]
+mod open_budget;
+#[path = "remember.rs"]
+mod remember;
 #[path = "turn/source_dates.rs"]
 mod source_dates;
 #[path = "turn/unkept.rs"]
 mod unkept;
+#[path = "turn/verdicts.rs"]
+mod verdicts;
 
 const CARD: &str = "This call did not run: it needs the person's yes.";
 const MISSING: &str = "does not exist";
@@ -410,6 +424,9 @@ fn arguments(tool: &str) -> Value {
         }
         "day_start" => json!({"hour": 6}),
         "expand" => json!({"ref": "sum:999999999"}),
+        "feed_propose" => {
+            json!({"page": "https://example.com/none", "passage": "Doors open at noon.", "title": "Doors", "event": "Doors", "change": "announced", "summary": "Doors open.", "reason": "It is near."})
+        }
         "forget" => json!({"refs": ["line:1"]}),
         "goal_open" => {
             json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries", "expected": "Old entries removed.", "how": "organize"})
@@ -420,7 +437,9 @@ fn arguments(tool: &str) -> Value {
             json!({"action": "connect", "url": "https://example.invalid/mcp", "route": "sample", "account": "default"})
         }
         "notebook" => json!({"action": "search", "query": "notes"}),
+        "notifications_set" => json!({"enabled": true}),
         "open" => json!({"ref": "no-such-ref"}),
+        "recorded_failure" => json!({}),
         "remember" => json!({"text": "The person likes short notes."}),
         "request_parts" => json!({"action": "list"}),
         "rule" => json!({"action": "list"}),
@@ -461,8 +480,11 @@ async fn each_host_tool_answers_through_the_boundary() {
     ));
 
     // Send in batches so the combined tool-call script stays under the talk route's body limit.
-    for chunk in calls.chunks(16) {
-        c.post(&awaiting(&Value::Array(chunk.to_vec()))).await;
+    // Each ends with a reply: the core runs a turn of its own after a message without one, and the next batch would join it.
+    for (n, chunk) in calls.chunks(16).enumerate() {
+        let mut frames = chunk.to_vec();
+        frames.push(answer_frame(&format!("done-{n}"), None, "Done."));
+        c.post(&awaiting(&Value::Array(frames))).await;
     }
 
     for tool in &tools {
@@ -566,7 +588,7 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
         api(&c.core),
         todos[0]["id"].as_str().unwrap()
     );
-    let (status, _) = exchange(client().post(url).json(&json!({"option": "approve"}))).await;
+    let (status, _) = exchange(approve(&url)).await;
     assert_eq!(status, 200);
     let t = c.settled(2).await;
     let answered: i64 = c
@@ -592,6 +614,49 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
     assert_card(&c.stand_in, "c-4");
 }
 
+/// The owner's device approves the card at `url`.
+fn approve(url: &str) -> reqwest::RequestBuilder {
+    client()
+        .post(url)
+        .header("x-forwarded-for", crate::server::OWNER_ADDRESS)
+        .json(&json!({"option": "approve"}))
+}
+
+#[tokio::test]
+async fn a_core_without_an_owner_device_takes_no_answer_to_an_approval() {
+    let c = TurnCtx::with_server("approval_no_owner", &[], |_| {
+        crate::server::NO_OWNER
+            .iter()
+            .map(|arg| (*arg).to_owned())
+            .collect()
+    })
+    .await;
+    c.post(&awaiting(&json!([command(
+        "original",
+        "chmod 777 example"
+    )])))
+    .await;
+    let cards = c.on_person().await;
+    let id = cards[0]["id"].as_str().unwrap();
+    let url = format!("{}/goals/items/{id}/answer", api(&c.core));
+    let token_only = |choice: &str| client().post(&url).json(&json!({"option": choice}));
+    for request in [token_only("approve"), token_only("reject"), approve(&url)] {
+        let (status, body) = exchange(request).await;
+        assert_eq!(
+            (status, body["error"]["code"].as_str()),
+            (403, Some("not_owner_device")),
+            "{body}"
+        );
+    }
+    assert_eq!(c.on_person().await[0]["id"], id);
+    assert_eq!(
+        c.scalar::<i64>("SELECT count(*) FROM permissions.call_grants", &[])
+            .await,
+        0
+    );
+    assert_eq!(c.turns().await.len(), 1);
+}
+
 #[tokio::test]
 async fn a_stale_approval_view_cannot_issue_a_grant() {
     let c = TurnCtx::new("stale_approval").await;
@@ -607,7 +672,7 @@ async fn a_stale_approval_view_cannot_issue_a_grant() {
         &[&Uuid::parse_str(id).unwrap()],
     ).await.unwrap();
     let url = format!("{}/goals/items/{id}/answer", api(&c.core));
-    let (status, _) = exchange(client().post(url).json(&json!({"option":"approve"}))).await;
+    let (status, _) = exchange(approve(&url)).await;
     assert_eq!(status, 409);
     assert_eq!(
         c.scalar::<i64>("SELECT count(*) FROM permissions.call_grants", &[])
@@ -633,7 +698,7 @@ async fn an_approval_survives_failed_writes_and_lets_only_one_racing_call_throug
         api(&c.core),
         card["id"].as_str().unwrap()
     );
-    let approve = || exchange(client().post(&url).json(&json!({"option": "approve"})));
+    let approve = || exchange(approve(&url));
     c.owner
         .batch_execute(
             "ALTER TABLE permissions.call_grants ADD CONSTRAINT fail_answer CHECK (false)",
@@ -740,6 +805,73 @@ async fn a_stop_ends_the_turn_on_the_engine_as_interrupted() {
     c.assert_stopped_after("stoppable", Duration::ZERO).await;
     assert!(!c.of("stop").is_empty(), "the engine was told to stop");
     assert!(c.of("hold").is_empty(), "a person's stop holds nothing");
+}
+
+#[tokio::test]
+async fn a_stop_while_a_held_engine_waits_for_an_answer_ends_the_turn() {
+    const TEXT: &str = "The person prefers green tea.";
+    let c = TurnCtx::new("stop_held").await;
+    // `remember` waits inside its insert until the test lets it go.
+    c.owner
+        .batch_execute(
+            "CREATE FUNCTION talk.hold_answer() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 PERFORM pg_advisory_xact_lock(65302);
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER hold_answer BEFORE INSERT ON memory.lines
+                 FOR EACH ROW EXECUTE FUNCTION talk.hold_answer();
+             SELECT pg_advisory_lock(65302);",
+        )
+        .await
+        .unwrap();
+    c.stand_in.next(&[
+        line_frame(json!({"type": "message", "id": "a1", "message": {"role": "assistant", "timestamp": 1, "stopReason": "toolUse", "content": [
+            {"type": "toolCall", "id": "slow", "name": "remember", "arguments": {"text": TEXT}},
+            {"type": "toolCall", "id": "after", "name": "work_list", "arguments": {}},
+        ]}})),
+        tool_call("slow", "remember", json!({"text": TEXT})),
+        json!({"type": "held"}),
+        tool_call("after", "work_list", json!({})),
+    ]);
+    let talking = c.post(TEXT);
+    tokio::pin!(talking);
+    // The core reads the engine's frames in order, so an answer to the later call means it has read `held`.
+    wait_talking(
+        &mut talking,
+        || c.of("tool_result").iter().any(|r| r["id"] == "after"),
+        "the core never answered the call after the hold",
+    )
+    .await;
+    assert!(
+        !c.of("tool_result").iter().any(|r| r["id"] == "slow"),
+        "the slow call is still open when the stop comes"
+    );
+    let stopped = client()
+        .post(format!("{}/alpha/talk/stop", c.core.agents))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stopped.status(), 204);
+    wait_talking(
+        &mut talking,
+        || !c.of("stop").is_empty(),
+        "the engine was never told to stop",
+    )
+    .await;
+    c.owner
+        .batch_execute("SELECT pg_advisory_unlock(65302)")
+        .await
+        .unwrap();
+
+    let stream = talking.await;
+    let ev = events(&stream);
+    assert_eq!(ev[ev.len() - 2..], ["run.cancelled", "done"], "{ev:?}");
+    assert_eq!(c.settled(1).await[0].1, "interrupted");
+
+    let next = c.post(&replying("s2")).await;
+    assert!(events(&next).contains(&"run.completed"), "{next:?}");
 }
 
 #[tokio::test]
@@ -1061,7 +1193,7 @@ async fn the_opening_say_carries_the_turns_notes_and_the_prompt_stays_the_stored
         .as_str()
         .expect("the opening say has notes");
     assert!(
-        first.starts_with("Today is ") && first.contains("\nModel: test-model. Reasoning effort: "),
+        first.starts_with("Today is ") && !first.contains("test-model"),
         "{first}"
     );
     assert!(
@@ -1830,4 +1962,36 @@ async fn approval_ref_must_match_the_current_registered_answer() {
         .await,
         1
     );
+}
+
+#[tokio::test]
+async fn forget_tool_obeys_a_korean_command_and_refuses_what_is_not_one() {
+    let c = TurnCtx::new("ko-forget").await;
+    let line: i64 = c
+        .scalar(
+            "INSERT INTO memory.lines(agent_id,at,grade,text,who)
+             VALUES ('*',current_date,'owner','파란 난초를 키운다.','person:owner') RETURNING line_id",
+            &[],
+        )
+        .await;
+    let line_ref = format!("line:{line}");
+    for (id, words, left) in [
+        ("negated", format!("{line_ref} 잊지 마"), 1_i64),
+        ("quoted", format!("\"{line_ref} 잊어줘\""), 1),
+        ("asked", format!("{line_ref} 언제 지웠어?"), 1),
+        ("command", format!("{line_ref} 잊어줘"), 0),
+    ] {
+        c.stand_in.next(&[
+            tool_call(id, "forget", json!({"refs": [line_ref]})),
+            answer_frame(id, None, "ok"),
+        ]);
+        c.post(&words).await;
+        let kept: i64 = c
+            .scalar(
+                "SELECT count(*) FROM memory.lines WHERE line_id = $1",
+                &[&line],
+            )
+            .await;
+        assert_eq!(kept, left, "{words}: {}", c.answer(id));
+    }
 }

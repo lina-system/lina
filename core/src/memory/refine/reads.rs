@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Match an extraction to the exact Unicode passage in the original.
 
 use chrono::{Datelike as _, NaiveDate};
@@ -106,9 +107,17 @@ pub(super) async fn store(
     lines: Vec<Line>,
 ) -> Result<(), StoreError> {
     for line in lines {
+        // Leaves out a line that was forgotten for the source's message. The store refuses it, which would undo the step.
         let row = tx
             .query_opt(
-                "WITH span AS MATERIALIZED (SELECT memory.add_span($5, $6, $7) AS span_id),
+                "WITH span AS MATERIALIZED (
+                SELECT memory.add_span($5, $6, $7) AS span_id
+                WHERE NOT EXISTS (
+                    SELECT FROM memory.forgotten AS f JOIN memory.sources AS s ON s.message_id = f.source_message_id
+                    WHERE s.source_id = $5 AND f.kind = 'line'
+                        AND f.content_sha256 = encode(sha256(convert_to(memory.fold($4), 'UTF8')), 'hex')
+                )
+            ),
             page AS MATERIALIZED (
                 SELECT memory.extraction_page($1, $2, 'source', $5) AS slug
                 FROM span WHERE span_id IS NOT NULL

@@ -3,10 +3,11 @@
 //! stored or sent to a model.
 
 use std::fmt::Write;
+use std::time::SystemTime;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -14,7 +15,7 @@ use sha2::{Digest, Sha256};
 use super::numbered::Numbered;
 use super::references::{self, Kind, Reference, Scope};
 use crate::large_files::{
-    Bucket, LARGEST, LargeFiles, LargeFilesError, POINTER_LIMIT, Pointer, UsingGuard,
+    Bucket, LARGEST, LargeFiles, LargeFilesError, Pointer, Threshold, UsingGuard,
 };
 use crate::permissions::redact;
 use crate::quoted::{self, Quoted};
@@ -107,10 +108,10 @@ pub enum Refused {
     InvalidImage,
     TooLarge,
     ReferencesTooLarge { limit: usize },
-    InvalidFile,
+    InvalidFile { threshold: Threshold },
     InvalidForwarded,
     InvalidReference,
-    FileTooLarge,
+    FileTooLarge { threshold: Threshold },
     FileNotUploaded,
     SizeMismatch,
     StoreFailed,
@@ -142,6 +143,9 @@ pub(crate) struct DeskSource {
 #[derive(Clone)]
 pub struct Input {
     pub(crate) owner_device: bool,
+    /// When the core received the message, by the database's clock. Its row can be stored much later: a steer waits in
+    /// memory until a turn takes it.
+    pub(crate) received_at: Option<SystemTime>,
     pub(crate) source: Option<DeskSource>,
     /// The whole message, when it is the person's shorthand for a numbered list (lina#7).
     pub(crate) numbered: Option<Numbered>,
@@ -238,6 +242,10 @@ impl Input {
         if self.owner_device {
             native["owner_device"] = json!(true);
         }
+        // talk.handoff_origins accepts only the fields it knows, and this one only in this form.
+        if let Some(at) = self.received_at {
+            native["received_at"] = json!(DateTime::<Utc>::from(at).to_rfc3339());
+        }
         native
     }
 
@@ -246,6 +254,7 @@ impl Input {
         let words = redact::stored(text);
         Self {
             owner_device: false,
+            received_at: None,
             client,
             parts: vec![json!({"type": "text", "text": words})],
             words,
@@ -275,6 +284,8 @@ impl Input {
         if !sent.iter().any(content) {
             return Err(Refused::Empty);
         }
+        let threshold = large_files.threshold();
+        let inline_base64 = threshold.bytes().div_ceil(3) * 4;
         let (mut typed, mut bytes) = (0, 0);
         for part in &sent {
             match part {
@@ -288,8 +299,8 @@ impl Input {
                 } => {
                     typed += name.chars().count() + media_type.chars().count();
                     if let Some(data) = data {
-                        if data.len() > INLINE_BASE64 {
-                            return Err(Refused::FileTooLarge);
+                        if data.len() as u64 > inline_base64 {
+                            return Err(Refused::FileTooLarge { threshold });
                         }
                         bytes += data.len();
                     }
@@ -312,12 +323,13 @@ impl Input {
         }
         let mut taken = Taken::default();
         for part in sent {
-            taken.add(part)?;
+            taken.add(part, threshold)?;
         }
         let words = taken.words(scope).await?;
         let pin = taken.pin(large_files).await?;
         let input = Self {
             owner_device: false,
+            received_at: None,
             client,
             words: redact::stored(&words),
             images: taken.images,
@@ -332,8 +344,6 @@ impl Input {
     }
 }
 
-const INLINE_BASE64: usize = POINTER_LIMIT.div_ceil(3) as usize * 4;
-
 enum Body {
     Inline(Vec<u8>),
     Stored(Pointer),
@@ -344,23 +354,25 @@ impl Body {
         data: Option<String>,
         sha256: Option<String>,
         size: Option<u64>,
+        threshold: Threshold,
     ) -> Result<Self, Refused> {
+        let invalid = || Refused::InvalidFile { threshold };
         match (data, sha256, size) {
             (Some(data), None, None) => {
-                let bytes = STANDARD.decode(data).map_err(|_| Refused::InvalidFile)?;
-                if u64::try_from(bytes.len()).map_or(true, |n| n > POINTER_LIMIT) {
-                    return Err(Refused::FileTooLarge);
+                let bytes = STANDARD.decode(data).map_err(|_| invalid())?;
+                if bytes.len() as u64 > threshold.bytes() {
+                    return Err(Refused::FileTooLarge { threshold });
                 }
                 Ok(Self::Inline(bytes))
             }
             (None, Some(sha256), Some(size)) => {
-                let sha256 = sha256.parse().map_err(|_| Refused::InvalidFile)?;
-                if size <= POINTER_LIMIT || size > LARGEST {
-                    return Err(Refused::InvalidFile);
+                let sha256 = sha256.parse().map_err(|_| invalid())?;
+                if size <= threshold.bytes() || size > LARGEST {
+                    return Err(invalid());
                 }
                 Ok(Self::Stored(Pointer { sha256, size }))
             }
-            _ => Err(Refused::InvalidFile),
+            _ => Err(invalid()),
         }
     }
 }
@@ -392,7 +404,7 @@ struct Taken {
 }
 
 impl Taken {
-    fn add(&mut self, part: Sent) -> Result<(), Refused> {
+    fn add(&mut self, part: Sent, threshold: Threshold) -> Result<(), Refused> {
         match part {
             Sent::Text { text } => {
                 let text = text.trim();
@@ -418,7 +430,7 @@ impl Taken {
                 size,
             } => {
                 let (name, media_type) = (references::plain(&name), references::plain(&media_type));
-                match Body::parse(data, sha256, size)? {
+                match Body::parse(data, sha256, size, threshold)? {
                     Body::Inline(bytes) => self.inline(&name, &media_type, bytes),
                     Body::Stored(pointer) => self.stored(&name, &media_type, pointer),
                 }
@@ -641,19 +653,55 @@ mod tests {
 
     const PNG: &str = "data:image/png;base64,aGVsbG8=";
 
+    const INVALID: Refused = Refused::InvalidFile {
+        threshold: Threshold::DEFAULT,
+    };
+    const TOO_LARGE: Refused = Refused::FileTooLarge {
+        threshold: Threshold::DEFAULT,
+    };
+
     async fn take(sent: Vec<Sent>) -> Result<Input, Refused> {
+        take_at(Threshold::DEFAULT, sent).await
+    }
+
+    async fn take_at(threshold: Threshold, sent: Vec<Sent>) -> Result<Input, Refused> {
         let scope = Scope {
             home: Path::new("/"),
             workdir: None,
             window: 100_000,
         };
-        let large_files = LargeFiles::built_in("/no-large-files".into());
+        let large_files = LargeFiles::built_in("/no-large-files".into()).with_threshold(threshold);
         Input::take(Client::Web, sent, &scope, &large_files)
             .await
             .map(|(input, pin)| {
                 assert!(pin.is_none(), "no stored file, no pin");
                 input
             })
+    }
+
+    #[test]
+    fn a_scenario_that_takes_pasted_text_tells_the_person_how_much_a_message_holds() {
+        use crate::scenarios::{DocumentForm, Status, catalog};
+
+        let limit = format!("{},{:03}", MAX_CHARS / 1000, MAX_CHARS % 1000);
+        let mut pasted = catalog().scenarios().iter().filter(|scenario| {
+            scenario.availability.status == Status::Runnable
+                && scenario
+                    .inputs
+                    .iter()
+                    .any(|input| input.accepts.contains(&DocumentForm::PastedText))
+        });
+        let told = |scenario: &crate::scenarios::Scenario| {
+            scenario.steps.iter().any(|step| {
+                [&step.text.ko, &step.text.en].iter().all(|line| {
+                    // The whole number: 14,000 holds 4,000 too.
+                    line.as_str()
+                        .split(|c: char| !c.is_ascii_digit() && c != ',')
+                        .any(|number| number.trim_matches(',') == limit)
+                })
+            })
+        };
+        assert!(pasted.all(told), "a step names {limit} characters");
     }
 
     fn inline(name: &str, media_type: &str, bytes: &[u8]) -> Sent {
@@ -839,14 +887,11 @@ mod tests {
             sha256: None,
             size: None,
         };
-        assert_eq!(
-            take(vec![file("not base64!")]).await.err(),
-            Some(Refused::InvalidFile)
-        );
-        let over = vec![b'x'; POINTER_LIMIT as usize + 1];
+        assert_eq!(take(vec![file("not base64!")]).await.err(), Some(INVALID));
+        let over = vec![b'x'; Threshold::DEFAULT.bytes() as usize + 1];
         assert_eq!(
             take(vec![inline("f", "x/y", &over)]).await.err(),
-            Some(Refused::FileTooLarge)
+            Some(TOO_LARGE)
         );
     }
 
@@ -908,7 +953,7 @@ mod tests {
             sha256: sha256.map(Into::into),
             size,
         };
-        let big = Some(POINTER_LIMIT + 1);
+        let big = Some(Threshold::DEFAULT.bytes() + 1);
         for bad in [
             part(Some("aGk="), Some(SHA), big),
             part(Some("aGk="), None, big),
@@ -916,15 +961,49 @@ mod tests {
             part(None, Some(SHA), None),
             part(None, None, big),
             part(None, Some("abc"), big),
-            part(None, Some(SHA), Some(POINTER_LIMIT)),
+            part(None, Some(SHA), Some(Threshold::DEFAULT.bytes())),
             part(None, Some(SHA), Some(LARGEST + 1)),
         ] {
-            assert_eq!(take(vec![bad]).await.err(), Some(Refused::InvalidFile));
+            assert_eq!(take(vec![bad]).await.err(), Some(INVALID));
         }
         let stored = part(None, Some(SHA), big);
         assert_eq!(
             take(vec![stored]).await.err(),
             Some(Refused::FileNotUploaded)
         );
+    }
+
+    #[tokio::test]
+    async fn a_file_is_inline_or_stored_by_the_threshold_of_the_install() {
+        const SHA: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        for bytes in [Threshold::MIN, 2_000_000, Threshold::MAX] {
+            let threshold: Threshold = bytes.to_string().parse().unwrap();
+            let sent = async |part: Sent| take_at(threshold, vec![part]).await.err();
+            // Not text, which the context window limits before the threshold does.
+            let whole = |size: u64| inline("f", "x/y", &vec![0xff; size as usize]);
+            let stored = |size: u64| Sent::File {
+                name: "f".into(),
+                media_type: "x/y".into(),
+                data: None,
+                sha256: Some(SHA.into()),
+                size: Some(size),
+            };
+            for size in [bytes - 1, bytes] {
+                assert_eq!(sent(whole(size)).await, None, "{size}");
+                let refused = Some(Refused::InvalidFile { threshold });
+                assert_eq!(sent(stored(size)).await, refused, "{size}");
+            }
+            assert_eq!(
+                sent(whole(bytes + 1)).await,
+                Some(Refused::FileTooLarge { threshold })
+            );
+            assert_eq!(
+                sent(stored(bytes + 1)).await,
+                Some(Refused::FileNotUploaded)
+            );
+            let picture = STANDARD.encode(vec![0; bytes as usize]);
+            let url = format!("data:image/jpeg;base64,{picture}");
+            assert_eq!(sent(Sent::Image { url }).await, None, "{bytes}");
+        }
     }
 }

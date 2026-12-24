@@ -121,6 +121,43 @@ async fn restart_answers_once_and_keeps_the_hold_as_context() {
 }
 
 #[tokio::test]
+async fn the_wake_answers_on_the_settings_of_that_moment() {
+    let (db, m, core, _) = ask(
+        "talk_reset_settings",
+        rs! { Reply::Limited(3600), says("The express."), says("At noon.") },
+        "Which train?",
+    )
+    .await;
+    drop(core);
+    db_batch(
+        &db,
+        "UPDATE world.agents SET model = 'model-b', reasoning_effort = 'high' WHERE agent_id = 'alpha'",
+    )
+    .await;
+    db_batch(&db, DUE).await;
+    let core = Core::start(&db, &m);
+    settled(&db, &m, 2).await;
+    let h = hist(&core).await;
+    assert_eq!(h["messages"][0]["state"], "complete");
+    assert_eq!(h["messages"][1]["content"], "The express.");
+    done(&say(&core, "When?").await);
+    let asked: Vec<_> = m
+        .requests()
+        .iter()
+        .map(|r| {
+            let body = &r.body;
+            (
+                vs(body, "model").to_owned(),
+                vs(body, "reasoning_effort").to_owned(),
+            )
+        })
+        .collect();
+    let new = ("model-b".to_owned(), "high".to_owned());
+    assert_ne!(asked[0], new);
+    assert_eq!(asked[1..], [new.clone(), new]);
+}
+
+#[tokio::test]
 async fn second_failure_is_visible_and_waits_for_the_person() {
     let (db, m, core, _) = ask(
         "talk_reset_again",
@@ -141,6 +178,52 @@ async fn second_failure_is_visible_and_waits_for_the_person() {
     done(&say(&core, "Try again.").await);
     lacks! { &told(&m, 2); "> Which train?" };
     assert_eq!(m.requests().len(), 3);
+}
+
+/// The wake of the reset fails before its engine starts. The message is still owed once, unless the person stops it.
+#[tokio::test]
+async fn a_reset_wake_that_never_starts_still_owes_the_message_until_a_stop() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for (name, stopped, targeted) in [
+        ("talk_reset_no_engine", false, false),
+        ("talk_reset_no_engine_stop", true, false),
+        ("talk_reset_no_engine_stop_one", true, true),
+    ] {
+        let db = alpha_db(name);
+        let m = Magpie::start(rs! { Reply::Limited(3600), says("Done.") });
+        let script = crate::safe_retry::engine_wrapper(name);
+        let args = ["--engine", script.to_str().unwrap()];
+        let core = Core::start_with_args(&db, &m, &args);
+        let limited = say(&core, "Which train?").await;
+        let id = vs(&limited[0].data, "message_id");
+        drop(core);
+        db_batch(&db, DUE).await;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).unwrap();
+        let core = Core::start_with_args(&db, &m, &args);
+        until("the wake to fail", || async {
+            (turns(&db).await == ["failed", "failed"]).then_some(())
+        })
+        .await;
+        settled(&db, &m, 1).await;
+        if stopped {
+            let mut request = client()
+                .post(format!("{}/alpha/talk/stop", core.agents))
+                .header("x-lina-token", TOKEN);
+            if targeted {
+                request = request.query(&[("message_id", id)]);
+            }
+            assert_eq!(request.send().await.unwrap().status(), 204);
+            assert_eq!(hist(&core).await["messages"][0]["state"], "interrupted");
+        }
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        done(&say(&core, "Something else.").await);
+        let next = told(&m, 1);
+        assert_eq!(
+            next.matches("> Which train?").count(),
+            usize::from(!stopped),
+            "{name}"
+        );
+    }
 }
 
 #[tokio::test]

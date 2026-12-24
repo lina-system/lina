@@ -19,9 +19,9 @@ async fn outage(f: &mut Fixture, store: &Store) {
     f.source.lock().unwrap().readable = false;
     advance(605).await;
     f.id=tokio::time::timeout(Duration::from_secs(10),async{loop{
-        lina_core::memory::channel_notices(store,DateTime::from(SystemTime::now())).await;
+        lina_core::upkeep::channel_notices(store,DateTime::from(SystemTime::now())).await;
         let c=f.store.client().await.unwrap();
-        if let Some(row)=c.query_opt("SELECT notice_id::text FROM talk.notices n JOIN memory.channel_passes p ON p.channel='mail' AND p.node='core' AND n.at>=p.held_at WHERE n.kind='channel_failing' AND n.data->>'machine'='core' AND notice_id::text<>$1 ORDER BY n.at DESC LIMIT 1",&[&f.id]).await.unwrap(){break row.get(0);}
+        if let Some(row)=c.query_opt("SELECT notice_id::text FROM talk.notices n JOIN channels.passes p ON p.channel='mail' AND p.node='core' AND n.at>=p.held_at WHERE n.kind='channel_failing' AND n.data->>'machine'='core' AND notice_id::text<>$1 ORDER BY n.at DESC LIMIT 1",&[&f.id]).await.unwrap(){break row.get(0);}
         tokio::time::sleep(Duration::from_millis(60)).await;
     }}).await.unwrap();
 }
@@ -75,7 +75,7 @@ async fn run(f: &Fixture, id: Uuid, n: i64, phase: &str) -> [i64; 5] {
     let r=c.query_one("SELECT count(*),count(*) FILTER(WHERE outcome='failed'),count(*) FILTER(WHERE quiet AND outcome='failed'),(SELECT count(*) FROM talk.notices WHERE kind='channel_failing'),(SELECT count(*) FROM public.outgoing WHERE kind='question') FROM public.fires WHERE routine_id=$1 AND dispatch='ended'",&[&id]).await.unwrap();
     let stats = [0, 1, 2, 3, 4].map(|i| r.get::<_, i64>(i));
     let base = f.root.strip_suffix("/api/lina/notices").unwrap();
-    let reply = reqwest::Client::new()
+    let reply = lina_core::http_client::new()
         .get(format!("{base}/api/lina/agents/alpha/talk"))
         .header("x-lina-token", server::TOKEN)
         .header("x-forwarded-for", server::OWNER_ADDRESS)

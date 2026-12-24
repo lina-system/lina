@@ -66,7 +66,7 @@ fn validator() -> &'static jsonschema::Validator {
 }
 
 pub fn client() -> reqwest::Client {
-    reqwest::Client::builder()
+    lina_core::http_client::builder()
         .no_proxy()
         .default_headers(crate::support::client_headers("web"))
         .build()
@@ -802,7 +802,15 @@ pub async fn get_json(core: &Core, path: &str) -> Value {
 }
 
 pub async fn post_json(core: &Core, path: &str, body: &Value) -> (u16, Value) {
-    let r = go(client().post(format!("{}{path}", api(core))).json(body)).await;
+    post_json_from(core, None, path, body).await
+}
+
+async fn post_json_from(core: &Core, from: Option<&str>, path: &str, body: &Value) -> (u16, Value) {
+    let mut request = client().post(format!("{}{path}", api(core))).json(body);
+    if let Some(address) = from {
+        request = request.header("x-forwarded-for", address);
+    }
+    let r = go(request).await;
     let st = r.status().as_u16();
     let text = r.text().await.unwrap();
     let val = if text.trim().is_empty() {
@@ -982,8 +990,10 @@ pub fn last_said(req: &Request) -> String {
 pub async fn item_json(core: &Core, id: &str) -> Value {
     get_json(core, &format!("/goals/items/{id}")).await
 }
+/// Answers a card from the owner's device.
 pub async fn answer_card(core: &Core, id: &str, body: Value) -> (u16, Value) {
-    post_json(core, &format!("/goals/items/{id}/answer"), &body).await
+    let path = format!("/goals/items/{id}/answer");
+    post_json_from(core, Some(crate::server::OWNER_ADDRESS), &path, &body).await
 }
 pub async fn ans_ok(core: &Core, id: &str, body: Value) -> Value {
     let (st, res) = answer_card(core, id, body).await;

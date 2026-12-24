@@ -31,8 +31,8 @@ describe("router parsing, work-only remapping, motion, base/chatSide and side st
     expect([parse(""), parse("#/"), parse("#/talk"), parse("#/talks"), parse("#/talk/ag-1"), parse("#/items/T4"), parse("#/reports/rep_1?v=2")]).toEqual([
       { name: "talks" }, { name: "talks" }, { name: "talks" }, { name: "talks" }, { name: "talk", id: "ag-1" }, { name: "item", id: "T4" }, { name: "report", id: "rep_1", version: 2 },
     ]);
-    expect([href({ name: "settings" }), parse("#/settings/runner/codex/model"), parse(href({ name: "setting", page: "device/a b" }))]).toEqual([
-      "#/settings", { name: "setting", page: "runner/codex/model" }, { name: "setting", page: "device/a b" },
+    expect([href({ name: "settings" }), parse("#/settings/runner/codex/effort"), parse(href({ name: "setting", page: "device/a b" })), href({ name: "setting", page: "device/x/effort" }), href({ name: "setting", page: "runner/x/y/effort" })]).toEqual([
+      "#/settings", { name: "setting", page: "runner/codex/effort" }, { name: "setting", page: "device/a b" }, "#/settings/device/x%2Feffort", "#/settings/runner/x%2Fy/effort",
     ]);
     expect(defaultListFor({ name: "talk", id: "ag-1" })).toEqual({ name: "talks" });
     expect(["#/talk", "#/talk/ag-1", "#/", "#/goals/G1", "#/items/T4", "#/todos", "#/settings", "#/settings/runner/codex"].map((s) => tabOf(parse(s)))).toEqual(["talk", "talk", "talk", "work", "work", "work", "status", "status"]);

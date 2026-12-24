@@ -270,6 +270,15 @@ const INBOX: Place<'static> = Place {
     goal: None,
 };
 
+#[test]
+fn a_file_keeps_its_known_id() {
+    let file = FileRef {
+        repo: "desk".to_owned(),
+        path: "notes.md".to_owned(),
+    };
+    assert_eq!(views::file_id(&file, &"a".repeat(40)), "7ac8c26cc0ec698b");
+}
+
 #[tokio::test]
 async fn a_definition_is_refused_for_what_the_toolkit_lacks_and_nothing_is_saved() {
     let desk = Desk::new("unsupported");

@@ -2,7 +2,7 @@
 -- card in the chat. The core proved one task, the goal's agent accepted another and a third was dropped. One decision
 -- answered a question the person was never shown. It ended two days ago, so the core tells the person nothing about it.
 INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
-VALUES (gen_random_uuid(), 'mock', 'app', 'You are mock.') ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING;
+VALUES (gen_random_uuid(), 'mock', 'app', 'You are mock.') ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING;
 
 WITH session AS (
   INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)

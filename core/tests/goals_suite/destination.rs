@@ -5,6 +5,7 @@ use crate::{
     server::{Core, TOKEN},
     store, tmp_dir,
 };
+use lina_core::permissions::floor::POST_PUBLISH;
 use serde_json::json;
 use std::{fs, os::unix::fs::PermissionsExt};
 use uuid::Uuid;
@@ -40,7 +41,7 @@ async fn fresh_delivery_and_lost_ack_follow_the_original_goal() {
     request.options = &options;
     let approval = crate::open_todo(&s, "alpha", request).await.unwrap();
     s.scoped(&lina_core::store::AgentId::new("alpha"), async |tx| {
-        lina_core::goals::todo_approval(tx, approval, &json!({"code":"publish","target":"address"}))
+        lina_core::goals::todo_approval(tx, approval, POST_PUBLISH, &json!({"target":"address"}))
             .await
     })
     .await
@@ -66,7 +67,7 @@ async fn fresh_delivery_and_lost_ack_follow_the_original_goal() {
     let core = Core::start_with_args(&db, &m, &["--engine", script.to_str().unwrap()]);
     let origin = core.agents.strip_suffix("/agents").unwrap();
     let post = |target: Uuid, id: Uuid| {
-        reqwest::Client::new().post(format!("{origin}/goals/items/{target}/talk")).header("x-lina-token",TOKEN).header("x-lina-client","web").json(&json!({"id":id,"expected_agent":"alpha","parts":[{"type":"text","text":"probe1491"}]}))
+        lina_core::http_client::new().post(format!("{origin}/goals/items/{target}/talk")).header("x-lina-token",TOKEN).header("x-lina-client","web").json(&json!({"id":id,"expected_agent":"alpha","parts":[{"type":"text","text":"probe1491"}]}))
     };
     let check = |req: reqwest::RequestBuilder, code: u16, word: &'static str| async move {
         let r = req.send().await.unwrap();
