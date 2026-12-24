@@ -236,6 +236,12 @@ impl Session {
 		self.files.take_recovery_misses()
 	}
 
+	/// Limit this call to the files the host judged it by
+	/// ([`FileCache::set_judged`]).
+	pub fn set_judged(&mut self, judged: Option<Vec<String>>) {
+		self.files.set_judged(judged);
+	}
+
 	/// Record the host's recovery answer for the missing `authored` path
 	/// (`None`: no unique match) and make [`Self::preview_pending`] true.
 	/// Answers provided before the apply phase serve previews only.

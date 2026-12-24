@@ -17,6 +17,8 @@ use crate::{Error, area_repos, owner_client, owner_config, parse_pairs};
 
 /// DB dumps and brain bundles are pruned after 30 days to enforce forgetting regardless of `--keep`.
 const FORGET_DAYS: i64 = 30;
+/// Ends the name of a day's earlier backup while the new one takes its place. No folder a person names ends like this.
+const REPLACED: &str = ".lina-replaced";
 
 pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
     let (mut url, mut keep, mut container) = (None, FORGET_DAYS, None);
@@ -33,12 +35,29 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
     let config = owner_config()?;
     let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
     let folder = Path::new(folder);
-    let partial = folder.join(format!("{today}.partial"));
-    absent_is_removed(fs::remove_dir_all(&partial))?;
     // The dump holds the whole store without its row security, so nothing here or from pg_dump and git is ever open to
     // others. The umask is the process's own, and this command is all it runs.
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
     fs::create_dir_all(folder)?;
+    let lock = fs::File::open(folder)?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            return Err(Error::Storage(format!(
+                "another backup is running in {}",
+                folder.display()
+            )));
+        }
+        // Some network filesystems cannot lock a folder: a backup without the guard is better than none.
+        Err(fs::TryLockError::Error(e)) => {
+            eprintln!(
+                "lina-core: could not lock the backup folder, so do not start a second backup: {e}"
+            );
+        }
+    }
+    finish_replacements(folder, &lock)?;
+    let partial = folder.join(format!("{today}.partial"));
+    absent_is_removed(fs::remove_dir_all(&partial))?;
     // A default ACL on the folder replaces the umask, so the mode is asked for as well.
     fs::DirBuilder::new().mode(0o700).create(&partial)?;
 
@@ -52,10 +71,62 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
     bundle(url, forge::INBOX, &partial, true).await?;
     bundle(url, forge::BRAIN, &partial, false).await?;
 
+    // The new backup is on the disk before the earlier one goes, so a power loss cannot take both.
+    for file in fs::read_dir(&partial)? {
+        sync(&fs::File::open(file?.path())?)?;
+    }
+    sync(&fs::File::open(&partial)?)?;
     let day = folder.join(today.to_string());
-    absent_is_removed(fs::remove_dir_all(&day))?;
+    let old = folder.join(format!("{today}{REPLACED}"));
+    absent_is_removed(fs::rename(&day, &old))?;
     fs::rename(&partial, &day)?;
+    sync(&lock)?;
+    absent_is_removed(fs::remove_dir_all(&old))?;
     Ok(prune(folder, today, keep)?)
+}
+
+/// Writes a file or folder through to the disk. Some network filesystems refuse that for a folder, and on a Mac for a
+/// file too, where a plain `fsync` may still work: a backup that is not synced is better than none.
+fn sync(file: &fs::File) -> io::Result<()> {
+    let refused = |e: &io::Error| {
+        matches!(
+            e.kind(),
+            io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+        )
+    };
+    match file.sync_all() {
+        Err(e) if refused(&e) => match rustix::fs::fsync(file).map_err(io::Error::from) {
+            Err(e) if refused(&e) => Ok(()),
+            synced => synced,
+        },
+        synced => synced,
+    }
+}
+
+/// A run stopped while it replaced a day's folder: the earlier backup goes back unless the new one took its place.
+fn finish_replacements(folder: &Path, opened: &fs::File) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(day) = name
+            .to_str()
+            .and_then(|n| n.strip_suffix(REPLACED))
+            .filter(|d| {
+                d.parse::<NaiveDate>()
+                    .is_ok_and(|date| date.to_string() == **d)
+            })
+        else {
+            continue;
+        };
+        let day = folder.join(day);
+        if day.exists() {
+            sync(opened)?;
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::rename(entry.path(), day)?;
+        }
+    }
+    Ok(())
 }
 
 /// `pg_dump` of this machine, or with `container` the one in the store's container: an install whose store runs in
