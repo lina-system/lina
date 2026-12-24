@@ -823,19 +823,18 @@ impl Checkout {
         if ahead_of_origin(&seal, &local).await != Some(true) {
             return None;
         }
-        let (commit, tags) = if secrets.is_empty() {
+        let commit = if secrets.is_empty() {
             let tip = format!("{local}^{{commit}}");
             let Some(commit) = read_git(&seal, &["rev-parse", "--verify", "--quiet", &tip]).await
             else {
                 note(log, "the push was not made: git rev-parse failed");
                 return None;
             };
-            (commit, None)
+            commit
         } else {
             match check_secrets(&seal, &local, secrets, log).await {
                 Ok((_, Some(leak))) => return Some(leak),
-                // Push only the scanned commit and skip tags, which are not scanned.
-                Ok((commit, None)) => (commit, Some("--no-follow-tags")),
+                Ok((commit, None)) => commit,
                 Err(e) => {
                     note(
                         log,
@@ -848,10 +847,9 @@ impl Checkout {
         if !may(commit.as_str()).await {
             return None;
         }
-        // `^0` names the commit itself and nothing else.
+        // `^0` names the commit itself and nothing else. Tags are neither searched nor asked about, so none goes along.
         let pushed = format!("{commit}^0:{local}");
-        let args: Vec<&str> = tags.into_iter().chain(["origin", &pushed]).collect();
-        if let Err(e) = git(&seal, log, "push", &args).await {
+        if let Err(e) = git(&seal, log, "push", &["--no-follow-tags", "origin", &pushed]).await {
             note(log, e);
             return None;
         }
