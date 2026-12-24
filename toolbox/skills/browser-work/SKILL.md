@@ -28,7 +28,7 @@ A change is anything a site or another person keeps: a submitted form, an order,
 1. Make only a change the task names, on the site it names. Fill the form and leave it as a draft when the task does not allow the last step.
 2. Right before the last step, read the same view again with `diff`. When anything changed that you did not change yourself, such as a recipient, an amount, a new field or the address of the page, stop and send nothing.
 3. Send it once.
-4. Read the receipt from the site: an order page, a list of sent messages, a saved value. When the answer was lost, an error shows or the page looks unchanged, the change may still have been made. Look for its receipt in a new tab, since the failed page can still be loading in the old one, and never send it again.
+4. Read the receipt from the site: an order page, a list of sent messages, a saved value. When the answer was lost, an error shows or the page looks unchanged, the change may still have been made. Look for its receipt in a new tab, since the failed page can still be loading in the old one, and never send it again. A browser can send one click twice on its own, so count what the receipt shows. When the change stands there more than once, say so in the memo and end with `result: blocked`.
 5. When no receipt turns up, the outcome is unknown. Record it so, and end with `result: blocked`.
 
 ## Rules

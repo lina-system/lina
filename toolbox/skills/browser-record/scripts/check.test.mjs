@@ -37,6 +37,13 @@ test('the record the skill page shows passes, and gives the same output from the
   assert.deepEqual(JSON.parse(printed), out);
 });
 
+test('a time may carry the fractions that Python and date print', async () => {
+  for (const fraction of ['.1', '.123', '.123456', '.123456789']) {
+    const { code, out } = await checked((record) => { record.reads[0].at = `2026-12-15T10:00:00${fraction}+09:00`; });
+    assert.deepEqual([code, out.result], [0, 'passed'], fraction);
+  }
+});
+
 test('a choice holds only on a complete list, and only for an item whose details fit', async () => {
   const cases = [
     [(c) => { c.total = 5; }, 'unresolved', 'Blue was taken from a list that is not complete, 2 of 5 items seen'],

@@ -130,7 +130,7 @@ fn sends(manifest: &Manifest) -> Vec<Sent> {
 #[test]
 fn a_changed_site_or_a_same_name_skill_adds_no_write() {
     // The page decides the address and the body of what it sends. No such send is listed or an act of the kit's own:
-    // each one stops at the gate until the core answers.
+    // each one stops at the gate, which asks the core, and the core refuses it.
     assert!(sends(manifest()).iter().all(|v| *v == Sent::Ask));
     let image = kits::bundled()
         .iter()
