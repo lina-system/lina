@@ -290,7 +290,9 @@ async fn api_card(api: &str) -> Value {
 }
 async fn api_answer(api: &str, card: &Value, body: Value) -> u16 {
     let u = format!("{api}/goals/items/{}/answer", card["id"].as_str().unwrap());
-    req_json(Method::POST, &u, None, Some(&body)).await.0
+    req_json(Method::POST, &u, Some(OWNER_ADDRESS), Some(&body))
+        .await
+        .0
 }
 
 #[allow(dead_code)]
@@ -1371,7 +1373,10 @@ async fn an_approvals_card_stays_open_while_ten_minutes_of_timers_fire() {
     let api = format!("http://{}/api/lina", listener.local_addr().unwrap());
     let dsn = db.owner_dsn().parse().unwrap();
     let owner_store = OwnerStore::connect(dsn, 2).await.unwrap();
-    let owner = lina_core::serve::Owner::local();
+    let args = owner_args(&home);
+    let owner =
+        lina_core::serve::Owner::new(args[1].clone(), vec![args[3].clone()], args[5].clone())
+            .unwrap();
     let core = lina_core::serve::Core {
         app: None,
         cors: None,

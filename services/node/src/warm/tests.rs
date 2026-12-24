@@ -237,6 +237,76 @@ async fn generation_survives_private_writes_and_replacement_until_the_last_sweep
 }
 
 #[tokio::test]
+async fn interrupted_generation_delete_is_finished_and_the_base_rebuilds() {
+    let (_temp, store, cfg, job) = fixture();
+    let current = store.root.join("current").join(identity("project", "dev"));
+    let base = ("project", "dev");
+    store.enqueue(&job.source, base, job.goal).await.unwrap();
+    store
+        .build(job, cfg.clone(), core(), Uuid::new_v4())
+        .await
+        .unwrap();
+    sweep(&store, &cfg, HashSet::new());
+    let generations = store.root.join("gen");
+    let named = generations.join(fs::read_to_string(&current).unwrap());
+    fs::remove_file(named.join("ready.json")).unwrap();
+    let unnamed = generations.join(hash(b"superseded"));
+    write(&unnamed.join("cache/file"), "left");
+
+    let (ready, queued) = store.scan(&cfg.image, true).unwrap();
+    assert!(ready.is_empty());
+    assert!(!named.exists() && !unnamed.exists());
+    assert!(store.layer(&owner(), &cfg, base).await.is_none());
+    store
+        .build(queued.unwrap(), cfg.clone(), core(), Uuid::new_v4())
+        .await
+        .unwrap();
+    sweep(&store, &cfg, HashSet::new());
+    assert_eq!(store.scan(&cfg.image, false).unwrap().0.len(), 1);
+    assert!(store.layer(&owner(), &cfg, base).await.is_some());
+
+    write(&named.join("ready.json"), "{");
+    assert!(store.scan(&cfg.image, false).is_err());
+    assert!(named.join("cache/file").exists());
+}
+
+#[tokio::test]
+async fn pinned_generation_without_its_record_stays_unpublished_until_the_layer_is_swept() {
+    let (_temp, store, cfg, job) = fixture();
+    let current = store.root.join("current").join(identity("project", "dev"));
+    let base = ("project", "dev");
+    store.enqueue(&job.source, base, job.goal).await.unwrap();
+    store
+        .build(job, cfg.clone(), core(), Uuid::new_v4())
+        .await
+        .unwrap();
+    sweep(&store, &cfg, HashSet::new());
+    let live = owner();
+    store.layer(&live, &cfg, base).await.unwrap();
+    let pinned = store
+        .root
+        .join("gen")
+        .join(fs::read_to_string(&current).unwrap());
+    fs::remove_file(pinned.join("ready.json")).unwrap();
+
+    let (ready, queued) = store.scan(&cfg.image, true).unwrap();
+    assert!(ready.is_empty());
+    // The rebuild has the same key, so it cannot take the pinned directory's place.
+    store
+        .build(queued.unwrap(), cfg.clone(), core(), Uuid::new_v4())
+        .await
+        .unwrap_err();
+    sweep(&store, &cfg, HashSet::from([live.run]));
+    let (ready, retry) = store.scan(&cfg.image, true).unwrap();
+    assert!(ready.is_empty() && retry.is_none());
+    assert_eq!(fs::read(pinned.join("cache/file")).unwrap(), b"lower\n");
+
+    sweep(&store, &cfg, HashSet::new());
+    store.scan(&cfg.image, false).unwrap();
+    assert!(!pinned.exists());
+}
+
+#[tokio::test]
 async fn stopped_or_killed_layer_owner_needs_only_one_sweep() {
     use std::io::BufRead;
     use std::process::{Command, Stdio};
