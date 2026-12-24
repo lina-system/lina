@@ -1353,6 +1353,60 @@ async fn the_same_amends_count_once_for_each_hurt() {
     assert_eq!(moods, said.map(|(.., strength, known)| (strength, known)));
 }
 
+/// Once the hurt has passed and the agent is glad about something else, the same offer again leaves that mood alone.
+#[tokio::test]
+async fn amends_offered_again_do_not_ease_a_glad_mood() {
+    let (db, owner) = open_owner("inner_events_amends_glad").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    set_models(&owner).await;
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    let offer = "Let me cook dinner to make up for it.";
+    let said = [
+        (0, "You are useless.", "rough_words", json!([])),
+        (1, offer, "making_up", json!([])),
+        (30, "Thank you for the list.", "thanks", json!([])),
+        (31, offer, "making_up", json!(["r2"])),
+    ];
+    let replies = said.iter().map(|(_, _, kind, repeats)| {
+        answer(json!({"kind": kind, "about": "the day", "repeats": repeats}))
+    });
+    let magpie = Magpie::start(replies.collect());
+    let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
+    for (hours, text, ..) in &said {
+        let at = t0 + TimeDelta::hours(*hours);
+        say(&owner, conversation, &format!("h{hours}"), text, at).await;
+        inner_events::pass(&store, &gateway, &alpha, at, CONFIG())
+            .await
+            .unwrap();
+    }
+    let event = |kind: &str, key: &str| (kind.to_owned(), key.to_owned());
+    assert_eq!(
+        kinds(&owner).await,
+        [
+            event("rough_words", "msg:h0"),
+            event("making_up", "msg:h1"),
+            event("thanks", "msg:h30"),
+        ]
+    );
+    let end = t0 + TimeDelta::hours(31);
+    let mood = store
+        .scoped(&alpha, async |tx| {
+            bonds::read(tx, &alpha, OWNER_PERSON_ID, end).await
+        })
+        .await
+        .unwrap()
+        .mood
+        .unwrap();
+    assert_eq!(
+        (mood.name, mood.strength),
+        (MoodName::Glad, MoodStrength::Mild)
+    );
+}
+
 /// An acceptance is one event about what was accepted. It settles no taste, permission or setting.
 #[tokio::test]
 async fn an_acceptance_counts_for_what_was_accepted_and_settles_nothing_else() {
