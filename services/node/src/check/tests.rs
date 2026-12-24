@@ -895,7 +895,8 @@ async fn a_macos_check_reaches_the_loopback_listeners_it_started() {
     let script = r#"
 const servers = [await own('127.0.0.1'), await own('::1'), await own('127.0.0.1')];
 const ports = servers.map((server) => server.address().port);
-assert.equal(new Set(ports).size, 3);
+// A port is taken per address: the listener on ::1 may have the number of one on 127.0.0.1.
+assert.notEqual(ports[0], ports[2]);
 servers[0].close();
 await once(servers[0], 'close');
 // macOS drops the connection: its own timeout can come before the one in reach().

@@ -12,7 +12,7 @@ use std::path::Path;
 use rustix::fs::{Mode, OFlags};
 use tokio::net::TcpSocket;
 
-/// The listeners a check can have open at once. Each one costs the node a descriptor.
+/// The listeners a check can have open at once on one address. Each port costs the node a descriptor.
 const PORTS: usize = 16;
 
 /// Holds each port with a socket on the wildcard address of both families that never listens.

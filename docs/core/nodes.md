@@ -187,7 +187,8 @@ does not load the library into a system program or a script whose first line nam
 Limits:
 
 - A listener on all addresses (`0.0.0.0` or `::`), a fixed port outside the lease, an IPv4 address written as IPv6
-  (`::ffff:127.0.0.1`) and a 17th open listener are refused.
+  (`::ffff:127.0.0.1`) and a 17th open listener on one address are refused. Listeners on `127.0.0.1` and `::1` can have
+  the same port number.
 - The port is the whole boundary. A process of the node's own user, or of root, can still join a leased port if it binds
   that exact number on one address with `SO_REUSEADDR` or `SO_REUSEPORT` during the check. macOS never assigns such a
   port by itself and refuses it to other users.
