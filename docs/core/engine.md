@@ -237,6 +237,8 @@ The judge of the decision points ([goals.md](goals.md#the-judge-and-its-switch-t
 
 Owner input normalization, masking, `@file:`/`@url:` references, forwarded text, client-made idempotency IDs, and steering rules live in [talk.md](talk.md#owner-input).
 
+The text of a `say` frame is already masked. Its pictures are not: a picture the owner attaches goes to the model as sent (lina#2035), and the engine does not search it for secrets either. The engine passes on the same bytes when both edges are 200 to 1568 px and the picture is at most 125 KiB. It may resize or re-encode any other picture to fit the limits of `say`, and it converts WebP for a model that cannot decode it. That changes its size or format and is not masking.
+
 ## Process isolation and `lina` entry
 
 - **Cleared environment.** `wire::pump` spawns `lina-agent-runtime` in its own process group with `env_clear()`, passing only `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR` (`LINA_HOME/scratch/<conversation>` for app chats), `LINA_AGENT_RUNTIME_HOME` (`LINA_HOME/engine`), and `LINA_AGENT_RUNTIME_NATIVES_DIR` (`LINA_AGENT_RUNTIME_HOME/natives`, plus Landlock env when held under Landlock), each also under its name from before the rename (`LINA_ENGINE_HOME`, `LINA_ENGINE_NATIVES_DIR`). The engine reads the current name and falls back to the earlier one, so either side can be from the release before. Core credentials (`LINA_STORE_*`, `LINA_APP_TOKEN`, `MAGPIE_API_KEY`, `LINA_LARGE_FILES_*`, `LINA_PUSH_VAPID_PRIVATE_KEY`, `LINA_SECRETS_TOKEN`, `OP_*`) never enter the engine environment.
