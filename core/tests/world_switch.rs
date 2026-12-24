@@ -406,7 +406,7 @@ async fn work_behind_unchecked_words_stands_and_is_done_once_and_the_words_reach
                     let here = meeting.arrived().await;
                     let read = read_anew(&own, &services, &turn).await;
                     assert!(!read.contains(RUDE), "{case}, while it runs: {read}");
-                    talk::test_steer(&services, &turn, "This one.", Uuid::new_v4());
+                    let _stopping = talk::test_steer(&services, &turn, "This one.", Uuid::new_v4());
                     // The model starts over without World state and reaches the same step again.
                     let again = meeting.arrived().await;
                     drop(here);
