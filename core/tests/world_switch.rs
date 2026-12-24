@@ -163,7 +163,8 @@ async fn talk_once(
     label: &str,
 ) -> (Turn, Played) {
     let turn = seed_turn(own, "alpha", conversation, "How was your afternoon?", None).await;
-    let services = services(store, label, Arc::new(presend::Disabled));
+    // Private feeling goes only into a request whose reply is checked.
+    let services = services(store, label, Arc::new(Passing));
     let played = play(
         &services,
         label,
@@ -256,20 +257,16 @@ async fn turning_world_off_during_a_reply_takes_its_state_out_before_the_next_re
 
     let meet = json!({"do": "meet"});
     let sum = json!({"do": "call", "tool": "calculate", "arguments": {"expression": "2 + 2"}});
-    let cases: [(&str, Arc<dyn Boundary>, Vec<Value>); 2] = [
-        (
-            "tool",
-            Arc::new(presend::Disabled),
-            vec![meet.clone(), sum, say("It is 4.")],
-        ),
-        ("checked", Arc::new(Passing), vec![meet, say("It is 4.")]),
+    let cases: [(&str, Vec<Value>); 2] = [
+        ("tool", vec![meet.clone(), sum, say("It is 4.")]),
+        ("checked", vec![meet, say("It is 4.")]),
     ];
     let mut conversation = None;
-    for (label, boundary, steps) in cases {
+    for (label, steps) in cases {
         switch(&own, true).await;
         let turn = seed_turn(&own, "alpha", conversation, "What is 2 + 2?", None).await;
         conversation = Some(turn.conversation);
-        let services = services(&store, label, boundary);
+        let services = services(&store, label, Arc::new(Passing));
         let (meeting, port) = Meeting::open().await;
         let engine = Engine::new(&format!("mid-{label}"), &steps, port);
         let runs = talk::test_engine(

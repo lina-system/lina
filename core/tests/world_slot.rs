@@ -916,7 +916,7 @@ async fn a_stored_mood_reaches_the_social_request_and_leaves_every_other_request
     seed_agent_and_relationship(&own, "alpha").await;
     seed_agent_and_relationship(&own, "beta").await;
     own.batch_execute(
-        r#"SELECT world.set_enabled(true, now());
+        r#"SELECT world.set_enabled(true, '2000-01-01T00:00:00Z');
            INSERT INTO public.settings (rev, by, base, settings, changes) VALUES (1, '{"kind": "test"}', 0,
                '{"model_uses": {"judge": {"model": "test-judge", "reasoning_effort": "low"}}}', '[]')"#,
     )

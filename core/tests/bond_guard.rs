@@ -128,12 +128,6 @@ fn fixed_clock(at: DateTime<Utc>) -> Clock {
     Arc::new(move || at)
 }
 
-async fn turn_world_on(own: &Client) {
-    own.execute("SELECT world.set_enabled(true, now())", &[])
-        .await
-        .unwrap();
-}
-
 async fn set_judge_model(own: &Client) {
     own.execute(
         r#"INSERT INTO public.settings (rev, by, base, settings, changes)
@@ -377,7 +371,6 @@ async fn insult_is_never_stored_and_retry_omits_mood_from_open_prompt() {
     let alpha = AgentId::new(AGENT);
     let at = ts("2026-12-21T00:00:00Z");
 
-    turn_world_on(&own).await;
     set_judge_model(&own).await;
     hurt(&store, &alpha, at).await;
 
@@ -432,13 +425,16 @@ async fn feeling_reaches_a_turn_only_while_world_is_on_and_a_judge_is_set() {
         let own = owner(&db).await;
         let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
         let (turn, _conv, turn_id) = seed_turn(&own).await;
-        if world_on {
-            turn_world_on(&own).await;
-        }
+        db.world_on();
         if judge {
             set_judge_model(&own).await;
         }
         hurt(&store, &AgentId::new(AGENT), at).await;
+        if !world_on {
+            own.execute("SELECT world.set_enabled(false, now())", &[])
+                .await
+                .unwrap();
+        }
         let (gateway, seen) = spawn_mock_judge(Vec::new()).await;
         let engine = ScriptedEngine::new(name, &["Good morning."]);
         run_live(store, gateway, &engine, &turn, at).await;
@@ -452,6 +448,40 @@ async fn feeling_reaches_a_turn_only_while_world_is_on_and_a_judge_is_set() {
             "{name}"
         );
         assert!(seen.lock().unwrap().is_empty(), "{name}");
+    }
+}
+
+/// With World on, a reply that is only talk is held back when the judge faults it twice or gives no answer (lina#179).
+#[tokio::test]
+async fn a_social_reply_is_held_back_when_the_judge_faults_it_twice_or_does_not_answer() {
+    let at = ts("2026-12-21T00:00:00Z");
+    for (name, answers, attempts) in [
+        ("bond_guard_faulted_twice", true, 2),
+        ("bond_guard_no_answer", false, 1),
+    ] {
+        let db = support::database(name);
+        let own = owner(&db).await;
+        db.world_on();
+        let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+        let (turn, _conv, turn_id) = seed_turn(&own).await;
+        set_judge_model(&own).await;
+        hurt(&store, &AgentId::new(AGENT), at).await;
+        let (judge, seen) =
+            spawn_mock_judge(vec![("cruel", "insult"), ("cruel", "insult again")]).await;
+        let gateway = if answers {
+            judge
+        } else {
+            Arc::new(Magpie::new("http://127.0.0.1:9/v1", "test-key").unwrap())
+        };
+        let engine = ScriptedEngine::new(name, &["You fool.", "Still a fool."]);
+        run_live(store, gateway, &engine, &turn, at).await;
+
+        assert_eq!(stored_replies(&own, turn_id).await, [""; 0], "{name}");
+        assert_eq!(seen.lock().unwrap().len(), if answers { 2 } else { 0 });
+        let opened = (0..3)
+            .filter(|n| engine.dir.join(format!("open-{n}.json")).exists())
+            .count();
+        assert_eq!(opened, attempts, "{name}");
     }
 }
 
@@ -474,7 +504,7 @@ async fn a_cruel_reply_in_an_extra_turn_is_never_stored() {
         )
         .await
         .unwrap();
-        turn_world_on(&own).await;
+        db.world_on();
         set_judge_model(&own).await;
         hurt(&store, &AgentId::new(AGENT), at).await;
         friend(&own).await;
@@ -510,7 +540,7 @@ async fn the_guard_is_told_the_held_lines_the_request_carried() {
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let (turn, _conv, turn_id) = seed_turn(&own).await;
     let at = ts("2026-12-21T00:00:00Z");
-    turn_world_on(&own).await;
+    db.world_on();
     set_judge_model(&own).await;
     friend(&own).await;
     let (gateway, seen) = spawn_mock_judge(vec![("unheld", "first"), ("ok", "second")]).await;
@@ -538,7 +568,6 @@ async fn unheld_upset_repeated_admission_and_unavailable_judge_are_held_back() {
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let (_turn, conv, turn_id) = seed_turn(&own).await;
     let at = ts("2026-12-21T00:00:00Z");
-    turn_world_on(&own).await;
     set_judge_model(&own).await;
 
     // 1. With no mood held, unheld upset triggers Retry on attempt 0 and HoldBack on attempt 1.
