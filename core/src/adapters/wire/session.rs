@@ -442,7 +442,7 @@ mod tests {
     use super::*;
     use crate::wire::frame::{CommandEnv, Effort, Subagents};
 
-    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None, subagents: Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false } }
+    fn open() -> Open { Open { system_prompt: "p".into(), subagent_prompt: None, tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None, subagents: Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false } }
     fn started(env: CommandEnv) -> Session {
         let (mut s, _) = Session::start(Open { env, ..open() }, vec![]);
         s.frame(FromEngine::Hello { version: VERSION, build: None });

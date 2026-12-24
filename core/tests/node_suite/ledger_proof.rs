@@ -174,6 +174,7 @@ read -r closing || exit 0
     );
     let spec = Open {
         system_prompt: "Check".into(),
+        subagent_prompt: None,
         tools: vec![],
         models: vec![],
         model: "scripted".into(),

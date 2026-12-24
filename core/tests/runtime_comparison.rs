@@ -402,6 +402,7 @@ impl ScriptedProvider {
 fn minimal_open(session_id: &str) -> Open {
     Open {
         system_prompt: "You are the build helper.".into(),
+        subagent_prompt: None,
         tools: vec![Tool {
             name: SYNTHETIC_TOOL.into(),
             description: "Publishes a synthetic release note.".into(),

@@ -991,7 +991,7 @@ mod tests {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let launch = Launch::worker(script, work.clone(), home.clone(), tmp.clone());
         let open = Open {
-            system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
+            system_prompt: String::new(), subagent_prompt: None, tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "worker-launch-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
             subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false,
@@ -1025,7 +1025,7 @@ mod tests {
             "IFS= read -r _\n",
         ).into()];
         let open = Open {
-            system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
+            system_prompt: String::new(), subagent_prompt: None, tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "connection-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
             subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false,
@@ -1052,7 +1052,7 @@ mod tests {
             "dummy-engine".into(), pid_file.clone().into_os_string(),
         ];
         let open = Open {
-            system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
+            system_prompt: String::new(), subagent_prompt: None, tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
             subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false,

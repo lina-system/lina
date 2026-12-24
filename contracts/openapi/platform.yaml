@@ -283,14 +283,14 @@ paths:
   /settings/models/uses:
     get:
       operationId: getModelUses
-      description: Read goal and subagent choices and the current embedding model. The ETag identifies the settings revision for writes.
+      description: Read goal, judge and subagent choices and the current embedding model. The ETag identifies the settings revision for writes.
       responses:
         '200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/ModelUsesView'}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '500': {$ref: '#/components/responses/StoreError'}
     patch:
       operationId: patchModelUses
-      description: An owner device can edit goal and subagent choices together. Send null for a choice to restore inheritance. An invalid entry rejects the whole edit.
+      description: An owner device can edit goal, judge and subagent choices together. Send null for a choice to restore inheritance. An invalid entry rejects the whole edit.
       parameters: [{$ref: '#/components/parameters/IfMatch'}]
       requestBody:
         required: true
@@ -804,7 +804,7 @@ components:
     ModelChoice:
       type: object
       nullable: true
-      description: A null goal follows the agent defaults. A null subagent size follows the active session.
+      description: A null goal follows the agent defaults. A null judge leaves every decision point on its default. A null subagent size follows the active session.
       additionalProperties: false
       required: [model, reasoning_effort]
       properties:
@@ -823,6 +823,7 @@ components:
       minProperties: 1
       properties:
         goal: {$ref: '#/components/schemas/ModelChoice'}
+        judge: {$ref: '#/components/schemas/ModelChoice'}
         subagent:
           type: object
           minProperties: 1
@@ -845,6 +846,7 @@ components:
           required: [goal, subagent, embedding]
           properties:
             goal: {$ref: '#/components/schemas/ModelChoice'}
+            judge: {$ref: '#/components/schemas/ModelChoice'}
             subagent: {$ref: '#/components/schemas/SubagentModels'}
             embedding:
               type: object
@@ -863,6 +865,7 @@ components:
           additionalProperties: false
           properties:
             goal: {$ref: '#/components/schemas/ModelChoice'}
+            judge: {$ref: '#/components/schemas/ModelChoice'}
             subagent: {$ref: '#/components/schemas/SubagentModels'}
         cache_break_alert:
           type: object

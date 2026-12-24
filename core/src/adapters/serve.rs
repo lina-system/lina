@@ -311,6 +311,7 @@ pub async fn serve_with_routine_clock(
     let app_folder = core.app;
     let vapid = push::Vapid::from_env();
     let model = core.model.recording(core.store.clone());
+    let world_clock = crate::world::context::system_clock();
     // Engine runs in its home when the agent has no workdir, so it must exist before the first turn.
     let home = core.home.join(crate::permissions::policy::ENGINE);
     std::fs::create_dir_all(&home)?;
@@ -355,17 +356,26 @@ pub async fn serve_with_routine_clock(
             home: core.home,
             learned_findings: crate::memory::learn::findings::delivery_enabled(),
             mcp_oauth: Some(mcp_oauth),
+            presend: Arc::new(crate::talk::bond_guard::BondReplyBoundary::new(
+                core.store.clone(),
+                Arc::new(model.clone()),
+                Arc::new(crate::talk::bond_guard::EmptyInner),
+                Arc::clone(&world_clock),
+            )),
             model,
-            presend: Arc::new(crate::talk::presend::Disabled),
+            inner_life: Notify::new(),
             refine: Notify::new(),
             running: Running::default(),
             secrets: core.secrets,
             shells: Shells::default(),
             steers: Steers::default(),
+            world_state: Arc::new(crate::world::context::Live::new(
+                core.store.clone(),
+                world_clock,
+            )),
             store: core.store,
             summary_claims: crate::memory::refine::summary::Claims::default(),
             tool_limit: core.tool_limit,
-            world_state: Arc::new(crate::world::context::Disabled),
         },
         spool: core.spool,
         stall: core.stall,
@@ -481,6 +491,10 @@ pub async fn serve_with_routine_clock(
         "device sign-ins",
         devices::expire_sign_ins(Arc::clone(&app)),
     );
+    let feeling = Arc::clone(&app);
+    panics::spawn("inner life", async move {
+        crate::application::inner_life::run(&feeling.services).await
+    });
     let refining = Arc::clone(&app);
     panics::spawn("refining", async move {
         refine::run(

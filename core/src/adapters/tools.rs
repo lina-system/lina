@@ -699,7 +699,7 @@ mod tests {
         let services = Services {
             app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, learned_findings: false, mcp_oauth: None, model: m(),
             presend: std::sync::Arc::new(crate::talk::presend::Disabled),
-            refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
+            inner_life: tokio::sync::Notify::new(), refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),
             summary_claims: crate::memory::refine::summary::Claims::default(), tool_limit: LIMIT,
             world_state: std::sync::Arc::new(crate::world::context::Disabled),
@@ -747,7 +747,7 @@ mod tests {
         let services = Services {
             app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, learned_findings: false, mcp_oauth: None, model: m(),
             presend: std::sync::Arc::new(crate::talk::presend::Disabled),
-            refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
+            inner_life: tokio::sync::Notify::new(), refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),
             summary_claims: crate::memory::refine::summary::Claims::default(), tool_limit: LIMIT,
             world_state: std::sync::Arc::new(crate::world::context::Disabled),
@@ -784,7 +784,7 @@ mod tests {
         let services = Services {
             app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, learned_findings: false, mcp_oauth: None, model: m(),
             presend: std::sync::Arc::new(crate::talk::presend::Disabled),
-            refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
+            inner_life: tokio::sync::Notify::new(), refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),
             summary_claims: crate::memory::refine::summary::Claims::default(), tool_limit: LIMIT,
             world_state: std::sync::Arc::new(crate::world::context::Disabled),
@@ -827,7 +827,7 @@ mod tests {
         let services = Services {
             app_tools: AppTools::All, background: crate::talk::background::Background::default(), briefing: crate::memory::briefing::Options::default(), embed: m().embedding(), forge: None, home, learned_findings: false, mcp_oauth: None, model: m(),
             presend: std::sync::Arc::new(crate::talk::presend::Disabled),
-            refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
+            inner_life: tokio::sync::Notify::new(), refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(),
             summary_claims: crate::memory::refine::summary::Claims::default(), tool_limit: LIMIT,
             world_state: std::sync::Arc::new(crate::world::context::Disabled),

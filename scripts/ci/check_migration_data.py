@@ -29,6 +29,7 @@ REVIEWED_DROPS = frozenset({
     "storage/postgres/migrations/0204_unread_tables.sql",
     "storage/postgres/migrations/0205_test_only_tables.sql",
     "storage/postgres/migrations/0206_domain_schemas.sql",
+    "storage/postgres/migrations/0419_world_unanswered_first_message.sql",  # a constant of the kind table nobody read
 })
 
 _DOLLAR = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")

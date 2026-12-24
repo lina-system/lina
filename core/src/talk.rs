@@ -123,6 +123,7 @@ const LOCK_CONVERSATION: &str =
 const QUEUE_TURN: &str =
     "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, created_at)
      VALUES ($1, $2, $3, 'queued', $4, $5, clock_timestamp())";
+/// `world.bond_without_quotes` in the store takes this line off a message, so a new form or label has to be known there.
 pub(super) const FIRST_LINE: &str = "SELECT $1::text || ' ' || to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD HH24:MI') || ' ' || $2";
 const USER_MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, speaker, scope, content, content_sha256, ts, native)
@@ -1499,6 +1500,12 @@ pub(crate) async fn last(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<Str
     Ok(tx.query_opt(LAST, &[&turn.id]).await?.map(|r| r.get(0)))
 }
 
+/// Ends every turn the store still counts as running. Only a caller that holds the core lock may ask for it.
+pub(crate) async fn recover_turns(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute("SELECT talk.recover_turns()", &[]).await?;
+    Ok(())
+}
+
 pub(crate) async fn settle_turn_calls(tx: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
     tx.execute(SETTLE_TURN_CALLS, &[&turn]).await?;
     Ok(())
@@ -1857,6 +1864,7 @@ impl TestServices {
             mcp_oauth: None,
             model: magpie,
             presend,
+            inner_life: tokio::sync::Notify::new(),
             refine: tokio::sync::Notify::new(),
             running: running::Running::default(),
             secrets: None,

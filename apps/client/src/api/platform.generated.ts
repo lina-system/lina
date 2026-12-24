@@ -691,14 +691,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Read goal and subagent choices and the current embedding model. The ETag identifies the settings revision for writes. */
+        /** @description Read goal, judge and subagent choices and the current embedding model. The ETag identifies the settings revision for writes. */
         get: operations["getModelUses"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
-        /** @description An owner device can edit goal and subagent choices together. Send null for a choice to restore inheritance. An invalid entry rejects the whole edit. */
+        /** @description An owner device can edit goal, judge and subagent choices together. Send null for a choice to restore inheritance. An invalid entry rejects the whole edit. */
         patch: operations["patchModelUses"];
         trace?: never;
     };
@@ -1432,7 +1432,7 @@ export interface components {
             usable: boolean;
             warning: string | null;
         };
-        /** @description A null goal follows the agent defaults. A null subagent size follows the active session. */
+        /** @description A null goal follows the agent defaults. A null judge leaves every decision point on its default. A null subagent size follows the active session. */
         ModelChoice: {
             model: string;
             /** @enum {string} */
@@ -1456,6 +1456,7 @@ export interface components {
         };
         ModelUsesPatch: {
             goal?: components["schemas"]["ModelChoice"];
+            judge?: components["schemas"]["ModelChoice"];
             subagent?: {
                 L?: components["schemas"]["ModelChoice"];
                 M?: components["schemas"]["ModelChoice"];
@@ -1469,6 +1470,7 @@ export interface components {
                     model: string;
                 };
                 goal: components["schemas"]["ModelChoice"];
+                judge?: components["schemas"]["ModelChoice"];
                 subagent: components["schemas"]["SubagentModels"];
             };
             version: number;
@@ -1936,6 +1938,7 @@ export interface components {
             /** @description Saved overrides. Use PATCH /settings/models/uses to change these entries. */
             model_uses?: {
                 goal?: components["schemas"]["ModelChoice"];
+                judge?: components["schemas"]["ModelChoice"];
                 subagent?: components["schemas"]["SubagentModels"];
             };
             notifications?: {

@@ -417,9 +417,9 @@ async fn run_tx(
         &[],
     )
     .await?;
-
     // A line or page target locks its page. The promotion holds its messages when it asks for a page, so take every
-    // message first.
+    // message first. An appraisal locks the messages it read and then the agent's bond, which the first forgotten message
+    // locks too (lina#179).
     let messages: Vec<&str> = refs
         .iter()
         .filter_map(|target| match target {

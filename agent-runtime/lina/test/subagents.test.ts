@@ -53,6 +53,20 @@ describe("the subagent's request is the lead's, narrowed", () => {
 		expect(lead.messages[0]).toEqual({ role: "system", content: ROOT });
 	}, 120_000);
 
+	test("a subagent_prompt takes the place of the lead's system text, and no word of the lead's own reaches it", async () => {
+		const lead = `${ROOT}\n\n## Private state\nStill annoyed.`;
+		const engine = await h.open(await layoutWithNotes(), { system_prompt: lead, subagent_prompt: ROOT });
+		h.recorder.scriptOnlyFor(lead);
+		h.recorder.script(tasks("A"), { text: "Done." });
+		h.recorder.otherwise(() => ({ text: "Looked." }));
+		await turn(engine);
+		const [asked, sub, answered] = h.recorder.chatBodies;
+		expect(h.recorder.chatBodies).toHaveLength(3);
+		for (const body of [asked!, answered!]) expect(systemText(body)).toBe(lead);
+		expect(systemText(sub!)).toStartWith(`${ROOT}\n\nYou are a subagent.`);
+		expect(JSON.stringify(sub)).not.toContain("Still annoyed.");
+	}, 120_000);
+
 	test("its tools are the lead's: the same names, schemas and descriptions in the same order", async () => {
 		const agents = [{ name: "checker", description: "Checks one claim against the notes.", prompt: "You check one claim." }];
 		const engine = await h.open(await layoutWithNotes(), { tools: [HOST_SEARCH], agents });

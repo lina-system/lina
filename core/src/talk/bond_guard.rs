@@ -11,15 +11,18 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use serde_json::json;
 
-use super::presend::{Boundary, CheckOutcome, DraftReply, SafePath, TurnContext};
-use crate::platform::models::judge::{Asker, By, Case, Judge, Point};
+use super::presend::{Boundary, CheckOutcome, DraftReply, NeedsCheck, SafePath, TurnContext};
+use crate::model::Magpie;
+use crate::platform::models::judge::{Asker, By, Case, Judge, Model, Point};
+use crate::platform::settings;
 use crate::store::{AgentId, Store};
 use crate::world::bonds::{self, OWNER_PERSON_ID};
+use crate::world::context::{self, Clock};
 
-/// Snapshot of held and already-admitted inner lines supplied by `#567` once wired.
+/// Held and already-admitted lines of the inner layer, supplied by `#567` once wired. `held` is only what the inner
+/// text of the request carries; held lines rendered outside it come with the attempt ([`TurnContext::held_lines`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InnerLines {
     pub held: Vec<String>,
@@ -49,46 +52,47 @@ impl InnerStateReader for EmptyInner {
     }
 }
 
-/// Clock hook enabling deterministic quiet-hours decay during tests.
-pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
-
-/// Pre-send guard checking eligible social replies at `Point::BondReply`.
+/// Pre-send guard checking replies to the person at `Point::BondReply`.
 pub struct BondReplyBoundary {
     store: Store,
-    judge: Arc<Judge>,
+    gateway: Arc<Magpie>,
     inner: Arc<dyn InnerStateReader>,
     clock: Clock,
-    enabled: bool,
 }
 
 impl BondReplyBoundary {
     pub fn new(
         store: Store,
-        judge: Arc<Judge>,
+        gateway: Arc<Magpie>,
         inner: Arc<dyn InnerStateReader>,
-        enabled: bool,
+        clock: Clock,
     ) -> Self {
         Self {
             store,
-            judge,
+            gateway,
             inner,
-            clock: Arc::new(|| DateTime::<Utc>::from(std::time::SystemTime::now())),
-            enabled,
+            clock,
         }
-    }
-
-    pub fn with_clock(mut self, clock: Clock) -> Self {
-        self.clock = clock;
-        self
     }
 }
 
 impl Boundary for BondReplyBoundary {
-    fn needs_check(&self, turn: &TurnContext) -> bool {
-        // Check only eligible social requests (matching `world::context::request_kind`), even when
-        // no mood holds, so protected work turns are never blocked and unprovoked upset replies on
-        // social turns are still caught by `bond_reply`.
-        self.enabled && turn.eligible_social
+    fn needs_check<'a>(&'a self, turn: &'a TurnContext) -> NeedsCheck<'a> {
+        // Check only social replies and extra turns (`world::context::reply_is_checked`), even when
+        // no mood holds, so protected work turns are never blocked and unprovoked upset replies
+        // are still caught by `bond_reply`. An unheld attempt gets no private feeling
+        // (`FeelingScope::Unchecked`), so a failed read here streams a reply without any.
+        Box::pin(async move {
+            turn.checked
+                && self
+                    .store
+                    .scoped(&turn.agent, async |tx| context::feeling_is_live(tx).await)
+                    .await
+                    .unwrap_or_else(|error| {
+                        crate::store::report(&error);
+                        false
+                    })
+        })
     }
 
     fn check<'a>(
@@ -98,10 +102,11 @@ impl Boundary for BondReplyBoundary {
     ) -> Pin<Box<dyn Future<Output = CheckOutcome> + Send + 'a>> {
         Box::pin(async move {
             let now = (self.clock)();
-            let Ok(state) = self
+            let Ok((state, model)) = self
                 .store
                 .scoped(&turn.agent, async |tx| {
-                    bonds::read(tx, &turn.agent, OWNER_PERSON_ID, now).await
+                    let state = bonds::read(tx, &turn.agent, OWNER_PERSON_ID, now).await?;
+                    Ok((state, settings::judge_model(tx).await?))
                 })
                 .await
             else {
@@ -120,10 +125,14 @@ impl Boundary for BondReplyBoundary {
                     None => serde_json::Value::Null,
                 }
             };
+            let mut held = turn.held_lines.clone();
+            if turn.eligible_social {
+                held.extend(inner.held);
+            }
             let facts = json!({
                 "reply": draft.joined(),
                 "mood": mood_json,
-                "inner": inner.held,
+                "inner": held,
                 "admitted": inner.admitted,
             });
             let Ok(case) = Case::fixed(Point::BondReply, facts) else {
@@ -134,7 +143,13 @@ impl Boundary for BondReplyBoundary {
                 turn: Some(turn.turn_id),
                 goal: None,
             };
-            let ruling = self.judge.decide(&case, asker).await;
+            let model = model.map(|choice| Model {
+                id: choice.model,
+                effort: choice.reasoning_effort,
+            });
+            let ruling = Judge::new(Arc::clone(&self.gateway), model)
+                .decide(&case, asker)
+                .await;
             // Fixed default on `bond_reply` is "ok", so only an authentic judge verdict may pass.
             if ruling.by != By::Judge {
                 return CheckOutcome::Unavailable;

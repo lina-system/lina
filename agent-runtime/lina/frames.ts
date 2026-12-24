@@ -83,6 +83,8 @@ export interface OpenFrame {
 	type: "open";
 	version: number;
 	system_prompt: string;
+	/** What the session's subagents get in place of `system_prompt`, when the core keeps a part of it from them. */
+	subagent_prompt?: string;
 	tools: HostToolSpec[];
 	models: ModelSpec[];
 	model: string;
@@ -520,6 +522,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 	const round_limit = roundLimit(frame);
 	const browser = parseBrowser(frame);
 	const write = writeTarget(frame);
+	const subagent_prompt = opt(frame, "subagent_prompt", isString, "a string");
 	return {
 		type: "open",
 		version,
@@ -549,6 +552,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		...(round_limit !== undefined && { round_limit }),
 		...(browser && { browser }),
 		...(write !== undefined && { write }),
+		...(subagent_prompt !== undefined && { subagent_prompt }),
 	};
 }
 

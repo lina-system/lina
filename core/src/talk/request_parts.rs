@@ -137,6 +137,11 @@ const STOPPED: &str = "UPDATE talk.request_parts \
     WHERE conversation_id = $1 AND agent_id = public.lina_current_agent() AND state = 'open' \
       AND (carried_turn_id = $2 OR origin_turn_id = $2 OR updated_turn_id = $2)";
 
+// An earlier turn may have carried the part at this revision, so that mark goes too.
+const REOPEN: &str = "UPDATE talk.request_parts SET state = 'open', carried_revision = NULL, updated_at = now() \
+    WHERE conversation_id = $1 AND agent_id = public.lina_current_agent() AND state = 'complete' \
+      AND updated_turn_id = $2";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PartState {
@@ -1149,6 +1154,12 @@ pub(crate) async fn uncarry(tx: &Transaction<'_>, turn: &Turn) -> Result<(), Sto
 
 pub(crate) async fn stopped(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
     tx.execute(STOPPED, &[&turn.conversation, &turn.id]).await?;
+    Ok(())
+}
+
+/// The person never got the answer that completed these parts, so they are open again.
+pub(super) async fn held_back(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
+    tx.execute(REOPEN, &[&turn.conversation, &turn.id]).await?;
     Ok(())
 }
 

@@ -37,6 +37,7 @@ fn core_frame(kind: &str) -> ToEngine {
             version: 1,
             open: Box::new(Open {
                 system_prompt: "You are the build helper.".into(),
+                subagent_prompt: None,
                 tools: vec![Tool {
                     name: "search".into(),
                     description: "Searches the notes.".into(),

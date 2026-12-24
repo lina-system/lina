@@ -195,6 +195,13 @@ pub(crate) async fn goal_model(tx: &Transaction<'_>) -> Result<Option<ModelChoic
     Ok(serde_json::from_value(goal.clone()).ok())
 }
 
+/// The model that answers the judge's decision points. With no row, every point uses its default.
+pub(crate) async fn judge_model(tx: &Transaction<'_>) -> Result<Option<ModelChoice>, StoreError> {
+    let current = newest(tx).await?;
+    let judge = &current.settings["model_uses"]["judge"];
+    Ok(serde_json::from_value(judge.clone()).ok())
+}
+
 pub(crate) async fn subagent_models(
     tx: &Transaction<'_>,
 ) -> Result<BTreeMap<String, ModelChoice>, StoreError> {

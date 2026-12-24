@@ -31,6 +31,8 @@ pub struct Services {
     pub embed: Embedding,
     pub forge: Option<Arc<Git>>,
     pub home: PathBuf,
+    /// Wakes `application::inner_life` when a turn ends.
+    pub inner_life: Notify,
     pub learned_findings: bool,
     pub mcp_oauth: Option<Arc<McpOAuthRuntime>>,
     pub model: Magpie,

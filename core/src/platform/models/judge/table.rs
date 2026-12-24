@@ -52,6 +52,8 @@ pub const TABLE: [Row; POINTS] = [
     // These checks hold a reply while the person waits.
     row(Point::BondReply, ON, 3),
     row(Point::QuarrelLeak, ON, 3),
+    // Asked after the reply went out.
+    row(Point::MoreOwed, ON, 5),
 ];
 
 const _: () = {

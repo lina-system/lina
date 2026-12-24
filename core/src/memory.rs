@@ -23,6 +23,7 @@ pub mod reads;
 pub(crate) mod recall;
 pub mod reembed;
 pub(crate) mod refine;
+pub(crate) mod relationship;
 #[cfg(feature = "test-tools")]
 pub use refine::{
     Refiner,

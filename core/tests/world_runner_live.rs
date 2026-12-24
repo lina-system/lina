@@ -47,8 +47,8 @@ const SESSION_AND_WORK_TABLES: &[&str] = &[
 struct StaticProvider(context::Snapshot);
 
 impl context::Provider for StaticProvider {
-    fn snapshot(&self, _agent: &str) -> context::Snapshot {
-        self.0.clone()
+    fn snapshot<'a>(&'a self, _agent: &'a AgentId) -> context::SnapshotFuture<'a> {
+        Box::pin(async { Ok(self.0.clone()) })
     }
 }
 
