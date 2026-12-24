@@ -4585,6 +4585,9 @@ async fn two_excluded_details_that_share_a_sentence_both_go_whole() {
     }
 }
 
+/// Texts that go, each with what it leaves.
+type Gone<'a> = Vec<(&'a str, Option<&'a str>)>;
+
 /// What goes is looked up in the text as it was, whatever the order. "A" and "B" stand for what a statement leaves.
 #[tokio::test]
 async fn texts_that_overlap_touch_or_hold_each_other_leave_nothing() {
@@ -4592,7 +4595,7 @@ async fn texts_that_overlap_touch_or_hold_each_other_leave_nothing() {
     let c = owner(&db).await;
     let long = "x".repeat(201);
     let spaced = "  one\u{a0}two\r\n\n\tthree \u{2007}\n";
-    let cases: [(&str, Vec<(&str, Option<&str>)>, &str); 9] = [
+    let cases: [(&str, Gone, &str); 9] = [
         (
             "one two three four.",
             vec![("one two", Some("A")), ("two three", Some("B"))],
