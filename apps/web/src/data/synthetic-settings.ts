@@ -1,5 +1,6 @@
 import type { Routes, Settings, SettingsAuditLine, SettingsHistory, SettingsModelCheck, SettingsModels, SettingsRevision, SettingsView } from "../../../client/src/api/client";
 import type { SceneAccount, SettingsScene } from "../fixtures/synthetic";
+import { SPENDING, SPENDING_FIELDS, type SpendingLimits } from "../../../client/src/model/spending";
 import { ACCESS, BUILTIN_RUNNER, diffSettings, findModel, parseModel, RULE_SIZES, runnerTable, serviceOf, SERVICES } from "../../../client/src/model/settings";
 
 export const currentSettings = (scene: SettingsScene): Settings => scene.revisions[scene.revisions.length - 1];
@@ -9,10 +10,13 @@ export function revisionOf(scene: SettingsScene): SettingsRevision {
   return line ? { id: line.rev, at: line.at, base: line.base, by: line.by } : { id: "r0", at: null, base: null, by: null };
 }
 
+/** `Caps::default` in core/src/goals/spend/cards.rs. */
+const DEFAULT_SPENDING: SpendingLimits = { day: 120_000_000, month: 600_000_000, margin_percent: 50 };
+
 export function settingsView(scene: SettingsScene, at: number): SettingsView {
   const settings = currentSettings(scene);
   return {
-    version: 1, at, errors: [], revision: revisionOf(scene), settings, warnings: validate(settings), writable: scene.writable,
+    version: 1, at, errors: [], revision: revisionOf(scene), settings, spending: settings.spending ?? DEFAULT_SPENDING, warnings: validate(settings), writable: scene.writable,
     ...(scene.linaAgent !== undefined ? { lina_agent: scene.linaAgent } : {}),
     ...(scene.personName !== undefined ? { person_name: scene.personName } : {}),
     ...(scene.personPicture ? { person_picture: true as const } : {}),
@@ -91,6 +95,11 @@ export function validate(settings: Settings): { path: string; message: string }[
     if (!device.host) err(`${at}.host`, "is required");
     for (const key of ["cap", "named_cap"] as const) if (!isCap(device[key])) err(`${at}.${key}`, "must be an integer of 1 or more");
   }
+  for (const field of settings.spending ? SPENDING_FIELDS : []) {
+    const value: unknown = settings.spending?.[field], { most } = SPENDING[field];
+    if (value === undefined) err(`spending.${field}`, "required");
+    else if (!Number.isInteger(value) || (value as number) < 0 || (value as number) > most) err(`spending.${field}`, `must be a whole number from 0 to ${most}`);
+  }
   const runners = new Map(runnerTable(settings));
   for (const [name, runner] of Object.entries(settings.worker?.runners ?? {})) {
     const at = `worker.runners.${name}`;
@@ -114,6 +123,9 @@ export function validate(settings: Settings): { path: string; message: string }[
   });
   return errors;
 }
+
+/** Whether an upgrade wrote the newest revision, which the core does not roll back (`upgrade` in core/src/platform/settings.rs). */
+export const upgraded = (scene: SettingsScene) => { const by = revisionOf(scene).by; return by?.kind === "cli" && by.principal === "lina-core" && by.device === "migrate"; };
 
 export const invalidDetail = ([first, ...rest]: readonly { path: string; message: string }[]) =>
   `${first.path}: ${first.message}${rest.length ? ` (+${rest.length} more)` : ""}`;
