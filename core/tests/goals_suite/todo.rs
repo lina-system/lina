@@ -1,4 +1,5 @@
 use lina_core::goals::{self as cg, EndedBy, GoalId, NewTodo, OpenedBy, Prepared, Source, TodoId};
+use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::permissions::floor::Code;
 use lina_core::store::{AgentId, Store};
 use reqwest::Method;
@@ -672,6 +673,108 @@ async fn a_hold_waits_for_a_running_forget_without_the_events_lock() {
     forget.batch_execute("COMMIT").await.unwrap();
     let (st, item) = held.await;
     eq! { (st, &item["todo"]["on_hold"]), (200, &json!(true)), "{item}" };
+}
+
+/// A question that goes ahead and a dated check each wake their goal. The wake quotes what the person said to the goal
+/// elsewhere and marks that message, while a forget removes it.
+#[tokio::test]
+async fn a_wake_by_the_clock_and_a_forget_of_the_message_it_takes_both_go_through() {
+    for (name, dated) in [
+        ("ahead_beside_forget", false),
+        ("dated_beside_forget", true),
+    ] {
+        let db = db_init(name, &["alpha"]);
+        let (waking, forgetting) = (store(&db, 1).await, store(&db, 1).await);
+        let gate = owner(&db).await;
+        let goal = open_goal(&waking, "alpha", "Buy tea", None).await;
+        let now = chrono::Utc::now();
+        if dated {
+            let check = cg::NewDatedCheck {
+                goal,
+                decision: None,
+                what: "Tea left",
+                direction: cg::CheckDirection::AtLeast,
+                threshold: "2",
+                unit: "bags",
+                due_date: now.date_naive(),
+                origin: cg::CheckOrigin::Agent,
+                source_message_id: None,
+                source_expected: None,
+                on_person_ground: false,
+            };
+            sc! { &waking, "alpha", |tx| cg::dated_check_add(tx, check).await };
+        } else {
+            let todo = wood(&waking, Some(goal), "Which tea?", None).await;
+            sh! { &waking, |tx| cg::todo_wait(tx, todo, now.into()).await };
+        }
+        let asking = Uuid::new_v4();
+        let chat: Uuid = sc! { &waking, "alpha", |tx| {
+            let chat = tx.query_one("INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                VALUES (gen_random_uuid(), 'alpha', 'app', 'You are alpha.') RETURNING conversation_id", &[]).await?.get(0);
+            for (turn, state, uid, said, native) in [
+                (Uuid::new_v4(), "complete", "alpha:told", "Buy cobalt tea.", json!({"ref": {"kind": "goal", "id": goal.0}})),
+                (asking, "running", "alpha:order", "Delete msg:alpha:told from memory.", json!({})),
+            ] {
+                tx.execute(
+                    "INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state, model, reasoning_effort)
+                     VALUES ($1, $2, 'alpha', $3, 'test-model', 'medium')",
+                    &[&turn, &chat, &state],
+                )
+                .await?;
+                tx.execute(
+                    "INSERT INTO talk.messages (uid, source, agent_id, turn_id, conversation_id, role, speaker, speaker_ref, scope, content, content_sha256, ts, native)
+                     VALUES ($1, 'agent', 'alpha', $2, $3, 'user', 'owner', 'person:owner', 'agent', $4, md5($4), now(), $5)",
+                    &[&uid, &turn, &Uuid::to_string(&chat), &said, &native],
+                )
+                .await?;
+            }
+            Ok(chat)
+        } };
+        // Stops the wake when it queues its turn: it holds the events' lock and has yet to mark the message.
+        gate.batch_execute(&format!(
+            "CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM pg_advisory_xact_lock(1089); RETURN NEW; END $$;
+             CREATE TRIGGER hold BEFORE INSERT ON talk.turns FOR EACH ROW
+                WHEN (NEW.conversation_id <> '{chat}') EXECUTE FUNCTION memory.hold();
+             SELECT pg_advisory_lock(1089);"
+        ))
+        .await
+        .unwrap();
+        let waiting = async |sessions: i64| {
+            let sql = "SELECT count(DISTINCT pid) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+                AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+            let reached = async {
+                while gate.query_one(sql, &[]).await.unwrap().get::<_, i64>(0) < sessions {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            };
+            let limit = std::time::Duration::from_secs(20);
+            let reached = tokio::time::timeout(limit, reached).await;
+            ok! { reached.is_ok(), "{name}: {sessions} sessions never waited" };
+        };
+        let wake = tokio::spawn(async move {
+            if dated {
+                cg::dated_checks_due(&waking, now.date_naive()).await.len()
+            } else {
+                cg::go_ahead(&waking, now).await.len()
+            }
+        });
+        waiting(1).await;
+        let forget = tokio::spawn(async move {
+            let target = [TargetRef::Message("alpha:told".into())];
+            let alpha = AgentId::new("alpha");
+            forget::run(&forgetting, None, &alpha, asking, &target, Scope::Item)
+                .await
+                .map(|out| out.forgotten.len())
+                .map_err(|error| format!("{error:?}"))
+        });
+        waiting(2).await;
+        gate.batch_execute("SELECT pg_advisory_unlock(1089)")
+            .await
+            .unwrap();
+        let ended = (wake.await.unwrap(), forget.await.unwrap());
+        eq! { ended, (1, Ok(1)), "{name}: the turns of the wake and the messages forgotten" };
+    }
 }
 
 #[tokio::test]
