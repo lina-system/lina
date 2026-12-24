@@ -817,9 +817,10 @@ async fn a_result_with_file_and_status_page_checks_requires_both_observations_an
     let (_, token) = h.join("worker").await;
     let (addr, server) = status_page("ready").await;
     let live_url = format!("http://page.lina.test:{}/status", addr.port());
-    let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_addr = dead_listener.local_addr().unwrap();
-    drop(dead_listener);
+    // Bound but never listening: it refuses every connection, and no server of another test can get its port.
+    let dead_page = tokio::net::TcpSocket::new_v4().unwrap();
+    dead_page.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let dead_addr = dead_page.local_addr().unwrap();
     let dead_url = format!("http://page.lina.test:{}/status", dead_addr.port());
     let _runner = h.runner("machine", &token, 1, &[]);
 
