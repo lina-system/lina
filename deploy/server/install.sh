@@ -78,6 +78,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The release in place was running and fits the store, so a run after a killed one can start it.
+note_running() {
+    mkdir -p "$root/backups"
+    core --version | awk '{print $2}' >"$was_running"
+}
+
 # Also a server that is starting, or that systemd starts again and again.
 running() {
     local state
@@ -815,6 +821,7 @@ step_tables() {
         halted=1
     fi
     out=$(core migrate) || die "lina-core migrate failed"
+    ((!halted)) || note_running
     if [[ -n $out ]]; then
         acted tables "applied $(grep -c '^Applied store migration' <<<"$out" || true) migrations"
     else
@@ -886,15 +893,14 @@ step_service() {
     # so that wherever this one is cut short, the next run starts the server with the new unit.
     if ((fresh)) || [[ $(systemctl --user show -p NeedDaemonReload --value lina-server) == yes ]]; then
         if running; then
-            mkdir -p "$root/backups"
-            core --version | awk '{print $2}' >"$was_running"
+            note_running
             systemctl --user stop lina-server
             halted=1
         fi
         systemctl --user daemon-reload
     fi
     # From here on the programs, the store and the unit fit together, so a run after a killed one can start this release.
-    [[ ! -e $was_running ]] || core --version | awk '{print $2}' >"$was_running"
+    [[ ! -e $was_running ]] || note_running
     if ! systemctl --user is-enabled --quiet lina-server; then
         systemctl --user enable --quiet lina-server
         did+=("enabled it")
