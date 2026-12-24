@@ -12,9 +12,12 @@ function keepSafeLinks(root: ParentNode) {
   }
 }
 
-// The slide library closes every chart on the page whenever it draws any deck, so a chart on the page ignores that
+// The slide library closes every chart on the page whenever it draws any deck, so a chart in an open deck ignores that
 // call until its own deck closes.
-const keepChart = (chart: ECharts) => { if (chart.getDom().isConnected) chart.dispose = () => {}; };
+const keepChart = (chart: ECharts) => {
+  const node = chart.getDom();
+  if (node.isConnected && node.closest(".desk-slides")) chart.dispose = () => {};
+};
 
 const RENDER: Readonly<Record<Office, (bytes: ArrayBuffer, holder: HTMLElement) => Promise<(() => void) | void>>> = {
   async document(bytes, holder) {
@@ -38,6 +41,8 @@ const RENDER: Readonly<Record<Office, (bytes: ArrayBuffer, holder: HTMLElement) 
         const chart = getInstanceByDom(node);
         if (chart) { Reflect.deleteProperty(chart, "dispose"); chart.dispose(); }
       }
+      // Charts of a deck closed while it was drawn are on no page; this ends them.
+      slides.destroy();
     };
   },
 };
