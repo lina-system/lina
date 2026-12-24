@@ -350,7 +350,14 @@ async fn a_restore_into_a_clean_cluster_brings_the_whole_installation_back() {
         END $$" };
     let accessed = access(&r.c).await;
     ok! { accessed.len() == 8 && accessed.contains(&"connect r2225_group false".to_owned()), "{accessed:?}" };
-    cli_ok(&r.backup());
+    let pipe = r.dir.join("pipe");
+    cli_ok(&Command::new("mkfifo").arg(&pipe).output().unwrap());
+    symlink(&pipe, r.dir.join("home/pipe.md")).unwrap();
+    let backup = tokio::process::Command::from(r.backup_command())
+        .kill_on_drop(true)
+        .output();
+    let backup = tokio::time::timeout(std::time::Duration::from_secs(120), backup).await;
+    cli_ok(&backup.expect("the backup waits for a pipe").unwrap());
     let listed = cli_ok(&r.storage(&["storage", "list", r.backups().to_str().unwrap()]));
     ok! { listed.starts_with(&format!("{}\twhole: ", r.day())) && listed.lines().count() == 1, "{listed}" };
     let before = counts(&r.c).await;
@@ -373,6 +380,7 @@ async fn a_restore_into_a_clean_cluster_brings_the_whole_installation_back() {
     eq! { fs::read_to_string(home.join("assets/avatar.png")).unwrap(), "a picture" };
     eq! { fs::read_to_string(home.join("notes.md")).unwrap(), "a note" };
     eq! { fs::read_link(home.join("gone.md")).unwrap(), Path::new("moved-away.txt") };
+    eq! { fs::read_link(home.join("pipe.md")).unwrap(), pipe };
 
     // The app role was made again with its login, its grants and its row-level security.
     let store = Store::connect(&r.target.app_dsn("lina"), 1).await.unwrap();

@@ -296,6 +296,12 @@ fn is_note(name: &str) -> bool {
     Path::new(name).extension().is_some_and(|e| e == "md")
 }
 
+/// Whether `path` leads to a file or folder that can be read. Nothing else is opened: opening a pipe can wait without end.
+fn readable(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|found| found.is_file() || found.is_dir())
+        && File::open(path).is_ok()
+}
+
 /// The parts of `home` a set copies.
 fn places(home: &Path) -> io::Result<Vec<PathBuf>> {
     let home = fs::canonicalize(home)?;
@@ -418,7 +424,7 @@ impl Copy<'_> {
     fn note(&mut self, path: &Path) -> Result<(), Error> {
         let from = self.home.join(path);
         match fs::read_link(&from) {
-            Ok(target) if File::open(&from).is_err() => {
+            Ok(target) if !readable(&from) => {
                 eprintln!(
                     "lina-core: not in the backup, only the link to it: {} -> {}",
                     from.display(),
