@@ -11,7 +11,7 @@ use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
 use super::input::Input;
-use super::{AGENT, FIRST_LINE, add_user_msg, uid};
+use super::{FIRST_LINE, add_user_msg, uid};
 use crate::events;
 use crate::model::with_images;
 use crate::store::{AgentId, Store, StoreError, Transaction};
@@ -280,7 +280,7 @@ pub(crate) async fn hold(
 ) -> Result<EditOutcome, EditError> {
     let result = store
         .scoped(agent, async |tx| {
-            if tx.query_opt(AGENT, &[&agent.as_str()]).await?.is_none() {
+            if super::agent(tx, agent).await?.is_none() {
                 return Ok(Err(EditError::UnknownAgent));
             }
             if let Some(existing) = tx.query_opt(LOCK_EDIT, &[&edit_id]).await? {
@@ -378,7 +378,7 @@ pub(crate) async fn check_save(
 ) -> Result<SaveCheck, EditError> {
     store
         .scoped(agent, async |tx| {
-            if tx.query_opt(AGENT, &[&agent.as_str()]).await?.is_none() {
+            if super::agent(tx, agent).await?.is_none() {
                 return Ok(Err(EditError::UnknownAgent));
             }
             let Some(edit) = tx.query_opt(LOCK_EDIT, &[&edit_id]).await? else {
@@ -446,7 +446,7 @@ pub(crate) async fn save(
     for _ in 0..MAX_DIGEST_RETRIES {
         let attempt = store
             .scoped_attempt(agent, async |tx| {
-                let Some(agent_row) = tx.query_opt(AGENT, &[&agent.as_str()]).await? else {
+                let Some(agent_row) = super::agent(tx, agent).await? else {
                     return Ok(Err(SaveAttempt::Done(EditError::UnknownAgent)));
                 };
                 let timezone: String = agent_row.get("timezone");
@@ -614,7 +614,7 @@ pub(crate) async fn cancel(
 ) -> Result<EditOutcome, EditError> {
     store
         .scoped(agent, async |tx| {
-            if tx.query_opt(AGENT, &[&agent.as_str()]).await?.is_none() {
+            if super::agent(tx, agent).await?.is_none() {
                 return Ok(Err(EditError::UnknownAgent));
             }
             let Some(edit) = tx.query_opt(LOCK_EDIT, &[&edit_id]).await? else {

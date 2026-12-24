@@ -77,4 +77,5 @@ excluded core/src/memory/terms.rs: term corrections of one person
 excluded core/src/world/agent.rs: agent identity, needed with World off
 excluded core/src/world/folders.rs: one-time move of agent state folders
 excluded core/src/world/others.rs: agent identity, needed with World off
+excluded core/src/world/read.rs: agent and person identity, needed with World off
 excluded core/src/world/responsibilities.rs: who handles new work, the same with World on or off

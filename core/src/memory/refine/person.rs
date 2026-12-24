@@ -10,7 +10,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::memory::admission;
-use crate::memory::refine::{self, ModelSpec, Refiner};
+use crate::memory::refine::{self, ModelSpec, ReadServed, Refiner};
 use crate::model::{MAX_TEXT, Magpie, ModelError, Purpose};
 use crate::permissions::redact;
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
@@ -124,11 +124,23 @@ of <agent> or of the instructions.";
 
 pub struct Person {
     waits: bool,
+    read_served: ReadServed,
 }
 
 impl Person {
-    pub const LOOP: Self = Self { waits: true };
-    pub const NIGHT: Self = Self { waits: false };
+    pub fn waiting(read_served: ReadServed) -> Self {
+        Self {
+            waits: true,
+            read_served,
+        }
+    }
+
+    pub fn nightly(read_served: ReadServed) -> Self {
+        Self {
+            waits: false,
+            read_served,
+        }
+    }
 }
 
 pub struct Batch {
@@ -249,12 +261,11 @@ impl Refiner for Person {
                 .iter()
                 .map(|r| r.get(0))
                 .collect();
-            let others = tx
-                .query(refine::AGENTS, &[])
+            let others = (self.read_served)(tx)
                 .await?
-                .iter()
-                .filter(|r| r.get::<_, &str>(0) != agent.as_str())
-                .map(|r| (r.get(0), r.get(1)))
+                .into_iter()
+                .filter(|(id, _)| *id != agent)
+                .map(|(id, name)| (id.as_str().to_owned(), name))
                 .collect();
             return Ok(Some(Batch {
                 conversation: conv[0].get(0),
@@ -304,14 +315,14 @@ impl Refiner for Person {
             Outcome::Passed => (Vec::new(), Some(TOO_LONG.to_owned())),
         };
         let served = if lines.iter().any(|c| matches!(c.subject, Subject::Agent(_))) {
-            refine::served_rows(tx).await?
+            (self.read_served)(tx).await?
         } else {
             Vec::new()
         };
         for c in lines {
             let (subject, own) = match c.subject {
                 Subject::Person => ("person:owner".to_owned(), false),
-                Subject::Agent(id) if served.contains(&id) => {
+                Subject::Agent(id) if served.iter().any(|(s, _)| *s == id) => {
                     (format!("agent:{}", id.as_str()), false)
                 }
                 Subject::Us | Subject::Agent(_) => ("person:owner".to_owned(), true),
@@ -395,9 +406,13 @@ fn shortened(batch: &Batch) -> Option<Batch> {
     })
 }
 
-pub(super) async fn quiet_wait(store: &Store, opened: Option<SystemTime>) -> Option<Duration> {
+pub(super) async fn quiet_wait(
+    store: &Store,
+    read_served: ReadServed,
+    opened: Option<SystemTime>,
+) -> Option<Duration> {
     let agents = store
-        .shared(async |tx| refine::served_rows(tx).await)
+        .shared(async |tx| read_served(tx).await)
         .await
         .map_err(|e| store::report(&e))
         .ok()?;
@@ -407,7 +422,7 @@ pub(super) async fn quiet_wait(store: &Store, opened: Option<SystemTime>) -> Opt
     );
     let wait = wait_sql();
     let mut soonest: Option<f64> = None;
-    for agent in &agents {
+    for (agent, _) in &agents {
         match store
             .scoped(agent, async |tx| {
                 Ok(tx

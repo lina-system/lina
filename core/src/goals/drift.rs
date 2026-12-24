@@ -54,7 +54,7 @@ const CHECK: &str = concat!(
     " l USING (goal_id)
      WHERE g.state = 'open' AND d.origin IN ('agent', 'default') AND d.sentence IS NOT NULL
          AND ",
-    crate::world::current_agent_watches!(),
+    crate::world::read::watches!("public.lina_current_agent()"),
     "
      ORDER BY d.decision_id, l.line_id"
 );
@@ -66,7 +66,7 @@ const UNDO: &str = concat!(
      JOIN goals.goals g USING (goal_id) WHERE g.goal_id = $1 AND g.state = 'open'
          AND d.correction = $2 AND d.applied IS NOT NULL
          AND ",
-    crate::world::current_agent_watches!()
+    crate::world::read::watches!("public.lina_current_agent()")
 );
 
 fn evidence(rows: &[Row]) -> Option<&Row> {

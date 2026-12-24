@@ -23,7 +23,7 @@ use crate::quoted;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::goals::{self as talk, Input, Kind, Opener, Said, Turn};
 use crate::world::others::{Other, others};
-use crate::world::responsibilities;
+use crate::world::{self, responsibilities};
 
 const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE conversation_id = $1";
 const OF_GOAL: &str =
@@ -90,10 +90,16 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
 const PLANNED_TOOLS: &str = "SELECT DISTINCT tool FROM goals.tasks WHERE goal_id = $1 AND state = 'planned' AND tool IS NOT NULL";
 
 /// Agent's goals, or all goals when `$1` is `watch_agent` (lina#1416, lina#1697).
-const GOALS: &str = "SELECT i.item_id, i.title, i.state, s.detail, i.line, coalesce(a.name, i.agent), w.watches
-    FROM goals.items i JOIN goals.goal_stand s ON s.goal_id = i.item_id LEFT JOIN world.agent_list a ON a.id = i.agent
-    CROSS JOIN (SELECT EXISTS (SELECT FROM world.person WHERE watch_agent = $1) AS watches) w
-    WHERE i.kind = 'goal' AND (w.watches OR i.agent = $1) ORDER BY i.born, i.item_id";
+const GOALS: &str = concat!(
+    "SELECT i.item_id, i.title, i.state, s.detail, i.line, coalesce(a.name, i.agent), w.watches
+    FROM goals.items i JOIN goals.goal_stand s ON s.goal_id = i.item_id ",
+    world::read::join_listed!("i.agent"),
+    "
+    CROSS JOIN (SELECT ",
+    world::read::watches!("$1"),
+    " AS watches) w
+    WHERE i.kind = 'goal' AND (w.watches OR i.agent = $1) ORDER BY i.born, i.item_id"
+);
 
 macro_rules! place {
     () => { "coalesce('goal \"' || g.title || '\" (' || g.goal_id || ')' || coalesce(', task ' || t.n, ''), 'your conversation')" };
@@ -243,7 +249,7 @@ async fn system(
     agent: &AgentId,
     row: &Row,
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
-    let b = briefing::render(tx, agent).await?;
+    let b = briefing::render(tx, agent, row.get("timezone")).await?;
     let others = others(tx, agent).await?;
     let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
     let note = responsibilities::prompt_note(tx, agent).await?;
@@ -262,11 +268,11 @@ async fn system_for_goal(
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
     if super::transfer::received(tx, conversation).await? {
         // Keep received handoffs scoped to their accepted data instead of injecting shared person lines.
-        let b = briefing::render_rules_for_goal(tx, agent, goal).await?;
+        let b = briefing::render_rules_for_goal(tx, row.get("timezone"), goal).await?;
         let text = render_prompt(prompt::goal_system, agent, row, &b, &[]);
         return Ok((text, b.rule_receipts().to_vec()));
     }
-    let b = briefing::render_for_goal(tx, agent, goal).await?;
+    let b = briefing::render_for_goal(tx, agent, row.get("timezone"), goal).await?;
     let others = others(tx, agent).await?;
     let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
     let note = responsibilities::prompt_note(tx, agent).await?;
@@ -299,13 +305,17 @@ pub(crate) async fn keep_rules(tx: &Transaction<'_>, turn: &Turn) -> Result<(), 
     let goal = of_conversation(tx, turn.conversation)
         .await?
         .map(|g| g.id.0);
+    let timezone = world::read::timezone(tx, &turn.agent).await?;
+    let timezone = timezone.as_deref();
     let rules = match goal {
-        Some(goal_id) => briefing::rules_for_goal(tx, &turn.agent, goal_id).await?,
-        None => briefing::rules(tx, &turn.agent).await?,
+        Some(goal_id) => briefing::rules_for_goal(tx, timezone, goal_id).await?,
+        None => briefing::rules(tx, timezone).await?,
     };
     let is_fresh = match goal {
-        Some(goal_id) => briefing::fresh_for_goal(tx, &turn.agent, &stored, goal_id).await?,
-        None => briefing::fresh(tx, &turn.agent, &stored).await?,
+        Some(goal_id) => {
+            briefing::fresh_for_goal(tx, &turn.agent, timezone, &stored, goal_id).await?
+        }
+        None => briefing::fresh(tx, &turn.agent, timezone, &stored).await?,
     };
     let note = responsibilities::prompt_note(tx, &turn.agent).await?;
     if !briefing::holds_rules(&stored, &rules)
@@ -324,9 +334,9 @@ pub(crate) async fn keep_rules(tx: &Transaction<'_>, turn: &Turn) -> Result<(), 
     } else if stored_rules.as_array().is_some_and(Vec::is_empty) && !rules.is_empty() {
         let receipts = match goal {
             Some(goal_id) => {
-                briefing::prompt_rule_receipts_for_goal(tx, &turn.agent, &stored, goal_id).await?
+                briefing::prompt_rule_receipts_for_goal(tx, timezone, &stored, goal_id).await?
             }
-            None => briefing::prompt_rule_receipts(tx, &turn.agent, &stored).await?,
+            None => briefing::prompt_rule_receipts(tx, timezone, &stored).await?,
         };
         if !receipts.is_empty() {
             talk::set_prompt_rules(tx, turn.conversation, &receipts).await?;
@@ -345,13 +355,17 @@ pub(crate) async fn refresh_prompt_if_stale(
     let goal = of_conversation(tx, turn.conversation)
         .await?
         .map(|g| g.id.0);
+    let timezone = world::read::timezone(tx, &turn.agent).await?;
+    let timezone = timezone.as_deref();
     let rules = match goal {
-        Some(goal_id) => briefing::rules_for_goal(tx, &turn.agent, goal_id).await?,
-        None => briefing::rules(tx, &turn.agent).await?,
+        Some(goal_id) => briefing::rules_for_goal(tx, timezone, goal_id).await?,
+        None => briefing::rules(tx, timezone).await?,
     };
     let is_fresh = match goal {
-        Some(goal_id) => briefing::fresh_for_goal(tx, &turn.agent, stored, goal_id).await?,
-        None => briefing::fresh(tx, &turn.agent, stored).await?,
+        Some(goal_id) => {
+            briefing::fresh_for_goal(tx, &turn.agent, timezone, stored, goal_id).await?
+        }
+        None => briefing::fresh(tx, &turn.agent, timezone, stored).await?,
     };
     let note = responsibilities::prompt_note(tx, &turn.agent).await?;
     if briefing::holds_rules(stored, &rules)

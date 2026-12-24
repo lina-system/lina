@@ -17,11 +17,12 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use crate::memory::briefing;
-use crate::memory::refine;
+use crate::memory::refine::{self, ReadServed};
 use crate::model::{Magpie, Purpose};
 use crate::permissions::floor;
 use crate::services::Services;
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
+use crate::talk::records;
 
 pub use findings::{
     CustomSkillOfferOutput, EditOutcome, FindingOutput, FindingRef, FindingSummary, FindingVersion,
@@ -318,6 +319,7 @@ struct PreparedReview {
     review_id: Uuid,
     model_name: String,
     model_effort: String,
+    timezone: String,
     rules_digest: String,
     input: String,
     shown: Vec<EvidenceRow>,
@@ -969,7 +971,7 @@ pub async fn step_at(
     now: SystemTime,
 ) -> Result<StepOutcome, StoreError> {
     let state = store
-        .scoped(agent, async |tx| claim_review(tx, agent, now).await)
+        .scoped(agent, async |tx| claim_review(tx, now).await)
         .await?;
 
     let prepared = match state {
@@ -1003,11 +1005,7 @@ pub async fn step_at(
     })
 }
 
-async fn claim_review(
-    tx: &Transaction<'_>,
-    agent: &AgentId,
-    now: SystemTime,
-) -> Result<ClaimState, StoreError> {
+async fn claim_review(tx: &Transaction<'_>, now: SystemTime) -> Result<ClaimState, StoreError> {
     let Some(queue) = tx.query_opt(PENDING_QUEUE, &[]).await? else {
         return Ok(ClaimState::Idle);
     };
@@ -1112,7 +1110,7 @@ async fn claim_review(
     }
 
     let ctx = load_review_context(tx, &ordered).await?;
-    let fixed_rules = briefing::rules(tx, agent).await?;
+    let fixed_rules = briefing::rules(tx, Some(&spec.timezone)).await?;
     let rules_digest = rules_hash(&fixed_rules);
     let (input, shown, shown_ids) = build_input_with_context(&fixed_rules, &ordered, &ctx);
     if shown.len() < 2 || independent_pair(&shown).is_none() {
@@ -1201,6 +1199,7 @@ async fn claim_review(
         review_id,
         model_name: spec.name,
         model_effort: spec.effort,
+        timezone: spec.timezone,
         rules_digest,
         input,
         shown,
@@ -1275,7 +1274,12 @@ async fn settle_review(
         return Ok(None);
     }
 
-    let current_rules = briefing::rules(tx, agent).await?;
+    // The rules are dated in the agent's time zone. An agent retired since the claim has none to read, and that alone
+    // is no change of the rules.
+    let timezone = records::agent(tx, agent)
+        .await?
+        .map_or_else(|| prepared.timezone.clone(), |row| row.get("timezone"));
+    let current_rules = briefing::rules(tx, Some(&timezone)).await?;
     let current_digest = rules_hash(&current_rules);
 
     // Reserved rows already carry shown_in_review_id; deletion either won before claim or rewrote
@@ -1830,14 +1834,18 @@ fn normalize_list(items: &[String], lowercase: bool) -> Vec<String> {
     out
 }
 
-pub(crate) async fn due_wait(store: &Store, opened: Option<SystemTime>) -> Option<Duration> {
+pub(crate) async fn due_wait(
+    store: &Store,
+    read_served: ReadServed,
+    opened: Option<SystemTime>,
+) -> Option<Duration> {
     let agents = store
-        .shared(async |tx| refine::served_rows(tx).await)
+        .shared(async |tx| read_served(tx).await)
         .await
         .map_err(|e| store::report(&e))
         .ok()?;
     let mut soonest: Option<f64> = None;
-    for agent in &agents {
+    for (agent, _) in &agents {
         let wait: Option<f64> = store
             .scoped(agent, async |tx| {
                 Ok(tx.query_one(DUE_WAIT, &[&opened]).await?.get(0))

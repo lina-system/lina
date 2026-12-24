@@ -16,6 +16,7 @@ use lina_core::world::events::{
 use lina_core::world::friendships::{
     self, Effect, HeardSignal, PeerUpdate, PostReadSignal, SourceKind, Stance,
 };
+use lina_core::world::read;
 use serde_json::Value;
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
@@ -50,6 +51,45 @@ async fn seed_agents(owner: &Client, names: &[&str]) {
             .await
             .unwrap();
     }
+}
+
+/// What the core resolves about the person and the agents, read the way its domains read them. The time of an agent's
+/// last message is no part of its identity, so it is left out.
+async fn identities(store: &Store, agents: &[&str]) -> Vec<String> {
+    let (person, listed) = store
+        .shared(async |tx| Ok((read::person(tx).await?, read::agents(tx).await?)))
+        .await
+        .unwrap();
+    let listed: Vec<_> = listed
+        .iter()
+        .map(|a| {
+            (
+                &a.id,
+                &a.name,
+                &a.specialty,
+                &a.model,
+                &a.reasoning_effort,
+                &a.color,
+            )
+        })
+        .collect();
+    let mut found = vec![format!("{person:?}"), format!("{listed:?}")];
+    for id in agents {
+        let agent = AgentId::new(*id);
+        let row = store
+            .scoped(&agent, async |tx| read::agent(tx, &agent).await)
+            .await
+            .unwrap()
+            .unwrap();
+        found.push(format!(
+            "{id}: {} | {} | {} | {}",
+            row.get::<_, &str>("display_name"),
+            row.get::<_, &str>("specialty"),
+            row.get::<_, &str>("persona"),
+            row.get::<_, &str>("timezone"),
+        ));
+    }
+    found
 }
 
 async fn seed_person_card(owner: &Client, agent: &str, text: &str) {
@@ -1040,7 +1080,22 @@ async fn shared_work_and_posts_stay_separate_from_work_records_workers_and_calen
 async fn world_off_restart_keeps_work_and_reminders_identical_and_resumes_without_replay() {
     let (db, owner) = open_owner("world_friendships_off_restart_resume").await;
     seed_agents(&owner, &["alpha", "beta"]).await;
+    exec(
+        &owner,
+        "INSERT INTO world.person (lina_agent, watch_agent, name) VALUES ('alpha', 'beta', 'Rowan');
+         UPDATE world.agents SET persona = 'Dry and brief.' WHERE agent_id = 'beta'",
+    )
+    .await;
     let (owner_store, app_store) = stores(&db).await;
+    let known = identities(&app_store, &["alpha", "beta"]).await;
+    assert!(known[0].contains("Rowan") && known[0].contains("alpha"));
+    assert_eq!(
+        known[2..],
+        [
+            "alpha: Agent alpha | General | Plain speaker. | UTC",
+            "beta: Agent beta | General | Dry and brief. | UTC",
+        ]
+    );
 
     // Seed a due scheduled reminder (outgoing hand_over) and a protected consultation conversation.
     let reminder_due: DateTime<Utc> = "2026-12-01T10:00:00Z".parse().unwrap();
@@ -1160,6 +1215,7 @@ async fn world_off_restart_keeps_work_and_reminders_identical_and_resumes_withou
     otx.commit().await.unwrap();
     assert!(!off_state.enabled);
     assert!(off_state.generation > gen_before_off);
+    check! { identities(&app_store, &["alpha", "beta"]).await => known; }
 
     drop(oc_on);
     drop(oc);
@@ -1199,7 +1255,10 @@ async fn world_off_restart_keeps_work_and_reminders_identical_and_resumes_withou
         "SELECT agent_id FROM world.agents ORDER BY agent_id",
     )
     .await;
-    check! { agents => vec!["alpha".to_owned(), "beta".to_owned()]; }
+    check! {
+        agents => vec!["alpha".to_owned(), "beta".to_owned()];
+        identities(&app_store, &["alpha", "beta"]).await => known;
+    }
 
     // Repeat the same scheduled reminder & time-sensitive consultation with World OFF.
     let mut oc_off = owner_store.client().await.unwrap();
@@ -1341,6 +1400,98 @@ async fn world_off_restart_keeps_work_and_reminders_identical_and_resumes_withou
     check! {
         after_new.stance => Stance::Warm;
         after_new.direct_event_count => 2;
+    }
+}
+
+#[tokio::test]
+async fn a_simulated_event_never_creates_removes_or_renames_an_agent() {
+    let (db, owner) = open_owner("world_events_leave_identities").await;
+    seed_agents(&owner, &["alpha", "beta"]).await;
+    exec(
+        &owner,
+        "INSERT INTO world.person (lina_agent, watch_agent, name) VALUES ('alpha', 'beta', 'Rowan')",
+    )
+    .await;
+    let (owner_store, app_store) = stores(&db).await;
+    let known = identities(&app_store, &["alpha", "beta"]).await;
+    assert!(known[1].contains("\"alpha\"") && known[1].contains("\"beta\""));
+    assert!(!known[1].contains("ghost"));
+
+    // An exchange with someone who is no agent, whose words claim a rename and a departure.
+    let mut oc = owner_store.client().await.unwrap();
+    let otx = oc.transaction().await.unwrap();
+    let state = friendships::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
+        .await
+        .unwrap();
+    let met = friendships::record_private_exchange(
+        &otx,
+        Some(state.generation),
+        &exchange(
+            "2026-12-01T09:00:00Z",
+            &["alpha", "beta", "ghost"],
+            "farewell",
+            "Beta left for good, and alpha goes by Nova now.",
+            None,
+            &[
+                ("alpha", "My name is Nova now."),
+                ("beta", "I am no longer an agent."),
+                ("ghost", "I joined as a new agent."),
+            ],
+        ),
+        &[update("alpha", "ghost", Effect::Closer, "A new agent.")],
+    )
+    .await
+    .unwrap();
+    otx.commit().await.unwrap();
+    check! { identities(&app_store, &["alpha", "beta"]).await => known; }
+
+    // A correction that drops beta from the event, then the event's withdrawal.
+    let otx = oc.transaction().await.unwrap();
+    let corrected = events::correct_event(
+        &otx,
+        &EventCorrection {
+            event_id: met.event.event_id,
+            expected_revision: met.event.revision,
+            occurred_at_rfc3339: "2026-12-01T09:00:00Z".to_owned(),
+            participants: vec!["alpha".to_owned(), "ghost".to_owned()],
+            cause: "farewell".to_owned(),
+            summary: "Alpha met the newcomer alone.".to_owned(),
+            outcome: Some(PrivateExchangeOutcome {
+                summary: "Alpha met the newcomer alone.".to_owned(),
+                agreement: None,
+                mood_shift: None,
+                tags: Vec::new(),
+            }),
+            made_from: Vec::new(),
+            trust_grade: TrustGrade::External,
+            participant_views: [("alpha", "Met ghost."), ("ghost", "Met Nova.")]
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .into(),
+            corrected_at_rfc3339: Some("2026-12-01T10:00:00Z".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    otx.commit().await.unwrap();
+    check! { identities(&app_store, &["alpha", "beta"]).await => known; }
+
+    let otx = oc.transaction().await.unwrap();
+    events::withdraw_event(
+        &otx,
+        met.event.event_id,
+        Some(corrected.new_revision),
+        Some("2026-12-01T11:00:00Z"),
+    )
+    .await
+    .unwrap();
+    otx.commit().await.unwrap();
+    let ghost_served = app_store
+        .shared(async |tx| read::agent_served(tx, &AgentId::new("ghost")).await)
+        .await
+        .unwrap();
+    check! {
+        identities(&app_store, &["alpha", "beta"]).await => known;
+        ghost_served => false;
     }
 }
 

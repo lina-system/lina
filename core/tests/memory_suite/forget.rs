@@ -1445,8 +1445,10 @@ async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
     );
 
     let agent = AgentId::new("a");
+    let timezone = sc! { &s, "a", |tx| lina_core::world::read::timezone(tx, &agent).await };
+    let timezone = timezone.as_deref();
     let stored = sc! { &s, "a", |tx| {
-        let b = briefing::render(tx, &agent).await?;
+        let b = briefing::render(tx, &agent, timezone).await?;
         let body = b
             .sections()
             .into_iter()
@@ -1457,7 +1459,7 @@ async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
     } };
 
     // 1. Unchanged -> fresh.
-    let fresh_same = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await };
+    let fresh_same = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, timezone, &stored).await };
     ok!(fresh_same);
 
     // 2. Additive new line -> still fresh (cache preserved).
@@ -1466,7 +1468,7 @@ async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
         "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
          VALUES ('*', 'person:owner', current_date, 'agent', 'Rowan likes tea.')"
     );
-    let fresh_add = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await };
+    let fresh_add = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, timezone, &stored).await };
     ok!(fresh_add);
 
     // 3. Withdrawing a line rendered in stored -> stale (false).
@@ -1475,7 +1477,8 @@ async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
         "UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'forgotten' WHERE line_id = $1",
         line_id
     );
-    let fresh_after_withdraw = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await };
+    let fresh_after_withdraw =
+        sc! { &s, "a", |tx| briefing::fresh(tx, &agent, timezone, &stored).await };
     ok!(!fresh_after_withdraw);
 
     // Restore line and check compiled-text-only change -> stale (false).
@@ -1484,12 +1487,13 @@ async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
         "UPDATE memory.lines SET state = 'current', ended_at = NULL, end_reason = NULL WHERE line_id = $1",
         line_id
     );
-    ok!(sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await });
+    ok!(sc! { &s, "a", |tx| briefing::fresh(tx, &agent, timezone, &stored).await });
     ex!(
         c,
         "UPDATE memory.pages SET compiled_truth = '' WHERE slug = 'people/rowan'"
     );
-    let fresh_after_compiled = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await };
+    let fresh_after_compiled =
+        sc! { &s, "a", |tx| briefing::fresh(tx, &agent, timezone, &stored).await };
     ok!(!fresh_after_compiled);
 }
 
@@ -1555,7 +1559,8 @@ async fn forgetting_the_message_that_confirmed_a_line_withdraws_the_line_until_c
         for name in ["a", "b"] {
             let agent = AgentId::new(name);
             texts.push(sc! { &s, name, |tx| {
-                Ok(briefing::render(tx, &agent).await?.sections().join("\n"))
+                let timezone = lina_core::world::read::timezone(tx, &agent).await?;
+                Ok(briefing::render(tx, &agent, timezone.as_deref()).await?.sections().join("\n"))
             } });
         }
         texts
