@@ -290,6 +290,31 @@ describe("todos, cards, goals, and agents", () => {
     expect(cardOf(approval, ctx([approval]))).toMatchObject({ above: null, options: [{ value: "approve" }, { value: "reject" }] });
   });
 
+  test("an answered question keeps its reason once its goal has ended; a ticked to-do and an approval have none (lina#1670)", () => {
+    const reason = "계약서에 주소가 필요해요.", done = { state: "done", on_person: false } as const;
+    const asked = makeTodo({ ...done, id: "asked", title: "새 주소가 어디예요?", todo: { reason, answer: "서울", answered_by: "person" } });
+    // The core makes a question without options endable once its goal is done or stopped.
+    const ended = makeTodo({ ...asked, todo: { ...asked.todo, endable: true } });
+    const byAgent = makeTodo({ ...done, id: "by-agent", todo: { reason, answer: "서울", answered_by: "agent", answer_source: "evidence" } });
+    const ticked = makeTodo({ ...done, id: "ticked", title: "서명한 신청서 보내기", todo: { reason, answer: "", answered_by: "person", endable: true } });
+    const approved = makeTodo({ ...done, id: "approved", todo: { reason, options: ["approve", "reject"], answer: "approve", answered_by: "person", approval: approvalOf("find-delete") } });
+    expect([asked, ended, byAgent, ticked, approved].map((item) => cardOf(item, ctx([item])).reason)).toEqual([reason, reason, reason, null, null]);
+  });
+
+  test("of two questions with one title and answer, an entry names no item until both cards are read (lina#1670)", () => {
+    const first = makeTodo({ ...answeredTodo, id: "first" }), second = makeTodo({ ...answeredTodo, id: "second" });
+    const messages = [first, second].flatMap(({ id }, i) => [
+      { id: `call-${id}`, role: "clarify", content: lapsed.title, timestamp: 100 + i * 10, question: q("answered", "빨강") },
+      { id: `card-${id}`, role: "assistant", content: "", timestamp: 101 + i * 10, ref: { kind: "item", id } },
+    ]);
+    const named = (items: readonly Item[]) => lapsedInPlace(keptLines({ agent: "ag", messages } as unknown as AgentTalkHistory), (id) => items.find((item) => item.id === id)).flatMap((line) => line.asked ? [line.asked.item] : []);
+    expect(named([second])).toEqual([undefined, undefined]);
+    expect(named([first, second])).toEqual(["first", "second"]);
+    // The history may lack the first one's card; the second's still may not stand for it.
+    messages.splice(1, 1);
+    expect(named([first, second])).toEqual([undefined, undefined]);
+  });
+
   test("agent-opened vs person to-dos: marks, groups, and inline lapsed card placement", () => {
     const rows = [own, agents, lapsed, bare];
     expect(cardOf(own, ctx(rows)).mark).toEqual({ kind: "checkbox", ticked: false });

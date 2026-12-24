@@ -38,9 +38,10 @@ const taskRow = (t, i) =>
     ? `<div id="task${i}" class="task own ${t.link ? 'primary' : ''} ${t.done ? 'done' : ''}">${check(t, i)}<div class="grow"><strong>${esc(t.title)}</strong>${t.link ? `<small>${esc(t.note)}</small>` : ''}</div>${t.due ? `<small class="${t.due === '오늘' ? 'orange' : ''}">${t.due}</small>` : ''}${portrait(t.a)}</div>`
     : `<div id="task${i}" class="task own primary goal ${t.done ? 'done' : ''}"><span class="goalmark">${icon('goal')}</span><div class="grow"><strong>${esc(t.title)}</strong><small>${esc(t.note)}</small></div></div>`
 function askCard(t, i) {
+  const note = t.note ? `<span>${esc(t.note)}</span>` : ''
   return t.done
-    ? `<div id="task${i}" class="ask settled">${icon('check')}<div><strong>${esc(t.title)}</strong><small>${esc(t.done)}</small></div></div>`
-    : `<div id="task${i}" class="ask ${t.kind}"><small>${askWord[t.kind]} · ${names[t.a]} · ${t.goal}</small><strong>${esc(t.title)}</strong>${t.kind === 'approve' ? `<span>${esc(t.note)}</span>` : ''}<div class="options">${decisions(t, i)}</div>${t.kind === 'approve' ? '' : `<span>${esc(t.note)}</span>`}</div>`
+    ? `<div id="task${i}" class="ask settled">${icon('check')}<div><strong>${esc(t.title)}</strong>${t.kind === 'ask' ? note : ''}<small>${esc(t.done)}</small></div></div>`
+    : `<div id="task${i}" class="ask ${t.kind}"><small>${askWord[t.kind]} · ${names[t.a]} · ${t.goal}</small><strong>${esc(t.title)}</strong>${t.kind === 'approve' ? note : ''}<div class="options">${decisions(t, i)}</div>${t.kind === 'approve' ? '' : note}</div>`
 }
 const monitorCard = (m) =>
   btn(

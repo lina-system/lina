@@ -1,6 +1,9 @@
+import { OsEventTypeList } from "@evenrealities/even_hub_sdk";
 import { describe, expect, test } from "vitest";
-import type { AgentTalkHistory, ChangeMessage, Items } from "../../client/src/api/client";
+import type { AgentTalkHistory, ChangeMessage, Item, Items } from "../../client/src/api/client";
 import type { ChangeHandlers, ReadResult, Source } from "../../client/src/data/source";
+import { approvalOf } from "../../web/src/fixtures/approvals";
+import { makeGoal, makeTodo } from "../../web/src/test/helpers";
 import { coreSource } from "./core";
 import { Lens, type LensBridge } from "./lens";
 
@@ -15,9 +18,10 @@ const data = <T,>(value: T): ReadResult<T> => ({ kind: "data", data: value, at: 
 function core(items: ReadResult<Items>[], histories: ReadResult<AgentTalkHistory>[]) {
   const streams: ChangeHandlers[] = [];
   const source = {
-    read: async (name: string) => {
+    read: async (name: string, id?: string) => {
       if (name === "agents") return data(AGENTS);
       if (name === "settings") return { kind: "unchanged", at: 0 };
+      if (id) return data(ITEMS);
       return items.shift() ?? { kind: "unchanged", at: 0 };
     },
     agentTalkHistory: async () => histories.shift() ?? failed,
@@ -31,13 +35,14 @@ function core(items: ReadResult<Items>[], histories: ReadResult<AgentTalkHistory
 
 function glasses(source: Source) {
   const drawn: string[] = [];
+  let touch: (event: unknown) => void = () => {};
   const bridge: LensBridge = {
     createStartUpPageContainer: async (page) => (drawn.push(page.textObject?.[0]?.content ?? ""), 0),
     rebuildPageContainer: async (page) => (drawn.push(page.textObject?.[0]?.content ?? ""), true),
-    onEvenHubEvent: () => () => {},
+    onEvenHubEvent: (callback) => ((touch = callback as typeof touch), () => {}),
   };
   const lens = new Lens(bridge, source, { setTimeout: (handler) => handler(), random: () => 0 });
-  return { lens, drawn };
+  return { lens, drawn, touch: (event: unknown) => touch(event) };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -105,6 +110,7 @@ describe("a press on an option", () => {
   /** A core that holds each answer until the test settles it, and whose open question the test sets. */
   function asked() {
     const answers: { id: string; settle: (result: unknown) => void }[] = [];
+    const log: string[] = [];
     const streams: ChangeHandlers[] = [];
     let open = "q1";
     const source = {
@@ -112,8 +118,8 @@ describe("a press on an option", () => {
         if (name === "settings") return { kind: "unchanged", at: 0 };
         return data(name === "agents" ? AGENTS : { items: [question(open, open === "q1" ? "첫 질문" : "다음 질문")] });
       },
-      agentTalkHistory: async () => data(asking(open)),
-      answer: (id: string) => new Promise((settle) => answers.push({ id, settle })),
+      agentTalkHistory: async () => (log.push("read"), data(asking(open))),
+      answer: (id: string) => (log.push(`write ${id}`), new Promise((settle) => answers.push({ id, settle }))),
       changes: (_since: string | null, handlers: ChangeHandlers) => {
         streams.push(handlers);
         return { close: () => {} };
@@ -128,7 +134,7 @@ describe("a press on an option", () => {
     };
     const lens = new Lens(bridge, source, { setTimeout: (handler) => handler(), random: () => 0 });
     const press = () => touch({ listEvent: { containerID: 2, containerName: "options", currentSelectItemIndex: 0 } });
-    return { lens, drawn, answers, streams, press, next: () => (open = "q2") };
+    return { lens, drawn, answers, log, streams, press, next: () => (open = "q2") };
   }
 
   test("sends one answer while the first is still on its way", async () => {
@@ -141,7 +147,7 @@ describe("a press on an option", () => {
     expect(answers.map((answer) => answer.id)).toEqual(["q1"]);
   });
 
-  test("a late refusal of a question no longer open draws nothing over the next one", async () => {
+  test.each([[409, "not_open"], [403, "not_owner_device"]])("a late refusal (%i) of a question no longer open draws nothing over the next one", async (status, detail) => {
     const { lens, drawn, answers, streams, press, next } = asked();
     lens.start();
     await settle();
@@ -152,9 +158,382 @@ describe("a press on an option", () => {
     streams[0].message(batch("c1"));
     await settle();
     expect(drawn.at(-1)).toBe("다음 질문");
-    answers[0].settle({ ok: false, status: 409, detail: "not_open" });
+    answers[0].settle({ ok: false, status, detail });
     await settle();
     expect(drawn.at(-1)).toBe("다음 질문");
+  });
+
+  test.each(["before", "after"])("a connection that failed %s the next question is drawn says nothing over it", async (when) => {
+    const { lens, drawn, answers, streams, press, next } = asked();
+    const fail = async () => {
+      answers[0].settle({ ok: false, status: 409, code: "connection_unconfirmed", detail: "The connection is unconfirmed." });
+      await settle();
+    };
+    lens.start();
+    await settle();
+    press();
+    await settle();
+    if (when === "before") {
+      await fail();
+      expect(drawn.at(-1)).toBe("The connection is unconfirmed.\n\n첫 질문");
+    }
+    next();
+    streams[0].message(batch("c1"));
+    await settle();
+    if (when === "after") await fail();
+    expect(drawn.at(-1)).toBe("다음 질문");
+  });
+
+  test("a reply lost after the next question is drawn is still read back before that question is answered", async () => {
+    const { lens, answers, log, streams, press, next } = asked();
+    lens.start();
+    await settle();
+    press();
+    await settle();
+    next();
+    streams[0].message(batch("c1"));
+    await settle();
+    const before = log.length;
+    answers[0].settle({ ok: false, status: 0, detail: null });
+    await settle();
+    press();
+    await settle();
+    expect(log.slice(before)).toEqual(["read", "write q2"]);
+  });
+
+  test("a reply that never arrives does not block a later press, which reads before it writes", async () => {
+    const { lens, log, streams, press } = asked();
+    lens.start();
+    await settle();
+    press();
+    // The change stream reads while the answer is still out: that read says nothing about it.
+    streams[0].message(batch("c1"));
+    await settle();
+    const before = log.length;
+    press();
+    await settle();
+    expect(log.slice(before)).toEqual(["read"]);
+    press();
+    await settle();
+    expect(log.slice(before)).toEqual(["read", "write q1"]);
+  });
+});
+
+describe("a card whose item the core no longer lists (lina#1683)", () => {
+  type Message = AgentTalkHistory["messages"][number];
+  const RULE = "world/other-writable permissions";
+  const said = (id: string, content: string): Message => ({ id, role: "assistant", content, timestamp: 1 });
+  const card = (id: string, label?: string): Message => ({ ...said(`card-${id}`, ""), ref: { kind: "item", id }, ...(label ? { kind_label: label } : {}) });
+  const wordsOf = (text: string) => ({ ...approvalOf("family-mail"), words: { ...approvalOf("family-mail").words, text } });
+  const entry = (id: string, text: string, state: "open" | "unanswered" | "answered", answer: string | null): Message => ({
+    ...said(id, RULE), role: "approval", words: wordsOf(text).words,
+    question: { options: ["approve", "reject"], recommend: null, state, answer, answered_by: answer === null ? null : "person", answered_at: answer === null ? null : 1 },
+  });
+  const approval = (id: string, text: string, state: "waiting" | "done", answer: string | null = null) =>
+    makeTodo({ id, title: RULE, state, on_person: state === "waiting", todo: { approval: wordsOf(text), options: ["approve", "reject"], answer } });
+
+  /** A core as it serves items: one list of the open ones, one of the ended to-dos, and a read by id that counts as the person's view of the item. */
+  async function open(items: Item[], messages: Message[], endedFails = false) {
+    const streams: ChangeHandlers[] = [], viewed: string[] = [];
+    const source = {
+      read: async (name: string, id?: string) => {
+        if (name === "settings") return { kind: "unchanged", at: 0 };
+        if (name === "agents") return data(AGENTS);
+        if (name === "items" && id === undefined) return data({ items: items.filter((item) => item.state !== "done") });
+        if (name === "item") viewed.push(id!);
+        if (endedFails) return failed;
+        if (name === "items") return data({ items: items.filter((item) => item.state === "done" && item.kind === "todo") });
+        const item = items.find((each) => each.id === id);
+        return item ? data(item) : { kind: "missing", at: 0 };
+      },
+      agentTalkHistory: async () => data({ ...HISTORY, messages }),
+      changes: (_since: string | null, handlers: ChangeHandlers) => (streams.push(handlers), { close: () => {} }),
+    } as unknown as Source;
+    const view = glasses(source);
+    view.lens.start();
+    await settle();
+    return { ...view, streams, viewed };
+  }
+
+  test("a withdrawn approval keeps its own words and place while a later one of its rule waits", async () => {
+    const { drawn, touch } = await open(
+      [approval("a", "Open folder A", "done"), approval("b", "Open folder B", "waiting")],
+      [card("a"), entry("c1", "Open folder A", "unanswered", null), said("m1", "First."), card("b"), entry("c2", "Open folder B", "open", null), said("m2", "Second.")],
+    );
+    touch({ listEvent: { eventType: OsEventTypeList.DOUBLE_CLICK_EVENT } });
+    await settle();
+    expect(drawn.at(-1)).toBe("Open folder A\n\nFirst.\n\nOpen folder B\n\nSecond.");
+  });
+
+  test("an answered approval keeps its kind label", async () => {
+    const { drawn } = await open([approval("a", "Open folder A", "done", "approve")], [card("a", "Do it"), entry("c1", "Open folder A", "answered", "approve")]);
+    expect(drawn.at(-1)).toBe("Do it\nOpen folder A\n승인");
+  });
+
+  const day = (answer: string) => makeTodo({ id: "day", title: "Which day?", state: "done", on_person: false, todo: { options: ["Monday", "Friday"], answer } });
+
+  test("shows the answer the core holds now; one the core does not know blocks nothing", async () => {
+    const items: Item[] = [day("Monday")];
+    const { drawn, streams } = await open(items, [card("day"), card("gone"), said("m1", "Noted.")]);
+    expect(drawn.at(-1)).toBe("Which day?\nMonday\n\nNoted.");
+    items[0] = day("Friday");
+    streams[0].message({ cursor: "c1", events: [{ source: "goals", kind: "todo", id: "day", at: null }] });
+    await settle();
+    expect(drawn.at(-1)).toBe("Which day?\nFriday\n\nNoted.");
+  });
+
+  test("counts as viewed by nobody, so an ended goal keeps the notice of its end", async () => {
+    const goal = makeGoal({ id: "goal", title: "Build a shelf", state: "done" });
+    const { drawn, viewed } = await open([goal, day("Monday")], [card("goal"), card("day")]);
+    expect(drawn.at(-1)).toBe("Which day?\nMonday");
+    expect(viewed).toEqual([]);
+  });
+
+  test("costs only its own line while the ended to-dos cannot be read", async () => {
+    const { drawn } = await open([day("Monday")], [card("day"), said("m1", "Newest words.")], true);
+    expect(drawn.at(-1)).toBe("연결 끊김\n\nNewest words.");
+  });
+
+  test("a 304 that arrives late does not put the answer before a correction back", async () => {
+    let answer = "Monday", tag = '"1"', hold = false;
+    const held: (() => void)[] = [], streams: ChangeHandlers[] = [];
+    const reply = (json: unknown, status = 200, etag?: string) => new Response(status === 304 ? null : JSON.stringify(json), { status, headers: etag ? { ETag: etag } : {} });
+    const hub = (async (input: URL, init?: RequestInit) => {
+      const { pathname, searchParams } = input;
+      if (pathname.endsWith("/agents")) return reply(AGENTS);
+      if (pathname.endsWith("/settings")) return reply({});
+      if (pathname.endsWith("/talk")) return reply({ ...HISTORY, messages: [card("day")] });
+      const one = pathname.endsWith("/goals/items/day");
+      if (!one && !(searchParams.get("final") === "true" && searchParams.get("kind") === "todo")) return reply({ items: [] });
+      if (new Headers(init?.headers).get("If-None-Match") !== tag) return reply(one ? day(answer) : { items: [day(answer)] }, 200, tag);
+      if (hold) await new Promise<void>((settled) => held.push(settled));
+      return reply(null, 304);
+    }) as unknown as typeof fetch;
+    const source = Object.assign(coreSource("https://core.test", hub), { changes: (_since: string | null, handlers: ChangeHandlers) => (streams.push(handlers), { close: () => {} }) });
+    const { lens, drawn } = glasses(source);
+    const changed = async (cursor: string, id: string) => {
+      streams[0].message({ cursor, events: [{ source: "goals", kind: "todo", id, at: null }] });
+      await settle();
+    };
+    lens.start();
+    await settle();
+    hold = true;
+    await changed("c1", "day");
+    expect(held).toHaveLength(1);
+    hold = false;
+    [answer, tag] = ["Friday", '"2"'];
+    await changed("c2", "day");
+    expect(drawn.at(-1)).toBe("Which day?\nFriday");
+    held[0]();
+    await settle();
+    await changed("c3", "another");
+    expect(drawn.at(-1)).toBe("Which day?\nFriday");
+  });
+});
+
+describe("an answer whose acknowledgement is lost (lina#1683)", () => {
+  type Core = { answer: string | null; reachable: boolean; endedFails?: boolean; held?: Promise<void>; afterOpen?: () => void };
+
+  /** A core that holds one question, whose replies the test can lose before or after the answer is recorded. As the real one, it lists the question among the open items or among the ended to-dos. */
+  function lossy(write: (core: Core, option: string) => unknown) {
+    const core: Core = { answer: null, reachable: true }, sent: string[] = [], streams: ChangeHandlers[] = [];
+    const item = () => ({ id: "q1", kind: "todo", title: "언제가 좋아요?", line: "", goal_id: null, state: core.answer === null ? "waiting" : "done", on_person: core.answer === null, todo: { options: ["화요일", "목요일"], answer: core.answer } });
+    const source = {
+      read: async (name: string, id?: string) => {
+        if (name === "settings") return { kind: "unchanged", at: 0 };
+        if (name === "agents") return data(AGENTS);
+        await core.held;
+        if (!core.reachable || (id !== undefined && core.endedFails)) return failed;
+        if (name === "item") return data(item());
+        const listed = data({ items: (id === undefined) === (core.answer === null) ? [item()] : [] });
+        if (id === undefined) core.afterOpen?.();
+        return listed;
+      },
+      agentTalkHistory: async () => data({ ...HISTORY, messages: [{ id: "card-q1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "q1" } }] }),
+      answer: async (_id: string, body: { option: string }) => (sent.push(body.option), write(core, body.option)),
+      changes: (_since: string | null, handlers: ChangeHandlers) => (streams.push(handlers), { close() {} }),
+    } as unknown as Source;
+    let touch: (event: unknown) => void = () => {};
+    const drawn: string[] = [];
+    const bridge: LensBridge = {
+      createStartUpPageContainer: async (page) => (drawn.push(page.textObject?.[0]?.content ?? ""), 0),
+      rebuildPageContainer: async (page) => (drawn.push(page.textObject?.[0]?.content ?? ""), true),
+      onEvenHubEvent: (callback) => ((touch = callback as typeof touch), () => {}),
+    };
+    new Lens(bridge, source, { setTimeout: (handler) => handler(), random: () => 0 }).start();
+    const press = async (index: number) => {
+      touch({ listEvent: { containerID: 2, containerName: "options", currentSelectItemIndex: index } });
+      await settle();
+    };
+    return { core, sent, drawn, press, streams, touch: (event: unknown) => touch(event) };
+  }
+  const LOST = { ok: false, status: 0, detail: null };
+
+  test("shows the answer the core recorded once, and sends nothing again", async () => {
+    const { sent, drawn, press } = lossy((core, option) => ((core.answer = option), LOST));
+    await settle();
+    await press(0);
+    expect(drawn.at(-1)).toBe("언제가 좋아요?\n화요일");
+    await press(0);
+    expect(sent).toEqual(["화요일"]);
+  });
+
+  test.each([0, 409, 500])("while the core cannot be read after a reply of %i, a press reads before it writes, and an answer from the phone stands", async (status) => {
+    const { core, sent, drawn, press } = lossy((held) => ((held.reachable = false), { ok: false, status, detail: null }));
+    await settle();
+    await press(0);
+    await press(0);
+    expect(sent).toEqual(["화요일"]);
+    // The phone's answer reached the core first.
+    core.answer = "목요일";
+    core.reachable = true;
+    await press(0);
+    expect(sent).toEqual(["화요일"]);
+    expect(drawn.at(-1)).toBe("언제가 좋아요?\n목요일");
+  });
+
+  test("an answer from the phone between the reads of the open and the ended to-dos is shown, and nothing is sent over it", async () => {
+    const { core, sent, drawn, press } = lossy(() => LOST);
+    await settle();
+    core.afterOpen = () => (core.answer = "목요일");
+    await press(0);
+    expect(drawn.at(-1)).toBe("언제가 좋아요?\n목요일");
+    await press(0);
+    expect(sent).toEqual(["화요일"]);
+  });
+
+  test("a question that opened again waits, also while the ended to-dos cannot be read", async () => {
+    const { core, drawn, press, streams } = lossy((held, option) => ((held.answer = option), { ok: true }));
+    await settle();
+    await press(0);
+    expect(drawn.at(-1)).toBe("언제가 좋아요?\n화요일");
+    [core.answer, core.endedFails] = [null, true];
+    streams[0].message(batch("c1"));
+    await settle();
+    expect(drawn.at(-1)).toBe("연결 끊김\n\n언제가 좋아요?");
+  });
+
+  test("a reply that comes after a press gave it up asks for a new read before another answer", async () => {
+    let reply: (result: unknown) => void = () => {};
+    const { core, sent, press } = lossy(() => new Promise((resolve) => (reply = resolve)));
+    await settle();
+    await press(0);
+    await press(0);
+    core.reachable = false;
+    reply(LOST);
+    await settle();
+    await press(0);
+    expect(sent).toEqual(["화요일"]);
+  });
+
+  test.each(["connection_not_saved", "connection_unconfirmed", "connection_changed"])("a recorded approval whose connection failed (%s) says so until the person reads on", async (code) => {
+    const { drawn, press, streams, touch } = lossy((core, option) => ((core.answer = option), { ok: false, status: 409, code, detail: "The connection could not be saved." }));
+    await settle();
+    await press(0);
+    streams[0].message(batch("c1"));
+    await settle();
+    expect(drawn.at(-1)).toBe("The connection could not be saved.\n\n언제가 좋아요?\n화요일");
+    touch({ textEvent: { eventType: OsEventTypeList.SCROLL_TOP_EVENT } });
+    await settle();
+    expect(drawn.at(-1)).toBe("언제가 좋아요?\n화요일");
+  });
+
+  test("an answer the core never got is sent by the next press, after the read", async () => {
+    let lost = true;
+    const { sent, drawn, press } = lossy((core, option) => (lost ? ((lost = false), LOST) : ((core.answer = option), { ok: true })));
+    await settle();
+    await press(0);
+    expect(drawn.at(-1)).toContain("보내지 못함");
+    await press(1);
+    expect(sent).toEqual(["화요일", "목요일"]);
+    expect(drawn.at(-1)).toBe("언제가 좋아요?\n목요일");
+  });
+
+  test("a refusal for this device stays on the lens with the question, and the core's answer elsewhere replaces it", async () => {
+    const { core, drawn, press } = lossy(() => ({ ok: false, status: 403, detail: "소유자 기기에서만 답할 수 있어요." }));
+    await settle();
+    await press(0);
+    expect(drawn.at(-1)).toContain("소유자 기기에서만 답할 수 있어요.");
+    expect(drawn.at(-1)).toContain("언제가 좋아요?");
+    expect(core.answer).toBeNull();
+  });
+
+  test("an accepted answer takes away the last one's failure at once, and a press before the read after it writes nothing", async () => {
+    let lost = true;
+    const { core, sent, drawn, press } = lossy((held, option) => {
+      if (lost) return (lost = false), LOST;
+      held.answer = option;
+      held.held = new Promise(() => {});
+      return { ok: true };
+    });
+    await settle();
+    await press(0);
+    expect(drawn.at(-1)).toBe("보내지 못함\n\n언제가 좋아요?");
+    await press(1);
+    expect(drawn.at(-1)).toBe("언제가 좋아요?");
+    await press(0);
+    expect(sent).toEqual(["화요일", "목요일"]);
+    expect(core.answer).toBe("목요일");
+  });
+
+  test("a refusal outlives a read that was already running", async () => {
+    let refuse: (result: unknown) => void = () => {}, release: () => void = () => {};
+    const { core, drawn, press, streams } = lossy(() => new Promise((resolve) => (refuse = resolve)));
+    await settle();
+    await press(0);
+    core.held = new Promise((resolve) => (release = resolve));
+    streams[0].message(batch("c1"));
+    await settle();
+    refuse({ ok: false, status: 403, detail: "소유자 기기에서만 답할 수 있어요." });
+    await settle();
+    release();
+    await settle();
+    expect(drawn.at(-1)).toBe("소유자 기기에서만 답할 수 있어요.\n\n언제가 좋아요?");
+  });
+
+  test("an old item list that arrives late is not the read that follows the lost reply", async () => {
+    const item = (answer: string | null) => makeTodo({ id: "q1", title: "언제가 좋아요?", state: answer ? "done" : "waiting", on_person: !answer, todo: { options: ["화요일", "목요일"], answer } });
+    const reply = (json: unknown, status = 200, tag?: string) => new Response(status === 304 ? null : JSON.stringify(json), { status, headers: tag ? { ETag: tag } : {} });
+    const writes: string[] = [], held: { tag: string | null; settle: (response: Response) => void }[] = [];
+    let hold = false, historyFails = false, lose: () => void = () => {};
+    const hub = (async (input: URL, init?: RequestInit) => {
+      const { pathname } = input;
+      if (init?.method === "POST") return writes.push(JSON.parse(String(init.body)).option), new Promise((_, reject) => (lose = () => reject(new Error("lost"))));
+      if (pathname.endsWith("/agents")) return reply(AGENTS);
+      if (pathname.endsWith("/settings")) return reply({});
+      if (input.searchParams.has("final")) return reply({ items: writes.length ? [item("화요일")] : [] });
+      if (!pathname.endsWith("/goals/items")) return historyFails ? reply({}, 500) : reply({ ...HISTORY, messages: [{ id: "card-q1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "q1" } }] });
+      if (hold) return new Promise((settle) => held.push({ tag: new Headers(init?.headers).get("If-None-Match"), settle }));
+      return writes.length ? reply({ items: [] }, 200, '"2"') : reply({ items: [item(null)] });
+    }) as unknown as typeof fetch;
+    const streams: ChangeHandlers[] = [];
+    const source = Object.assign(coreSource("https://core.test", hub), { changes: (_since: string | null, handlers: ChangeHandlers) => (streams.push(handlers), { close: () => {} }) });
+    const { lens, drawn, touch } = glasses(source);
+    const press = async () => {
+      touch({ listEvent: { currentSelectItemIndex: 0 } });
+      await settle();
+    };
+    lens.start();
+    await settle();
+    await press();
+    hold = true;
+    streams[0].message(batch("c1"));
+    await settle();
+    hold = false;
+    historyFails = true;
+    lose();
+    await settle();
+    hold = true;
+    historyFails = false;
+    await press();
+    expect(held.map((request) => request.tag)).toEqual([null, '"2"']);
+    held[0].settle(reply({ items: [item(null)] }, 200, '"1"'));
+    await settle();
+    held[1].settle(reply(null, 304));
+    await settle();
+    await press();
+    expect(writes).toEqual(["화요일"]);
+    expect(drawn.at(-1)).toBe("언제가 좋아요?\n화요일");
   });
 });
 
@@ -223,6 +602,42 @@ describe("the agent the settings name", () => {
     await settle();
     expect(first.drawn.at(-1)).toBe("첫째 기록");
     expect(first.asked).toEqual(["ag-1"]);
+  });
+
+  test.each(["before", "after"])("a connection that failed for one agent %s another is shown is not told over that one's words", async (when) => {
+    let agent = "ag-1", answered = false, reply: () => void = () => {};
+    const streams: ChangeHandlers[] = [];
+    const source = {
+      read: async (name: string, id?: string) => {
+        if (name === "agents") return data(agents);
+        if (name === "settings") return data({ lina_agent: agent });
+        return data({ items: id === undefined && !answered ? [makeTodo({ id: "q1", title: "Connect Notion?", state: "waiting", on_person: true, todo: { options: ["approve", "reject"] } })] : [] });
+      },
+      agentTalkHistory: async (id: string) => data({
+        agent: id, session_id: "s",
+        messages: [{ id: "m1", role: "assistant", content: `Words of ${id}.`, timestamp: 1 }, ...(id === "ag-1" ? [{ id: "card-q1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "q1" } }] : [])],
+      }),
+      answer: () => ((answered = true), new Promise((resolve) => (reply = () => resolve({ ok: false, status: 409, code: "connection_not_saved", detail: "The connection could not be saved." })))),
+      changes: (_since: string | null, handlers: ChangeHandlers) => (streams.push(handlers), { close() {} }),
+    } as unknown as Source;
+    const { lens, drawn, touch } = glasses(source);
+    lens.start();
+    await settle();
+    touch({ listEvent: { currentSelectItemIndex: 0 } });
+    await settle();
+    if (when === "before") {
+      reply();
+      await settle();
+      expect(drawn.at(-1)).toBe("The connection could not be saved.\n\nWords of ag-1.");
+    }
+    agent = "ag-2";
+    streams[0].message(batch("c1"));
+    await settle();
+    if (when === "after") {
+      reply();
+      await settle();
+    }
+    expect(drawn.at(-1)).toBe("Words of ag-2.");
   });
 
   test("a user's line is prefixed with the person's name, or 나 when the settings read has none", async () => {

@@ -581,10 +581,12 @@ impl Database {
     }
 
     /// Runs the lina-core binary with the owner's and the app's connection strings of this database; it must succeed.
-    /// Returns what it printed.
+    /// Returns what it printed. A real-model check runs with a gateway key of its own, which the binary does not get: it
+    /// would look for the tests' models there.
     pub fn lina_core(&self, args: &[&str]) -> String {
         run(Command::new(env!("CARGO_BIN_EXE_lina-core"))
             .args(args)
+            .env_remove("MAGPIE_API_KEY")
             .env("LINA_STORE_OWNER_DSN", self.owner_dsn())
             .env("LINA_STORE_DSN", self.app_dsn()))
     }

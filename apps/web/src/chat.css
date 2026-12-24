@@ -60,6 +60,7 @@
 .stack .agent-talk :is(.item-card-title, .prepared-file, .doing-title, .talk-target-name, .talk-waiting strong) { font-weight: var(--w-regular); }
 /* The whole row opens the item. Reserve the bottom of its touch target for the status line. */
 .stack .agent-talk .item-card.is-row button.item-card-title:has(+ .item-card-status) { padding-bottom: calc(var(--lh-meta) + var(--chat-inside)); margin-bottom: calc(-1 * var(--lh-meta)); }
+.stack .agent-talk :is(button.item-card-title:has(+ .item-card-reason), .item-card:has(> .item-card-reason) button.item-card-title) { padding-bottom: calc(var(--hit) - var(--lh-label)); margin-bottom: calc(var(--lh-label) - var(--hit)); }
 .stack .agent-talk .item-card.is-row > .item-card-prepared:has(.prepared-file) { padding-bottom: 0; }
 .stack .agent-talk .prepared-file { display: block; width: fit-content; max-width: 100%; }
 /* Muted by color, not opacity, so the word keeps text contrast at rest; the pointer or focus brings it to full ink. */
@@ -145,6 +146,8 @@
 [data-layout="wide"] .agent-talk .is-todo .prepared-file::before { --file: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8M10 9H8'/%3E%3C/svg%3E"); content: ""; display: inline-block; width: 14px; height: 14px; margin-inline-end: 4px; vertical-align: -2px; background: currentColor; -webkit-mask: var(--file) center / contain no-repeat; mask: var(--file) center / contain no-repeat; }
 .talk-card .item-card-status > .one-line { white-space: normal; overflow-wrap: anywhere; }
 .talk-card .item-card-tiles { padding-bottom: var(--inset); }
+/* A title's touch area reaches down behind the options, so they stand above it. */
+.stack .talk-card .item-card-tiles:has(+ .item-card-reason) { position: relative; z-index: 1; }
 /* Keep the 20px mark inside its own button so the card edge cannot clip the touch target. */
 .stack .agent-talk button.item-card-mark { display: grid; place-items: center; width: var(--hit); height: var(--hit); border: 0; border-radius: 0; background: none; }
 .stack .agent-talk button.item-card-mark::after { position: static; box-sizing: border-box; width: 20px; height: 20px; border: 1.6px solid var(--field-line); border-radius: var(--r-row); }
@@ -308,8 +311,8 @@
 /* Phone: keep the controls inside the chat's stacking context so the status strip
    can paint above their backing. The composer alone stays sticky. */
 .stack .agent-talk { --chat-inset: var(--inset); --chat-top: 10px; --chat-below: calc(8px + var(--phone-end)); --chat-fade: 16px; height: auto; min-height: 100%; isolation: isolate; }
-.stack .agent-talk-turns { isolation: isolate; overflow: visible; padding-bottom: var(--chat-fade); scrollbar-gutter: auto; }
-.stack .agent-talk-turns:has(+ .talk-controls > .talk-dock) { padding-bottom: calc(var(--chat-fade) + var(--chat-dock)); }
+.stack .agent-talk-turns { isolation: isolate; overflow: visible; padding-bottom: max(var(--chat-fade), var(--chat-offer-end, 0px)); scrollbar-gutter: auto; }
+.stack .agent-talk-turns:has(+ .talk-controls > .talk-dock) { padding-bottom: max(var(--chat-fade) + var(--chat-dock), var(--chat-offer-end, 0px)); }
 .stack .talk-waiting { position: sticky; top: var(--control-gap); }
 .stack .talk-controls { position: sticky; bottom: var(--chat-below); margin-top: 0; }
 .stack .talk-controls::before { content: ""; position: absolute; inset: 0 calc(-1 * var(--chat-gutter)) calc(-1 * var(--chat-below)); z-index: -1; background: var(--chat-page); }
