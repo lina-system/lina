@@ -1147,6 +1147,7 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     ex! { r.c, "INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary) VALUES ('alpha', $1, 'act:mail', 'mail')", r.conversation };
     ex! { r.c, "INSERT INTO goals.browser_profiles (owner, name, site, item, node_id, generation)
     VALUES ('owner', 'work', 'https://shop.example', 'Shop', $1, 10)", ids[2].0 };
+    ex! { r.c, "UPDATE world.agents SET mcp_servers = '{parcels}' WHERE agent_id = 'alpha'" };
     let folder = r.backups();
     fs::create_dir(&folder).unwrap();
     cli_ok(&r.storage(&["storage", "schedule", folder.to_str().unwrap()]));
@@ -1174,6 +1175,10 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     ok! { list.contains(&sha(b"renewed-token")) && !list.contains(&sha(b"second-token")) && !list.contains("-token"), "{list}" };
     ex! { r.c, "UPDATE permissions.call_grants SET used_at = clock_timestamp()" };
     ok! { listed().await.contains(&sha(b"act:mail")) };
+    for (servers, off) in [("{}", true), ("{parcels}", false)] {
+        ex! { r.c, "UPDATE world.agents SET mcp_servers = $1::text::text[] WHERE agent_id = 'alpha'", servers };
+        eq! { listed().await.contains("\"parcels\""), off, "{servers}" };
+    }
     let again = join(&s, "gone", "third-token").await;
     ok! { again != ids[0] };
     listed().await;
@@ -1569,6 +1574,82 @@ async fn a_write_that_was_taken_back_or_used_after_the_backup_is_not_allowed_in_
     let allowed: Vec<String> = rows! { c, "SELECT t.title FROM permissions.write_grants JOIN goals.tasks AS t USING (task_id)
     WHERE granted_at IS NOT NULL AND run_id IS NULL ORDER BY 1" };
     eq! { allowed, ["again", "same"] };
+}
+
+#[tokio::test]
+async fn a_tool_server_taken_off_an_agent_after_the_backup_stays_off_in_the_restored_store() {
+    let r = Rig::new("restore_agent_servers").await;
+    let set = |servers: &str| {
+        cli_ok(&r.storage(&["agent", "set", "alpha", "--mcp-servers", servers]));
+    };
+    set("mail,chat,again,notes");
+    cli_ok(&r.backup());
+    set("chat,notes");
+    set("chat,notes,again");
+    // As the removal in chat does it.
+    ex! { r.c, "UPDATE world.agents SET mcp_servers = array_remove(mcp_servers, 'chat') WHERE agent_id = 'alpha'" };
+    let folder = r.backups();
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+
+    let said = cli_ok(&r.restore());
+    let c = r.restored().await;
+    let listed: Vec<String> = q1!(
+        c,
+        "SELECT mcp_servers FROM world.agents WHERE agent_id = 'alpha'"
+    );
+    eq! { listed, ["again", "notes"] };
+    ok! { said.contains(" 2 access revoked"), "{said}" };
+}
+
+#[tokio::test]
+async fn a_tool_server_the_person_put_back_later_survives_an_older_list_of_removals() {
+    let r = Rig::new("restore_server_again").await;
+    let set = |servers: &str| {
+        cli_ok(&r.storage(&["agent", "set", "alpha", "--mcp-servers", servers]));
+    };
+    let folder = r.backups();
+    fs::create_dir(&folder).unwrap();
+    let list = folder.join("withdrawals.json");
+    let write = || cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    let removed = || -> Vec<String> {
+        let servers = read_json(&list)["agent_servers"].clone();
+        let servers = servers.as_array().unwrap();
+        servers
+            .iter()
+            .map(|s| s["server"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    set("again,off");
+    set("off");
+    write();
+    eq! { removed(), ["again"] };
+    let older = read_json(&list)["agent_servers"].clone();
+    set("again,off");
+    cli_ok(&r.backup());
+    eq! { removed(), [""; 0] };
+
+    set("again");
+    write();
+    // A store restored by hand has the server and knows of no removal: only the folder does.
+    ex! { r.c, "SET session_replication_role = replica" };
+    ex! { r.c, "UPDATE world.agents SET mcp_servers = '{again,off}' WHERE agent_id = 'alpha'" };
+    ex! { r.c, "DELETE FROM world.agent_server_changes WHERE route = 'off'" };
+    ex! { r.c, "SET session_replication_role = origin" };
+    write();
+    eq! { removed(), ["off"] };
+
+    // The list was last written before the person put the server back, and the backup is from after that.
+    let mut json = read_json(&list);
+    let servers = json["agent_servers"].as_array_mut().unwrap();
+    servers.extend(older.as_array().unwrap().iter().cloned());
+    fs::write(&list, json.to_string()).unwrap();
+    cli_ok(&r.restore());
+    let c = r.restored().await;
+    let listed: Vec<String> = q1!(
+        c,
+        "SELECT mcp_servers FROM world.agents WHERE agent_id = 'alpha'"
+    );
+    eq! { listed, ["again"] };
 }
 
 #[tokio::test]
