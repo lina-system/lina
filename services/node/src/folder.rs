@@ -1730,6 +1730,15 @@ exec "$REAL_GIT" "$@"
     }
 
     async fn behind_with(dir: &Path, filter: &str) -> (Folder, Given, PathBuf) {
+        let (folder, given, origin) = before_the_first_clone(dir, filter);
+        folder.checkout(&given).await.unwrap();
+        git_at(&origin, &["checkout", "-q", "-b", &format!("lina/{}", given.task)]);
+        write(&origin.join("x.txt"), "words\n");
+        moves_on(&origin, "two\n");
+        (folder, given, origin)
+    }
+
+    fn before_the_first_clone(dir: &Path, filter: &str) -> (Folder, Given, PathBuf) {
         let (origin, task) = (dir.join("origin"), Uuid::new_v4());
         git_init(&origin);
         git_at(&origin, &["checkout", "-q", "-b", "main"]);
@@ -1742,12 +1751,7 @@ exec "$REAL_GIT" "$@"
             "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": task, "repo": origin, "base": "main",
         }))
         .unwrap();
-        let folder = Folder::open(&dir.join("node"), task).unwrap();
-        folder.checkout(&given).await.unwrap();
-        git_at(&origin, &["checkout", "-q", "-b", &format!("lina/{task}")]);
-        write(&origin.join("x.txt"), "words\n");
-        moves_on(&origin, "two\n");
-        (folder, given, origin)
+        (Folder::open(&dir.join("node"), task).unwrap(), given, origin)
     }
 
     /// Adds a commit to the task's branch. Origin itself stands on `main` again after it.
@@ -2049,6 +2053,32 @@ exec "$REAL_GIT" "$@"
         assert!(folder.checkout(&given).await.is_err(), "the run starts with an unfiltered file");
         assert_eq!(set_aside(&folder), texts(&["unsaved\n"]));
         assert!(!folder.work.exists(), "the clone took the place of the work folder");
+    }
+
+    #[tokio::test]
+    async fn a_new_clone_is_made_beside_a_filter_whose_name_holds_a_bracket() {
+        let test = "a_new_clone_is_made_beside_a_filter_whose_name_holds_a_bracket";
+        let Some(dir) = with_git_settings(test, "[filter \"a]b\"]\n\tsmudge = cat\n") else { return };
+        let (folder, given, _) = before_the_first_clone(&dir, "a]b");
+        let made = folder.checkout(&given).await;
+        assert!(made.is_ok(), "the filter's name stops the new clone: {:?}", made.err());
+        let settings = git_at(&folder.work, &["config", "--local", "--list"]);
+        assert!(!settings.contains("filter."), "a setting of the node is left: {settings}");
+    }
+
+    #[tokio::test]
+    async fn a_new_clone_keeps_the_filter_settings_of_the_persons_template() {
+        let test = "a_new_clone_keeps_the_filter_settings_of_the_persons_template";
+        let Some(dir) = with_git_settings(test, "[init]\n\ttemplateDir = DIR/template\n") else { return };
+        // The node writes over one of these settings for the checkout, and adds two that are not here.
+        let template = "[filter \"f\"]\n\tsmudge = cat\n\tclean = cat\n\trequired = false\n[filter \"g\"]\n\tsmudge = cat\n";
+        write(&dir.join("template/config"), template);
+        let (folder, given, _) = before_the_first_clone(&dir, "f");
+        folder.checkout(&given).await.unwrap();
+        let settings = git_at(&folder.work, &["config", "--local", "--list"]);
+        let filters: Vec<_> = settings.lines().filter(|line| line.starts_with("filter.")).collect();
+        let before = ["filter.f.smudge=cat", "filter.f.clean=cat", "filter.f.required=false", "filter.g.smudge=cat"];
+        assert_eq!(filters, before, "the clone lost settings of the person's template");
     }
 
     #[tokio::test]
