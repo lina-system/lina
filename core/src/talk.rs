@@ -1363,7 +1363,7 @@ pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, Sto
     }
     let started = tx.execute(START_TURN, &[&turn.id]).await? == 1;
     if started {
-        records::withhold_own(tx, turn.id).await?;
+        records::withhold_own(tx, turn.id, true).await?;
         crate::intake::mark_delivery_read(tx, turn.id).await?;
     }
     Ok(started)
@@ -1520,7 +1520,7 @@ pub(crate) async fn fail(
     turn: &Turn,
     failure: &Failure,
     follow_up: bool,
-    files: Option<&run::TurnFiles<'_>>,
+    files: &run::TurnFiles<'_>,
 ) {
     let res = turn
         .scoped(store, async |tx| {
@@ -1559,9 +1559,7 @@ pub(crate) async fn fail(
                 .await?
                 == 1
             {
-                if let Some(files) = files {
-                    files.remove_late(tx, turn).await?;
-                }
+                files.remove_late(tx, turn).await?;
                 if follow_up && !turn.routine {
                     awaiting::defer(tx, turn).await?;
                 }

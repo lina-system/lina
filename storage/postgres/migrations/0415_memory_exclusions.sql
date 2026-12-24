@@ -16,7 +16,8 @@
 --       memory.says_nothing(text), talk.without_withheld(text, text[], text[], text[]),
 --       talk.withhold_open_turns(), talk.keep_from(bigint, text), talk.withhold_named(uuid, text, text[]), talk.withholds(uuid, text),
 --       talk.withheld_values(uuid), talk.withheld_turns(), talk.has_ended(uuid), talk.finish_withheld(uuid),
---       talk.withhold_later(uuid), talk.later_without(uuid), talk.withhold_own(uuid),
+--       talk.withhold_later(uuid), talk.later_without(uuid), talk.withhold_own(uuid, boolean),
+--       talk.withhold_at_start(), talk.withhold_again(uuid[]), talk.withhold_earlier(uuid[]),
 --       talk.erase_in_text(text, text[], text[]), talk.erase_in_json(jsonb, text[], text[], text, text),
 --       goals.erase_withheld_requests(uuid[], text[], text[], text[]), goals.without_withheld(text, text[], text[], text[]),
 --       memory.erase_withheld_sources(bigint[], text[]), memory.exclude(text, bigint, text),
@@ -661,18 +662,55 @@ CREATE FUNCTION talk.withhold_open_turns() RETURNS void
     ON CONFLICT DO NOTHING;
 $$;
 
--- The same for one open turn of the caller. A message that was being stored while the detail was excluded saw no exclusion,
--- and the exclusion did not see the message, so the turn looks again when it begins and before it ends.
-CREATE FUNCTION talk.withhold_own(turn uuid) RETURNS void
+-- The same for the messages of these open turns. A message that was being stored while the detail was excluded saw no
+-- exclusion, and the exclusion did not see the message, so its turn looks again.
+CREATE FUNCTION talk.withhold_again(turns uuid[]) RETURNS void
     LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     INSERT INTO talk.withheld (turn_id, scope, reach, value)
     SELECT m.turn_id, e.scope, e.reach, e.value
     FROM talk.turns AS t JOIN talk.messages AS m USING (turn_id),
         memory.excluded_values(m.content, m.holder) AS e
-    WHERE t.turn_id = withhold_own.turn AND t.agent_id = public.lina_current_agent()
-        AND t.state IN ('queued', 'running') AND m.role = 'user'
+    WHERE t.turn_id = ANY (turns) AND t.state IN ('queued', 'running') AND m.role = 'user'
+    ORDER BY 1, 2, 3, 4
     ON CONFLICT DO NOTHING;
 $$;
+
+-- What earlier turns of the same conversation still withhold though they have ended: their erasure failed or is on its way.
+-- These open turns are given what those say, so they withhold the same.
+CREATE FUNCTION talk.withhold_earlier(turns uuid[]) RETURNS void
+    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    INSERT INTO talk.withheld (turn_id, scope, reach, value)
+    SELECT DISTINCT o.turn_id, w.scope, w.reach, w.value
+    FROM talk.turns AS o JOIN talk.turns AS t USING (conversation_id) JOIN talk.withheld AS w ON w.turn_id = t.turn_id
+    WHERE o.turn_id = ANY (turns) AND o.state IN ('queued', 'running')
+        AND t.seq < o.seq AND t.state NOT IN ('queued', 'running')
+    ORDER BY 1, 2, 3, 4
+    ON CONFLICT DO NOTHING;
+$$;
+
+-- Both for a turn of the caller that begins. One that ends looks at its own messages alone: what it was given is noted, and
+-- a release in the meantime stands.
+CREATE FUNCTION talk.withhold_own(turn uuid, begins boolean) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    own CONSTANT uuid[] := ARRAY(SELECT t.turn_id FROM talk.turns AS t
+        WHERE t.turn_id = withhold_own.turn AND t.agent_id = public.lina_current_agent());
+BEGIN
+    PERFORM talk.withhold_again(own);
+    IF begins THEN
+        PERFORM talk.withhold_earlier(own);
+    END IF;
+END $$;
+
+-- Both for every turn a stopped core left open. The start calls it before talk.recover_turns ends them.
+CREATE FUNCTION talk.withhold_at_start() RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    unsettled CONSTANT uuid[] := ARRAY(SELECT t.turn_id FROM talk.turns AS t WHERE t.state IN ('queued', 'running'));
+BEGIN
+    PERFORM talk.withhold_again(unsettled);
+    PERFORM talk.withhold_earlier(unsettled);
+END $$;
 
 -- The words of the person's message that the agent names as the value. They go from everything the turn read or caused. One
 -- that says little, "312" or "iron", takes its whole sentence along: what stands beside it may tell more. A date or
@@ -1306,21 +1344,21 @@ BEGIN
                            remember_line.keeps, remember_line.subject_key) AS w;
 END $$;
 
--- The core calls these thirteen, as the app's role, so each runs with its owner's rights. The others run only inside them, a
+-- The core calls these fourteen, as the app's role, so each runs with its owner's rights. The others run only inside them, a
 -- trigger or a line writer, and check no caller.
 REVOKE ALL ON FUNCTION memory.statements(text, text), memory.stated(text, text), memory.exclude(text, bigint, text),
     memory.release_exclusion(text, bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid),
-    talk.withheld_turns(), talk.has_ended(uuid), talk.withhold_own(uuid), talk.withhold_later(uuid), talk.finish_withheld(uuid), talk.withholds(uuid, text), memory.without_excluded(text, text),
+    talk.withheld_turns(), talk.has_ended(uuid), talk.withhold_own(uuid, boolean), talk.withhold_at_start(), talk.withhold_later(uuid), talk.finish_withheld(uuid), talk.withholds(uuid, text), memory.without_excluded(text, text),
     memory.is_short(text), memory.sentences(text), memory.scope_pattern(text, text), memory.only_asks(text, text),
     memory.stated_phrases(text, text[]), memory.stated_word(text, text[]), memory.going_on(text, boolean), memory.item_pattern(), memory.signs(text), memory.when_pattern(text), memory.writes(text, text), memory.value_pattern(text),
     memory.excluded_values(text, text), memory.states_excluded(text), memory.without_statements(text, text[]),
     memory.erase_withheld_sources(bigint[], text[]), goals.without_withheld(text, text[], text[], text[]),
     goals.erase_withheld_requests(uuid[], text[], text[], text[]), talk.erase_in_json(jsonb, text[], text[], text, text),
     talk.erase_in_text(text, text[], text[]), talk.withhold_on_message(), talk.withhold_open_turns(),
-    talk.erase_withheld(uuid, boolean), talk.later_without(uuid), talk.erase_withheld_on_settle(), talk.keep_from(bigint, text),
+    talk.erase_withheld(uuid, boolean), talk.later_without(uuid), talk.withhold_again(uuid[]), talk.withhold_earlier(uuid[]), talk.erase_withheld_on_settle(), talk.keep_from(bigint, text),
     talk.without_withheld(text, text[], text[], text[]), memory.says_nothing(text), talk.withholds_from(text),
     memory.erase_withheld_rules(text, timestamptz, text[], text[], text[], text[]),
     goals.erase_withheld_answers(text, uuid, timestamptz, jsonb, text[], text[], text[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.statements(text, text), memory.stated(text, text), memory.exclude(text, bigint, text),
     memory.release_exclusion(text, bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid),
-    talk.withheld_turns(), talk.has_ended(uuid), talk.withhold_own(uuid), talk.withhold_later(uuid), talk.finish_withheld(uuid), talk.withholds(uuid, text), memory.without_excluded(text, text) TO lina_app;
+    talk.withheld_turns(), talk.has_ended(uuid), talk.withhold_own(uuid, boolean), talk.withhold_at_start(), talk.withhold_later(uuid), talk.finish_withheld(uuid), talk.withholds(uuid, text), memory.without_excluded(text, text) TO lina_app;

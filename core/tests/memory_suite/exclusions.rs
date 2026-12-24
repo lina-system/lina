@@ -9,7 +9,9 @@ use lina_core::intake::{self, IntakeConfig, IntakeDecision, IntakeRequest, Route
 use lina_core::memory::exclusion::Change;
 use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
 use lina_core::store::{AgentId, CoreLock, Store};
-use lina_core::talk::{Turn, change_exclusion, finish_withheld_at_start, test_begin};
+use lina_core::talk::{
+    Turn, change_exclusion, finish_withheld_at_start, remove_saved_at_start, test_begin,
+};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
@@ -4338,6 +4340,92 @@ async fn an_exclusion_and_whoever_holds_the_conversation_of_the_ended_turn_both_
     let done = done.unwrap();
     ok!(done["not_finished"].is_null(), "{done}");
     eq!(b.left().await, Vec::<String>::new());
+}
+
+/// The exclusion could not finish the ended turn, so a later one was given the value and repeats it before a start does.
+#[tokio::test]
+async fn a_turn_that_runs_before_a_late_finish_of_an_exclusion_keeps_nothing_either() {
+    let person = Some("person:owner");
+    for open_before in [true, false] {
+        let b = Beside::new(&format!("exclusion_between_{open_before}")).await;
+        let ask = async || {
+            insert_turn_msg(
+                &b.c,
+                b.there,
+                "b",
+                "queued",
+                "b:later",
+                person,
+                "Is it far?",
+            )
+            .await
+            .0
+        };
+        let mut later = None;
+        if open_before {
+            later = Some(ask().await);
+        }
+        fs::set_permissions(&b.file, fs::Permissions::from_mode(0o000)).unwrap();
+        let done = b.exclude_beside_the_end().await.unwrap();
+        ok!(done["not_finished"].is_string(), "{done}");
+        let later = match later {
+            Some(later) => {
+                // It had begun already, so it does not look at the earlier turns again.
+                batch!(
+                    b.c,
+                    &format!("UPDATE talk.turns SET state = 'running' WHERE turn_id = '{later}'")
+                );
+                later
+            }
+            None => {
+                let later = ask().await;
+                let began = sc!(&b.s, "b", |tx| {
+                    let (agent, uid) = (AgentId::new("b"), "b:later".to_owned());
+                    let turn =
+                        Turn::test_new(agent, b.there, later, uid, "Is it far?".into(), false);
+                    test_begin(tx, &turn).await
+                });
+                ok!(began);
+                later
+            }
+        };
+        let t = Turns {
+            c: &b.c,
+            store: &b.s,
+            said: 0,
+        };
+        t.work("b", b.there, later, "QZ4471").await;
+        t.end(later, "complete").await;
+        fs::set_permissions(&b.file, fs::Permissions::from_mode(0o600)).unwrap();
+        finish_withheld_at_start(&b.s, &b.home).await;
+        let left: Vec<String> = b.left().await;
+        ok!(
+            left.is_empty(),
+            "open before: {open_before}, left: {left:?}"
+        );
+    }
+}
+
+/// The core stops before the turn of a message that was being stored beside an exclusion looks again.
+#[tokio::test]
+async fn a_start_withholds_what_a_message_stored_beside_an_exclusion_states() {
+    let b = Beside::new("exclusion_beside_message_start").await;
+    let words = "My studio room number is KX2031.";
+    let person = Some("person:owner");
+    batch!(b.ending, "BEGIN");
+    insert_turn_msg(&b.ending, b.there, "b", "queued", "b:stored", person, words).await;
+    b.exclude().await.unwrap();
+    batch!(b.ending, "COMMIT");
+    let file = b
+        .file
+        .with_file_name(format!("{}-later.txt", b.there.simple()));
+    fs::write(&file, "Room KX2031 is upstairs").unwrap();
+    let start = CoreLock::take_after(&b.db.app_dsn(), async |lock| {
+        remove_saved_at_start(lock, &b.home).await
+    });
+    drop(start.await.unwrap());
+    eq!(holders(&b.c, "KX2031").await, Vec::<String>::new());
+    ok!(!file.exists());
 }
 
 /// Neither the exclusion nor the message that is being stored sees the other, so the turn looks again when it begins.

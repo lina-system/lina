@@ -713,9 +713,15 @@ impl From<Row> for Withholding {
     }
 }
 
-/// Withholds what the open `turn`'s own messages state of a detail that was excluded while they were being stored.
-pub(crate) async fn withhold_own(tx: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
-    tx.execute("SELECT talk.withhold_own($1)", &[&turn]).await?;
+/// Withholds what the open `turn`'s own messages state of a detail that was excluded while they were being stored. A turn
+/// that `begins` also withholds what an earlier, ended turn of its conversation still does.
+pub(crate) async fn withhold_own(
+    tx: &Transaction<'_>,
+    turn: Uuid,
+    begins: bool,
+) -> Result<(), StoreError> {
+    tx.execute("SELECT talk.withhold_own($1, $2)", &[&turn, &begins])
+        .await?;
     Ok(())
 }
 

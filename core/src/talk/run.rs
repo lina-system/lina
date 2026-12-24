@@ -1210,7 +1210,7 @@ pub async fn run(
     // Read before the turn settles, since settling erases the values.
     let withheld = turn
         .scoped(&services.store, async |tx| {
-            records::withhold_own(tx, turn.id).await?;
+            records::withhold_own(tx, turn.id, false).await?;
             records::withheld_wide(tx, turn.id).await
         })
         .await
@@ -1306,7 +1306,7 @@ pub async fn run(
                 failure.cause.name(),
                 failure.text
             );
-            super::fail(&services.store, &turn, &failure, follow_up, Some(&files)).await;
+            super::fail(&services.store, &turn, &failure, follow_up, &files).await;
             end_frames(&frames, Frame::Error(failure));
         }
         Ended::Stopped | Ended::HeldBack => {
@@ -2023,6 +2023,9 @@ async fn remove_saved(
 
 /// Removes such files of the turns a stopped core left open. It runs before those turns are settled, which erases the values.
 pub async fn remove_saved_at_start(lock: &CoreLock, home: &Path) -> Result<(), StoreError> {
+    if let Err(error) = lock.query("SELECT talk.withhold_at_start()").await {
+        crate::store::report(&error);
+    }
     for row in lock.query(records::WITHHELD_TURNS).await? {
         let turn = Withholding::from(row);
         if !turn.ended {
@@ -2092,10 +2095,6 @@ async fn finish_one(
     if !ended {
         return Ok(Some(Vec::new()));
     }
-    // Before the rows go: a core that stops in between still finds the values.
-    if !remove_saved(home, turn.conversation, turn.values, turn.since).await {
-        return Ok(None);
-    }
     let mut later = Vec::new();
     for _ in 0..TRIES {
         // One turn's row at a time, and none with the forget lock held.
@@ -2107,6 +2106,10 @@ async fn finish_one(
             .await?
         {
             later.push(next);
+        }
+        // Before the rows go: a core that stops in between still finds the values.
+        if !remove_saved(home, turn.conversation, turn.values.clone(), turn.since).await {
+            return Ok(None);
         }
         let finished: bool = store
             .shared(async |tx| {
@@ -4845,13 +4848,13 @@ async fn completed(
     let (said, last, resolved_label, saved_pointers) = match committed {
         Ok(Ok(c)) => c,
         Ok(Err(failure)) => {
-            super::fail(&services.store, turn, &failure, false, None).await;
+            super::fail(&services.store, turn, &failure, false, files).await;
             end_frames(frames, Frame::Error(failure));
             return false;
         }
         Err(error) => {
             let failure = Failure::store(error);
-            super::fail(&services.store, turn, &failure, false, None).await;
+            super::fail(&services.store, turn, &failure, false, files).await;
             end_frames(frames, Frame::Error(failure));
             return false;
         }
