@@ -720,7 +720,12 @@ async fn a_part_that_a_turn_completes_is_answered_unchecked_and_does_not_come_ag
     assert_eq!(stored(&db).await.0, ["complete"; 4]);
     let told = told_in_turns(&m);
     let last = told.last().unwrap();
-    assert!(!last.contains(PART), "{PART} is owed again in {last}");
+    assert!(!last.contains("req:b@"), "the part is owed again in {last}");
+    // Each reply reached the person once, and the part stays answered.
+    let said = ["Here is A.", "B takes longer.", "Here is B.", "All of it."];
+    assert_eq!(spoken(&db).await, said);
+    let part = "SELECT state FROM talk.request_parts WHERE key = 'b'";
+    assert_eq!(db_one::<String>(&db, part).await, "complete");
 }
 
 #[tokio::test]
