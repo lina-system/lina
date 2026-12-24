@@ -2617,6 +2617,113 @@ async fn a_value_leaves_the_keys_of_a_tool_result() {
         serde_json::from_str::<Value>(&left).unwrap(),
         json!({"room": "[not kept]", "edit_version": 3, "repeated_sources": [3], "approval_answer_id": 3})
     );
+    // The name of a called tool stays by its place, any other name goes.
+    let left: String = q1!(
+        c,
+        "SELECT talk.erase_in_text($1, '{read}', '{}')",
+        r#"{"function": {"name": "read", "arguments": "{\"name\": \"read\"}"}, "tool_name": "read", "name": "read"}"#
+    );
+    eq!(
+        serde_json::from_str::<Value>(&left).unwrap(),
+        json!({"function": {"name": "read", "arguments": "{\"name\": \"[not kept]\"}"}, "tool_name": "read", "name": "[not kept]"})
+    );
+}
+
+/// The core decodes its own rows, so their numbers, ids and fixed words outlive a value that looks the same. Only text goes.
+#[tokio::test]
+async fn a_row_the_core_reads_back_stays_readable() {
+    let db = db_init("exclusion_rows", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv = open_conv(&c, "a", "app").await;
+    let mut t = Turns {
+        c: &c,
+        store: &s,
+        said: 0,
+    };
+    // One group of this id is a named number.
+    let id = "00000000-0000-4471-8000-000000000003";
+    let asks =
+        "My studio room number is 3 or 4471, words: text, file, read, approve, web. Don't keep it.";
+    let (turn, message) = t.say("a", conv, asks).await;
+    let named = ["3", "4471", "text", "file", "read", "approve", "web"].map(str::to_owned);
+    let agent = AgentId::new("a");
+    exclusion::change(
+        &s,
+        &agent,
+        turn,
+        Change::Exclude,
+        "studio room number",
+        &named,
+    )
+    .await
+    .unwrap();
+    // Each column with what it holds before and after the turn.
+    let rows = [
+        (
+            "UPDATE talk.messages SET native = $1 WHERE message_id = $2",
+            "SELECT native FROM talk.messages WHERE message_id = $1",
+            json!({
+                "parts": [{"type": "text", "text": "Room 3"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA/3+3/3="}}],
+                "input": {"client": "web", "parts": [{"type": "file", "name": "3.txt", "media_type": "text/plain", "size": 3, "sha256": "3", "data": "3"},
+                    {"type": "reference", "kind": "file", "target": "room 3"}]},
+                "kind": {"how": "read", "what": "text", "reading": "read it"}, "source": "cutoff", "told": id, "stalls": [3], "edit_version": 3,
+                "note": {"goals": {id: "Room 3 is open"}}
+            }),
+            json!({
+                "parts": [{"type": "text", "text": "Room [not kept]"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA/3+3/3="}}],
+                "input": {"client": "web", "parts": [{"type": "file", "name": "[not kept].txt", "media_type": "text/plain", "size": 3, "sha256": "3", "data": "3"},
+                    {"type": "reference", "kind": "file", "target": "room [not kept]"}]},
+                "kind": {"how": "read", "what": "text", "reading": "[not kept] it"}, "source": "cutoff", "told": id, "stalls": [3], "edit_version": 3,
+                "note": {"goals": {id: "Room [not kept] is open"}}
+            }),
+        ),
+        (
+            "UPDATE talk.messages SET tool_calls = $1 WHERE message_id = $2",
+            "SELECT tool_calls FROM talk.messages WHERE message_id = $1",
+            json!([{"id": "c3", "type": "function", "function": {"name": "read", "arguments": "{\"line\":3}"}}]),
+            json!([{"id": "c3", "type": "function", "function": {"name": "read", "arguments": "{\"line\": \"[not kept]\"}"}}]),
+        ),
+        (
+            "INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name, writes, dispatch, question, asked_at)
+             SELECT turns.conversation_id, 'c3', turns.agent_id, turn_id, 'done', 'read', false, 'not_sent', $1::jsonb, now()
+             FROM talk.messages JOIN talk.turns USING (turn_id) WHERE message_id = $2",
+            "SELECT question FROM talk.tool_calls JOIN talk.messages USING (turn_id) WHERE message_id = $1",
+            json!({"kind": "approval", "version": "3", "code": "text", "options": ["approve", "reject"], "what": "Open room 3?", "data": {"floor": 3},
+                "act": {"key": "act:3", "what": "read 3", "yes": "Yes"}}),
+            json!({"kind": "approval", "version": "3", "code": "text", "options": ["approve", "reject"], "what": "Open room [not kept]?", "data": {"floor": 3},
+                "act": {"key": "act:3", "what": "[not kept] [not kept]", "yes": "Yes"}}),
+        ),
+        (
+            "INSERT INTO talk.calculations (agent_id, turn_id, operation, inputs, value, unit)
+             SELECT agent_id, turn_id, 'sum', jsonb_build_array($1::jsonb, $1::jsonb), '6', 'rooms' FROM talk.messages WHERE message_id = $2",
+            "SELECT inputs -> 0 FROM talk.calculations JOIN talk.messages USING (turn_id) WHERE message_id = $1",
+            json!({"value": "3", "unit": "rooms", "period": "May", "link": "calc:3", "sources": [{"source_id": 3, "read_at": "text"}]}),
+            json!({"value": "[not kept]", "unit": "rooms", "period": "May", "link": "calc:3", "sources": [{"source_id": 3, "read_at": "text"}]}),
+        ),
+        (
+            "INSERT INTO talk.notices (notice_id, agent, kind, data, sentence)
+             SELECT gen_random_uuid(), agent_id, 'list', $1::jsonb, '' FROM talk.messages WHERE message_id = $2",
+            "SELECT data FROM talk.notices WHERE kind = 'list' AND $1::bigint > 0",
+            json!({"conversation": id, "message": "agent:a:3:3", "turn": id, "title": "Room 3", "items": [{"n": 3, "text": "Sink of 3", "todo": id}]}),
+            json!({"conversation": id, "message": "agent:a:3:3", "turn": id, "title": "Room [not kept]", "items": [{"n": 3, "text": "Sink of [not kept]", "todo": id}]}),
+        ),
+        (
+            "INSERT INTO talk.notices (notice_id, agent, kind, data, sentence)
+             SELECT gen_random_uuid(), agent_id, 'tool_failing', $1::jsonb, '' FROM talk.messages WHERE message_id = $2",
+            "SELECT data FROM talk.notices WHERE kind = 'tool_failing' AND $1::bigint > 0",
+            json!({"machine": "web", "channel": "text", "code": "file", "tools": [{"tool": "read", "kind": "text", "since": 3, "tail": "exit 3"}]}),
+            json!({"machine": "web", "channel": "text", "code": "file", "tools": [{"tool": "read", "kind": "text", "since": 3, "tail": "exit [not kept]"}]}),
+        ),
+    ];
+    for (write, _, before, _) in &rows {
+        c.execute(*write, &[before, &message]).await.unwrap();
+    }
+    t.end(turn, "complete").await;
+    for (_, read, _, after) in &rows {
+        let kept: Value = c.query_one(*read, &[&message]).await.unwrap().get(0);
+        eq!(&kept, after);
+    }
 }
 
 /// An index row holds about 2,700 bytes, a compiled pattern some 43,000 signs, and a sentence may be longer.

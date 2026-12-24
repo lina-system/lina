@@ -11,7 +11,7 @@
 --   DROP TRIGGER turns_erase_withheld ON talk.turns; DROP TRIGGER messages_withhold ON talk.messages;
 --   DROP FUNCTION talk.erase_withheld_on_settle(), talk.withhold_on_message(), talk.erase_withheld(uuid),
 --       talk.withhold_open_turns(), talk.keep_from(bigint, text), talk.withhold_named(uuid, text, text[]), talk.withholds(uuid, text),
---       talk.withheld_values(uuid), talk.withheld_at_start(), talk.erase_in_text(text, text[], text[]), talk.erase_in_json(jsonb, text[], text[]),
+--       talk.withheld_values(uuid), talk.withheld_at_start(), talk.erase_in_text(text, text[], text[]), talk.erase_in_json(jsonb, text[], text[], text, text),
 --       goals.erase_withheld_requests(uuid[], text[], text[], text[]), goals.without_withheld(text, text[], text[], text[]),
 --       memory.erase_withheld_sources(bigint[], text[]), memory.exclude(text, bigint, text),
 --       memory.release_exclusion(text, bigint, text), memory.states_excluded(text), memory.without_excluded(text, text),
@@ -519,27 +519,33 @@ BEGIN
 END $$;
 
 -- Takes each text of "gone" out. A statement is replaced as it stands by its entry in "marks"; a value has no entry there
--- and goes wherever it is written, as "[not kept]".
-CREATE FUNCTION talk.erase_in_json(doc jsonb, gone text[], marks text[]) RETURNS jsonb
+-- and goes wherever it is written, as "[not kept]". A tool's arguments and results are anyone's data, so a number that is the
+-- value goes as well. A row the core builds and reads back passes "fixed", a pattern for the paths of its ids and fixed words:
+-- these, its numbers and its UUIDs stay, and only text is erased. "path" is where "doc" stands in that row.
+CREATE FUNCTION talk.erase_in_json(doc jsonb, gone text[], marks text[], fixed text DEFAULT NULL, path text DEFAULT '') RETURNS jsonb
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    uuid CONSTANT text := '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$';
 BEGIN
     CASE jsonb_typeof(doc)
         WHEN 'object' THEN
             RETURN (SELECT coalesce(jsonb_object_agg(
                     -- A field's name, such as "name", is no value.
-                    CASE WHEN key ~ '^[a-z_]*$' THEN key ELSE talk.erase_in_text(key, gone, marks) END, CASE
+                    CASE WHEN key ~ '^[a-z_]*$' OR fixed IS NOT NULL AND key ~ uuid THEN key ELSE talk.erase_in_text(key, gone, marks) END, CASE
                     -- The core reads these back as ids and numbers.
                     WHEN key IN ('id', 'uid', 'ref', 'reply_to', 'retry_of', 'edit_version', 'approval_answer_id', 'repeated_sources',
-                        'background_ids') THEN value
-                    ELSE talk.erase_in_json(value, gone, marks) END), '{}')
+                        'background_ids') OR path || '.' || key ~ fixed THEN value
+                    -- The name of a called tool, also of one named "read".
+                    WHEN key = 'tool_name' OR key = 'name' AND doc ? 'arguments' THEN value
+                    ELSE talk.erase_in_json(value, gone, marks, fixed, path || '.' || key) END), '{}')
                 FROM jsonb_each(doc));
         WHEN 'array' THEN
-            RETURN (SELECT coalesce(jsonb_agg(talk.erase_in_json(value, gone, marks) ORDER BY n), '[]')
+            RETURN (SELECT coalesce(jsonb_agg(talk.erase_in_json(value, gone, marks, fixed, path) ORDER BY n), '[]')
                 FROM jsonb_array_elements(doc) WITH ORDINALITY AS a(value, n));
         WHEN 'string' THEN
-            RETURN to_jsonb(talk.erase_in_text(doc #>> '{}', gone, marks));
+            RETURN CASE WHEN fixed IS NOT NULL AND doc #>> '{}' ~ uuid THEN doc ELSE to_jsonb(talk.erase_in_text(doc #>> '{}', gone, marks)) END;
         WHEN 'number' THEN
-            RETURN CASE WHEN doc #>> '{}' = ANY (gone) THEN to_jsonb('[not kept]'::text) ELSE doc END;
+            RETURN CASE WHEN fixed IS NULL AND doc #>> '{}' = ANY (gone) THEN to_jsonb('[not kept]'::text) ELSE doc END;
         ELSE
             RETURN doc;
     END CASE;
@@ -747,6 +753,11 @@ DECLARE
     marks text[];
     wide text[];
     ended talk.turns;
+    -- What the core reads back of its own rows: enum words, addresses and keys. Every other string is text.
+    native_fixed CONSTANT text := '^[.](?:(?:input[.])?parts[.](?:type|kind|media_type|sha256|data|image_url)|input[.]client|kind[.](?:how|what)|desk_source'
+        || '|source|dispatch|request_ref)$';
+    question_fixed CONSTANT text := '^[.](?:kind|version|code|secret|act[.]key)$';
+    notice_fixed CONSTANT text := '^[.](?:conversation|message|channel|machine|code|action|tools[.](?:tool|kind))$';
 BEGIN
     -- Statements first and the longest first, so one that holds another goes whole.
     SELECT array_agg(w.value ORDER BY w.mark IS NULL, char_length(w.value) DESC, w.value),
@@ -769,23 +780,24 @@ BEGIN
     UPDATE talk.messages AS m
     SET content = e.content,
         content_sha256 = encode(sha256(convert_to(e.content, 'UTF8')), 'hex'),
-        tool_calls = talk.erase_in_json(m.tool_calls, gone, marks),
-        native = talk.erase_in_json(m.native, gone, marks)
-    FROM (SELECT o.message_id, talk.erase_in_text(coalesce(o.content, ''), gone, marks) AS content
-          FROM talk.messages AS o WHERE o.turn_id = ended.turn_id AND o.forgotten_at IS NULL) AS e
+        tool_calls = e.tool_calls,
+        native = e.native
+    FROM (SELECT o.message_id, talk.erase_in_text(coalesce(o.content, ''), gone, marks) AS content,
+              talk.erase_in_json(o.tool_calls, gone, marks, '^[.]type$') AS tool_calls, talk.erase_in_json(o.native, gone, marks, native_fixed) AS native
+          FROM talk.messages AS o WHERE o.turn_id = ended.turn_id AND o.forgotten_at IS NULL OFFSET 0) AS e
     WHERE m.message_id = e.message_id
-        AND (m.content, m.tool_calls, m.native) IS DISTINCT FROM
-            (e.content, talk.erase_in_json(m.tool_calls, gone, marks), talk.erase_in_json(m.native, gone, marks));
+        AND (m.content, m.tool_calls, m.native) IS DISTINCT FROM (e.content, e.tool_calls, e.native);
     DELETE FROM talk.session_lines AS l WHERE l.conversation_id = ended.conversation_id;
     UPDATE talk.conversations AS c SET stale = true WHERE c.conversation_id = ended.conversation_id;
 
     UPDATE talk.turns AS t SET error = talk.erase_in_text(t.error, gone, marks)
     WHERE t.turn_id = ended.turn_id AND t.error IS NOT NULL;
     UPDATE talk.tool_calls AS c
-    SET question = talk.erase_in_json(c.question, gone, marks), answer = talk.erase_in_text(c.answer, gone, marks)
+    SET question = talk.erase_in_json(c.question, gone, marks, question_fixed
+            || CASE WHEN c.question ->> 'kind' = 'approval' THEN '|^[.]options$' ELSE '' END), answer = talk.erase_in_text(c.answer, gone, marks)
     WHERE c.turn_id = ended.turn_id AND (c.question IS NOT NULL OR c.answer IS NOT NULL);
     UPDATE talk.calculations AS c
-    SET inputs = talk.erase_in_json(c.inputs, gone, marks), value = talk.erase_in_text(c.value, gone, marks)
+    SET inputs = talk.erase_in_json(c.inputs, gone, marks, '^[.](?:link|sources)$'), value = talk.erase_in_text(c.value, gone, marks)
     WHERE c.turn_id = ended.turn_id;
     UPDATE talk.figure_checks AS f
     SET figure = talk.erase_in_text(f.figure, gone, marks), link = talk.erase_in_text(f.link, gone, marks),
@@ -794,7 +806,7 @@ BEGIN
         source_value = talk.erase_in_text(f.source_value, gone, marks), reason = talk.erase_in_text(f.reason, gone, marks)
     WHERE f.turn_id = ended.turn_id;
     UPDATE talk.notices AS n
-    SET data = talk.erase_in_json(n.data, wide, '{}'), sentence = talk.erase_in_text(n.sentence, wide, '{}')
+    SET data = talk.erase_in_json(n.data, wide, '{}', notice_fixed), sentence = talk.erase_in_text(n.sentence, wide, '{}')
     WHERE n.agent = ended.agent_id AND n.at >= ended.created_at AND cardinality(wide) > 0;
     -- The request of a message that joined the running turn is filed under that message's own id.
     PERFORM goals.erase_withheld_requests(ended.turn_id || ARRAY(
@@ -930,7 +942,7 @@ REVOKE ALL ON FUNCTION memory.statements(text, text), memory.stated(text, text),
     memory.stated_phrases(text, text[]), memory.stated_word(text, text[]), memory.going_on(text, boolean), memory.item_pattern(), memory.signs(text), memory.when_pattern(text), memory.writes(text, text), memory.value_pattern(text),
     memory.excluded_values(text, text), memory.states_excluded(text), memory.without_statements(text, text[]),
     memory.erase_withheld_sources(bigint[], text[]), goals.without_withheld(text, text[], text[], text[]),
-    goals.erase_withheld_requests(uuid[], text[], text[], text[]), talk.erase_in_json(jsonb, text[], text[]),
+    goals.erase_withheld_requests(uuid[], text[], text[], text[]), talk.erase_in_json(jsonb, text[], text[], text, text),
     talk.erase_in_text(text, text[], text[]), talk.withhold_on_message(), talk.withhold_open_turns(),
     talk.erase_withheld(uuid), talk.erase_withheld_on_settle(), talk.keep_from(bigint, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.statements(text, text), memory.stated(text, text), memory.exclude(text, bigint, text),
