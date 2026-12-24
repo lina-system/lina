@@ -109,9 +109,8 @@ async fn list(
     let todo_rows = tx.query(TODOS, &[&agent.as_str(), &closed_days]).await?;
     let total_todos: i64 = todo_rows.first().map(|r| r.get(7)).unwrap_or(0);
     let todos: Vec<String> = todo_rows.iter().map(|row| todo_line(row, agent)).collect();
-    let goal_rows = tx
-        .query(GOALS, &[&agent.as_str(), &every, &done_days])
-        .await?;
+    let goal_rows =
+        crate::goals::query_standing(tx, GOALS, &[&agent.as_str(), &every, &done_days]).await?;
     let total_goals: i64 = goal_rows.first().map(|r| r.get(6)).unwrap_or(0);
     let ids: Vec<Uuid> = goal_rows.iter().map(|r| r.get(0)).collect();
     let waiting = crate::goals::access::waiting(tx, &ids).await?;

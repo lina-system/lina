@@ -960,7 +960,7 @@ pub async fn hear(
 
 async fn changed(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<(String, Value)>, StoreError> {
     let agent = turn.agent.as_str();
-    let rows = tx.query(GOALS, &[&agent]).await?;
+    let rows = goals::query_standing(tx, GOALS, &[&agent]).await?;
     let watches = rows.first().is_some_and(|r| r.get::<_, bool>(6));
     if watches {
         super::drift::check(tx).await?;

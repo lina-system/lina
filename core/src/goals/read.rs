@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{GoalId, TaskId, TodoId, branch, query_map, query_opt_col};
+use super::{GoalId, TaskId, TodoId, branch, query_map, query_opt_col, query_standing};
 use crate::goals::run_result::{Outcome, RunResult};
 use crate::permissions::words;
 use crate::store::{AgentId, StoreError, Transaction};
@@ -728,7 +728,8 @@ pub(crate) async fn items_with_contacts(
     let (agent, hold) = (filter.agent.map(AgentId::as_str), filter.hold.as_secs_f64());
     let rows = match filter.finished {
         Some(limit) => {
-            tx.query(
+            query_standing(
+                tx,
                 FINISHED.as_str(),
                 &[
                     &filter.on_person,
@@ -744,7 +745,8 @@ pub(crate) async fn items_with_contacts(
             .await?
         }
         None => {
-            tx.query(
+            query_standing(
+                tx,
                 ITEMS.as_str(),
                 &[
                     &filter.on_person,
@@ -794,14 +796,13 @@ pub(super) async fn items_by_id(
     desk: bool,
     contacts: Option<&Value>,
 ) -> Result<Vec<Item>, StoreError> {
-    let rows = query_map(
+    let rows = query_standing(
         tx,
         BY_ID.as_str(),
         &[&ids, &hold.as_secs_f64(), &desk, &contacts],
-        |row| row.get(0),
     )
     .await?;
-    read_rows(tx, rows).await
+    read_rows(tx, rows.iter().map(|row| row.get(0)).collect()).await
 }
 
 pub async fn todo_told(tx: &Transaction<'_>, todo: TodoId) -> Result<Option<Told>, StoreError> {
