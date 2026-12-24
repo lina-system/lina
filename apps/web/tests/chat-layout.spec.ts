@@ -1162,6 +1162,9 @@ test.describe("agent parts (lina#668)", () => {
         // Plain lines with grey marks: a failed step says so in words, on its row and on the summary row.
         await expect(many.locator(".step.is-failed")).toHaveText("명령 실행 · restic snapshots --host mail실패 · 1.3초");
         await expect(many.locator(":scope > button.steps-row")).toContainText("실패");
+        // Only the summary row and the one step with a decision are buttons; the plain steps are not.
+        await expect(many.getByRole("button")).toHaveCount(2);
+        expect(await many.locator(".step").evaluateAll((rows) => rows.map((row) => row.querySelectorAll("button, [role=button]").length))).toEqual([0, 1, 0]);
         // The second step has a decision to open: on a phone its row keeps the full touch height.
         const opens = size.viewport.width < 900 ? 44 : 22;
         expect(await many.locator(".step").evaluateAll((rows) => rows.map((row) => [row.getBoundingClientRect().height, getComputedStyle(row).borderTopWidth, getComputedStyle(row.querySelector(".step-icon")!).color === getComputedStyle(row.querySelector(".steps-time")!).color]))).toEqual([[22, "0px", true], [opens, "0px", true], [22, "0px", true]]);
