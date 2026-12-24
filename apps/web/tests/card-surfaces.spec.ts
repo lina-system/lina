@@ -161,6 +161,7 @@ test("the notice for a core of another release stands under the Desk's title, be
   const notice = page.getByTestId("version-notice"), box = async (selector: string) => (await page.locator(selector).first().boundingBox())!;
   for (const [hash, content] of [["#/desk", ".desk-cards"], ["#/desk/inbox/quote.pdf", ".desk-files"]] as const) {
     await gotoSynthetic(page, hash, "&core=0.0.1-alpha.1.1");
+    await expect(page.locator(content).first()).toBeVisible();
     await expect(notice).toBeVisible();
     const title = await box(".toolbar"), shown = (await notice.boundingBox())!, list = await box(".list-pane");
     expect.soft([shown.x, shown.width], hash).toEqual([title.x, title.width]);
