@@ -5113,7 +5113,7 @@ async fn forget_message_scrubs_earlier_search_and_open_results() {
             rcall!("call_loose", open {"ref": format!("line:{loose}")}),
             rcall!("call_page", open {"ref": format!("page:{PAGE}")}),
             rcall!("call_span", open {"ref": format!("span:{span}")}),
-            rcall!("call_sums", search {"query": "locker ferry"}),
+            rcall!("call_ferry", search {"query": "ferry"}),
             rcall!("call_sum", open {"ref": &sum_gone}),
             rcall!("call_sum_kept", open {"ref": &sum_kept}),
             says("Read all."),
@@ -5132,8 +5132,8 @@ async fn forget_message_scrubs_earlier_search_and_open_results() {
         ("call_loose", LOOSE),
         ("call_page", COMPILED),
         ("call_span", PASSAGE),
-        ("call_sums", SUM_GONE),
-        ("call_sums", SUM_KEPT),
+        ("call_search", SUM_GONE),
+        ("call_ferry", SUM_KEPT),
         ("call_sum", SUM_GONE),
         ("call_sum_kept", SUM_KEPT),
     ] {
@@ -5147,7 +5147,7 @@ async fn forget_message_scrubs_earlier_search_and_open_results() {
     assert!(forgot.contains("forgotten"), "{forgot}");
     let mut left = Vec::new();
     let quoting = [
-        "call_search", "call_msg", "call_line", "call_loose", "call_page", "call_span", "call_sums", "call_sum",
+        "call_search", "call_msg", "call_line", "call_loose", "call_page", "call_span", "call_sum",
     ];
     for call in quoting {
         let sent = paired_tool_result(&next, call).to_string();
@@ -5166,7 +5166,7 @@ async fn forget_message_scrubs_earlier_search_and_open_results() {
     assert_eq!(left, Vec::new());
     let search = paired_tool_result(&next, "call_search").to_string();
     assert!(search.contains(KEPT), "{search}");
-    for call in ["call_sums", "call_sum_kept"] {
+    for call in ["call_ferry", "call_sum_kept"] {
         let result = paired_tool_result(&next, call).to_string();
         assert!(result.contains(SUM_KEPT), "{call}: {result}");
     }
