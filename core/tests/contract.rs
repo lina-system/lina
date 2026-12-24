@@ -62,6 +62,10 @@ const FILES: [(&str, &str); 6] = [
         include_str!("../../contracts/openapi/permissions.yaml"),
     ),
     (
+        "memory",
+        include_str!("../../contracts/openapi/memory.yaml"),
+    ),
+    (
         "platform",
         include_str!("../../contracts/openapi/platform.yaml"),
     ),

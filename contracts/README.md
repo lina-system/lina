@@ -11,7 +11,7 @@ Cross-module schemas, data formats, and versions owned by the `contracts` produc
 
 ## Physical entry points
 
-- `openapi/`: `capture.yaml`, `channels.yaml` (placeholder), `goals.yaml`, `permissions.yaml`, `platform-node.yaml`, `platform.yaml`, `talk.yaml`, `world.yaml`.
+- `openapi/`: `capture.yaml`, `channels.yaml` (placeholder), `goals.yaml`, `memory.yaml`, `permissions.yaml`, `platform-node.yaml`, `platform.yaml`, `talk.yaml`, `world.yaml`.
 - `module-graph.json`: machine-readable DAG of the ten product modules and their allowed dependencies (`python3 scripts/ci/check_module_graph.py`).
 - `models/efforts.json`: shared reasoning-effort vocabulary read by `lina-core`, `lina-agent-runtime`, and `lina-app`.
 - [`worker-messages.md`](worker-messages.md): rules for a message to a running worker, and which of them the product keeps today.
