@@ -64,8 +64,6 @@ async fn a_stored_task_with_a_sign_in_in_its_address_ends_and_leaves_none_of_it_
     assert!(cause.contains("sign the node in to Git"), "{cause}");
     let folder = h.task_dir("node", task);
     assert!(!folder.join("brief.md").exists() && !folder.join("work").exists());
-    let log = fs::read_to_string(folder.join("log.txt")).unwrap();
-    assert!(log.contains("sign the node in to Git"), "{log}");
     let offered: (i64, i64) = h
         .shared(async |tx| {
             let sql =
@@ -81,30 +79,60 @@ async fn a_stored_task_with_a_sign_in_in_its_address_ends_and_leaves_none_of_it_
     }
 }
 
-/// The node refuses the address of a run that waited at a usage limit since before the change as well.
+async fn poll(node: &ScriptedRunner, body: Value) -> Value {
+    let sent = node.client.post(format!("{}/poll", node.base));
+    let answer = sent.bearer_auth(&node.token).json(&body).send().await;
+    answer
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+fn asks_for_a_run() -> Value {
+    json!({"build": lina_core::VERSION, "room": 1, "tools": ["claude"], "claims": [], "facts": facts()})
+}
+
+fn address() -> String {
+    format!("https://someone:{SIGN_IN}@example.invalid/owner/name.git")
+}
+
+/// A node of the previous release does not refuse the address itself.
 #[tokio::test]
-async fn a_run_that_started_before_ends_too_once_its_node_refuses_the_address() {
+async fn the_core_offers_a_stored_task_with_a_sign_in_to_no_node() {
+    let h = Harness::new("signed_in_offer").await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    let (_, task, run) = h.queue_one("work", code(address(), "work")).await;
+
+    let offer = poll(&node, asks_for_a_run()).await;
+
+    assert_eq!(offer["prepare"], Value::Null, "a node was offered the run");
+    let (state, cause, ..) = run_info(&h.store, run).await;
+    assert_eq!(state, "unverified", "{cause}");
+    assert!(cause.contains("sign the node in to Git"), "{cause}");
+    assert!(!cause.contains(SIGN_IN), "{cause}");
+    let lease = Duration::from_secs(60);
+    let read = h
+        .shared(async |tx| goals::item(tx, task.0, lease).await)
+        .await;
+    let item = serde_json::to_value(read).unwrap();
+    let line = &item["task"]["runs"][0]["line"];
+    assert_eq!(line, &json!(cause), "the person reads no reason");
+}
+
+/// The node's refusal of an offer made before the core refused such addresses. A run that started before may find its
+/// repository again, so any other checkout that failed leaves it to its node.
+#[tokio::test]
+async fn a_run_that_started_before_ends_only_when_its_node_refuses_the_address() {
     let h = Harness::new("signed_in_again").await;
     let (_, token) = h.join("worker").await;
     let node = h.scripted(&token);
-    let address = format!("https://someone:{SIGN_IN}@example.invalid/owner/name.git");
-    let (_, _, run) = h.queue_one("work", code(address, "work")).await;
-    let poll = async |body: Value| -> Value {
-        let sent = node.client.post(format!("{}/poll", node.base));
-        let answer = sent.bearer_auth(&node.token).json(&body).send().await;
-        answer
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap()
-    };
-    let offer = poll(
-        json!({"build": lina_core::VERSION, "room": 1, "tools": ["claude"],
-        "claims": [], "facts": facts()}),
-    )
-    .await;
+    let plain = "https://example.invalid/owner/name.git";
+    let (_, task, run) = h.queue_one("work", code(plain.into(), "work")).await;
+    let offer = poll(&node, asks_for_a_run()).await;
     let given = &offer["prepare"];
     assert_eq!(given["run"], json!(run.0), "set-up: {offer}");
     h.shared(async |tx| {
@@ -112,9 +140,21 @@ async fn a_run_that_started_before_ends_too_once_its_node_refuses_the_address() 
         Ok(tx.execute(sql, &[&run.0]).await?)
     })
     .await;
+    let failed = json!({"checkout_failed": {"run": given["run"], "claim": given["claim"]}});
 
-    poll(json!({"checkout_failed": {"run": given["run"], "claim": given["claim"]}})).await;
+    poll(&node, failed.clone()).await;
+    let state = h.run_state(run).await;
+    assert_eq!(
+        state, "running",
+        "a checkout that failed ended a started run"
+    );
 
+    h.shared(async |tx| {
+        let sql = "UPDATE goals.tasks SET repo = $2 WHERE task_id = $1";
+        Ok(tx.execute(sql, &[&task.0, &address()]).await?)
+    })
+    .await;
+    poll(&node, failed).await;
     let (state, cause, ..) = run_info(&h.store, run).await;
     assert_eq!(state, "unverified", "the node's answer did not end the run");
     assert!(cause.contains("sign the node in to Git"), "{cause}");

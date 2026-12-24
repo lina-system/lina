@@ -295,6 +295,10 @@ mod tests {
             "https://:secret@example.com/owner/name.git",
             "https://some@one:secret@example.com/owner/name.git",
             "https://secret@example.com",
+            "https:///someone:secret@example.com/owner/name.git",
+            "https:///secret@example.com/owner/name.git",
+            "https:////someone:secret@example.com/owner/name.git",
+            "other::https:///someone:secret@example.com/owner/name.git",
             "https://example.com/owner/name.git?token=secret",
             "https://example.com/owner/name.git#secret",
             "https://example.com?token=secret",
@@ -314,6 +318,7 @@ mod tests {
             ("git@example.com:owner/name.git", true),
             ("/srv/git/name.git", true),
             ("file:///srv/git/name.git", true),
+            ("file:///a@b/name.git", true),
             ("ssh://git@example.com:22/owner/name.git", false),
             ("/srv/git/what?/name#1.git", false),
         ] {

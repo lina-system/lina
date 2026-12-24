@@ -123,6 +123,30 @@ fn a_root_in_a_folder_the_node_clears_is_refused() {
     }
 }
 
+/// An older node may have queued it. The sign-in is made up.
+#[tokio::test]
+async fn a_queued_build_for_an_address_with_a_sign_in_is_dropped() {
+    let (_temp, store, cfg, job) = fixture();
+    let address = "https://someone:made-up-sign-in@example.invalid/owner/name.git";
+    store
+        .enqueue(&job.source, (address, "dev"), job.goal)
+        .await
+        .unwrap();
+    let queue = store.root.join("queue");
+    assert_eq!(
+        queue.read_dir().unwrap().count(),
+        1,
+        "set-up: no build is queued"
+    );
+    let (_, next) = store.scan(&cfg.image, true).unwrap();
+    assert!(next.is_none(), "the node would build for the address");
+    assert_eq!(
+        queue.read_dir().unwrap().count(),
+        0,
+        "the build stays queued"
+    );
+}
+
 #[tokio::test]
 async fn failed_build_and_interrupted_attempt_stay_unpublished_for_an_hour() {
     let (_temp, store, cfg, job) = fixture();
