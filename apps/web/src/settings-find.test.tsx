@@ -645,6 +645,15 @@ describe("change lines as the core records them, one per field and without an em
     for (const words of [labels(changedValues(lines, after)), labels(undoValues(lines, after))]) expect(words.filter((label) => label.includes("새.노드"))).toHaveLength(2);
   });
 
+  test.each([
+    ["rules with one label", { worker: { routing: [...(start.worker?.routing ?? []), ...["codex", "dsh"].map((runner) => ({ name: `docs-${runner}`, when: { labels_any: ["문서"] }, runner }))] } }, W.rule("문서")],
+    ["entries with one name", { devices: { nodes: { mini: { host: "node-a" } } }, worker: { runners: { mini: { type: "mini" } } } }, "mini"],
+  ])("two added %s are two lines, and so is their undo", (_, patch, name) => {
+    const after = mergePatch(start, patch), lines = recorded(start, after);
+    expect(labels(changedValues(lines, after))).toEqual([W.added(name), W.added(name)]);
+    expect(labels(undoValues(lines, after))).toEqual([W.remove(name), W.remove(name)]);
+  });
+
   test("a removed device is one line, and its undo adds it", () => {
     const after = mergePatch(start, { devices: { nodes: { "모래톱": null } } }), lines = recorded(start, after);
     expect(labels(changedValues(lines, after))).toEqual([W.remove("모래톱")]);
@@ -677,7 +686,10 @@ describe("change lines as the core records them, one per field and without an em
       ["a follow-up command", codex({ follow_up_argv: ["codex", "zz-new"] }), "Codex 명령 바뀜"],
       ["a command's model arguments", codex({ model_args: ["--model", "zz-new"] }), "Codex 명령 바뀜"],
       ["every part of a command", codex({ argv: ["codex", "zz-new"], follow_up_argv: null, model_args: ["zz-new"] }), "Codex 명령 바뀜"],
-      ["a field of a tool the contract does not list", codex({ engine: { name: "zz-new" } }), "Codex engine.name 바뀜"],
+      ["a field of a tool the contract does not list", codex({ engine: { name: "zz-new" } }), "Codex engine 바뀜"],
+      ["a tool's field with a model as its key", codex({ models: { "zz-new": true } }), "Codex models 바뀜"],
+      ["a field of a device the contract does not list", { devices: { nodes: { "모래톱": { model: "openai/zz-new" } } } }, "모래톱 model 바뀜"],
+      ["a listed name below such a field", { devices: { nodes: { "모래톱": { command: { host: "zz-new", cap: "zz-new" } } } } }, "모래톱 command 바뀜"],
       ["the model of a tool with a dot in its name", { worker: { runners: { "night.2": { model: "openai/zz-new:high" } } } }, "night.2 모델 바뀜"],
       ["the command of a tool with a dot in its name", { worker: { runners: { "night.2": { argv: ["zz-new"] } } } }, "night.2 명령 바뀜"],
       ["a device's model address", { devices: { nodes: { "모래톱": { model_check: "http://zz-new.invalid/v1/models" } } } }, "모래톱 모델 확인 주소 바뀜"],
@@ -849,6 +861,19 @@ test.each([["dsh", true], ["dsh", false], ["lina-engine", true], ["lina-engine",
   expect(saved()).not.toHaveProperty("model");
 });
 
+test.each(["team/runner", "team/model"])("the tool %s opens from its row and can be switched off", async (name) => {
+  const source = makeSrc(), tools = () => currentSettings(source.scene.settings).worker!.runners!;
+  tools()[name] = { type: "command", argv: ["tool"], on: true };
+  const view = await openApp("#/settings/advanced", { source, wide: true });
+  const link = await waitFor(() => { const found = [...view.container.querySelectorAll<HTMLAnchorElement>('a[href*="settings/runner/team"]')][0]; if (!found) throw new Error("no link"); return found; });
+  await act(async () => { navigate(link.getAttribute("href")!); });
+  fireEvent.click(await view.findByRole("switch", { name: `${name} ${W.turnOn}` }));
+  await waitFor(() => expect(tools()[name].on).toBe(false));
+  await act(async () => { navigate(view.container.querySelector('a[href$="/effort"]')!.getAttribute("href")!); });
+  await waitFor(() => expect(view.getByTestId("setting-page").dataset.page).toBe(`runner/${name}/effort`));
+  expect(view.queryByText(W.notFound)).toBeNull();
+});
+
 describe.each([true, false])("what is left of each service (wide %s)", (wide) => {
   const HOUR = 3600, DAY = 24 * HOUR, at = Math.floor(Date.now() / 1000);
   type Limit = [used: number, resetIn?: number, short?: true];
@@ -920,6 +945,9 @@ describe.each([true, false])("what is left of each service (wide %s)", (wide) =>
     ["a limit without a figure", (quota) => { Object.assign(quota.quota![0].accounts[0].windows[0], { left: null }); }, ["Claude", unknown, null]],
     ["a limit without a figure beside a used-up one", (quota) => { Object.assign(quota.quota![0].accounts[0].windows[0], { left: 0 }); Object.assign(quota.quota![0].accounts[0].windows[1], { left: null, resetAt: null }); }, ["Claude", "가장 적은 한도 · 다 씀 · 2일 후", 0]],
     ["unavailable", (quota) => { quota.quota![0].accounts[0].unavailable = true; }, ["Claude", unknown, null]],
+    ["an amount below one percent", (quota) => { quota.quota![0].accounts[0].windows[1].left = 0.4; }, ["Claude", "가장 적은 한도 · 남은 양 1% · 2일 후", 0.4]],
+    ["a reset that has passed", (quota) => { for (const limit of quota.quota![0].accounts[0].windows) limit.resetAt = at - 60; }, ["Claude", "가장 적은 한도 · 남은 양 40%", 40]],
+    ["paused by its state alone", (quota) => { Object.assign(quota.quota![0].accounts[0], { state: "paused", paused: false }); }, ["Claude", none, null, "계정 1 일시 중지됨"]],
     ["paused by its mark alone", (quota) => { quota.quota![0].accounts[0].paused = true; }, ["Claude", none, null, "계정 1 일시 중지됨"]],
     ["an answer with an error", (quota) => { quota.errors = [{ source: "magpie", message: "no answer" }]; }, ["Claude", unknown, null]],
   ])("%s is counted for what it says", async (_, edit, row) => {
@@ -940,6 +968,15 @@ describe.each([true, false])("what is left of each service (wide %s)", (wide) =>
     const source = sourceWith(services, models);
     failReads(source, "settingsModels", { kind: "failed", offline: false, at: 1 });
     expect(read(await openAccounts(source))).toEqual([["ChatGPT", "남은 양 72% · 2일 후", 72], ["Claude", "남은 양 72% · 2일 후", 72, "계정 2 확인 못 함"]]);
+  });
+
+  test("models read before a failed read claim nothing", async () => {
+    const source = sourceWith({ anthropic: [[[28, 2 * DAY]]] }, [model("anthropic", "out_of_quota", 0, 5 * HOUR)]), view = await openAccounts(source);
+    expect(read(view)).toEqual([["Claude", "다 씀", null]]);
+    failReads(source, "settingsModels", { kind: "failed", offline: false, at: 1 });
+    await act(async () => { await view.store.invalidate([["settingsModels"]]); });
+    await waitFor(() => expect(view.store.status("settingsModels")).toBe("failed"));
+    expect(read(view)).toEqual([["Claude", "남은 양 72% · 2일 후", 72]]);
   });
 
   test("an account the core calls ok is never said to be fine or connected, on the page, in a label or in the index", async () => {

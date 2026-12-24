@@ -787,7 +787,7 @@ describe("stored copy", () => {
     expect(setStore.get("settings")).toBeDefined();
     setStore.refresh();
     await settle(30);
-    expect(Object.keys(kept(setMem).routes).filter((k) => (k.startsWith("settings") && k !== "settingsModels") || k === "quota")).toEqual([]);
+    expect(Object.keys(kept(setMem).routes).filter((k) => k.startsWith("settings") || k === "quota")).toEqual([]);
     stopSet();
 
     expect(storedKey(ORIGIN, false)).toBe(`lina-app:stored:${ORIGIN}`);

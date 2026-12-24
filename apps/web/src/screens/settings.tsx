@@ -1,5 +1,5 @@
 import { W } from "../../../client/src/words";
-import { href } from "../router";
+import { href, pageParts } from "../router";
 import { BackIcon, BellIcon, GearIcon } from "../ui/icons";
 import { Link, useApp } from "../ui/parts";
 import { PushRow } from "../ui/push-row";
@@ -12,7 +12,7 @@ import { DevicePage, DevicesPage, ThisDeviceGroup } from "./settings/devices";
 import { HistoryPage } from "./settings/history";
 import { SettingsIndex } from "./settings/index-page";
 import { DefaultRunnerPage, Remaining } from "./settings/models";
-import { PAGES, pageParts, settingAncestors, settingTitle } from "./settings/pages";
+import { PAGES, settingAncestors, settingTitle } from "./settings/pages";
 import { Columns, ReadOnly, StaleNote } from "./settings/parts";
 import { RunnerPage } from "./settings/runner";
 import { SettingsShell } from "./settings/shell";

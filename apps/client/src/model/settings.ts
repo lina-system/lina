@@ -225,6 +225,12 @@ function ruleWords(from: unknown, to: unknown, settings: Settings): string[] {
   return words;
 }
 
+/** The device or runner and the field that a path names. A longer path belongs to an entry with a dot in its name, or lies `below` a field, where a key may name a model. */
+function fieldOf(parts: readonly string[], entries: object | undefined): { name: string; field: string; below: boolean } {
+  const name = parts.slice(2, -1).join("."), below = parts.length > 4 && !Object.hasOwn(entries ?? {}, name);
+  return below ? { name: parts[2], field: parts[3], below } : { name, field: parts.at(-1)!, below };
+}
+
 function changeWords(change: SettingsChange, settings: Settings): string[] {
   const parts = change.path.split("."), to = change.to;
   const num = (v: unknown) => (typeof v === "number" ? v : W.defaultValue);
@@ -244,7 +250,10 @@ function changeWords(change: SettingsChange, settings: Settings): string[] {
     no_repo: (n) => `${n} ${W.repoWork} ${onOff(to !== true)}`, fast: (n) => `${n} ${W.fastMachine} ${onOff(to === true)}`,
   };
   if (parts[0] === "worker" && parts[1] === "runners" && parts.length === 4 && runnerMap[parts[3]]) return [runnerMap[parts[3]](runnerName(parts[2], settings))];
-  if (parts[0] === "devices" && parts[1] === "nodes" && parts[2] && parts.at(-1) !== "model_check") return [deviceMap[parts[3]]?.(parts[2]) ?? `${parts[2]} ${parts.slice(3).join(".")}`];
+  if (parts[0] === "devices" && parts[1] === "nodes" && parts.length >= 4) {
+    const { name, field, below } = fieldOf(parts, settings.devices?.nodes);
+    if (!below && (deviceMap[field] || DEVICE_FIELDS.includes(field))) return [deviceMap[field]?.(name) ?? `${name} ${field}`];
+  }
   const { label, to: after } = changeValue(change, settings);
   return [[label, after].filter(Boolean).join(" ")];
 }
@@ -254,6 +263,8 @@ export interface ChangedValue { readonly label: string; readonly from: string; r
 // Only old history lines still name these, so their words stay here.
 const QUIET = { title: "방해 금지", start: "시작", end: "종료" };
 const COMMANDS = ["argv", "follow_up_argv", "model_args"];
+// The fields of a device that hold no model and no command. The core takes others, too.
+const DEVICE_FIELDS = ["host", "role", "kind", "deny", "volumes", "root", "scan_s", "last", "auto", "lina"];
 const MODEL_USES = { subagent: "하위 에이전트", agentDefault: "담당 기본값", parent: "상위 작업 따름" };
 
 function changeValue(change: SettingsChange, settings: Settings): ChangedValue {
@@ -280,7 +291,8 @@ function changeValue(change: SettingsChange, settings: Settings): ChangedValue {
     return (field === "thinking" && levels(name, was, is)) || changed(name);
   }
   if (parts[0] === "worker" && parts[1] === "runners" && parts.length >= 4) {
-    const name = runnerName(parts.slice(2, -1).join("."), settings);
+    const { name: key, field, below } = fieldOf(parts, settings.worker?.runners), name = runnerName(key, settings);
+    if (below) return changed(`${name} ${field}`);
     const access = (v: unknown) => (typeof v === "string" && Object.hasOwn(W.accessWord, v) ? W.accessWord[v] : W.defaultValue);
     if (field === "on") return both(name, flag(true));
     const [was, is] = [change.from, change.to].map((v) => parseModel(typeof v === "string" ? v : null, settings));
@@ -289,15 +301,17 @@ function changeValue(change: SettingsChange, settings: Settings): ChangedValue {
     if (field === "access") return both(`${name} ${W.access}`, access);
     if (COMMANDS.includes(field)) return changed(`${name} ${W.command}`);
     // The core takes fields of a runner that the contract does not list, and any of them may hold a command.
-    if (parts.length > 4 || field !== "type") return changed(`${runnerName(parts[2], settings)} ${parts.slice(3).join(".")}`);
+    if (field !== "type") return changed(`${name} ${field}`);
   }
   if (parts[0] === "devices" && parts[1] === "nodes" && parts.length >= 4) {
-    const name = parts.slice(2, -1).join(".");
+    const { name, field, below } = fieldOf(parts, settings.devices?.nodes);
+    if (below) return changed(`${name} ${field}`);
     if (field === "off") return both(`${name} ${W.takesWork}`, flag(true, true));
     if (field === "cap" || field === "named_cap") return both(`${name} ${W.concurrency}`, plainWord(String(CAP_MIN)));
     if (field === "no_repo") return both(`${name} ${W.repoWork}`, flag(true, true));
     if (field === "fast") return both(`${name} ${W.fastMachine}`, flag(false));
     if (field === "model_check") return changed(`${name} ${S.modelCheck}`);
+    if (!DEVICE_FIELDS.includes(field)) return changed(`${name} ${field}`);
   }
   if (parts[0] === "model_uses") {
     const goal = parts[1] === "goal", name = goal ? W.goal : [MODEL_USES.subagent, parts[2]].filter(Boolean).join(" "), none = goal ? MODEL_USES.agentDefault : MODEL_USES.parent;
@@ -323,11 +337,16 @@ export function undoValues(changes: readonly SettingsChange[], settings: Setting
   return valuesOf(entriesOf(changes, settings).map(({ path, from, to }) => ({ path, from: to, to: from })), settings);
 }
 
-/** Several fields of one alias or command read as one line, because none of them shows a value. */
-const valuesOf = (changes: readonly SettingsChange[], settings: Settings) =>
-  changes.flatMap((change) => change.path === "worker.routing"
-    ? ruleWords(change.from, change.to, settings).map((label) => ({ label, from: "", to: "" }))
-    : [changeValue(change, settings)]).filter(({ label, from, to }, at, all) => from || to || all.findIndex((each) => each.label === label) === at);
+/** Several fields of one alias or command read as one line, because none of them shows a value. Rules and entries keep a line each: two may share a name. */
+function valuesOf(changes: readonly SettingsChange[], settings: Settings): ChangedValue[] {
+  const said = new Set<string>();
+  return changes.flatMap((change) => {
+    if (change.path === "worker.routing") return ruleWords(change.from, change.to, settings).map((label) => ({ label, from: "", to: "" }));
+    const value = changeValue(change, settings);
+    if (value.from || value.to || isEntry(change.path.split("."))) return [value];
+    return said.has(value.label) ? [] : (said.add(value.label), [value]);
+  });
+}
 
 const entryOf = (path: string) => {
   const parts = path.split("."), size = [3, 4].find((n) => isEntry(parts.slice(0, n)));
