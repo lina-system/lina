@@ -1677,10 +1677,14 @@ exec "$REAL_GIT" "$@"
         (folder, given, origin)
     }
 
+    /// Adds a commit to the task's branch. Origin itself stands on `main` again after it, as a real one does.
     fn moves_on(origin: &Path, text: &str) {
+        let branch = git_at(origin, &["branch", "--list", "--format=%(refname:short)", "lina/*"]);
+        git_at(origin, &["checkout", "-q", &branch]);
         write(&origin.join("README.md"), text);
         git_at(origin, &["add", "."]);
         git_at(origin, &["commit", "-qm", "next"]);
+        git_at(origin, &["checkout", "-q", "main"]);
     }
 
     /// The work folders that were set aside.
@@ -1790,7 +1794,7 @@ exec "$REAL_GIT" "$@"
             if taken_over {
                 given.branch = Some(format!("lina/{}-2", given.task));
             } else {
-                given.branch_at = Some(git_at(&origin, &["rev-parse", "HEAD"]));
+                given.branch_at = Some(git_at(&origin, &["rev-parse", &format!("lina/{}", given.task)]));
             }
             write(&folder.work.join("notes.md"), "unsaved\n");
             assert!(!folder.checkout(&given).await.unwrap().0);
