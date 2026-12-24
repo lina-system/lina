@@ -40,7 +40,7 @@ This check has limits. Do not list the server itself in `--owner-devices`: a com
 2. The new device sends the code in the body of `POST /api/lina/pair`, without a token, and gets its own token and the same `id`. The code never belongs in a path or a query string.
 3. The pairing appears in `GET /api/lina/pairings` under that `id` only once its code is used. A `pairing` event with that `id` is sent when the code is made, used or removed, so a client reads the list again on each one and does not take the event itself as use. A client that shows a code matches this `id`, not the name or the newest entry. `POST /api/lina/pairings/{id}/remove` takes the token back, or cancels a code nobody has used.
 
-A used, expired or unknown code answers `401 bad_code`, so a client can tell it from a core it cannot reach. A node's join code is not a pairing code. A pairing grants no owner right: `writable` in `GET /api/lina/settings` says whether this device may approve.
+A used, expired or unknown code answers `401 bad_code`, so a client can tell it from a core it cannot reach. A node's join code is not a pairing code. A pairing grants no owner right: `writable` in `GET /api/lina/settings` says whether this is an owner device, which an approval needs; [the passkey check](permissions.md#the-passkey-check-on-approvals) can ask for more.
 
 ## Telegram bridge (`lina-telegram`)
 
