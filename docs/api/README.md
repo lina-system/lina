@@ -11,6 +11,7 @@ Use the OpenAPI schema for paths, parameters, and response fields. The core refe
 | Look up an agent or load an avatar | [world.yaml](../../contracts/openapi/world.yaml) | [Agent world](../core/world.md) |
 | Undo a decision or list connections | [permissions.yaml](../../contracts/openapi/permissions.yaml) | [Permissions](../core/permissions.md) |
 | Read settings or list automations | [platform.yaml](../../contracts/openapi/platform.yaml) | [Shared core platform](../core/README.md#shared-core-platform) |
+| Register a capture source or read its coverage | [capture.yaml](../../contracts/openapi/capture.yaml) | [Capture](../core/capture.md#registry-writers-and-coverage) |
 | Join a node or poll for work | [platform-node.yaml](../../contracts/openapi/platform-node.yaml) | [Joining and polling](../core/nodes.md#joining-and-polling) |
 
 For a schema change, follow the [API contract procedure](../../.agents/skills/api-contract/SKILL.md). It covers [generated client types](../../apps/client/src/api/) and contract tests.

@@ -53,7 +53,7 @@ use tokio_tungstenite::{
 };
 use uuid::Uuid;
 
-const FILES: [(&str, &str); 5] = [
+const FILES: [(&str, &str); 6] = [
     ("talk", include_str!("../../contracts/openapi/talk.yaml")),
     ("goals", include_str!("../../contracts/openapi/goals.yaml")),
     ("world", include_str!("../../contracts/openapi/world.yaml")),
@@ -64,6 +64,10 @@ const FILES: [(&str, &str); 5] = [
     (
         "platform",
         include_str!("../../contracts/openapi/platform.yaml"),
+    ),
+    (
+        "capture",
+        include_str!("../../contracts/openapi/capture.yaml"),
     ),
 ];
 const NO_ITEM: &str = "00000000-0000-4000-8000-000000000000";
