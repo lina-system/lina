@@ -22,7 +22,7 @@ use crate::goals::session;
 use crate::goals::worker;
 use crate::goals::{
     self, CheckDirection, CheckOrigin, Content, Decision, GoalId, GoalTitle, NewDatedCheck,
-    NewTask, NewTodo, OpenedBy, Origin, Outward, Proof, TaskKind, TodoId,
+    NewTask, NewTodo, OpenedBy, Origin, Outward, Proof, TaskKind, TodoId, steps,
 };
 use crate::memory::briefing;
 use crate::permissions::secrets::{self, Secrets as _, SecretsError};
@@ -127,6 +127,13 @@ struct Add {
     paths: Vec<String>,
     #[serde(default)]
     at_delivery: bool,
+    #[serde(default)]
+    outputs: Vec<goals::Output>,
+    #[serde(default)]
+    uses: Vec<goals::Uses>,
+    #[serde(default)]
+    order_only: Vec<i32>,
+    run_when: Option<goals::RunWhen>,
 }
 
 #[derive(Deserialize)]
@@ -275,8 +282,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave"},
                     "skills": {"type": "array", "items": {"type": "string"}, "description": "Only for an explicit multi-model request from the [LINA skills] index: arena, swarm or interrogate."},
                     "tool": {"type": "string", "description": "A machine tool the work needs, one a joined machine offers as proven, e.g. 'transcribe'; left out, the worker engine runs it. An outside coding app named here is replaced by the engine; an external agent ('omo', for long orchestration) runs as named, on a machine that enabled it, and only when named"},
-                    "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after. Never an agent that handed this goal's work down to you, and a chain goes at most three hand-offs deep"},
-                    "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"},
+                    "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool, after, uses or order_only. Never an agent that handed this goal's work down to you, and a chain goes at most three hand-offs deep"},
+                    "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first. Name each one in uses or in order_only too"},
                     "waits_on": {"type": "array", "items": {"type": "string"}, "description": "Held judgements this task waits on: the said text of an agent tier 3 decided entry (in this call or an earlier call on this goal) or a judgement to-do id. Pass [] only when this task does not depend on any judgement in this call; leave it out when unclear, and the task waits on every judgement this call opens or reuses."},
                     "needs": {
                         "type": "object",
@@ -305,9 +312,38 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     }
     }, "title", "purpose", "done_when", "proof", "kind", "brief");
     task["properties"]["review_of"] = json!({"type": "integer", "minimum": 1, "description": "For a read-only diff review use kind other and the accepted code task number. The core supplies the diff. Omit repo, base, tool and outward. Require file proof and done_when {\"nonempty_files\":[\"review.md\"]}. For a replacement also set replaces to the prior review task."});
+    task["properties"]["outputs"] = json!({
+        "type": "array",
+        "description": "Fields the run must record for later tasks, read by the core and never by a model. The run writes them to outputs.json and is sent back when one is missing or has another type. Not on a part handed to an agent",
+        "items": obj!({
+            "name": {"type": "string", "description": "Lowercase letters, digits and _, e.g. 'approved'"},
+            "type": {"type": "string", "enum": ["boolean", "integer", "string"]},
+            "values": {"type": "array", "items": {"type": "string"}, "description": "For a string: the only texts it may hold. With one text it is the verdict of a check: name the passing text alone, and any other verdict leaves the task undone and holds the tasks after it"}
+        }, "name", "type")
+    });
+    task["properties"]["uses"] = json!({
+        "type": "array",
+        "description": "What the result takes from tasks in after. The core compares it with a field of this task's own outputs, and a run whose field differs is sent back, whatever its report says. Give output or file, not both. Not on a part handed to an agent, nor of its result",
+        "items": obj!({
+            "task": {"type": "integer", "minimum": 1, "description": "The number of a task that is also in after"},
+            "output": {"type": "string", "description": "One of that task's outputs, which field must repeat"},
+            "file": {"type": "string", "description": "One of that task's files, whose SHA-256 field must hold; then field is a string"},
+            "field": {"type": "string", "description": "The field of this task's own outputs"}
+        }, "task", "field")
+    });
+    task["properties"]["order_only"] = json!({"type": "array", "items": {"type": "integer"}, "description": "The tasks in after that this one only waits for, taking nothing from their result. The run is given none of their files. A task that checks what a part handed to an agent brought names that part here and declares a verdict in outputs, and a task that uses the result comes after the check; the check's brief gets what that agent reported"});
+    let mut run_when = obj!({
+        "task": {"type": "integer", "minimum": 1, "description": "The number of a task that is also in after"},
+        "field": {"type": "string", "description": "One of that task's outputs"},
+        "equals": {"type": ["boolean", "integer", "string"], "description": "The value the field must hold"}
+    }, "task", "field", "equals");
+    run_when["description"] = json!(
+        "Start the task only when a field an earlier task recorded holds this value. When it holds another one, the core skips this task and every task after it, and the goal can end without them."
+    );
+    task["properties"]["run_when"] = run_when;
     tools.add(
         "plan",
-        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Every task names in `proof` what its result must bring, and its run is accepted only with it. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided, expected, playbook or line. To read a task and its results instead, give only read and optionally at.",
+        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done; a task that replaces one of them stands in for it. Every task names in `proof` what its result must bring, and its run is accepted only with it. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided, expected, playbook or line. To read a task and its results instead, give only read and optionally at.",
         obj!({
             "add": {
                 "type": "array",
@@ -583,6 +619,12 @@ async fn change(
             return refuse(format!(
                 "duplicate open task title '{title}': keep only one task with this title in the goal"
             ));
+        }
+    }
+    if !add.is_empty() {
+        let removed: Vec<_> = dropped.iter().map(|(id, _)| *id).collect();
+        if let Err(why) = steps::check_plan(tx, goal.id, add, &removed).await? {
+            return refuse(why);
         }
     }
     let (conv_s, goal_s) = (ctx.conv.to_string(), goal.id.0.to_string());
@@ -1045,7 +1087,8 @@ fn tasks_with_agent(
         };
         if task.agent.is_some() {
             ensure!(!matches!(task.kind, AddKind::Code), format!("only a part of kind other is handed to an agent, and '{}' is code", task.title));
-            ensure!(task.tool.is_none() && task.after.is_empty(), "a handed part takes no tool or after; hand a part when it can start: plan it in a later stage");
+            ensure!(task.uses.is_empty(), steps::refuse_handed(&task.title));
+            ensure!(task.tool.is_none() && task.after.is_empty() && task.order_only.is_empty(), "a handed part takes no tool, after or order_only; hand a part when it can start: plan it in a later stage");
             ensure!(needs.is_empty(), format!("the part '{}' is handed to an agent and takes no needs", task.title));
         }
         ensure!(task.secrets.is_empty() || task.agent.is_none(), format!("the part '{}' is handed to an agent and takes no secrets", task.title));
@@ -1087,6 +1130,19 @@ fn tasks_with_agent(
         needs.review_of = task.review_of;
         needs.paths = task.paths.clone();
         needs.at_delivery = task.at_delivery;
+        ensure!(task.outputs.is_empty() || task.agent.is_none(), format!("the part '{}' is handed to an agent and declares no outputs", task.title));
+        steps::check_outputs(&task.outputs)
+            .map_err(|why| err(format!("the outputs of '{}': {why}", task.title)))?;
+        needs.outputs = task.outputs.clone();
+        needs.uses = task.uses.clone();
+        needs.order_only = task.order_only.clone();
+        needs.run_when = task.run_when.clone();
+        needs.planned_kind = Some(match task.kind {
+            AddKind::Code => goals::PlannedKind::Code,
+            AddKind::Research => goals::PlannedKind::Research,
+            AddKind::Operations => goals::PlannedKind::Operations,
+            AddKind::Other => goals::PlannedKind::Other,
+        });
         let mut skills = task.skills.clone();
         let kit = match task.kind {
             AddKind::Research => Some("research"),
@@ -1453,6 +1509,26 @@ mod tests {
             let refused = got.err().unwrap_or_else(|| panic!("{extra} was planned"));
             assert!(refused.contains(why), "{extra}: {refused}");
         }
+    }
+
+    #[test]
+    fn a_part_handed_to_an_agent_cannot_claim_to_use_an_earlier_result() {
+        let part = |more: Value| {
+            let mut part = json!({
+                "title": "Ask the vendors", "purpose": "Their prices", "brief": "Ask them.", "kind": "other",
+                "agent": "beta", "done_when": "Every vendor answered", "proof": [{"kind": "file", "what": "the prices"}],
+            });
+            let fields = part.as_object_mut().unwrap();
+            fields.extend(more.as_object().unwrap().clone());
+            refusal(part)
+        };
+        let uses = json!([{"task": 1, "file": "vendors.csv", "field": "read"}]);
+        for more in [json!({"uses": uses}), json!({"after": [1], "uses": uses})] {
+            assert_eq!(part(more), steps::refuse_handed("Ask the vendors"));
+        }
+        // Its goal opens at once, so it cannot wait for a task either.
+        let waits = part(json!({"after": [1], "order_only": [1]}));
+        assert!(waits.contains("plan it in a later stage"), "{waits}");
     }
 
     #[test]

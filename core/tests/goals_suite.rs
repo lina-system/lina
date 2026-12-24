@@ -84,6 +84,8 @@ mod judge_calls;
 mod mcp_oauth;
 #[path = "goals_suite/model_free.rs"]
 mod model_free;
+#[path = "goals_suite/multi_step.rs"]
+mod multi_step;
 #[path = "goals_suite/node_failing.rs"]
 mod node_failing;
 #[path = "goals_suite/node_invite.rs"]

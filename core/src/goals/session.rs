@@ -697,7 +697,10 @@ async fn digest(
     super::transfer::outstanding(tx, goal.conversation, &mut lines).await?;
     lines.push(format!("Stand: {reading}"));
     let col = |i| record.get::<_, Vec<String>>(i);
-    lines.extend(bullets(&col(2)));
+    let mut detail = col(2);
+    let waiting = super::access::waiting(tx, &[*g]).await?;
+    waiting.tell(*g, &mut detail);
+    lines.extend(bullets(&detail));
     if let Some(pair) = record
         .get::<_, Option<&str>>("how")
         .and_then(|how| Pair::of(how, record.get("what")))
@@ -944,10 +947,14 @@ async fn changed(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<(String, Va
         .map(|r| (r.get(0), r.get(1)))
         .collect();
     let (seen_goals, seen_todos) = talk::last_note_seen(tx, turn.conversation).await?;
+    let goals: Vec<Uuid> = rows.iter().map(|r| r.get(0)).collect();
+    let waiting = super::access::waiting(tx, &goals).await?;
     let (mut changed, mut live) = (Vec::new(), Map::new());
-    for r in &rows {
-        let id = r.get::<_, Uuid>(0).to_string();
-        let line = live_line(r, &id, watches);
+    for (r, goal) in rows.iter().zip(goals) {
+        let mut detail = r.get(3);
+        waiting.tell(goal, &mut detail);
+        let id = goal.to_string();
+        let line = live_line(r, &id, &detail, watches);
         let done = r.get::<_, &str>(2) == "done";
         if (!done || seen_goals.contains_key(&id)) && seen_goals.get(&id) != Some(&line) {
             changed.push(line.clone());
@@ -1034,9 +1041,8 @@ fn account(rows: &[Row]) -> String {
     )
 }
 
-fn live_line(row: &Row, id: &str, watches: bool) -> String {
-    let (title, state, detail, line): (&str, &str, Vec<String>, &str) =
-        (row.get(1), row.get(2), row.get(3), row.get(4));
+fn live_line(row: &Row, id: &str, detail: &[String], watches: bool) -> String {
+    let (title, state, line): (&str, &str, &str) = (row.get(1), row.get(2), row.get(4));
     let mut out = if watches {
         format!(
             "{title} (goal {id}, kept by {}): {state}",
@@ -1327,7 +1333,12 @@ pub(crate) async fn read_task(
         return Ok(None);
     }
     let (mut text, _) = task_item(&rows);
+    let evidence = super::steps::evidence(tx, goal, n).await?;
     for row in rows {
+        let attempt: Option<i32> = row.get(5);
+        if let Some((attempt, started)) = attempt.and_then(|a| evidence.get(&a).map(|e| (a, e))) {
+            let _ = write!(text, "\nRun {attempt} started from: {started}");
+        }
         if let Some(result) = row.get::<_, Option<&str>>(9) {
             let attempt: i32 = row.get(5);
             let _ = write!(text, "\nRun {attempt}:\n{result}");

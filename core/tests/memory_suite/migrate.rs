@@ -2378,6 +2378,67 @@ async fn the_routine_promises_migration_preserves_existing_rows_and_enforces_rul
 }
 
 #[tokio::test]
+async fn the_multi_step_migration_keeps_the_files_of_a_queued_run_and_names_only_a_plan_it_knows() {
+    let (store, c) = store_below(&number_of("_goals_multi_step.sql")).await;
+    let (goal, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+    let [collect, send, again, dropped, fix] = [(); 5].map(|()| Uuid::new_v4());
+    let [collected, queued, cancelled] = [(); 3].map(|()| Uuid::new_v4());
+    // Step 3 replaces the finished step 1 and is not done; the run of step 2 waits for a node with the files of step 1.
+    batch! { c, &format!("
+        INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES ('{conversation}', 'alpha', 'goal', 'Prompt');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction)
+            VALUES ('{goal}', 'alpha', '{conversation}', 'Tell the vendors', 'd');
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief, state, state_why, after, skills, needs) VALUES
+            ('{collect}', '{goal}', 1, 'Collect', 'ok', 'other', 'go', 'done', '', '{{}}', '{{research-report}}', '{{}}'),
+            ('{send}', '{goal}', 2, 'Send', 'ok', 'other', 'go', 'planned', '', '{{1}}', '{{}}', '{{}}'),
+            ('{again}', '{goal}', 3, 'Collect again', 'ok', 'other', 'go', 'planned', '', '{{}}', '{{}}', '{{\"replaces\": 1}}'),
+            ('{dropped}', '{goal}', 4, 'Print', 'ok', 'other', 'go', 'dropped', 'not needed', '{{}}', '{{}}', '{{}}');
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief, state, repo)
+            VALUES ('{fix}', '{goal}', 5, 'Fix', 'ok', 'code', 'go', 'done', 'bot:synthetic-token@git.example.com:shop.git');
+        INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, verified_by) VALUES
+            ('{collected}', '{collect}', 1, 'go', 'plan', 'proven', 'core'),
+            ('{queued}', '{send}', 1, 'go', 'plan', 'queued', NULL),
+            ('{cancelled}', '{dropped}', 1, 'go', 'plan', 'cancelled', NULL);
+        INSERT INTO goals.artifacts (run_id, name, sha256, bytes)
+            VALUES ('{collected}', 'notes.md', decode(repeat('01', 32), 'hex'), 5);
+    ") };
+
+    store.migrate("lina");
+
+    let inputs: Vec<(Uuid, i32, Uuid, Uuid, String)> = rows! { c,
+        "SELECT run_id, after_n, source_task, source_run, name FROM goals.run_inputs"
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
+    };
+    eq! { inputs, [(queued, 1, collect, collected, "notes.md".to_owned())] };
+    let versions: Vec<(Uuid, Option<i32>)> = rows! { c,
+        "SELECT r.run_id, r.plan_version FROM goals.runs r JOIN goals.tasks t USING (task_id) ORDER BY t.n"
+        => |r| (r.get(0), r.get(1))
+    };
+    eq! { versions, [(collected, Some(1)), (queued, Some(1)), (cancelled, None)] };
+    let plan: Vec<(i32, String, String)> = rows! { c,
+        "SELECT (s ->> 'n')::integer, s ->> 'title', s ->> 'kind'
+         FROM goals.plan_versions v, jsonb_array_elements(v.graph) s WHERE v.version = 1 ORDER BY 1"
+        => |r| (r.get(0), r.get(1), r.get(2))
+    };
+    let step = |n, title: &str, kind: &str| (n, title.to_owned(), kind.to_owned());
+    eq! { plan, [step(1, "Collect", "research"), step(2, "Send", "other"), step(3, "Collect again", "other"), step(5, "Fix", "code")] };
+    let repo: String =
+        q1! { c, "SELECT graph #>> '{3,repo}' FROM goals.plan_versions WHERE goal_id = $1", goal };
+    eq! { repo, "git.example.com:shop.git", "the saved plan holds no sign-in" };
+    // Step 3 has another kind than the step the work started from, so the run is not given out and the card says so.
+    let waits: Value = q1! { c, "SELECT waits FROM goals.goal_stand WHERE goal_id = $1", goal };
+    let waits: Vec<_> = waits
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| (w["task"].as_str().unwrap(), w["kind"].as_str().unwrap()))
+        .collect();
+    eq! { waits, [("Send", "held"), ("Collect again", "held")] };
+}
+
+#[tokio::test]
 async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_rls() {
     let (store, c) = store_below(&number_of("_memory_inner_deriver.sql")).await;
     batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');

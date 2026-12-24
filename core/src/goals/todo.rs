@@ -75,11 +75,7 @@ macro_rules! busy {
                      WHERE t.goal_id = ", $goal, " AND r.state IN ('queued', 'running', 'checking'))
               OR EXISTS (SELECT FROM goals.tasks t
                      WHERE t.goal_id = ", $goal, " AND t.task_id IS DISTINCT FROM ", $task,
-            " AND t.state = 'planned' AND t.doer IS NULL
-                       AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id)
-                       AND t.after <@ ARRAY(SELECT d.n FROM goals.tasks d
-                                            WHERE d.goal_id = t.goal_id AND d.state = 'done')
-                       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'))
+            " AND t.state = 'planned' AND goals.step_ready(t.task_id))
               OR EXISTS (SELECT FROM goals.tasks t JOIN goals.goals l ON l.task_id = t.task_id AND l.state = 'open'
                      WHERE t.goal_id = ", $goal, " AND t.state = 'planned'))"
         )

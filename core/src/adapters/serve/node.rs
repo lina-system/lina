@@ -455,7 +455,7 @@ async fn give(
         goals::run_unstarted(tx, claimed.run, claimed.claim, &format!("shell: {why}")).await?;
         return Ok(None);
     }
-    let after_rows = goals::artifacts_after(tx, claimed.task).await?;
+    let after_rows = goals::artifacts_after(tx, claimed.run).await?;
     let preview = super::preview::asked(tx, claimed.task.0).await?;
     let row = tx.query_one(AGENT, &[&claimed.run.0]).await?;
     let agent: String = row.get(0);

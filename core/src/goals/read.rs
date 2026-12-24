@@ -532,7 +532,8 @@ fn uuid_of(v: &Value) -> Option<Uuid> {
 
 /// Reads rows as items, naming each worker's node through the node registry's own code and
 /// attaching task deadline bindings with their follow-up reminder states.
-async fn read_rows(tx: &Transaction<'_>, rows: Vec<Value>) -> Result<Vec<Item>, StoreError> {
+async fn read_rows(tx: &Transaction<'_>, mut rows: Vec<Value>) -> Result<Vec<Item>, StoreError> {
+    super::access::show(tx, &mut rows).await?;
     let nodes: Vec<Uuid> = rows.iter().flat_map(Item::node_ids).collect();
     let names = if nodes.is_empty() {
         HashMap::new()

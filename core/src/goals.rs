@@ -30,6 +30,7 @@ macro_rules! changed_at {
     };
 }
 
+pub(crate) mod access;
 pub mod activity;
 mod acts;
 pub mod agent_skills;
@@ -89,6 +90,7 @@ pub(crate) mod session;
 pub mod sizing;
 pub mod spend;
 mod stall;
+pub(crate) mod steps;
 mod todo;
 pub(crate) mod transfer;
 #[cfg(feature = "test-tools")]
@@ -269,7 +271,7 @@ pub use goal::{
     goal_resume, goal_set_work_plan, goal_stop, goal_stop_at, goal_stop_with_reason,
     goal_undo_done, goal_wake, item_has_active_run, line_set, standalone_shell_run, valid_area,
 };
-pub(crate) use goal::{goal_playbook, task_recheck, uncovered};
+pub(crate) use goal::{goal_playbook, task_recheck, uncovered, unfinished};
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
 pub use import::{External, ExternalState, todo_import};
 pub use internal_refs::{
@@ -305,9 +307,9 @@ pub(crate) use resume_card::{
     answered as resume_answered, declined as resume_declined, is_card as is_resume_card,
 };
 pub(crate) use run::{
-    Availability, claim_queued, confirm_exit, leave_note, machine_can_take, pin_allows_claim,
-    recover_with_contacts, row_kit_pin, run_check_opt, run_round_limit, runs_recover_revoked,
-    take_with_contacts,
+    Availability, claim_queued, confirm_exit, held_queued, leave_note, machine_can_take,
+    pin_allows_claim, recover_with_contacts, row_kit_pin, run_check_opt, run_round_limit,
+    runs_recover_revoked, take_with_contacts,
 };
 pub use run::{
     Check, Claimed, CleanupOutcome, End, NewRun, Noted, REVIEW_WINDOW, RunNote, StartedBy, Verdict,
@@ -320,6 +322,7 @@ pub use run::{
 };
 pub use session::of_goal_for_share;
 pub use stall::{STALL, Stall, runs_stall};
+pub use steps::{Output, OutputType, PlannedKind, RunWhen, Uses};
 pub use todo::{
     Answer, Answered, ApprovalCardMeta, AskedIn, EndedBy, Ending, Held, NewTodo, OpenQuestion,
     OpenedBy, Prepared, QuestionCard, Reopened, Revision, Same, Source, approval_card_meta,
