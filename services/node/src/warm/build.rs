@@ -1,4 +1,4 @@
-use super::*;
+use super::{stamp::Sources, *};
 use crate::folder::command;
 use crate::{
     Core,
@@ -71,14 +71,32 @@ impl Store {
             if !clone.status.success() {
                 return Err(io::Error::other("local clone failed"));
             }
-            let checkout = command(&work)
-                .args(["checkout", "--detach", &job.base.commit])
+            // A build script that names its commit watches the branch's ref, or the folder of refs while the branch is
+            // packed. That folder also exists in a task's checkout and changes with its commits. A detached HEAD would
+            // leave only HEAD watched, which a commit on the task's branch does not write.
+            for args in [
+                &["checkout", "-B", "lina-warm", &job.base.commit][..],
+                &["pack-refs", "--all"],
+            ] {
+                let out = command(&work)
+                    .args(args)
+                    .kill_on_drop(true)
+                    .output()
+                    .await?;
+                if !out.status.success() {
+                    return Err(io::Error::other("base checkout failed"));
+                }
+            }
+            let source = work.clone();
+            let sources = tokio::task::spawn_blocking(move || Sources::record(&source))
+                .await
+                .map_err(io::Error::other)??;
+            // The new times must not read as changes to a build script that asks Git.
+            command(&work)
+                .args(["update-index", "-q", "--refresh"])
                 .kill_on_drop(true)
                 .output()
                 .await?;
-            if !checkout.status.success() {
-                return Err(io::Error::other("base checkout failed"));
-            }
             let blob = command(&work)
                 .args(["show", "HEAD:.lina/warm.json"])
                 .output()
@@ -104,7 +122,7 @@ impl Store {
             .await?;
             let mut mounts = vec![
                 SlotMount {
-                    source: work,
+                    source: work.clone(),
                     target: WORK.into(),
                     readonly: false,
                 },
@@ -164,9 +182,12 @@ impl Store {
                 }
             }
             let store = self.clone();
-            tokio::task::spawn_blocking(move || store.publish(&output, &job, &cfg.image, &key))
-                .await
-                .map_err(io::Error::other)?
+            tokio::task::spawn_blocking(move || {
+                sources.save(&work, &output)?;
+                store.publish(&output, &job, &cfg.image, &key)
+            })
+            .await
+            .map_err(io::Error::other)?
         })
         .await
         .map_err(io::Error::other)

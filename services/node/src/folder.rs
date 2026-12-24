@@ -13,7 +13,7 @@ use std::process::{Output, Stdio};
 use lina_core::artifacts;
 use lina_core::goals::contract::node_tools::{SHELL, Tool};
 use lina_core::goals::contract::run_after::{self, AfterFile};
-use rustix::fs::{self as at, AtFlags, CWD, Mode, OFlags};
+use rustix::fs::{self as at, AtFlags, CWD, Mode, OFlags, Timespec, Timestamps};
 use rustix::io::Errno;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::process::{ChildStdout, Command};
@@ -78,13 +78,34 @@ impl Dir {
         Ok(at::Dir::read_from(&self.0)?)
     }
 
-    pub fn open_child(&self, name: &str) -> io::Result<Self> {
-        Ok(Self(at::openat(&self.0, name, DIR_FLAGS, Mode::empty())?))
+    pub fn open_child(&self, name: impl AsRef<OsStr>) -> io::Result<Self> {
+        let fd = at::openat(&self.0, name.as_ref(), DIR_FLAGS, Mode::empty())?;
+        Ok(Self(fd))
     }
 
-    pub fn open_file(&self, name: &str) -> io::Result<File> {
+    pub fn open_file(&self, name: impl AsRef<OsStr>) -> io::Result<File> {
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        Ok(File::from(at::openat(&self.0, name, flags, Mode::empty())?))
+        let fd = at::openat(&self.0, name.as_ref(), flags, Mode::empty())?;
+        Ok(File::from(fd))
+    }
+
+    pub fn stat(&self, name: &OsStr) -> io::Result<at::Stat> {
+        Ok(at::statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)?)
+    }
+
+    pub fn read_link(&self, name: &OsStr) -> io::Result<Vec<u8>> {
+        Ok(at::readlinkat(&self.0, name, Vec::new())?.into_bytes())
+    }
+
+    /// Sets the modification time to `secs` after the epoch, or to the current time.
+    pub fn set_modified(&self, name: impl AsRef<OsStr>, secs: Option<i64>) -> io::Result<()> {
+        let time = |tv_sec, tv_nsec| Timespec { tv_sec, tv_nsec };
+        let times = Timestamps {
+            last_access: time(0, at::UTIME_OMIT),
+            last_modification: secs.map_or(time(0, at::UTIME_NOW), |secs| time(secs, 0)),
+        };
+        let flags = AtFlags::SYMLINK_NOFOLLOW;
+        Ok(at::utimensat(&self.0, name.as_ref(), &times, flags)?)
     }
 
     pub fn read(&self, name: impl AsRef<OsStr>) -> io::Result<Option<Vec<u8>>> {
@@ -192,7 +213,7 @@ pub struct Folder {
 }
 
 pub struct Checkout {
-    work: PathBuf,
+    pub work: PathBuf,
     branch: String,
     /// Core-supplied URL; work/.git/config is tool-writable and untrusted.
     repo: String,
@@ -723,6 +744,24 @@ impl Checkout {
         seal.land_branch(&self.work)
             .map_err(|e| step("landing the merge", e))?;
         Ok(true)
+    }
+
+    /// Records new file times in the index, so `git diff-index` and the like do not report unchanged files.
+    pub async fn refresh_index(&self, log: &File) -> Result<(), SetUp> {
+        let seal = sealed(&self.work, &self.repo, log).await?;
+        // The exit code only says whether the worker's own changes remain.
+        wait_git_output(
+            command(seal.dir())
+                .args(["-c", "core.splitIndex=false", "--work-tree"])
+                .arg(fs::canonicalize(&self.work)?)
+                .args(["update-index", "-q", "--refresh"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn(),
+        )
+        .await?;
+        let index = fs::read(seal.git_dir().join("index"))?;
+        Ok(Dir::open(&self.work, ".git")?.write("index", &index)?)
     }
 
     /// Pushes the branch when it is ahead of origin, as the one commit `may` lets through (lina#600).

@@ -1,8 +1,11 @@
 //! Node-local, derived build output. Only the node writes the catalog.
 mod build;
 mod layer;
+mod stamp;
 mod storage;
 pub(crate) use storage::reclaim_volume;
+#[cfg(test)]
+mod reuse_test;
 #[cfg(test)]
 mod tests;
 use crate::{ActiveRunGuard, Runner, capacity, disk, drive, owner, slot};
