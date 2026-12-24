@@ -1,4 +1,4 @@
-use super::{Facts, disk, try_lock};
+use super::{Facts, disk};
 use lina_core::goals::contract::sizing::capacity::{
     Live, Pressure, Reservation, WORKSPACE_MIB, host_share,
 };
@@ -46,7 +46,7 @@ pub struct Charge {
 
 pub trait Host {
     fn available(&self) -> Option<u64>;
-    fn disk(&self, charges: &[Charge]) -> io::Result<(disk::UnlockOnDrop, u64)>;
+    fn disk(&self, charges: &[Charge]) -> io::Result<(disk::Held, u64)>;
 }
 
 pub struct WorkVolume<'a> {
@@ -93,19 +93,12 @@ impl Host for WorkVolume<'_> {
         )
     }
 
-    fn disk(&self, charges: &[Charge]) -> io::Result<(disk::UnlockOnDrop, u64)> {
-        let gate = disk::gate(self.folder)?;
-        if !try_lock(&gate)? {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        let gate = disk::UnlockOnDrop(gate);
-        let downloads = disk::downloads(self.folder)?;
+    fn disk(&self, charges: &[Charge]) -> io::Result<(disk::Held, u64)> {
+        const BY: &str = "disk capacity check";
+        let gate = disk::Lock::Gate.try_hold(self.folder, BY)??;
         // Fetch releases the gate while streaming bytes already admitted by its sweep.
         // Never wait here: the downloader needs the gate again to publish the file.
-        if !try_lock(&downloads)? {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        let _downloads = disk::UnlockOnDrop(downloads);
+        let _downloads = disk::Lock::Downloads.try_hold(self.folder, BY)??;
         let mut budget =
             disk::Budget::load(self.folder, self.limit, self.floor.saturating_mul(MIB))?;
         for charge in charges {

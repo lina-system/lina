@@ -405,6 +405,35 @@ async fn a_branch_of_origin_does_not_count_as_a_change() {
 }
 
 #[tokio::test]
+async fn a_checkout_that_waited_for_the_locks_is_dated_like_any_other() {
+    let mut node = Node::new();
+    node.store.wait = Duration::from_secs(60);
+    node.generation().await;
+    let (folder, checkout) = node.checkout().await;
+    write(
+        &folder.work.join("source/src/lib.rs"),
+        "pub const VALUE: &str = \"two\";\n",
+    );
+    let held = disk::Lock::Downloads.hold(&node.store.node, "test holder");
+    // Each try takes the gate, records that and then meets the held lock. A second record is a retry.
+    let tries = async {
+        let record = node.store.node.join("gate.holder");
+        for _ in 0..2 {
+            fs::remove_file(&record).unwrap();
+            while !record.exists() {
+                tokio::task::yield_now().await;
+            }
+        }
+        drop(held.unwrap());
+    };
+    let both = async { tokio::join!(node.attach((folder, checkout), false), tries).0 };
+    let slot = tokio::time::timeout(Duration::from_secs(50), both).await;
+    let slot = slot.expect("the run never retried");
+    assert_eq!(slot.build().crates, set(&["app", "source"]));
+    slot.prints("two v1 2");
+}
+
+#[tokio::test]
 async fn a_generation_rebuilt_over_an_interrupted_delete_is_reused() {
     let node = Node::new();
     node.generation().await;
