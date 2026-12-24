@@ -1305,7 +1305,7 @@ fn steps(log: &[u8]) -> Vec<Step> {
                 step.moved.push(Moved {
                     path: String::from_utf8_lossy(path).into_owned(),
                     before: file(old, before),
-                    gone: old != "000000" && after.is_none(),
+                    gone: *old != "000000" && after.is_none(),
                     after,
                 });
             }
