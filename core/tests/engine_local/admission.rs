@@ -1180,6 +1180,47 @@ async fn announcements_that_wait_leave_the_store_its_connections() {
 }
 
 #[tokio::test]
+async fn a_message_that_drops_a_reach_out_does_not_wait_for_the_events_lock() {
+    let db = support::database("admission_reach_out");
+    let owner = owner_client(&db).await;
+    let [chat, _] = both_talks(&db, &owner).await;
+    let stand = StandIn::new("admission", "reach-out");
+    stand.every(&[answer_frame("a1", Some(1), "Done.")]);
+    let magpie = Magpie::start(vec![]);
+    let core = stand.core(&db, &magpie, &[]);
+    // Held back until a later day, so the dispatcher leaves it alone.
+    owner
+        .batch_execute(
+            "SELECT world.set_enabled(true, now());
+             INSERT INTO public.outgoing (id, agent, kind, purpose, class, title, deliver_after)
+             VALUES (gen_random_uuid(), 'alpha', 'reach_out', 'answer', 'now', 'Hello', now() + interval '1 day')",
+        )
+        .await
+        .unwrap();
+
+    owner
+        .batch_execute("SELECT pg_advisory_lock(hashtextextended('public.events', 0))")
+        .await
+        .unwrap();
+    // Forwarded text goes past intake, whose own decision event waits for the same lock.
+    let forwarding = json!({"parts": [{"type": "text", "text": "Does this fit?"},
+        {"type": "forwarded", "from": "Neighbour", "date": "2026-01-02T03:04:05Z", "text": "Tuesday at ten."}]});
+    let answer = tokio::time::timeout(WAIT, say(&core, &chat, &forwarding))
+        .await
+        .expect("the message is admitted while the events lock is held");
+    assert_eq!(answer.status(), 200);
+    let dropped =
+        "SELECT count(*) FROM public.outgoing WHERE kind = 'reach_out' AND state = 'dropped'";
+    assert_eq!(scalar::<i64>(&owner, dropped, &[]).await, 1);
+    owner
+        .batch_execute("SELECT pg_advisory_unlock(hashtextextended('public.events', 0))")
+        .await
+        .unwrap();
+    let body = answer.text().await.unwrap();
+    assert!(has_event(&body, "run.completed"), "{body}");
+}
+
+#[tokio::test]
 async fn a_message_whose_announcement_fails_still_gets_its_turn() {
     let db = support::database("admission_unannounced");
     let owner = owner_client(&db).await;

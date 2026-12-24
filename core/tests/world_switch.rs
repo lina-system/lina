@@ -1453,14 +1453,14 @@ async fn turning_world_off_and_what_drops_several_reach_outs_do_not_deadlock() {
         let (go, start) = oneshot::channel();
         let dropping = async {
             start.await.unwrap();
-            let statement = async |tx: &lina_core::store::Transaction<'_>| {
-                if by_message {
-                    outgoing::drop_for_agent_talk(tx, "alpha").await
-                } else {
+            if by_message {
+                outgoing::drop_for_agent_talk(&world.store, "alpha").await
+            } else {
+                let seen = async |tx: &lina_core::store::Transaction<'_>| {
                     outgoing::seen_for_items(tx, "conversation", &["harbor"]).await
-                }
-            };
-            world.store.shared(statement).await
+                };
+                world.store.shared(seen).await
+            }
         };
         let order = async {
             blocked(&world.own, 1).await;
@@ -1483,6 +1483,43 @@ async fn turning_world_off_and_what_drops_several_reach_outs_do_not_deadlock() {
         let open = "SELECT count(*) FROM public.outgoing WHERE state IN ('pending', 'held')";
         assert_eq!(count(&world.own, open).await, 0);
     }
+}
+
+/// The dispatcher sends the rows in the order they were written, in one transaction. A message drops the same rows
+/// without the events lock, and here it finds them in the other order.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_drops_what_the_dispatcher_sends_does_not_deadlock() {
+    let world = World::new("world_switch_dispatch_drop").await;
+    let rows = "INSERT INTO public.outgoing (id, agent, kind, purpose, item_kind, item_id, class, title, once_key,
+            created_at)
+        SELECT gen_random_uuid(), 'alpha', 'notice', 'answer', 'conversation', 'harbor', 'now', 'Hello', name,
+            now() - age * interval '1 minute'
+        FROM (VALUES ('newest', 1), ('middle', 2), ('oldest', 3)) AS r (name, age)";
+    world.own.batch_execute(rows).await.unwrap();
+
+    let holder = owner(&world._db).await;
+    let hold = "BEGIN; SELECT FROM public.outgoing WHERE once_key = 'middle' FOR UPDATE";
+    holder.batch_execute(hold).await.unwrap();
+    let (go, start) = oneshot::channel();
+    let dropping = async {
+        start.await.unwrap();
+        outgoing::drop_for_agent_talk(&world.store, "alpha").await
+    };
+    let sweep = world
+        .store
+        .shared(async |tx| outgoing::dispatch_due(tx, now(), "UTC").await);
+    let order = async {
+        blocked(&world.own, 1).await;
+        go.send(()).unwrap();
+        blocked(&world.own, 2).await;
+        holder.batch_execute("COMMIT").await.unwrap();
+    };
+    let ends = async { tokio::join!(sweep, dropping, order) };
+    let (sent, dropped, ()) = tokio::time::timeout(WAIT, ends).await.expect("both end");
+    sent.expect("the dispatcher runs");
+    assert_eq!(dropped.expect("the message drops the rows"), 3);
+    let open = "SELECT count(*) FROM public.outgoing WHERE resolved_at IS NULL";
+    assert_eq!(count(&world.own, open).await, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
