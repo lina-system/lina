@@ -625,9 +625,9 @@ describe("push and the sign-in: the browser holds one subscription and one icon 
   });
 
   test("a different token takes the old number off the icon before its own is read", async () => {
-    const icon = { number: 0 }, scene = new SyntheticSource();
+    const icon = { number: 0 }, atRestart: number[] = [], scene = new SyntheticSource();
     scene.outgoing.now = 3;
-    const view = await openApp("#/talk/ag-1", { source: signedIn(scene) as never, restart: () => {}, pushHost: hostOf(scene.pushManager, (count) => { icon.number = count; }) });
+    const view = await openApp("#/talk/ag-1", { source: signedIn(scene) as never, restart: () => { atRestart.push(icon.number); }, pushHost: hostOf(scene.pushManager, (count) => { icon.number = count; }) });
     await waitFor(() => expect(icon.number).toBe(3));
     await act(async () => {
       writeToken("token-c");
@@ -637,7 +637,7 @@ describe("push and the sign-in: the browser holds one subscription and one icon 
     expect(icon.number).toBe(3);
     fireEvent.input(entry.querySelector("input")!, { target: { value: "token-b" } });
     await act(async () => { fireEvent.submit(entry); });
-    expect(icon.number).toBe(0);
+    await waitFor(() => expect(atRestart).toEqual([0]));
   });
 });
 
