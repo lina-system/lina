@@ -447,7 +447,6 @@ pub struct KindSpec {
     pub initial_mood: Option<MoodName>,
     pub initial_strength: Option<MoodStrength>,
     pub habituation_window_days: i32,
-    pub recovery_pace_days: i32,
     pub is_easing: bool,
     pub counts_for_affection: bool,
     pub sets_acknowledged: bool,
@@ -464,7 +463,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Annoyed),
         initial_strength: Some(MoodStrength::Moderate),
         habituation_window_days: 4,
-        recovery_pace_days: 7,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -478,7 +476,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Annoyed),
         initial_strength: Some(MoodStrength::Mild),
         habituation_window_days: 4,
-        recovery_pace_days: 7,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -492,7 +489,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: None,
         initial_strength: None,
         habituation_window_days: 4,
-        recovery_pace_days: 7,
         is_easing: false,
         counts_for_affection: false,
         sets_acknowledged: false,
@@ -506,7 +502,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: None,
         initial_strength: None,
         habituation_window_days: 4,
-        recovery_pace_days: 7,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -520,7 +515,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Lonely),
         initial_strength: Some(MoodStrength::Mild),
         habituation_window_days: 7,
-        recovery_pace_days: 14,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -534,7 +528,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Glad),
         initial_strength: Some(MoodStrength::Mild),
         habituation_window_days: 3,
-        recovery_pace_days: 5,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -548,7 +541,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Glad),
         initial_strength: Some(MoodStrength::Mild),
         habituation_window_days: 3,
-        recovery_pace_days: 5,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -562,7 +554,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Glad),
         initial_strength: Some(MoodStrength::Mild),
         habituation_window_days: 3,
-        recovery_pace_days: 5,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -576,7 +567,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Glad),
         initial_strength: Some(MoodStrength::Mild),
         habituation_window_days: 4,
-        recovery_pace_days: 7,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -590,7 +580,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Annoyed),
         initial_strength: Some(MoodStrength::Mild),
         habituation_window_days: 4,
-        recovery_pace_days: 7,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -604,7 +593,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Flustered),
         initial_strength: Some(MoodStrength::Mild),
         habituation_window_days: 4,
-        recovery_pace_days: 7,
         is_easing: false,
         counts_for_affection: false,
         sets_acknowledged: false,
@@ -618,7 +606,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Hurt),
         initial_strength: Some(MoodStrength::Strong),
         habituation_window_days: 5,
-        recovery_pace_days: 10,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -632,7 +619,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: None,
         initial_strength: None,
         habituation_window_days: 2,
-        recovery_pace_days: 3,
         is_easing: true,
         counts_for_affection: false,
         sets_acknowledged: true,
@@ -646,7 +632,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: None,
         initial_strength: None,
         habituation_window_days: 2,
-        recovery_pace_days: 3,
         is_easing: true,
         counts_for_affection: false,
         sets_acknowledged: true,
@@ -660,7 +645,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: None,
         initial_strength: None,
         habituation_window_days: 2,
-        recovery_pace_days: 3,
         is_easing: true,
         counts_for_affection: false,
         sets_acknowledged: false,
@@ -674,7 +658,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: None,
         initial_strength: None,
         habituation_window_days: 2,
-        recovery_pace_days: 3,
         is_easing: false,
         counts_for_affection: false,
         sets_acknowledged: false,
@@ -688,7 +671,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: None,
         initial_strength: None,
         habituation_window_days: 2,
-        recovery_pace_days: 3,
         is_easing: false,
         counts_for_affection: false,
         sets_acknowledged: false,
@@ -1279,18 +1261,19 @@ pub async fn reading_source(tx: &Transaction<'_>) -> Result<Option<ReadingSource
         }))
 }
 
-/// Replaces the agent's display rule, its strength cap and whether an unanswered first message bothers it with one
-/// reading of its persona and its own fixed rules.
+/// Replaces the agent's display rule, its strength cap, whether an unanswered first message bothers it and whether its
+/// moods start one word stronger with one reading of its persona and its own fixed rules.
 pub async fn set_reading(
     tx: &Transaction<'_>,
     digest: &str,
     rule: &DisplayRule,
     strength_cap: Option<MoodStrength>,
     minds_unanswered_first: bool,
+    moods_start_stronger: bool,
 ) -> Result<(), StoreError> {
     let covers: Vec<&str> = rule.covers.iter().map(|c| c.as_str()).collect();
     tx.execute(
-        "SELECT world.bond_set_reading($1, $2, $3, $4, $5, $6, $7, $8)",
+        "SELECT world.bond_set_reading($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         &[
             &digest,
             &rule.pace.map(MoodPace::as_str),
@@ -1300,6 +1283,7 @@ pub async fn set_reading(
             &rule.source.as_str(),
             &strength_cap.map(MoodStrength::as_str),
             &minds_unanswered_first,
+            &moods_start_stronger,
         ],
     )
     .await?;
@@ -1351,7 +1335,13 @@ pub fn render_bond_state(
             lines.push(format!("What happened: {about}."));
         }
         if let Some(expected) = clean_plain_clause(mood.expected.as_deref()) {
-            lines.push(format!("What was expected: {expected}."));
+            // For a cross mood the expectation is the reason it bothers the agent.
+            let label = if mood.name.is_cross() {
+                "Why it bothers: what was expected instead was"
+            } else {
+                "What was expected:"
+            };
+            lines.push(format!("{label} {expected}."));
         }
         if mood.acknowledged {
             lines.push("The person has acknowledged this.".to_owned());
@@ -1544,6 +1534,9 @@ mod tests {
                                         ]),
                                         "{rendered}"
                                     );
+                                    let reason = "Why it bothers: what was expected instead was a brief note \
+                                              before changing it.";
+                                    assert_eq!(rendered.contains(reason), mood_name.is_cross());
                                     let lower = rendered.to_ascii_lowercase();
                                     for word in forbidden_scale {
                                         assert!(!lower.contains(word), "{word} in {rendered}");

@@ -5,6 +5,7 @@
 - When World is on and a judge model is set, an agent that says it will say more goes on at once instead of leaving you waiting (lina#179)
 - `PATCH /api/lina/settings/models/uses` accepts `judge`, the model that checks such replies (lina#179)
 - An agent's persona now also says whether it minds when a message it sent you first gets no answer. An agent that minds can grow a little distant after several such silences, and any other stays as it is. Nothing records these silences yet (lina#179)
+- Tell an agent to feel things more strongly, and its moods start one step stronger; tell it to take things more mildly, and they start no stronger than you allow. Nothing starts a mood yet (lina#179)
 
 ### Changed
 
