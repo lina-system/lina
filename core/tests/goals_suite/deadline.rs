@@ -1065,7 +1065,7 @@ async fn outgoing_dispatcher_waits_for_follow_up_decision_and_drops_when_task_cl
     let due = instant("2030-01-15T00:00:00Z"); // 2030-01-15 09:00 Asia/Seoul
     // Dispatcher running before scheduler tick releases neither row.
     let before = sh!(&s, |tx| {
-        outgoing::dispatch_due(tx, due, "Asia/Seoul", None).await
+        outgoing::dispatch_due(tx, due, "Asia/Seoul").await
     });
     ok!(before.released.is_empty());
 
@@ -1074,7 +1074,7 @@ async fn outgoing_dispatcher_waits_for_follow_up_decision_and_drops_when_task_cl
     eq!(ticked.turns.len(), 1);
 
     let after = sh!(&s, |tx| {
-        outgoing::dispatch_due(tx, due, "Asia/Seoul", None).await
+        outgoing::dispatch_due(tx, due, "Asia/Seoul").await
     });
     eq!(after.released.len(), 1);
     let Released::LaterDigest { entries, .. } = &after.released[0] else {

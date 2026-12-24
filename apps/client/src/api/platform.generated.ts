@@ -394,7 +394,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Count open now-class outgoing notifications excluding reach_out. */
+        /** @description Count the open now items for the app icon, excluding reach_out. A question, an approval or a hand-over counts until it is answered, withdrawn or closed, whether or not it was opened; any other item counts until it is seen. */
         get: operations["getOutgoingBadge"];
         put?: never;
         post?: never;
@@ -430,7 +430,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Drop unsent pending or held outgoing rows for an item the person opened. */
+        /** @description Drop the unsent outgoing notifications of an item the person opened and withdraw its sent ones. An open now item still counts in /outgoing/badge until it is answered. */
         post: operations["markOutgoingSeen"];
         delete?: never;
         options?: never;
@@ -550,24 +550,6 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["patchWorkSettings"];
-        trace?: never;
-    };
-    "/settings/dnd": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** @description Read the single do-not-disturb state that every notification delivery follows. */
-        get: operations["getDnd"];
-        /** @description Update the single do-not-disturb state and append one settings event on change. */
-        put: operations["putDnd"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
         trace?: never;
     };
     "/settings/history": {
@@ -999,6 +981,7 @@ export interface components {
             item: string;
         };
         CloseMessage: {
+            badge?: number;
             tag: string;
             /** @enum {string} */
             type: "close";
@@ -1087,29 +1070,6 @@ export interface components {
             account: string;
             field?: string;
             item: string;
-        };
-        DndState: {
-            daily_end?: string | null;
-            daily_start?: string | null;
-            enabled?: boolean;
-            /** Format: date-time */
-            override_until_next_window?: string | null;
-            /** Format: date-time */
-            until?: string | null;
-            zone?: string | null;
-        };
-        DndStatus: {
-            active: boolean;
-            daily_end?: string;
-            daily_start?: string;
-            enabled: boolean;
-            /** Format: date-time */
-            ends_at?: string;
-            /** Format: date-time */
-            override_until_next_window?: string;
-            /** Format: date-time */
-            until?: string;
-            zone?: string;
         };
         Error: {
             error: {
@@ -1467,7 +1427,7 @@ export interface components {
             /** Format: date-time */
             deliver_after_rfc3339?: string;
             /** @enum {string} */
-            delivery_kind?: "single" | "dnd_summary" | "later_digest";
+            delivery_kind?: "single" | "later_digest";
             delivery_tag?: string | null;
             /** Format: date-time */
             due_at_rfc3339?: string;
@@ -1738,7 +1698,6 @@ export interface components {
                     [key: string]: components["schemas"]["Device"];
                 };
             };
-            dnd?: components["schemas"]["DndState"];
             intake?: components["schemas"]["IntakeSettings"];
             /** @description Owner preferences for built-in work kits, constrained to each kit's manifest ceiling. Unset kits use their sample config. */
             kits?: {
@@ -3078,54 +3037,6 @@ export interface operations {
             412: components["responses"]["Stale"];
             422: components["responses"]["InvalidSettings"];
             428: components["responses"]["PreconditionRequired"];
-            500: components["responses"]["StoreError"];
-        };
-    };
-    getDnd: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DndStatus"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            500: components["responses"]["StoreError"];
-        };
-    };
-    putDnd: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DndState"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DndStatus"];
-                };
-            };
-            400: components["responses"]["CoreRefused"];
-            401: components["responses"]["Unauthorized"];
-            422: components["responses"]["InvalidSettings"];
             500: components["responses"]["StoreError"];
         };
     };

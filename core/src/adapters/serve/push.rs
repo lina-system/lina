@@ -26,7 +26,7 @@ use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
-use tokio::time::{self, Instant};
+use tokio::time::{self, Instant, MissedTickBehavior};
 use url::{Host, Url};
 
 use super::magpie::cache_breaks;
@@ -200,13 +200,20 @@ async fn unsubscribe(State(app): AppState, body: Result<Bytes, BytesRejection>) 
 }
 
 /// Single outgoing dispatcher loop: runs on commit wakeups (`outgoing`, `goals`, `settings`) and
-/// on [`outgoing::DISPATCH_TICK`] (10 seconds), releasing due notifications and DND summaries.
+/// on [`outgoing::DISPATCH_TICK`] (10 seconds), releasing due notifications.
 pub(super) async fn dispatcher(app: Arc<App>) {
     let mut wake = app.services.store.subscribe();
     let mut cursor = None;
     let mut cache_checked: Option<Instant> = None;
+    // One timer for the whole loop: every commit of the core ends a round, so a timer made in each round never ends.
+    let mut tick = time::interval_at(
+        Instant::now() + outgoing::DISPATCH_TICK,
+        outgoing::DISPATCH_TICK,
+    );
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut ticked = false;
     loop {
-        let should_run = match cursor {
+        let news = match cursor {
             None => {
                 cursor = read(app.services.store.last_event().await);
                 true
@@ -226,15 +233,13 @@ pub(super) async fn dispatcher(app: Arc<App>) {
                 None => false,
             },
         };
-        if should_run {
+        if news || ticked {
             let zone = read(drive::person_zone(&app.services.store).await)
                 .unwrap_or_else(|| "UTC".to_owned());
             if let Some(batch) = read(
                 app.services
                     .store
-                    .shared(async |tx| {
-                        outgoing::dispatch_due(tx, outgoing::now_utc(), &zone, None).await
-                    })
+                    .shared(async |tx| outgoing::dispatch_due(tx, outgoing::now_utc(), &zone).await)
                     .await,
             ) && (!batch.released.is_empty() || !batch.promoted.is_empty())
             {
@@ -246,25 +251,10 @@ pub(super) async fn dispatcher(app: Arc<App>) {
             cache_checked = Some(Instant::now());
             read(cache_breaks::alert(&app.services.store).await);
         }
-        tokio::select! {
-            _ = wake.changed() => {}
-            () = time::sleep(outgoing::DISPATCH_TICK) => {
-                // Force a periodic tick run even without new events (for DND expiry and todos.times).
-                let zone = read(drive::person_zone(&app.services.store).await)
-                    .unwrap_or_else(|| "UTC".to_owned());
-                if let Some(batch) = read(
-                    app.services
-                        .store
-                        .shared(async |tx| {
-                            outgoing::dispatch_due(tx, outgoing::now_utc(), &zone, None).await
-                        })
-                        .await,
-                ) && (!batch.released.is_empty() || !batch.promoted.is_empty())
-                {
-                    app.services.store.notify();
-                }
-            }
-        }
+        ticked = tokio::select! {
+            _ = wake.changed() => false,
+            _ = tick.tick() => true,
+        };
     }
 }
 
@@ -314,7 +304,7 @@ fn read<T>(result: Result<T, StoreError>) -> Option<T> {
 }
 
 async fn sweep(app: &App, vapid: &Vapid, client: &Client) -> bool {
-    let Some(owed) = read(
+    let Some(mut owed) = read(
         app.services
             .store
             .shared(async |tx| push::push_owed(tx).await)
@@ -323,7 +313,7 @@ async fn sweep(app: &App, vapid: &Vapid, client: &Client) -> bool {
         return true;
     };
     let (mut left, mut stopped) = (false, None);
-    for owed in &owed {
+    for owed in &mut owed {
         let device = owed.subscription.id.as_str();
         if stopped == Some(device)
             || owed
@@ -333,6 +323,22 @@ async fn sweep(app: &App, vapid: &Vapid, client: &Client) -> bool {
         {
             stopped = Some(device);
             continue;
+        }
+        if !owed.close {
+            match read(
+                app.services
+                    .store
+                    .shared_quiet(async |tx| push::push_still_owed(tx, owed).await)
+                    .await,
+            ) {
+                Some(Some(message)) => owed.message = message,
+                // The device is owed nothing for this tag any more.
+                Some(None) => continue,
+                None => {
+                    left = true;
+                    continue;
+                }
+            }
         }
         let recorded = match post_message(client, vapid, owed).await {
             Ok(s) if s.is_success() => {

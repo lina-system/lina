@@ -9,8 +9,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use lina_core::goals::{self, NewTodo, OpenedBy};
+use lina_core::outgoing;
+use lina_core::settings;
 use lina_core::store::{AgentId, Store};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
@@ -1453,6 +1455,98 @@ async fn the_attempts_migration_ends_an_open_question_that_names_no_attempt_and_
     let events: Vec<String> =
         rows! { c, "SELECT id FROM public.events WHERE id <> 'before'" => |r| r.get(0) };
     eq! { events, ["00000000-0000-0000-0000-000000000f01"] };
+}
+
+/// What waits when do-not-disturb goes: an urgent question the person opened, one its summary named, one that is over,
+/// and a greeting it held.
+const BEFORE_THE_SWITCH: &str = "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, shown_at) VALUES
+        ('00000000-0000-0000-0000-000000000f01', 'alpha', 'Opened', '', 'agent', now()),
+        ('00000000-0000-0000-0000-000000000f02', 'alpha', 'Named', '', 'agent', now());
+    INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, state, answer, ended_by, state_at) VALUES
+        ('00000000-0000-0000-0000-000000000f03', 'alpha', 'Over', '', 'agent', 'done', 'yes', 'person', now());
+    INSERT INTO public.outgoing (id, agent, kind, purpose, item_kind, item_id, class, state, title, sent_at, resolved_at, delivery_kind, delivery_tag) VALUES
+        (gen_random_uuid(), 'alpha', 'question', 'answer', 'todo', '00000000-0000-0000-0000-000000000f01', 'now', 'sent', 'Opened', now(), now(), 'single', NULL),
+        (gen_random_uuid(), 'alpha', 'question', 'answer', 'todo', '00000000-0000-0000-0000-000000000f02', 'later', 'sent', 'Named', now(), NULL, 'dnd_summary', 'dnd-summary:1'),
+        (gen_random_uuid(), 'alpha', 'question', 'answer', 'todo', '00000000-0000-0000-0000-000000000f03', 'now', 'sent', 'Over', now(), now(), 'single', NULL),
+        (gen_random_uuid(), 'alpha', 'reach_out', 'answer', NULL, NULL, 'now', 'held', 'Hello', NULL, NULL, 'single', NULL);";
+
+#[tokio::test]
+async fn the_switch_migration_turns_notifications_off_once_where_do_not_disturb_was_in_use() {
+    let next = number_of("_notification_switch.sql");
+    let far = "2099-01-01T00:00:00Z";
+    for (dnd, on) in [
+        (json!({"enabled": true}), false),
+        (json!({"enabled": true, "until": far}), false),
+        (json!({"enabled": false, "until": far}), false),
+        (
+            json!({"daily_start": "23:00", "daily_end": "07:00", "zone": "Asia/Seoul"}),
+            false,
+        ),
+        (
+            json!({"enabled": true, "until": "2026-01-01T00:00:00Z"}),
+            true,
+        ),
+        (json!({"enabled": false, "zone": "Asia/Seoul"}), true),
+    ] {
+        let (old, c) = store_below(&next).await;
+        batch! { c, BEFORE_THE_SWITCH };
+        let todos = json!({"times": ["10:00"]});
+        let before = json!({"todos": todos, "dnd": dnd});
+        let insert = "INSERT INTO public.settings (rev, by, base, settings) VALUES ($1, '{\"kind\": \"cli\"}', $2, $3)";
+        c.execute(insert, &[&1_i32, &0_i32, &before]).await.unwrap();
+        old.migrate("lina");
+
+        let s = Store::connect(&old.app_dsn("lina"), 1).await.unwrap();
+        let newest = async || {
+            let read = shared(&s, async |tx| settings::settings_revision(tx, None).await).await;
+            read.unwrap()
+        };
+        let upgraded = newest().await;
+        assert_eq!(upgraded.rev, 2, "{dnd}");
+        assert_eq!(upgraded.settings["todos"], todos, "{dnd}");
+        assert!(upgraded.settings.get("dnd").is_none(), "{dnd}");
+        assert_eq!(
+            outgoing::notifications_enabled(&upgraded.settings),
+            on,
+            "{dnd}"
+        );
+        let kept: Value = q1! { c, "SELECT settings FROM public.settings WHERE rev = 1" };
+        assert_eq!(kept, before, "an older revision stays as written");
+
+        let rows: Vec<(String, String, bool, bool)> = rows! { c, "SELECT title, state, seen_at IS NOT NULL, resolved_at IS NOT NULL
+        FROM public.outgoing ORDER BY title" => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) };
+        let row =
+            |title: &str, state: &str, seen, over| (title.to_owned(), state.to_owned(), seen, over);
+        eq! { rows, [
+            row("Hello", "dropped", false, false),
+            row("Named", "dropped", false, false),
+            row("Opened", "sent", true, false),
+            row("Over", "sent", false, true),
+        ] };
+        let at = "2099-01-02T10:00:00Z".parse().unwrap();
+        let sent = shared(&s, async |tx| outgoing::dispatch_due(tx, at, "UTC").await).await;
+        assert!(sent.released.is_empty(), "{sent:?}");
+        let open = shared(&s, async |tx| outgoing::open_now_badge_count(tx).await).await;
+        assert_eq!(open, 1, "the opened question still waits");
+
+        // It happens once: a person who turns notifications on keeps them on through the next start.
+        c.execute(
+            insert,
+            &[&3_i32, &2_i32, &json!({"notifications": {"enabled": true}})],
+        )
+        .await
+        .unwrap();
+        old.migrate("lina");
+        assert!(outgoing::notifications_enabled(&newest().await.settings));
+        // A revision an older core writes with the retired key follows the same rule.
+        c.execute(insert, &[&4_i32, &3_i32, &before]).await.unwrap();
+        assert_eq!(
+            outgoing::notifications_enabled(&newest().await.settings),
+            on,
+            "{dnd}"
+        );
+    }
 }
 
 #[tokio::test]
