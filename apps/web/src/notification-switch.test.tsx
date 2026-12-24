@@ -265,14 +265,14 @@ test.each([
   ["the profile menu", "the menu itself, as WebKit does on a pointer press", "profile-menu", "notification-switch"],
   ["the profile menu", "another control", "bell", "bell"], ["Me", "another control", "person", "person"],
 ] as const)("on %s, after a retry the focus on %s ends on the right control", async (place, _, stands, ends) => {
-  const source = new SyntheticSource(), read = source.read.bind(source), { view, toggle } = await openSwitch(source, place), menu = view.getByTestId("profile-menu");
-  const part = (id: string) => (id === "profile-menu" ? menu : id === "person" ? view.getByTestId(id) : placed(view, place).getByTestId(id));
+  const source = new SyntheticSource(), read = source.read.bind(source), { view, toggle } = await openSwitch(source, place);
+  const part = (id: string) => (id === "profile-menu" || id === "person" ? view.getByTestId(id) : placed(view, place).getByTestId(id));
   await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
   let down = true;
   source.read = (async (name, id) => name === "settings" && down ? { kind: "failed", offline: false, at: 1 } : read(name, id)) as SyntheticSource["read"];
   await act(() => view.store.invalidate([["settings"]]));
   // A browser can focus an open dialog; jsdom needs the attribute for it.
-  menu.tabIndex = -1;
+  if (place === "the profile menu") part("profile-menu").tabIndex = -1;
   down = false;
   fireEvent.click(placed(view, place).getByRole("button", { name: W.retry }));
   part(stands).focus();
