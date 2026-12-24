@@ -328,6 +328,11 @@ async fn oauth_tools_follow_the_grant_in_one_conversation() {
     registration_chat("m16_chat", RegistrationCase::Normal).await;
 }
 
+#[tokio::test]
+async fn a_second_owner_device_signs_in_from_the_chat_link_after_a_refused_try() {
+    registration_chat("mcp_link", RegistrationCase::SecondDevice).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lost_registration_reply_checks_the_saved_connection() {
     registration_chat("mcp_saved", RegistrationCase::Lost).await;
@@ -438,10 +443,28 @@ enum RegistrationCase {
     Normal,
     Lost,
     AccountChanged,
+    SecondDevice,
+}
+
+/// The address of the core that its sign-in links and callback name.
+const PUBLIC: &str = "https://core.example.org";
+
+/// Opens a page of the core as a browser on the device at `from` does, without following its redirect.
+async fn open_page(core: &Core, path: &str, from: &str) -> reqwest::Response {
+    lina_core::http_client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+        .get(format!("{}{path}", api(core).strip_suffix("/api/lina").unwrap()))
+        .header("x-forwarded-for", from)
+        .send()
+        .await
+        .unwrap()
 }
 
 async fn registration_chat(name: &str, reply: RegistrationCase) {
-    use crate::server::{OWNER_ADDRESS, owner_args};
+    use crate::server::{OTHER_ADDRESS, OWNER_ADDRESS, owner_args};
     use axum::{Json, Router, http::HeaderMap, routing::post as route};
     use std::sync::{
         Arc,
@@ -504,7 +527,11 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
     let db = alpha_db(name);
     db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
     let dir = home(name);
-    let args = owner_args(&dir);
+    let mut args = owner_args(&dir);
+    if matches!(reply, RegistrationCase::SecondDevice) {
+        *args.iter_mut().find(|arg| *arg == "phone").unwrap() = "phone,stranger".into();
+        args.extend(["--public-url".into(), PUBLIC.into()]);
+    }
     let config = dir.join("mcp.json");
     let mut existing: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
     existing["mcpServers"]["work"] =
@@ -580,12 +607,25 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
         says("Waiting."),
         says("New registration."),
     ]);
-    let m = Magpie::start_with_background(replies, |req| {
+    let background = |req: &Request| {
         source_facts(req).or_else(|| {
             sys(req)
                 .contains("explicit atomic facts")
                 .then(|| says(r#"{"conclusions":[]}"#))
         })
+    };
+    let mut replies = std::collections::VecDeque::from(replies);
+    let m = Magpie::answering_with_background(background, move |req| {
+        let scripted = replies
+            .pop_front()
+            .unwrap_or_else(|| Reply::Status(500, "no scripted reply left".into()));
+        // An agent that is handed a sign-in link repeats what it was told.
+        let told = arr(&req.body["messages"])
+            .iter()
+            .rfind(|msg| msg["role"] == "user")
+            .map(text_of)
+            .filter(|text| text.contains("/oauth/sign-in/"));
+        told.map_or(scripted, |text| says(&text))
     });
     let (owner_dsn, mut lost) = if matches!(
         reply,
@@ -914,6 +954,98 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             );
             assert_eq!(registered.load(SeqCst), 0);
             drop(restarted);
+            server.abort();
+            return;
+        }
+        if turns == 10 && matches!(reply, RegistrationCase::SecondDevice) {
+            assert!(answer().await.unwrap().status().is_success());
+            ended_turns(&db, turns).await;
+            check_result(&approved, true).await;
+            // The owner reads the agent's reply, where the app makes a link only from `[label](address)`.
+            let talk = hist(&core).await;
+            let reply = arr(&talk["messages"])
+                .iter()
+                .rfind(|msg| msg["role"] == "assistant")
+                .map(|msg| vs(msg, "content"))
+                .unwrap();
+            let link = reply
+                .split_once(&format!("]({PUBLIC}"))
+                .and_then(|(_, rest)| rest.split_once(')'))
+                .unwrap_or_else(|| panic!("no finished link in the reply: {reply}"))
+                .0
+                .to_owned();
+            assert_eq!(link, format!("/oauth/sign-in/{approved}"));
+            // The approval came from `phone`; the owner's other device opens the link.
+            let sign_in = async || {
+                let sent = open_page(&core, &link, OTHER_ADDRESS).await;
+                assert_eq!(sent.status(), 303);
+                let provider =
+                    url::Url::parse(sent.headers()["location"].to_str().unwrap()).unwrap();
+                assert_eq!(provider.host_str(), Some("example.invalid"));
+                let field = |name: &str| {
+                    let mut pairs = provider.query_pairs();
+                    pairs.find(|(key, _)| key == name).unwrap().1.into_owned()
+                };
+                assert_eq!(field("redirect_uri"), format!("{PUBLIC}/oauth/callback"));
+                field("state")
+            };
+            let refused = async |path: &str, from: &str| {
+                let page = open_page(&core, path, from).await;
+                let status = page.status().as_u16();
+                let body: Value = page.json().await.unwrap();
+                (status, vs(&body["error"], "code").to_owned())
+            };
+            // Another person's device on the same network is not the owner's.
+            assert_eq!(
+                refused(&link, "100.64.0.3").await,
+                (403, "not_owner_device".into())
+            );
+            let unknown = format!("/oauth/sign-in/{}", uuid::Uuid::new_v4());
+            assert_eq!(
+                refused(&unknown, OTHER_ADDRESS).await,
+                (404, "unknown_connection".into())
+            );
+            let denied = format!(
+                "/oauth/callback?error=access_denied&state={}",
+                sign_in().await
+            );
+            assert_eq!(
+                refused(&denied, OTHER_ADDRESS).await,
+                (400, "oauth_error".into())
+            );
+            let grants = || fs::read_dir(dir.join("mcp-tokens/grants")).into_iter().flatten();
+            assert!(
+                !grants().any(|file| fs::read_to_string(file.unwrap().path())
+                    .unwrap()
+                    .contains("fixture-grant-16"))
+            );
+            let state = sign_in().await;
+            let accepted = format!("/oauth/callback?state={state}&code=sample-code-16");
+            let done = open_page(&core, &accepted, OTHER_ADDRESS).await;
+            assert_eq!(done.status(), 303);
+            assert_eq!(done.headers()["location"], "/oauth/done");
+            assert_eq!(calls.load(SeqCst), 0);
+            say_ok(&core, "Read one sample.").await;
+            assert!(result(&m, "look16").contains("> sample-row-16"));
+            assert_eq!(calls.load(SeqCst), 1);
+            // A server taken off the agent's list cannot be signed in to again.
+            db_batch(&db, "UPDATE world.agents SET mcp_servers='{}' WHERE agent_id='alpha'").await;
+            assert_eq!(
+                refused(&link, OTHER_ADDRESS).await,
+                (400, "unknown_route".into())
+            );
+            // A removed connection stays refused when its name is back on the list, as after a new connection.
+            db_batch(&db, &format!("UPDATE world.agents SET mcp_servers='{{fixture}}' WHERE agent_id='alpha';
+                UPDATE permissions.mcp_registrations SET revoked_at=clock_timestamp() WHERE registration_id='{approved}'")).await;
+            assert_eq!(
+                refused(&link, OTHER_ADDRESS).await,
+                (404, "unknown_connection".into())
+            );
+            let sent = m.requests().iter().map(|r| r.body.to_string()).collect::<String>();
+            let shown = sent + &core.stderr().join("\n") + &hist(&core).await.to_string();
+            for secret in ["fixture-grant-16", "sample-code-16", &state] {
+                assert!(!shown.contains(secret), "{secret}");
+            }
             server.abort();
             return;
         }

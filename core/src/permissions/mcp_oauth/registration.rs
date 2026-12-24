@@ -270,6 +270,22 @@ pub(crate) async fn revoke(
         .map(|row| row.get(0)))
 }
 
+/// The agent, server name and account of a connection saved in chat, while it is not removed.
+pub(crate) async fn registered(
+    tx: &Transaction<'_>,
+    registration: uuid::Uuid,
+) -> Result<Option<GrantKey>, StoreError> {
+    let sql = "SELECT agent_id, route, account FROM permissions.mcp_registrations
+        WHERE registration_id=$1 AND revoked_at IS NULL";
+    Ok(tx.query_opt(sql, &[&registration]).await?.map(|row| {
+        GrantKey::new(
+            row.get::<_, &str>(0),
+            row.get::<_, &str>(1),
+            row.get::<_, &str>(2),
+        )
+    }))
+}
+
 macro_rules! active_mcp {
     () => { "SELECT r.registration_id,r.url,r.account,r.oauth FROM allowed a
         LEFT JOIN permissions.mcp_registrations r ON r.agent_id=a.agent_id AND r.route=$2 AND r.revoked_at IS NULL" };

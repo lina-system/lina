@@ -12,8 +12,11 @@ use uuid::Uuid;
 
 use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, Res};
+use crate::goals::{self, TodoId};
+use crate::permissions::mcp_oauth::registration::registered;
 use crate::permissions::mcp_oauth::relay::{
-    CompleteFlowRequest, CompleteFlowResponse, RelayError, SERVER_CALLBACK, StartFlowRequest,
+    CompleteFlowRequest, CompleteFlowResponse, RedirectMode, RelayError, SERVER_CALLBACK, SIGN_IN,
+    StartFlowRequest, StartFlowResponse,
 };
 use crate::services::mcp::Installation;
 
@@ -22,10 +25,11 @@ const SIGNED_IN: &str = "<!doctype html><html lang=\"ko\"><meta charset=\"utf-8\
     <meta name=\"viewport\" content=\"width=device-width\"><title>LINA</title>\
     <p>로그인했습니다. 이 창을 닫고 LINA로 돌아가세요.</p></html>";
 
-/// The pages a provider sends the owner's browser back to. They sit outside the token layer, because that request
-/// carries no `X-Lina-Token`: the owner device and the flow's state admit it.
+/// The pages the owner's browser opens during a sign-in: the link from chat, and where the provider sends it back. They
+/// sit outside the token layer, because a browser sends no `X-Lina-Token`: the owner device and the flow's state admit it.
 pub(super) fn page_routes() -> Router<Arc<App>> {
     Router::new()
+        .route(&format!("{SIGN_IN}/{{registration_id}}"), get(sign_in))
         .route(SERVER_CALLBACK, get(callback))
         .route(DONE, get(async || Html(SIGNED_IN)))
         .layer(map_response(unkept))
@@ -40,6 +44,34 @@ async fn unkept(mut res: Response) -> Response {
         HeaderValue::from_static("no-referrer"),
     );
     res
+}
+
+/// Starts a sign-in to a connection saved in chat, for the owner device that opened its link, and sends the browser on
+/// to the provider. The link works again after a refused or expired sign-in, because each visit starts a new flow.
+async fn sign_in(
+    State(app): AppState,
+    device: Device,
+    Path(registration_id): Path<String>,
+) -> Res<Redirect> {
+    let id = parse_id(&registration_id, "unknown_connection")?;
+    let gone = || Refusal::not_found("unknown_connection", "This connection no longer exists.");
+    // Row security shows a registration only to its own agent, which is the keeper of the card that approved it.
+    let agent = app
+        .shared(async |tx| goals::todo_keeper(tx, TodoId(id)).await)
+        .await?
+        .ok_or_else(gone)?;
+    let key = app
+        .scoped(&agent, async |tx| registered(tx, id).await)
+        .await?
+        .ok_or_else(gone)?;
+    let req = StartFlowRequest {
+        agent: key.agent,
+        route: key.route,
+        account: key.account,
+        redirect_mode: Some(RedirectMode::Server),
+    };
+    let started = start(&app, &device, req).await?;
+    Ok(Redirect::to(&started.authorize_url))
 }
 
 /// Redirects to a page without a query, so the browser's history does not keep the code.
@@ -108,7 +140,15 @@ async fn start_flow(
     body: Result<Json<StartFlowRequest>, JsonRejection>,
 ) -> JsonRes {
     let Json(req) = body.map_err(|e| bad_json(&e))?;
-    let rt = runtime(&app)?;
+    let started = start(&app, &device, req).await?;
+    Ok(Json(serde_json::to_value(started).unwrap_or(Value::Null)))
+}
+
+async fn start(
+    app: &App,
+    device: &Device,
+    req: StartFlowRequest,
+) -> Result<StartFlowResponse, Refusal> {
     let agent = crate::store::AgentId::new(&req.agent);
     let allowed = app
         .scoped(&agent, async |tx| {
@@ -127,12 +167,11 @@ async fn start_flow(
             "This agent does not have this server.",
         ));
     }
-    let started = rt
+    runtime(app)?
         .relay
         .start(&device.owner_identity(), req)
         .await
-        .map_err(relay_err)?;
-    Ok(Json(serde_json::to_value(started).unwrap_or(Value::Null)))
+        .map_err(relay_err)
 }
 
 async fn flow_status(State(app): AppState, device: Device, Path(flow_id): Path<String>) -> JsonRes {
