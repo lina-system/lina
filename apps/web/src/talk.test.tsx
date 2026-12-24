@@ -1390,3 +1390,21 @@ describe("doing line, agent rows, unseen dots and preview throttling", () => {
     expect(vOther.getByTestId("goal-talk-1").querySelector("[data-testid=talk-preview]")).toBeNull();
   });
 });
+
+test("on a phone somebody who has begun to scroll up is not pulled down by what arrives below the thread", async () => {
+  const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ layout: true }), wide: false }), chat = within(view.getByTestId("agent-talk"));
+  await chat.findByTestId("talk-dock");
+  const pane = view.getByTestId("agent-talk").closest<HTMLElement>(".phone-main")!, field = chat.getByRole("textbox", { name: W.talkField }) as HTMLTextAreaElement;
+  pane.style.overflowY = "auto";
+  let height = 1351;
+  Object.defineProperty(pane, "scrollHeight", { configurable: true, get: () => height });
+  Object.defineProperty(pane, "clientHeight", { configurable: true, get: () => 381 });
+  pane.scrollTop = 970;
+  fireEvent.scroll(pane);
+  pane.scrollTop = 950;
+  fireEvent.scroll(pane);
+  height += 460;
+  await act(async () => { typeText(field, "한 줄"); });
+  expect(field.value).toBe("한 줄");
+  expect(pane.scrollTop).toBe(950);
+});
