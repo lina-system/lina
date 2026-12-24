@@ -66,11 +66,11 @@ Code and tables keep their own spacing.
 
 | Radius | Used by |
 | --- | --- |
-| `--r-card` (20 px) | Question and approval cards in the chat, and the composer |
+| `--r-card` (20 px) | Question and approval cards in the chat, their buttons, and the composer |
 | `--r-item` (16 px) | File cards, and the docked approval card on a wide window |
 | `--r-bubble` (14 px) | The owner's bubble |
 | `--r-box` (12 px) | Tables, code, the list `@` opens, report cards and an answered question's card |
-| `--r-pill` | Chips and the buttons of a card |
+| `--r-pill` | Chips |
 
 ## Composer
 

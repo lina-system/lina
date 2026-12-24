@@ -1034,7 +1034,7 @@ main,
   min-height: 36px;
   padding: 6px 16px;
   border: var(--border);
-  border-radius: 18px;
+  border-radius: var(--r-card);
   color: var(--label);
   font-size: 13px;
   font-weight: 600;
