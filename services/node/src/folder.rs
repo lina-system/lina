@@ -848,7 +848,8 @@ impl Checkout {
         if !may(commit.as_str()).await {
             return None;
         }
-        let pushed = format!("{commit}:{local}");
+        // `^0` names the commit itself and nothing else.
+        let pushed = format!("{commit}^0:{local}");
         let args: Vec<&str> = tags.into_iter().chain(["origin", &pushed]).collect();
         if let Err(e) = git(&seal, log, "push", &args).await {
             note(log, e);
@@ -1398,6 +1399,16 @@ mod tests {
     #[tokio::test]
     async fn a_push_sends_exactly_the_commit_it_asked_about() {
         origin_gets_the_commit_asked_about(&[]).await;
+    }
+
+    #[tokio::test]
+    async fn a_push_lands_on_origin_and_in_the_checkout() {
+        for format in ["sha1", "sha256"] {
+            for secrets in [vec![], vec![handed("API", MADE_UP.as_bytes())]] {
+                let [asked, origin, landed] = pushed_once(format, &secrets, None).await;
+                assert_eq!((&origin, &landed), (&asked, &asked), "{format}, {} secrets", secrets.len());
+            }
+        }
     }
 
     #[tokio::test]
