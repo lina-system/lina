@@ -545,12 +545,8 @@ pub(super) async fn prepare(
         return Err(Failure::Workspace);
     }
     if !continued {
-        if folder
-            .root
-            .join(given.run.to_string())
-            .join("session.jsonl")
-            .exists()
-        {
+        let left = folder.task().folder(given.run.to_string()).ok().flatten();
+        if left.is_some_and(|run| run.kind("session.jsonl").is_ok_and(|kind| kind.is_some())) {
             return Err(Failure::Workspace);
         }
         materialize(folder, p, before, &given.after)?;
