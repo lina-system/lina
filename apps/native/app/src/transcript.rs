@@ -26,7 +26,7 @@ pub fn compare<T: AsRef<MessageId> + PartialEq>(old: &[T], new: &[T]) -> Change 
     // The first row of each snapshot that is not dealt with yet.
     let (mut before, mut after) = (0, 0);
     for (row, message) in new.iter().enumerate() {
-        // One that moved up past a row that stays counts as new.
+        // One that moved down past a row that stays counts as new.
         let Some(&held) = places.get(message.as_ref()).filter(|&&held| held >= before) else {
             continue;
         };

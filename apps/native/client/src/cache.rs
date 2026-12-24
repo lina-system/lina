@@ -64,7 +64,8 @@ impl Cache {
         *self.held()
     }
 
-    /// What was kept. A file that cannot be read, has another format or belongs to another core is deleted.
+    /// What was kept. A file that cannot be read, has another format or belongs to another core is deleted, and so is
+    /// what a crash in the middle of a write left alone.
     ///
     /// # Errors
     /// When such a file cannot be deleted.
@@ -72,7 +73,6 @@ impl Cache {
         let _held = self.held();
         let kept = match fs::read(&self.path) {
             Ok(bytes) => serde_json::from_slice::<Kept<Snapshot>>(&bytes).ok(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(_) => None,
         };
         match kept {

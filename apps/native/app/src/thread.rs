@@ -804,6 +804,19 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_message_of_the_owner_that_reaches_the_history_is_not_unread(cx: &mut TestAppContext) {
+        let (source, id, thread, mut cx) = write_with_held_posts(cx);
+        let posted = post(&source, &mut cx, "good morning");
+        scroll(&mut cx, 700.);
+        source.take(&id, posted.id.clone(), posted.text.clone());
+        cx.run_until_parked();
+        assert_eq!(thread.read_with(&cx, |thread, _| thread.unseen), 0);
+        source.receive(&id, Author::Agent, "good morning to you");
+        cx.run_until_parked();
+        assert_eq!(thread.read_with(&cx, |thread, _| thread.unseen), 1);
+    }
+
+    #[gpui::test]
     fn a_message_that_went_elsewhere_stays_in_the_thread(cx: &mut TestAppContext) {
         let (source, id, thread, mut cx) = write_with_held_posts(cx);
         let routed = post(&source, &mut cx, "remind me");
