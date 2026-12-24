@@ -726,6 +726,13 @@ async fn fixed_workload_reopens_only_missing_preserves_effects_and_surfaces_bloc
             ..
         }
     ));
+    // Lost access holds only the steps that need it, so it never lifts the blocker that stops all of the goal.
+    let id = owner_ledger.ledger_id;
+    let access = shared(&s, async |tx| {
+        ledger::record_failure(tx, id, "permission:", "permission", "denied").await
+    })
+    .await;
+    assert_eq!(access, outcomes[2]);
 
     // Reopen only missing work; preserve completed independent effect.
     let reopened = shared(&s, async |tx| {

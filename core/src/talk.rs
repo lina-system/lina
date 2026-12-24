@@ -79,15 +79,14 @@ use crate::permissions::ask::todo;
 use crate::prompt;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::world::others::others;
-use crate::world::responsibilities;
+pub(crate) use crate::world::read::{agent, required_agent};
+use crate::world::{self, responsibilities};
 use failure::Failure;
 use frames::Frame;
 use input::Input;
 use lines::Conversation;
 use point::{Pointer, PointerKind};
 
-const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_name, specialty, workdir, context_window
-     FROM world.agents WHERE agent_id = $1 AND model IS NOT NULL AND deleted_at IS NULL";
 const CREATE_CONVERSATION: &str =
     "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
      VALUES ($1, $2, 'app', $3, $4) ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING";
@@ -450,20 +449,6 @@ pub(crate) async fn stalls_quoted(
     Ok(rows.iter().map(|r| r.get(0)).collect())
 }
 
-pub(crate) async fn agent(
-    tx: &Transaction<'_>,
-    agent: &AgentId,
-) -> Result<Option<Row>, StoreError> {
-    Ok(tx.query_opt(AGENT, &[&agent.as_str()]).await?)
-}
-
-pub(crate) async fn required_agent(
-    tx: &Transaction<'_>,
-    agent: &AgentId,
-) -> Result<Row, StoreError> {
-    Ok(tx.query_one(AGENT, &[&agent.as_str()]).await?)
-}
-
 /// When a compaction placed a summary in each of `conversations` between `after` and `until`: its agent, its
 /// conversation and the epoch milliseconds of the placement (lina#20).
 pub(crate) async fn compacted(
@@ -638,7 +623,7 @@ async fn system_with_tastes(
     let mut rendered = if options.place == briefing::Place::None {
         briefing::Briefing::default()
     } else {
-        briefing::render_with(tx, agent, options.caps).await?
+        briefing::render_with(tx, agent, row.get("own_timezone"), options.caps).await?
     };
     if options.place != briefing::Place::None
         && let Some(style_block) = crate::memory::style::frozen_block(tx, "owner").await?
@@ -1158,7 +1143,7 @@ pub(crate) async fn admit_with(
     reply_to: Option<&str>,
     briefing: briefing::Options,
 ) -> Result<Admission, StoreError> {
-    store
+    let admission = store
         .scoped(agent, async |tx| {
             let Some(row) = self::agent(tx, agent).await? else {
                 return Ok(Admission::UnknownAgent);
@@ -1207,16 +1192,17 @@ pub(crate) async fn admit_with(
             if let Some(earlier) = retried {
                 native.get_or_insert_with(|| json!({}))["retry_of"] = json!(earlier);
             }
-            if let Some(replied) = reply_to
-                && tx
+            if let Some(replied) = reply_to {
+                let found = tx
                     .query_opt(
                         REPLIED,
                         &[&agent.as_str(), &conversation.to_string(), &replied],
                     )
                     .await?
-                    .is_some()
-            {
-                native.get_or_insert_with(|| json!({}))["reply_to"] = json!(replied);
+                    .is_some();
+                // Null when its target is forgotten or not in this conversation: it is still a reply.
+                native.get_or_insert_with(|| json!({}))["reply_to"] =
+                    json!(found.then_some(replied));
             }
             if target.clarification
                 && let Some(item) = target.item
@@ -1244,16 +1230,22 @@ pub(crate) async fn admit_with(
                 id,
                 input,
                 native,
+                reply_to.is_some(),
             )
             .await?;
             Ok(Admission::Admitted(turn))
         })
-        .await
+        .await?;
+    if matches!(admission, Admission::Admitted(_)) {
+        events::announce(store, agent);
+    }
+    Ok(admission)
 }
 
 /// Settles open clarification cards in `conversation`, queues an owner turn (admitting a
 /// fresh goal digest when `conversation` is a goal conversation), and appends a `went_ahead`
-/// note if any unanswered card went ahead on its recommendation.
+/// note if any unanswered card went ahead on its recommendation. `replies` says that the message names another
+/// message it replies to, also one that is not found.
 #[allow(
     clippy::too_many_arguments,
     reason = "mirrors the transaction, agent, conversation, and input arguments of talk::queue"
@@ -1267,17 +1259,24 @@ pub(crate) async fn admit_owner_turn(
     id: Uuid,
     input: &Input,
     native: Option<Value>,
+    replies: bool,
 ) -> Result<Turn, StoreError> {
     let reply = item.and_then(|_| input.view_reply());
-    let (went, answered) = questions::heard(
+    let plain = input.is_plain_text() && !replies;
+    let questions::Heard {
+        went,
+        answered,
+        held,
+    } = questions::heard(
         tx,
         conversation,
         item,
         reply.as_deref().unwrap_or_else(|| input.words()),
+        plain,
     )
     .await?;
     let mut native = native;
-    if !answered.is_empty() {
+    if held || !answered.is_empty() {
         native.get_or_insert_with(|| json!({}))["admission_effect"] = json!(true);
     }
     for (keeper, key, answer) in answered {
@@ -1424,10 +1423,12 @@ pub(crate) async fn keep_prompt_with(
 ) -> Result<(), StoreError> {
     let life = model::CACHE_LIFE.as_secs_f64();
     let Some(stored) = tx.query_opt(PAUSED, &[&turn.conversation, &life]).await? else {
+        let timezone = world::read::timezone(tx, &turn.agent).await?;
+        let timezone = timezone.as_deref();
         if let Some(row) = tx.query_opt(STORED_PROMPT, &[&turn.conversation]).await? {
             let prompt: String = row.get(0);
             let note = responsibilities::prompt_note(tx, &turn.agent).await?;
-            if !briefing::fresh_with(tx, &turn.agent, &prompt, options).await?
+            if !briefing::fresh_with(tx, &turn.agent, timezone, &prompt, options).await?
                 || !responsibilities::prompt_matches(&prompt, note.as_deref())
             {
                 if let Some(agent_row) = agent(tx, &turn.agent).await? {
@@ -1447,7 +1448,7 @@ pub(crate) async fn keep_prompt_with(
                 .await?
         {
             let prompt: &str = row.get(0);
-            let receipts = briefing::prompt_rule_receipts(tx, &turn.agent, prompt).await?;
+            let receipts = briefing::prompt_rule_receipts(tx, timezone, prompt).await?;
             if !receipts.is_empty() {
                 set_prompt_rules(tx, turn.conversation, &receipts).await?;
             }
@@ -1477,7 +1478,8 @@ pub(crate) async fn refresh_prompt_if_stale_with(
     options: briefing::Options,
 ) -> Result<Option<(String, Vec<briefing::RuleReceipt>)>, StoreError> {
     let note = responsibilities::prompt_note(tx, &turn.agent).await?;
-    if briefing::fresh_with(tx, &turn.agent, stored, options).await?
+    let timezone = world::read::timezone(tx, &turn.agent).await?;
+    if briefing::fresh_with(tx, &turn.agent, timezone.as_deref(), stored, options).await?
         && responsibilities::prompt_matches(stored, note.as_deref())
     {
         return Ok(None);
@@ -1877,7 +1879,8 @@ impl TestServices {
     }
 }
 
-/// Whether the owner sent a message targeting `goal` at or after `since` that belongs to or was delivered to `turn`.
+/// Whether the owner sent a message from an owner device targeting `goal` at or after `since` that belongs to or was
+/// delivered to `turn`.
 pub(crate) async fn owner_spoke_for_goal_turn(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -1891,6 +1894,7 @@ pub(crate) async fn owner_spoke_for_goal_turn(
             WHERE m.agent_id = $1
               AND m.role = 'user'
               AND m.speaker = 'owner'
+              AND m.native -> 'owner_device' = 'true'::jsonb
               AND m.ts >= $5
               AND (m.turn_id = $4::uuid OR m.native ->> 'told' = $4::text)
               AND (m.conversation_id = $3::text OR m.native #>> '{ref,id}' = $2::text)

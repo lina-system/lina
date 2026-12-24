@@ -33,6 +33,8 @@ public enum ErrorCode: String, Codable, Sendable {
     case badRequest = "bad_request", unknownAction = "unknown_action", notAllowed = "not_allowed"
     case permissionMissing = "permission_missing", busy, timeout
     case targetNotFound = "target_not_found", internalError = "internal"
+    case reapprovalRequired = "reapproval_required", windowChanged = "window_changed"
+    case protectedContent = "protected_content"
 }
 
 public struct HelperError: Error, Codable, Sendable {

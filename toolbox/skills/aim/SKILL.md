@@ -1,6 +1,7 @@
 ---
 name: aim
 description: "When data lands with a thin ask (files, a repo, a paste, a chat scrollback), read it and propose what the person is trying to do with it for them to confirm. Use the moment material arrives without a fully-formed ask, or when the ask reads thinner than the data suggests."
+session-note: "Files, a paste or a chat arrived with no clear ask: propose the goal. (자료만 주고 요청이 모호할 때)"
 ---
 
 Read the data and propose the intent behind it, for the person to confirm.

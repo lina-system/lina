@@ -5,6 +5,8 @@ import { SyntheticSource } from "./data/synthetic-source";
 import { preparedFile, type Prepared } from "../../client/src/model/items";
 import { href } from "./router";
 import { makeTodo, openApp } from "./test/helpers";
+import { localDay } from "../../client/src/model";
+import { dayLabel } from "../../client/src/time";
 import { W } from "../../client/src/words";
 
 afterEach(async () => {
@@ -51,6 +53,39 @@ describe("a to-do's assigned agent and what it prepared (lina#1187)", () => {
     expect(prepared.textContent).toContain("숙소 세 곳의 견적을 모아 비교함");
     expect(within(prepared).getByTestId("prepared-needs").textContent).toBe(W.needs("결제는 직접"));
     expect(within(prepared).getByRole("link", { name: "견적 비교.md" }).getAttribute("href")).toBe(href({ name: "file", repo: "inbox", path: "trip/견적 비교.md" }));
+  });
+
+  test("a to-do under its agent's words is light until something is prepared for it", async () => {
+    const { source, row, keeper } = sceneWith(assignedTodo(ARTIFACT));
+    const now = Math.floor(Date.now() / 1000), plain = makeTodo({ id: "plain-1", title: "열쇠 맡기기", agent: keeper.id, state: "not_started", since: now - 60, todo: { opened_by: "person", endable: true } });
+    const later = { ...plain, id: "plain-2" };
+    source.scene.rows.push(plain, later);
+    const card = (id: string, at: number) => ({ id: `card-${id}`, role: "assistant" as const, content: "", text: "", timestamp: now - at, ref: { kind: "item" as const, id } });
+    const words = (id: string, role: "user" | "assistant", at: number) => ({ id, role, content: "챙길 일이에요.", text: "챙길 일이에요.", timestamp: now - at });
+    vi.spyOn(source, "agentTalkHistory").mockResolvedValue({ kind: "data", at: now, data: { agent: keeper.id, session_id: `app-${keeper.id}`, messages: [words("m-1", "assistant", 50), card(row.id, 49), card(plain.id, 48), words("m-2", "user", 47), card(later.id, 46)] } });
+    const view = await openApp(`#/talk/${keeper.id}`, { source });
+    const shown = (id: string) => view.getAllByTestId("item-card").find((each) => each.dataset.item === id)!;
+    await waitFor(() => expect(shown(later.id)).toBeTruthy());
+    expect(shown(plain.id).classList.contains("is-attached")).toBe(true);
+    expect(shown(row.id).classList.contains("is-attached")).toBe(false);
+    // After the person's own words it is not a part of the agent's.
+    expect(shown(later.id).classList.contains("is-attached")).toBe(false);
+  });
+
+  test("a to-do's card says in words how many days are left within a week or past, and only its date once it is done", async () => {
+    const { source, row, keeper } = sceneWith((agent, _other, now) => makeTodo({ id: "late-1", title: "열쇠 맡기기", agent, state: "not_started", since: now - 60, due: "2020-12-05", todo: { opened_by: "person", endable: true } }));
+    const done = makeTodo({ ...row, id: "done-1", state: "done", todo: { ...row.todo, answered_by: "person", answer: "" } }), now = row.since + 60;
+    const early = { ...done, id: "done-2", due: localDay(now + 3 * 86_400) };
+    const [soon, far] = [3, 10].map((days) => ({ ...row, id: `in-${days}`, due: localDay(now + days * 86_400) }));
+    source.scene.rows.push(done, early, soon, far);
+    const messages = [row, done, early, soon, far].map(({ id }, at) => ({ id: `card-${id}`, role: "assistant" as const, content: "", text: "", timestamp: now - 40 + at, ref: { kind: "item" as const, id } }));
+    vi.spyOn(source, "agentTalkHistory").mockResolvedValue({ kind: "data", at: now, data: { agent: keeper.id, session_id: `app-${keeper.id}`, messages } });
+    const view = await openApp(`#/talk/${keeper.id}`, { source });
+    const shown = (id: string) => view.getAllByTestId("item-card").find((each) => each.dataset.item === id)!;
+    await waitFor(() => expect(shown(far.id)).toBeTruthy());
+    expect(shown(row.id).textContent).toContain(W.dueOverdue);
+    expect(shown(soon.id).querySelector(".due-date")!.textContent).toBe(W.dueIn(3));
+    for (const { id, due } of [done, early, far]) expect(shown(id).querySelector(".due-date")!.textContent).toBe(dayLabel(due!));
   });
 
   test("the item detail and the card show the record with the run's file", async () => {

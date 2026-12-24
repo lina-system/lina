@@ -116,6 +116,7 @@ fn file_task(title: &str, file: &str, after: &[i32], outward: &[&str]) -> Value 
     });
     if !after.is_empty() {
         task["after"] = json!(after);
+        task["order_only"] = json!(after);
     }
     if !outward.is_empty() {
         task["outward"] = json!(outward);

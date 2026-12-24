@@ -3,7 +3,7 @@ import { gotoSynthetic } from "./helpers";
 
 test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
 
-test("the Home badge leaves the rail icon on axis in either selection state", async ({ page }) => {
+test("the rail's Home icon stays on axis with no badge in either selection state", async ({ page }) => {
   for (const width of [768, 1024, 1440]) {
     await page.setViewportSize({ width, height: width === 1024 ? 768 : 900 });
     for (const look of ["", "&look=rail-b"]) {
@@ -13,21 +13,17 @@ test("the Home badge leaves the rail icon on axis in either selection state", as
         if (!active) await page.getByTestId("nav-feed").click();
         await expect(page.getByTestId(active ? "nav-home" : "nav-feed")).toHaveAttribute("aria-current", "page");
         const geometry = await home.evaluate(el => {
-          const icon = el.querySelector("svg")!, badge = el.querySelector("small")!;
+          const icon = el.querySelector("svg")!;
           const center = (node: Element) => {
             const box = node.getBoundingClientRect();
             return box.left + box.width / 2;
           };
-          const box = el.getBoundingClientRect(), count = badge.getBoundingClientRect();
-          const style = getComputedStyle(badge);
           return {
             aligned: Math.abs(center(icon) - center(el.nextElementSibling!.querySelector("svg")!)) <= 0.5,
-            contained: count.top >= box.top && count.right <= box.right && count.left >= box.left && count.bottom <= box.bottom,
-            sameInk: getComputedStyle(icon).color === style.color,
-            pill: style.backgroundColor !== "rgba(0, 0, 0, 0)" && parseFloat(style.borderRadius) >= count.height / 2,
+            badges: el.querySelectorAll("small").length,
           };
         });
-        expect.soft(geometry, `${width} ${look} active=${active}`).toEqual({ aligned: true, contained: true, sameInk: true, pill: true });
+        expect.soft(geometry, `${width} ${look} active=${active}`).toEqual({ aligned: true, badges: 0 });
       }
     }
   }
