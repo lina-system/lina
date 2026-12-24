@@ -1234,6 +1234,16 @@ describe("service worker & PWA manifest", () => {
     expect(sw.opened).toEqual(want);
   });
 
+  test("a notice shows under its own tag with its words, and a tap hands the open app its item and address", async () => {
+    const sw = worker([{ url: `${SCOPE}#/me`, focused: true }]), navigate = `${SCOPE}#/todos?at=first`;
+    // As the core sends one: a notice has no kind and no card of its own.
+    await sw.push(show({ tag: "notice:n-1", target: "n-1", title: "솔방울", body: "탐색 도구가 실패하기 시작했어요.", navigate: "#/todos?at=first" }));
+    const [note] = sw.shown();
+    expect([note.tag, note.body, note.navigate, note.data]).toEqual(["notice:n-1", `${PUSH_LINE.ask}\n탐색 도구가 실패하기 시작했어요.`, navigate, { kind: "ask", target: "n-1", navigate }]);
+    await sw.click(note);
+    expect(sw.posted).toEqual([{ type: "lina-open", kind: "ask", target: "n-1", hash: "#/todos?at=first", tag: "notice:n-1" }]);
+  });
+
   test("a shown or closed message's count goes on the app icon, zero included, and a message without one leaves it (lina#177)", async () => {
     const sw = worker();
     await sw.push(show({ tag: "todo:T5", badge: 3 }));
