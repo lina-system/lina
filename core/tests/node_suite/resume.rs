@@ -184,7 +184,7 @@ async fn a_private_pair_is_restored_on_an_empty_node_and_mismatches_stop_before_
 async fn evict(
     h: &Harness,
     db: &Client,
-    (node, key): (MachineId, &str),
+    (machine, key): (MachineId, &str),
     run: RunId,
     open: Sender<()>,
 ) {
@@ -199,22 +199,22 @@ async fn evict(
         .unwrap()
         .get(0);
     let mut poll = crate::live::capacity(0);
-    poll["live"]["pressure"] = json!("drain");
     poll["claims"] = json!([{"run": run.0, "claim": claim}]);
-    assert_eq!(
-        crate::live::send(&h.scripted(key), &poll).await,
-        StatusCode::OK
-    );
-    let moved = db
-        .query_one(
-            "SELECT state,requeue_reason,requeue_from FROM goals.runs WHERE run_id=$1",
-            &[&run.0],
-        )
+    poll["live"]["pressure"] = json!("drain");
+    poll["live"]["avail_cpus"] = json!(0);
+    let node = h.scripted(key);
+    let answer = node
+        .client
+        .post(format!("{}/poll", node.base))
+        .bearer_auth(&node.token)
+        .json(&poll)
+        .send()
         .await
         .unwrap();
-    assert_eq!(moved.get::<_, &str>(0), "queued");
-    assert_eq!(moved.get::<_, Option<&str>>(1), Some("pressure"));
-    assert_eq!(moved.get::<_, Option<Uuid>>(2), Some(node.0));
+    let (status, body) = (answer.status(), answer.text().await.unwrap());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let answer: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(answer["stop"], json!([run.0]), "{body}");
     wait("the evicted engine is still there", async || {
         engine_groups(&h.dir("machine")).is_empty().then_some(())
     })
@@ -222,12 +222,15 @@ async fn evict(
     open.send(()).unwrap();
     // A node with a fixed room never takes back a run it lost. Live placement does when no other node fits, so name
     // another former node.
-    db.execute(
-        "UPDATE goals.runs SET not_before=now(),requeue_from=gen_random_uuid() WHERE run_id=$1",
-        &[&run.0],
-    )
-    .await
-    .unwrap();
+    let moved = db
+        .execute(
+            "UPDATE goals.runs SET not_before=now(),requeue_from=gen_random_uuid()
+            WHERE run_id=$1 AND state='queued' AND requeue_reason='pressure' AND requeue_from=$2",
+            &[&run.0, &machine.0],
+        )
+        .await
+        .unwrap();
+    assert_eq!(moved, 1);
 }
 
 async fn queue_code(h: &Harness, brief: &str) -> (TaskId, RunId) {
