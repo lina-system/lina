@@ -95,6 +95,9 @@ pub struct Monitor {
     clock: Clock,
     #[cfg(target_os = "linux")]
     host: linux::Services,
+    /// What a test has the node measure.
+    #[cfg(test)]
+    pub measured: Option<Live>,
 }
 
 impl Monitor {
@@ -112,6 +115,10 @@ impl Monitor {
         facts: &Facts,
         charges: &[Charge],
     ) -> Live {
+        #[cfg(test)]
+        if let Some(live) = &self.measured {
+            return live.clone();
+        }
         let available = volume.available();
         #[cfg(target_os = "linux")]
         let signal = available.and_then(|m| self.host.sample(volume.folder, &mut policy, m));

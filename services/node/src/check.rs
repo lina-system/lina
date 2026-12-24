@@ -339,8 +339,18 @@ async fn observe(
     (reading, failure)
 }
 
+/// Opens `tasks/<task>/work` step by step. What holds the task folder is the node's and may be a link of the operator;
+/// a link in the place of the task folder or of `work` may be a run's, and is not followed.
 fn work_dir(work: &Path) -> Result<OwnedFd, &'static str> {
-    open(work, READ_FLAGS | OFlags::DIRECTORY, Mode::empty())
+    let folders = || {
+        let task = work.parent()?;
+        Some((task.parent()?, task.file_name()?, work.file_name()?))
+    };
+    let (tasks, task, name) = folders().ok_or("the work folder has no task folder")?;
+    let kept = READ_FLAGS.difference(OFlags::NOFOLLOW) | OFlags::DIRECTORY;
+    open(tasks, kept, Mode::empty())
+        .and_then(|tasks| openat(&tasks, task, READ_FLAGS | OFlags::DIRECTORY, Mode::empty()))
+        .and_then(|task| openat(&task, name, READ_FLAGS | OFlags::DIRECTORY, Mode::empty()))
         .map_err(|_| "the work folder could not be opened")
 }
 

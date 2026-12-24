@@ -64,6 +64,9 @@ const LOG_TAIL: u64 = 16 * 1024;
 pub const PUSH_LIMIT: Duration = Duration::from_secs(600);
 const LIMIT_WAIT_SECS: i64 = 3600;
 
+/// How long a node takes no new run after a set-up found a disk full. Provisional.
+const NO_ROOM_PAUSE: Duration = Duration::from_secs(600);
+
 #[derive(Clone, Copy)]
 pub struct Limits {
     pub push_every: Duration,
@@ -133,8 +136,13 @@ pub fn held_command(
                 .ok_or_else(|| io::Error::other("HOME is not set"))?,
         )
     };
-    let mut writable = [env::temp_dir(), PathBuf::from("/tmp")]
+    // A `$TMPDIR` below `/tmp` is on the list with it. A run may have put a link in its place, so it is not resolved.
+    let shared = Path::new("/tmp");
+    let (tmp, real) = (env::temp_dir(), fs::canonicalize(shared)?);
+    let own = (!tmp.starts_with(shared) && !tmp.starts_with(real)).then_some(tmp);
+    let mut writable = [shared.to_path_buf()]
         .into_iter()
+        .chain(own)
         .chain(
             state
                 .iter()
@@ -156,8 +164,10 @@ pub fn held_command(
         }
         writable.push(folder.to_path_buf());
     }
-    writable.extend(allowed.map(allowed_target).transpose()?);
-    confinement_command(binary, &writable, outbound_ports)
+    let mut allowed = allowed.map(allowed_target).transpose()?;
+    let device = allowed.take_if(|path| !path.is_dir() && !path.is_file());
+    writable.extend(allowed);
+    confinement_command(binary, &writable, device.as_deref(), outbound_ports)
 }
 
 /// What an external agent keeps of the node's own environment: where programs are, the language and the time zone. The
@@ -211,11 +221,14 @@ fn outbound_command(binary: &Path, outbound_ports: &[u16]) -> io::Result<Command
 fn confinement_command(
     binary: &Path,
     writable: &[PathBuf],
+    device: Option<&Path>,
     outbound_ports: &[u16],
 ) -> io::Result<Command> {
     // `allow_target` checks the folder it opened, so one swapped for a link since the look at its path is refused too.
+    // It takes no device; only the path the person allowed can be one.
+    let device = device.as_slice();
     if !outbound_ports.is_empty() {
-        let ruleset = lina_core::wire::landlock::ruleset_with_outbound(&[], outbound_ports)?;
+        let ruleset = lina_core::wire::landlock::ruleset_with_outbound(device, outbound_ports)?;
         writable
             .iter()
             .try_for_each(|path| ruleset.allow_target(path))?;
@@ -224,7 +237,7 @@ fn confinement_command(
         unsafe { cmd.pre_exec(move || ruleset.restrict_with_outbound()) };
         return Ok(cmd);
     }
-    let ruleset = lina_core::wire::landlock::ruleset(&[])?.ok_or_else(|| {
+    let ruleset = lina_core::wire::landlock::ruleset(device)?.ok_or_else(|| {
         io::Error::other("this machine has no Landlock to hold a run without its sandbox")
     })?;
     writable
@@ -262,6 +275,7 @@ fn outbound_command(binary: &Path, outbound_ports: &[u16]) -> io::Result<Command
 fn confinement_command(
     binary: &Path,
     writable: &[PathBuf],
+    device: Option<&Path>,
     outbound_ports: &[u16],
 ) -> io::Result<Command> {
     let sandbox = Path::new("/usr/bin/sandbox-exec");
@@ -274,6 +288,8 @@ fn confinement_command(
     let quoted = |p: &str| format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\""));
     let mut kept: Vec<String> = writable
         .iter()
+        .map(PathBuf::as_path)
+        .chain(device)
         .map(|d| format!("(require-not (subpath {}))", quoted(&d.to_string_lossy())))
         .collect();
     for dev in ["/dev/null", "/dev/tty", "/dev/ptmx"] {
@@ -1876,7 +1892,33 @@ async fn watch(
     Some((report, updates))
 }
 
+/// How the core gets back a run whose set-up failed, with `None` for one that took too long. When a disk was full, the
+/// node also takes no run for a while: the core may give the run out again at once, and this node would only clone it
+/// again.
+fn given_back(
+    error: Option<&SetUp>,
+    given: &Given,
+    no_room: &Mutex<Option<std::time::Instant>>,
+) -> Release {
+    let full = matches!(error, Some(SetUp::Io(e)) if e.kind() == io::ErrorKind::StorageFull);
+    if full {
+        let until = std::time::Instant::now() + NO_ROOM_PAUSE;
+        *no_room.lock().unwrap_or_else(PoisonError::into_inner) = Some(until);
+    }
+    match error {
+        Some(SetUp::NotHanded { .. }) => Release::NotHanded,
+        Some(SetUp::Git(_) | SetUp::NotPushed(_)) if given.pinned.is_none() => {
+            Release::CheckoutFailed
+        }
+        // The core takes this answer only for a run it reserved room for.
+        _ if full && given.reservation.is_some() => Release::Disk,
+        _ => Release::Unavailable,
+    }
+}
+
 pub struct Ties<'a> {
+    /// Until when the node takes no run, because a disk was full.
+    pub no_room: &'a Mutex<Option<std::time::Instant>>,
     pub warm: Option<&'a crate::warm::Store>,
     pub accepted: &'a OnceLock<()>,
     pub led: &'a OnceLock<Pid>,
@@ -2025,12 +2067,8 @@ pub async fn drive(
         result=time::timeout(limits.wall,preparation)=>match result {
             Ok(Ok(prepared))=>prepared,
             failure => {
-                let reason = match &failure {
-                    Ok(Err(SetUp::NotHanded { .. })) => Release::NotHanded,
-                    Ok(Err(SetUp::Git(_) | SetUp::NotPushed(_))) if given.pinned.is_none() => Release::CheckoutFailed,
-                    Ok(Err(SetUp::Io(e))) if e.kind() == io::ErrorKind::StorageFull => Release::Disk,
-                    _ => Release::Unavailable,
-                };
+                let error = failure.as_ref().ok().and_then(|made| made.as_ref().err());
+                let reason = given_back(error, &given, ties.no_room);
                 match failure {
                     Ok(Err(e)) => note(&folder.log, format_args!("the set-up failed: {e}")),
                     _ => note(&folder.log, "runtime preparation timed out"),
@@ -3046,6 +3084,71 @@ esac
             }
             assert!(!reached.exists(), "a run wrote outside its task, with a link in the place of: {linked}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_link_in_the_place_of_the_nodes_temporary_folder_lets_a_held_run_write_nowhere_else() {
+        const CHILD: &str = "LINA_TEST_HELD_TMPDIR";
+        if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
+            return;
+        }
+        // The node reads `TMPDIR` from its own environment, so its part runs in a child.
+        if let Some(root) = env::var_os(CHILD).map(PathBuf::from) {
+            let shell = lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == SHELL).unwrap();
+            let work = root.join("work");
+            let mut held = held_command(Path::new("/bin/sh"), shell, Mode::Confined, &[&work], None, &[]).unwrap();
+            held.args(["-c", ": > \"$1\"; : > \"$2\"", "sh"]).args([work.join("own"), root.join("other/reached")]);
+            held.status().await.unwrap();
+            return;
+        }
+        let root = TempDir::outside_tmp("tmpdir");
+        let tmp = Path::new("/tmp").join(format!("lina-node-tmpdir-{}", Uuid::new_v4()));
+        for dir in ["work", "other"] {
+            fs::create_dir(root.path().join(dir)).unwrap();
+        }
+        std::os::unix::fs::symlink(root.path().join("other"), &tmp).unwrap();
+        let name = "drive::tests::a_link_in_the_place_of_the_nodes_temporary_folder_lets_a_held_run_write_nowhere_else";
+        let child = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env(CHILD, root.path())
+            .env("TMPDIR", &tmp)
+            .output();
+        fs::remove_file(&tmp).unwrap();
+        let child = child.unwrap();
+        assert!(child.status.success(), "set-up: {}", String::from_utf8_lossy(&child.stdout));
+        assert!(root.path().join("work/own").exists(), "set-up: the run cannot write its own folder");
+        assert!(!root.path().join("other/reached").exists(), "a run wrote where the link leads");
+    }
+
+    #[test]
+    fn a_run_whose_disk_was_full_goes_back_in_a_way_the_core_takes_and_the_node_waits() {
+        let mut given: Given = serde_json::from_value(json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(),
+        }))
+        .unwrap();
+        let no_room = Mutex::new(None);
+        let other = SetUp::Io(io::ErrorKind::PermissionDenied.into());
+        assert!(matches!(given_back(Some(&other), &given, &no_room), Release::Unavailable));
+        assert!(no_room.lock().unwrap().is_none(), "the node waits though no disk was full");
+        let full = SetUp::Io(io::ErrorKind::StorageFull.into());
+        assert!(matches!(given_back(Some(&full), &given, &no_room), Release::Unavailable), "the core ignores this answer");
+        assert!(no_room.lock().unwrap().take().is_some_and(|until| until > std::time::Instant::now()), "the node takes the run again at once");
+        given.reservation = Some(serde_json::from_value(json!({"memory_mib": 1, "parallelism": 1.0, "limit_mib": 1, "disk_mib": 1})).unwrap());
+        assert!(matches!(given_back(Some(&full), &given, &no_room), Release::Disk));
+        assert!(no_room.lock().unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_device_the_person_allowed_can_be_written() {
+        if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
+            return;
+        }
+        let shell = lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == SHELL).unwrap();
+        let device = Path::new("/dev/zero");
+        let mut held = held_command(Path::new("/bin/sh"), shell, Mode::Confined, &[], Some(device), &[])
+            .expect("the device is refused");
+        held.args(["-c", "echo x > /dev/zero"]);
+        assert!(held.status().await.unwrap().success());
     }
 
     #[tokio::test]

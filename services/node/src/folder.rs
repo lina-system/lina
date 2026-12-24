@@ -251,14 +251,19 @@ impl Dir {
         Ok(at::renameat(&self.0, from, &self.0, to)?)
     }
 
-    /// Copies all this folder holds into `to`: folders, regular files with their mode, and links as links.
+    /// Copies all this folder holds into `to`: folders, regular files with their mode and time, and links as links. The
+    /// index of a checkout must keep its time (see `seal::copy_index`), and a rename keeps the time of every file too.
     pub fn copy_into(&self, to: &Self) -> io::Result<()> {
         for name in self.names()? {
             if let Some(folder) = self.folder(&name)? {
                 folder.copy_into(&to.sub(&name)?)?;
             } else if let Some(mut file) = self.regular(&name)? {
-                let mode = Mode::from_raw_mode(file.metadata()?.mode() & 0o777);
-                to.put(&name, mode, |to| io::copy(&mut file, to).map(drop))?;
+                let meta = file.metadata()?;
+                let mode = Mode::from_raw_mode(meta.mode() & 0o777);
+                to.put(&name, mode, |to| {
+                    io::copy(&mut file, to)?;
+                    to.set_modified(meta.modified()?)
+                })?;
             } else {
                 let target = at::readlinkat(&self.0, &name, Vec::new())?;
                 to.symlink(Path::new(OsStr::from_bytes(target.as_bytes())), &name)?;
@@ -273,6 +278,11 @@ impl Dir {
             return Err(io::Error::other("expected a regular workspace file"));
         }
         at::unlinkat(&self.0, name, AtFlags::empty()).map_err(Into::into)
+    }
+
+    /// Removes a file or a link, never what a link leads to, and no folder.
+    pub fn unlink(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
+        Ok(at::unlinkat(&self.0, name.as_ref(), AtFlags::empty())?)
     }
 
     pub fn remove_empty_dir(&self, name: &OsStr) -> io::Result<()> {
@@ -613,8 +623,13 @@ impl Folder {
         gate.lock()?;
         let _gate = disk::UnlockOnDrop(gate);
         let root = folder.join("tasks").join(task.to_string());
-        // A run on the host may write all of `tasks`, so a link can lie here. It is not followed.
-        Dir::open(&folder.join("tasks"), "")?.sub(task.to_string())?;
+        // A run on the host may write all of `tasks`, so a link can lie here. It goes, and what it leads to stays.
+        let tasks = Dir::open(&folder.join("tasks"), "")?;
+        let replaced = root.is_symlink();
+        if replaced {
+            tasks.unlink(task.to_string())?;
+        }
+        tasks.sub(task.to_string())?;
         let log = OpenOptions::new()
             .create(true)
             .append(true)
@@ -624,6 +639,12 @@ impl Folder {
         // A prior drive may need the disk gate for fetch before releasing its log.
         if !crate::try_lock(&lock)? {
             return Ok(Err(lock));
+        }
+        if replaced {
+            note(
+                &log,
+                "the task folder was a link; the link is removed and the run starts in a new folder",
+            );
         }
         Ok(Ok(Self {
             node: folder.to_owned(),
@@ -644,9 +665,11 @@ impl Folder {
 
     pub async fn checkout(&self, given: &Given) -> Result<(bool, Option<Checkout>), SetUp> {
         if self.work.is_symlink() {
-            return Err(
-                io::Error::other("the work folder is a link; the run does not start").into(),
+            note(
+                &self.log,
+                "the work folder was a link; the link is removed and the run starts in a new folder",
             );
+            Dir::open(&self.root, "")?.unlink("work")?;
         }
         let mut continued = self.work.exists();
         let checkout = match &given.repo {
@@ -1447,8 +1470,41 @@ exec "$REAL_GIT" "$@"
         }
     }
 
+    #[test]
+    fn the_look_at_what_git_tracks_keeps_the_time_of_the_index() {
+        const ROOT: &str = "LINA_TEST_TRACKS";
+        // The node finds git on its own PATH, so its part runs in a child whose `git` keeps the index it is given.
+        if let Some(root) = std::env::var_os(ROOT).map(PathBuf::from) {
+            let log = File::create(root.join("log")).unwrap();
+            write_after(&root.join("work"), &[after_file(1, "notes.md")], Some(&root.join("node")), &log).unwrap();
+            return;
+        }
+        let temp = TempDir::new("tracks-time");
+        let (root, bin) = (temp.path(), temp.path().join("bin"));
+        let work = root.join("work");
+        write(&work.join("a.md"), "one\n");
+        git_init(&work);
+        git_at(&work, &["add", "a.md"]);
+        git_at(&work, &["commit", "-qm", "one"]);
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        File::options().write(true).open(work.join(".git/index")).unwrap().set_modified(then).unwrap();
+        fs::create_dir(&bin).unwrap();
+        script(&bin, "git", "#!/bin/sh\n[ ! -f .git/index ] || cp -p .git/index \"$LINA_TEST_TRACKS/seen\"\nPATH=$REAL_PATH exec git \"$@\"\n");
+        let path = std::env::var_os("PATH").unwrap();
+        let node = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "folder::tests::the_look_at_what_git_tracks_keeps_the_time_of_the_index"])
+            .env(ROOT, root)
+            .env("PATH", std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).unwrap())
+            .env("REAL_PATH", &path)
+            .output()
+            .unwrap();
+        assert!(node.status.success(), "set-up: {}", String::from_utf8_lossy(&node.stdout));
+        let seen = fs::metadata(root.join("seen")).expect("set-up: git was given no index").modified().unwrap();
+        assert_eq!(seen, then, "git was given an index with a new time");
+    }
+
     #[tokio::test]
-    async fn a_run_does_not_start_in_a_work_folder_that_is_a_link() {
+    async fn a_run_starts_in_a_new_folder_when_its_work_folder_is_a_link() {
         let temp = TempDir::new("work-link");
         let given: Given = serde_json::from_value(serde_json::json!({
             "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(),
@@ -1461,7 +1517,9 @@ exec "$REAL_GIT" "$@"
         let other = temp.path().join("other");
         fs::create_dir(&other).unwrap();
         symlink(&other, &folder.work).unwrap();
-        assert!(folder.checkout(&given).await.is_err(), "the run starts where the link leads");
+        assert!(!folder.checkout(&given).await.unwrap().0, "the run goes on where the link leads");
+        assert!(!folder.work.is_symlink() && folder.work.is_dir());
+        assert!(other.is_dir(), "what the link leads to is gone");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1505,13 +1563,14 @@ exec "$REAL_GIT" "$@"
     }
 
     #[test]
-    fn a_task_folder_that_is_a_link_is_not_opened() {
+    fn a_task_folder_that_is_a_link_gives_way_to_a_new_one() {
         let temp = TempDir::new("task-link");
         let (node, other, task) = (temp.path().join("node"), temp.path().join("other"), Uuid::new_v4());
         fs::create_dir_all(node.join("tasks")).unwrap();
         fs::create_dir(&other).unwrap();
         symlink(&other, node.join("tasks").join(task.to_string())).unwrap();
-        assert!(Folder::open(&node, task).is_err(), "the task folder is the one the link leads to");
+        let folder = Folder::open(&node, task).unwrap();
+        assert!(!folder.root.is_symlink(), "the task folder is the one the link leads to");
         assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
     }
 
