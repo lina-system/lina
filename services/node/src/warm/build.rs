@@ -1,4 +1,4 @@
-use super::*;
+use super::{stamp::Sources, *};
 use crate::folder::command;
 use crate::{
     Core,
@@ -64,30 +64,45 @@ impl Store {
             }
             let source = Seal::of(&self.node, &job.source)?;
             let copy = Seal::at(dir.join("source.partial"))?;
-            let clone = command(&copy)
-                .args(["clone", "--local", "--no-hardlinks", "--no-checkout", "--"])
+            // A worker could write the objects and refs there. A transfer names each object by what it holds, so a changed
+            // one is missing and the build fails. Only the base commit and the tags are taken: a build script would take
+            // the worker's branches for origin's. Version 2 lets a commit be asked for by its name.
+            let commit = job.base.commit.as_str();
+            let format = if commit.len() == 64 { "sha256" } else { "sha1" };
+            let mut init = command(&copy);
+            init.args(["init", "-q", &format!("--object-format={format}")]);
+            let mut fetch = command(&copy);
+            fetch
+                .args([
+                    "-c",
+                    "protocol.version=2",
+                    "fetch",
+                    "--no-tags",
+                    "--no-write-fetch-head",
+                    "--",
+                ])
                 .arg(fs::canonicalize(source.dir())?)
-                .arg(".")
-                .kill_on_drop(true)
-                .output()
-                .await?;
-            if !clone.status.success() {
-                return Err(io::Error::other("local clone failed"));
+                .args([commit, "+refs/tags/*:refs/tags/*"]);
+            // A build script that names its commit watches the branch's ref, or the folder of refs while the branch is
+            // packed. That folder also exists in a task's checkout and changes with its commits. A detached HEAD would
+            // leave only HEAD watched, which a commit on the task's branch does not write.
+            let mut checkout = command(&copy);
+            // A tag can have the commit's name, and the new branch would then start at the tag. `^0` fits no ref's name.
+            checkout.args(["checkout", "-B", "lina-warm", &format!("{commit}^0")]);
+            let mut pack = command(&copy);
+            pack.args(["pack-refs", "--all"]);
+            // The fetch must succeed: with a file missing, the checkout alone leaves it out and still reports success.
+            for mut git in [init, fetch, checkout, pack] {
+                let out = git.kill_on_drop(true).output().await?;
+                if !out.status.success() {
+                    return Err(io::Error::other("base checkout failed"));
+                }
             }
-            let commit = &job.base.commit;
-            // `^0` names the commit itself and nothing else.
-            let checkout = command(&copy)
-                .args(["checkout", "--detach", &format!("{commit}^0")])
-                .kill_on_drop(true)
-                .output()
-                .await?;
-            if !checkout.status.success() {
-                return Err(io::Error::other("base checkout failed"));
-            }
-            if seal::sha(&copy.git_dir(), "HEAD").as_ref() != Some(commit) {
+            // Git only warns when it takes a ref for the commit.
+            if seal::sha(&copy.git_dir(), "HEAD").as_deref() != Some(commit) {
                 return Err(io::Error::other("the checkout is not at the base commit"));
             }
-            // A checkout leaves out a file whose object is missing and still succeeds.
+            // A checkout leaves out a file it could not write and still succeeds.
             let missing = command(&copy)
                 .args(["ls-files", "--deleted"])
                 .kill_on_drop(true)
@@ -99,10 +114,24 @@ impl Store {
             if !missing.stdout.is_empty() {
                 return Err(io::Error::other("a file of the base commit is missing"));
             }
-            let blob = command(&copy)
-                .args(["show", "HEAD:.lina/warm.json"])
+            let dated = copy.dir().to_owned();
+            let sources = tokio::task::spawn_blocking(move || Sources::record(&dated))
+                .await
+                .map_err(io::Error::other)??;
+            // The new times must not read as changes to a build script that asks Git.
+            let refreshed = command(&copy)
+                .args(["update-index", "-q", "--refresh"])
+                .kill_on_drop(true)
                 .output()
                 .await?;
+            if !refreshed.status.success() {
+                eprintln!("lina-node: warm build: the Git index was not refreshed");
+            }
+            let blob = command(&copy)
+                .args(["show", &format!("{commit}:.lina/warm.json")])
+                .output()
+                .await?;
+            // The recipe can write there, so git runs no more from here on. The move keeps the times and the index.
             copy.hand_over(&work)?;
             let recipe = Recipe::parse(&blob.stdout)?;
             let key = hash(&serde_json::to_vec(&(
@@ -125,7 +154,7 @@ impl Store {
             .await?;
             let mut mounts = vec![
                 SlotMount {
-                    source: work,
+                    source: work.clone(),
                     target: WORK.into(),
                     readonly: false,
                 },
@@ -185,9 +214,12 @@ impl Store {
                 }
             }
             let store = self.clone();
-            tokio::task::spawn_blocking(move || store.publish(&output, &job, &cfg.image, &key))
-                .await
-                .map_err(io::Error::other)?
+            tokio::task::spawn_blocking(move || {
+                sources.save(&work, &output)?;
+                store.publish(&output, &job, &cfg.image, &key)
+            })
+            .await
+            .map_err(io::Error::other)?
         })
         .await
         .map_err(io::Error::other)

@@ -23,6 +23,8 @@ pub enum Failure {
     SessionFiles,
     Snapshot,
     Confirmation,
+    /// No clone could be made to restore into. The saved revision is still good.
+    Repository,
 }
 impl Failure {
     pub fn cause(self) -> &'static str {
@@ -35,6 +37,7 @@ impl Failure {
             Self::SessionFiles => "resume: missing or inconsistent session files",
             Self::Snapshot => "resume: could not save a safe workspace and journal",
             Self::Confirmation => "resume: restoration not confirmed",
+            Self::Repository => "resume: could not clone the repository",
         }
     }
 }
