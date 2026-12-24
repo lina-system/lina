@@ -769,9 +769,12 @@ async fn a_stopped_turn_that_then_fails_gives_no_yes_back() {
         )
         .await
         .unwrap();
-    talking.await.unwrap();
+    // The end of the turn is stored under the lock that the goals hold.
+    kept.blocked(&["advisory"]).await;
     marks.batch_execute("ROLLBACK").await.unwrap();
     goals.batch_execute("ROLLBACK").await.unwrap();
+    talking.await.unwrap();
+    assert_eq!(c.turns().await.last().unwrap().1, "failed");
     assert_eq!(kept.ran(APPROVED), 0);
     assert_eq!(unused(&kept).await, 0, "a stop ends the yes");
 }
