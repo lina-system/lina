@@ -14,7 +14,7 @@ use rustix::fs::Mode;
 
 use super::engine;
 use crate::disk;
-use crate::folder::{Checkout, Dir, Folder, SetUp, note};
+use crate::folder::{Checkout, Dir, Folder, SetUp, holder, note};
 use crate::protocol::{Core, Given, Held};
 use crate::secrets::Search;
 
@@ -387,16 +387,22 @@ pub(super) async fn take_over(
     given: &mut Given,
     mut workspace: (bool, Option<Checkout>),
 ) -> Result<(bool, Option<Checkout>), SetUp> {
+    let root = Dir::open(&folder.root, "")?;
     let dir = folder.root.join(given.run.to_string());
-    // The claim that last opened the run's session on this node.
-    let holder = folder.root.join(format!("{}.generation", given.run));
+    let holder = holder(given.run);
     let saved = given.checkpoint.as_ref().and_then(|c| c.restore.as_ref());
     let evicted = match saved {
-        Some(save) => disk::present(fs::read_to_string(&holder))?
-            .is_some_and(|generation| generation != save.pair.generation.to_string()),
+        Some(save) => match disk::present(root.open_file(&holder))? {
+            Some(file) => {
+                let mut generation = String::new();
+                file.take(32).read_to_string(&mut generation)?;
+                generation != save.pair.generation.to_string()
+            }
+            None => false,
+        },
         None => true,
     };
-    if evicted && dir.exists() {
+    if evicted && dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         let head = saved.map(|save| save.pair.workspace_head.clone());
         if dir.join("session.jsonl").exists() {
             let held = Held {
@@ -428,7 +434,7 @@ pub(super) async fn take_over(
         }
     }
     // Before anything is restored, so the next claim also moves a half-restored folder aside.
-    fs::write(holder, given.claim_generation.to_string())?;
+    root.write(holder, given.claim_generation.to_string().as_bytes())?;
     Ok(workspace)
 }
 

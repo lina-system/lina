@@ -473,6 +473,11 @@ pub enum Location {
     Warm,
 }
 
+/// The file in the task folder that names the claim which last opened the run's engine session there.
+pub(crate) fn holder(run: Uuid) -> String {
+    format!("{run}.generation")
+}
+
 impl Folder {
     /// Opens the task folder under the disk gate so any concurrent sweep sees it running.
     pub fn open(folder: &Path, task: Uuid) -> io::Result<Self> {
@@ -574,9 +579,10 @@ impl Folder {
                         .as_deref()
                         .ok_or_else(|| SetUp::Git("missing pinned checkout".into()))?;
                     let head = self.revision().await?;
-                    // An evicted claim of the run may have committed here past the recorded revision (lina#2092).
-                    // A resume still compares the head with its saved revision before the engine starts.
-                    if !continued && head != given.workspace_head.as_deref().unwrap_or(base) {
+                    // A session of this run was opened here, so an evicted claim may have committed past the recorded
+                    // revision (lina#2092). `resume` moves that work aside or compares it before the engine starts.
+                    let opened = self.root.join(holder(given.run)).symlink_metadata().is_ok();
+                    if !opened && head != given.workspace_head.as_deref().unwrap_or(base) {
                         return Err(SetUp::Git("different checkout".into()));
                     }
                     if head != base {

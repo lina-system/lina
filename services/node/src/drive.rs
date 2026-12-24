@@ -2532,6 +2532,12 @@ esac
         );
         given.workspace_head = Some(git(&["rev-parse", "HEAD"]));
         assert!(resumed.checkout(&given).await.is_err());
+        // Only a folder where this very run opened its session may be past the recorded head.
+        let opened = |run| fs::write(resumed.root.join(crate::folder::holder(run)), "1").unwrap();
+        opened(Uuid::new_v4());
+        assert!(resumed.checkout(&given).await.is_err());
+        opened(given.run);
+        resumed.checkout(&given).await.unwrap();
         let mut next = config();
         pin_image(&mut next, None).await.unwrap();
         assert_eq!(next.image, b);

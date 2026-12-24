@@ -185,7 +185,7 @@ async fn evict(
     h: &Harness,
     db: &Client,
     (machine, key): (MachineId, &str),
-    run: RunId,
+    (task, run): (TaskId, RunId),
     open: Sender<()>,
 ) {
     // Pressure moves only a run with a reservation, which a node with a fixed room never gets.
@@ -215,11 +215,20 @@ async fn evict(
     assert_eq!(status, StatusCode::OK, "{body}");
     let answer: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(answer["stop"], json!([run.0]), "{body}");
-    wait("the evicted engine is still there", async || {
-        engine_groups(&h.dir("machine")).is_empty().then_some(())
+    let dir = h.task_dir("machine", task);
+    // The node holds the log's lock until it is done with the claim.
+    wait("the node still works on the evicted claim", async || {
+        let log = fs::File::open(dir.join("log.txt")).unwrap();
+        (engine_groups(&h.dir("machine")).is_empty() && log.try_lock().is_ok()).then_some(())
     })
     .await;
     open.send(()).unwrap();
+    // As if the node had stopped after the core kept the last usage report and before the journal said so.
+    let journal = dir.join(run.0.to_string()).join("session.jsonl");
+    let text = fs::read_to_string(&journal).unwrap();
+    let (before, last) = text.rsplit_once("{\"recorded\"").unwrap();
+    let after = last.split_once('\n').unwrap().1;
+    fs::write(&journal, format!("{before}{after}")).unwrap();
     // A node with a fixed room never takes back a run it lost. Live placement does when no other node fits, so name
     // another former node.
     let moved = db
@@ -256,6 +265,30 @@ fn committed(id: &str, step: &str) -> Step {
     )
 }
 
+/// Writes the report and commits it: a code run ends in a clean folder.
+fn reported() -> Step {
+    command(
+        "report",
+        &format!(
+            "{WRITE_REPORT}; git add report.md; git -c user.name=Worker -c user.email=worker@example.invalid commit -qm report"
+        ),
+    )
+}
+
+/// The rows of the run's model requests, once the core has settled the one the eviction broke off.
+async fn settled_calls(db: &Client, run: RunId) -> usize {
+    wait("a request of the ended run has no row", async || {
+        db.query_opt(
+            "SELECT 1 FROM goals.runs WHERE run_id=$1 AND requests='{}'",
+            &[&run.0],
+        )
+        .await
+        .unwrap()
+    })
+    .await;
+    calls_of(db, run).await.len()
+}
+
 /// The core has every usage report of the journal, the ones its own claim could no longer send included.
 fn acknowledged(journal: &str) {
     let ids = |kind: &str| -> Vec<Value> {
@@ -281,25 +314,40 @@ async fn ended_after_eviction(
     run: RunId,
     generation: i64,
 ) -> PathBuf {
-    let row = wait("the reclaimed run never ended", async || {
-        db.query_opt(
-            "SELECT state,cause,attempt,claim_generation FROM goals.runs
-            WHERE run_id=$1 AND state NOT IN ('queued','running','checking')",
-            &[&run.0],
-        )
-        .await
-        .unwrap()
-    })
-    .await;
-    let (state, cause): (String, Option<String>) = (row.get(0), row.get(1));
-    let log = fs::read_to_string(h.task_dir("machine", task).join("log.txt")).unwrap();
-    assert_eq!(state, "unverified", "{cause:?}\n{log}");
-    assert!(
-        cause.as_deref().unwrap().contains("needs review"),
-        "{cause:?}\n{log}"
-    );
-    assert_eq!(row.get::<_, i32>(2), 1);
-    assert_eq!(row.get::<_, i64>(3), generation);
+    let deadline = Instant::now() + WAIT;
+    let (row, log) = loop {
+        let row: Value = db
+            .query_one(
+                "SELECT to_jsonb(r) FROM (SELECT state,cause,attempt,claim_generation,requeue_reason,requeue_count,
+                not_before FROM goals.runs WHERE run_id=$1) r",
+                &[&run.0],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let log = fs::read_to_string(h.task_dir("machine", task).join("log.txt")).unwrap();
+        if !["queued", "running", "checking"].contains(&row["state"].as_str().unwrap()) {
+            break (row, log);
+        }
+        let refused = log.matches("the set-up failed").count();
+        assert!(
+            refused < 2 && Instant::now() < deadline,
+            "the reclaimed run does not end: {row}\n{log}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    let work = h.task_dir("machine", task).join("work");
+    let left = Command::new("git")
+        .args(["status", "--porcelain", "--ignored"])
+        .current_dir(work)
+        .output()
+        .unwrap();
+    let log = format!("{log}\n{}", String::from_utf8_lossy(&left.stdout));
+    assert_eq!(row["state"], "unverified", "{row}\n{log}");
+    let cause = row["cause"].as_str().unwrap();
+    assert!(cause.contains("needs review"), "{row}\n{log}");
+    assert_eq!(row["attempt"], 1);
+    assert_eq!(row["claim_generation"], generation);
     h.task_dir("machine", task)
         .join(format!("{}.before-{generation}", run.0))
 }
@@ -320,7 +368,7 @@ async fn starts_again(name: &str, container: bool) {
         command("one", "echo one-output; printf 1 >> items"),
         broken_off,
         committed("two", "2"),
-        command("report", WRITE_REPORT),
+        reported(),
         at_once(Reply::Stream(vec!["Done.".into()], Some(usage(180, 3)))),
     ];
     let (h, _gate) = start(name, steps).await;
@@ -345,7 +393,7 @@ async fn starts_again(name: &str, container: bool) {
         (asks(&h).len() == 2).then_some(())
     })
     .await;
-    evict(&h, &db, (node, &key), run, open).await;
+    evict(&h, &db, (node, &key), (task, run), open).await;
 
     let left = ended_after_eviction(&h, &db, task, run, 2).await;
     let requests = asks(&h);
@@ -361,7 +409,7 @@ async fn starts_again(name: &str, container: bool) {
     assert!(old.contains("one-output") && !old.contains("two-output"));
     assert!(new.contains("two-output") && !new.contains("one-output"));
     acknowledged(&old);
-    assert_eq!(calls_of(&db, run).await.len(), 5);
+    assert_eq!(settled_calls(&db, run).await, 5);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -373,7 +421,7 @@ async fn a_resumed_run_evicted_on_the_same_node_goes_back_to_its_saved_revision(
         committed("two", "2"),
         broken_off,
         committed("three", "3"),
-        command("report", WRITE_REPORT),
+        reported(),
         at_once(Reply::Stream(vec!["Done.".into()], Some(usage(180, 3)))),
     ];
     let (h, _gate) = start("evicted_saved", steps).await;
@@ -392,7 +440,7 @@ async fn a_resumed_run_evicted_on_the_same_node_goes_back_to_its_saved_revision(
         (asks(&h).len() == 4).then_some(())
     })
     .await;
-    evict(&h, &db, (node, &key), run, open).await;
+    evict(&h, &db, (node, &key), (task, run), open).await;
 
     let left = ended_after_eviction(&h, &db, task, run, 3).await;
     let requests = asks(&h);
@@ -418,7 +466,7 @@ async fn a_resumed_run_evicted_on_the_same_node_goes_back_to_its_saved_revision(
         .unwrap()
         .get(0);
     assert_eq!(saved, "committed");
-    assert_eq!(calls_of(&db, run).await.len(), 7);
+    assert_eq!(settled_calls(&db, run).await, 7);
 }
 
 #[cfg(target_os = "linux")]
