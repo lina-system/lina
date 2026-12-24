@@ -2,7 +2,6 @@
 //! JSON-escaped values), and chunked leak scanning.
 
 use std::ffi::OsStr;
-use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -19,29 +18,24 @@ const CHUNK: usize = 1024 * 1024;
 /// Minimum line length for individual lines of a multi-line secret to be masked on their own.
 const LINE_MIN: usize = 8;
 
+/// Clears what older nodes left in the tasks' secrets folders. A run can write its task's folder, so no link is followed
+/// there, and a folder that cannot be cleared is named in the node's output and tried again at the next start.
 pub fn clear(folder: &Path) -> io::Result<()> {
-    let tasks = match fs::read_dir(folder.join("tasks")) {
+    let tasks = match Dir::open(&folder.join("tasks"), "") {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        t => t?,
+        tasks => tasks?,
     };
-    for task in tasks {
-        remove(&task?.path().join(SECRETS))?;
+    for name in tasks.names()? {
+        let cleared = tasks
+            .folder(&name)
+            .and_then(|task| task.map_or(Ok(()), |task| task.remove(SECRETS)));
+        if let Err(error) = cleared {
+            eprintln!(
+                "lina-node: the secrets an earlier run of task {name:?} left could not be removed: {error}"
+            );
+        }
     }
     Ok(())
-}
-
-pub fn remove(dir: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(dir) {
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(())
-        }
-        other => other,
-    }
 }
 
 /// Hands each value in its variable. No value is written to a file: [`crate::drive`] ends a run that asks for one
@@ -204,6 +198,7 @@ pub async fn snapshot<'a>(
 #[cfg(test)]
 #[rustfmt::skip]
 mod tests {
+    use std::fs;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     use super::*;
