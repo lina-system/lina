@@ -490,7 +490,9 @@ impl Tools {
             turn,
             held_outputs: None,
         });
-        tools.run(name, arguments, "call").await
+        tools
+            .run(name, arguments, "call", Allowed::unrecorded())
+            .await
     }
 
     #[cfg(feature = "test-tools")]

@@ -480,8 +480,8 @@ pub(crate) async fn forgotten_messages(
 
 /// Locks the messages `uids` in ascending id order, the order of [`lock_context_messages`]. `FOR UPDATE`, because
 /// [`forget`] rewrites the row and would otherwise upgrade a shared lock. Gives the first one of another agent instead and
-/// locks none, because [`forget`] would refuse it. One that is missing or of another holder is left to [`forget`], which
-/// answers for it.
+/// locks none, because [`forget`] would refuse it. [`forget`] answers for a missing one, and for a locked one of another
+/// holder.
 pub(crate) async fn lock_to_forget(
     tx: &Transaction<'_>,
     uids: &[&str],
