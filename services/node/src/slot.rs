@@ -798,13 +798,16 @@ pub struct OciRuntimes {
     pub in_use: Vec<Runtime>,
     /// Other installed runtimes, asked only about ledger entries that name no runtime.
     pub other: Vec<Runtime>,
+    /// Set in host mode, where a run may never have used a runtime: a sweep then runs only those the
+    /// node's records can mean. Even a listing makes Podman create its storage in the home of the node's user.
+    pub records_decide: bool,
 }
 
 impl OciRuntimes {
     pub fn only(runtime: &Runtime) -> Self {
         Self {
             in_use: vec![runtime.clone()],
-            other: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -817,6 +820,7 @@ impl OciRuntimes {
             return Self {
                 in_use: installed.map(|(runtime, _)| runtime).collect(),
                 other: Vec::new(),
+                records_decide: true,
             };
         };
         let configured = container.resolve_runtime().ok();
@@ -826,6 +830,7 @@ impl OciRuntimes {
                 .map(|(runtime, _)| runtime)
                 .collect(),
             in_use: configured.into_iter().collect(),
+            records_decide: false,
         }
     }
 }
@@ -859,7 +864,9 @@ where
     let mut objects: BTreeMap<ObjectKey, (Uuid, i64, i64, u64)> = BTreeMap::new();
     // Entries from before the ledger named the runtime.
     let mut unplaced: Vec<LedgerEntry> = Vec::new();
-    let mut asked = runtimes.in_use.clone();
+    let mut named: Vec<Runtime> = Vec::new();
+    // Whether the records can mean a runtime they do not name.
+    let mut any_runtime = !runtimes.records_decide;
     // Value is (run_id, claim_generation, expires, runtime of a warm layer).
     let mut temp_dirs: BTreeMap<PathBuf, (Uuid, i64, i64, Option<PathBuf>)> = BTreeMap::new();
     let mut live_ids: HashSet<(ObjectKind, String)> = HashSet::new();
@@ -869,6 +876,20 @@ where
     match ledger.read_all() {
         Ok(entries) => {
             for entry in entries {
+                // A live run's entry counts too: the listing shows who owns a name now.
+                if matches!(
+                    entry.kind,
+                    ObjectKind::Container
+                        | ObjectKind::Volume
+                        | ObjectKind::Network
+                        | ObjectKind::Image
+                ) {
+                    match entry.runtime.as_ref().map(Runtime::new) {
+                        Some(runtime) if !named.contains(&runtime) => named.push(runtime),
+                        Some(_) => {}
+                        None => any_runtime = true,
+                    }
+                }
                 if !should_reclaim_assignment(
                     entry.owner.run,
                     entry.owner.claim_generation,
@@ -888,10 +909,6 @@ where
                             unplaced.push(entry);
                             continue;
                         };
-                        let runtime = Runtime::new(&binary);
-                        if !asked.contains(&runtime) {
-                            asked.push(runtime);
-                        }
                         objects.insert(
                             (entry.kind, binary, entry.id),
                             (
@@ -929,7 +946,38 @@ where
             }
         }
         Err(err) => {
+            any_runtime = true;
             report.errors.push(format!("ledger read failed: {err}"));
+        }
+    }
+    let used = ledger.used_runtimes().unwrap_or_else(|err| {
+        any_runtime = true;
+        report
+            .errors
+            .push(format!("used runtimes read failed: {err}"));
+        Vec::new()
+    });
+    let mut asked = runtimes.in_use.clone();
+    if !any_runtime {
+        asked.retain(|rt| {
+            rt.binary
+                .file_name()
+                .is_some_and(|name| used.iter().any(|u| name == u.as_str()))
+        });
+    }
+    for runtime in named {
+        if !asked.contains(&runtime) {
+            asked.push(runtime);
+        }
+    }
+    if runtimes.records_decide {
+        // An older node kept no names, and once its entries are gone only this leads to what is left.
+        for runtime in &asked {
+            if let Err(err) = ledger.remember_runtime(&runtime.binary) {
+                report
+                    .errors
+                    .push(format!("used runtimes write failed: {err}"));
+            }
         }
     }
 
