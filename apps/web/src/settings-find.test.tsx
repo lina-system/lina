@@ -642,7 +642,7 @@ describe("change lines as the core records them, one per field and without an em
 
   test("a device whose name starts with another one's name and a dot keeps its own lines", () => {
     const after = mergePatch(start, { devices: { nodes: { "새": { host: "node-a" }, "새.노드": { host: "node-b", cap: 3 } } } }), lines = recorded(start, after);
-    for (const words of [labels(changedValues(lines, after)), labels(undoValues(lines, after))]) expect(words.filter((label) => label.includes("새.노드"))).toHaveLength(2);
+    expect([labels(changedValues(lines, after)), labels(undoValues(lines, after))]).toEqual([[W.added("새"), W.added("새.노드")], [W.remove("새"), W.remove("새.노드")]]);
   });
 
   test.each([
@@ -652,6 +652,30 @@ describe("change lines as the core records them, one per field and without an em
     const after = mergePatch(start, patch), lines = recorded(start, after);
     expect(labels(changedValues(lines, after))).toEqual([W.added(name), W.added(name)]);
     expect(labels(undoValues(lines, after))).toEqual([W.remove(name), W.remove(name)]);
+  });
+
+  const dotted = (...names: string[]) => ({ devices: { nodes: Object.fromEntries(names.map((name) => [name, { host: "node-c", cap: 2, last: { at: "zz" } }])) } });
+  test.each([
+    ["a device beside its shorter namesake", mergePatch(dotted("mini.2"), { devices: { nodes: { mini: { host: "node-a" } } } }), { devices: { nodes: { "mini.2": null } } }, ["mini.2"]],
+    ["two devices with one beginning", dotted("a.b.c", "a.b.d"), { devices: { nodes: { "a.b.c": null, "a.b.d": null } } }, ["a.b.c", "a.b.d"]],
+    ["a tool", { worker: { runners: { night: { type: "night" }, "night.2": { type: "zz", argv: ["zz"] } } } }, { worker: { runners: { "night.2": null } } }, ["night.2"]],
+    ["an alias", { worker: { models: { aliases: { quick: { provider: "zz", id: "zz" }, "quick.2": { provider: "zz", id: "zz" } } } } }, { worker: { models: { aliases: { "quick.2": null } } } }, [W.alias("quick.2")]],
+  ])("%s with a dot in its name is removed and added by its whole name", (_, has, gone, names) => {
+    const before = mergePatch(start, has), after = mergePatch(before, gone), lines = recorded(before, after);
+    expect(labels(changedValues(lines, after))).toEqual(names.map((name) => W.remove(name)));
+    expect(labels(undoValues(lines, after))).toEqual(names.map((name) => W.added(name)));
+    expect(labels(changedValues(recorded(after, before), before))).toEqual(names.map((name) => W.added(name)));
+  });
+
+  test("an old line of a device with a dot in its name, removed since, names that device", () => {
+    const at = mergePatch(start, { devices: { nodes: { mini: { host: "node-a" } } } });
+    expect(changedValues([{ path: "devices.nodes.mini.2.off", to: true } as SettingsChange], at)).toEqual([{ label: `mini.2 ${W.takesWork}`, from: W.switchOn, to: W.switchOff }]);
+    expect(changedValues([{ path: "devices.nodes.mini.2.cap", to: "zz" } as unknown as SettingsChange], at)).toEqual([{ label: "mini.2 cap 바뀜", from: "", to: "" }]);
+  });
+
+  test("a changed host still shows both values", () => {
+    const before = mergePatch(start, device), after = mergePatch(before, { devices: { nodes: { "새노드": { host: "node-b" } } } });
+    expect(changedValues(recorded(before, after), after)).toEqual([{ label: "devices.nodes.새노드.host", from: '"node-a"', to: '"node-b"' }]);
   });
 
   test("a removed device is one line, and its undo adds it", () => {
@@ -665,16 +689,19 @@ describe("change lines as the core records them, one per field and without an em
     for (const now of [after, start]) expect(changedValues(recorded(before, after), now)).toEqual([{ label: `새노드 ${W.fastMachine}`, from: W.switchOff, to: W.switchOn }]);
   });
 
-  test("a first value for a device the settings do not list yet is offered as that value", () => {
-    const mine = diffFields(start, mergePatch(start, { devices: { nodes: { "새노드": { off: true } } } }));
-    expect(changedValues(mine, start)).toEqual([{ label: `새노드 ${W.takesWork}`, from: W.switchOn, to: W.switchOff }]);
+  test.each(["새노드", "pc.local"].flatMap((name) => ([
+    [name, { off: true }, W.takesWork, W.switchOn, W.switchOff], [name, { cap: 3 }, W.concurrency, "1", "3"],
+    [name, { no_repo: true }, W.repoWork, W.switchOn, W.switchOff], [name, { fast: true }, W.fastMachine, W.switchOff, W.switchOn],
+  ] as const)))("a first value for a device the settings do not list yet is offered as that value: %s %j", (name, fields, word, from, to) => {
+    const mine = diffFields(start, mergePatch(start, { devices: { nodes: { [name]: fields } } }));
+    expect(changedValues(mine, start)).toEqual([{ label: `${name} ${word}`, from, to }]);
   });
 
   describe("a changed model or command says that it changed, without a value", () => {
     const alias = { provider: "openai", id: "zz-old", thinking: "low" }, codex = (fields: object) => ({ worker: { runners: { codex: fields } } }), aliases = (fields: object) => ({ worker: { models: { aliases: fields } } });
     const before = mergePatch(start, {
       worker: { models: { aliases: { quick: alias, "quick.2": alias } }, runners: { codex: { follow_up_argv: ["codex", "zz-old"], model_args: ["--model", "zz-old"] }, "night.2": { type: "command", argv: ["zz-old"], model: "openai/zz-old" } } },
-      devices: { nodes: { "모래톱": { model_check: "http://zz-old.invalid/v1/models" } } }, intake: { model: "openai/zz-old" },
+      devices: { nodes: { "모래톱": { model_check: "http://zz-old.invalid/v1/models" }, "mini.2": { host: "node-c" } } }, intake: { model: "openai/zz-old" },
     });
     const line = (changes: SettingsChange[], settings: Settings) => changesLine({ rev: "r9", base: "r8", at: 0, by: { kind: "cli", principal: "", device: "" }, changes }, settings);
 
@@ -688,6 +715,8 @@ describe("change lines as the core records them, one per field and without an em
       ["every part of a command", codex({ argv: ["codex", "zz-new"], follow_up_argv: null, model_args: ["zz-new"] }), "Codex 명령 바뀜"],
       ["a field of a tool the contract does not list", codex({ engine: { name: "zz-new" } }), "Codex engine 바뀜"],
       ["a tool's field with a model as its key", codex({ models: { "zz-new": true } }), "Codex models 바뀜"],
+      ["the type of a tool", codex({ type: "zz-new" }), "Codex type 바뀜"],
+      ["an unlisted field of a device with a dot in its name", { devices: { nodes: { "mini.2": { command: { host: "zz-new" } } } } }, "mini.2 command 바뀜"],
       ["a field of a device the contract does not list", { devices: { nodes: { "모래톱": { model: "openai/zz-new" } } } }, "모래톱 model 바뀜"],
       ["a listed name below such a field", { devices: { nodes: { "모래톱": { command: { host: "zz-new", cap: "zz-new" } } } } }, "모래톱 command 바뀜"],
       ["the model of a tool with a dot in its name", { worker: { runners: { "night.2": { model: "openai/zz-new:high" } } } }, "night.2 모델 바뀜"],
@@ -948,6 +977,9 @@ describe.each([true, false])("what is left of each service (wide %s)", (wide) =>
     ["an amount below one percent", (quota) => { quota.quota![0].accounts[0].windows[1].left = 0.4; }, ["Claude", "가장 적은 한도 · 남은 양 1% · 2일 후", 0.4]],
     ["a reset that has passed", (quota) => { for (const limit of quota.quota![0].accounts[0].windows) limit.resetAt = at - 60; }, ["Claude", "가장 적은 한도 · 남은 양 40%", 40]],
     ["paused by its state alone", (quota) => { Object.assign(quota.quota![0].accounts[0], { state: "paused", paused: false }); }, ["Claude", none, null, "계정 1 일시 중지됨"]],
+    // The core is about to send this state, which the contract does not list yet.
+    ["an account the core cannot judge", (quota) => { Object.assign(quota.quota![0].accounts[0], { state: "unknown", paused: false }); }, ["Claude", unknown, null]],
+    ["an account in a state the app has no word for", (quota) => { Object.assign(quota.quota![0].accounts[0], { state: "resting" }); }, ["Claude", unknown, null]],
     ["paused by its mark alone", (quota) => { quota.quota![0].accounts[0].paused = true; }, ["Claude", none, null, "계정 1 일시 중지됨"]],
     ["an answer with an error", (quota) => { quota.errors = [{ source: "magpie", message: "no answer" }]; }, ["Claude", unknown, null]],
   ])("%s is counted for what it says", async (_, edit, row) => {

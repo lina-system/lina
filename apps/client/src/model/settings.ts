@@ -163,7 +163,7 @@ function accountState({ state, paused, unavailable, windows }: QuotaService["acc
   if (paused || state === "paused") return "paused";
   const figures = windows.filter(({ left }) => Number.isFinite(left)).sort((a, b) => a.left - b.left || sooner(a, b)), [lowest] = figures;
   // A limit without a figure may be the lowest one, unless another is used up already.
-  if (unavailable || !lowest || (lowest.left > 0 && figures.length < windows.length)) return "unknown";
+  if (unavailable || state !== "ok" || !lowest || (lowest.left > 0 && figures.length < windows.length)) return "unknown";
   // Until the last of its used-up limits resets, another one still stops the account.
   const until = lowest.left > 0 ? lowest : figures.filter(({ left }) => left <= 0).at(-1)!;
   return { left: lowest.left, resetAt: until.resetAt, lowest: windows.length > 1 };
@@ -208,9 +208,25 @@ export const newRule = (label: string, size: RuleSize | null, runner: string, ru
   ({ name: newRuleName(label, rules), when: { labels_any: [label], ...(size ? { size: [size] } : {}) }, runner });
 
 const onOff = (on: unknown) => (on === false ? W.turnedOff : W.turnedOn);
-const isEntry = (parts: readonly string[]) =>
-  (parts.length === 3 && ((parts[0] === "devices" && parts[1] === "nodes") || (parts[0] === "worker" && parts[1] === "runners"))) ||
-  (parts.length === 4 && parts[0] === "worker" && parts[1] === "models" && parts[2] === "aliases");
+/** The settings that hold entries by name, each with the fields that define an entry. A joined device and the built-in runner exist without one, so any other field makes no entry. */
+const TABLES: Readonly<Record<string, readonly string[]>> = { "devices.nodes": ["host", "role"], "worker.runners": ["type"], "worker.models.aliases": ["provider"] };
+/** The entry a line belongs to and its field, none for the entry itself. `hidden` is a line whose value stays unsaid: it lies below a field, where a key may name a model, or only its path tells the entry. */
+interface Place { readonly table: string; readonly name: string; readonly field?: string; readonly hidden: boolean; }
+interface Line extends SettingsChange { readonly place?: Place; }
+
+const valueAt = (at: unknown, key: string): unknown => (isObject(at) && Object.hasOwn(at, key) ? at[key] : undefined);
+
+/** A name may hold a dot, which the core's joined path does not mark. So the entry is the longest name in the settings that fits, else one that a line of the same change defines, else all before a known field. */
+function placeOf(path: string, lines: readonly SettingsChange[], settings: Settings): Place | undefined {
+  const table = Object.keys(TABLES).find((each) => path.startsWith(`${each}.`));
+  if (!table) return undefined;
+  const parts = path.slice(table.length + 1).split("."), entries = table.split(".").reduce<unknown>(valueAt, settings);
+  const sizes = parts.map((_, at) => parts.length - at), named = (size: number) => parts.slice(0, size).join(".");
+  const held = sizes.find((size) => { const entry = valueAt(entries, named(size)); return entry !== undefined && (size >= parts.length - 1 || valueAt(entry, parts[size]) !== undefined); });
+  const defined = held ?? sizes.find((size) => lines.some((line) => TABLES[table].some((field) => line.path === `${table}.${named(size)}.${field}`)));
+  const size = defined ?? (parts.length > 2 && KNOWN.includes(parts.at(-1)!) ? parts.length - 1 : 1);
+  return { table, name: named(size), field: parts[size], hidden: parts.length > size + 1 || (held === undefined && size > 1) };
+}
 
 function ruleWords(from: unknown, to: unknown, settings: Settings): string[] {
   const before = Array.isArray(from) ? (from as SettingsRule[]) : [], after = Array.isArray(to) ? (to as SettingsRule[]) : [];
@@ -225,34 +241,30 @@ function ruleWords(from: unknown, to: unknown, settings: Settings): string[] {
   return words;
 }
 
-/** The device or runner and the field that a path names. A longer path belongs to an entry with a dot in its name, or lies `below` a field, where a key may name a model. */
-function fieldOf(parts: readonly string[], entries: object | undefined): { name: string; field: string; below: boolean } {
-  const name = parts.slice(2, -1).join("."), below = parts.length > 4 && !Object.hasOwn(entries ?? {}, name);
-  return below ? { name: parts[2], field: parts[3], below } : { name, field: parts.at(-1)!, below };
+function entryWord({ place, from, to }: Line, settings: Settings): string {
+  const { table, name } = place!, thing = table === "worker.models.aliases" ? W.alias(name) : table === "worker.runners" ? runnerName(name, settings) : name;
+  return to === null ? W.remove(thing) : from === null ? W.added(thing) : thing;
 }
 
-function changeWords(change: SettingsChange, settings: Settings): string[] {
-  const parts = change.path.split("."), to = change.to;
+function changeWords(change: Line, settings: Settings): string[] {
+  const { place, to } = change;
   const num = (v: unknown) => (typeof v === "number" ? v : W.defaultValue);
-  if (isEntry(parts)) {
-    const name = parts.at(-1) ?? change.path;
-    const thing = parts[2] === "aliases" ? W.alias(name) : parts[1] === "runners" ? runnerName(name, settings) : name;
-    return [to === null ? W.remove(thing) : change.from === null ? W.added(thing) : thing];
-  }
+  if (place && !place.field) return [entryWord(change, settings)];
   if (change.path === "worker.routing") return ruleWords(change.from, to, settings);
   if (change.path === "worker.default_runner") return [`${W.defaultRunner} ${typeof to === "string" ? runnerName(to, settings) : W.defaultValue}`];
   const runnerMap: Record<string, (n: string) => string> = {
     on: (n) => `${n} ${onOff(to)}`,
-    access: (n) => `${n} ${W.access} ${typeof to === "string" && Object.hasOwn(W.accessWord, to) ? W.accessWord[to] : W.defaultValue}`, type: (n) => `${n} type`,
+    access: (n) => `${n} ${W.access} ${typeof to === "string" && Object.hasOwn(W.accessWord, to) ? W.accessWord[to] : W.defaultValue}`,
   };
   const deviceMap: Record<string, (n: string) => string> = {
     off: (n) => `${n} ${onOff(to !== true)}`, cap: (n) => `${n} ${W.concurrency} ${num(to)}`, named_cap: (n) => `${n} ${W.concurrency} ${num(to)}`,
     no_repo: (n) => `${n} ${W.repoWork} ${onOff(to !== true)}`, fast: (n) => `${n} ${W.fastMachine} ${onOff(to === true)}`,
   };
-  if (parts[0] === "worker" && parts[1] === "runners" && parts.length === 4 && runnerMap[parts[3]]) return [runnerMap[parts[3]](runnerName(parts[2], settings))];
-  if (parts[0] === "devices" && parts[1] === "nodes" && parts.length >= 4) {
-    const { name, field, below } = fieldOf(parts, settings.devices?.nodes);
-    if (!below && (deviceMap[field] || DEVICE_FIELDS.includes(field))) return [deviceMap[field]?.(name) ?? `${name} ${field}`];
+  if (place?.field && !place.hidden) {
+    const { table, name, field } = place;
+    if (table === "worker.runners" && Object.hasOwn(runnerMap, field)) return [runnerMap[field](runnerName(name, settings))];
+    if (table === "devices.nodes" && Object.hasOwn(deviceMap, field)) return [deviceMap[field](name)];
+    if (table === "devices.nodes" && DEVICE_FIELDS.includes(field)) return [`${name} ${field}`];
   }
   const { label, to: after } = changeValue(change, settings);
   return [[label, after].filter(Boolean).join(" ")];
@@ -265,10 +277,11 @@ const QUIET = { title: "방해 금지", start: "시작", end: "종료" };
 const COMMANDS = ["argv", "follow_up_argv", "model_args"];
 // The fields of a device that hold no model and no command. The core takes others, too.
 const DEVICE_FIELDS = ["host", "role", "kind", "deny", "volumes", "root", "scan_s", "last", "auto", "lina"];
+const KNOWN = [...DEVICE_FIELDS, "off", "cap", "named_cap", "no_repo", "fast", "model_check", ...COMMANDS, "on", "access", "type", "model", "fallback_model", "provider", "id", "thinking"];
 const MODEL_USES = { subagent: "하위 에이전트", agentDefault: "담당 기본값", parent: "상위 작업 따름" };
 
-function changeValue(change: SettingsChange, settings: Settings): ChangedValue {
-  const parts = change.path.split("."), field = parts.at(-1) ?? change.path;
+function changeValue(change: Line, settings: Settings): ChangedValue {
+  const { place } = change, parts = change.path.split("."), field = parts.at(-1) ?? change.path;
   const both = (label: string, word: (value: unknown) => string): ChangedValue => ({ label, from: word(change.from), to: word(change.to) });
   // For a value that names a model, its address or a command: only that it changed.
   const changed = (what: string): ChangedValue => ({ label: `${what} ${S.changed}`, from: "", to: "" });
@@ -276,23 +289,19 @@ function changeValue(change: SettingsChange, settings: Settings): ChangedValue {
   const flag = (onWhenAbsent: boolean, reversed = false) => (v: unknown) => ((typeof v === "boolean" ? v !== reversed : onWhenAbsent) ? W.switchOn : W.switchOff);
   const plainWord = (none: string) => (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : none);
   const moment = (v: unknown) => (typeof v === "string" ? dateClock(Date.parse(v) / 1000) : W.empty);
-  if (isEntry(parts)) {
-    const thing = parts[2] === "aliases" ? W.alias(field) : parts[1] === "runners" ? runnerName(field, settings) : field;
-    return { label: change.to === null ? W.remove(thing) : change.from === null ? W.added(thing) : thing, from: "", to: "" };
-  }
+  if (place && !place.field) return { label: entryWord(change, settings), from: "", to: "" };
   if (change.path === "worker.default_runner") return both(W.defaultRunner, (v) => runnerName(typeof v === "string" ? v : BUILTIN_RUNNER, settings));
   const level = (v: string | null) => (v === null ? W.defaultValue : isEffort(v) ? W.effortWord[v] : null);
   const levels = (what: string, from: string | null, to: string | null): ChangedValue | null => { const [was, is] = [level(from), level(to)]; return was && is ? { label: `${what} ${W.effort}`, from: was, to: is } : null; };
-  // A name may hold a dot, so it is all that stands before the field.
   if (parts[0] === "worker" && parts[1] === "models") {
     if (parts[2] === "defaults" && parts[3]) return changed(`${W.modeDefault(parts.slice(3).join("."))} ${W.model}`);
-    if (parts[2] !== "aliases" || parts.length < 5) return changed(parts[2] === "fallback" ? W.fallbackModel : W.model);
-    const name = W.alias(parts.slice(3, -1).join(".")), [was, is] = [change.from, change.to].map((v) => canonical(typeof v === "string" ? v : undefined));
-    return (field === "thinking" && levels(name, was, is)) || changed(name);
+    if (!place) return changed(parts[2] === "fallback" ? W.fallbackModel : W.model);
+    const name = W.alias(place.name), [was, is] = [change.from, change.to].map((v) => canonical(typeof v === "string" ? v : undefined));
+    return (place.field === "thinking" && !place.hidden && levels(name, was, is)) || changed(name);
   }
-  if (parts[0] === "worker" && parts[1] === "runners" && parts.length >= 4) {
-    const { name: key, field, below } = fieldOf(parts, settings.worker?.runners), name = runnerName(key, settings);
-    if (below) return changed(`${name} ${field}`);
+  if (place?.table === "worker.runners") {
+    const { field = "", hidden } = place, name = runnerName(place.name, settings);
+    if (hidden) return changed(`${name} ${field}`);
     const access = (v: unknown) => (typeof v === "string" && Object.hasOwn(W.accessWord, v) ? W.accessWord[v] : W.defaultValue);
     if (field === "on") return both(name, flag(true));
     const [was, is] = [change.from, change.to].map((v) => parseModel(typeof v === "string" ? v : null, settings));
@@ -301,15 +310,16 @@ function changeValue(change: SettingsChange, settings: Settings): ChangedValue {
     if (field === "access") return both(`${name} ${W.access}`, access);
     if (COMMANDS.includes(field)) return changed(`${name} ${W.command}`);
     // The core takes fields of a runner that the contract does not list, and any of them may hold a command.
-    if (field !== "type") return changed(`${name} ${field}`);
+    return changed(`${name} ${field}`);
   }
-  if (parts[0] === "devices" && parts[1] === "nodes" && parts.length >= 4) {
-    const { name, field, below } = fieldOf(parts, settings.devices?.nodes);
-    if (below) return changed(`${name} ${field}`);
+  if (place?.table === "devices.nodes") {
+    const { name, field = "", hidden } = place;
     if (field === "off") return both(`${name} ${W.takesWork}`, flag(true, true));
-    if (field === "cap" || field === "named_cap") return both(`${name} ${W.concurrency}`, plainWord(String(CAP_MIN)));
     if (field === "no_repo") return both(`${name} ${W.repoWork}`, flag(true, true));
     if (field === "fast") return both(`${name} ${W.fastMachine}`, flag(false));
+    // A switch or a number names no model and no command, so it is said even where only the path tells the device.
+    if ((field === "cap" || field === "named_cap") && (!hidden || [change.from, change.to].every((v) => v == null || typeof v === "number"))) return both(`${name} ${W.concurrency}`, plainWord(String(CAP_MIN)));
+    if (hidden) return changed(`${name} ${field}`);
     if (field === "model_check") return changed(`${name} ${S.modelCheck}`);
     if (!DEVICE_FIELDS.includes(field)) return changed(`${name} ${field}`);
   }
@@ -334,45 +344,37 @@ export function changedValues(changes: readonly SettingsChange[], settings: Sett
 
 /** What undoing the latest change does. It is reversed only after its lines are joined: whether an entry was added or removed shows in the settings it led to. */
 export function undoValues(changes: readonly SettingsChange[], settings: Settings): ChangedValue[] {
-  return valuesOf(entriesOf(changes, settings).map(({ path, from, to }) => ({ path, from: to, to: from })), settings);
+  return valuesOf(entriesOf(changes, settings).map((line) => ({ ...line, from: line.to, to: line.from })), settings);
 }
 
 /** Several fields of one alias or command read as one line, because none of them shows a value. Rules and entries keep a line each: two may share a name. */
-function valuesOf(changes: readonly SettingsChange[], settings: Settings): ChangedValue[] {
+function valuesOf(changes: readonly Line[], settings: Settings): ChangedValue[] {
   const said = new Set<string>();
   return changes.flatMap((change) => {
     if (change.path === "worker.routing") return ruleWords(change.from, change.to, settings).map((label) => ({ label, from: "", to: "" }));
     const value = changeValue(change, settings);
-    if (value.from || value.to || isEntry(change.path.split("."))) return [value];
+    if (value.from || value.to || (change.place && !change.place.field)) return [value];
     return said.has(value.label) ? [] : (said.add(value.label), [value]);
   });
 }
 
-const entryOf = (path: string) => {
-  const parts = path.split("."), size = [3, 4].find((n) => isEntry(parts.slice(0, n)));
-  // A name may hold a dot, which the core's joined path does not mark: such a line stays as it was recorded.
-  return size && parts.length <= size + 1 ? parts.slice(0, size).join(".") : undefined;
-};
-// A joined device and the built-in runner exist without an entry, so only a field that defines the entry makes it one.
-const DEFINES = ["host", "role", "type", "provider"];
-
 /** The core records one line per field. The lines of one entry become one when together they added or removed all of it. */
-function entriesOf(changes: readonly SettingsChange[], settings: Settings): SettingsChange[] {
-  const lines = changes.flatMap((c) => diffEntries(c.from, c.to, c.path, true)), joined = new Set<string>();
+function entriesOf(changes: readonly SettingsChange[], settings: Settings): Line[] {
+  const all = changes.flatMap((c) => diffEntries(c.from, c.to, c.path, true)), lines = all.map((line): Line => ({ ...line, place: placeOf(line.path, all, settings) })), joined = new Set<string>();
   return lines.flatMap((line) => {
-    const entry = entryOf(line.path);
-    if (!entry) return [line];
-    const group = lines.filter((each) => entryOf(each.path) === entry);
-    const now = entry.split(".").reduce<unknown>((at, key) => (isObject(at) ? at[key] : undefined), settings);
+    if (!line.place) return [line];
+    const { table, name } = line.place, entry = `${table}.${name}`;
+    const group = lines.filter(({ place }) => place?.table === table && place.name === name);
+    const now = valueAt(table.split(".").reduce<unknown>(valueAt, settings), name);
     const whole = changes.some((c) => entry === c.path || entry.startsWith(`${c.path}.`));
-    const defined = entry !== `worker.runners.${BUILTIN_RUNNER}` && group.some((each) => DEFINES.includes(each.path.slice(entry.length + 1)));
+    const defined = entry !== `worker.runners.${BUILTIN_RUNNER}` && group.some(({ place }) => !!place?.field && TABLES[table].includes(place.field));
     const removed = defined && group.every((each) => each.to === null) && (whole || now === undefined);
     const added = defined && group.every((each) => each.from === null) && (whole || (now !== undefined && diffEntries(undefined, now, entry, true).every((field) => group.some((each) => each.path === field.path))));
     // An entry without fields is recorded as a value of its own, which its first field replaces. The built-in runner's type only comes along with a choice.
     if (!added && !removed) return group.length > 1 && (line.path === entry || line.path === `worker.runners.${BUILTIN_RUNNER}.type`) ? [] : [line];
     if (joined.has(entry)) return [];
     joined.add(entry);
-    return [{ path: entry, from: removed ? {} : null, to: removed ? null : {} }];
+    return [{ path: entry, from: removed ? {} : null, to: removed ? null : {}, place: { table, name, hidden: false } }];
   });
 }
 

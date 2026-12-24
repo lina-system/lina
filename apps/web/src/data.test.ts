@@ -781,9 +781,10 @@ describe("stored copy", () => {
     const setStore = new Store(new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), { stored: copyIn(setMem) });
     const { Live } = await import("../../client/src/data/live");
     const stopSet = new Live(setStore, host).start();
-    setStore.want([["settings"], ["settingsHistory", "5"], ["quota"]]);
+    setStore.want([["settings"], ["settingsHistory", "5"], ["settingsModels"], ["quota"]]);
     await settle(30);
     expect(setStore.get("quota")).toBeDefined();
+    expect(setStore.get("settingsModels")).toBeDefined();
     expect(setStore.get("settings")).toBeDefined();
     setStore.refresh();
     await settle(30);
