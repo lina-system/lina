@@ -2806,6 +2806,8 @@ exec "$REAL_GIT" "$@"
         folder.checkout(&given).await.unwrap();
         let work = folder.opened_work().unwrap();
         let seal = || Seal::of(&folder.node, &folder.work).unwrap();
+        // With no such file in the folder, a list that was only cut short would show no difference.
+        fs::remove_file(folder.work.join(".gitattributes")).unwrap();
         assert_eq!(differs(&seal(), &work, None, LISTING_MAX).await, None, "set-up: the checkout differs");
         assert!(differs(&seal(), &work, None, 16).await.is_some(), "a list over the limit was compared");
         write(&folder.work.join(".gitattributes"), "#\n".repeat(1 << 19) + "#\n");
