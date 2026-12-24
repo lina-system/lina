@@ -1244,6 +1244,7 @@ pub(crate) async fn admit_with(
                 id,
                 input,
                 native,
+                reply_to.is_some(),
             )
             .await?;
             Ok(Admission::Admitted(turn))
@@ -1253,7 +1254,8 @@ pub(crate) async fn admit_with(
 
 /// Settles open clarification cards in `conversation`, queues an owner turn (admitting a
 /// fresh goal digest when `conversation` is a goal conversation), and appends a `went_ahead`
-/// note if any unanswered card went ahead on its recommendation.
+/// note if any unanswered card went ahead on its recommendation. `replies` says that the message names another
+/// message it replies to, also one that is not found.
 #[allow(
     clippy::too_many_arguments,
     reason = "mirrors the transaction, agent, conversation, and input arguments of talk::queue"
@@ -1267,17 +1269,24 @@ pub(crate) async fn admit_owner_turn(
     id: Uuid,
     input: &Input,
     native: Option<Value>,
+    replies: bool,
 ) -> Result<Turn, StoreError> {
     let reply = item.and_then(|_| input.view_reply());
-    let (went, answered) = questions::heard(
+    let plain = input.is_plain_text() && !replies;
+    let questions::Heard {
+        went,
+        answered,
+        held,
+    } = questions::heard(
         tx,
         conversation,
         item,
         reply.as_deref().unwrap_or_else(|| input.words()),
+        plain,
     )
     .await?;
     let mut native = native;
-    if !answered.is_empty() {
+    if held || !answered.is_empty() {
         native.get_or_insert_with(|| json!({}))["admission_effect"] = json!(true);
     }
     for (keeper, key, answer) in answered {

@@ -10,8 +10,8 @@ use crate::wire::recipients::{is_envelope, recipient_rank};
 
 const SEP: &str = " · ";
 
-/// Every rule code an approval names (`contracts/openapi/talk.yaml`), in words.
-const RULES: [(&str, &str); 58] = [
+/// Every code an approval in a chat names (`contracts/openapi/talk.yaml`), in words.
+const RULES: [(&str, &str); 64] = [
     ("delete_in_root", "루트 경로 삭제"),
     ("recursive_delete", "폴더째 삭제"),
     ("world_writable", "모두에게 쓰기 권한"),
@@ -70,6 +70,12 @@ const RULES: [(&str, &str); 58] = [
     ("order_place", "주문하기"),
     ("payment", "결제"),
     ("delete_for_good", "되돌릴 수 없게 삭제"),
+    ("mcp_connect", "MCP 서버 연결"),
+    ("mcp_write", "MCP 도구 실행"),
+    ("unkept", "되돌릴 수 없는 명령"),
+    ("write_unkept", "되돌릴 수 없는 파일 쓰기"),
+    ("git_config_write", "Git 설정 파일 쓰기"),
+    ("private_read", "내부 네트워크 주소 읽기"),
 ];
 
 /// The fields that say where a draft goes, for its `about`.
@@ -302,7 +308,9 @@ pub fn words(code: Option<&str>, target: &str, data: &Value) -> Words {
         }
         None => rule.map(|_| title.unwrap_or(target).to_owned()),
     };
-    let command = draft.is_none() && about.is_some() && title.is_none();
+    // An MCP card is about a server, whose name is no command.
+    let command =
+        draft.is_none() && about.is_some() && title.is_none() && code != Some("mcp_write");
     let mut beside: Vec<String> = text("vault").map(str::to_owned).into_iter().collect();
     if let Some(fields) = &draft {
         let rest = fields.iter().enumerate().filter(|(at, _)| !to.contains(at));
@@ -366,6 +374,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::{RULES, of_approval, rule};
+    use crate::permissions::floor;
     use crate::permissions::outward::{Card, KINDS};
 
     #[test]
@@ -395,6 +404,16 @@ mod tests {
         assert_eq!(
             of_approval(&ssh).unwrap().text,
             "폴더째 삭제 · ssh box 'rm -rf /srv/old'"
+        );
+    }
+
+    #[test]
+    fn an_mcp_tool_card_names_the_act_and_the_server_which_is_no_command() {
+        let asked = json!({"target": "MCP server 'shut'", "code": "mcp_write", "data": {"action": "mcp__shut_send"}});
+        let w = of_approval(&asked).unwrap();
+        assert_eq!(
+            (w.text.as_str(), w.command),
+            ("MCP 도구 실행 · MCP server 'shut'", false)
         );
     }
 
@@ -669,5 +688,20 @@ mod tests {
             .collect();
         assert_eq!(codes.len(), RULES.len());
         assert!(codes.iter().all(|c| rule(c).is_some()), "{codes:?}");
+        // Cards of a goal, which no chat shows.
+        let goal_only = [
+            "spend_budget",
+            "spend_standing",
+            "spend_limits",
+            "spend_call",
+            "spend_review",
+            "goal_resume",
+            "run_write",
+            "routine_proposal",
+        ];
+        let floor = floor::FLOOR.iter().flat_map(|(_, codes)| codes.iter());
+        for code in floor.chain(floor::RESERVED).chain(floor::PENDING) {
+            assert_eq!(rule(code).is_none(), goal_only.contains(code), "{code}");
+        }
     }
 }

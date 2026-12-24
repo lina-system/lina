@@ -8,6 +8,7 @@ use lina_core::goals::spend::{
     self, Call, Caps, Charge, Manifest, Outcome, Proposal, Receipt, ResultLink,
 };
 use lina_core::goals::{self, EndedBy, GoalId, NewTodo, Revision, Source, TodoId};
+use lina_core::permissions::floor::{Code, RUN_WRITE, SPEND_REVIEW};
 use lina_core::store::Store;
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -382,6 +383,57 @@ async fn day_and_month_are_shared_and_a_one_call_exception_does_not_raise_them()
 }
 
 #[tokio::test]
+async fn each_spending_card_names_its_own_code_on_the_money_floor() {
+    use lina_core::permissions::floor::{self, Ground};
+    let db = db_init("spend_codes", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, _) = start_gated(&db, &m, "spend_codes");
+    let s = store(&db, 3).await;
+    let g = open_goal(&s, "alpha", "Album", None).await;
+    let names = async |todo: TodoId, code: &str| {
+        let card = item(&core, todo.0).await;
+        assert_eq!(card["todo"]["approval"]["code"], code, "{card}");
+        assert_eq!(floor::ground(code), Some(Ground::Money), "{code}");
+    };
+    for (proposal, code) in [
+        (
+            Proposal::Goal {
+                budget: 10 * UNIT,
+                estimate: UNIT,
+            },
+            "spend_budget",
+        ),
+        (
+            Proposal::Standing {
+                service: "photos".into(),
+                monthly: UNIT,
+            },
+            "spend_standing",
+        ),
+        (Proposal::Caps(Caps::default()), "spend_limits"),
+    ] {
+        let card = propose(&s, g, proposal).await;
+        names(card, code).await;
+        answer(&core, card, "approve").await;
+    }
+    let fake = Fake {
+        extra: UNIT,
+        ..Fake::default()
+    };
+    // A purchase, and a metered call with no price yet.
+    for tool in ["buy", "unknown"] {
+        let card = waiting(execute(&s, &call(g, tool, 1), &fake).await);
+        names(card, "spend_call").await;
+        answer(&core, card, "reject").await;
+    }
+    let outcome = execute(&s, &call(g, "image", 1), &fake).await;
+    let Outcome::Paused(review) = outcome else {
+        panic!("expected review, got {outcome:?}")
+    };
+    names(review, "spend_review").await;
+}
+
+#[tokio::test]
 async fn a_stall_stops_the_adapter_and_an_overrun_stops_the_goal_once() {
     let db = db_init("spend_pause", &["alpha"]);
     let m = Magpie::start(vec![]);
@@ -663,7 +715,7 @@ async fn approve(core: &Core, todo: TodoId, card: &Value) -> (u16, Value) {
 
 /// Approves the card as it is shown while a writer holds the events lock and changes what the card asks for. The writer
 /// commits only once the approve waits for that lock.
-async fn approve_while_revised(core: &Core, s: &Store, todo: TodoId) -> (u16, Value) {
+async fn approve_while_revised(core: &Core, s: &Store, todo: TodoId, asks: Code) -> (u16, Value) {
     let shown = item(core, todo.0).await;
     let (held, holds) = tokio::sync::oneshot::channel();
     let approving = async {
@@ -680,7 +732,7 @@ async fn approve_while_revised(core: &Core, s: &Store, todo: TodoId) -> (u16, Va
             options: &choices(),
         };
         assert!(goals::todo_revise(tx, todo, revision).await?);
-        goals::todo_approval(tx, todo, &json!({"target": what})).await?;
+        goals::todo_approval(tx, todo, asks, &json!({"target": what})).await?;
         let writer: i32 = tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
         held.send(()).unwrap();
         let waits =
@@ -743,12 +795,18 @@ async fn an_approve_that_waits_while_its_card_is_revised_approves_nothing() {
     };
     let folder = open_todo(&s, "alpha", new).await.unwrap();
     shared(&s, async |tx| {
-        goals::todo_approval(tx, folder, &json!({"target": "the shared folder"})).await
+        goals::todo_approval(
+            tx,
+            folder,
+            RUN_WRITE,
+            &json!({"target": "the shared folder"}),
+        )
+        .await
     })
     .await;
 
-    for card in [review, folder] {
-        let (status, said) = approve_while_revised(&core, &s, card).await;
+    for (card, asks) in [(review, SPEND_REVIEW), (folder, RUN_WRITE)] {
+        let (status, said) = approve_while_revised(&core, &s, card, asks).await;
         let code = said["error"]["code"].as_str();
         assert_eq!((status, code), (409, Some("approval_stale")), "{said}");
         assert_eq!(state(card_state, card.0).await, "open");

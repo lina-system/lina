@@ -25,8 +25,8 @@ use super::magpie_reads::{models, quotas, usage};
 use super::server::{self, Core, KEY, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN};
 use super::store::{evidence, report, revisions};
 use super::{
-    Answer, FILES, Magpie, NO_ITEM, WAIT, arr, client, contract, eq, etag_of, get, goal, mapv,
-    plan, queue_run, seed, send, seq, setup_store, sh, stream_reply, task, todo, url,
+    Answer, FILES, Magpie, NO_ITEM, WAIT, arr, ask_a, client, contract, eq, etag_of, get, goal,
+    mapv, plan, queue_run, seed, send, seq, setup_store, sh, stream_reply, task, todo, url,
 };
 
 #[path = "calendar_coverage.rs"]
@@ -232,6 +232,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let reopen = todo(&store, "alpha", None, "Buy stamps").await;
     let lease = todo(&store, "alpha", None, "Send the signed lease").await;
     evidence(&database, lease.0).await;
+    let seat = ask_a(&store, None, "Which seat?", &["Window", "Aisle"], "Aisle").await;
+    sh! { store, |tx| goals::todo_wait(tx, seat, SystemTime::now() + Duration::from_secs(600)).await };
     let (garden, _) = seed::goal(&store, "alpha", "Water the plants").await;
     let picture = "msg_picture_000001";
     picture_message(&store, conv, picture).await;
@@ -593,7 +595,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
                 &[&todo_id.0, &approval_once],
             )
             .await?;
-            goals::todo_approval(tx, todo_id, &approval_json).await?;
+            goals::todo_approval(tx, todo_id, permissions::floor::Code::listed("world_writable"), &approval_json).await?;
             assert!(
                 goals::todo_close(tx, todo_id, Some("approve"), EndedBy::Person, None).await?
             );
@@ -697,6 +699,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "POST /goals/items" => with("/goals/items", json!({"agent": "alpha", "text": "Buy milk", "due": "2026-12-24"})), with("/goals/items", json!({"agent": "nobody", "text": "Buy milk"}));
         "goals" "POST /goals/items/{id}/budget" => with(format!("/goals/items/{g}/budget"), json!({"kind": "goal", "estimate": 1000000})), with(format!("/goals/items/{g}/budget"), json!({"kind": "goal"}));
         "goals" "POST /goals/items/{id}/answer" => with(format!("/goals/items/{t}/answer"), tue.clone()), with(format!("/goals/items/{z}/answer"), tue);
+        "goals" "POST /goals/items/{id}/hold" => with(format!("/goals/items/{}/hold", seat.0), json!({"hold": true})), with(format!("/goals/items/{t}/hold"), json!({"hold": "yes"}));
         "goals" "POST /goals/items/{id}/done" => to(format!("/goals/items/{p}/done")), to(format!("/goals/items/{g}/done"));
         "goals" "POST /goals/items/{id}/title" => with(format!("/goals/items/{p}/title"), json!({"title": "Bags are packed"})), with(format!("/goals/items/{z}/title"), json!({"title": "A title"}));
         "goals" "POST /goals/items/{id}/undo" => to(format!("/goals/items/{p}/undo")), to(format!("/goals/items/{g}/undo"));

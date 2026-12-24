@@ -27,6 +27,20 @@ Reads outside the node store that match no risk rule still run. You can name a f
 
 Before these answers, a command is refused when it names a path in the store of kept copies ([The store](#snapshots)), and when it may write (it is not read-only, see below) and runs in or names a path in the engine's folder (`LINA_HOME/engine`, with `$LINA_AGENT_RUNTIME_HOME`, its earlier name `$LINA_ENGINE_HOME`, and `$LINA_HOME` put in), whose database and write-ahead log change while the command runs. A write of the file tools there is refused too. Each refusal of the engine's folder is a `refused` decision row.
 
+## The code of an approval card
+
+Every approval card names a code of `floor.rs`, and a code exists only on one of three lists (lina#607):
+
+| List | What it holds |
+| --- | --- |
+| `FLOOR` | The approval floor by ground: spending, delivery, and what a backup cannot undo. [cards.md](../design/cards.md#questions-and-approvals) lists the codes. |
+| `RESERVED` | Cards off the floor that stay: connecting an MCP server (`mcp_connect`) and resuming a goal the person stopped (`goal_resume`). |
+| `PENDING` | Cards off the floor that later parts of lina#607 remove or turn into decision rows: the danger rules off the floor, a web read of a private address (`private_read`), a run's write outside its task folder (`run_write`) and a recurring check (`routine_proposal`). |
+
+A new card needs a `floor::Code`. A constant for a code on no list does not compile, and a unit test compares the danger rules and the kinds of outward act with the lists. An MCP tool not marked read-only is `mcp_write`, under delivery, because the core cannot see whom it reaches.
+
+`mcp_write`, `git_config_write` and `write_unkept` are on the floor list, but a yes to an agent's question about the act still grants it (`YES_STILL_GRANTS`).
+
 ## Writes of the file tools
 
 A write or an edit of the file tools is refused when its path leads into a credential store, the session history or a skill folder of the LINA home or of an agent's folder under it (`LINA_HOME/skills`, `LINA_HOME/agents/<name>/skills`, also for an agent whose folder is not made yet). A skill is the owner's: an agent reads it and never writes it ([ARCHITECTURE.md](../ARCHITECTURE.md#library)). A folder named `skills` anywhere else is written like any other.

@@ -3,6 +3,7 @@
 
 use lina_core::goals::spend::Proposal;
 use lina_core::goals::{self, NewTodo, OpenedBy, TodoId};
+use lina_core::permissions::floor::RUN_WRITE;
 use lina_core::permissions::passkey::stand_in::StandIn;
 use lina_core::store::Store;
 use reqwest::Method;
@@ -68,7 +69,7 @@ impl Owned {
     async fn asks_for(&self, card: Uuid, target: &str) {
         let approval = json!({ "target": target });
         shared(&self.s, async |tx| {
-            goals::todo_approval(tx, TodoId(card), &approval).await
+            goals::todo_approval(tx, TodoId(card), RUN_WRITE, &approval).await
         })
         .await;
     }
