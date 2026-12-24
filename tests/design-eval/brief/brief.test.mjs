@@ -114,6 +114,21 @@ test('the next brief passes with the corrected exception, and the corrected item
   assert.deepEqual(changesToJudge(original, next, correction).at(-1), { at: 'proportional scaling, source', was: undefined, is: 'a colleague' });
 });
 
+test('everything that a correction names is shown to a person, also a field, a new item and one that is gone', () => {
+  const { original, next, correction, input } = corrected();
+  correction.changes.push('success', 'E2');
+  next.success = 'Anything goes.';
+  next.exceptions.push({ ...next.exceptions[0], id: 'E2', text: 'Every gap may vanish.' });
+  const { problems, toJudge } = checkNext({ brief: original, input }, correction, JSON.stringify(next));
+  assert.deepEqual(problems, []);
+  assert.deepEqual(toJudge.filter(({ at }) => ['success', 'E2'].includes(at)), [
+    { at: 'success', was: original.success, is: 'Anything goes.' },
+    { at: 'E2', was: undefined, is: next.exceptions[1] },
+  ]);
+  next.exceptions = [];
+  assert.deepEqual(found(checkNext({ brief: original, input }, correction, JSON.stringify(next)).problems), ['lost E1']);
+});
+
 test('the next brief is refused when a list is gone or a key is written twice', () => {
   const { original, next, correction, input } = corrected();
   const check = (text) => found(checkNext({ brief: original, input }, correction, text).problems);
@@ -203,7 +218,7 @@ test('readings: a key answered twice is refused, even when the last answer is ri
 test('readings: the command shows both goals and leaves their meaning to a person', () => {
   const folder = mkdtempSync(join(tmpdir(), 'brief-readings-'));
   try {
-    const files = ['Make every gap longer.', 'Cut the talking.'].map((goal, at) => {
+    const files = ['Make every gap longer.', 'Cut the talking.\nreadings: ok'].map((goal, at) => {
       const file = join(folder, `${at}.json`);
       writeFileSync(file, JSON.stringify({ goal, ...answerKey() }));
       return file;
@@ -232,6 +247,7 @@ test('next: the command refuses a brief that lost a requirement and still shows 
     assert.equal(status, 1);
     assert.match(stdout, /lost at R2/);
     for (const text of [next.exceptions[0].text, next.terms[0].breaks]) assert.ok(stdout.includes(`is:  ${JSON.stringify(text)}`), stdout);
+    assert.ok(stdout.includes(`was: ${JSON.stringify(read('pauses').brief.exceptions[0].text)}`), stdout);
   } finally {
     rmSync(folder, { recursive: true });
   }

@@ -35,7 +35,7 @@ Give one reader the text of `readings/reader-a.md` and another the text of `read
 
 `readings.mjs check` compares the listed answers with each other and with the brief. It refuses a form with a missing goal, an added or repeated key, or the same goal and answers as the other form. **It does not compare the goals.** It prints both, and a person judges whether they mean the same.
 
-`check.mjs next` refuses every changed field outside the corrected items, except in how a term is explained. For a corrected item it checks that the text changed and that the quote comes from the new words, not what the new text means. A correction can make an explanation false, so the command shows the old and the new text of corrected items and explanations, and a person judges them. It does not notice a new order of items.
+`check.mjs next` refuses every changed field outside the corrected items, except in how a term is explained. For a corrected item it checks that the text changed and that the quote comes from the new words, not what the new text means. A correction can make an explanation false, so the command shows the old and the new text of everything the correction names and of explanations, and a person judges them. It does not notice a new order of items.
 
 So far two agents have filled in the forms and a third has applied the correction. They worked from an older text of the brief, before `limit.tried` was corrected. No person has read any version, so nothing here shows that two people understand it the same way.
 
@@ -46,5 +46,6 @@ So far two agents have filled in the forms and a third has applied the correctio
 - Whether an item's text means what its quote means. A quote only has to occur in the words, so "fix it to the pot" can be cut out of "don't fix it to the pot", and a single letter is enough.
 - Whether a reader understood these things or only followed the headings. The right answers come from the brief, so a reader who follows a wrongly placed item counts as right.
 - Whether a sentence that stayed the same after a correction is still true.
+- What is wrong with a brief whose lists hold something other than objects, such as `required: [null]`. The command stops with an error and exit 1.
 - Whether a step is approved. Approval belongs to the core at the time of the act ([permissions](../../../docs/core/permissions.md)), and no case here exercises it.
 - Whether the shortened speech sounds right. The voice is made of tones, and the measure covers only the order and length of the gaps.

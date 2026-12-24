@@ -142,9 +142,13 @@ export function compareBriefs(original, next, correction) {
 export function changesToJudge(original, next, correction) {
   const changed = (name, was, is) => Object.keys({ ...was, ...is }).filter((key) => is && !isDeepStrictEqual(is[key], was[key]))
     .map((key) => ({ at: `${name}, ${key}`, was: was[key], is: is[key] }));
-  const after = new Map(itemsOf(next).map(({ item }) => [item.id, item]));
+  const [before, after] = [original, next].map((brief) => new Map(itemsOf(brief).map(({ item }) => [item.id, item])));
+  // A field or a new item that the correction names is shown whole. The words and the lists have checks of their own.
+  const whole = correction.changes.filter((name) => !before.has(name) && !['said', ...ITEMS].includes(name))
+    .map((name) => ({ at: name, was: original[name], is: after.get(name) ?? next[name] }));
   return [
-    ...itemsOf(original).filter(({ item }) => correction.changes.includes(item.id)).flatMap(({ item }) => changed(item.id, item, after.get(item.id))),
+    ...[...before.values()].filter(({ id }) => correction.changes.includes(id)).flatMap((item) => changed(item.id, item, after.get(item.id))),
+    ...whole.filter(({ was, is }) => !isDeepStrictEqual(is, was)),
     ...original.terms.flatMap((was) => changed(was.word, was, next.terms.find(({ word }) => word === was.word))),
   ];
 }
