@@ -1,6 +1,12 @@
 # The browser host: one Chromium per daemon, one browser context per run. Chromium runs with its own sandbox
 # (`chromiumSandbox: true`); the daemon refuses to start as root, and the image holds no secret.
 #
+# Pages leave only through a node's outbound gate: the daemon exits unless HTTP_PROXY names one it can reach, and it needs
+# the gate's CA file in NODE_EXTRA_CA_CERTS for https pages. A node's container slot has both, on the container's own
+# loopback. The gate of a whole-device node listens on that machine's 127.0.0.1, which a container on Docker's default
+# network cannot reach: with that gate the command below ends at the start check, and the daemon runs beside the node
+# instead.
+#
 # Run it with these hardening flags, which Chromium's sandbox needs and nothing else:
 #
 #   docker run --rm -p 127.0.0.1:7300:7300 \
@@ -8,6 +14,7 @@
 #     --security-opt seccomp=seccomp_profile.json \
 #     --read-only --tmpfs /tmp:rw,size=512m \
 #     --memory 2g --pids-limit 512 --init \
+#     -e HTTP_PROXY=<gate> -e NODE_EXTRA_CA_CERTS=<CA file> -v <CA file>:<CA file>:ro \
 #     lina-browser-host
 #
 # A run that names desktop apps also gets its own Xvfb, window manager and D-Bus session bus with AT-SPI2, started

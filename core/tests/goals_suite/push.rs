@@ -13,6 +13,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hkdf::Hkdf;
 use lina_core::goals::{self, EndedBy, NewTodo, Revision, TodoId};
+use lina_core::outgoing::{self, Kind, NewOutgoing, Purpose};
 use lina_core::push;
 use lina_core::store::{AgentId, Store};
 use p256::ecdsa::signature::Verifier as _;
@@ -637,4 +638,44 @@ async fn an_approval_is_pushed_in_the_core_s_words_and_a_question_with_its_recom
     let mut want = unnumbered(show(question, "오래된 스냅숏은 얼마나 남길까요?", 2));
     want["recommend"] = json!("90일");
     eq! { of(question), want };
+}
+
+/// No event names these notices: only the clock brings them up. Each read of the core commits and so ends a round of
+/// its loop. The second notice comes with a later tick, which must not send the first again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_due_by_the_clock_is_sent_once_while_other_commits_go_on() {
+    let (st, ds, core) = Setup::start("push_clock", &["phone"]).await;
+    let mut due = Vec::new();
+    for title in ["The first price fell", "The second price fell"] {
+        let now = outgoing::now_utc();
+        let new = NewOutgoing {
+            agent: "alpha",
+            kind: Kind::Monitor,
+            purpose: Some(Purpose::Answer),
+            item_kind: None,
+            item_id: None,
+            title,
+            body: "",
+            attention: None,
+            due_at: None,
+            deliver_after: Some(now + chrono::TimeDelta::seconds(2)),
+            once_key: Some(title),
+            blocking: false,
+            irreversible_loss_on_wait: false,
+            monitor_exceeded: true,
+            failed_or_stopped_run: false,
+        };
+        sh! { &st.s, |tx| { outgoing::record(tx, new, now, "UTC").await.unwrap().unwrap(); Ok(()) } };
+        due.push(title);
+        until(title, async || {
+            eq! { api_get(&core, "/settings").await.status().as_u16(), 200 };
+            st.svc.taken().len() >= due.len()
+        })
+        .await;
+        let sent: Vec<Value> = st.svc.taken().iter().map(|p| ds[0].read(p)).collect();
+        let titles: Vec<_> = sent.iter().map(|m| m["title"].as_str().unwrap()).collect();
+        eq! { titles, due };
+    }
+    let sends: i64 = q1! { &st.s, "SELECT count(*) FROM public.events WHERE source = 'outgoing' AND kind = 'dispatched'" };
+    eq! { sends, 2 };
 }

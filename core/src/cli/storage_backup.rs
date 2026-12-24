@@ -2,6 +2,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::SystemTime;
@@ -62,7 +63,15 @@ async fn take(
     let in_bundle = |error| (Outcome::BundleFailed, error);
     let partial = folder.join(format!("{today}.partial"));
     absent_is_removed(fs::remove_dir_all(&partial)).map_err(in_folder)?;
-    fs::create_dir_all(&partial).map_err(in_folder)?;
+    // The dump holds the whole store without its row security, so nothing here or from pg_dump and git is ever open to
+    // others. The umask is the process's own, and this command is all it runs.
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
+    fs::create_dir_all(folder).map_err(in_folder)?;
+    // A default ACL on the folder replaces the umask, so the mode is asked for as well.
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&partial)
+        .map_err(in_folder)?;
 
     // Dump DB before bundling repos so bundles contain every commit named by dumped rows.
     dump(config, container, &partial.join("db.dump"))
@@ -129,7 +138,13 @@ async fn dump(config: &Config, container: Option<&str>, file: &Path) -> Result<(
     }
     let child = cmd
         .stdin(Stdio::null())
-        .stdout(fs::File::create(file)?)
+        .stdout(
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(file)?,
+        )
         .stderr(Stdio::piped())
         .spawn();
     let child = match child {
@@ -188,6 +203,8 @@ async fn bundle(url: &str, repo: &str, into: &Path, required: bool) -> Result<()
 
 fn git() -> Command {
     let mut c = Command::new("git");
+    // The person's own setting could open the clone and the bundles to a group.
+    c.args(["-c", "core.sharedRepository=umask"]);
     c.env("GIT_TERMINAL_PROMPT", "0");
     c
 }
