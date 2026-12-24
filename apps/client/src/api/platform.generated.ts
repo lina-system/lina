@@ -146,7 +146,7 @@ export interface paths {
         /** @description The rooms of a messenger the owner left out, as the core stores them. A room id that the mask changes is given masked. LINA Helper asks before it reads KakaoTalk. Without an answer it reads and sends nothing. */
         get: operations["listLeftOutRooms"];
         put?: never;
-        /** @description Which of the named rooms of a messenger the owner left out, each exactly as it was given and in the order asked. The core masks stored room ids, so it also finds a room whose id the mask changes. Ids that the mask turns into the same text count as one room. A room the core does not know is not left out. The account does not count, so channel mail, whose rooms belong to an account, is refused. LINA Helper asks before it reads Messages and before it sends each batch. Without an answer it reads and sends nothing. The body is at most 64 KiB. No refusal names a room. */
+        /** @description Which of the named rooms of a messenger the owner left out, each exactly as it was given and in the order asked. The core masks stored room ids, so it also finds a room whose id the mask changes. Ids that the mask turns into the same text count as one room. A room the core does not know is not left out. The account does not count, so `mail`, whose rooms belong to an account, is refused. LINA Helper asks before it reads Messages and before it sends each batch. Without an answer it reads and sends nothing. The body is at most 64 KiB. No refusal names a room. */
         post: operations["findLeftOutRooms"];
         delete?: never;
         options?: never;
