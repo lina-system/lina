@@ -8,9 +8,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type Browser, type CDPSession, type Frame, type Page, chromium } from "playwright-core";
+import { type CDPSession, type Frame, type Page, chromium } from "playwright-core";
+import { type Gate, startGate } from "../../../tests/browser/src/gate.ts";
 import { collect, scan } from "../src/contain.ts";
 import { Deadline } from "../src/deadline.ts";
+import { type GatedBrowser, launch, launchOptions } from "../src/egress.ts";
 import { isSensitive } from "../src/fields.ts";
 import type { Call, Result } from "../src/protocol.ts";
 import { Run } from "../src/run.ts";
@@ -138,13 +140,13 @@ const PAGES: Record<string, string> = {
 };
 
 describe("a screenshot of a page with sensitive fields", () => {
-  let browser: Browser;
+  let browser: GatedBrowser;
+  let gate: Gate;
   let server: http.Server;
   let base: string;
   let runDir: string;
 
   before(async () => {
-    browser = await chromium.launch({ chromiumSandbox: true });
     server = http.createServer((req, res) => {
       const json = (value: unknown) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
       if (req.url === "/vault/shop") return json({ username: "ada", password: PASSWORD });
@@ -153,14 +155,24 @@ describe("a screenshot of a page with sensitive fields", () => {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end((PAGES[req.url!] ?? "").replace("CROSS", `http://localhost:${port}`).replaceAll("PORT", String(port)));
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const { port } = server.address() as AddressInfo;
+    base = `http://127.0.0.1:${port}`;
+    gate = await startGate([base, ...["", "a.", "b.", "c.", "d."].map((sub) => `http://${sub}localhost:${port}`)]);
+    browser = await launch(gate.url);
     runDir = await fs.mkdtemp(path.join(os.tmpdir(), "host-masking-"));
   });
   after(async () => {
     await browser.close();
+    await gate.stop();
     server.close();
     await fs.rm(runDir, { recursive: true, force: true });
   });
+
+  /** The host's own Chromium, started with more flags. */
+  const launchWith = async (...args: string[]): Promise<GatedBrowser> => {
+    const options = await launchOptions(gate.url);
+    return Object.assign(await chromium.launch({ ...options, args: [...options.args!, ...args] }), { openProfile: browser.openProfile });
+  };
 
   /** Runs `body` on a run whose active tab shows `url`, with that tab's page as the test's own handle. */
   const withRun = async (url: string, body: (run: Run, page: Page) => Promise<void>, on = browser) => {
@@ -479,7 +491,7 @@ describe("a screenshot of a page with sensitive fields", () => {
     ["frame in a process of its own", "/frame", 1, /Timeout 10000ms exceeded/],
   ] as const) {
     it(`gives up on a ${what} that does not answer, and serves the next call and the release`, { timeout: 60_000 }, async () => {
-      const own = await chromium.launch({ chromiumSandbox: true, args: ["--site-per-process"] });
+      const own = await launchWith("--site-per-process");
       try {
         await withRun(url, async (run, page) => {
           page.frames()[index]!.evaluate(() => {
@@ -573,7 +585,7 @@ describe("a screenshot of a page with sensitive fields", () => {
   });
 
   it("asks the page nothing more when the time ends while a frame is read", { timeout: 120_000 }, async () => {
-    const own = await chromium.launch({ chromiumSandbox: true, args: ["--site-per-process"] });
+    const own = await launchWith("--site-per-process");
     try {
       await withRun("/frame-beside", async (_run, page) => {
         const context = page.context();
@@ -603,7 +615,7 @@ describe("a screenshot of a page with sensitive fields", () => {
   });
 
   it("paints frames that are too slow whole, and still reads the others", { timeout: 120_000 }, async () => {
-    const own = await chromium.launch({ chromiumSandbox: true, args: ["--site-per-process"] });
+    const own = await launchWith("--site-per-process");
     try {
       await withRun("/frames", async (run, page) => {
         const held = holdBack(page, NEVER_MS, (target) => target.url().endsWith("/in-field"));
@@ -681,7 +693,7 @@ describe("a screenshot of a page with sensitive fields", () => {
 
   for (const [where, args] of [["in the page's process", []], ["in a process of its own", ["--site-per-process"]]] as const) {
     it(`paints a field of a frame ${where}, clipped to the frame`, async () => {
-      const own = await chromium.launch({ chromiumSandbox: true, args: [...args] });
+      const own = await launchWith(...args);
       try {
         await withRun("/frame", async (run, page) => {
           const separate = await page.context().newCDPSession(page.frames()[1]!).then(() => true, () => false);
@@ -709,7 +721,7 @@ describe("a screenshot of a page with sensitive fields", () => {
       shot.filled(FRAME, BLACK, "the frame in the page's process");
       shot.filled([40, 440, 300, 60], PLAIN, "the page below the frame");
     });
-    const own = await chromium.launch({ chromiumSandbox: true, args: ["--site-per-process"] });
+    const own = await launchWith("--site-per-process");
     try {
       await withRun("/frame", async (run, page) => {
         const context = page.context();
@@ -741,7 +753,7 @@ describe("a screenshot of a page with sensitive fields", () => {
   });
 
   it("goes on without a frame that closes after its session opened, and paints one whole whose target is gone", { timeout: 60_000 }, async () => {
-    const own = await chromium.launch({ chromiumSandbox: true, args: ["--site-per-process"] });
+    const own = await launchWith("--site-per-process");
     try {
       await withRun("/frame-beside", async (run, page) => {
         const context = page.context();
@@ -778,7 +790,7 @@ describe("a screenshot of a page with sensitive fields", () => {
   });
 
   it("paints a frame whole that fails in the second reading after one inside it did", { timeout: 60_000 }, async () => {
-    const own = await chromium.launch({ chromiumSandbox: true, args: ["--site-per-process"] });
+    const own = await launchWith("--site-per-process");
     try {
       await withRun("/frame-nest", async (run, page) => {
         const context = page.context();
