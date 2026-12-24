@@ -273,8 +273,13 @@ pub(super) async fn snapshot(
     before: &BTreeSet<String>,
 ) -> Result<Save, Failure> {
     let assignment = given.checkpoint.as_ref().ok_or(Failure::Snapshot)?;
+    let mut known = before.clone();
     let workspace_head = if given.repo.is_some() {
-        Some(folder.revision().await.map_err(|_| Failure::Snapshot)?)
+        let head = folder.revision().await.map_err(|_| Failure::Snapshot)?;
+        // A clone of this commit holds these, also the ones that were gone before this claim took its inventory.
+        let tracked = folder.tracked(&head).await.map_err(|_| Failure::Snapshot)?;
+        known.extend(tracked.into_iter().filter(|name| allowed(name)));
+        Some(head)
     } else {
         None
     };
@@ -283,10 +288,9 @@ pub(super) async fn snapshot(
     let mut large = BTreeMap::new();
     let files = files(folder, given, &mut budget, &mut large)?;
     let local = local_files(&local_dir(folder, given, account_tmp)?, given, &mut budget)?;
-    let deleted = before
-        .iter()
-        .filter(|n| !files.contains_key(*n) && !large.contains_key(*n))
-        .cloned()
+    let deleted = known
+        .into_iter()
+        .filter(|n| !files.contains_key(n) && !large.contains_key(n))
         .collect();
     let pair = Pair {
         run: given.run,
@@ -385,57 +389,71 @@ pub(super) async fn take_over(
     core: &Core,
     folder: &Folder,
     given: &mut Given,
-    mut workspace: (bool, Option<Checkout>),
+    workspace: (bool, Option<Checkout>),
 ) -> Result<(bool, Option<Checkout>), SetUp> {
-    let root = Dir::open(&folder.root, "")?;
     let dir = folder.root.join(given.run.to_string());
-    let holder = holder(given.run);
     let saved = given.checkpoint.as_ref().and_then(|c| c.restore.as_ref());
     let evicted = match saved {
-        Some(save) => match disk::present(root.open_file(&holder))? {
-            Some(file) => {
-                let mut generation = String::new();
-                file.take(32).read_to_string(&mut generation)?;
-                generation != save.pair.generation.to_string()
+        Some(save) => {
+            let root = Dir::open(&folder.root, "")?;
+            match disk::present(root.open_file(&holder(given.run)))? {
+                Some(file) => {
+                    let mut generation = String::new();
+                    file.take(32).read_to_string(&mut generation)?;
+                    generation != save.pair.generation.to_string()
+                }
+                None => false,
             }
-            None => false,
-        },
+        }
         None => true,
     };
-    if evicted && dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-        let head = saved.map(|save| save.pair.workspace_head.clone());
-        if dir.join("session.jsonl").exists() {
-            let held = Held {
-                run: given.run,
-                claim: given.claim,
-            };
-            engine::recover_usage(core, &folder.root, held).await?;
-        }
+    // Before anything is moved or restored, so the next claim does it again when this one is stopped on the way.
+    folder.hold(given)?;
+    if !evicted {
+        return Ok(workspace);
+    }
+    let left = || dir.symlink_metadata().is_ok_and(|m| m.is_dir());
+    if left() && dir.join("session.jsonl").exists() {
+        let held = Held {
+            run: given.run,
+            claim: given.claim,
+        };
+        engine::recover_usage(core, &folder.root, held).await?;
+    }
+    let restore = saved
+        .filter(|_| workspace.0)
+        .map(|save| save.pair.workspace_head.clone());
+    if restore.is_some() {
+        folder.keep_work(given.run)?;
+    }
+    if left() {
         let aside = folder
             .root
             .join(format!("{}.before-{}", given.run, given.claim_generation));
         note(
             &folder.log,
             format_args!(
-                "an earlier claim of the run was moved off this node; its session is kept in {}",
+                "an earlier claim of the run was moved off this node; what it left is kept in {}",
                 aside.display()
             ),
         );
-        if let Some(head) = head
-            && workspace.0
-        {
-            // The work folder goes first: a stop between the two moves leaves the run's folder to be moved again.
-            fs::rename(&folder.work, dir.join("work"))?;
-            fs::rename(&dir, &aside)?;
-            given.workspace_head = head;
-            workspace = folder.checkout(given).await?;
-        } else {
-            fs::rename(&dir, &aside)?;
+        fs::rename(&dir, &aside)?;
+    }
+    let Some(head) = restore else {
+        return Ok(workspace);
+    };
+    given.workspace_head = head;
+    loop {
+        match folder.checkout(given).await {
+            // The core has accepted the start, so giving up here would end a run whose saved revision is fine. The wall
+            // time and a stop end the wait.
+            Err(SetUp::Git(step)) if step == "clone" => {
+                note(&folder.log, "the clone failed; trying it again");
+                tokio::time::sleep(crate::PAUSE).await;
+            }
+            made => return made,
         }
     }
-    // Before anything is restored, so the next claim also moves a half-restored folder aside.
-    root.write(holder, given.claim_generation.to_string().as_bytes())?;
-    Ok(workspace)
 }
 
 pub(super) async fn prepare(
@@ -533,8 +551,199 @@ pub(super) async fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::TempDir;
+    use crate::test_support::{TempDir, git};
+    use serde_json::{Value, json};
+    use std::time::Duration;
     use uuid::Uuid;
+
+    /// A code run and its origin, claimed again and again on one node. A claim is stopped by not going on with it.
+    struct Claims {
+        temp: TempDir,
+        origin: std::path::PathBuf,
+        head: String,
+        run: Uuid,
+        task: Uuid,
+        core: Core,
+    }
+
+    impl Claims {
+        fn new(tag: &str) -> Self {
+            let temp = TempDir::new(tag);
+            let origin = temp.path().join("origin");
+            fs::create_dir(&origin).unwrap();
+            git(&origin, &["init", "-q", "-b", "main"]);
+            fs::write(origin.join("tracked"), "tracked").unwrap();
+            git(&origin, &["add", "tracked"]);
+            git(&origin, &["commit", "-qm", "one"]);
+            Self {
+                head: git(&origin, &["rev-parse", "HEAD"]),
+                origin,
+                temp,
+                run: Uuid::new_v4(),
+                task: Uuid::new_v4(),
+                // No core listens there, so a complete restore ends in `Confirmation`.
+                core: Core::new("http://127.0.0.1:1", "test".into()).unwrap(),
+            }
+        }
+
+        fn node(&self, name: &str) -> Folder {
+            Folder::open(&self.temp.path().join(name), self.task).unwrap()
+        }
+
+        fn given(&self, generation: i64, saved: Option<&Value>) -> Given {
+            serde_json::from_value(json!({
+                "run": self.run, "claim": Uuid::new_v4(), "claim_generation": generation,
+                "task": self.task, "tool": "lina-engine", "repo": self.origin, "base": "main",
+                "workspace_head": saved.map(|save| save["pair"]["workspace_head"].clone()),
+                "pinned": {"node": lina_core::VERSION, "setup": "s", "checkout": self.head},
+                "checkpoint": {"generation": generation, "revision": saved.map(|_| 1), "restore": saved},
+            }))
+            .unwrap()
+        }
+
+        async fn take(
+            &self,
+            folder: &Folder,
+            given: &mut Given,
+        ) -> Result<(bool, Option<Checkout>), SetUp> {
+            let workspace = folder.checkout(given).await?;
+            take_over(&self.core, folder, given, workspace).await
+        }
+
+        /// What the engine session of the run writes first.
+        fn session(&self, folder: &Folder) {
+            let dir = folder.root.join(self.run.to_string());
+            fs::create_dir_all(dir.join("home")).unwrap();
+            fs::write(dir.join("session.jsonl"), "{\"line\":\"{}\"}\n").unwrap();
+        }
+
+        /// Claim `generation` works on and ends at a usage limit.
+        async fn saved(&self, folder: &Folder, generation: i64) -> Value {
+            let mut given = self.given(generation, None);
+            let (continued, _) = self.take(folder, &mut given).await.unwrap();
+            let mut before = BTreeSet::new();
+            prepare(&self.core, folder, &given, continued, None, 0, &mut before)
+                .await
+                .unwrap();
+            self.session(folder);
+            let save = snapshot(folder, &given, None, &before).await.unwrap();
+            serde_json::to_value(save).unwrap()
+        }
+
+        async fn restored(&self, folder: &Folder, generation: i64, saved: &Value) {
+            let mut given = self.given(generation, Some(saved));
+            let (continued, _) = self.take(folder, &mut given).await.unwrap();
+            let end = prepare(
+                &self.core,
+                folder,
+                &given,
+                continued,
+                None,
+                0,
+                &mut BTreeSet::new(),
+            )
+            .await;
+            assert!(matches!(end, Err(Failure::Confirmation)), "{end:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restore_stopped_before_its_session_exists_is_made_again() {
+        let claims = Claims::new("restore_stopped");
+        let node = claims.node("node");
+        let saved = claims.saved(&node, 1).await;
+        let mut evicted = claims.given(2, Some(&saved));
+        assert!(claims.take(&node, &mut evicted).await.unwrap().0);
+        fs::write(node.work.join("later"), "later").unwrap();
+        // This claim sets everything aside and clones, and is stopped there.
+        let mut stopped = claims.given(3, Some(&saved));
+        assert!(!claims.take(&node, &mut stopped).await.unwrap().0);
+        assert!(node.work.join("tracked").exists());
+        assert!(!node.root.join(claims.run.to_string()).exists());
+        claims.restored(&node, 4, &saved).await;
+        assert!(!node.work.join("later").exists());
+        // One claim is stopped between its two moves, and the next one right after its clone.
+        node.keep_work(claims.run).unwrap();
+        node.checkout(&claims.given(5, Some(&saved))).await.unwrap();
+        claims.restored(&node, 6, &saved).await;
+    }
+
+    #[tokio::test]
+    async fn a_tracked_file_an_evicted_claim_deleted_stays_deleted_in_a_later_restore() {
+        let claims = Claims::new("restore_deleted");
+        let node = claims.node("node");
+        let mut evicted = claims.given(1, None);
+        claims.take(&node, &mut evicted).await.unwrap();
+        claims.session(&node);
+        fs::remove_file(node.work.join("tracked")).unwrap();
+        let saved = claims.saved(&node, 2).await;
+        let empty = claims.node("empty");
+        claims.restored(&empty, 3, &saved).await;
+        assert!(!empty.work.join("tracked").exists());
+    }
+
+    #[tokio::test]
+    async fn an_evicted_claims_work_on_another_branch_is_kept_beside_the_new_clone() {
+        let claims = Claims::new("other_branch");
+        let node = claims.node("node");
+        let mut evicted = claims.given(1, None);
+        claims.take(&node, &mut evicted).await.unwrap();
+        claims.session(&node);
+        git(&node.work, &["checkout", "-q", "--detach"]);
+        fs::write(node.work.join("uncommitted"), "kept").unwrap();
+        let mut next = claims.given(2, None);
+        assert!(!claims.take(&node, &mut next).await.unwrap().0);
+        assert!(!node.work.join("uncommitted").exists());
+        let aside = node.root.join(format!("{}.before-2", claims.run));
+        assert!(aside.join("session.jsonl").exists());
+        assert_eq!(
+            fs::read_to_string(aside.join("work/uncommitted")).unwrap(),
+            "kept"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reclaim_waits_for_an_origin_that_is_away() {
+        let claims = Claims::new("origin_away");
+        let node = claims.node("node");
+        let saved = claims.saved(&node, 1).await;
+        let mut evicted = claims.given(2, Some(&saved));
+        claims.take(&node, &mut evicted).await.unwrap();
+        let away = claims.temp.path().join("away");
+        fs::rename(&claims.origin, &away).unwrap();
+        let mut next = claims.given(3, Some(&saved));
+        let mut taking = std::pin::pin!(claims.take(&node, &mut next));
+        let refused = async {
+            let log = node.root.join(crate::folder::LOG);
+            while !fs::read_to_string(&log)
+                .unwrap()
+                .contains("the clone failed")
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            taken = &mut taking => panic!("the claim gave up: {:?}", taken.err()),
+            waited = tokio::time::timeout(Duration::from_secs(60), refused) => waited.unwrap(),
+        }
+        fs::rename(&away, &claims.origin).unwrap();
+        let taken = tokio::time::timeout(Duration::from_secs(60), taking)
+            .await
+            .unwrap();
+        assert!(!taken.unwrap().0 && node.work.join("tracked").exists());
+        // A commit that origin does not have does not come by waiting.
+        let mut lost = saved;
+        lost["pair"]["workspace_head"] = json!("f".repeat(40));
+        let mut last = claims.given(4, Some(&lost));
+        last.workspace_head = Some(claims.head.clone());
+        let taken = tokio::time::timeout(Duration::from_secs(60), claims.take(&node, &mut last));
+        let end = taken.await.unwrap().err();
+        assert!(
+            matches!(&end, Some(SetUp::Git(step)) if step == "checkout"),
+            "{end:?}"
+        );
+    }
 
     #[tokio::test]
     async fn session_files_are_private_to_the_run_and_share_the_snapshot_budget() {

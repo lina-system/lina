@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
 
 use lina_core::artifacts;
-use lina_core::goals::contract::node_tools::{SHELL, Tool};
+use lina_core::goals::contract::node_tools::{ENGINE, SHELL, Tool};
 use lina_core::goals::contract::run_after::{self, AfterFile};
 use rustix::fs::{self as at, AtFlags, CWD, Mode, OFlags};
 use rustix::io::Errno;
@@ -473,7 +473,8 @@ pub enum Location {
     Warm,
 }
 
-/// The file in the task folder that names the claim which last opened the run's engine session there.
+/// The file in the task folder that names the claim which last made the work folder or opened the engine session there for
+/// the run.
 pub(crate) fn holder(run: Uuid) -> String {
     format!("{run}.generation")
 }
@@ -525,10 +526,48 @@ impl Folder {
         ]
     }
 
+    fn opened(&self, run: Uuid) -> bool {
+        self.root.join(holder(run)).symlink_metadata().is_ok()
+    }
+
+    pub(crate) fn hold(&self, given: &Given) -> io::Result<()> {
+        let generation = given.claim_generation.to_string();
+        Dir::open(&self.root, "")?.write(holder(given.run), generation.as_bytes())
+    }
+
+    /// Moves the work folder into the run's own folder, which `resume::take_over` moves aside. When one is there already,
+    /// no session has started since, so the work folder is only an unused clone.
+    pub(crate) fn keep_work(&self, run: Uuid) -> io::Result<()> {
+        // Creates the run's folder when it is missing, and refuses a link.
+        Dir::open(&self.root, run.to_string())?;
+        let kept = self.root.join(run.to_string()).join("work");
+        if kept.exists() {
+            fs::remove_dir_all(&self.work)
+        } else {
+            fs::rename(&self.work, kept)
+        }
+    }
+
+    fn give_up_work(&self, run: Uuid) -> io::Result<()> {
+        if self.opened(run) {
+            self.keep_work(run)
+        } else {
+            fs::remove_dir_all(&self.work)
+        }
+    }
+
     pub async fn checkout(&self, given: &Given) -> Result<(bool, Option<Checkout>), SetUp> {
         let mut continued = self.work.exists();
+        // Before the work folder is there, so the next claim knows it was made for this run and not yet restored.
+        let hold = || match given.tool.as_deref() {
+            Some(ENGINE) => self.hold(given),
+            _ => Ok(()),
+        };
         let checkout = match &given.repo {
             None => {
+                if !continued {
+                    hold()?;
+                }
                 fs::create_dir_all(&self.work)?;
                 None
             }
@@ -547,14 +586,14 @@ impl Folder {
                         &self.log,
                         "the run of a hand-back starts from a new clone of the person's branch",
                     );
-                    fs::remove_dir_all(&self.work)?;
+                    self.give_up_work(given.run)?;
                     continued = false;
                 } else if continued && !checkout.on_branch().await {
                     note(
                         &self.log,
                         "the folder holds another branch of the task, the one before the person took it over; the run starts from a new clone",
                     );
-                    fs::remove_dir_all(&self.work)?;
+                    self.give_up_work(given.run)?;
                     continued = false;
                 } else if continued
                     && given.pinned.is_none()
@@ -564,13 +603,14 @@ impl Folder {
                         &self.log,
                         "origin's branch of the task moved where this folder cannot follow; the run starts from a new clone",
                     );
-                    fs::remove_dir_all(&self.work)?;
+                    self.give_up_work(given.run)?;
                     continued = false;
                 }
                 if !continued {
                     let partial = self.root.join("work.partial");
                     let _ = disk::present(fs::remove_dir_all(&partial))?;
                     checkout.make(&partial, given, &self.log).await?;
+                    hold()?;
                     fs::rename(&partial, &self.work)?;
                 }
                 if let Some(pin) = &given.pinned {
@@ -579,10 +619,11 @@ impl Folder {
                         .as_deref()
                         .ok_or_else(|| SetUp::Git("missing pinned checkout".into()))?;
                     let head = self.revision().await?;
-                    // A session of this run was opened here, so an evicted claim may have committed past the recorded
-                    // revision (lina#2092). `resume` moves that work aside or compares it before the engine starts.
-                    let opened = self.root.join(holder(given.run)).symlink_metadata().is_ok();
-                    if !opened && head != given.workspace_head.as_deref().unwrap_or(base) {
+                    // An earlier claim of this run was here, so it may have committed past the recorded revision
+                    // (lina#2092). `resume` moves that work aside or compares it before the engine starts.
+                    if !self.opened(given.run)
+                        && head != given.workspace_head.as_deref().unwrap_or(base)
+                    {
                         return Err(SetUp::Git("different checkout".into()));
                     }
                     if head != base {
@@ -600,6 +641,13 @@ impl Folder {
             }
         };
         Ok((continued, checkout))
+    }
+    pub async fn tracked(&self, revision: &str) -> Result<Vec<String>, SetUp> {
+        let args = ["ls-tree", "-r", "-z", "--name-only", revision];
+        let names = read_git(&self.work, &args)
+            .await
+            .ok_or_else(|| SetUp::Git("ls-tree".into()))?;
+        Ok(names.split_terminator('\0').map(str::to_owned).collect())
     }
     pub async fn revision(&self) -> Result<String, SetUp> {
         read_git(&self.work, &["rev-parse", "--verify", "HEAD"])

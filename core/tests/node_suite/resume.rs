@@ -179,15 +179,8 @@ async fn a_private_pair_is_restored_on_an_empty_node_and_mismatches_stop_before_
     }
 }
 
-/// Has the node report heavy pressure while the run's model request is open, waits until the evicted engine is gone, and
-/// lets the same node take the run again.
-async fn evict(
-    h: &Harness,
-    db: &Client,
-    (machine, key): (MachineId, &str),
-    (task, run): (TaskId, RunId),
-    open: Sender<()>,
-) {
+/// Has the node report heavy pressure, and waits until it has given up the evicted claim.
+async fn press(h: &Harness, db: &Client, key: &str, (task, run): (TaskId, RunId)) {
     // Pressure moves only a run with a reservation, which a node with a fixed room never gets.
     let size = json!({"memory_mib": 128, "parallelism": 1.0, "limit_mib": 4096, "disk_mib": 16384});
     let claim: Uuid = db
@@ -222,13 +215,31 @@ async fn evict(
         (engine_groups(&h.dir("machine")).is_empty() && log.try_lock().is_ok()).then_some(())
     })
     .await;
+}
+
+/// Evicts the run under pressure while its model request is open, and lets the same node take the run again.
+async fn evict(
+    h: &Harness,
+    db: &Client,
+    (machine, key): (MachineId, &str),
+    (task, run): (TaskId, RunId),
+    open: Sender<()>,
+) {
+    press(h, db, key, (task, run)).await;
     open.send(()).unwrap();
     // As if the node had stopped after the core kept the last usage report and before the journal said so.
-    let journal = dir.join(run.0.to_string()).join("session.jsonl");
+    let journal = h
+        .task_dir("machine", task)
+        .join(run.0.to_string())
+        .join("session.jsonl");
     let text = fs::read_to_string(&journal).unwrap();
     let (before, last) = text.rsplit_once("{\"recorded\"").unwrap();
     let after = last.split_once('\n').unwrap().1;
     fs::write(&journal, format!("{before}{after}")).unwrap();
+    let_back(db, machine, run).await;
+}
+
+async fn let_back(db: &Client, machine: MachineId, run: RunId) {
     // A node with a fixed room never takes back a run it lost. Live placement does when no other node fits, so name
     // another former node.
     let moved = db
@@ -273,6 +284,17 @@ fn reported() -> Step {
             "{WRITE_REPORT}; git add report.md; git -c user.name=Worker -c user.email=worker@example.invalid commit -qm report"
         ),
     )
+}
+
+/// Waits until the run is saved at its usage limit, and lets the limit pass.
+async fn pass_limit(db: &Client, run: RunId) {
+    wait("the run did not wait at its limit", async || {
+        db.query_opt("SELECT 1 FROM goals.runs WHERE run_id=$1 AND state='queued' AND limit_until IS NOT NULL", &[&run.0])
+            .await
+            .unwrap()
+    })
+    .await;
+    db.execute("UPDATE goals.runs SET state_at=now()-interval '7 minutes',limit_until=now()-interval '6 minutes',not_before=now()-interval '6 minutes' WHERE run_id=$1", &[&run.0]).await.unwrap();
 }
 
 /// The rows of the run's model requests, once the core has settled the one the eviction broke off.
@@ -429,13 +451,7 @@ async fn a_resumed_run_evicted_on_the_same_node_goes_back_to_its_saved_revision(
     let (node, key) = h.join("machine").await;
     let _node = h.runner("machine", &key, 1, &[]);
     let db = owner(&h).await;
-    wait("the run did not wait at its limit", async || {
-        db.query_opt("SELECT 1 FROM goals.runs WHERE run_id=$1 AND state='queued' AND limit_until IS NOT NULL", &[&run.0])
-            .await
-            .unwrap()
-    })
-    .await;
-    db.execute("UPDATE goals.runs SET state_at=now()-interval '7 minutes',limit_until=now()-interval '6 minutes',not_before=now()-interval '6 minutes' WHERE run_id=$1", &[&run.0]).await.unwrap();
+    pass_limit(&db, run).await;
     wait("the resumed run did not ask again", async || {
         (asks(&h).len() == 4).then_some(())
     })
@@ -467,6 +483,45 @@ async fn a_resumed_run_evicted_on_the_same_node_goes_back_to_its_saved_revision(
         .get(0);
     assert_eq!(saved, "committed");
     assert_eq!(settled_calls(&db, run).await, 7);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_evicted_after_its_clone_and_before_its_start_is_restored_by_the_same_node() {
+    let steps = vec![
+        committed("one", "1"),
+        at_once(Reply::Limited(600)),
+        reported(),
+        at_once(Reply::Stream(vec!["Done.".into()], Some(usage(180, 3)))),
+    ];
+    let (h, _gate) = start("evicted_unstarted", steps).await;
+    let (task, run) = queue_code(&h, "Finish it. evicted-brief").await;
+    let (_, first) = h.join("first").await;
+    let saving = h.runner("first", &first, 1, &[]);
+    let db = owner(&h).await;
+    pass_limit(&db, run).await;
+    drop(saving);
+    let (node, key) = h.join("machine").await;
+    let gate = h.gate().await;
+    let mut starts = gate.hold_starts();
+    let stopped = lina_node::Runner::start_at(&h.dir("machine"), &gate.base, &key, 1, &h.bin, &[]);
+    tokio::time::timeout(WAIT, starts.recv())
+        .await
+        .expect("the node did not ask to start the run")
+        .unwrap();
+    let dir = h.task_dir("machine", task);
+    assert!(dir.join("work/items").is_file() && !dir.join(run.0.to_string()).exists());
+    press(&h, &db, &key, (task, run)).await;
+    drop(stopped);
+    let_back(&db, node, run).await;
+    let _node = h.runner("machine", &key, 1, &[]);
+
+    ended_after_eviction(&h, &db, task, run, 3).await;
+    let requests = asks(&h);
+    assert_eq!(requests.len(), 4);
+    let tools = texts(&requests[2].body, &["tool"]).join(" ");
+    assert!(tools.contains("one-output"));
+    assert_eq!(fs::read(dir.join("work/items")).unwrap(), b"1");
+    assert_eq!(settled_calls(&db, run).await, 4);
 }
 
 #[cfg(target_os = "linux")]
