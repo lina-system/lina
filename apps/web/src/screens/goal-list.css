@@ -48,7 +48,7 @@
 .stack[data-rail] > .phone-main { border-bottom-left-radius: var(--r-frame); border-bottom-right-radius: var(--r-frame); }
 .stack[data-rail] > .bottombar { left: var(--rail); right: var(--frame-inset); bottom: var(--frame-inset); border-bottom-left-radius: var(--r-frame); border-bottom-right-radius: var(--r-frame); }
 /* The phone bar floats above a constant bottom clearance, so shrinking it never scrolls the page. */
-.stack:has(> .app-sidebar[data-mode=bar]) {
+.stack:has(> .app-sidebar[data-mode=bar]), .stack:has(> .app-sidebar[data-mode=bar]) ~ .toast-slot {
   --bar-height: 58px;
   --bar-bottom: calc(var(--phone-end) + var(--control-gap));
   --scroll-end: calc(var(--bar-bottom) + var(--bar-height) + var(--control-gap));
@@ -57,7 +57,7 @@
   mask-image: linear-gradient(to bottom, var(--label) calc(100% - var(--scroll-end)), transparent calc(100% - var(--scroll-end) + var(--control-gap)));
 }
 .stack:has(> .app-sidebar[data-mode=bar]) > .phone-page { z-index: 3; }
-.stack:has(> .app-sidebar[data-mode=bar]) .phone-page > :is(.phone-page-body, .side-body) { padding-bottom: var(--scroll-end); scroll-padding-bottom: var(--scroll-end); }
+.stack:has(> .app-sidebar[data-mode=bar]) .phone-page > :is(.phone-page-body, .side-body) { padding-bottom: var(--list-end); scroll-padding-bottom: var(--list-end); }
 .stack > .app-sidebar[data-mode=bar] { --bar-icon: 20px; flex-direction: row; position: absolute; z-index: 4; left: calc(var(--inset) + var(--safe-left)); right: calc(var(--inset) + var(--safe-right)); bottom: var(--bar-bottom); gap: 10px; }
 .stack > .app-sidebar[data-mode=bar][data-shrunk] { --bar-height: 54px; --bar-icon: 18px; }
 .app-sidebar[data-mode=bar] :is(.destinations, .open-search) { position: relative; height: var(--bar-height); border-radius: var(--r-pill); background: var(--glass-shine), color-mix(in srgb, var(--bg) 82%, transparent); -webkit-backdrop-filter: saturate(165%) blur(22px); backdrop-filter: saturate(165%) blur(22px); box-shadow: 0 0 0 var(--line) var(--edge), var(--shadow-float); transition: height var(--motion), width var(--motion); }
@@ -257,7 +257,7 @@
 .stack .goal-branch { margin-top: 4px; padding-top: 0; }
 .stack .goal-list .goal-agent a { row-gap: 4px; padding-block: 10px; }
 .stack .goal-row a { min-height: 48px; padding: 13px 0 13px var(--row-start); }
-.stack .goal-row:has(> button:focus) a { padding-right: calc(var(--touch-min) + 2px); }
+.stack .goal-row:has(> button:is(:focus, :active)) a { padding-right: calc(var(--touch-min) + 2px); }
 .stack .goal-row > button { top: 2px; right: 0; width: var(--touch-min); }
 /* On a phone the state stands under the title, and the title's touch area reaches down over it. */
 /* Five 44 px buttons share this header, so nothing between them takes room from the title. */

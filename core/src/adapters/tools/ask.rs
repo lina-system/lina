@@ -74,7 +74,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.add(
         "ask",
-        "Ask memory a question in words and get one synthesized answer with citations to the readable rows it rests on, plus an unknown note when the evidence does not settle the question. It uses the same term and vector retrieval, agent scope, and person isolation as search, marks external-grade rows as quoted, keeps trust grades and both sides of contested lines (naming the trusted one), never answers from outside model knowledge, and never writes its answer back as a fact. Pass any cited ref to open for its full text. Costs one model request when not served from cache.",
+        "Ask memory a question in words and get one synthesized answer with citations to the readable rows it rests on, plus an unknown note when the evidence does not settle the question. It uses the same term and vector retrieval, agent scope, and person isolation as search, marks external-grade rows as quoted, keeps trust grades and both sides of contested lines (naming the trusted one), never answers from outside model knowledge, and never writes its answer back as a fact. evidence lists every ref the answer was built from, cited or not. Pass any cited ref to open for its full text. Costs one model request when not served from cache.",
         obj!({
             "question": {"type": "string", "description": "The question to answer strictly from readable memory."},
             "about": {"type": "string", "description": "Optional subject focus: person, us, page:<slug>, agent:<id>, or a name/topic."}
