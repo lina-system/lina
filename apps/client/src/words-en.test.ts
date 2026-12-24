@@ -5,6 +5,8 @@ import * as settings from "./settings-words";
 import * as usage from "./usage-words";
 import * as words from "./words";
 import { en } from "./words-en";
+import { approvalOf } from "../../web/src/fixtures/approvals";
+import { makeTodo } from "../../web/src/test/helpers";
 
 const HANGUL = /[\u3131-\u318e\uac00-\ud7a3]/;
 /** Every leaf by its path: what a language file has to hold, and whether it is a line or builds one. */
@@ -25,6 +27,16 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.resetModules();
   localStorage.clear();
+});
+
+test("an approval that English has no words for shows the core's own, never less", async () => {
+  await openedIn("en-US");
+  const [{ cardOf }, { todoTitle }, { W }] = await Promise.all([import("./model/card"), import("./model/todos"), import("./words")]);
+  const approval = approvalOf("find-delete"), { action, text } = approval.words;
+  const item = makeTodo({ title: "find_delete", todo: { approval, options: ["approve", "reject"] } });
+  expect([W.approvalApprove, HANGUL.test(action), HANGUL.test(text)]).toEqual([en.W.approvalApprove, true, true]);
+  expect(todoTitle(item, undefined)).toBe(text);
+  expect(cardOf(item, { rows: [item], names: new Map(), today: "2026-12-24", ticked: false })).toMatchObject({ title: action, options: [{ label: en.W.approvalApprove }, { label: en.W.approvalReject }] });
 });
 
 describe("a language file", () => {

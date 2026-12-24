@@ -536,6 +536,13 @@ describe("service worker & PWA manifest", () => {
     expect(sw.shown().map((n) => [n.title, n.body])).toEqual([["Pick a release day", "Needs decision\nShip it this evening?"], ["LINA", "Needs decision"]]);
   });
 
+  test("an English notification shows what an approval asks for as the core words it", async () => {
+    const sw = worker([], SCOPE, "en"), { text } = approvalOf("find-delete").words;
+    expect(text).toMatch(/[가-힣]/);
+    await sw.push(show({ tag: "a", title: text, worded: true, body: "" }));
+    expect(sw.shown().map((n) => [n.title, n.body])).toEqual([[text, "Needs decision"]]);
+  });
+
   async function inEnglish(text: string) {
     const sw = worker([], SCOPE, "en");
     await sw.push(show({ title: text, recommend: text, body: text }));
