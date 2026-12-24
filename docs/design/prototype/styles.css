@@ -1455,7 +1455,9 @@ main,
   border: var(--border);
   border-radius: var(--r-card);
 }
-.ask > span {
+:is(.ask, .ask.settled > div) > span {
+  display: block;
+  overflow-wrap: anywhere;
   color: var(--label-2);
   font-size: 13px;
 }

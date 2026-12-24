@@ -21,6 +21,8 @@ const views = {
     'scenario-detail': 'scenario/0',
     'studio-a': 'scenario/studio',
     'talk-ref': 'feed/0',
+    'tool-queue': 'view/0',
+    'tool-mix': 'view/1',
   },
   phone: {
     'menu-desk': 'menu',
@@ -34,6 +36,8 @@ const views = {
     'settings-pair': 'settings/pair-qr',
     nodes: 'nodes',
     timeline: 'world/0',
+    'tool-queue': 'view/0',
+    'tool-mix': 'view/1',
   },
 }
 try {

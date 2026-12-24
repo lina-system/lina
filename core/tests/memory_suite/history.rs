@@ -809,8 +809,8 @@ async fn losing_channel_confirmation_blocks_an_old_version_of_the_fact() {
     batch!(c, include_str!("../fixtures/channels/confirmation.sql"));
     let line: i64 = sc! { &s, "a", |tx| {
         let page: String = tx.query_one("SELECT memory.page_of('person:owner', false)", &[]).await?.get(0);
-        let id = tx.query_one("SELECT memory.add_channel_line($1, NULL, current_date, 'Nine AM sailing', 1)", &[&page]).await?.get(0);
-        tx.execute("SELECT memory.add_channel_line($1, NULL, current_date, 'Morning departure at nine', 3)", &[&page]).await?;
+        let id = tx.query_one("SELECT channels.add_line($1, NULL, current_date, 'Nine AM sailing', 1)", &[&page]).await?.get(0);
+        tx.execute("SELECT channels.add_line($1, NULL, current_date, 'Morning departure at nine', 3)", &[&page]).await?;
         Ok(id)
     } };
     pages::sync(&s, &forge).await.unwrap();
@@ -826,7 +826,7 @@ async fn losing_channel_confirmation_blocks_an_old_version_of_the_fact() {
     let published = std::str::from_utf8(&files[0].1).unwrap();
     assert!(published.contains("Nine AM sailing"));
     assert!(!published.contains("Morning departure at nine"));
-    ex!(c, "DELETE FROM memory.channel_messages WHERE key='3'");
+    ex!(c, "DELETE FROM channels.messages WHERE key='3'");
     pages::sync(&s, &forge).await.unwrap();
     let now = forge.read(BRAIN, None, &files[0].0).await.unwrap();
     assert!(!String::from_utf8(now).unwrap().contains("sailing"));

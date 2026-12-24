@@ -537,3 +537,15 @@ test("a settings change still queued is dropped when someone else may sign in", 
   await edits["sending"];
   expect(sent).toHaveBeenCalledTimes(1);
 });
+
+test("a settings change that lost to another save is not offered once someone else may sign in", async () => {
+  const source = new SyntheticSource(), store = new Store(source);
+  await store.refresh();
+  const edits = new SettingsEdits(store, { note() {} }, () => {});
+  await source.patchSettings({ worker: { default_runner: "codex" } }, revisionOf(source.scene.settings).id);
+  edits.change("bell", { notifications: { enabled: false } });
+  await edits["sending"];
+  expect(edits.held?.mine).toHaveLength(1);
+  edits.forget();
+  expect(edits.held).toBeNull();
+});

@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::desk_notice as dn;
 use super::tool_notice as tn;
-use crate::memory::channel_notice as cn;
+use crate::channels::notice as cn;
 
 pub(crate) struct Speech {
     pub asking: &'static str,

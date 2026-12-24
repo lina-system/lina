@@ -1,7 +1,8 @@
 import type { AgentTalkHistory, Item } from "../../client/src/api/client";
 import { optionOf } from "../../client/src/model/card";
 import { answerLabel, choices, todoTitle } from "../../client/src/model/todos";
-import { userText } from "../../web/src/screens/talk";
+import { W } from "../../client/src/words";
+import { keptLines, lapsedInPlace, type ThreadLine } from "../../web/src/screens/talk";
 
 export interface Line {
   readonly mine: boolean;
@@ -25,20 +26,31 @@ export interface Conversation {
 const isOpenQuestion = (item: Item | undefined): item is Extract<Item, { kind: "todo" }> =>
   item?.kind === "todo" && (item.on_person || (item.todo.went_ahead && !item.todo.approval)) && item.todo.options.length > 0 && item.state !== "done" && item.state !== "dropped";
 
+function askedText({ approval, question, answer }: NonNullable<ThreadLine["asked"]>): string {
+  const label = approval && answer === "approve" ? W.approvalApprove : approval && answer === "reject" ? W.approvalReject : answer;
+  return label ? `${question}\n${label}` : question;
+}
+
 export function conversationOf(history: AgentTalkHistory, items: readonly Item[]): Conversation {
   const byId = new Map(items.map((item) => [item.id, item]));
   const lines: Line[] = [];
   let question: Question | null = null;
-  for (const message of history.messages) {
-    if (message.role === "user") {
-      lines.push({ mine: true, text: userText(message).trim() });
+  for (const line of lapsedInPlace(keptLines(history), (id) => byId.get(id))) {
+    // The lens lists what was said, not the part of a reply still being written.
+    if (line.state === "streaming") continue;
+    const said = line.text.trim();
+    // The person's side also holds the card of an answer whose question this page of the history does not list.
+    if (line.mine && (said || line.attached || line.ref === undefined || line.toGoal)) {
+      lines.push({ mine: true, text: said });
       continue;
     }
-    const item = message.ref?.kind === "item" ? byId.get(message.ref.id) : undefined;
+    const item = line.ref?.kind === "item" ? byId.get(line.ref.id) : undefined;
     const title = item && todoTitle(item, item.goal_id === null ? undefined : byId.get(item.goal_id)?.title);
+    const answer = item?.kind === "todo" ? item.todo.answer : null;
+    const card = item && title && answer ? `${title}\n${answerLabel(item, answer)}` : title;
     const open = isOpenQuestion(item);
-    const body = (open ? title : message.content.trim() || title) ?? "";
-    const text = body && message.kind_label ? `${message.kind_label}\n${body}` : body;
+    const body = line.asked ? askedText(line.asked) : ((open ? title : said || card) ?? "");
+    const text = body && line.label ? `${line.label}\n${body}` : body;
     lines.push({ mine: false, text });
     if (open) {
       const options = choices(item);

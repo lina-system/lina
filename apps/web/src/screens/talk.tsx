@@ -16,7 +16,7 @@ import { DraftReportCard, ReportCard, reportLinkClick } from "../report/viewer";
 import { ViewCard } from "../views/view-route";
 import { href, linkClick, navigate, openedAgain, type MessageTarget } from "../router";
 import { clock, clockAt } from "../../../client/src/time";
-import { type CardQuote, ItemCard } from "../ui/card";
+import { type CardQuote, ItemCard, useCardItem, useCards } from "../ui/card";
 import { PanelIcon, TargetIcon } from "../ui/icons";
 import { AgentMark, agentName, ErrorLine, SeenCtx, useApp, useDismiss, useResize } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
@@ -38,14 +38,16 @@ const OPEN_BUBBLE: TalkBubble = { id: null, text: "", open: true };
 const GROUP_GAP_S = 5 * 60, END_PX = 48, PREVIEW_READS = 2, RUNNING_KEY = "r-running", RUNNING_READ_MS = 300;
 export const APP_FIRST_LINE = "[LINA app]";
 
-interface Asked { readonly approval: boolean; readonly question: string; readonly content: string; readonly state: "open" | "answered" | "unanswered"; readonly answer: string | null; }
+interface Asked { readonly approval: boolean; readonly question: string; readonly content: string; readonly state: "open" | "answered" | "unanswered"; readonly answer: string | null; /** The item whose card this entry stands for, when the history has one. */ readonly item?: string; }
 const answerWord = (asked: Asked) => (asked.approval && asked.answer === "approve" ? W.approvalApprove : asked.approval && asked.answer === "reject" ? W.approvalReject : asked.answer);
 
 function AskedCard({ asked }: { asked: Asked }) {
   const answer = answerWord(asked), mark = asked.approval && asked.answer === "reject" ? "declined" : asked.state === "answered" ? "done" : "question";
+  // The history keeps the question and its answer; the reason is the item's.
+  const cardFor = useCards(), item = useCardItem(asked.approval ? undefined : asked.item), reason = item ? cardFor(item).reason : null;
   return (
     <div class="item-card is-folded" data-testid="talk-answered" role="group" aria-label={answer ? `${asked.question}${SEP}${answer}` : asked.question}>
-      <div class="item-card-row"><span class={`item-card-mark is-${mark}`} aria-hidden="true" /><span class="item-card-text"><span class="item-card-title">{asked.question}</span>{answer ? <span class="item-card-answer">{answer}</span> : null}</span></div>
+      <div class="item-card-row"><span class={`item-card-mark is-${mark}`} aria-hidden="true" /><span class="item-card-text"><span class="item-card-title">{asked.question}</span>{reason ? <span class="item-card-reason">{reason}</span> : null}{answer ? <span class="item-card-answer">{answer}</span> : null}</span></div>
     </div>
   );
 }
@@ -127,7 +129,7 @@ function dayWord(at: number, now: number): string {
 const drawnAsCard = (line: ThreadLine): line is ThreadLine & { readonly ref: MessageRef } => line.ref !== undefined && !(line.mine && (line.text.trim() || line.attached?.length));
 
 export function lapsedInPlace(lines: readonly ThreadLine[], itemOf: (id: string) => Item | undefined): readonly ThreadLine[] {
-  const taken = new Map<number, string>(), closed = new Map<number, string | undefined>(), moved = new Set<number>();
+  const taken = new Map<number, string>(), closed = new Map<number, { readonly item: string | undefined; readonly label: string | undefined }>(), moved = new Set<number>();
   lines.forEach((line, index) => {
     if (!drawnAsCard(line) || line.ref.kind !== "item") return;
     const item = itemOf(line.ref.id);
@@ -146,7 +148,10 @@ export function lapsedInPlace(lines: readonly ThreadLine[], itemOf: (id: string)
     // holds another answer than the history kept, the person's correction of that default (lina#709).
     const live = item?.kind === "todo" && !item.todo.approval && (item.todo.went_ahead || (item.todo.answer !== null && item.todo.answer !== lines[asked].asked?.answer));
     // The entry that stands for its card keeps the kind label the core put on the card (lina#522).
-    if (lines[asked].asked?.state === "answered" && !live) closed.set(asked, line.label);
+    if (lines[asked].asked?.state === "answered" && !live) {
+      // Several entries may match, and the card of one may be missing or not read yet, so the entry then names no item.
+      closed.set(asked, { item: open.length > 1 ? undefined : line.ref.id, label: line.label });
+    }
     // A card above its entry stays where the history lists it, with its kind label.
     else if (asked > index) { moved.add(asked); return; }
     else taken.set(asked, line.ref.id);
@@ -154,8 +159,8 @@ export function lapsedInPlace(lines: readonly ThreadLine[], itemOf: (id: string)
   });
   return lines.flatMap((line, index): ThreadLine[] => {
     if (moved.has(index)) return [];
-    const id = taken.get(index), label = closed.get(index);
-    if (id === undefined) return [label ? { ...line, label } : line];
+    const id = taken.get(index), stood = closed.get(index);
+    if (id === undefined) return [stood && line.asked ? { ...line, asked: { ...line.asked, ...(stood.item ? { item: stood.item } : {}) }, ...(stood.label ? { label: stood.label } : {}) } : line];
     return [{ key: line.key, mine: false, text: "", at: line.at, state: "kept", ...(line.agent ? { agent: line.agent } : {}), ref: { kind: "item", id } }];
   });
 }
@@ -329,6 +334,19 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
       lastTop.current = scroller.scrollTop;
     }
   });
+  // A thread that shrinks lowers scrollTop by itself. If it grows again before the scroll event, that reads as the owner
+  // scrolling up. When a DOM change in the chat shrinks it and a separate, later one grows it, the lowered place is noted
+  // here in between, while it is still the end. Following the end stays with the size observer above (lina#2043).
+  useLayoutEffect(() => {
+    if (!list.current) return;
+    const observer = new MutationObserver(() => {
+      const scroller = list.current && scrollerOf(list.current);
+      if (!scroller || !seen.current.lines.length || !atEnd.current) return;
+      if (scroller.scrollTop < lastTop.current && atBottom(scroller)) moved(scroller);
+    });
+    observer.observe(list.current.closest(".agent-talk") ?? list.current, { subtree: true, childList: true, characterData: true, attributes: true });
+    return () => observer.disconnect();
+  }, []);
   // Lines already drawn when the window opens never play an arrival; only a line that arrives while it is open does.
   const opened = useRef<ReadonlySet<string> | null>(null);
   if (opened.current === null && lines.length) opened.current = new Set(lines.map((line) => line.key));
