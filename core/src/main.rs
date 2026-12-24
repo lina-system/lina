@@ -129,6 +129,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
        lina-core storage list <folder>
+       lina-core storage reapply <folder>
        lina-core storage restore <folder> <date> --forge <git url with {repo}> [--store-container <name>]
                                  [--large-files <S3 endpoint url>/<bucket>] [--large-files-region <name>]
        lina-core storage schedule [off | <folder> [--every daily|weekly] [--keep <days>]]
@@ -2173,6 +2174,47 @@ async fn storage_withdrawals(folder: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// For a store that was put back in its own place, with the files and repositories left as they are: restore.sh of the
+/// install command goes back to an earlier release this way, before it starts the server.
+async fn storage_reapply(folder: &Path) -> Result<(), Error> {
+    let refused = |why: String| Error::Storage(format!("{why}. Nothing was applied"));
+    let kept = withdrawals::read(folder)?.ok_or_else(|| {
+        refused(format!(
+            "{} is not in {}",
+            withdrawals::FILE,
+            folder.display()
+        ))
+    })?;
+    let mut client = owner_store().await?;
+    let store = client
+        .query_one(
+            "SELECT (SELECT max(version) FROM public.schema_migrations), installation_id FROM public.installation",
+            &[],
+        )
+        .await?;
+    let (schema, installation): (String, Uuid) = (store.get(0), store.get(1));
+    if MIGRATIONS.last().is_none_or(|(v, ..)| *v != schema) {
+        return Err(refused(format!(
+            "the store is of migration {schema}, which is not this lina-core's"
+        )));
+    }
+    if installation != kept.installation {
+        return Err(refused(format!(
+            "{} is another installation's",
+            withdrawals::FILE
+        )));
+    }
+    let applied = kept.apply(&mut client, withdrawals::Brain::Kept).await?;
+    println!(
+        "withdrawals since the backup: {} forgotten, {} rooms left out, {} access revoked, known through {}",
+        applied.forgotten,
+        applied.left_out,
+        applied.revoked,
+        kept.through.format("%F %H:%M:%S UTC")
+    );
+    Ok(())
+}
+
 async fn channels_backfill() -> Result<(), Error> {
     let owner = OwnerStore::connect(owner_config()?, 1).await?;
     println!("lina-core: {}", backfill::import(&owner).await?);
@@ -2311,6 +2353,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["storage", "backup", folder, flags @ ..] => storage_backup::run(folder, flags).await,
         ["storage", "check", flags @ ..] => storage_check::run(flags).await,
         ["storage", "list", folder] => storage_list(Path::new(folder)),
+        ["storage", "reapply", folder] => storage_reapply(Path::new(folder)).await,
         ["storage", "restore", folder, day, flags @ ..] => {
             storage_restore::run(folder, day, flags).await
         }

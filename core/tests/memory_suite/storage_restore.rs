@@ -730,6 +730,66 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
     ok! { history("people/ivy.md").is_empty() && !history("people/oak.md").is_empty() };
 }
 
+/// An upgrade's way back leaves the repositories as they are, so they hold what was written after the forget (lina#2052).
+#[tokio::test]
+async fn a_store_put_back_in_place_drops_what_was_forgotten_and_leaves_a_newer_page_of_that_name() {
+    let r = Rig::new("restore_reapply").await;
+    let s = store(&r.db, 2).await;
+    let brain = Git::new(&r.forge(), &r.dir);
+    let write = async |text: &str| {
+        let page = format!("---\ntype: person\ntitle: Ivy\n---\n\n{text}\n").into_bytes();
+        let files = [("people/ivy.md".to_owned(), page.clone())];
+        brain
+            .commit(BRAIN, Change::Write(&files), &Author::core(), "Ivy")
+            .await
+            .unwrap();
+        pages::sync(&s, &brain).await.unwrap();
+        page
+    };
+    write("Ivy hides the tea.").await;
+    cli_ok(&r.backup());
+    let page = TargetRef::Page("ivy".into());
+    let order = "Delete page:ivy and all its history.";
+    r.forget(&s, &brain, page, Scope::PageAndHistory, order)
+        .await;
+    let newer = write("Ivy likes jam.").await;
+    let folder = r.backups();
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+
+    let place = support::unmigrated();
+    place.sh("dropdb --force lina && createdb lina");
+    let script = r.dir.join("put-back.sql");
+    let dump = r.set().join("db.dump");
+    let read = Command::new("pg_restore")
+        .arg("-f")
+        .args([&script, &dump])
+        .output();
+    cli_ok(&read.unwrap());
+    // `pg_restore` 17 and later writes this setting, which an older store does not know.
+    let sql = fs::read_to_string(&script).unwrap();
+    fs::write(&script, sql.replace("SET transaction_timeout = 0;\n", "")).unwrap();
+    let put_back = Command::new("psql")
+        .args([&place.owner_dsn("lina"), "-qv", "ON_ERROR_STOP=1", "-f"])
+        .arg(&script)
+        .output();
+    cli_ok(&put_back.unwrap());
+    let c = connect_pg(&place.owner_dsn("lina")).await;
+    let old = "memory.pages WHERE compiled_truth LIKE '%hides the tea%'";
+    ok! { cnt!(c, old) == 1 };
+    let mut reapply = r.command(&["storage", "reapply", folder.to_str().unwrap()]);
+    let said = cli_ok(
+        &reapply
+            .env("LINA_STORE_OWNER_DSN", place.owner_dsn("lina"))
+            .output()
+            .unwrap(),
+    );
+    ok! { said.contains("1 forgotten"), "{said}" };
+    eq! { cnt!(c, old), 0 };
+    let opened = Store::connect(&place.app_dsn("lina"), 2).await.unwrap();
+    pages::sync(&opened, &brain).await.unwrap();
+    eq! { brain.read(BRAIN, None, "people/ivy.md").await.unwrap(), newer };
+}
+
 /// The store's clock, which also dates what is forgotten.
 async fn clock(c: &Client) -> String {
     q1!(
