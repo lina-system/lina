@@ -476,6 +476,7 @@ pub async fn serve_with_routine_clock(
         panics::spawn("Desk indexing", desk::indexing(Arc::clone(&app)));
     }
     panics::spawn("preview sweep", preview::sweeping(Arc::clone(&app)));
+    panics::spawn("quota samples", magpie::sampling_quota(Arc::clone(&app)));
     panics::spawn("node requests", node::requests_settling(Arc::clone(&app)));
     panics::spawn(
         "device sign-ins",

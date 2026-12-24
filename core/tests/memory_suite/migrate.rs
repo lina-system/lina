@@ -2624,3 +2624,21 @@ async fn the_channel_records_migration_moves_every_row_id_reference_and_rule() {
     let next: i64 = q1! { c, "INSERT INTO channels.accounts (channel, key) VALUES ('talk', 'next') RETURNING account_id" };
     eq! { next, 4 };
 }
+
+#[tokio::test]
+async fn the_quota_samples_migration_keeps_every_call_and_starts_with_no_sample() {
+    let (store, c) = store_below(&number_of("_quota_samples.sql")).await;
+    batch! { c, "INSERT INTO public.model_calls (agent_id, purpose, model, started_at, duration_ms, failed)
+    VALUES ('alpha', 'turn', 'test-model', now(), 10, true)" };
+    let before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(m)) FROM public.model_calls AS m" };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(m)) FROM public.model_calls AS m" };
+    eq! { after, before };
+    let samples: i64 = q1! { c, "SELECT count(*) FROM public.quota_samples" };
+    eq! { samples, 0 };
+    let granted: Vec<String> = rows! { c, "SELECT privilege_type::text FROM information_schema.role_table_grants
+    WHERE grantee = 'lina_app' AND table_schema = 'public' AND table_name = 'quota_samples' ORDER BY 1" };
+    eq! { granted, ["DELETE", "INSERT", "SELECT"] };
+}

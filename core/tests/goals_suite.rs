@@ -104,6 +104,8 @@ mod pairing;
 mod progress;
 #[path = "goals_suite/push.rs"]
 mod push;
+#[path = "goals_suite/quota.rs"]
+mod quota;
 #[path = "goals_suite/receipt.rs"]
 mod receipt;
 #[path = "goals_suite/recheck.rs"]

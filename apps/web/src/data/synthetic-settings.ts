@@ -56,7 +56,13 @@ export function modelsView(scene: SettingsScene, at: number): SettingsModels {
 }
 
 const mainLimit = ({ limits }: SceneAccount) => limits.find(({ key }) => key === "weekly") ?? limits.find(({ key }) => key === "monthly");
-/** As `quota_view` in core/src/adapters/serve/magpie.rs: accounts grouped by service in its order, without their five-hour limits. */
+/** No samples are kept here, so no rate is known. */
+const NO_RATES = { ratePerHour: null, ratePerHour5h: null, ratePerHour7d: null, spanHours5h: null, spanHours7d: null };
+const quotaWindow = ({ key, percent, resetAt, readAt, notReadSince = null }: SceneAccount["limits"][number], at: number) => {
+  const runsOut = percent >= 100 && resetAt !== null && resetAt > at ? true : null;
+  return { key, percent, left: Math.min(100, Math.max(0, 100 - percent)), readAt: readAt === undefined ? at : readAt, notReadSince, resetAt, ...NO_RATES, runsOut5h: runsOut, runsOut7d: runsOut, warn: false };
+};
+/** As `quota_view` in core/src/adapters/serve/magpie.rs: accounts grouped by service in its order, their five-hour limits apart. */
 export function quotaView(scene: SettingsScene, at: number): Routes["quota"] {
   if (scene.modelsDown) return { version: 1, at, errors: [{ source: "magpie", message: "magpie GET /quotas: no answer" }], quota: null, missing: null };
   const known = SERVICES.map(([service]) => service), place = (service: string) => (known.includes(service) ? known.indexOf(service) : known.length);
@@ -64,11 +70,11 @@ export function quotaView(scene: SettingsScene, at: number): Routes["quota"] {
   const quota = services.map((service) => {
     const own = scene.accounts.filter(({ provider }) => serviceOf(provider) === service), mains = own.flatMap((account) => mainLimit(account)?.percent ?? []);
     return {
-      service, percent: mains.length ? mains.reduce((sum, percent) => sum + percent, 0) / mains.length : null, ratePerHour: null,
+      service, percent: mains.length ? mains.reduce((sum, percent) => sum + percent, 0) / mains.length : null, ...NO_RATES,
       accounts: own.map((account, index) => ({
         id: account.id, number: index + 1, plan: account.plan, paused: account.state === "paused", active: false, state: account.state ?? "ok" as const,
         unavailable: !account.limits.length, mainWindow: mainLimit(account)?.key ?? null, warn: false,
-        windows: account.limits.filter(({ short }) => !short).map(({ key, percent, resetAt }) => ({ key, percent, left: Math.min(100, Math.max(0, 100 - percent)), resetAt, ratePerHour: null, warn: false })),
+        windows: account.limits.filter(({ short }) => !short).map((limit) => quotaWindow(limit, at)), shortWindows: account.limits.filter(({ short }) => short).map((limit) => quotaWindow(limit, at)),
       })),
     };
   });

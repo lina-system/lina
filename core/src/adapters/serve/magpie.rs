@@ -5,8 +5,9 @@
 pub(super) mod cache_breaks;
 pub(super) mod world_usage;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::State;
@@ -16,11 +17,13 @@ use axum::routing::get;
 use chrono::DateTime;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
+use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
-use super::{App, AppState, Refusal, Res, query, tagged_stamped};
+use super::{App, AppState, Refusal, Res, now, query, tagged_stamped};
 use crate::goals;
 use crate::goals::drive::person_zone;
 use crate::model::ModelError;
+use crate::quota::{self, History, Pace, Reading};
 use crate::settings;
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -38,6 +41,10 @@ const MAIN_WINDOW: [(&str, &str); 2] = [
     ("Cursor", "custom:Total"),
 ];
 const FIVE_HOURS: &str = "5 hours";
+/// What the gateway last read, however old: it asks no provider for this.
+const QUOTAS: &str = "/magpie/quotas?kept=1";
+/// Every account and key of the gateway and whether it is on, which no quota card says.
+const ACCOUNTS: &str = "/magpie/accounts";
 /// A removed coding tool that older settings may still name (lina#973).
 const REMOVED_RUNNER: &str = "omo";
 
@@ -155,12 +162,99 @@ async fn models_state(State(app): AppState, headers: HeaderMap) -> Response {
     tagged_stamped(&headers, fields)
 }
 
-async fn quota(State(app): AppState, headers: HeaderMap) -> Response {
-    let fields = match fetch(&app, "/magpie/quotas?kept=1").await {
-        Ok(data) => quota_view(&data),
+async fn quota(State(app): AppState, headers: HeaderMap) -> Res {
+    let (cards, accounts) = tokio::join!(fetch(&app, QUOTAS), fetch(&app, ACCOUNTS));
+    let fields = match cards {
+        Ok(data) => {
+            let history = app.shared(async |tx| History::read(tx).await).await?;
+            // The quotas stand without the accounts: what only those would tell is then `unknown`.
+            let accounts = accounts.unwrap_or_else(|message| {
+                eprintln!("lina-core: no account states: {message}");
+                Value::Null
+            });
+            quota_view(&data, &switches(&accounts), &history, now())
+        }
         Err(message) => json!({"quota": null, "missing": null, "errors": unread(message)}),
     };
-    tagged_stamped(&headers, fields)
+    Ok(tagged_stamped(&headers, fields))
+}
+
+/// Reads what the gateway keeps each [`quota::EVERY`] and stores each new reading of every account window, the short ones
+/// the view keeps apart too.
+pub(super) async fn sampling_quota(app: Arc<App>) {
+    let store = &app.services.store;
+    let due = store
+        .shared_quiet(async |tx| quota::next_due(tx, now()).await)
+        .await
+        .unwrap_or_else(|error| {
+            crate::store::report(&error);
+            Duration::ZERO
+        });
+    let mut every = interval_at(Instant::now() + due, quota::EVERY);
+    every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut dates = Dates::default();
+    loop {
+        every.tick().await;
+        let accounts = match fetch(&app, QUOTAS).await {
+            Ok(data) => quota_accounts(&data, false),
+            Err(message) => {
+                eprintln!("lina-core: no quota sample: {message}");
+                Vec::new()
+            }
+        };
+        let now = now();
+        let twins: Vec<&str> = accounts
+            .iter()
+            .filter(|account| account.twin)
+            .map(|account| account.id.as_str())
+            .collect();
+        let readings: Vec<Reading> = accounts
+            .iter()
+            .filter(|account| !account.twin)
+            .flat_map(|account| {
+                let at = dates.of(account, now);
+                account
+                    .windows
+                    .iter()
+                    .filter(|w| w.not_read_since.is_none())
+                    .map(move |w| Reading {
+                        account: &account.id,
+                        window: &w.key,
+                        at,
+                        percent: w.percent,
+                        reset: w.reset,
+                    })
+            })
+            .collect();
+        if let Err(error) = store
+            .shared_quiet(async |tx| quota::record(tx, now, &twins, &readings).await)
+            .await
+        {
+            crate::store::report(&error);
+        }
+    }
+}
+
+/// By account, the time the gateway gave its last reading and the time the samples of that reading are stored at.
+#[derive(Default)]
+struct Dates(HashMap<String, (f64, f64)>);
+
+impl Dates {
+    /// When the samples of `account` were taken. A gateway whose clock is ahead names a time still to come: that reading
+    /// is dated at the core's read, and keeps this date while the gateway serves it, so it stays one sample.
+    fn of(&mut self, account: &Account, now: f64) -> f64 {
+        let Some(read_at) = account.read_at else {
+            return now;
+        };
+        match self.0.get(&account.id) {
+            Some(&(read, at)) if read == read_at => at,
+            _ => {
+                let at = read_at.min(now);
+                self.0.insert(account.id.clone(), (read_at, at));
+                at
+            }
+        }
+    }
 }
 
 async fn usage(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
@@ -182,22 +276,129 @@ struct Window {
     key: String,
     percent: f64,
     reset: Option<f64>,
-    /// A five-hour window stops a model but is never shown (lina#654).
+    /// When the window started again, if the gateway has not read it since: its 0 percent is then no reading.
+    not_read_since: Option<f64>,
+    /// A five-hour window stops a model but is never shown (lina#654): the view serves it apart from the others.
     short: bool,
+}
+
+/// A window's pace over the last five hours and over the last seven days.
+#[derive(Clone, Copy)]
+struct Paces {
+    five_hours: Option<Pace>,
+    seven_days: Option<Pace>,
+}
+
+impl Paces {
+    fn of(history: &History, account: &Account, window: &Window, now: f64) -> Self {
+        let samples: &[quota::Sample] = if account.twin {
+            &[]
+        } else {
+            history.of(&account.id, &window.key)
+        };
+        Self {
+            five_hours: quota::pace(samples, now, quota::FIVE_HOURS),
+            seven_days: quota::pace(samples, now, quota::SEVEN_DAYS),
+        }
+    }
+}
+
+impl Window {
+    fn view(&self, paces: Paces, read_at: Option<f64>, now: f64) -> Value {
+        let runs_out = |pace| quota::runs_out(self.percent, self.reset, read_at, now, pace);
+        json!({
+            "key": self.key, "percent": self.percent,
+            "left": (100.0 - self.percent).clamp(0.0, 100.0),
+            "readAt": read_at, "notReadSince": self.not_read_since, "resetAt": self.reset,
+            "ratePerHour": null, "warn": false,
+            "ratePerHour5h": paces.five_hours.map(|p| p.per_hour),
+            "ratePerHour7d": paces.seven_days.map(|p| p.per_hour),
+            "spanHours5h": paces.five_hours.map(|p| p.hours),
+            "spanHours7d": paces.seven_days.map(|p| p.hours),
+            "runsOut5h": runs_out(paces.five_hours), "runsOut7d": runs_out(paces.seven_days),
+        })
+    }
 }
 
 struct Account {
     provider: String,
     id: String,
+    /// Another card of the same answer has this id too, as two keys of one name on another gateway do. In one history each
+    /// step from one to the other looks like use, so neither is stored, what was stored is removed, and neither has a rate.
+    twin: bool,
     plan: String,
+    /// When the gateway read the windows, if it says so.
+    read_at: Option<f64>,
+    /// The name [`ACCOUNTS`] lists the account by.
+    pin: Option<String>,
+    /// When the sign-in ends. The gateway says it of a Claude account only, from a week before.
+    sign_in_ends: Option<f64>,
+    /// The last reading failed, or the gateway serves an older one in its place. After a restart the gateway may name no
+    /// failure any more, and `asOf` alone shows it.
+    failed: bool,
     windows: Vec<Window>,
 }
 
+impl Account {
+    /// The first that holds. The gateway has no field for an account that is signed out: apart from `signInEnds` it is
+    /// only words in `error`, whose meaning is never read. Such an account is `unknown` once a reading
+    /// fails or is too old for a 5-hour rate: the gateway may keep an old reading and never try again.
+    fn state(&self, on: Option<bool>, now: f64) -> &'static str {
+        if self.sign_in_ends.is_some_and(|end| end <= now) {
+            return "reauth";
+        }
+        let fresh = |at: f64| now - at <= quota::FIVE_HOURS.as_secs_f64();
+        match on {
+            Some(false) => "paused",
+            Some(true) if !self.failed && self.read_at.is_some_and(fresh) => "ok",
+            _ => "unknown",
+        }
+    }
+}
+
+/// By pin, whether each account or key that [`ACCOUNTS`] lists is on.
+fn switches(accounts: &Value) -> HashMap<&str, bool> {
+    rows(accounts, "data")
+        .filter_map(|row| Some((nonempty(&row["pin"])?, row["on"].as_bool()?)))
+        .collect()
+}
+
 fn quota_accounts(data: &Value, balances: bool) -> Vec<Account> {
-    rows(data, "data")
+    let mut accounts: Vec<Account> = rows(data, "data")
         .filter(|card| balances || card["kind"] != "balance")
         .map(account)
-        .collect()
+        .collect();
+    let mut cards: HashMap<String, usize> = HashMap::new();
+    for account in &accounts {
+        *cards.entry(account.id.clone()).or_default() += 1;
+    }
+    for account in &mut accounts {
+        account.twin = cards[&account.id] > 1;
+    }
+    accounts
+}
+
+/// What names the account of a card for as long as it is the same account. `name` is the product's, so accounts share it.
+/// - A signed-in account goes by its login and the last part of the provider path. The gateway takes `codex` and
+///   `office/codex` of one login for one account and serves the copy it read last. The `pin` of a login does not count: it
+///   is missing while the gateway cannot use the sign-in, though the account is the same. Two accounts under one login
+///   pass as one, since nothing in the answer tells them apart.
+/// - A key goes by its `pin`, a fingerprint. Its `user` is a name the person can change or give to two keys, and it is
+///   missing while the key is the provider's only one. The whole path stays: keys of one name are not one key.
+fn identity(card: &Value) -> String {
+    let provider = card["provider"].as_str().unwrap_or_default();
+    // Written the one way the gateway compares it.
+    let known = |field: &str| nonempty(&card[field]).map(|value| value.trim().to_lowercase());
+    if let Some(login) = known("user").filter(|_| card["kind"] == "subscription") {
+        let provider = provider.rsplit('/').next().unwrap_or_default();
+        return format!("{provider}:login:{login}");
+    }
+    let own = known("pin")
+        .filter(|_| card["kind"] == "plan")
+        .map(|pin| format!("pin:{pin}"))
+        .or_else(|| known("user").map(|user| format!("user:{user}")))
+        .unwrap_or_else(|| card["name"].as_str().unwrap_or_default().to_owned());
+    format!("{provider}:{own}")
 }
 
 fn account(card: &Value) -> Account {
@@ -216,6 +417,11 @@ fn account(card: &Value) -> Account {
         else {
             continue;
         };
+        let not_read_since = unix_time(&w["notReadSince"]);
+        // Its percent is no reading, and without a time nothing would say so.
+        if not_read_since.is_none() && !w["notReadSince"].is_null() {
+            continue;
+        }
         let field = match name.trim().to_lowercase().as_str() {
             FIVE_HOURS => Some("fiveHour"),
             "7 days" => Some("weekly"),
@@ -233,7 +439,9 @@ fn account(card: &Value) -> Account {
                     .any(|p| p.trim().to_lowercase() == FIVE_HOURS),
             key,
             percent,
-            reset: reset_time(&w["resetsAt"]),
+            // The gateway may still work out a reset for such a window, from the seconds that were left at its last reading.
+            reset: unix_time(&w["resetsAt"]).filter(|_| not_read_since.is_none()),
+            not_read_since,
         });
     }
     windows.sort_by_key(|w| match w.key.as_str() {
@@ -243,11 +451,14 @@ fn account(card: &Value) -> Account {
     });
     Account {
         provider: provider.to_owned(),
-        id: digest(&format!(
-            "magpie:{provider}:{}",
-            card["name"].as_str().unwrap_or_default()
-        )),
+        id: digest(&format!("magpie:{}", identity(card))),
+        twin: false,
         plan: nonempty(&card["plan"]).unwrap_or_default().to_owned(),
+        // An older reading served in place of a new one may be dated by `asOf` alone.
+        read_at: unix_time(&card["readAt"]).or_else(|| unix_time(&card["asOf"])),
+        pin: nonempty(&card["pin"]).map(str::to_owned),
+        sign_in_ends: unix_time(&card["signInEnds"]),
+        failed: truthy(&card["error"]) || truthy(&card["readError"]) || !card["asOf"].is_null(),
         windows,
     }
 }
@@ -263,15 +474,14 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-fn reset_time(value: &Value) -> Option<f64> {
+fn unix_time(value: &Value) -> Option<f64> {
     match value {
         Value::Number(number) => {
             let n = number.as_f64()?;
-            if n > 1e11 {
-                Some(n / 1000.0)
-            } else {
-                (n > 0.0).then_some(n)
-            }
+            let seconds = if n > 1e11 { n / 1000.0 } else { n };
+            // The store refuses a time no calendar reaches, and with it every sample of the round.
+            let real = n > 0.0 && DateTime::from_timestamp(seconds as i64, 0).is_some();
+            real.then_some(seconds)
         }
         Value::String(time) => DateTime::parse_from_rfc3339(time)
             .ok()
@@ -300,7 +510,11 @@ fn main_window<'a>(service: &str, windows: &'a [Window]) -> Option<&'a Window> {
     }
 }
 
-fn quota_view(data: &Value) -> Value {
+fn mean(values: &[f64]) -> Option<f64> {
+    (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
+}
+
+fn quota_view(data: &Value, on: &HashMap<&str, bool>, history: &History, now: f64) -> Value {
     let mut groups: Vec<(String, Vec<Account>)> = Vec::new();
     for account in quota_accounts(data, false) {
         let service = service_of(&account.provider);
@@ -321,32 +535,54 @@ fn quota_view(data: &Value) -> Value {
     let quota: Vec<Value> = groups
         .iter()
         .map(|(service, accounts)| {
-            let mains: Vec<f64> = accounts.iter().filter_map(|a| main_window(service, &a.windows).map(|m| m.percent)).collect();
-            let percent = (!mains.is_empty()).then(|| mains.iter().sum::<f64>() / mains.len() as f64);
+            let mains: Vec<(f64, Paces)> = accounts
+                .iter()
+                .filter_map(|a| {
+                    let main = main_window(service, &a.windows)?;
+                    Some((main.percent, Paces::of(history, a, main, now)))
+                })
+                .collect();
+            let percents: Vec<f64> = mains.iter().map(|(percent, _)| *percent).collect();
+            // An account whose pace is not known yet is left out of the average, not counted as zero. The average covers
+            // no more hours than the least covered account in it.
+            let average = |of: fn(&Paces) -> Option<Pace>| {
+                let known: Vec<Pace> = mains.iter().filter_map(|(_, p)| of(p)).collect();
+                let rates: Vec<f64> = known.iter().map(|p| p.per_hour).collect();
+                let shortest = known.iter().map(|p| p.hours).min_by(f64::total_cmp);
+                (mean(&rates), shortest)
+            };
+            let (rate_5h, span_5h) = average(|p| p.five_hours);
+            let (rate_7d, span_7d) = average(|p| p.seven_days);
             let accounts: Vec<Value> = accounts
                 .iter()
                 .enumerate()
                 .map(|(index, account)| {
-                    let windows: Vec<Value> = account
-                        .windows
-                        .iter()
-                        .filter(|w| !w.short)
-                        .map(|w| json!({
-                            "key": w.key, "percent": w.percent,
-                            "left": (100.0 - w.percent).clamp(0.0, 100.0),
-                            "resetAt": w.reset, "ratePerHour": null, "warn": false,
-                        }))
-                        .collect();
+                    // A time still to come, from a gateway whose clock is ahead, says nothing about the age.
+                    let read_at = account.read_at.filter(|at| *at <= now);
+                    let on = account.pin.as_deref().and_then(|pin| on.get(pin).copied());
+                    let windows = |short: bool| -> Vec<Value> {
+                        account
+                            .windows
+                            .iter()
+                            .filter(|w| w.short == short)
+                            .map(|w| w.view(Paces::of(history, account, w, now), read_at, now))
+                            .collect()
+                    };
                     json!({
                         "id": account.id, "number": index + 1, "plan": account.plan,
-                        "paused": false, "active": false, "state": "ok",
-                        "unavailable": account.windows.is_empty(), "windows": windows,
+                        "paused": on == Some(false), "active": false, "state": account.state(on, now),
+                        "unavailable": account.windows.is_empty(),
+                        "windows": windows(false), "shortWindows": windows(true),
                         "mainWindow": main_window(service, &account.windows).map(|m| &m.key),
                         "warn": false,
                     })
                 })
                 .collect();
-            json!({"service": service, "percent": percent, "ratePerHour": null, "accounts": accounts})
+            json!({
+                "service": service, "percent": mean(&percents), "ratePerHour": null,
+                "ratePerHour5h": rate_5h, "ratePerHour7d": rate_7d,
+                "spanHours5h": span_5h, "spanHours7d": span_7d, "accounts": accounts,
+            })
         })
         .collect();
     json!({"quota": quota, "missing": missing, "errors": []})
@@ -510,12 +746,7 @@ async fn models(State(app): AppState, headers: HeaderMap) -> Res {
         .await?
         .map(|r| r.settings)
         .unwrap_or_default();
-    let read = async {
-        Ok((
-            fetch(&app, "/models").await?,
-            fetch(&app, "/magpie/quotas?kept=1").await?,
-        ))
-    };
+    let read = async { Ok((fetch(&app, "/models").await?, fetch(&app, QUOTAS).await?)) };
     let (magpie, errors) = match read.await {
         Ok((listing, cards)) => (
             MagpieState {
@@ -880,6 +1111,33 @@ mod tests {
     }
 
     #[test]
+    fn a_reading_from_a_clock_ahead_keeps_the_date_it_was_first_stored_at() {
+        let read = |at: f64| account(&json!({"provider": "claude", "name": "main", "readAt": at}));
+        let (hour, start) = (3600.0, 1_800_000_000.0);
+        let mut dates = Dates::default();
+        let ahead = read(start + hour);
+        // Served unchanged until the core's clock has passed the time it names.
+        let kept = [0.0, 0.5, 1.5].map(|hours| dates.of(&ahead, start + hours * hour));
+        assert_eq!(kept, [start; 3]);
+        let next = start + 2.0 * hour;
+        assert_eq!(dates.of(&read(next), next + 60.0), next, "a new reading");
+    }
+
+    #[test]
+    fn only_a_login_is_one_account_through_two_gateways() {
+        let id = |kind: &str, provider: &str| {
+            account(&json!({"kind": kind, "provider": provider, "user": "a"})).id
+        };
+        assert_eq!(id("subscription", "zai"), id("subscription", "office/zai"));
+        assert_ne!(id("plan", "zai"), id("plan", "office/zai"), "two keys");
+        assert_ne!(
+            id("plan", "zai"),
+            id("subscription", "zai"),
+            "a key and a login"
+        );
+    }
+
+    #[test]
     fn standing_orders_unknown_reset_behind_known_reset_on_tie() {
         let model = ListedModel {
             provider: "openai".to_owned(),
@@ -888,11 +1146,17 @@ mod tests {
         let account = |reset| Account {
             provider: "openai".to_owned(),
             id: "acct".to_owned(),
+            twin: false,
             plan: "pro".to_owned(),
+            read_at: None,
+            pin: None,
+            sign_in_ends: None,
+            failed: false,
             windows: vec![Window {
                 key: "weekly".to_owned(),
                 percent: 50.0,
                 reset,
+                not_read_since: None,
                 short: false,
             }],
         };
