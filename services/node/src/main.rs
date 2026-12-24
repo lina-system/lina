@@ -2018,6 +2018,24 @@ pub(crate) mod test_support {
         assert!(child.wait().unwrap().success());
     }
 
+    /// What `wait` gives, or `None` when it still waits after 30 seconds.
+    fn within<T: Send + 'static>(wait: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(wait()));
+        ended.recv_timeout(std::time::Duration::from_secs(30)).ok()
+    }
+    /// Whether the locks of a task get free for the next run. A process that another test starts holds a copy of every
+    /// open lock of this program from its fork to its exec, so one try right after a drop can still find them taken.
+    pub fn opens(node: &Path, task: Uuid) -> bool {
+        let node = node.to_owned();
+        within(move || crate::folder::Folder::open(&node, task).unwrap()).is_some()
+    }
+    /// As [`opens`], for the lock on `path`, before a step that asks for it only once. The unlock takes it from every copy.
+    pub fn freed(path: &Path) -> bool {
+        let file = fs::File::open(path).unwrap();
+        within(move || file.lock().and_then(|()| file.unlock()).unwrap()).is_some()
+    }
+
     pub fn write(path: &Path, data: impl AsRef<[u8]>) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, data).unwrap();
@@ -2694,6 +2712,8 @@ mod tests {
         *runner.no_room.lock().unwrap() = Some(now + Duration::from_secs(60));
         assert_eq!(runner.available_room().await, 0, "a node whose disk was full takes the run again");
         *runner.no_room.lock().unwrap() = Some(now);
+        // The node asks once for the lock on this folder, and offers no room when it is taken.
+        assert!(test_support::freed(&dir.path().join("tasks")), "the first disk check keeps its lock");
         assert_eq!(runner.available_room().await, 1, "the node never takes a run again");
     }
 }

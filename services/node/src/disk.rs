@@ -334,7 +334,7 @@ mod tests {
 
     use super::*;
     use crate::folder::Folder;
-    use crate::test_support::{TempDir, write};
+    use crate::test_support::{TempDir, freed, write};
 
     fn aged(root: &Path, at: &str, len: usize, days: u64) -> PathBuf {
         let p = root.join(at);
@@ -472,7 +472,7 @@ mod tests {
             let temp = TempDir::new("log-live");
             let root = temp.path();
             let live = Folder::open(root, Uuid::nil()).unwrap();
-            let (made, log) = (live.work.join("made"), live.root.join(LOG));
+            let (made, log, held) = (live.work.join("made"), live.root.join(LOG), live.root.clone());
             write(&made, "made");
             fs::remove_file(&log).unwrap();
             match left {
@@ -483,6 +483,7 @@ mod tests {
             sweep(root, 0, 0, true).unwrap();
             assert!(made.exists(), "the sweep removed the folder of a live run that left {left} at its log's name");
             drop(live);
+            assert!(freed(&held), "the task stays locked after the run: {left}");
             assert!(sweep(root, 0, 0, true).unwrap() && !made.exists(), "the folder stays after the run: {left}");
         }
     }
