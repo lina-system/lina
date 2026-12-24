@@ -152,6 +152,9 @@ needs no app and no account:
 
    A damaged or missing file ends the restore with exit `1` and a line that names it, and the store stays closed. Choose
    another day of `storage list`, or put the file back and run the same command again.
+
+   If `withdrawals.json` is gone for good and the old store does not answer, `--missing-withdrawals accept` opens the set
+   without it. What you made LINA forget after that backup may then be back, so forget it again.
 4. Put the store passwords you chose into `$LINA_HOME/env`, because the restored file has the old ones. Check the owner
    devices in `LINA_SERVE_FLAGS` and `LINA_APP_TOKEN` there too: a device you took off the line, or a token you changed after
    the backup, is back. Check `mcp.json` in `$LINA_HOME` too: a tool server you took out of it after the backup is back, and

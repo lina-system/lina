@@ -132,6 +132,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core storage reapply <folder>
        lina-core storage restore <folder> <date> --forge <git url with {repo}> [--store-container <name>]
                                  [--large-files <S3 endpoint url>/<bucket>] [--large-files-region <name>]
+                                 [--missing-withdrawals accept]
        lina-core storage schedule [off | <folder> [--every daily|weekly] [--keep <days>]]
        lina-core storage withdrawals <folder>
        lina-core voice check --engine <lina-agent-runtime> [--briefing none|before|after] [--briefing-cap <chars>] [--learned-findings on|off] [--transcripts] [--secrets <vault>] [--call-limit <seconds>] <set folder> <output folder> [--all-tools on|off]

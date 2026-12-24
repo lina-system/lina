@@ -1266,7 +1266,8 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
 }
 
 #[tokio::test]
-async fn a_set_without_its_list_opens_only_when_the_store_had_no_id_yet() {
+async fn a_set_without_its_list_opens_only_when_the_person_accepts_that_or_the_store_had_no_id_yet()
+{
     let r = Rig::new("restore_no_list").await;
     let (s, alpha) = (store(&r.db, 1).await, AgentId::new("alpha"));
     let node = sh! { &s, |tx| {
@@ -1285,6 +1286,23 @@ async fn a_set_without_its_list_opens_only_when_the_store_had_no_id_yet() {
     ok! { !list.exists() };
     let said = cli_err(&r.restore());
     ok! { said.contains("withdrawals.json is not beside the set") && !r.opened().await, "{said}" };
+    ok! { said.contains("--missing-withdrawals accept"), "{said}" };
+
+    // The server is lost, so nobody can write the list any more.
+    let mut accepted = r.restore_command(&r.day());
+    let out = accepted.args(["--missing-withdrawals", "accept"]).output();
+    let out = out.unwrap();
+    cli_ok(&out);
+    let said = String::from_utf8(out.stdout).unwrap();
+    ok! { said.contains("withdrawals since the backup: not known"), "{said}" };
+    let generation: i64 = q1!(
+        r.restored().await,
+        "SELECT generation FROM goals.browser_profiles"
+    );
+    ok! { generation > 10, "accepted, still at generation {generation}" };
+    let server = connect_pg(&r.target.owner_dsn("postgres")).await;
+    batch! { server, "DROP DATABASE lina WITH (FORCE)" };
+    fs::remove_dir_all(r.new_home()).unwrap();
 
     // A set from before installations had an id.
     ex! { r.c, rename, "0000-later", newest };
