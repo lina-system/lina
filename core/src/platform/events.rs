@@ -21,6 +21,9 @@ const GAP: Duration = Duration::from_millis(300);
 /// A client further behind than this many events reloads a snapshot (`resync`) instead of replaying them all
 /// (ARCHITECTURE.md, concurrency and failure recovery).
 const BACKLOG: i64 = 500;
+/// How often an open socket looks again at the rights of its device: no event says that a device was renamed or signed in
+/// to another account, or that a failed lookup works again.
+const RIGHTS: Duration = Duration::from_secs(15);
 
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -90,12 +93,14 @@ pub(crate) fn announce(store: &Store, agent: &AgentId) {
     });
 }
 
-pub async fn stream(
+/// `rights` is what the device's reads depend on, or None while that cannot be found out.
+pub async fn stream<R: Future<Output = Option<String>> + Send>(
     mut socket: WebSocket,
     store: &Store,
     boot: &str,
     since: Option<String>,
     mut revoked: Option<Revocation>,
+    rights: impl Fn() -> R,
 ) {
     if revoked.as_ref().is_some_and(Revocation::is_revoked) {
         close_revoked(&mut socket).await;
@@ -103,10 +108,12 @@ pub async fn stream(
     }
     // Subscribe before the first read so changes between that read and the wait still wake this socket.
     let mut wake = store.subscribe();
-    let Some(mut cursor) = first(&mut socket, store, boot, since, revoked.as_ref()).await else {
+    let mut reader = reader_of(boot, rights().await.as_deref().unwrap_or("-unknown"));
+    let Some(mut cursor) = first(&mut socket, store, &reader, since, revoked.as_ref()).await else {
         return;
     };
     let mut sent = Instant::now();
+    let mut looked = sent;
     loop {
         tokio::select! {
             biased;
@@ -130,13 +137,44 @@ pub async fn stream(
             }
             () = time::sleep_until(sent + GAP) => {}
         }
-        let Some(after) = send_after(&mut socket, store, boot, cursor, revoked.as_ref()).await
+        if looked.elapsed() >= RIGHTS {
+            let now = tokio::select! {
+                biased;
+                () = wait_revoked(&mut revoked) => {
+                    close_revoked(&mut socket).await;
+                    return;
+                }
+                now = rights() => now,
+            };
+            looked = Instant::now();
+            // A failed look says nothing about the device, so what it was told stands until one works.
+            if let Some(now) = now.map(|rights| reader_of(boot, &rights))
+                && now != reader
+            {
+                let since = Some(format_cursor(&reader, cursor));
+                reader = now;
+                let Some(last) = first(&mut socket, store, &reader, since, revoked.as_ref()).await
+                else {
+                    return;
+                };
+                cursor = last;
+                sent = Instant::now();
+                continue;
+            }
+        }
+        let Some(after) = send_after(&mut socket, store, &reader, cursor, revoked.as_ref()).await
         else {
             return;
         };
         cursor = after;
         sent = Instant::now();
     }
+}
+
+/// The first part of a cursor. What a device reads depends on its rights (the answers a card accepts), so a cursor taken
+/// under other rights is unknown here and its client reloads.
+fn reader_of(boot: &str, rights: &str) -> String {
+    format!("{boot}{rights}")
 }
 
 fn format_cursor(boot: &str, seq: i64) -> String {

@@ -570,6 +570,30 @@ pub async fn tap(core: &Core, card: TodoId, option: &str, from: Option<&str>) ->
     let r = send(q).await;
     (r.status().as_u16(), r.json().await.unwrap())
 }
+/// A request to the routes of one item, from this address.
+pub async fn item_from(
+    core: &Core,
+    id: Uuid,
+    route: &str,
+    body: Option<Value>,
+    from: Option<&str>,
+) -> (u16, Value) {
+    let url = format!("{}/goals/items/{id}{route}", api(core));
+    let method = if route.is_empty() {
+        reqwest::Method::GET
+    } else {
+        reqwest::Method::POST
+    };
+    let mut q = req_api(method, url);
+    if let Some(from) = from {
+        q = q.header("x-forwarded-for", from);
+    }
+    if let Some(body) = body {
+        q = q.json(&body);
+    }
+    let r = send(q).await;
+    (r.status().as_u16(), r.json().await.unwrap())
+}
 /// The open cards that ask whether the stopped goal goes on.
 pub async fn resume_cards(s: &Store, goal: GoalId) -> Vec<TodoId> {
     let sql = "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND state = 'open' AND starts_with(once_key, 'resume:')";

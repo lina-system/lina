@@ -6,8 +6,8 @@ mod settlement;
 use crate::events;
 use crate::goals::{self, GoalId, TodoId};
 use crate::store::{Store, StoreError, Transaction};
+pub(crate) use cards::answered;
 pub use cards::{Caps, DEFAULT_BUDGET, Proposal, propose};
-pub(crate) use cards::{answered, is_card};
 pub use judgment::{
     JUDGMENT_PREFIX, JudgmentGate, JudgmentPrices, judgment_service, reconcile_judgment,
 };

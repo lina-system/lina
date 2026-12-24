@@ -104,7 +104,7 @@ paths:
   /goals/items/{id}/answer:
     post:
       operationId: answerItem
-      description: "An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. Only an owner device can answer one: any other caller gets 403 `not_owner_device`. While the setting `approvals.passkey` is on, an answer to an approval card other than `reject` also needs `passkey`, which signed a challenge issued for this item with purpose approve: without it the answer is 403 `passkey_required`, and with one that does not hold 403 `passkey_invalid`. A core started without `--passkey-origin` answers 409 `no_passkey_origin`. The card stays open. While the setting is off, `passkey` is ignored."
+      description: "An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. A spending, connection or approval card takes an answer only from an owner device, else 403 `not_owner_device`; `todo.accepts` says so before one is sent. With no owner devices set, no device can answer one. `rest` never ends an approval card: it leaves the goal's open ones alone, and sent to one it is refused with 400. While the setting `approvals.passkey` is on, an answer to an approval card other than `reject` also needs `passkey`, which signed a challenge issued for this item with purpose approve: without it the answer is 403 `passkey_required`, and with one that does not hold 403 `passkey_invalid`. A core started without `--passkey-origin` answers 409 `no_passkey_origin`. The card stays open. That check comes first, so then `text` and `rest` sent to an approval card get 403 too. While the setting is off, `passkey` is ignored."
       parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/Client'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Answer'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
@@ -141,7 +141,7 @@ paths:
   /goals/items/{id}/reopen:
     post:
       operationId: reopenItem
-      description: 'Opens an ended to-do again and takes its answer back. Reopening an approval card, or a question that names an act, also takes back a yes that was not used yet, so only an owner device may do it (403 not_owner_device).'
+      description: 'Opens a to-do the person ended and takes their answer back. An approval or connection card, or a question that names an act, is reopened only from an owner device, else 403 `not_owner_device`, because that also takes back a yes that was not used yet; any other to-do from every device. 409 `not_reopenable` when the to-do is open, the person did not end it, or its kind of card is never reopened. `todo.reopen` says so before a request is sent.'
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/undo:
@@ -974,9 +974,11 @@ components:
         todo:
           type: object
           additionalProperties: false
-          required: [options, reason, material, answer, note, answered_by, answer_source, opened_by, judgement, shown, went_ahead, endable, assignedAgent, prepared]
+          required: [options, reason, material, answer, note, answered_by, answer_source, opened_by, judgement, shown, went_ahead, endable, assignedAgent, prepared, accepts, reopen]
           properties:
             options: {type: array, items: {type: string}}
+            accepts: {$ref: '#/components/schemas/AcceptedAnswers'}
+            reopen: {$ref: '#/components/schemas/Reopening'}
             recommend: {type: string}
             reason: {type: string}
             material: {type: string}
@@ -1002,6 +1004,26 @@ components:
             labels: {type: array, items: {type: string}}
             decision: {type: integer, format: int64}
             approval: {type: object, additionalProperties: false, required: [target, words], properties: {action: {type: string}, target: {type: string}, revision: {type: string}, decision: {type: object, additionalProperties: false, required: [id, kind, choice], properties: {id: {type: integer, format: int64}, kind: {type: string}, choice: {type: string}}}, code: {type: string}, data: {type: object, additionalProperties: true}, words: {$ref: '#/components/schemas/ApprovalWords'}}}
+    # Which answers the core takes from the device that asked for this item (lina#1770), by the rule that
+    # `POST /goals/items/{id}/answer` enforces.
+    AcceptedAnswers:
+      type: object
+      additionalProperties: false
+      required: [options, reason]
+      description: 'Specific to the device that asks. A device whose rights change gets a `resync` on `/events` and reads its items again, and so does a device whose lookup failed, once it works.'
+      properties:
+        options: {type: array, items: {type: string}, description: 'The entries of `todo.options` this device may answer with: all of them when `reason` is null, else none.'}
+        reason: {type: string, nullable: true, enum: [not_owner_device, device_unknown, no_answer, not_open, null], description: 'Why the core takes no answer to this to-do, typed text included. `not_owner_device`: only an owner device answers it, and the answer route refuses with 403 and the same code. `device_unknown`: only an owner device answers it, and the core could not find out whether this is one; the answer route refuses with 403 `not_owner_device` while that lasts. `no_answer`: an approval that offers no options, which no device can answer. `not_open`: it has ended. Null when the device may answer, also when an ordinary to-do has no options. It does not follow `approval.data.valid_until`: after that time an approve is refused with 409.'}
+    # Whether the device that asked for this item may open it again (lina#1770), by the rule that
+    # `POST /goals/items/{id}/reopen` enforces.
+    Reopening:
+      type: object
+      additionalProperties: false
+      required: [allowed, reason]
+      description: 'Specific to the device that asks, and follows a change of its rights as `AcceptedAnswers` does.'
+      properties:
+        allowed: {type: boolean, description: 'Whether this device may open the to-do again now. True exactly when `reason` is null.'}
+        reason: {type: string, nullable: true, enum: [not_owner_device, device_unknown, not_reopenable, null], description: 'Why this device cannot open it again. `not_owner_device`: only an owner device does, and the reopen route refuses with 403 and the same code. `device_unknown`: only an owner device does, and the core could not find out whether this is one; the route refuses with 403 `not_owner_device` while that lasts. `not_reopenable`: no device can, because it is open, the person did not end it, its kind of card is never reopened, the same question has another open card, or its task has another write pending; the route refuses with 409 and the same code, or with 403 `not_owner_device` first when only an owner device may reopen that card and this is none.'}
     # What the agent assigned to a to-do prepared for the person (lina#60). `results` is where the file is: on the Desk once
     # its commit is there, else the run's own file. It is null when the record names no file.
     Prepared: {type: object, additionalProperties: false, required: [line, results, needs, by, at], properties: {line: {type: string}, results: {nullable: true, oneOf: [{$ref: '#/components/schemas/PreparedArtifact'}, {$ref: '#/components/schemas/PreparedDesk'}, {enum: [null]}]}, needs: {type: string, nullable: true}, by: {type: string}, at: {type: integer}}}

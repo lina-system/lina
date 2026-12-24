@@ -51,6 +51,8 @@ mod board;
 mod branch;
 #[path = "goals_suite/browser_profiles.rs"]
 mod browser_profiles;
+#[path = "goals_suite/card_accepts.rs"]
+mod card_accepts;
 #[path = "goals_suite/cors.rs"]
 mod cors;
 #[path = "goals_suite/day_start.rs"]

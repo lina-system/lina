@@ -199,7 +199,15 @@ async fn post_reopen(core: &Core, id: Uuid, from: Option<&str>) -> (u16, Value) 
     )
     .await
 }
+/// What an item read says of opening the to-do again. The route has to do the same.
+async fn reads_reopen(core: &Core, id: Uuid, from: Option<&str>, reason: Option<&str>) {
+    let path = format!("/goals/items/{id}");
+    let (st, item) = api_json(core, Method::GET, &path, from, None).await;
+    let want = json!({"allowed": reason.is_none(), "reason": reason});
+    eq! { (st, &item["todo"]["reopen"]), (200, &want), "{item}" };
+}
 async fn assert_refused(s: &Store, core: &Core, todo: TodoId, want: u16, code: &str) {
+    reads_reopen(core, todo.0, Some(OWNER_ADDRESS), Some(code)).await;
     let (before, seq) = (todo_row(s, todo).await, cursor(s).await);
     let (st, body) = post_reopen(core, todo.0, Some(OWNER_ADDRESS)).await;
     eq! { (st, &body["error"]["code"], todo_row(s, todo).await), (want, &json!(code), before), "{body}" };
@@ -216,6 +224,7 @@ async fn ends_and_opens_again(s: &Store, core: &Core, from: Option<&str>) {
     )
     .await;
     eq! { (st, todo_row(s, todo).await.0.as_str()), (200, "done"), "{from:?} {body}" };
+    reads_reopen(core, todo.0, from, None).await;
     let (st, body) = post_reopen(core, todo.0, from).await;
     eq! { (st, todo_row(s, todo).await), (200, ("open".into(), None, None)), "{from:?} {body}" };
 }
@@ -305,6 +314,7 @@ async fn reopening_a_closed_once_key_to_do_is_refused_while_another_open_to_do_h
     let (core, _) = start_gated(&db, &magpie, "reopen-once-key");
     assert_refused(&s, &core, first, 409, "not_reopenable").await;
     ok! { close_todo(&s, second, Some("done"), EndedBy::Person).await };
+    reads_reopen(&core, first.0, Some(OWNER_ADDRESS), None).await;
     let (st, item) = post_reopen(&core, first.0, Some(OWNER_ADDRESS)).await;
     eq! { (st, todo_row(&s, first).await), (200, ("open".into(), None, None)), "{item}" };
 }
