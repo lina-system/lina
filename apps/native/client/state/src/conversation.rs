@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+//! The open conversation: the newest messages, and older pages in front of them.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::freshness::Freshness;
+use crate::{AgentId, Change, ItemId, LoadStatus, Message, MessageId, PartialReply, TalkPage};
+
+/// How many of the newest messages are kept for the next start.
+const SAVED_MESSAGES: usize = 100;
+
+/// Which conversation. An agent's chat and each of its goals are separate conversations.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationKey {
+    /// The chat with an agent.
+    Agent(AgentId),
+    /// The thread of a goal, or the replies to a to-do.
+    Item(ItemId),
+}
+
+/// The part of a conversation that is kept for the next start.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedConversation {
+    key: ConversationKey,
+    agent: AgentId,
+    messages: Vec<Message>,
+    next_before: Option<MessageId>,
+}
+
+impl SavedConversation {
+    pub(crate) fn key(&self) -> &ConversationKey {
+        &self.key
+    }
+}
+
+/// The conversation that is open.
+#[derive(Debug)]
+pub struct Conversation {
+    key: ConversationKey,
+    /// Known from the first page on.
+    agent: Option<AgentId>,
+    messages: Vec<Message>,
+    replies: Vec<PartialReply>,
+    next_before: Option<MessageId>,
+    /// The next page takes the place of every message: nothing says the ones held are still right.
+    replace: bool,
+    /// An app may still draw messages from an earlier visit, which a resync made old.
+    old_on_screen: bool,
+    pub(crate) latest: Freshness,
+    pub(crate) older: Freshness,
+}
+
+impl Conversation {
+    pub(crate) fn open(key: ConversationKey) -> Self {
+        Self {
+            key,
+            agent: None,
+            messages: Vec::new(),
+            replies: Vec::new(),
+            next_before: None,
+            replace: false,
+            old_on_screen: false,
+            latest: Freshness::due(),
+            older: Freshness::fresh(),
+        }
+    }
+
+    /// Opens one that was read before a resync and not since.
+    pub(crate) fn open_outdated(key: ConversationKey) -> Self {
+        let mut conversation = Self::open(key);
+        conversation.old_on_screen = true;
+        conversation.latest.restart();
+        conversation
+    }
+
+    pub(crate) fn restore(saved: SavedConversation) -> Self {
+        Self {
+            agent: Some(saved.agent),
+            messages: saved.messages,
+            next_before: saved.next_before,
+            latest: Freshness::fresh(),
+            ..Self::open(saved.key)
+        }
+    }
+
+    /// None while a read is due, under way or failed: the messages may be behind the cursor then.
+    pub(crate) fn save(&self) -> Option<SavedConversation> {
+        let agent = self.agent.clone().filter(|_| self.latest.is_fresh())?;
+        let cut = self.messages.len().saturating_sub(SAVED_MESSAGES);
+        let messages = self.messages.get(cut..).unwrap_or_default().to_vec();
+        let next_before = match messages.first() {
+            Some(first) if cut > 0 => Some(first.id.clone()),
+            Some(_) | None => self.next_before.clone(),
+        };
+        Some(SavedConversation {
+            key: self.key.clone(),
+            agent,
+            messages,
+            next_before,
+        })
+    }
+
+    /// Which conversation it is.
+    pub fn key(&self) -> &ConversationKey {
+        &self.key
+    }
+
+    /// The agent it is with, once known.
+    pub fn agent(&self) -> Option<&AgentId> {
+        match &self.key {
+            ConversationKey::Agent(agent) => Some(agent),
+            ConversationKey::Item(_) => self.agent.as_ref(),
+        }
+    }
+
+    /// The messages held, oldest first.
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
+    /// What the agent has written so far of a reply it has not finished.
+    pub fn partial_replies(&self) -> &[PartialReply] {
+        &self.replies
+    }
+
+    /// Whether the core has messages before the first one held.
+    pub fn has_older(&self) -> bool {
+        self.next_before.is_some()
+    }
+
+    /// Whether older messages are being read.
+    pub fn is_loading_older(&self) -> bool {
+        self.older.is_reading()
+    }
+
+    /// How the last read of the newest messages went.
+    pub fn status(&self) -> LoadStatus {
+        self.latest.status(self.agent.is_some() || self.old_on_screen)
+    }
+
+    pub(crate) fn next_before(&self) -> Option<&MessageId> {
+        self.next_before.as_ref()
+    }
+
+    /// Everything is read again. The messages stay visible until the new page is here.
+    pub(crate) fn resync(&mut self) {
+        self.replace = true;
+        self.latest.restart();
+        self.older = Freshness::fresh();
+    }
+
+    /// Takes the newest page. Older pages stay in front of it where the two meet.
+    pub(crate) fn commit_latest(&mut self, page: TalkPage) -> Vec<Change> {
+        let meets = page
+            .messages
+            .first()
+            .filter(|_| !self.replace && page.next_before.is_some())
+            .and_then(|first| self.messages.iter().position(|held| held.id == first.id));
+        let before = std::mem::take(&mut self.messages);
+        let (mut messages, next_before) = match meets {
+            Some(at) if at > 0 => (before.get(..at).unwrap_or_default().to_vec(), self.next_before.take()),
+            Some(_) | None => (Vec::new(), page.next_before),
+        };
+        messages.extend(page.messages);
+        if next_before != self.next_before && meets.is_none() {
+            self.older = Freshness::fresh();
+        }
+
+        let same_order = before.iter().map(|m| &m.id).eq(messages.iter().map(|m| &m.id));
+        let same_rest = self.agent.as_ref() == Some(&page.agent) && self.replies == page.reply;
+        let mut changes = Vec::new();
+        if !(same_order && same_rest) {
+            changes.push(Change::Conversation);
+        }
+        let held: HashMap<_, _> = before.iter().map(|m| (&m.id, m)).collect();
+        let edited = messages
+            .iter()
+            .filter(|m| held.get(&m.id).is_some_and(|old| *old != *m));
+        changes.extend(edited.map(|m| Change::Message(m.id.clone())));
+
+        self.agent = Some(page.agent);
+        self.messages = messages;
+        self.replies = page.reply;
+        self.next_before = next_before;
+        self.replace = false;
+        changes
+    }
+
+    /// Puts an older page in front.
+    pub(crate) fn commit_older(&mut self, page: TalkPage) {
+        if page.messages.is_empty() {
+            // The core answers so only when it no longer has the message the page was asked for with.
+            self.replace = true;
+            self.latest.mark_due();
+            return;
+        }
+        self.messages.splice(..0, page.messages);
+        self.next_before = page.next_before;
+    }
+}

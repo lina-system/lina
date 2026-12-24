@@ -5,7 +5,7 @@ use tokio_postgres::Client;
 
 use crate::{EXPORT, cli_err, db_init, lina_cli, owner, support, tmp_dir};
 
-const PAIRS: &str = "SELECT p.n, a.channel || ':' || a.key, b.channel || ':' || b.key, p.evidence FROM memory.link_proposals p JOIN memory.channel_accounts a ON a.account_id = p.account_a JOIN memory.channel_accounts b ON b.account_id = p.account_b ORDER BY p.n";
+const PAIRS: &str = "SELECT p.n, a.channel || ':' || a.key, b.channel || ':' || b.key, p.evidence FROM memory.link_proposals p JOIN channels.accounts a ON a.account_id = p.account_a JOIN channels.accounts b ON b.account_id = p.account_b ORDER BY p.n";
 type Pair = (i32, String, String, Value);
 
 async fn setup(name: &str) -> (support::Database, Client) {
@@ -60,7 +60,7 @@ async fn the_same_person_links_the_pair_and_a_split_leaves_no_trace_of_the_merge
     let (db, c) = setup("linking_same_split").await;
     keep(&db, EXPORT);
     eq! { ans(&db, "1", "same"), "lina-core: pair 1: the same person" };
-    let linked: Vec<(String, i64)> = rows! { c, "SELECT a.channel || ':' || a.key, l.person_id FROM memory.person_links l JOIN memory.channel_accounts a USING (account_id) ORDER BY 1" => |r| (r.get(0), r.get(1)) };
+    let linked: Vec<(String, i64)> = rows! { c, "SELECT a.channel || ':' || a.key, l.person_id FROM memory.person_links l JOIN channels.accounts a USING (account_id) ORDER BY 1" => |r| (r.get(0), r.get(1)) };
     let p = linked[0].1;
     eq! { linked, vec![("sms:+15550111".into(), p), ("talk:t-mira".into(), p)] };
     eq! { db.lina_core(&["roster", "split", "talk", "t-mira"]).trim(), "lina-core: split the account from its person" };
@@ -77,7 +77,7 @@ async fn different_people_is_kept_and_the_pair_is_not_proposed_again() {
     let (db, c) = setup("linking_different").await;
     keep(&db, EXPORT);
     eq! { ans(&db, "1", "different"), "lina-core: pair 1: different people" };
-    let got: Vec<(String, String, String)> = rows! { c, "SELECT a.channel || ':' || a.key, b.channel || ':' || b.key, r.answer FROM memory.link_answers r JOIN memory.channel_accounts a ON a.account_id = r.account_a JOIN memory.channel_accounts b ON b.account_id = r.account_b" => |r| (r.get(0), r.get(1), r.get(2)) };
+    let got: Vec<(String, String, String)> = rows! { c, "SELECT a.channel || ':' || a.key, b.channel || ':' || b.key, r.answer FROM memory.link_answers r JOIN channels.accounts a ON a.account_id = r.account_a JOIN channels.accounts b ON b.account_id = r.account_b" => |r| (r.get(0), r.get(1), r.get(2)) };
     eq! { got, vec![("talk:t-mira".into(), "sms:+15550111".into(), "different".into())] };
     eq! { ans(&db, "2", "later"), "lina-core: pair 2: not now" };
     eq! { todos(&c).await[0].0, "done" };
