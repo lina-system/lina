@@ -608,7 +608,8 @@ impl Folder {
         gate.lock()?;
         let _gate = disk::UnlockOnDrop(gate);
         let root = folder.join("tasks").join(task.to_string());
-        fs::create_dir_all(&root)?;
+        // A run on the host may write all of `tasks`, so a link can lie here. It is not followed.
+        Dir::open(&folder.join("tasks"), "")?.sub(task.to_string())?;
         let log = OpenOptions::new()
             .create(true)
             .append(true)
@@ -637,6 +638,11 @@ impl Folder {
     }
 
     pub async fn checkout(&self, given: &Given) -> Result<(bool, Option<Checkout>), SetUp> {
+        if self.work.is_symlink() {
+            return Err(
+                io::Error::other("the work folder is a link; the run does not start").into(),
+            );
+        }
         let mut continued = self.work.exists();
         let checkout = match &given.repo {
             None => {
