@@ -426,7 +426,7 @@ The core, a goal session and a run make many small decisions while work goes on.
 | `evidence` | off | `enough`, `missing` | the check of the result against the proof the task named | careful |
 | `may_delay` | on; set measured, unused (#1952) | `now`, `wait` | `now`, fixed | |
 | `request_done` | on; set measured, no real task run, no caller (#1952) | `not_done`, `done` | `not_done`, fixed | |
-| `bond_reply` | on; set measured, no real task run (#1952); asked in `bond_guard.rs` while World is on and a judge is set | `ok`, `cruel`, `unheld` | `ok`, fixed | |
+| `bond_reply` | on; set measured, no real task run (#1952); asked in `bond_guard.rs` while World is on and a judge is set, not once the turn has used a tool | `ok`, `cruel`, `unheld` | `ok`, fixed | |
 | `quarrel_leak` | on; set measured, no real task run, no caller (#1952) | `ok`, `leak` | `ok`, fixed | |
 | `more_owed` | on; set measured, no real task run (`talk/awaiting.rs`, asked after the reply; #179) | `settled`, `owes` | `settled`, fixed | |
 
