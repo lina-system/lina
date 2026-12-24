@@ -3120,8 +3120,8 @@ async fn forget_empties_both_calls_of_a_turn_that_share_an_id() {
     assert_eq!(left, ["{}", "{}"]);
 }
 
-/// The refusal without a message of the person's quotes nothing and says that no line was written. Any other result of
-/// a remember call can repeat an argument or a line, and goes whole.
+/// The refusal without a message of the person's quotes nothing and says that no line was written. Every other result of
+/// a remember call goes whole, since it can repeat an argument or a line.
 #[tokio::test]
 async fn forget_leaves_a_remember_result_only_its_refusal_without_a_message() {
     let db = db_init("forget_refusal", &["a"]);

@@ -233,7 +233,7 @@ CREATE FUNCTION talk.emptied_result(tool text, content text, gone text[]) RETURN
             AND f.key IN ('id', 'version', 'status', 'scope', 'goal', 'corrected', 'about', 'style_id', 'term_id', 'explained')
         HAVING count(*) > 0
     ), (
-        -- The one refusal of remember that never quotes anything (NO_MESSAGE in core/src/adapters/tools/remember.rs).
+        -- The refusal of remember for a turn without a message of the person's (NO_MESSAGE in core/src/adapters/tools/remember.rs).
         -- Without it the agent would not learn that nothing was written.
         SELECT jsonb_build_object('error', r.doc -> 'error', 'words', 'This item was forgotten.')::text
         FROM (SELECT talk.call_result(content) AS doc) AS r
