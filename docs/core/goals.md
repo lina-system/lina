@@ -97,10 +97,10 @@ A task passes its repository address on: it stands in the brief, in the Git sett
 - **Refused:** a URL with a password, a user, a query or a fragment.
 - **Allowed:** `git@host:owner/name.git`, `ssh://git@host/owner/name.git` (its user is only a name), a plain `https://` URL, and a plain path, also one with `?` or `#` in a folder's name.
 - **A new task:** `plan` refuses the whole call and says why.
-- **A task saved before:** the node refuses its run before it makes a checkout or gets the brief. The run ends `unverified` with the reason and is not offered again. Plan the task again with a plain address (`replaces`). Files that earlier runs left on a node, such as an old checkout, may still hold the sign-in until the node removes them, so change that password or token.
+- **A task saved before:** the core offers its run to no node, and a node refuses it as well, before it makes a checkout or gets the brief. The run ends `unverified` with the reason in its `line` and is not offered again. The run of a [hand-back](#a-runs-branch-on-the-persons-mac) is `cancelled` with the same reason, and the branch stays the person's. Plan the task again with a plain address (`replaces`). Files that earlier runs left on a node, such as an old checkout, may still hold the sign-in until the node removes them, so change that password or token.
 - **The Forge:** when the address given as `--forge` holds a sign-in itself, code tasks on its repositories are refused too. Give a plain address and sign the core in to Git.
 
-No refusal repeats any part of the address. The rule sees only a URL: a sign-in written into a path or an address without `://` is not found.
+No refusal repeats any part of the address. The rule sees only a URL: a sign-in written into a path or an address without `://` is not found. Git takes `user:token@host/path` for an SSH address, so it cannot sign in that way, but the text still stands in the brief.
 
 ### Typed checks
 
