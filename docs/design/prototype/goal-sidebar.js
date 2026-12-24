@@ -58,7 +58,7 @@ const goalSidebar = (() => {
     control('width', icon('dock'), listOpen() ? '목표 목록 접기' : '목표 목록 펼치기', 'g-icon g-resize', `aria-expanded="${listOpen()}"`)
   const mini = () => {
     const navButton = (k) =>
-      btn('go:' + k, icon(k), page === k || (k === 'home' && atHome()) || (k === 'feed' && page === 'world') ? 'active' : '', labels[k])
+      btn('go:' + k, icon(k), page === k || (k === 'home' && atHome()) || (k === 'feed' && page === 'world') || (k === 'settings' && page === 'nodes') ? 'active' : '', labels[k])
     return `<div class="g-mini">${btn('go:home', brandSymbol(), 'g-brand', 'LINA 홈')}<nav>${['home', 'feed', 'desk', 'search', 'settings'].map(navButton).join('')}</nav><div class="g-end">${profileButton('')}</div></div>`
   }
   const kept = (a) => goals.filter((g) => g.a === a)

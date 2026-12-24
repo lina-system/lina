@@ -524,6 +524,17 @@ test("the chat keeps 360 px beside the agent's panel, and a narrow window folds 
   await expect(list).toBeVisible();
 });
 
+test("every page header is as high as the goal list's, and the menu marks Settings on a node page", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop layout");
+  for (const [route, count] of [["talk/0/state", 2], ["compose", 1], ["settings", 2], ["nodes", 2]] as const) {
+    await page.goto(origin + "#" + route);
+    const headers = page.locator("#app header:visible");
+    await expect(headers, route).toHaveCount(count);
+    expect(await headers.evaluateAll((all) => all.map((each) => each.getBoundingClientRect().height)), route).toEqual(Array(count).fill(60));
+  }
+  await expect(page.locator(".g-mini nav .active")).toHaveAccessibleName("설정");
+});
+
 test("holding Space previews a goal in a list unfolded beside the panel while the kept choice is folded", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop layout");
   await page.goto(origin + "#talk/0/state");
