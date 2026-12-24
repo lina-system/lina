@@ -145,11 +145,20 @@ needs no app and no account:
    restored: /mnt/backup/lina/2026-12-23 of 2026-12-23T16:49:11.317670Z into the store lina and /srv/lina-server
    ```
 
+   A list of settings to look at again follows, because they are those of the day of the backup: spending allowances and
+   limits, nodes with `--os-only`, tool servers in `mcp.json`, messenger, mail and calendar reading, outside messages,
+   routines and goals, notices, World and each agent's self refiner.
+
    If the list shows an earlier set of that day, such as `<date>.1`, it has something that the later one lacks: restore it
    by that name, or copy what is missing from it.
 
    A damaged or missing file ends the restore with exit `1` and a line that names it, and the store stays closed. Choose
    another day of `storage list`, or put the file back and run the same command again.
+
+   All sets of a folder share one `withdrawals.json`, so another day does not help when that file is the problem. If it is
+   gone for good and the old store does not answer, `--missing-withdrawals accept` opens the set without it. If it is damaged
+   or another installation's, move it out of the folder first and keep it. What you made LINA forget after that backup may
+   then be back, so forget it again.
 4. Put the store passwords you chose into `$LINA_HOME/env`, because the restored file has the old ones. Check the owner
    devices in `LINA_SERVE_FLAGS` and `LINA_APP_TOKEN` there too: a device you took off the line, or a token you changed after
    the backup, is back. Check `mcp.json` in `$LINA_HOME` too: a tool server you took out of it after the backup is back, and
@@ -160,8 +169,14 @@ needs no app and no account:
    - You put a question on hold after the backup: it is not on hold any more and can be answered with its recommendation
      right after the start, so add `--goal-driver off`.
 
-   Then start `lina-server`. Switch the source off ([capture.md](../core/capture.md#another-tools-screen-summaries)) and put
-   the question on hold, give the flags back their old values, and restart.
+   If you switched an agent's self refiner off after the backup, it is on again: run
+   `lina-core agent set <agent> --self-refiner off` before the first start.
+
+   Then start `lina-server`. If you switched World off after the backup, switch it off again first
+   ([world.md](../core/world.md#world-switch)). That works only on the running server, so a first message that was waiting
+   at the backup can go out before it. In the two cases above, switch the source off
+   ([capture.md](../core/capture.md#another-tools-screen-summaries)) and put the question on hold, give the flags back
+   their old values, and restart.
 
    If the restore said that approvals need a passkey and the store has none, run `lina-core passkey off`, and later add a
    passkey and turn the check on again. Then open a conversation.

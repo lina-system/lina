@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 use tokio_postgres::Client;
+use tokio_postgres::types::Json;
 
 use crate::store::{AgentId, Store, StoreError, Transaction};
 
@@ -439,6 +440,51 @@ pub(crate) async fn remove_mcp_server(
         )
         .await?
         == 1)
+}
+
+const SERVERS_OFF: &str =
+    "SELECT jsonb_build_object('agent', agent_id, 'server', route, 'removed_at', changed_at)
+    FROM world.agent_server_changes WHERE NOT listed ORDER BY agent_id, route";
+/// Of an earlier list, the removals this store does not know: a store restored by hand has the servers of before.
+const SERVERS_OFF_KEPT: &str =
+    "SELECT to_jsonb(w) FROM jsonb_to_recordset($1) AS w(agent text, server text, removed_at timestamptz)
+    WHERE NOT EXISTS (SELECT FROM world.agent_server_changes AS c
+        WHERE c.agent_id = w.agent AND c.route = w.server AND c.changed_at >= w.removed_at)";
+const SERVER_OFF_AGAIN: &str =
+    "UPDATE world.agents AS a SET mcp_servers = array_remove(a.mcp_servers, w.server)
+    FROM jsonb_to_record($1) AS w(agent text, server text, removed_at timestamptz)
+    WHERE a.agent_id = w.agent AND w.server = ANY (a.mcp_servers)
+        AND NOT EXISTS (SELECT FROM world.agent_server_changes AS c
+            WHERE c.agent_id = w.agent AND c.route = w.server AND c.listed AND c.changed_at > w.removed_at)";
+const SERVERS_MARK: &str =
+    "SELECT coalesce(md5(string_agg(changed_at::text, ' ' ORDER BY agent_id, route)), '')
+    FROM world.agent_server_changes";
+
+/// The tool servers taken off an agent's list, each with the time, and those only the list `earlier` knows.
+pub(crate) async fn servers_off(
+    tx: &Transaction<'_>,
+    earlier: Vec<Value>,
+) -> Result<Vec<Value>, StoreError> {
+    let mut rows = tx.query(SERVERS_OFF, &[]).await?;
+    rows.extend(tx.query(SERVERS_OFF_KEPT, &[&Json(earlier)]).await?);
+    Ok(rows.iter().map(|r| r.get(0)).collect())
+}
+
+/// A value that differs whenever a server came onto an agent's list or left it.
+pub(crate) async fn servers_mark(tx: &Transaction<'_>) -> Result<String, StoreError> {
+    Ok(tx.query_one(SERVERS_MARK, &[]).await?.get(0))
+}
+
+/// Takes them off again in a restored store, except one the person put back on later. Answers how many were on.
+pub(crate) async fn servers_off_again(
+    tx: &Transaction<'_>,
+    off: &[Value],
+) -> Result<u64, StoreError> {
+    let mut applied = 0;
+    for one in off {
+        applied += tx.execute(SERVER_OFF_AGAIN, &[&Json(one)]).await?;
+    }
+    Ok(applied)
 }
 
 macro_rules! allowed_mcp_agent {

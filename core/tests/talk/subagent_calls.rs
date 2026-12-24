@@ -2,7 +2,6 @@
 //! them, and only there: they are not the turn's own usage and do not count toward the conversation's length (lina#458).
 //! Their rows say `subagent`, so the session's own requests are the `turn` rows (lina#632).
 
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use super::*;
@@ -395,6 +394,8 @@ async fn work_that_ends_the_check_of_a_reply_leaves_its_subagents_running() {
 async fn a_process_a_turn_leaves_running_lives_as_long_with_world_on() {
     for start in ["nohup", "setsid"] {
         for world in [false, true] {
+            // A command line no other process has.
+            let command = format!("sleep 300.{}{}", std::process::id(), usize::from(world));
             let name = format!("left_running_{start}_{world}");
             let db = if world {
                 with_world_and_judge(&name).await
@@ -402,11 +403,12 @@ async fn a_process_a_turn_leaves_running_lives_as_long_with_world_on() {
                 alpha_db(&name)
             };
             let serve = format!(
-                r#"{start} sh -c 'echo $$ >> "$TMPDIR/pid"; exec sleep 300' >/dev/null 2>&1 &"#
+                r#"{start} sh -c 'echo $$ >> "$TMPDIR/pid"; exec {command}' >/dev/null 2>&1 &"#
             );
             // The process, and whether it still lived when the next turn asked the model: its first turn has ended whole then.
             let left: Arc<Mutex<(String, Option<bool>)>> = Arc::default();
             let seen = left.clone();
+            let served = command.clone();
             let m = Magpie::answering(move |req| {
                 if req.body["tools"].is_null() {
                     return says("");
@@ -416,7 +418,7 @@ async fn a_process_a_turn_leaves_running_lives_as_long_with_world_on() {
                 }
                 if req.body.to_string().contains("And now?") {
                     let mut left = seen.lock().unwrap();
-                    let alive = Path::new("/proc").join(&left.0).exists();
+                    let alive = support::runs(&left.0, &command);
                     left.1.get_or_insert(alive);
                 }
                 says("It is running.")
@@ -436,6 +438,11 @@ async fn a_process_a_turn_leaves_running_lives_as_long_with_world_on() {
             let pid = fs::read_to_string(written(&core.home, "pid").await).unwrap();
             assert_eq!(pid.lines().count(), 1, "{name}: started once");
             left.lock().unwrap().0 = pid.trim().to_owned();
+            // Its shell writes the number before it becomes the command.
+            until(&format!("{name}: {served}"), || async {
+                support::runs(pid.trim(), &served).then_some(())
+            })
+            .await;
             say_ok(&core, "And now?").await;
             assert_eq!(left.lock().unwrap().1, Some(true), "{name}");
             gone(pid.trim()).await;

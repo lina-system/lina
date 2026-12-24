@@ -553,12 +553,51 @@ export function getRowByRowId(db: Database, table: string, key: string): Record<
 	return getRow(db, table, null, key);
 }
 
+/** Blanks, comments and semicolons before the next word of a statement. */
+const SQL_GAP = /^(?:[\s;]|--[^\n]*(?:\n|$)|\/\*(?:[^*]|\*(?!\/))*(?:\*\/|$))*/;
+
+/** Statements that only read. `query_only` lets `VACUUM INTO` and `ATTACH` make a file. */
+const READING_STATEMENTS: ReadonlySet<string> = new Set(["select", "with", "values"]);
+/** Settings that only read whatever they are given, and those that only read when they are given nothing. */
+const READING_PRAGMAS: ReadonlySet<string> = new Set([
+	...["table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo", "foreign_key_list"],
+	...["foreign_key_check", "database_list", "compile_options", "integrity_check", "quick_check"],
+]);
+const PLAIN_PRAGMAS: ReadonlySet<string> = new Set([
+	...["user_version", "application_id", "page_count", "page_size", "encoding", "journal_mode"],
+]);
+
+/** The next plain word of `sql` in lower case, and what follows it. */
+function nextSqlWord(sql: string): { word: string; rest: string } {
+	const text = sql.replace(SQL_GAP, "");
+	const word = /^\w*/.exec(text)![0];
+	return { word: word.toLowerCase(), rest: text.slice(word.length).replace(SQL_GAP, "") };
+}
+
+/** Whether `sql` starts a statement that neither makes nor changes a file, also not while it is prepared. */
+function isReadingStatement(sql: string): boolean {
+	let { word, rest } = nextSqlWord(sql);
+	const explained = word === "explain";
+	if (explained) ({ word, rest } = nextSqlWord(rest));
+	if (explained && word === "query") ({ word, rest } = nextSqlWord(nextSqlWord(rest).rest));
+	// An explained statement does not run, but some settings act while they are prepared.
+	if (word !== "pragma") return explained || READING_STATEMENTS.has(word);
+	({ word, rest } = nextSqlWord(rest));
+	if (rest.startsWith(".")) ({ word, rest } = nextSqlWord(rest.slice(1)));
+	return READING_PRAGMAS.has(word) || (PLAIN_PRAGMAS.has(word) && rest === "");
+}
+
 /** Runs a read-only SQL query: capped at {@link MAX_RAW_QUERY_ROWS} without `page`; `truncated` says rows remain. */
 export function executeReadQuery(
 	db: Database,
 	sql: string,
 	page?: { limit: number; offset: number },
 ): { columns: string[]; rows: Record<string, unknown>[]; truncated: boolean } {
+	if (!isReadingStatement(sql)) {
+		throw new ToolError(
+			"SQLite ?q= queries are readonly: use SELECT, WITH, VALUES, EXPLAIN, or a PRAGMA that shows something, such as table_info",
+		);
+	}
 	const statement = db.query<SqliteRow, []>(sql);
 	if (statement.paramsCount > 0) {
 		throw new ToolError("SQLite raw queries do not support bound parameters");

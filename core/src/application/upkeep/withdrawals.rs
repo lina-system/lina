@@ -1,7 +1,8 @@
 //! What the person withdrew, kept beside the backups (docs/core/storage.md). A backup cannot know what was forgotten,
 //! left out or revoked after it was taken, so the folder that holds the backups holds these ids too, and a restore
 //! applies them again before anyone can read the restored store. It holds ids, digests, the names and paths of forgotten
-//! pages and the keys of rooms and messages, never the text of anything or a token, and only its owner can read it.
+//! pages, the keys of rooms and messages, the names of tool servers and spending limits, never the text of anything or a
+//! token, and only its owner can read it.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -19,12 +20,15 @@ use uuid::Uuid;
 
 use super::backup;
 use crate::channels::intake::{self, Room};
+use crate::goals::browser_profiles;
+use crate::goals::spend::lowered;
 use crate::memory::forget::ForgetError;
 use crate::memory::forget::withdrawn::{self, Forgotten};
 use crate::permissions::withdrawn::{self as access, Revoked, SignedOut, revoke_again, revoked};
 use crate::permissions::{PairingId, passkey};
 use crate::platform::nodes::withdrawn::{self as nodes, Nodes};
 use crate::store::{StoreError, Transaction};
+use crate::world::agent;
 
 pub const FILE: &str = "withdrawals.json";
 const LOCK: &str = ".withdrawals.lock";
@@ -47,6 +51,8 @@ pub enum Error {
     File(#[from] io::Error),
     #[error("{FILE} cannot be read: {0}")]
     Unreadable(String),
+    #[error("{FILE} has format {0} and this program reads format {FORMAT}: use a newer lina-core")]
+    Format(u64),
     #[error("{0} holds the backups of another installation")]
     OtherInstallation(String),
     #[error("a withdrawal could not be applied again: {0}")]
@@ -84,6 +90,12 @@ pub struct Withdrawals {
     pub left_out: Vec<Room>,
     pub revoked: Revoked,
     pub nodes: Nodes,
+    /// The tool servers taken off an agent's list, each with the time.
+    #[serde(default)]
+    agent_servers: Vec<Value>,
+    /// The newest approved spending allowance of each service and the newest limits, each with the time.
+    #[serde(default)]
+    spending: Vec<Value>,
 }
 
 /// The folder's list while it is brought up to date. No other writer gets in meanwhile. Only [`open`] and
@@ -125,17 +137,20 @@ pub struct Applied {
 pub fn read(folder: &Path) -> Result<Option<Withdrawals>, Error> {
     let text = match fs::read_to_string(folder.join(FILE)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            return Err(Error::Unreadable(e.to_string()));
+        }
         other => other?,
     };
-    let kept: Withdrawals =
-        serde_json::from_str(&text).map_err(|e| Error::Unreadable(e.to_string()))?;
-    if kept.format != FORMAT {
-        return Err(Error::Unreadable(format!(
-            "it has format {}, and this program reads format {FORMAT}",
-            kept.format
-        )));
+    let unreadable = |e: serde_json::Error| Error::Unreadable(e.to_string());
+    let json: Value = serde_json::from_str(&text).map_err(unreadable)?;
+    // First, because another format can lack what this one reads.
+    if let Some(format) = json["format"].as_u64()
+        && format != u64::from(FORMAT)
+    {
+        return Err(Error::Format(format));
     }
-    Ok(Some(kept))
+    Ok(Some(serde_json::from_value(json).map_err(unreadable)?))
 }
 
 /// Brings the folder's withdrawals up to the store's. One that only the folder knows stays, because a store restored
@@ -222,6 +237,20 @@ impl Beside {
             left_out: intake::all_left_out(&tx).await?,
             revoked: revoked(&tx, since.into(), signed_out).await?,
             nodes: nodes::withdrawn(&tx).await?,
+            agent_servers: agent::servers_off(
+                &tx,
+                self.kept
+                    .as_ref()
+                    .map_or_else(Vec::new, |k| k.agent_servers.clone()),
+            )
+            .await?,
+            spending: lowered::newest(
+                &tx,
+                self.kept
+                    .as_ref()
+                    .map_or_else(Vec::new, |k| k.spending.clone()),
+            )
+            .await?,
         };
         if let Some(kept) = self.kept.clone() {
             now.keep(&tx, kept, since).await?;
@@ -244,10 +273,10 @@ impl Beside {
             .mode(0o600)
             .open(&partial)?;
         file.write_all(&json)?;
-        file.sync_all()?;
+        backup::sync(&file)?;
         fs::rename(&partial, self.folder.join(FILE))?;
         // Without this a power loss can bring the earlier list back.
-        Ok(File::open(&self.folder)?.sync_all()?)
+        Ok(backup::sync(&File::open(&self.folder)?)?)
     }
 }
 
@@ -257,7 +286,11 @@ pub async fn mark(tx: &Transaction<'_>) -> Result<String, StoreError> {
     let rooms = intake::all_left_out(tx).await?.len();
     let access = access::mark(tx).await?;
     let nodes = nodes::mark(tx).await?;
-    Ok(format!("{forgotten} {rooms} {access} {nodes}"))
+    let servers = agent::servers_mark(tx).await?;
+    let spending = lowered::mark(tx).await?;
+    Ok(format!(
+        "{forgotten} {rooms} {access} {nodes} {servers} {spending}"
+    ))
 }
 
 /// Whether the withdrawal made at `at` can be missing from a dump of the folder.
@@ -323,13 +356,16 @@ impl Withdrawals {
         for (name, last) in &self.sequences {
             tx.execute(ADVANCE, &[name, last]).await?;
         }
+        browser_profiles::renumber(&tx).await?;
         let forgotten = withdrawn::replay(&tx, &self.forgotten).await?;
         let mut left_out = 0;
         for room in &self.left_out {
             left_out += usize::from(intake::leave_out_again(&tx, room).await?);
         }
         let revoked = revoke_again(&tx, &self.revoked).await?
-            + nodes::withdraw_again(&tx, &self.nodes).await?;
+            + nodes::withdraw_again(&tx, &self.nodes).await?
+            + agent::servers_off_again(&tx, &self.agent_servers).await?
+            + lowered::lower_again(&tx, &self.spending).await?;
         // Also of a device that was removed before the backup already.
         for pairing in &self.revoked.pairings {
             crate::push::push_remove_pairing(&tx, PairingId(*pairing)).await?;

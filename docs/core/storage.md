@@ -211,7 +211,7 @@ External storage needs only per-key permissions. The design works without object
 
 [`storage restore`](#lina-core-storage-restore) puts one set into a clean cluster and folder and opens the store last, after its contents are checked and the withdrawals made since the backup are applied.
 
-**Withdrawals.** A backup cannot know what the person forgot, left out or revoked after it was taken. `withdrawals.json` beside the sets holds what a restore needs to repeat those requests: ids, digests, the names and paths of forgotten pages, the keys of rooms and digests that name the messages and tool results a forgotten line, or a line of a forgotten page, came from, and the ids of lines that a forgotten line had taken the place of, never the text of anything or a token. The restore ends those lines again if the backup still has them as current. The restored server reads a messenger's messages since the backup again, and the conversations and tool results that were unread at the backup. It learns nothing at all from a message or tool result that a forgotten line, or a line of a forgotten page, came from, so other facts in it are not learned either. An earlier message counts too if its line on the same page had the same words or the same topic and had already given way to a later one. The learning review writes no line from such a result, but keeps its finding. From any other message that was sent before you forgot a page, also one that arrived late, it writes nothing on that page. It knows the page by its name there: if such a message is read as being about another name, such as a full name in place of a first name, the fact is learned under that name. Revoked means paired devices and passkeys with their push addresses, Desk allowances, tool servers, sign-ins to tool servers that you ended, approvals, writes outside a task's folder that you allowed on a card, removed [nodes](nodes.md#removing-a-node-or-replacing-its-token) and node tokens that a renewal replaced. An approval or an allowed write that was used after the backup counts as revoked, so the restored server asks again before it repeats the act. One you gave again after you took it back stays in force if the backup has it, but one given just while the core writes the list can be listed as ended: then the restored server asks you once more. Of an ended sign-in the list keeps the id of its grant and a counter that each sign-in raises, so a later sign-in that the backup has stays. The restored server is signed out of the others, and you sign in again there. Only its owner can read it, and only its owner can open the `.withdrawals.lock` beside it. A lock file that is there already keeps the rights it has: close it with `chmod 600`. The core updates it within seconds of a change while a target is set, within about a minute for an ended sign-in, and each backup with `LINA_HOME` updates it before it starts and after it ends. A backup without `LINA_HOME` does not write it. A target that is away at that moment gets them at the next look. A restore needs the file: without it, or with another installation's, it stops.
+**Withdrawals.** A backup cannot know what the person forgot, left out or revoked after it was taken. `withdrawals.json` beside the sets holds what a restore needs to repeat those requests: ids, digests, the names and paths of forgotten pages, the keys of rooms and digests that name the messages and tool results a forgotten line, or a line of a forgotten page, came from, the ids of lines that a forgotten line had taken the place of, the names of tool servers taken off an agent's list, and the newest spending allowance of each service and the newest limits, never the text of anything or a token. The restore ends those lines again if the backup still has them as current. The restored server reads a messenger's messages since the backup again, and the conversations and tool results that were unread at the backup. It learns nothing at all from a message or tool result that a forgotten line, or a line of a forgotten page, came from, so other facts in it are not learned either. An earlier message counts too if its line on the same page had the same words or the same topic and had already given way to a later one. The learning review writes no line from such a result, but keeps its finding. From any other message that was sent before you forgot a page, also one that arrived late, it writes nothing on that page. It knows the page by its name there: if such a message is read as being about another name, such as a full name in place of a first name, the fact is learned under that name. Revoked means paired devices and passkeys with their push addresses, Desk allowances, tool servers, sign-ins to tool servers that you ended, approvals, writes outside a task's folder that you allowed on a card, removed [nodes](nodes.md#removing-a-node-or-replacing-its-token) and node tokens that a renewal replaced. An approval or an allowed write that was used after the backup counts as revoked, so the restored server asks again before it repeats the act. One you gave again after you took it back stays in force if the backup has it, but one given just while the core writes the list can be listed as ended: then the restored server asks you once more. Of an ended sign-in the list keeps the id of its grant and a counter that each sign-in raises, so a later sign-in that the backup has stays. The restored server is signed out of the others, and you sign in again there. Only its owner can read it, and only its owner can open the `.withdrawals.lock` beside it. A lock file that is there already keeps the rights it has: close it with `chmod 600`. The core updates it within seconds of a change while a target is set, within about a minute for an ended sign-in, and each backup with `LINA_HOME` updates it before it starts and after it ends. A backup without `LINA_HOME` does not write it. A target that is away at that moment gets them at the next look. A restore needs the file: without it, or with another installation's, it stops.
 
 Forgetting removes the database references and the file's reachable Brain history (#95). The core must record the affected bucket and hashes before removing the references. It checks for remaining references in that bucket while protecting concurrent reuse. It keeps shared objects and immediately deletes each unreferenced object, skipping the seven-day wait. If enumeration or deletion fails, the request stays pending for retry. An already absent object needs no further deletion.
 
@@ -256,9 +256,8 @@ snapshot names went away during the copy, the set is taken again, three times at
 holds is printed as `lost`, tab, and the reference, as is `repository`, tab, and the name of a repository that is gone. The
 backup still exits `0`.
 
-One backup at a time writes into a folder: a second one waits for the first. A set replaces an earlier one of the same day
-only once it is whole and on the disk. The earlier one is `<UTC date>.replaced` for that moment, and `list` and `restore`
-find it there if the backup stops.
+A set replaces an earlier one of the same day only once it is whole and on the disk. The earlier one is
+`<UTC date>.lina-replaced` for that moment, and `list` and `restore` find it there if the backup stops.
 
 An earlier set of the same day stays when the new one lacks something it has: the `manifest.json`, a repository, an
 installation file or one of the person's, or a file the store names that was not lost before. This compares names, not
@@ -266,6 +265,8 @@ contents, so a file or a repository that is still there but was changed for the 
 not count. The earlier set stays as `<UTC date>.1`, the next one as `.2`, and the backup prints that name and exits `0`.
 That happens also when you removed the file on purpose. Restore the set with that name in place of the date. It goes when a later set of that day has all of this
 again, and otherwise after the same days as every set.
+
+Only one backup runs in a folder at a time: the command locks the folder, and a second one stops with `another backup is running`. The lock ends with its process. On a filesystem that cannot lock a folder, the command warns and continues without it. With `LINA_HOME` set it still needs a lock on a file there, for `withdrawals.json`: without one, two writers could lose a withdrawal from the list, so on a filesystem with no locks at all that backup fails. A scheduled backup that is refused because you run one by hand counts as failed and is tried again after an hour. When a second backup of the same day replaces the first, the earlier one is kept as `<UTC date>.lina-replaced` until the new one is in place and written to the disk, as far as the filesystem allows that. If the command is cut off in between, the next run puts the earlier one back.
 
 Only the user who runs the command can open the day's folder, also when others can open `<folder>`: a dump holds the whole store without its row security. This needs a disk with Unix permissions. Use a folder that only you can write, because an account that can write there can read or replace a backup while it is made, and run commands as you. Backups made before lina#2602 keep the permissions they had. Close them with `chmod -R go-rwx <folder>/20??-??-??*`, which also follows a link with such a name.
 
@@ -290,11 +291,15 @@ runs in Docker also needs `--store-container <name>` among the flags of `lina-co
 sign-ins in its `LINA_HOME`. It needs both set, and says so when one
 is not. Run it before you give up a store that still answers and has no schedule.
 
+A backup by a newer `lina-core` of a store that is not migrated yet does not update the list. In a folder without a list,
+a restore refuses that set until you migrate the store and run this command, or accept that the list is missing (below).
+
 ## `lina-core storage restore`
 
 ```sh
 lina-core storage restore <folder> <date> --forge <git url with {repo}> [--store-container <name>]
                           [--large-files <S3 endpoint url>/<bucket>] [--large-files-region <name>]
+                          [--missing-withdrawals accept]
 ```
 
 Uses `LINA_STORE_OWNER_DSN`, `LINA_STORE_DSN` and `LINA_HOME` of the new installation. `--forge` must name a folder of this
@@ -309,6 +314,13 @@ repository that is already there, and a set with a missing or damaged payload or
    files of the sign-ins to tool servers;
 5. checks every reference as `storage check` does;
 6. gives the files and repositories their names, waits until they are on the disk, and renames the database last.
+
+Without `withdrawals.json` beside it a set is refused, because nobody could tell what was withdrawn after the backup. If the
+file and the old store are both gone, `--missing-withdrawals accept` opens the set all the same. **What you made LINA forget,
+left out or revoked after that backup may then be back**, and the restore says so: forget it again. The flag does nothing
+when the file is there. A damaged file or one of another installation still stops the restore; only after you move it
+away does the flag apply. The gap stays for every set from before the loss, but a list that the restored store writes later
+does not name it: a second restore of such a set then gives no warning. A set from before stores had an id opens without the flag and prints the same warning.
 
 `pg_restore` reads no dump of a newer `pg_dump`, so restore with the tools that took the dump, or newer ones: pass
 `--store-container` when the backup had it.
@@ -328,16 +340,34 @@ References that had nothing behind them at backup time are printed and do not st
 The restored server keeps the backup schedule, but writes into the folder of the original only after you run
 `storage backup` into it once. Do that when the original is gone. For a recovery drill, choose another folder.
 
+A tool server you took off an agent's list after the backup is off it in the restored store, unless you had put it back on
+later. The definitions and keys in `mcp.json` are files of the backup: an entry you deleted since is there again, and an agent
+that still lists the name can use it, so delete it again.
+
 A node you removed after the backup is removed in the restored store. A node whose token you replaced after the backup is
 still listed but not joined, also when it had joined again with the new token, because the backup does not know that token.
 Run `lina-core node renew <name>` and join it again. A node that first joined after the backup is not in the restored store:
 invite it. The runs that a removed or replaced node had in progress at the backup are queued again.
 
-What you only said goes back with the store. If you told LINA after the backup not to use an item of the vault any more, the
-restored server does not know it: say it again. Seven more choices go back the same way: a capture source you switched off,
-a feed item you took back, an edit of the machine roster, turning on the passkey check for approvals, putting a question
-on hold, which can then go ahead on its recommendation, switching World off, and switching an agent's self refiner off. With
-World on again, agents can form new World events, moods and first messages until you switch it off.
+Settings are those of the day of the backup: what you changed after it is not in the restored store. The restore ends with
+this list of settings to look at again:
+
+- **Spending allowances and limits.** One you lowered or ended stays lowered, if `withdrawals.json` knows it. One you raised
+  is as low as before. What was spent after the backup is not counted, so there is room again that was already used. A single
+  call you approved before the backup that ran after it can run once more without a question.
+- **Nodes with `--os-only`.** One you restricted with `lina-core node set` takes other work again.
+- **Tool servers in `mcp.json`.** An entry you deleted is there again with its keys.
+- **Messenger, mail and calendar reading.** One you switched off is read again, with its item of the vault.
+- **Outside messages.** If you set their accept mode back from `auto`, they can start work without asking again.
+- **Routines and goals.** A routine you switched off or removed is on again, and a goal you stopped goes on.
+- **Notices.** Those you switched off, or a browser you unsubscribed, are back.
+- **World and each agent's self refiner.** One you switched off is on again. With World on, agents can form new World events,
+  moods and first messages until you switch it off, and a first message that was waiting at the backup can still go out.
+
+What you only said goes back too. If you told LINA after the backup not to use an item of the vault any more, the restored
+server does not know it: say it again. The same holds for a capture source you switched off, a feed item you took back, an
+edit of the machine roster, turning on the passkey check for approvals, and putting a question on hold, which can then go
+ahead on its recommendation.
 
 A passkey you removed stays removed, and one you added after the backup is not in the restored store. If the passkey check
 is on and none is left, no approval can be given: the restore says so, and `lina-core passkey off` turns the check off.
