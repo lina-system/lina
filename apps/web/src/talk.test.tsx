@@ -119,6 +119,41 @@ test("the open chat of an agent that was removed says that it is gone", async ()
   expect(view.queryByRole("textbox", { name: W.talkField })).toBeNull();
 });
 
+test("the start page opens the agent the settings name, and keeps that chat while the person types", async () => {
+  setWide(true);
+  const source = new (class extends SyntheticSource {
+    choose(linaAgent: string) { Object.assign(this.scene.settings, { linaAgent }); this.changed({ source: "settings", kind: "revised", id: "later" }); }
+  })();
+  const gate = openGate(), read = source.read.bind(source);
+  source.choose("ag-2");
+  vi.spyOn(source, "read").mockImplementation(async (name, id) => { if (name === "settings") await gate.promise; return read(name, id); });
+  window.history.replaceState(null, "", "/app/#/talks");
+  const store = new Store(source), view = render(<App store={store} />);
+  await waitFor(() => expect(store.status("agents")).toBe("ok"));
+  expect(view.queryByRole("textbox", { name: W.talkField })).toBeNull();
+  await act(async () => { gate.open(); });
+  const field = await waitFor(() => view.getByRole("textbox", { name: W.talkField })) as HTMLTextAreaElement;
+  const name = view.getByTestId("agent-talk-name").textContent;
+  expect(name).toBe(source.scene.agents.agents.find(({ id }) => id === "ag-2")?.name);
+  field.focus();
+  typeText(field, "일찍 쓴 글");
+  await act(async () => source.choose("ag-3"));
+  await waitFor(() => expect(store.get("settings")?.lina_agent).toBe("ag-3"));
+  expect(view.getByTestId("agent-talk-name").textContent).toBe(name);
+  expect(document.activeElement).toBe(field);
+  expect(field.value).toBe("일찍 쓴 글");
+});
+
+test("the start page still opens a chat when the settings cannot be read", async () => {
+  setWide(true);
+  const source = new SyntheticSource(), read = source.read.bind(source);
+  vi.spyOn(source, "read").mockImplementation(async (name, id) => name === "settings" ? { kind: "failed", offline: false, at: 0 } : read(name, id));
+  window.history.replaceState(null, "", "/app/#/talks");
+  const view = render(<App store={new Store(source)} />);
+  await waitFor(() => expect(view.getByTestId("agent-talk-name").textContent).toBe(source.scene.agents.agents[0].name));
+  expect(view.getByRole("textbox", { name: W.talkField })).toBeTruthy();
+});
+
 test("the chat lists pending work and the composer targets one of this agent's goals without losing text", async () => {
   const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ todoList: true }) });
   const chat = within(view.getByTestId("agent-talk"));

@@ -381,7 +381,12 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
     });
     return () => onStackMotion(null);
   }, [wide]);
-  const initial = firstChat({ agents: store.get("agents")?.agents ?? [] }, store.get("settings")?.lina_agent);
+  // The start page opens a chat once the settings have said which. That chat stays open, whatever they say later: a field
+  // taken away while the person types loses the focus and the words.
+  const opened = useRef<string | null>(null), agents = store.get("agents")?.agents ?? [];
+  if (nav.route.name !== "threads" && nav.route.name !== "talks") opened.current = null;
+  else if (!agents.some((each) => each.id === opened.current)) opened.current = store.status("settings") === "pending" ? null : firstChat({ agents }, store.get("settings")?.lina_agent);
+  const initial = opened.current;
   const route: Route = !WORK_ONLY && roomy && (nav.route.name === "threads" || nav.route.name === "talks") && initial ? { name: "talk", id: initial } : nav.route;
   const shown = route.name === "talk" ? route.id : nav.route.name === "todos" && nav.route.panel?.kind === "chat" ? nav.route.panel.agent : null;
   const shownAt = (shown ? store.get("agents")?.agents.find((e) => e.id === shown)?.last_message_at : undefined) ?? null;
