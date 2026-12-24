@@ -454,6 +454,20 @@ async fn advice_passed_over_and_a_promise_put_off_are_never_written_from_words()
     }
     let written = kinds(&owner).await;
     assert!(written.is_empty(), "{written:?}");
+    let reasons = q2::<String, String>(
+        &owner,
+        "SELECT episode_key, coalesce(last_error, '') FROM memory.inner_deriver_jobs ORDER BY source_message_id",
+        &[],
+    )
+    .await;
+    let refused = "kind is a record fact written by code alone, not by appraisal".to_owned();
+    assert_eq!(
+        reasons,
+        [
+            ("msg:promise".to_owned(), refused.clone()),
+            ("msg:lost".to_owned(), refused)
+        ]
+    );
 }
 
 #[tokio::test]
