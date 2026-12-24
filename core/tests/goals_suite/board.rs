@@ -339,7 +339,7 @@ async fn a_stopped_goal_waits_only_once_its_run_in_check_has_ended() {
     let read = board(&s).await;
     eq! { (ids(&read, "working"), ids(&read, "needs_me")), (vec![goal.0], vec![]), "{read}" };
     // A proven check ends the run only after its review window.
-    ex! { s, "UPDATE goals.runs SET review_deadline = now() - interval '1 second' WHERE run_id = $1 AND review_deadline IS NOT NULL", run.run.0 };
+    ex! { &s, "UPDATE goals.runs SET review_deadline = now() - interval '1 second' WHERE run_id = $1 AND review_deadline IS NOT NULL", run.run.0 };
     ok! { sh! { &s, |tx| goals::run_check(tx, run.run, Check::Proven).await } };
     let read = board(&s).await;
     eq! { (ids(&read, "working"), ids(&read, "needs_me")), (vec![], vec![goal.0]), "{read}" };
