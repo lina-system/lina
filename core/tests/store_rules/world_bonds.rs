@@ -1343,6 +1343,39 @@ async fn a_message_that_goes_takes_its_own_words_and_leaves_what_the_agent_felt(
     }
 }
 
+/// An appraisal may have read a phrase from an inner note alone, so it has to wait for a message that goes then too.
+#[tokio::test]
+async fn a_message_that_goes_takes_the_bond_lock_of_an_agent_with_only_an_inner_note() {
+    let (db, owner) = open_owner("world_bonds_note_lock").await;
+    seed_agent(&owner, "alpha", "Plain speaker.").await;
+    exec(
+        &owner,
+        "INSERT INTO memory.inner_notes (agent_id, holder, source_kind, source_timer_key, felt, plain_unsaid)
+         VALUES ('alpha', 'owner', 'timer', 'night', 'calm', 'Unsaid')",
+    )
+    .await;
+    let appraisal = connect(&db.owner_dsn()).await;
+    let is_free = async || {
+        let lock = "SELECT pg_try_advisory_xact_lock(hashtextextended('alpha' || E'\\x1f' || 'owner', 179))";
+        one::<bool>(&appraisal, lock, &[]).await
+    };
+    let (conv, turn) = (Uuid::new_v4(), Uuid::new_v4());
+    for (uid, way) in [
+        (
+            "alpha:1",
+            "UPDATE talk.messages SET forgotten_at = now(), content = '' WHERE message_id = $1",
+        ),
+        ("alpha:2", "DELETE FROM talk.messages WHERE message_id = $1"),
+    ] {
+        let (id, _) = insert_msg(&owner, "alpha", conv, turn, uid, "Hm.").await;
+        exec(&owner, "BEGIN").await;
+        owner.execute(way, &[&id]).await.unwrap();
+        assert!(!is_free().await, "free while open: {way}");
+        exec(&owner, "COMMIT").await;
+        assert!(is_free().await, "held after the end: {way}");
+    }
+}
+
 #[tokio::test]
 async fn habituation_and_recovery_apply_across_every_kind_without_shifting_affection() {
     let (db, owner) = open_owner("world_bonds_habituation_all").await;
