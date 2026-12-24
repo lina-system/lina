@@ -78,7 +78,8 @@ const PAGES: Record<string, string> = {
     <p ${red([40, 280, 600, 30])}>4242+4242<b>+4242+4242</b></p><p ${red([40, 320, 600, 30])}>4242%204242%2<b>04242%204242</b></p>${plain(ORDINARY)}`,
   "/short-encoded": `${STYLE}<input type="password" value="pa&quot;ss12" ${field([40, 40, 200, 30])}><input type="password" value="ab c12" ${field([40, 80, 200, 30])}><input autocomplete="cc-csc" value="739" ${field([40, 120, 200, 30])}>
     <a href="#" ${red([40, 200, 600, 30])}>shop.test/in?p=pa%22ss12</a><a href="#" ${red([40, 240, 600, 30])}>shop.test/in?p=ab+c12</a><a href="#" ${red([40, 280, 600, 30])}>shop.test/in?p=ab%20c12</a>
-    <a href="#" ${red([40, 320, 600, 30])}>pa\\"ss12</a><a href="#" ${red([40, 360, 600, 30])}>%20739</a><p ${red([40, 400, 600, 30])}>pa%2<b>2ss12</b></p><p ${red([40, 440, 600, 30])}>pa\\<b>"ss12</b></p>${plain(ORDINARY)}`,
+    <a href="#" ${red([40, 320, 600, 30])}>pa\\"ss12</a><a href="#" ${red([40, 360, 600, 30])}>%20739</a><p ${red([40, 400, 600, 30])}>pa%2<b>2ss12</b></p><p ${red([40, 440, 600, 30])}>pa\\<b>"ss12</b></p>
+    <p ${red([40, 480, 600, 30])}>p<b>a%</b><i>22ss12</i></p>${plain(ORDINARY)}`,
   "/short-escaped": `${STYLE}<style>.v::after{content:var(--n);position:absolute;left:0;top:0;font:20px monospace;color:rgb(${RED})}li::marker{color:rgb(${RED})}</style><input autocomplete="cc-csc" value="739" ${field(PW)}>
     <div ${at([40, 200, 200, 30], `background-image:url(&quot;${image("7\\33 9")}&quot;)`)}></div><div ${at([300, 200, 200, 30], `background-image:url(&quot;${image("7\\\n39")}&quot;)`)}></div>
     <div style="--n:'7\\33 9'"><p class="v" ${at([40, 260, 10, 10])}></p></div><ul ${at([400, 260, 200, 30], "font:20px monospace;list-style-type:'7\\33 9'")}><li>item</li></ul>
@@ -358,6 +359,8 @@ describe("a screenshot of a page with sensitive fields", () => {
     await withRun("/short-encoded", async (run, page) => {
       await page.evaluate(() => alert('pa%22ss12, pa\\"ss12, ab+c12, ab%20c12 and %20739'));
       const shot = await shoot(run, { annotate: true });
+      const copies = { "pa%22ss12": 200, "ab+c12": 240, "ab%20c12": 280, 'pa\\"ss12': 320, "%20739": 360, "pa%2|2ss12 split over nodes": 400, 'pa\\|"ss12 split over nodes': 440, "p|a%|22ss12 split over nodes": 480 };
+      assert.deepEqual(Object.entries(copies).filter(([, y]) => shot.count(RED, [40, y, 600, 30]) > 0).map(([copy]) => copy), [], "these copies show");
       assert.equal(shot.count(RED), 0, "an encoded copy shows");
       const { legend } = shot.result.value as { legend: { role: string; name: string }[] };
       assert.deepEqual(legend.filter((l) => l.role === "link").map((l) => l.name), [...Array.from({ length: 3 }, () => "shop.test/in?p=[secret]"), "[secret]", "%20[secret]"]);
@@ -414,6 +417,15 @@ describe("a screenshot of a page with sensitive fields", () => {
     assert.equal(mask("100", "1100 100 1000"), "1100 [secret] 1000");
     assert.equal(mask("1234567", "91234567"), "91234567");
     assert.equal(mask("hunter2", "a\\nhunter2 %20hunter2 200hunter2 nhunter2"), "a\\n[secret] %20[secret] 200hunter2 nhunter2");
+    // The end of a text ends a word too, but a value is still no part of a longer one inside a text.
+    const within = (typed: string, texts: string[]) => [...new Secrets().withTyped([typed]).within(texts, "")];
+    assert.deepEqual(within("hunter2", ["739", "hun", "ter2", "pay"]), [1, 2]);
+    assert.deepEqual(within("100", ["1", "10", "01", "1100"]), []);
+    const code = new Secrets();
+    code.add("111111", "code");
+    assert.deepEqual([...code.within(["Step 1", "111111", "1 day"], "")], [1]);
+    assert.deepEqual([...code.within(["Step 1", "11", "1111", "1 day"], "")], [1, 2]);
+    assert.deepEqual([...code.within(["Step 1", "91111117", "1 day"], "")], []);
   });
 
   it("finds a value typed in groups in the forms a URL or JSON gives it, also split over nodes", () => {

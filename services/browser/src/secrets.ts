@@ -98,9 +98,17 @@ function afterEscape(text: string, start: number): boolean {
   return text[start - 3] === "%" && /^[0-9a-f]{2}$/i.test(text.slice(start - 2, start));
 }
 
+/** Whether nothing of the kind `edge` stands next to the place, so what is there is no part of a longer word or number. One
+ * also starts and ends at the `breaks`, where two texts of a page meet. */
+function standsAlone(text: string, start: number, end: number, edge: RegExp | null, breaks: Set<number>): boolean {
+  if (!edge) return true;
+  if (edge.test(text.charAt(start - 1)) && !breaks.has(start) && !afterEscape(text, start)) return false;
+  return !edge.test(text.charAt(end)) || breaks.has(end);
+}
+
 /** Marks where the text holds the value. Knuth-Morris-Pratt, because its time does not depend on the value: a page can
  * repeat the start of a long value everywhere. */
-function mark(text: string, { units: seen, at }: View, { units, borders, edge }: Typed, held: Uint8Array): void {
+function mark(text: string, { units: seen, at }: View, { units, borders, edge }: Typed, held: Uint8Array, breaks: Set<number>): void {
   let marked = 0;
   for (let i = 0, n = 0; i < seen.length; i++) {
     while (n > 0 && seen[i] !== units[n]) n = borders[n - 1]!;
@@ -108,7 +116,7 @@ function mark(text: string, { units: seen, at }: View, { units, borders, edge }:
     if (n < units.length) continue;
     n = borders[n - 1]!;
     const [start, end] = [at[i - units.length + 1]!, at[i]! + 1];
-    if (edge && ((edge.test(text.charAt(start - 1)) && !afterEscape(text, start)) || edge.test(text.charAt(end)))) continue;
+    if (!standsAlone(text, start, end, edge, breaks)) continue;
     held.fill(1, Math.max(start, marked), end);
     marked = end;
   }
@@ -138,7 +146,7 @@ export function joinedParts(values: string[]): string[] {
 
 export class Secrets {
   /** Every form of every value, longest first, so a longer form is masked before a form inside it. */
-  #patterns: { form: string; pattern: RegExp }[] = [];
+  #patterns: { form: string; pattern: RegExp; edge: RegExp | null }[] = [];
   #typed: Typed[] = [];
   /** How many steps the searches may still take. */
   #steps = Infinity;
@@ -151,10 +159,11 @@ export class Secrets {
    * hold its six digits is not a leak; any other value counts wherever it appears. */
   add(value: string, kind: "value" | "code" = "value"): void {
     if (value === "") return;
+    const edge = kind === "code" ? /\d/ : null;
     for (const form of forms(value)) {
       if (this.#patterns.some((p) => p.form === form)) continue;
-      const body = escaped(form);
-      this.#patterns.push({ form, pattern: new RegExp(kind === "code" ? `(?<!\\d)${body}(?!\\d)` : body, "g") });
+      // A place that does not count must not hide one that begins inside it, so a code is matched without using it up.
+      this.#patterns.push({ form, pattern: new RegExp(edge ? `(?=${escaped(form)})` : escaped(form), "g"), edge });
     }
     this.#patterns.sort((a, b) => b.form.length - a.form.length);
   }
@@ -181,18 +190,20 @@ export class Secrets {
   }
 
   /** Marks the characters of the text that belong to a secret. Null when that is too much to search. */
-  #held(text: string, longOnly = false): Uint8Array | null {
+  #held(text: string, longOnly = false, breaks = new Set<number>()): Uint8Array | null {
     const wanted = longOnly ? this.#typed.filter((t) => t.edge === null) : this.#typed;
     const typed = wanted.length;
     this.#steps -= (text.length + START) * (this.#patterns.length + (typed && typed + PREPARE));
     if (this.#steps < 0) return null;
     const held = new Uint8Array(text.length);
-    for (const { pattern } of this.#patterns) for (const m of text.matchAll(pattern)) held.fill(1, m.index, m.index + m[0].length);
+    for (const { form, pattern, edge } of this.#patterns) {
+      for (const { index } of text.matchAll(pattern)) if (standsAlone(text, index, index + form.length, edge, breaks)) held.fill(1, index, index + form.length);
+    }
     for (const grouped of [true, false]) {
       const values = wanted.filter((t) => t.grouped === grouped);
       if (values.length === 0) continue;
       const view = viewOf(text, !grouped);
-      for (const value of values) mark(text, view, value, held);
+      for (const value of values) mark(text, view, value, held, breaks);
     }
     return held;
   }
@@ -200,7 +211,15 @@ export class Secrets {
   /** Which of the texts, put together with `glue` between them, hold a secret or a piece of one. With `longOnly` short
    * typed values do not count. Fails when that is too much to search. */
   within(texts: string[], glue: string, longOnly = false): Set<number> {
-    const held = this.#held(texts.join(glue), longOnly);
+    // Two paragraphs are two texts with nothing between them, also when the page has a space there: the browser leaves out
+    // texts of white space alone.
+    const breaks = new Set<number>();
+    let end = 0;
+    for (const text of texts) {
+      breaks.add(end).add(end + text.length);
+      end += text.length + glue.length;
+    }
+    const held = this.#held(texts.join(glue), longOnly, breaks);
     if (!held) throw new Error("the page holds too much text to search");
     const found = new Set<number>();
     let start = 0;

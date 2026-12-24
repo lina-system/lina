@@ -142,7 +142,7 @@ async function scanSession(session: Ask, secrets: Secrets): Promise<{ fields: nu
     if (FIELDS.has(node.nodeName) && secrets.carries(await fieldValue(session, node.backendNodeId, false))) fields.push(node.backendNodeId);
   }
   // Joined in document order, so a value a page split over adjacent text nodes is found too.
-  if (secrets.carries(texts.join(""))) other = true;
+  if (secrets.within(texts, "").size > 0) other = true;
   return { fields, other };
 }
 

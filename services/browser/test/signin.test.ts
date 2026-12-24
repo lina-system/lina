@@ -51,6 +51,11 @@ const PAGES: Record<string, string> = {
   // Clean when the sign-in ends, and prints the password a moment later.
   "/echo-late": login(`const v = f.p.value; f.remove(); document.body.insertAdjacentHTML("beforeend", "<h1>Dashboard</h1>");
     setTimeout(() => document.body.insertAdjacentHTML("beforeend", "<p>" + v + "</p>"), 1500);`),
+  // Shows the one-time code in the way its address names: next to a digit of another block, split, or inside a longer number.
+  "/spa-code": login(`const c = f.c.value; f.remove(); document.body.insertAdjacentHTML("beforeend", {
+    after: "<p>Step 2</p> <p>" + c + "</p>", before: "<p>" + c + "</p><p>7 days</p>",
+    split: "<p>Step 2</p><p>" + c.slice(0, 3) + "<b>" + c.slice(3) + "</b></p><p>7 days</p>", longer: "<p>Order 9" + c + "7</p>",
+  }[location.search.slice(1)]);`),
   "/echo-open-shadow": login(`const v = f.p.value; f.remove(); const host = document.createElement("div"); document.body.append(host);
     host.attachShadow({ mode: "open" }).innerHTML = "<p>" + v + "</p>";`),
   // A careless site that sends the password in the URL of the next page, by script and by a redirect.
@@ -252,6 +257,19 @@ describe("sign_in and profile", () => {
     const snapshot = await run.call({ action: "snapshot" });
     noLeak(run, signed, snapshot);
     await run.release();
+  });
+
+  it("keeps a page that shows the one-time code protected, also next to a digit of another block, but not for a longer number", async () => {
+    const kept: Record<string, boolean> = {};
+    for (const way of ["after", "before", "split", "longer"]) {
+      const run = await Run.create(`code-${way}`, start(), browser);
+      await run.call({ action: "open", url: `${base}/bank-code?${way}` });
+      const signed = await run.call({ action: "sign_in", item: "bank" });
+      noLeak(run, signed);
+      kept[way] = /stays protected/.test(signed.text) && (await run.call({ action: "screenshot" }).then(() => false, (error: Error) => /shows a vault value since sign_in/.test(error.message)));
+      await run.release();
+    }
+    assert.deepEqual(kept, { after: true, before: true, split: true, longer: false });
   });
 
   it("finishes a sign-in whose code is asked on a page of its own, and fails when the site refuses the code", async () => {
