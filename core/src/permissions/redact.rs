@@ -710,19 +710,24 @@ pub(crate) fn stored_json(content: &Value) -> Value {
     match content {
         Value::String(text) => Value::String(stored(text)),
         Value::Array(items) => Value::Array(items.iter().map(stored_json).collect()),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(name, value)| {
-                    let protected = match value {
-                        Value::String(text) if conceal(name, text, false) => {
-                            Value::String(SECRET.into())
-                        }
-                        _ => stored_json(value),
-                    };
-                    (stored(name), protected)
-                })
-                .collect(),
-        ),
+        Value::Object(map) => {
+            let mut masked = serde_json::Map::new();
+            for (name, value) in map {
+                let protected = match value {
+                    Value::String(text) if conceal(name, text, false) => {
+                        Value::String(SECRET.into())
+                    }
+                    _ => stored_json(value),
+                };
+                let mut name = stored(name);
+                // Two names can mask to one text. Both values stay.
+                while masked.contains_key(&name) {
+                    name = format!("{name} #{}", masked.len() + 1);
+                }
+                masked.insert(name, protected);
+            }
+            Value::Object(masked)
+        }
         other => other.clone(),
     }
 }
@@ -913,6 +918,15 @@ mod tests {
     fn memory_results_keep_fields_and_lines_after_a_header() {
         let result = serde_json::json!({"hits": [{"ref": "page:orchard", "text": "X-Api-Key: placeholder\nAmount=42000", "password": "sample"}], "next": 42});
         assert_eq!(stored_json(&result), serde_json::json!({"hits": [{"ref": "page:orchard", "text": format!("X-Api-Key: {SECRET}\nAmount=42000"), "password": SECRET}], "next": 42}));
+    }
+
+    #[test]
+    fn two_names_that_mask_alike_keep_both_values() {
+        let names = ["ghp_aaaaaaaaaa1", "ghp_aaaaaaaaaa2"];
+        let masked = stored_json(&serde_json::json!({names[0]: "first", names[1]: "second"}));
+        let values: Vec<_> = masked.as_object().unwrap().values().collect();
+        assert_eq!(values, ["first", "second"], "{masked}");
+        assert!(!masked.to_string().contains("ghp_aaaaaaaaaa"), "{masked}");
     }
 
     #[test]

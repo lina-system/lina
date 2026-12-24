@@ -71,15 +71,20 @@ const RULES: [(&str, &str); 58] = [
     ("delete_for_good", "되돌릴 수 없게 삭제"),
 ];
 
-/// The fields that say where a draft without a recipient goes, of which the first one here that the draft has is its
-/// `about`. The node's gate gives the request it holds under `body`, where a `url` is part of the message.
-const PLACES: [&str; 11] = [
+/// The fields that say where a draft goes, for its `about`.
+const TO: [&str; 7] = [
+    "to",
+    "recipient",
     "target",
     "channel",
     "repo",
     "branch",
     "url",
-    "email",
+];
+
+/// The fields that say where a request held by the node's gate goes when it has no recipient, the first one here first.
+/// The gate gives the request under `body`, where a `url` is part of the message.
+const PLACES: [&str; 5] = [
     "body.email",
     "body.target",
     "body.channel",
@@ -96,6 +101,13 @@ fn recipient(name: &str) -> Option<usize> {
 
 /// Which of the fields the person reads say where the draft goes.
 fn destination(fields: &[(String, String)]) -> Vec<usize> {
+    let gated = fields.iter().any(|(name, _)| name == "request_sha256");
+    if !gated {
+        let to = fields
+            .iter()
+            .position(|(name, _)| TO.contains(&name.as_str()));
+        return to.into_iter().collect();
+    }
     let mut recipients: Vec<(usize, usize)> = fields
         .iter()
         .enumerate()
@@ -438,6 +450,10 @@ mod tests {
                 r#"{"email": "stranger@example.com", "channel": "mail", "text": "Hi"}"#,
                 Some("stranger@example.com"),
             ),
+            (
+                r#"{"recipients": {"to": [{"address": "friend@example.com"}]}, "text": "Hi"}"#,
+                Some("friend@example.com"),
+            ),
             (r#"{"channel": "garden", "text": "Hi"}"#, Some("garden")),
             (
                 r#"{"channel": "garden", "text": "Hi", "translate": {"from": "ko", "to": "en"}}"#,
@@ -490,6 +506,16 @@ mod tests {
                 "order_place",
                 json!({"to": "vendor", "amount_micros": 20, "delivery": {"to": "2026-12-30"}}),
                 "vendor",
+            ),
+            (
+                "post_publish",
+                json!({"url": "https://blog.example", "text": "Hi", "cc": "team@example.com"}),
+                "https://blog.example",
+            ),
+            (
+                "comment_post",
+                json!({"repo": "acme/site", "text": "Hi", "cc": "mira"}),
+                "acme/site",
             ),
         ] {
             let kind = KINDS.iter().find(|k| k.as_str() == kind).unwrap();

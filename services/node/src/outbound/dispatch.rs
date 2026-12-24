@@ -107,16 +107,22 @@ pub(super) async fn prepare(
     let mut digest = Sha256::new();
     digest.update(build_upstream_head(&req.method, path, origin, &req.headers));
     digest.update(&req.body_prefix);
-    let content = json!({"destination":format!("{host}{path}"),"body":shown,
+    let mut content = json!({"destination":format!("{host}{path}"),"body":shown,
         "request_sha256":base16ct::lower::encode_string(&digest.finalize())});
+    let mut empty = Vec::new();
+    if kind != "order_place" {
+        without_value(&body, &mut empty);
+    }
+    if !empty.is_empty() {
+        content["fields_without_value"] = json!(empty);
+    }
     let begin =
         json!({"call":"begin","kind":kind,"summary":format!("{kind} to {host}"),"content":content});
     Ok(Prepared::Act(Act { host, begin }))
 }
 
 const RECIPIENT_FORM: &str = "give each recipient as a text or as {email, name}";
-const NAME_FORM: &str =
-    "name each field with letters, digits, _ or -, and put addresses, links and text in values";
+const NAME_FORM: &str = "name each field with letters, _, - and at most four digits, and put addresses, links and text in values";
 const FILE_FORM: &str = "list each file under attachments as {name, content} with base64 content";
 
 /// The body of a message as the card shows it, with each attached file as its quoted name and size. An attachment that
@@ -132,11 +138,7 @@ fn shown(body: &Value) -> Result<Value, &'static str> {
     }
     let mut shown = body.clone();
     for (field, files) in shown.as_object_mut().into_iter().flatten() {
-        let files_field = matches!(
-            field.to_lowercase().as_str(),
-            "attachments" | "attachment" | "files" | "file"
-        );
-        if !files_field || is_empty(files) {
+        if !names_files(field) || is_empty(files) {
             continue;
         }
         let files = files.as_array_mut().filter(|_| field == "attachments");
@@ -145,6 +147,31 @@ fn shown(body: &Value) -> Result<Value, &'static str> {
         }
     }
     Ok(shown)
+}
+
+fn names_files(field: &str) -> bool {
+    matches!(
+        field.to_lowercase().as_str(),
+        "attachments" | "attachment" | "files" | "file"
+    )
+}
+
+/// The names of the fields sent without a value, which the card would otherwise leave out. No recipient and no file need
+/// no mention.
+fn without_value(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                if !is_empty(value) {
+                    without_value(value, out);
+                } else if !names_recipient(name) && !names_files(name) {
+                    out.push(name.clone());
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| without_value(item, out)),
+        _ => {}
+    }
 }
 
 fn name_and_size(file: &Value) -> Option<String> {
@@ -176,6 +203,10 @@ fn recipients_are_readable(value: &Value) -> bool {
             }
             match value {
                 Value::Array(items) => items.iter().all(is_address),
+                // {"recipients": {"to": ..., "cc": ...}}
+                Value::Object(groups) if groups.keys().all(|name| names_recipient(name)) => {
+                    recipients_are_readable(value)
+                }
                 one => is_address(one),
             }
         }),
@@ -184,15 +215,13 @@ fn recipients_are_readable(value: &Value) -> bool {
     }
 }
 
-/// The card shows no field names, so none may carry what the person has to read: an address, a link, a number or a
-/// sentence.
+/// The card shows the names of few fields, so none may carry an address, a link, a longer number or a text with spaces.
 fn names_are_plain(value: &Value) -> bool {
     match value {
         Value::Object(fields) => fields.iter().all(|(name, value)| {
-            name.starts_with(|c: char| c.is_alphabetic() || c == '_')
-                && name
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+            name.chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+                && name.chars().filter(|c| c.is_numeric()).count() <= 4
                 && names_are_plain(value)
         }),
         Value::Array(items) => items.iter().all(names_are_plain),
@@ -430,6 +459,7 @@ mod tests {
             json!({"to": "friend@example.com", "send_to": [{"+15550100": ""}], "text": "Hi"}),
             json!({"to": "friend@example.com", "documents": {"https://files.example/a.pdf": null}}),
             json!({"to": "friend@example.com", "footer": {"Send 500 to account 12": null}}),
+            json!({"to": "friend@example.com", "send_to": {"p15550100": null}, "text": "Hi"}),
         ] {
             let made = prepared_as("mail_send", &body.to_string()).await.0;
             if !matches!(made, Prepared::Unclear(reason) if reason == NAME_FORM) {
@@ -444,6 +474,8 @@ mod tests {
             json!({"to": 1234, "text": "Hi"}),
             json!({"to": [{"email_address": "friend@example.com", "display_name": "Friend"}]}),
             json!({"channel": "garden", "when": {"from": {"hour": 9}, "to": {"hour": 10}}, "제목": "Hi"}),
+            json!({"to": "friend@example.com", "variables": {"1": "Mira", "-name-": "Mira"}}),
+            json!({"recipients": {"to": [{"address": "friend@example.com"}], "cc": []}, "text": "Hi"}),
         ] {
             let made = prepared_as("mail_send", &body.to_string()).await.0;
             if !matches!(made, Prepared::Act(_)) {
@@ -451,6 +483,17 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[tokio::test]
+    async fn the_card_names_fields_sent_without_a_value() {
+        let body = json!({"to": "friend@example.com", "cc": null, "files": [], "text": "Hi",
+            "footer": [{"Send_all_to_Mira": null}], "subject": ""});
+        let act = prepared(&body.to_string()).await.0.unwrap();
+        assert_eq!(
+            act.begin["content"]["fields_without_value"],
+            json!(["Send_all_to_Mira", "subject"])
+        );
     }
 
     #[tokio::test]
