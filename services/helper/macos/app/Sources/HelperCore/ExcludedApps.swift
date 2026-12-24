@@ -1,7 +1,7 @@
 import AppKit
 import CoreGraphics
 
-/// The floor under every policy: apps no screen action may read or drive.
+/// The floor under every policy: apps no screen action may target.
 /// `excluded-apps.txt` is compiled into the signed code, never read from the bundle at run time.
 enum ExcludedApps {
     private static let entries = String(decoding: PackageResources.excluded_apps_txt, as: UTF8.self)
