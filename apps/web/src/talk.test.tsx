@@ -54,6 +54,39 @@ test("the message field keeps the focus and its words when the history comes bef
   expect((view.getByRole("button", { name: W.send }) as HTMLButtonElement).disabled).toBe(false);
 });
 
+test.each([["at its end follows it", true], ["read further up stays there", false]] as const)("a chat %s when the waiting line comes in after the history", async (_name, end) => {
+  const resized = new Set<() => void>();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private readonly resize: () => void) {}
+    observe() { resized.add(this.resize); }
+    disconnect() { resized.delete(this.resize); }
+  });
+  const source = new SyntheticSource({ layout: true }), lists = openGate(), read = source.read.bind(source);
+  vi.spyOn(source, "read").mockImplementation(async (name, id) => { if (name === "agents") await lists.promise; return read(name, id); });
+  setWide(true);
+  window.history.replaceState(null, "", "/app/#/talk/ag-1");
+  const view = render(<App store={new Store(source)} />), chat = within(view.getByTestId("agent-talk"));
+  await waitFor(() => expect(chat.getAllByTestId("talk-mine").length).toBeGreaterThan(0));
+  expect(chat.queryByTestId("talk-waiting")).toBeNull();
+  const pane = view.getByTestId("agent-talk").querySelector<HTMLElement>(".agent-talk-turns")!;
+  // As a browser does it: the line takes the space above the thread first, which lowers the window by itself, and only then
+  // makes the window shorter. Nobody scrolled.
+  let top = 883, lowered = false;
+  const drawn = () => { const line = chat.queryByTestId("talk-waiting") !== null; if (line && !lowered) { lowered = true; top = Math.min(top, 1351 - 490); } return line; };
+  pane.style.overflowY = "auto";
+  Object.defineProperty(pane, "scrollHeight", { configurable: true, get: () => (drawn() ? 1351 : 1373) });
+  Object.defineProperty(pane, "clientHeight", { configurable: true, get: () => (drawn() ? 381 : 490) });
+  Object.defineProperty(pane, "scrollTop", { configurable: true, get: () => { drawn(); return top; }, set: (to: number) => { top = Math.max(0, Math.min(to, pane.scrollHeight - pane.clientHeight)); } });
+  pane.scrollTop = pane.scrollHeight;
+  fireEvent.scroll(pane);
+  if (!end) { pane.scrollTop = 300; fireEvent.scroll(pane); await chat.findByTestId("talk-jump"); }
+  await act(async () => { lists.open(); });
+  await waitFor(() => expect(chat.getByTestId("talk-waiting")).toBeTruthy());
+  await act(async () => { fireEvent.scroll(pane); for (const resize of [...resized]) resize(); });
+  expect(pane.scrollTop).toBe(end ? 970 : 300);
+  expect(chat.queryAllByTestId("talk-jump")).toHaveLength(end ? 0 : 1);
+});
+
 test("the open chat of an agent that was removed says that it is gone", async () => {
   const source = new (class extends SyntheticSource {
     remove(id: string) { const { agents } = this.scene.agents; agents.splice(agents.findIndex((each) => each.id === id), 1); this.changed({ source: "agents", kind: "agents", id }); }

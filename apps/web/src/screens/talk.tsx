@@ -253,12 +253,19 @@ export function threadLayout(lines: readonly ThreadLine[], store: Store, now: nu
 export interface ReadingPosition { reading?: { key: string; gap: number } }
 
 export function Thread({ lines, historyPending, layout, jumpSlot, agent, position, after, mark, message, inPage = false, onResend, onReply, quote }: { position?: ReadingPosition; lines: readonly ThreadLine[]; historyPending: boolean; layout: ReturnType<typeof threadLayout>; jumpSlot: RefObject<HTMLDivElement | null>; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; message?: MessageTarget; inPage?: boolean; onResend?: (key: string) => void; onReply?: (reply: ReplyTo) => void; quote?: { readonly goal: string | null; readonly toggle: (goal: string) => void } }) {
-  const { model, wide, store } = useApp(), list = useRef<HTMLOListElement>(null), atEnd = useRef(true), lastTop = useRef(0);
+  const { model, wide, store } = useApp(), list = useRef<HTMLOListElement>(null), atEnd = useRef(true), lastTop = useRef(0), sized = useRef<{ height: number; view: number } | null>(null);
   const box = position ?? (agent && !inPage ? outbox(store.source, agent) : null);
   const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null }>({ lines: [], lastMine: null });
   const topMessage = useRef<{ element: Element; gap: number } | null>(null), [away, setAway] = useState(false), [unseen, setUnseen] = useState(0);
   const name = agentName(model, agent) || "", { parts, docked, itemOf } = layout;
-  const pin = (scroller: HTMLElement) => { scroller.scrollTop = scroller.scrollHeight; lastTop.current = scroller.scrollTop; };
+  const noteSize = (scroller: HTMLElement) => { sized.current = { height: scroller.scrollHeight, view: scroller.clientHeight }; };
+  const pin = (scroller: HTMLElement) => { scroller.scrollTop = scroller.scrollHeight; lastTop.current = scroller.scrollTop; noteSize(scroller); };
+  // A thread that gets shorter, or a window that gets taller, makes the browser lower a window that stood at its end,
+  // at most to the end of the shortest thread in the tallest window on the way. Further up than that only the owner goes.
+  const loweredByLayout = (scroller: HTMLElement) => {
+    const was = sized.current;
+    return atEnd.current && was !== null && scroller.scrollTop >= Math.min(was.height, scroller.scrollHeight) - Math.max(was.view, scroller.clientHeight);
+  };
   // When new words show at the end while the owner is there, the ported use-stick-to-bottom's spring carries the window
   // down to them; reading up stops it. The window decides when to follow, as before: the kit only moves it. Opening the
   // chat, the owner's own message, a card and the button back to the latest move at once.
@@ -293,8 +300,8 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     if (!topMessage.current || changed) noteTop();
     const end = atBottom(scroller);
     if (pending) box.reading = end ? undefined : readingPosition();
-    const up = scroller.scrollTop < lastTop.current || (!end && scroller.scrollTop <= 0);
-    lastTop.current = scroller.scrollTop;
+    const up = (scroller.scrollTop < lastTop.current && !loweredByLayout(scroller)) || (!end && scroller.scrollTop <= 0);
+    lastTop.current = scroller.scrollTop; noteSize(scroller);
     if (up) { follow.stopScroll(); springing.current = false; }
     if (!end && !up && !pending) return;
     atEnd.current = end; setAway(!end); if (end) setUnseen(0);
