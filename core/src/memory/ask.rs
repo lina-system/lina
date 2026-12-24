@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Grounded question answering over readable memory (`ask` tool, lina#1944).
 //!
 //! Synthesizes one answer strictly from rows retrieved through the same `memory.search` term and
@@ -29,7 +30,8 @@ const MAX_ABOUT_PAGES: i64 = 2;
 const MAX_ABOUT_LINES: i64 = 8;
 const MAX_EVIDENCE_CHARS: usize = 14_000;
 const MAX_EVIDENCE_BYTES: usize = 18_000;
-const RESPONSE_MAX_BYTES: usize = crate::RESULT_MAX - 1;
+/// Matches `open`'s 24 KiB cap: above it the runtime keeps only the head and tail of a result, which can lose `evidence`.
+const RESPONSE_MAX_BYTES: usize = 24 * 1024;
 const LINE_CHARS: usize = 1_000;
 const PAGE_CHARS: usize = 2_400;
 const SUMMARY_CHARS: usize = 1_200;
@@ -259,6 +261,25 @@ struct EvidenceItem {
 impl EvidenceItem {
     fn is_external(&self) -> bool {
         quoted::external(&self.kind, &self.grade)
+    }
+
+    fn line_id(&self) -> Option<i64> {
+        self.reference.strip_prefix("line:")?.parse().ok()
+    }
+
+    /// Whether two contested lines are sides of one disagreement: either names the other, or both are about the same
+    /// subject of the same page and day.
+    fn disputes(&self, other: &Self) -> bool {
+        let contested = |item: &Self| item.state.as_deref() == Some("contested");
+        contested(self)
+            && contested(other)
+            && ((self.contested_with.is_some() && self.contested_with == other.line_id())
+                || (other.contested_with.is_some() && other.contested_with == self.line_id())
+                || (self.page.is_some()
+                    && self.subject_key.is_some()
+                    && self.page == other.page
+                    && self.subject_key == other.subject_key
+                    && self.date == other.date))
     }
 
     fn origin_label(&self, visible_lines: &HashSet<i64>) -> String {
@@ -616,15 +637,23 @@ fn clip_plain(text: &str, max_chars: usize) -> String {
     }
 }
 
-fn clip_utf8_bytes(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
+/// Clips `text` to `max_bytes` of the JSON string it becomes, where quotes and control characters are escaped.
+fn clip_json_bytes(text: &str, max_bytes: usize) -> String {
+    let width = |ch: char| match ch {
+        '"' | '\\' | '\u{8}' | '\t' | '\n' | '\u{c}' | '\r' => 2,
+        '\0'..='\u{1f}' => 6,
+        _ => ch.len_utf8(),
+    };
+    if text.chars().map(width).sum::<usize>() <= max_bytes {
         return text.to_owned();
     }
     let suffix = '…';
     let budget = max_bytes.saturating_sub(suffix.len_utf8());
     let mut out = String::new();
+    let mut used = 0;
     for ch in text.chars() {
-        if out.len() + ch.len_utf8() > budget {
+        used += width(ch);
+        if used > budget {
             break;
         }
         out.push(ch);
@@ -749,7 +778,7 @@ pub async fn answer(
                     ],
                 )
                 .await?
-                && let Some(hit) = validate_cached(&snap, &row)
+                && let Some(hit) = validate_cached(&snap, &row, missing_vector.as_deref())
             {
                 let cited_lines = line_ids_from_citations(&hit["citations"]);
                 if !cited_lines.is_empty() {
@@ -766,10 +795,7 @@ pub async fn answer(
     if no_model {
         return Err(json!({"error": "no model is configured for this agent."}));
     }
-    if let Some(mut hit) = cached_hit {
-        if let Some(why) = missing_vector {
-            hit["vector_leg"] = json!(format!("missing: {why}"));
-        }
+    if let Some(hit) = cached_hit {
         return Ok(redact::stored_json(&hit));
     }
     let Some(snap) = snapshot else {
@@ -788,6 +814,7 @@ pub async fn answer(
             )
         };
         let mut empty = json!({
+            "evidence": [],
             "answer": answer_text,
             "citations": [],
             "unknown": unknown_text,
@@ -815,8 +842,8 @@ pub async fn answer(
     let Some(parsed) = refine::parse_json::<ModelAnswer>(&raw) else {
         return Err(json!({"error": "memory ask model returned unreadable JSON."}));
     };
-    let (mut response, cited_lines, citations_json, unknown_opt, external_opt) =
-        build_response(&snap, parsed);
+    let response = build_response(&snap, parsed, missing_vector.as_deref());
+    let cited_lines = line_ids_from_citations(&response["citations"]);
 
     let mut stale = false;
     store
@@ -835,9 +862,9 @@ pub async fn answer(
                             &snap.holders_key,
                             &snap.versions_hash,
                             &response["answer"].as_str().unwrap_or_default(),
-                            &Json(&citations_json),
-                            &unknown_opt,
-                            &external_opt,
+                            &Json(&response["citations"]),
+                            &response["unknown"].as_str(),
+                            &response["external"].as_str(),
                         ],
                     )
                     .await?
@@ -862,42 +889,32 @@ pub async fn answer(
             json!({"error": "underlying memory changed while answering; ask again for fresh evidence."}),
         );
     }
-    if let Some(why) = missing_vector {
-        response["vector_leg"] = json!(format!("missing: {why}"));
-    }
     Ok(redact::stored_json(&response))
 }
 
-fn validate_cached(snap: &Snapshot, row: &tokio_postgres::Row) -> Option<Value> {
-    let answer: String = row.get(1);
+fn validate_cached(
+    snap: &Snapshot,
+    row: &tokio_postgres::Row,
+    missing_vector: Option<&str>,
+) -> Option<Value> {
     let Json(citations): Json<Value> = row.get(2);
-    let unknown: Option<String> = row.get(3);
-    let external_block: Option<String> = row.get(4);
-    let arr = citations.as_array()?;
-    let mut verified = Vec::with_capacity(arr.len());
-    for entry in arr {
-        let reference = entry["ref"].as_str()?;
-        let idx = *snap.by_ref.get(reference)?;
-        verified.push(snap.items[idx].citation_json(&snap.visible_lines));
+    let mut cited = Vec::new();
+    for entry in citations.as_array()? {
+        let idx = *snap.by_ref.get(entry["ref"].as_str()?)?;
+        cited.push(&snap.items[idx]);
     }
-    let mut out = json!({
-        "answer": answer,
-        "citations": verified,
-        "unknown": unknown,
-        "cached": true,
-    });
-    if let Some(ext) = external_block
-        && !ext.is_empty()
-    {
-        out["external"] = json!(ext);
-    }
-    Some(out)
+    Some(fit_response(
+        snap,
+        &cited,
+        row.get(1),
+        row.get(3),
+        row.get(4),
+        missing_vector,
+        true,
+    ))
 }
 
-fn build_response(
-    snap: &Snapshot,
-    parsed: ModelAnswer,
-) -> (Value, Vec<i64>, Value, Option<String>, Option<String>) {
+fn build_response(snap: &Snapshot, parsed: ModelAnswer, missing_vector: Option<&str>) -> Value {
     let mut kept_indices = Vec::new();
     let mut seen_refs = BTreeSet::new();
     let mut stack = Vec::new();
@@ -913,122 +930,172 @@ fn build_response(
     }
     // Expand every cited contested line to its full readable component (forward, reverse, and same-date subject_key).
     while let Some(idx) = stack.pop() {
-        let item = &snap.items[idx];
-        if item.state.as_deref() != Some("contested") {
-            continue;
-        }
-        let line_id = item
-            .reference
-            .strip_prefix("line:")
-            .and_then(|s| s.parse::<i64>().ok());
         for (other_idx, other) in snap.items.iter().enumerate() {
-            if other.state.as_deref() != Some("contested") || seen_refs.contains(&other.reference) {
-                continue;
-            }
-            let other_id = other
-                .reference
-                .strip_prefix("line:")
-                .and_then(|s| s.parse::<i64>().ok());
-            let linked = (item.contested_with.is_some() && item.contested_with == other_id)
-                || (other.contested_with.is_some() && other.contested_with == line_id)
-                || (item.page.is_some()
-                    && item.subject_key.is_some()
-                    && item.page == other.page
-                    && item.subject_key == other.subject_key
-                    && item.date == other.date);
-            if linked && seen_refs.insert(other.reference.clone()) {
+            if snap.items[idx].disputes(other) && seen_refs.insert(other.reference.clone()) {
                 kept_indices.push(other_idx);
                 stack.push(other_idx);
             }
         }
     }
 
-    let mut citations = Vec::with_capacity(kept_indices.len());
-    let mut cited_line_ids = Vec::new();
-    let mut external_rows = Vec::new();
-    for idx in kept_indices {
-        let item = &snap.items[idx];
-        citations.push(item.citation_json(&snap.visible_lines));
-        if item.kind == "line"
-            && let Some(id) = item
-                .reference
-                .strip_prefix("line:")
-                .and_then(|s| s.parse().ok())
-        {
-            cited_line_ids.push(id);
-        }
-        if item.is_external() {
-            external_rows.push(item);
-        }
-    }
-
-    let mut answer_text = parsed.answer.trim().to_owned();
+    let cited: Vec<&EvidenceItem> = kept_indices.iter().map(|&idx| &snap.items[idx]).collect();
     let mut unknown = parsed
         .unknown
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("null"));
-    if citations.is_empty() && unknown.is_none() {
+    if cited.is_empty() && unknown.is_none() {
         unknown = Some(
             "No readable memory reference could be verified for this answer; open or search memory directly before relying on it."
                 .to_owned(),
         );
     }
+    let external = render_external_block(&external_rows(&cited), &snap.visible_lines, None);
+    fit_response(
+        snap,
+        &cited,
+        parsed.answer.trim().to_owned(),
+        unknown,
+        external,
+        missing_vector,
+        false,
+    )
+}
 
-    let citations_json = Value::Array(citations);
-    let build_json = |ans: &str, unk: &Option<String>, ext: &Option<String>| {
-        let mut obj = json!({
-            "answer": ans,
-            "citations": citations_json,
-            "unknown": unk,
-            "cached": false,
-        });
-        if let Some(ext) = ext {
-            obj["external"] = json!(ext);
-        }
-        obj
+fn external_rows<'a>(cited: &[&'a EvidenceItem]) -> Vec<&'a EvidenceItem> {
+    cited
+        .iter()
+        .copied()
+        .filter(|item| item.is_external())
+        .collect()
+}
+
+fn noted(unknown: Option<String>, note: &str) -> Option<String> {
+    Some(match unknown {
+        Some(existing) if existing.contains(note) => existing,
+        Some(existing) => format!("{existing} {note}"),
+        None => note.to_owned(),
+    })
+}
+
+/// Drops the last citation, and with a contested line every other side of its disagreement.
+fn drop_last_citation(cited: &mut Vec<&EvidenceItem>, citations: &mut Vec<Value>) {
+    let Some(last) = cited.len().checked_sub(1) else {
+        return;
     };
+    let mut gone = BTreeSet::from([last]);
+    let mut stack = vec![last];
+    while let Some(idx) = stack.pop() {
+        for (other_idx, other) in cited.iter().enumerate() {
+            if cited[idx].disputes(other) && gone.insert(other_idx) {
+                stack.push(other_idx);
+            }
+        }
+    }
+    for &idx in gone.iter().rev() {
+        cited.remove(idx);
+        citations.remove(idx);
+    }
+}
 
-    let mut external_block = render_external_block(&external_rows, &snap.visible_lines, None);
-    let mut out = build_json(&answer_text, &unknown, &external_block);
-    if out.to_string().len() > RESPONSE_MAX_BYTES && !external_rows.is_empty() {
-        let mut cap = external_rows
+/// Builds the result within `RESPONSE_MAX_BYTES`: quoted excerpts give way first, then the passages and after them the
+/// citations past half the limit, the answer and `unknown`. A contested line is never cited without its other side.
+///
+/// `evidence` names every row the answer was built from, cited or not, and is never cut: forgetting finds this copy
+/// of the answer in a conversation only by the references in it (`talk.forget_quoted_results`), while
+/// `Dependencies::as_pairs` drops the cached one. It comes first, so a result that masking makes longer still keeps it.
+/// The messages, sources and spans behind a line have no reference of their own here; forgetting one of them looks for
+/// the lines it has now, so it misses a result built from a line that has been removed or replaced since.
+fn fit_response(
+    snap: &Snapshot,
+    cited: &[&EvidenceItem],
+    mut answer: String,
+    mut unknown: Option<String>,
+    mut external: Option<String>,
+    missing_vector: Option<&str>,
+    cached: bool,
+) -> Value {
+    let evidence: Vec<&str> = snap.items.iter().map(|i| i.reference.as_str()).collect();
+    let mut citations: Vec<Value> = cited
+        .iter()
+        .map(|item| item.citation_json(&snap.visible_lines))
+        .collect();
+    let build =
+        |citations: &[Value], answer: &str, unknown: &Option<String>, external: &Option<String>| {
+            let mut obj = json!({
+                "evidence": evidence,
+                "answer": answer,
+                "citations": citations,
+                "unknown": unknown,
+                "cached": cached,
+            });
+            if let Some(external) = external {
+                obj["external"] = json!(external);
+            }
+            if let Some(why) = missing_vector {
+                obj["vector_leg"] = json!(format!("missing: {why}"));
+            }
+            obj
+        };
+    let too_long = |out: &Value| out.to_string().len() > RESPONSE_MAX_BYTES;
+
+    let mut out = build(&citations, &answer, &unknown, &external);
+    if too_long(&out) && external.is_some() {
+        let rows = external_rows(cited);
+        let mut cap = rows
             .iter()
             .map(|r| r.text.chars().count())
             .max()
             .unwrap_or(0);
-        while out.to_string().len() > RESPONSE_MAX_BYTES && cap > 0 {
+        while too_long(&out) && cap > 0 {
             cap /= 2;
-            external_block = render_external_block(&external_rows, &snap.visible_lines, Some(cap));
-            out = build_json(&answer_text, &unknown, &external_block);
+            external = render_external_block(&rows, &snap.visible_lines, Some(cap));
+            out = build(&citations, &answer, &unknown, &external);
         }
-        if out.to_string().len() > RESPONSE_MAX_BYTES {
-            external_block = None;
-            let note = "Quoted external excerpts exceeded the tool output limit; call open on the cited refs for full text.";
-            unknown = Some(match unknown.take() {
-                Some(existing) if !existing.contains(note) => format!("{existing} {note}"),
-                Some(existing) => existing,
-                None => note.to_owned(),
-            });
-            out = build_json(&answer_text, &unknown, &external_block);
+        if too_long(&out) {
+            external = None;
+            unknown = noted(
+                unknown,
+                "Quoted external excerpts exceeded the tool output limit; call open on the cited refs for full text.",
+            );
+            out = build(&citations, &answer, &unknown, &external);
         }
     }
-    if out.to_string().len() > RESPONSE_MAX_BYTES {
-        let empty_answer = build_json("", &unknown, &external_block).to_string().len();
-        let avail = RESPONSE_MAX_BYTES.saturating_sub(empty_answer);
-        answer_text = clip_utf8_bytes(&answer_text, avail);
-        out = build_json(&answer_text, &unknown, &external_block);
+    let too_many =
+        |citations: &[Value]| json!(citations).to_string().len() > RESPONSE_MAX_BYTES / 2;
+    if too_long(&out) && too_many(&citations) {
+        for idx in (0..citations.len()).rev() {
+            if !too_many(&citations) {
+                break;
+            }
+            if let Some(citation) = citations[idx].as_object_mut() {
+                citation.remove("spans");
+            }
+        }
+        let mut kept = cited.to_vec();
+        while too_many(&citations) {
+            drop_last_citation(&mut kept, &mut citations);
+        }
+        unknown = noted(
+            unknown,
+            "Some citations or their passages exceeded the tool output limit; evidence lists every ref.",
+        );
+        out = build(&citations, &answer, &unknown, &external);
     }
-    if out.to_string().len() > RESPONSE_MAX_BYTES
-        && let Some(unk) = unknown.take()
+    if too_long(&out) {
+        let rest = build(&citations, "", &unknown, &external).to_string().len();
+        answer = clip_json_bytes(&answer, RESPONSE_MAX_BYTES.saturating_sub(rest));
+        out = build(&citations, &answer, &unknown, &external);
+    }
+    if too_long(&out)
+        && let Some(text) = unknown.take()
     {
-        let empty_unk = build_json(&answer_text, &Some(String::new()), &external_block)
+        let rest = build(&citations, &answer, &Some(String::new()), &external)
             .to_string()
             .len();
-        let avail = RESPONSE_MAX_BYTES.saturating_sub(empty_unk);
-        unknown = Some(clip_utf8_bytes(&unk, avail));
-        out = build_json(&answer_text, &unknown, &external_block);
+        let clipped = clip_json_bytes(&text, RESPONSE_MAX_BYTES.saturating_sub(rest));
+        out = build(&citations, &answer, &Some(clipped), &external);
     }
-    (out, cited_line_ids, citations_json, unknown, external_block)
+    out
 }
 
 fn line_ids_from_citations(citations: &Value) -> Vec<i64> {
@@ -1816,4 +1883,113 @@ async fn compute_visible_verdicts(
 
 fn store_err(error: StoreError) -> Value {
     json!({"error": crate::store::stored(error)})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(grade: &str, spans: usize) -> Snapshot {
+        let items: Vec<EvidenceItem> = (1..=MAX_EVIDENCE)
+            .map(|id| EvidenceItem {
+                reference: format!("line:{id}"),
+                kind: "line".to_owned(),
+                date: "2026-12-01".to_owned(),
+                grade: grade.to_owned(),
+                text: "가".repeat(LINE_CHARS),
+                revision: String::new(),
+                page: None,
+                whose: None,
+                who: Some("vendor".to_owned()),
+                subject_key: None,
+                state: Some("current".to_owned()),
+                contested_with: None,
+                verdict: None,
+                spans: (0..spans).map(|span| format!("span:{span}")).collect(),
+                origin: None,
+            })
+            .collect();
+        Snapshot {
+            model_name: String::new(),
+            model_effort: String::new(),
+            question_key: String::new(),
+            about_key: String::new(),
+            holders_key: String::new(),
+            versions_hash: String::new(),
+            by_ref: items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| (item.reference.clone(), i))
+                .collect(),
+            items,
+            visible_lines: HashSet::new(),
+            deps: Dependencies::default(),
+            budget_omitted: false,
+        }
+    }
+
+    #[test]
+    fn a_result_shortened_to_fit_keeps_all_its_evidence() {
+        // Each quote and line break takes two bytes in JSON.
+        let long = "\"harbor\"\n".repeat(RESPONSE_MAX_BYTES / 9);
+        for (what, grade, spans, answer, unknown) in [
+            ("excerpts", "external", 0, "Short.", None),
+            ("citations", "external", 400, "Short.", None),
+            ("answer", "agent", 0, long.as_str(), None),
+            ("unknown", "agent", 0, "Short.", Some(long.as_str())),
+        ] {
+            let snap = snapshot(grade, spans);
+            let refs: Vec<String> = snap.items.iter().map(|i| i.reference.clone()).collect();
+            let parsed = ModelAnswer {
+                answer: answer.to_owned(),
+                citations: refs.clone(),
+                unknown: unknown.map(str::to_owned),
+            };
+            let out = build_response(&snap, parsed, Some("no vector"));
+            assert_eq!(out["evidence"], json!(refs), "{what}");
+            let bytes = out.to_string().len();
+            assert!(bytes <= RESPONSE_MAX_BYTES, "{what}: {bytes}");
+            if matches!(what, "excerpts" | "citations") {
+                assert_eq!(out["answer"], "Short.", "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_result_shortened_to_fit_never_cites_one_side_of_a_contested_pair() {
+        // Lines 1 and 2 contest each other, as do 3 and 4 and so on. The model cites one side of each cited pair.
+        for (what, spans, page, pairs, all_stay) in [
+            ("passages", 800, "page".to_owned(), 1, true),
+            ("citations", 0, "p".repeat(1_000), MAX_EVIDENCE / 2, false),
+        ] {
+            let mut snap = snapshot("agent", spans);
+            for (id, item) in (1_i64..).zip(&mut snap.items) {
+                item.state = Some("contested".to_owned());
+                item.contested_with = Some(if id % 2 == 1 { id + 1 } else { id - 1 });
+                item.page = Some(page.clone());
+                snap.visible_lines.insert(id);
+            }
+            let answer = "a".repeat(8_000);
+            let parsed = ModelAnswer {
+                answer: answer.clone(),
+                citations: (0..pairs).map(|p| format!("line:{}", 2 * p + 1)).collect(),
+                unknown: None,
+            };
+            let out = build_response(&snap, parsed, None);
+            let bytes = out.to_string().len();
+            assert!(bytes <= RESPONSE_MAX_BYTES, "{what}: {bytes}");
+            assert_eq!(out["answer"], json!(answer), "{what}");
+            let cited: BTreeSet<i64> = line_ids_from_citations(&out["citations"])
+                .into_iter()
+                .collect();
+            let one_sided: Vec<i64> = cited
+                .iter()
+                .copied()
+                .filter(|id| !cited.contains(&if id % 2 == 1 { id + 1 } else { id - 1 }))
+                .collect();
+            assert_eq!(one_sided, Vec::<i64>::new(), "{what}: one side only");
+            assert!(!cited.is_empty(), "{what}");
+            assert_eq!(cited.len() == 2 * pairs, all_stay, "{what}: {cited:?}");
+        }
+    }
 }

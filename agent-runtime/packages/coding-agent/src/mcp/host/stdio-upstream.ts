@@ -209,9 +209,11 @@ export async function resolveStdioSpawnCommand(
 	return [resolved, ...args];
 }
 
-/** The `error` member of a JSON-RPC response; undefined unless it has a numeric code and a string message. */
+/** The `error` member of a JSON-RPC response; undefined unless it has a finite code and a string message. */
 export function jsonRpcErrorOf(value: unknown): JsonRpcError | undefined {
 	if (!isRecord(value) || typeof value.code !== "number" || typeof value.message !== "string") return undefined;
+	// JSON writes an infinite code such as 1e999 as null, which no session could read.
+	if (!Number.isFinite(value.code)) return undefined;
 	return { code: value.code, message: value.message, data: value.data };
 }
 

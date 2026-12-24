@@ -44,7 +44,7 @@ The table maps each record under [#2184](../development/modules.md#record-owners
 
 Every proposed boundary stays within the existing dependency arrows in `scripts/ci/check_domain_boundaries.py` (`world -> permissions`, `talk -> {goals, memory, world, permissions, channels}`, `goals -> {memory, world, permissions}`, `memory -> {permissions, channels}` plus `talk::records`, and `channels -> {talk, memory, permissions}`) and the acyclic `contracts/module-graph.json`. No new domain dependency and no change to [ARCHITECTURE.md](../ARCHITECTURE.md) are required.
 
-- **Authorized facts supplied to World.** `world` depends only on `permissions`, and `world-engine` imports neither `core`, `agents`, nor `cognition-engine`. The core reads authorized snapshots with source identity and revision from each owning domain's interface and passes them to World. Those sources are `talk::records` for conversation records, `channels` for included outside rooms (planned move from `memory::keep` and `memory.channel_*` under [#1912](https://github.com/lina-system/lina/issues/1912) and [#1915](https://github.com/lina-system/lina/issues/1915)), the `goals` domain interface for permitted aggregate work load without content or private reasons, `world::agent` and `world::others` for identity and settings, and `permissions` for current grants.
+- **Authorized facts supplied to World.** `world` depends only on `permissions`, and `world-engine` imports neither `core`, `agents`, nor `cognition-engine`. The core reads authorized snapshots with source identity and revision from each owning domain's interface and passes them to World. Those sources are `talk::records` for conversation records, `channels` for included outside rooms (the collector's messages in `memory::keep` move there under [#1912](https://github.com/lina-system/lina/issues/1912)), the `goals` domain interface for permitted aggregate work load without content or private reasons, `world::agent` and `world::others` for identity and settings, and `permissions` for current grants.
 - **Permitted observations supplied to Cognition.** `memory` has no arrow to `world`. The core reads a participant's permitted observation through World's read interface, passes it to Cognition (`cognition-engine`), and validates and records the resulting personal interpretation through the private memory interface in `memory`.
 - **Permitted fictional context supplied to a social conversation.** `talk` depends on `world` and `memory`. For an eligible social request, `talk` reads the agent's permitted World experience through World's read interface, and receives personal interpretations and private feeling state through the private memory interface in `memory` via the per-request slot defined in [#1954](https://github.com/lina-system/lina/issues/1954). None of that private feeling state enters `memory::briefing`, `talk.messages`, `talk.conversations.system_prompt`, or summary inputs. `memory::reads` records turn receipts (`inner` receipts apply only to `app` talk turns).
 - **Same-agent goal recall.** `goals` depends on `world` and `memory`. A goal of the same agent may read only that agent's relevant World experience through World's read interface as labelled clues. It receives no private feeling state.
@@ -74,7 +74,7 @@ Eligibility is decided by request and reader, never by surface.
 
 ### Originals, correction, forgetting, and excluded rooms
 
-World records every original it uses by source identity and revision through the owning domain's interface (`talk::records` for conversation messages and `channels` for outside messages and rooms, currently transitioning from `memory.channel_*` under #1915).
+World records every original it uses by source identity and revision through the owning domain's interface (`talk::records` for conversation messages and `channels` for outside messages and rooms).
 
 What happened in the World stays. World events, observations, posts and friendships are never withdrawn or corrected afterwards, and the store has no function for it. The core checks sources when a record is made, and a later agent loop may read the World anew.
 
@@ -82,7 +82,7 @@ A forget erases the original and its direct copies at once (`memory::forget`): q
 
 - **Changed message.** Nothing is withdrawn. A message changed since it was read is no source for a new taste (`talk.lock_taste_message_source`), and none may be one for a new event. The store does not look up the messages an event names in `made_from`, so the caller that passes a message on to World checks that. An interpretation rests only on events that stand.
 - **Forgotten message.** The same holds. In an agent's tastes only the text copied from the message goes: `world.forget_taste_quotes` (migration `0386`) clears the notes of the evidence and the history that cite it, also in rows from before `0346`. The taste, its evidence, its state, and the label, time and days of a place stay as what was settled.
-- **Excluded room (`left_out`).** `channels` (#1915) removes that room's originals and their copies. World records made from them before stay, and nothing new may cite the room.
+- **Excluded room (`left_out`).** `channels` removes that room's originals and their copies. World records made from them before stay, and nothing new may cite the room.
 
 ### Directional friendships and World on/off state (#1635)
 

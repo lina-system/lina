@@ -34,6 +34,13 @@ pub const OWNER_ADDRESS: &str = "100.64.0.1";
 #[allow(dead_code, reason = "only the tests of the app's writes pass the gate")]
 pub const OTHER_ADDRESS: &str = "100.64.0.2";
 
+/// The serve arguments of a core without an owner device, as a fresh install starts.
+#[allow(
+    dead_code,
+    reason = "only the tests of a core without an owner read it"
+)]
+pub const NO_OWNER: &[&str] = &["--owner-login", "", "--owner-devices", ""];
+
 const TAILSCALE: &str = r#"#!/bin/sh
 [ "$1 $2" = "whois --json" ] || exit 1
 login=owner@example.com
@@ -103,6 +110,9 @@ pub fn command(database: &Database, magpie: &Magpie) -> Command {
     command.arg("--engine").arg(engine());
     #[cfg(not(feature = "engine"))]
     command.arg("--engine").arg(stand_in());
+    // Only an owner device may answer an approval card, so every test core has one. A request comes from it only when
+    // it names OWNER_ADDRESS, and NO_OWNER or a test's own flags win.
+    command.args(owner_args(&home()));
     command
 }
 

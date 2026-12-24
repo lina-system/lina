@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Gate-managed per-agent tastes and whereabouts (`docs/core/world.md`, lina#96, lina#2224).
 //!
 //! Only the World domain writes episode-backed rows in `world.tastes`, `world.taste_evidence`, and
