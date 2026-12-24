@@ -260,11 +260,11 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
   const name = agentName(model, agent) || "", { parts, docked, itemOf } = layout;
   const noteSize = (scroller: HTMLElement) => { sized.current = { height: scroller.scrollHeight, view: scroller.clientHeight }; };
   const pin = (scroller: HTMLElement) => { scroller.scrollTop = scroller.scrollHeight; lastTop.current = scroller.scrollTop; noteSize(scroller); };
-  // A thread that gets shorter, or a window that gets taller, makes the browser lower a window that stood at its end,
-  // at most to the end of the shortest thread in the tallest window on the way. Further up than that only the owner goes.
+  // A thread that gets shorter, or a window that gets taller, makes the browser lower a window that stood at its end. The
+  // sizes before and after say how far that can go, but for a pixel of rounding; further up counts as the owner's.
   const loweredByLayout = (scroller: HTMLElement) => {
     const was = sized.current;
-    return atEnd.current && was !== null && scroller.scrollTop >= Math.min(was.height, scroller.scrollHeight) - Math.max(was.view, scroller.clientHeight);
+    return atEnd.current && was !== null && scroller.scrollTop < lastTop.current && scroller.scrollTop + 1 >= Math.min(was.height, scroller.scrollHeight) - Math.max(was.view, scroller.clientHeight);
   };
   // When new words show at the end while the owner is there, the ported use-stick-to-bottom's spring carries the window
   // down to them; reading up stops it. The window decides when to follow, as before: the kit only moves it. Opening the
@@ -300,7 +300,7 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     if (!topMessage.current || changed) noteTop();
     const end = atBottom(scroller);
     if (pending) box.reading = end ? undefined : readingPosition();
-    const up = (scroller.scrollTop < lastTop.current && !loweredByLayout(scroller)) || (!end && scroller.scrollTop <= 0);
+    const up = !loweredByLayout(scroller) && (scroller.scrollTop < lastTop.current || (!end && scroller.scrollTop <= 0));
     lastTop.current = scroller.scrollTop; noteSize(scroller);
     if (up) { follow.stopScroll(); springing.current = false; }
     if (!end && !up && !pending) return;
@@ -352,7 +352,7 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     if (reading && row) {
       const scroller = scrollerOf(row);
       scroller.scrollTop += row.getBoundingClientRect().top - scrollerEdge(scroller) - reading.gap;
-      lastTop.current = scroller.scrollTop;
+      lastTop.current = scroller.scrollTop; noteSize(scroller);
       atEnd.current = atBottom(scroller);
       setAway(!atEnd.current);
     }
@@ -381,7 +381,7 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     const scroller = scrollerOf(list.current);
     follow.stopScroll();
     element.scrollIntoView?.({ block: "center" });
-    lastTop.current = scroller.scrollTop;
+    lastTop.current = scroller.scrollTop; noteSize(scroller);
     atEnd.current = atBottom(scroller); setAway(!atEnd.current); noteTop();
     element.classList.remove("is-marked"); void element.offsetWidth; element.classList.add("is-marked");
   }, [mark, message, lines.length, markDrawn, again]);

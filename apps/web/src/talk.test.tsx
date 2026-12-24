@@ -54,7 +54,7 @@ test("the message field keeps the focus and its words when the history comes bef
   expect((view.getByRole("button", { name: W.send }) as HTMLButtonElement).disabled).toBe(false);
 });
 
-test.each([["at its end follows it", true], ["read further up stays there", false]] as const)("a chat %s when the waiting line comes in after the history", async (_name, end) => {
+test.each([["at its end follows it", 1373, true], ["that only just overflows follows it", 505, true], ["read further up stays there", 1373, false]] as const)("a chat %s when the waiting line comes in after the history", async (_name, height, end) => {
   const resized = new Set<() => void>();
   vi.stubGlobal("ResizeObserver", class {
     constructor(private readonly resize: () => void) {}
@@ -71,10 +71,10 @@ test.each([["at its end follows it", true], ["read further up stays there", fals
   const pane = view.getByTestId("agent-talk").querySelector<HTMLElement>(".agent-talk-turns")!;
   // As a browser does it: the line takes the space above the thread first, which lowers the window by itself, and only then
   // makes the window shorter. Nobody scrolled.
-  let top = 883, lowered = false;
-  const drawn = () => { const line = chat.queryByTestId("talk-waiting") !== null; if (line && !lowered) { lowered = true; top = Math.min(top, 1351 - 490); } return line; };
+  let top = height - 490, lowered = false;
+  const drawn = () => { const line = chat.queryByTestId("talk-waiting") !== null; if (line && !lowered) { lowered = true; top = Math.min(top, Math.max(0, height - 22 - 490)); } return line; };
   pane.style.overflowY = "auto";
-  Object.defineProperty(pane, "scrollHeight", { configurable: true, get: () => (drawn() ? 1351 : 1373) });
+  Object.defineProperty(pane, "scrollHeight", { configurable: true, get: () => (drawn() ? height - 22 : height) });
   Object.defineProperty(pane, "clientHeight", { configurable: true, get: () => (drawn() ? 381 : 490) });
   Object.defineProperty(pane, "scrollTop", { configurable: true, get: () => { drawn(); return top; }, set: (to: number) => { top = Math.max(0, Math.min(to, pane.scrollHeight - pane.clientHeight)); } });
   pane.scrollTop = pane.scrollHeight;
@@ -83,7 +83,7 @@ test.each([["at its end follows it", true], ["read further up stays there", fals
   await act(async () => { lists.open(); });
   await waitFor(() => expect(chat.getByTestId("talk-waiting")).toBeTruthy());
   await act(async () => { fireEvent.scroll(pane); for (const resize of [...resized]) resize(); });
-  expect(pane.scrollTop).toBe(end ? 970 : 300);
+  expect(pane.scrollTop).toBe(end ? height - 22 - 381 : 300);
   expect(chat.queryAllByTestId("talk-jump")).toHaveLength(end ? 0 : 1);
 });
 
