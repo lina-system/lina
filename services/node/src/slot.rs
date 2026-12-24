@@ -978,8 +978,8 @@ where
                 }
             }
         }
-        report.errors.extend_from_slice(&report.listing_errors);
     }
+    report.errors.extend_from_slice(&report.listing_errors);
 
     let runs_dir = node_folder.join(RUNS_DIR);
     if let Ok(entries) = fs::read_dir(&runs_dir) {
