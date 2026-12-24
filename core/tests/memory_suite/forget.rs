@@ -985,6 +985,138 @@ async fn forget_history_treats_brackets_as_literal_filename_bytes() {
 }
 
 #[tokio::test]
+async fn forget_history_replaces_each_message_that_can_name_the_path_and_keeps_the_others() {
+    let root = tmp_dir("forget_messages");
+    let forge = repository(&root);
+    let work = root.join("work");
+    git_cfg(&root, &[], &["clone", "--quiet", "brain.git", "work"]);
+    let commit = |files: &[(&str, Option<&str>)], message: &[u8]| {
+        for (path, text) in files {
+            match text {
+                Some(text) => {
+                    let path = work.join(path);
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(path, text).unwrap();
+                }
+                None => std::fs::remove_file(work.join(path)).unwrap(),
+            }
+        }
+        std::fs::write(root.join("message"), message).unwrap();
+        git_cfg(&work, &[], &["add", "--all"]);
+        let latin = "i18n.commitEncoding=ISO-8859-1";
+        let args = ["-c", latin, "commit", "--quiet", "--cleanup=verbatim", "-F"];
+        git_cfg(&work, &[], &[&args[..], &["../message"]].concat());
+        git_cfg(&work, &[], &["rev-parse", "HEAD"])
+    };
+    // Neither UTF-8 nor tidy, as a message made by hand can be.
+    let odd = b"Caf\xe9  opens\n\n\n";
+    let first = commit(&[("keep.md", Some("one"))], odd);
+    let mixed = [("keep.md", Some("two")), ("yak.md", Some("a yak"))];
+    let saved = commit(&mixed, b"Save yak.md\n");
+    git_cfg(&work, &[], &["tag", "-a", "named", "-m", "has yak.md"]);
+    let outer = ["tag", "-a", "outer", "-m", "yak.md again", "named"];
+    git_cfg(&work, &[], &outer);
+    commit(&[("yak.md", None)], b"Drop yak.md\n");
+    git_cfg(&work, &[], &["checkout", "--quiet", "-b", "side", &first]);
+    // A folder of the same name is not the page.
+    let folder = [
+        ("side.md", Some("side")),
+        ("yak.md/inner.md", Some("inner")),
+    ];
+    commit(&folder, b"Save side.md\n");
+    git_cfg(&work, &[], &["checkout", "--quiet", "main"]);
+    let merge = ["merge", "--quiet", "-m", "Merge side", "side"];
+    git_cfg(&work, &[], &merge);
+    commit(&[("keep.md", Some("three"))], odd);
+    git_cfg(&work, &[], &["tag", "-a", "plain", "-m", "a good day"]);
+    let latin = [
+        "tag",
+        "-a",
+        "latin",
+        "--cleanup=verbatim",
+        "-F",
+        "../message",
+    ];
+    git_cfg(&work, &[], &latin);
+    // Only the second one ends in what git takes for a signature.
+    let certificate = b"The door\n-----BEGIN CERTIFICATE-----\nabc\n".as_slice();
+    let signed = b"The gate\n-----BEGIN SSH SIGNATURE-----\nabc\n".as_slice();
+    for (name, message) in [("certificate", certificate), ("signed", signed)] {
+        std::fs::write(root.join("message"), message).unwrap();
+        let tag = ["tag", "-a", name, "--cleanup=verbatim", "-F", "../message"];
+        git_cfg(&work, &[], &tag);
+    }
+    for all in ["--all", "--tags"] {
+        git_cfg(&work, &[], &["push", "--quiet", "origin", all]);
+    }
+
+    let bare = root.join("brain.git");
+    let raw = |rev: &str| {
+        let out = std::process::Command::new("git")
+            .current_dir(&bare)
+            .args(["cat-file", "-p", rev])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{rev}");
+        let body = out.stdout.windows(2).position(|pair| pair == b"\n\n");
+        out.stdout[body.unwrap() + 2..].to_vec()
+    };
+    let dates = || git_cfg(&bare, &[], &["log", "--all", "--format=%an %ae %ad %cd"]);
+    let was = dates();
+    // A tag that ends with its header, and a replacement that hides the page.
+    let header = "type commit\ntag bare\ntagger Owner <owner@example.invalid> 1 +0000\n";
+    std::fs::write(root.join("message"), format!("object {saved}\n{header}")).unwrap();
+    let store = [
+        "hash-object",
+        "-t",
+        "tag",
+        "-w",
+        "--literally",
+        "../message",
+    ];
+    let tag = git_cfg(&bare, &[], &store);
+    git_cfg(&bare, &[], &["update-ref", "refs/tags/bare", &tag]);
+    git_cfg(&bare, &[], &["replace", &saved, &first]);
+    let purge = [lina_core::forge::Purge::Path("yak.md")];
+    let head = forge.purge_path(BRAIN, &purge).await.unwrap();
+    let removed = b"Message removed with a forgotten file\n";
+    for (rev, message) in [
+        ("main", &odd[..]),
+        ("main~1", b"Merge side\n"),
+        ("main~2", removed),
+        ("main~3", removed),
+        ("main~4", odd),
+        ("side", b"Save side.md\n"),
+        ("named", removed),
+        ("outer", removed),
+        ("plain", b"a good day\n"),
+        ("latin", odd),
+        ("certificate", certificate),
+        ("signed", b"The gate\n"),
+    ] {
+        eq!(raw(rev), message, "{rev}");
+    }
+    eq!(git_cfg(&bare, &[], &["rev-parse", "main~4"]), first);
+    eq!(git_cfg(&bare, &[], &["show", "main~3:keep.md"]), "two");
+    eq!(
+        git_cfg(&bare, &[], &["show", "side:yak.md/inner.md"]),
+        "inner"
+    );
+    let named = git_cfg(&bare, &[], &["rev-parse", "named"]);
+    let outer = git_cfg(&bare, &[], &["cat-file", "tag", "outer"]);
+    ok!(outer.starts_with(&format!("object {named}\n")), "{outer}");
+    let at = |rev: &str| git_cfg(&bare, &[], &["rev-parse", rev]);
+    eq!(at("outer^{commit}"), at("main~3"));
+    let ended = git_cfg(&bare, &[], &["cat-file", "tag", "bare"]);
+    eq!(
+        ended,
+        format!("object {}\n{}", at("main~3"), header.trim_end())
+    );
+    eq!(dates(), was);
+    eq!(forge.purge_path(BRAIN, &purge).await.unwrap(), head);
+}
+
+#[tokio::test]
 async fn forget_history_retries_from_a_concurrent_writers_tip_without_partial_updates() {
     use std::os::unix::fs::PermissionsExt;
     use std::{env, fs, process::Command};

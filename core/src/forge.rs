@@ -557,7 +557,8 @@ impl Git {
     }
 
     /// Rewrites reachable history to remove matching file versions from each commit tree while
-    /// preserving unrelated files, independent versions, commit metadata, and parent topology.
+    /// preserving unrelated files, independent versions, commit metadata, and parent topology. The message of a commit
+    /// that touched a removed version can name it, so it is replaced, also when the commit touched other files.
     /// Retries once from a fresh mirror if a writer moves a branch or tag.
     pub async fn purge_path(
         &self,
@@ -600,43 +601,42 @@ impl Git {
         let idx = scratch.0.join("purge-index");
         let mut map: HashMap<String, String> = HashMap::with_capacity(commits.len());
         let mut digests = HashMap::new();
+        // What each commit holds of `paths`, and the commits that changed it.
+        let mut held: HashMap<&str, Vec<Option<String>>> = HashMap::with_capacity(commits.len());
+        let mut touched = HashSet::new();
         let mut changed_any = false;
         for old in &commits {
             git_idx(&dir, &idx, &["read-tree", old]).await?;
+            let mut here = Vec::with_capacity(paths.len());
             for target in paths {
-                let path = match target {
-                    Purge::Path(path) => path,
-                    Purge::Versions(path, versions) => {
-                        use sha2::Digest as _;
-                        let tree = git(&dir, &["ls-tree", "-z", old, "--", path]).await?;
-                        let Some((mode, _, oid, _, _)) = parse_ls_tree(&tree).next() else {
-                            continue;
-                        };
-                        if !mode.starts_with("100") {
-                            continue;
-                        }
-                        use std::collections::hash_map::Entry;
-                        let digest = match digests.entry(oid) {
+                let (Purge::Path(path) | Purge::Versions(path, _)) = target;
+                let tree = git(&dir, &["ls-tree", "-z", old, "--", path]).await?;
+                // A folder of that name is not the file, and what it holds is somebody else's.
+                let mut entry = parse_ls_tree(&tree)
+                    .next()
+                    .filter(|(_, kind, ..)| !matches!(kind, Some(EntryKind::Folder)))
+                    .map(|(mode, _, oid, _, _)| (mode, oid));
+                if let (Purge::Versions(_, versions), Some((mode, oid))) = (target, &entry) {
+                    use sha2::Digest as _;
+                    use std::collections::hash_map::Entry;
+                    let known = mode.starts_with("100")
+                        && versions.contains(match digests.entry(oid.clone()) {
                             Entry::Occupied(entry) => entry.into_mut(),
                             Entry::Vacant(entry) => {
                                 let bytes = git(&dir, &["cat-file", "blob", entry.key()]).await?;
-                                entry.insert(base16ct::lower::encode_string(&sha2::Sha256::digest(
-                                    bytes,
-                                )))
+                                let digest = sha2::Sha256::digest(bytes);
+                                entry.insert(base16ct::lower::encode_string(&digest))
                             }
-                        };
-                        if !versions.contains(digest) {
-                            continue;
-                        }
-                        path
+                        });
+                    if !known {
+                        entry = None;
                     }
-                };
-                git_idx(
-                    &dir,
-                    &idx,
-                    &["rm", "-q", "--cached", "--ignore-unmatch", "--", path],
-                )
-                .await?;
+                }
+                if entry.is_some() {
+                    let rm = ["rm", "-q", "--cached", "--ignore-unmatch", "--", path];
+                    git_idx(&dir, &idx, &rm).await?;
+                }
+                here.push(entry.map(|(mode, oid)| format!("{mode} {oid}")));
             }
             let new_tree = trim_lossy(&git_idx(&dir, &idx, &["write-tree"]).await?);
             let old_tree = line(&dir, &["rev-parse", &format!("{old}^{{tree}}")]).await?;
@@ -650,44 +650,24 @@ impl Git {
                 .iter()
                 .zip(&new_parents)
                 .any(|(o, n)| *o != n.as_str());
+            // The commit that deleted a path holds nothing of it, but its parent does.
+            let is_touched = if old_parents.is_empty() {
+                here.iter().any(Option::is_some)
+            } else {
+                old_parents.iter().any(|p| held.get(p) != Some(&here))
+            };
+            if is_touched {
+                touched.insert(old.as_str());
+            }
+            held.insert(old, here);
             if new_tree == old_tree && !parents_changed {
                 map.insert(old.clone(), old.clone());
                 continue;
             }
             changed_any = true;
-            let meta = git(
-                &dir,
-                &[
-                    "show",
-                    "-s",
-                    "--format=%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%B",
-                    "--date=raw",
-                    old,
-                ],
-            )
-            .await?;
-            let mut parts = meta.splitn(7, |&b| b == 0);
-            let an = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
-            let ae = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
-            let ad = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
-            let cn = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
-            let ce = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
-            let cd = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
-            let body = parts.next().unwrap_or_default();
-            let mut commit_args: Vec<&str> = vec!["commit-tree", &new_tree];
-            for p in &new_parents {
-                commit_args.push("-p");
-                commit_args.push(p);
-            }
-            let env = [
-                ("GIT_AUTHOR_NAME", OsStr::new(&an)),
-                ("GIT_AUTHOR_EMAIL", OsStr::new(&ae)),
-                ("GIT_AUTHOR_DATE", OsStr::new(&ad)),
-                ("GIT_COMMITTER_NAME", OsStr::new(&cn)),
-                ("GIT_COMMITTER_EMAIL", OsStr::new(&ce)),
-                ("GIT_COMMITTER_DATE", OsStr::new(&cd)),
-            ];
-            let new_oid = trim_lossy(&git_in(&dir, &commit_args, Some(body), &env).await?);
+            let raw = git(&dir, &["cat-file", "commit", old]).await?;
+            let rewritten = rewrite_commit_object(&raw, &new_tree, &new_parents, is_touched);
+            let new_oid = hash_object(&dir, "commit", &rewritten).await?;
             map.insert(old.clone(), new_oid);
         }
         if !changed_any {
@@ -697,7 +677,7 @@ impl Git {
             &dir,
             &[
                 "for-each-ref",
-                "--format=%(refname) %(objecttype) %(objectname) %(*objectname)",
+                "--format=%(refname) %(objecttype) %(objectname)",
                 "refs/heads",
                 "refs/tags",
             ],
@@ -712,26 +692,28 @@ impl Git {
             else {
                 continue;
             };
-            let peeled = fields.next().unwrap_or("");
             let new_oid = if objtype == "tag" {
-                let target = if peeled.is_empty() { old_oid } else { peeled };
-                let Some(new_target) = map.get(target) else {
+                // A tag can stand on another tag. Each keeps the one below it reachable, so all of them are rewritten.
+                let (mut tags, mut at) = (Vec::new(), old_oid.to_owned());
+                let target = loop {
+                    let raw = git(&dir, &["cat-file", "tag", &at]).await?;
+                    let (below, is_tag) = tag_target(&raw);
+                    tags.push(raw);
+                    if !is_tag {
+                        break below;
+                    }
+                    at = below;
+                };
+                let Some(new_target) = map.get(&target).filter(|new| **new != target) else {
                     continue;
                 };
-                if new_target == target {
-                    continue;
+                let mut new_oid = new_target.clone();
+                for raw in tags.iter().rev() {
+                    let forget = touched.contains(target.as_str());
+                    let rewritten = rewrite_tag_object(raw, &new_oid, forget);
+                    new_oid = hash_object(&dir, "tag", &rewritten).await?;
                 }
-                let raw_tag = git(&dir, &["cat-file", "tag", old_oid]).await?;
-                let rewritten = rewrite_tag_object(&raw_tag, target, new_target);
-                trim_lossy(
-                    &git_in(
-                        &dir,
-                        &["hash-object", "-t", "tag", "-w", "--stdin"],
-                        Some(&rewritten),
-                        &[],
-                    )
-                    .await?,
-                )
+                new_oid
             } else if let Some(new_oid) = map.get(old_oid)
                 && new_oid != old_oid
             {
@@ -1089,29 +1071,88 @@ fn trim_lossy(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_owned()
 }
 
-fn rewrite_tag_object(raw: &[u8], old_target: &str, new_target: &str) -> Vec<u8> {
-    let text = String::from_utf8_lossy(raw);
-    let (header, body) = match text.split_once("\n\n") {
-        Some((h, b)) => (h, Some(b)),
-        None => (text.as_ref(), None),
-    };
-    let old_line = format!("object {old_target}");
-    let new_line = format!("object {new_target}");
-    let rewritten_header = header
-        .lines()
-        .map(|l| if l == old_line { new_line.as_str() } else { l })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut out = rewritten_header.into_bytes();
-    if let Some(body) = body {
-        let stripped = body
-            .find("\n-----BEGIN ")
-            .map(|idx| &body[..=idx])
-            .or_else(|| body.starts_with("-----BEGIN ").then_some(""))
-            .unwrap_or(body);
-        out.extend_from_slice(b"\n\n");
-        out.extend_from_slice(stripped.as_bytes());
+/// Stands in a rewritten history for a message that could name what was removed.
+const REMOVED_MESSAGE: &str = "Message removed with a forgotten file\n";
+
+/// The raw commit with another tree and other parents. Author, dates and the message stay byte for byte, unless
+/// `forget_message`; a signature goes, because it no longer fits.
+fn rewrite_commit_object(
+    raw: &[u8],
+    tree: &str,
+    parents: &[String],
+    forget_message: bool,
+) -> Vec<u8> {
+    let end = raw.windows(2).position(|pair| pair == b"\n\n");
+    let (header, message) = end.map_or((raw, &[][..]), |end| (&raw[..end], &raw[end + 2..]));
+    let mut out = format!("tree {tree}\n").into_bytes();
+    for parent in parents {
+        out.extend_from_slice(format!("parent {parent}\n").as_bytes());
     }
+    for line in header.split(|&b| b == b'\n') {
+        if [&b"author "[..], b"committer ", b"encoding "]
+            .iter()
+            .any(|kept| line.starts_with(kept))
+        {
+            out.extend_from_slice(line);
+            out.push(b'\n');
+        }
+    }
+    out.push(b'\n');
+    out.extend_from_slice(if forget_message {
+        REMOVED_MESSAGE.as_bytes()
+    } else {
+        message
+    });
+    out
+}
+
+/// Stores `raw`, rewritten from an object the repository already took. `--literally`, so that an old one git would no
+/// longer make, such as a commit without an email address, does not keep a forgotten file in the history.
+async fn hash_object(dir: &Path, kind: &str, raw: &[u8]) -> Result<String, ForgeError> {
+    let args = ["hash-object", "-t", kind, "-w", "--literally", "--stdin"];
+    Ok(trim_lossy(&git_in(dir, &args, Some(raw), &[]).await?))
+}
+
+/// The id a raw tag names, and whether that is a tag too.
+fn tag_target(raw: &[u8]) -> (String, bool) {
+    let mut lines = raw.split(|&b| b == b'\n');
+    let id = lines.next().and_then(|line| line.strip_prefix(b"object "));
+    let id = String::from_utf8_lossy(id.unwrap_or_default()).into_owned();
+    (id, lines.next() == Some(b"type tag"))
+}
+
+/// How the lines start that git takes for the start of a signature below a tag's message.
+const SIGNATURES: [&[u8]; 4] = [
+    b"-----BEGIN PGP SIGNATURE-----",
+    b"-----BEGIN PGP MESSAGE-----",
+    b"-----BEGIN SSH SIGNATURE-----",
+    b"-----BEGIN SIGNED MESSAGE-----",
+];
+
+/// The raw tag on `target`. The rest stays byte for byte, unless `forget_message`; a signature below the message goes,
+/// because it no longer fits.
+fn rewrite_tag_object(raw: &[u8], target: &str, forget_message: bool) -> Vec<u8> {
+    let find = |text: &[u8], part: &[u8]| text.windows(part.len()).position(|w| w == part);
+    let blank = find(raw, b"\n\n");
+    let (header, message) = raw.split_at(blank.map_or(raw.len(), |at| at + 2));
+    let rest = find(header, b"\n").map_or(&[][..], |line| &header[line..]);
+    let mut out = format!("object {target}").into_bytes();
+    out.extend_from_slice(rest);
+    if forget_message {
+        // Without a blank line the tag has no message, and one would end up in its header.
+        if blank.is_some() {
+            out.extend_from_slice(REMOVED_MESSAGE.as_bytes());
+        }
+        return out;
+    }
+    let (mut at, mut end) = (0, message.len());
+    for line in message.split_inclusive(|&b| b == b'\n') {
+        if SIGNATURES.iter().any(|start| line.starts_with(start)) {
+            end = at;
+        }
+        at += line.len();
+    }
+    out.extend_from_slice(&message[..end]);
     out
 }
 
@@ -1128,6 +1169,8 @@ async fn git_in(
         ("GIT_TERMINAL_PROMPT", "0"),
         // Paths from requests are literal, never pathspec magic.
         ("GIT_LITERAL_PATHSPECS", "1"),
+        // A replacement would hide what a commit really holds, also from the rewrite that forgets a file.
+        ("GIT_NO_REPLACE_OBJECTS", "1"),
         ("GIT_AUTHOR_NAME", "LINA"),
         ("GIT_AUTHOR_EMAIL", CORE_EMAIL),
         ("GIT_COMMITTER_NAME", "LINA"),
