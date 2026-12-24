@@ -2,22 +2,26 @@
 //! kept sources/spans (#1899), briefing freshness, and disposable Brain repository history purge (lina#95).
 
 use lina_core::Tools;
+use lina_core::channels::intake::{self, ChannelMessage};
 use lina_core::forge::{Author, BRAIN, Change, Forge, Git};
-use lina_core::goals;
-use lina_core::memory::briefing;
+use lina_core::memory::briefing::{self, RuleReceipt};
 use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
-use lina_core::memory::keep::channels::{self, ChannelMessage};
 use lina_core::memory::pages;
-use lina_core::store::AgentId;
-use lina_core::talk::background::{self, Background};
-use lina_core::talk::{self, TestServices, Turn, presend};
-use serde_json::json;
+use lina_core::memory::reads::{self, Target};
+use lina_core::model::WIDTH;
+use lina_core::store::{AgentId, Store, StoreError};
+use lina_core::talk::{TestServices, Turn, presend};
+use serde_json::{Value, json};
 use tokio_postgres::Client;
+use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
-use crate::{cli_ok, db_init, git_cfg, lina_cli, open_conv, owner, store, tmp_dir};
+use crate::impact::waiting;
+use crate::magpie::Magpie;
+use crate::server::Core;
+use crate::{db_init, git_cfg, open_conv, owner, store, tmp_dir};
 
-fn repository(root: &std::path::Path) -> Git {
+pub(super) fn repository(root: &std::path::Path) -> Git {
     git_cfg(
         root,
         &[],
@@ -1155,6 +1159,116 @@ async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
 }
 
 #[tokio::test]
+async fn forgetting_the_message_that_confirmed_a_line_withdraws_the_line_until_confirmed_again() {
+    let db = db_init("forget_confirmation", &["a", "b"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let forge = repository(&tmp_dir("forget-confirmation"));
+    let conv = open_conv(&c, "a", "app").await;
+    let said = async |uid: &str, state: &str, text: &str| {
+        insert_turn_msg(&c, conv, "a", state, uid, Some("person:owner"), text).await
+    };
+    let (_, gone, _) = said("a:m1", "complete", "The delivery is on Friday.").await;
+    let (_, kept, _) = said("a:m2", "complete", "The courier rings twice.").await;
+    let source: i64 = q1!(
+        c,
+        "INSERT INTO talk.messages (uid, source, scope, role, content, content_sha256, conversation_id)
+         VALUES ('messages:courier', 'messages', 'agents', 'user', 'Friday. I ring twice.', 'x', 'messages:room')
+         RETURNING message_id"
+    );
+    let (delivery, courier) = ("Parcel arrives Friday.", "The courier rings twice.");
+    let confirm = async |line: i64, by: i64| {
+        sc! { &s, "a", |tx| {
+            tx.execute("SELECT memory.confirm_line($1, $2, false)", &[&line, &by]).await?;
+            Ok(())
+        } }
+    };
+    let mut lines = Vec::new();
+    for (text, by) in [(delivery, gone), (courier, kept)] {
+        let line: i64 = sc! { &s, "a", |tx| Ok(tx.query_one(
+            "SELECT memory.add_line(memory.page_of('person:owner', false), NULL, current_date, $1, ARRAY[$2::bigint])",
+            &[&text, &source],
+        ).await?.get(0)) };
+        confirm(line, by).await;
+        lines.push(line);
+    }
+    ex!(
+        c,
+        "SELECT memory.set_compiled('person:owner', 'A Friday parcel by a loud courier.')"
+    );
+    pages::sync(&s, &forge).await.unwrap();
+    ex!(
+        c,
+        "WITH cached AS (
+             INSERT INTO memory.ask_cache (agent_id, holder, question_key, about_key, holders_key, versions_hash, answer, citations)
+             VALUES ('b', 'owner', 'when', '', 'owner', 'v', 'Friday', '[]') RETURNING cache_id
+         )
+         INSERT INTO memory.ask_cache_deps (cache_id, agent_id, holder, kind, item_id)
+         SELECT cache_id, 'b', 'owner', 'line', $1 FROM cached",
+        lines[0]
+    );
+    let page: i64 = q1!(
+        c,
+        "SELECT page_id FROM memory.pages WHERE slug = 'person:owner'"
+    );
+    let path = format!("Refinements/{page}.md");
+    // What each agent's briefing and the published file say of the two lines.
+    let shown = async || {
+        pages::sync(&s, &forge).await.unwrap();
+        let file = forge.read(BRAIN, None, &path).await.unwrap();
+        let mut texts = vec![String::from_utf8(file).unwrap()];
+        for name in ["a", "b"] {
+            let agent = AgentId::new(name);
+            texts.push(sc! { &s, name, |tx| {
+                Ok(briefing::render(tx, &agent).await?.sections().join("\n"))
+            } });
+        }
+        texts
+            .iter()
+            .map(|t| (t.contains(delivery), t.contains(courier)))
+            .collect::<Vec<_>>()
+    };
+    eq!(shown().await, [(true, true); 3]);
+
+    let (turn, _, _) = said("a:m3", "running", "Delete msg:a:m1 from memory.").await;
+    forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        turn,
+        &[TargetRef::Message("a:m1".into())],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    let confirmations: Vec<Option<i64>> = rows!(
+        c,
+        "SELECT confirmed_by FROM memory.lines WHERE line_id = ANY ($1) ORDER BY line_id",
+        lines
+    );
+    eq!(confirmations, [None, Some(kept)]);
+    let withdrawn: Vec<(i64, Vec<i64>)> = rows!(
+        c,
+        "SELECT line_id, sources FROM memory.line_events WHERE kind = 'unconfirmed'"
+        => |r| (r.get(0), r.get(1))
+    );
+    eq!(withdrawn, [(lines[0], vec![gone])]);
+    let compiled: String = q1!(
+        c,
+        "SELECT compiled_truth FROM memory.pages WHERE page_id = $1",
+        page
+    );
+    eq!(compiled, "");
+    eq!(cnt!(c, "memory.ask_cache"), 0);
+    eq!(shown().await, [(false, true); 3]);
+
+    let (_, again, _) = said("a:m4", "complete", "Yes, the delivery is on Friday.").await;
+    confirm(lines[0], again).await;
+    eq!(shown().await, [(true, true); 3]);
+}
+
+#[tokio::test]
 async fn forget_batch_message_and_line_in_either_order() {
     check_batch_pair("batch_message", |_, _, _, line| {
         [TargetRef::Message("report".into()), TargetRef::Line(line)]
@@ -1411,6 +1525,266 @@ async fn forget_concurrent_batch_lines_do_not_deadlock() {
         ),
         0
     );
+}
+
+/// Two lines and two rules, each resting on its own message, and agent a's complete turn that may read them.
+struct Readable {
+    _db: crate::support::Database,
+    c: Client,
+    s: Store,
+    conv: Uuid,
+    turn: Uuid,
+    lines: [i64; 2],
+    rules: [RuleReceipt; 2],
+}
+
+impl Readable {
+    async fn new(name: &str) -> Self {
+        let db = db_init(name, &["a"]);
+        let c = owner(&db).await;
+        let s = store(&db, 2).await;
+        let conv = open_conv(&c, "a", "app").await;
+        let said = async |uid: &str| {
+            insert_turn_msg(
+                &c,
+                conv,
+                "a",
+                "complete",
+                uid,
+                Some("person:owner"),
+                "Use tables.",
+            )
+            .await
+        };
+        let (turn, first, _) = said("a:m1").await;
+        let (_, second, _) = said("a:m2").await;
+        said("a:m3").await;
+        said("a:m4").await;
+        ex!(
+            c,
+            "UPDATE talk.messages SET session_id = 's', grade = 'owner'"
+        );
+        let mut lines = [0; 2];
+        for (line, message) in lines.iter_mut().zip([first, second]) {
+            *line = q1!(
+                c,
+                "INSERT INTO memory.lines (agent_id, at, grade, text, who)
+                 VALUES ('*', current_date, 'agent', 'Tables help.', 'person:owner') RETURNING line_id"
+            );
+            ex!(
+                c,
+                "INSERT INTO memory.line_sources (line_id, message_id, agent_id) VALUES ($1, $2, 'a')",
+                *line,
+                message
+            );
+        }
+        let rules = [(); 2].map(|()| RuleReceipt {
+            rule_id: Uuid::new_v4(),
+            version: 1,
+            words: "Use tables.".into(),
+        });
+        for (rule, uid) in rules.iter().zip(["a:m3", "a:m4"]) {
+            sc!(&s, "a", |tx| {
+                tx.execute(
+                    "SELECT memory.record_standing_rule($1, $2, 'conduct', 'all', '*', NULL, 'Use tables.')",
+                    &[&rule.rule_id, &uid],
+                )
+                .await?;
+                Ok(())
+            });
+        }
+        Self {
+            _db: db,
+            c,
+            s,
+            conv,
+            turn,
+            lines,
+            rules,
+        }
+    }
+
+    async fn read_lines(&self) -> Result<(), StoreError> {
+        self.s
+            .scoped(&AgentId::new("a"), async |tx| {
+                reads::record_lines(tx, Target::Turn(self.turn), "search", &self.lines).await
+            })
+            .await
+    }
+
+    async fn read_rules(&self) -> Result<(), StoreError> {
+        self.s
+            .scoped(&AgentId::new("a"), async |tx| {
+                reads::record_rules(tx, Target::Turn(self.turn), &self.rules).await
+            })
+            .await
+    }
+
+    async fn forget(&self, refs: &[TargetRef]) -> Result<Vec<String>, ForgetError> {
+        let names: Vec<_> = refs.iter().map(TargetRef::display).collect();
+        let (turn, _, _) = insert_turn_msg(
+            &self.c,
+            self.conv,
+            "a",
+            "running",
+            "a:order",
+            Some("person:owner"),
+            &format!("Forget {}.", names.join(" and ")),
+        )
+        .await;
+        let out = forget::run(&self.s, None, &AgentId::new("a"), turn, refs, Scope::Item).await?;
+        assert_eq!(out.forgotten, names);
+        Ok(out.forgotten)
+    }
+
+    /// Runs `first` until it stops at the trigger `held_at` (its name and event), then `second` until it waits for `first`, then lets both end.
+    async fn meet<A, B>(
+        &self,
+        held_at: &str,
+        first: impl Future<Output = A>,
+        second: impl Future<Output = B>,
+    ) -> (A, B) {
+        let gate = owner(&self._db).await;
+        batch!(
+            gate,
+            &format!(
+                "CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$
+                     BEGIN PERFORM pg_advisory_xact_lock_shared(1924); RETURN NEW; END $$;
+                 CREATE TRIGGER {held_at} FOR EACH ROW EXECUTE FUNCTION memory.hold();
+                 SELECT pg_advisory_lock(1924);"
+            )
+        );
+        let until = async |what: &str, q: &str| {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                while !gate.query_one(q, &[]).await.unwrap().get::<_, bool>(0) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("timed out: {what}"));
+        };
+        let second = async {
+            until(
+                "the first reaches the hold",
+                "SELECT EXISTS (SELECT FROM pg_stat_activity AS first
+                 WHERE pg_backend_pid() = ANY (pg_blocking_pids(first.pid)))",
+            )
+            .await;
+            let waits = until(
+                "the second waits for the first",
+                "SELECT EXISTS (SELECT FROM pg_stat_activity AS second, unnest(pg_blocking_pids(second.pid)) AS first (pid)
+                 WHERE pg_backend_pid() = ANY (pg_blocking_pids(first.pid)))",
+            );
+            tokio::pin!(second);
+            tokio::select! {
+                _ = &mut second => panic!("the second did not wait for the first"),
+                () = waits => {}
+            }
+            batch!(gate, "SELECT pg_advisory_unlock(1924)");
+            second.await
+        };
+        tokio::join!(first, second)
+    }
+}
+
+/// By name this fires after the foreign key triggers and before the check after the insert.
+const READ_RECORDED: &str = "c_hold AFTER INSERT ON memory.reads";
+
+#[tokio::test]
+async fn forgetting_a_line_and_its_message_while_a_turn_records_reading_it_does_not_deadlock() {
+    let r = Readable::new("forget_read_line").await;
+    let refs = [
+        TargetRef::Line(r.lines[0]),
+        TargetRef::Message("a:m1".into()),
+        TargetRef::Message("a:m2".into()),
+    ];
+    let (read, forgotten) = r.meet(READ_RECORDED, r.read_lines(), r.forget(&refs)).await;
+    read.unwrap();
+    forgotten.unwrap();
+    assert_eq!(cnt!(r.c, "memory.reads"), 0);
+}
+
+#[tokio::test]
+async fn forgetting_a_rule_and_its_message_while_a_turn_records_reading_it_does_not_deadlock() {
+    let r = Readable::new("forget_read_rule").await;
+    let refs = [
+        TargetRef::Rule(r.rules[0].rule_id),
+        TargetRef::Message("a:m3".into()),
+        TargetRef::Message("a:m4".into()),
+    ];
+    let (read, forgotten) = r.meet(READ_RECORDED, r.read_rules(), r.forget(&refs)).await;
+    read.unwrap();
+    forgotten.unwrap();
+    assert_eq!(cnt!(r.c, "memory.reads"), 0);
+}
+
+#[tokio::test]
+async fn a_read_that_waits_for_a_forget_of_its_message_is_refused() {
+    let r = Readable::new("forget_then_read_line").await;
+    let (forgotten, read) = r
+        .meet(
+            "c_hold AFTER UPDATE ON talk.messages",
+            r.forget(&[TargetRef::Message("a:m2".into())]),
+            r.read_lines(),
+        )
+        .await;
+    forgotten.unwrap();
+    assert_refused(&r, read).await;
+}
+
+#[tokio::test]
+async fn a_read_that_waits_for_a_forget_of_its_rule_is_refused() {
+    let r = Readable::new("forget_then_read_rule").await;
+    let (forgotten, read) = r
+        .meet(
+            "c_hold AFTER UPDATE ON memory.standing_rules",
+            r.forget(&[TargetRef::Rule(r.rules[0].rule_id)]),
+            r.read_rules(),
+        )
+        .await;
+    forgotten.unwrap();
+    assert_refused(&r, read).await;
+}
+
+#[tokio::test]
+async fn an_edit_of_a_running_turns_message_while_the_turn_records_reading_it_does_not_deadlock() {
+    let r = Readable::new("edit_read_line").await;
+    let model = crate::magpie::Magpie::start(vec![]);
+    let core = crate::server::Core::start(&r._db, &model);
+    // After the start of the core, which ends the turns it finds running.
+    ex!(
+        r.c,
+        "UPDATE talk.turns SET state = 'running' WHERE turn_id = $1",
+        r.turn
+    );
+    let edit = reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(crate::support::client_headers("web"))
+        .build()
+        .unwrap()
+        .post(format!("{}/a/talk/messages/a:m1/edit/hold", core.agents))
+        .header("x-lina-token", crate::server::TOKEN)
+        .json(&serde_json::json!({}))
+        .send();
+    // By name this fires after lock_read_sources, with the messages locked and no foreign key checked yet.
+    let (read, edit) = r
+        .meet("m_hold BEFORE INSERT ON memory.reads", r.read_lines(), edit)
+        .await;
+    read.unwrap();
+    assert_eq!(edit.unwrap().status(), 409);
+    assert_eq!(cnt!(r.c, "memory.reads"), 2);
+}
+
+async fn assert_refused(r: &Readable, read: Result<(), StoreError>) {
+    let Err(StoreError::Postgres(error)) = read else {
+        panic!("the read was not refused: {read:?}");
+    };
+    assert_eq!(
+        error.code(),
+        Some(&SqlState::INSUFFICIENT_PRIVILEGE),
+        "{error:?}"
+    );
+    assert_eq!(cnt!(r.c, "memory.reads"), 0);
 }
 
 #[tokio::test]
@@ -2386,14 +2760,14 @@ async fn forget_channel_message_blocks_redelivery_while_ingesting_new_messages()
     };
 
     eq!(
-        channels::ingest(&mut c, std::slice::from_ref(&msg_1))
+        intake::ingest(&mut c, std::slice::from_ref(&msg_1))
             .await
             .unwrap(),
         1
     );
     let chan_id: i64 = q1!(
         c,
-        "SELECT message_id FROM memory.channel_messages WHERE key = 'ext-1'"
+        "SELECT message_id FROM channels.messages WHERE key = 'ext-1'"
     );
 
     let (forget_turn, _, _) = insert_turn_msg(
@@ -2416,23 +2790,23 @@ async fn forget_channel_message_blocks_redelivery_while_ingesting_new_messages()
     )
     .await
     .unwrap();
-    eq!(cnt!(c, "memory.channel_messages"), 0);
+    eq!(cnt!(c, "channels.messages"), 0);
 
     // Re-delivering the forgotten (room_id, key) alongside a new message in the same batch
     // must suppress the forgotten message while ingesting the new one normally.
-    let wrote = channels::ingest(&mut c, &[msg_1, msg_2]).await.unwrap();
+    let wrote = intake::ingest(&mut c, &[msg_1, msg_2]).await.unwrap();
     eq!(
         wrote,
         1,
         "only the non-forgotten new message should be written"
     );
     eq!(
-        cnt!(c, "memory.channel_messages WHERE key = 'ext-1'"),
+        cnt!(c, "channels.messages WHERE key = 'ext-1'"),
         0,
         "redelivered forgotten channel message must not be recreated"
     );
     eq!(
-        cnt!(c, "memory.channel_messages WHERE key = 'ext-2'"),
+        cnt!(c, "channels.messages WHERE key = 'ext-2'"),
         1,
         "new channel message in the same batch must ingest normally"
     );
@@ -2624,374 +2998,216 @@ async fn pending_summary(name: &str, depth: i32) {
     );
 }
 
-/// Waits until `n` backends of this database wait for a lock.
-pub(crate) async fn waiting(c: &Client, n: i64) {
+/// Stores what a tool answered in a turn, as the talk does.
+async fn keep_result(c: &Client, conv: Uuid, turn: Uuid, uid: &str, tool: &str, answer: &Value) {
+    ex!(
+        c,
+        "INSERT INTO talk.messages(uid,source,agent_id,conversation_id,turn_id,role,speaker,scope,content,
+             content_sha256,ts,tool_call_id,tool_name)
+         VALUES ($1,'agent','a',$2,$3,'tool','gateway','agent',$4,'x',now(),$1,$5)",
+        uid,
+        conv.to_string(),
+        turn,
+        answer.to_string(),
+        tool
+    );
+}
+
+/// A goal wake's digest that quotes these summaries.
+async fn keep_digest(c: &Client, conv: Uuid, uid: &str, quoted: &[(i64, &str)]) {
+    let lines: String = quoted
+        .iter()
+        .map(|(id, text)| format!("- [sum:{id}] {text}\n"))
+        .collect();
+    let digest = format!(
+        "[LINA goal] 2026-12-21 12:00 UTC\n\nGoal: Find vendors\nEarlier in this goal:\n{lines}Limits used: 1 of 3 runs."
+    );
+    insert_turn_msg(c, conv, "a", "complete", uid, None, &digest).await;
+    let ids: Vec<i64> = quoted.iter().map(|(id, _)| *id).collect();
+    ex!(
+        c,
+        "UPDATE talk.messages SET speaker='gateway',
+             native=jsonb_build_object('digest','{}'::jsonb,'digest_summaries',to_jsonb($2::bigint[]))
+         WHERE uid=$1",
+        uid,
+        ids
+    );
+}
+
+#[tokio::test]
+async fn forgotten_words_leave_the_results_that_copied_a_goal_digest() {
+    let db = db_init("forget_digest_copies", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("a");
+    let who = Some("person:owner");
+    let line: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines(agent_id,at,grade,text,who)
+         VALUES ('a','2026-01-01','owner','Lives at a private address.','person:owner') RETURNING line_id"
+    );
+    let goal = open_conv(&c, "a", "goal").await;
+    let (searched, _, first) =
+        insert_turn_msg(&c, goal, "a", "complete", "where", who, "Where to?").await;
+    let (_, _, second) =
+        insert_turn_msg(&c, goal, "a", "complete", "wood", who, "Which wood?").await;
+    let mut summaries = Vec::new();
+    for (seq, text) in [
+        (first, "Named a private address."),
+        (second, "Compared oak and pine."),
+    ] {
+        let id: i64 = q1!(
+            c,
+            "INSERT INTO memory.summaries(agent_id,conversation_id,depth,from_turn,to_turn,text)
+             VALUES ('a',$1,0,$2,$2,$3) RETURNING summary_id",
+            goal,
+            seq,
+            text
+        );
+        summaries.push((id, text));
+    }
+    keep_digest(&c, goal, "both", &summaries).await;
+    keep_digest(&c, goal, "wood-only", &summaries[1..]).await;
+
+    let app = open_conv(&c, "a", "app").await;
+    let words = format!("Forget line:{line}.");
+    let (order, _, _) = insert_turn_msg(&c, app, "a", "running", "order", who, &words).await;
+    let turn = Turn::test_new(agent.clone(), app, order, "order".into(), words, false);
+    let services = TestServices::new(
+        s.clone(),
+        tmp_dir("forget-digest-copies"),
+        std::sync::Arc::new(presend::Disabled),
+    );
+    for (uid, tool, arguments) in [
+        ("found", "search", json!({"query": "private address"})),
+        ("opened", "open", json!({"ref": "msg:both"})),
+        ("reopened", "open", json!({"ref": "msg:opened"})),
+        ("other", "open", json!({"ref": "msg:wood-only"})),
+    ] {
+        let answer = Tools::test_run(&services, &turn, tool, &arguments).await;
+        keep_result(&c, app, order, uid, tool, &answer).await;
+    }
+    // The result the first summary was made from has the newest id: the forget has then rewritten `found` before it
+    // reaches the digest, and rewrites it once more after that.
+    let hit = json!({"hits": [{"ref": format!("line:{line}"), "excerpt": "Lives at a private address."}]});
+    keep_result(&c, goal, searched, "source", "search", &hit).await;
+    let stored = async |uid: &str| -> String {
+        q1!(c, "SELECT content FROM talk.messages WHERE uid=$1", uid)
+    };
+    for uid in ["found", "opened", "reopened"] {
+        let text = stored(uid).await;
+        assert!(text.contains("Named a private address."), "{uid}: {text}");
+        assert!(text.contains("Compared oak and pine."), "{uid}: {text}");
+    }
+    assert!(stored("found").await.contains("\"msg:both\""));
+    let (other, opened) = (stored("other").await, stored("opened").await);
+    ex!(
+        c,
+        "INSERT INTO talk.session_lines(agent_id,conversation_id,seq,line) VALUES ('a',$1,0,$2)",
+        app,
+        json!({"type": "message", "id": "e1", "message": {"role": "toolResult", "toolCallId": "opened",
+            "toolName": "open", "content": [{"type": "text", "text": opened}]}})
+        .to_string()
+    );
+
+    // An earlier turn used the same call id for something else.
+    let unrelated = json!({"ref": "msg:where", "kind": "msg", "text": "Where to?"}).to_string();
+    let (earlier, _, _) = insert_turn_msg(&c, app, "a", "complete", "before", who, "Hello.").await;
+    ex!(
+        c,
+        "INSERT INTO talk.messages(uid,source,agent_id,conversation_id,turn_id,role,speaker,scope,content,
+             content_sha256,ts,tool_call_id,tool_name)
+         VALUES ('unrelated','agent','a',$1,$2,'tool','gateway','agent',$3,'x',now(),'opened','open')",
+        app.to_string(),
+        earlier,
+        unrelated
+    );
+    ex!(
+        c,
+        "INSERT INTO talk.session_lines(agent_id,conversation_id,seq,line) VALUES ('a',$1,1,$2)",
+        app,
+        json!({"type": "message", "id": "e0", "message": {"role": "toolResult", "toolCallId": "opened",
+            "toolName": "open", "content": [{"type": "text", "text": unrelated}]}})
+        .to_string()
+    );
+
+    let target = [TargetRef::Line(line)];
+    let forgotten = forget::run(&s, None, &agent, order, &target, Scope::Item).await;
+    assert_eq!(forgotten.unwrap().forgotten, [format!("line:{line}")]);
+    for (uid, name) in [
+        ("both", "the digest"),
+        ("opened", "a copy by open"),
+        ("found", "a copy by search"),
+        ("reopened", "a copy of a copy"),
+    ] {
+        let text = stored(uid).await;
+        assert!(!text.contains("private address"), "{name} keeps it: {text}");
+        assert!(
+            text.contains("Compared oak and pine."),
+            "{name} lost the other summary: {text}"
+        );
+    }
+    assert_eq!(stored("other").await, other);
+    let saved: Vec<String> = rows!(
+        c,
+        "SELECT line::jsonb #>> '{message,content,0,text}' FROM talk.session_lines WHERE conversation_id=$1 ORDER BY seq",
+        app
+    );
+    assert_eq!(saved.len(), 2);
+    assert_eq!(
+        saved[0],
+        stored("opened").await,
+        "the saved session differs"
+    );
+    assert_eq!(
+        saved[1], unrelated,
+        "another result of the same call id changed"
+    );
+
+    // Forgetting a message withdraws its summary after the earlier results were rewritten.
+    ex!(
+        c,
+        "UPDATE talk.turns SET state='complete', ended_at=now() WHERE turn_id=$1",
+        order
+    );
+    let (order, _, _) =
+        insert_turn_msg(&c, app, "a", "running", "next", who, "Forget msg:wood.").await;
+    let target = [TargetRef::Message("wood".into())];
+    let forgotten = forget::run(&s, None, &agent, order, &target, Scope::Item).await;
+    assert_eq!(forgotten.unwrap().forgotten, ["msg:wood"]);
+    for uid in ["both", "wood-only", "opened", "found", "reopened", "other"] {
+        let text = stored(uid).await;
+        assert!(!text.contains("oak"), "{uid} after the message: {text}");
+        assert!(text.contains("Find vendors"), "{uid} lost the rest: {text}");
+    }
+}
+
+/// The refiner locks the rows of a batch from the newest to the oldest, and a forget the line or message first.
+#[tokio::test]
+async fn saving_vectors_waits_for_a_forget_before_it_locks_a_row() {
+    let db = db_init("forget_embed", &["a"]);
+    let c = owner(&db).await;
+    ex!(
+        c,
+        "INSERT INTO memory.lines(agent_id,at,grade,text,who)
+         VALUES ('a','2026-01-01','owner','The crate stands in the attic.','person:owner')"
+    );
+    // What a running forget holds.
+    batch!(
+        c,
+        "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))"
+    );
+    let magpie = Magpie::start(Vec::new());
+    magpie.embeddings(|_| Some(vec![0.125; WIDTH]));
+    let _core = Core::start(&db, &magpie);
+    waiting(&c, 1).await;
+    ex!(c, "SELECT FROM memory.lines FOR UPDATE NOWAIT");
+    batch!(c, "COMMIT");
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            // A transaction keeps the first list of backends it read.
-            ex!(c, "SELECT pg_stat_clear_snapshot()");
-            let waits: i64 = q1!(
-                c,
-                "SELECT count(*) FROM pg_stat_activity
-                 WHERE datname=current_database() AND cardinality(pg_blocking_pids(pid)) > 0"
-            );
-            if waits >= n {
-                break;
-            }
+        while cnt!(c, "memory.embeddings_2048 WHERE kind='line'") == 0 {
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("the backends must wait for a lock");
-}
-
-#[tokio::test]
-async fn a_forget_never_deadlocks_with_a_turn_that_replaces_its_line_or_withdraws_a_result_that_quotes_it()
- {
-    let db = db_init("forget_turn", &["a"]);
-    let c = owner(&db).await;
-    let s = store(&db, 2).await;
-    let agent = AgentId::new("a");
-    let who = Some("person:owner");
-    ex!(
-        c,
-        "INSERT INTO memory.pages(slug,agent_id,type,title,compiled_truth,person)
-         VALUES ('person:owner','*','person','owner','','owner')"
-    );
-    let services = TestServices::new(
-        s.clone(),
-        tmp_dir("forget-turn"),
-        std::sync::Arc::new(presend::Disabled),
-    );
-    let app = open_conv(&c, "a", "app").await;
-    let words = "The crate stands in the cellar now.";
-    let (id, _, _) = insert_turn_msg(&c, app, "a", "running", "said", who, words).await;
-    let turn = Turn::test_new(agent.clone(), app, id, "said".into(), words.into(), false);
-    for replaces in [true, false] {
-        let gone: i64 = q1!(
-            c,
-            "INSERT INTO memory.lines(agent_id,page_slug,at,grade,text,who)
-             VALUES ('*','person:owner','2026-01-01','owner','The crate stands in the attic.','person:owner')
-             RETURNING line_id"
-        );
-        let uid = format!("result-{replaces}");
-        ex!(
-            c,
-            "INSERT INTO talk.messages(uid,source,agent_id,conversation_id,turn_id,role,speaker,scope,content,
-                 content_sha256,ts,tool_call_id,tool_name)
-             VALUES ($1,'agent','a',$2,$3,'tool','gateway','agent',$4,'x',now(),$1,'search')",
-            uid,
-            app.to_string(),
-            id,
-            json!({"hits": [{"ref": format!("line:{gone}"), "excerpt": "The crate stands in the attic."}]})
-                .to_string()
-        );
-        let mut targets = vec![TargetRef::Line(gone)];
-        if replaces {
-            targets.push(TargetRef::Message("said".into()));
-        }
-        let named: Vec<String> = targets.iter().map(TargetRef::display).collect();
-        let conv = open_conv(&c, "a", "goal").await;
-        let order = format!("Forget {}.", named.join(" and "));
-        let (order, _, _) = insert_turn_msg(&c, conv, "a", "running", &named[0], who, &order).await;
-        let forgetting = forget::run(&s, None, &agent, order, &targets, Scope::Item);
-        // Both reach the line or wait before it. The one that waits longer must hold nothing the other needs.
-        batch!(c, "BEGIN");
-        ex!(
-            c,
-            "SELECT 1 FROM memory.lines WHERE line_id=$1 FOR UPDATE",
-            gone
-        );
-        let release = async {
-            waiting(&c, 2).await;
-            batch!(c, "COMMIT");
-        };
-        let forgotten = if replaces {
-            let arguments = json!({"text": "The crate stands in the cellar.", "replaces": format!("line:{gone}")});
-            let (kept, forgotten, ()) = tokio::join!(
-                Tools::test_run(&services, &turn, "remember", &arguments),
-                async {
-                    waiting(&c, 1).await;
-                    forgetting.await
-                },
-                release
-            );
-            assert!(kept["kept"].is_string(), "{kept}");
-            forgotten
-        } else {
-            let (forgotten, withdrawn, ()) = tokio::join!(
-                forgetting,
-                async {
-                    waiting(&c, 1).await;
-                    talk::test_scrub_tool_result(&s, &turn, &uid).await
-                },
-                release
-            );
-            withdrawn.unwrap();
-            forgotten
-        };
-        assert_eq!(forgotten.unwrap().forgotten, named);
-        let left: String = q1!(c, "SELECT content FROM talk.messages WHERE uid=$1", uid);
-        assert!(!left.contains("attic"), "{left}");
-    }
-}
-
-#[tokio::test]
-async fn a_forget_never_deadlocks_with_a_job_or_a_goal_turn_that_ends() {
-    let db = db_init("forget_ends", &["a"]);
-    let c = owner(&db).await;
-    let s = store(&db, 2).await;
-    let agent = AgentId::new("a");
-    let who = Some("person:owner");
-    let app = open_conv(&c, "a", "app").await;
-    let (said, _, _) = insert_turn_msg(&c, app, "a", "complete", "said", who, "Look it up.").await;
-    let job = background::start_job(&s, &agent, app, said, None, "call", "Look up")
-        .await
-        .unwrap();
-    let (goal, conv) = (Uuid::new_v4(), open_conv(&c, "a", "goal").await);
-    ex!(
-        c,
-        "INSERT INTO goals.goals(goal_id,agent,conversation_id,title,direction) VALUES ($1,'a',$2,'Goal','Do it')",
-        goal,
-        conv
-    );
-    let (id, _, _) = insert_turn_msg(&c, conv, "a", "running", "goal", who, "Go on.").await;
-    let turn = Turn::test_new(
-        agent.clone(),
-        conv,
-        id,
-        "goal".into(),
-        "Go on.".into(),
-        false,
-    );
-    let source: i64 = q1!(
-        c,
-        "INSERT INTO memory.sources(agent_id,turn_id,message_id,kind,origin,sha256,bytes,body)
-         SELECT 'a',$1,message_id,'file','notes',encode(sha256(convert_to(content,'UTF8')),'hex'),6,content
-         FROM talk.messages WHERE uid='goal'
-         RETURNING source_id",
-        id
-    );
-    let ordering = open_conv(&c, "a", "goal").await;
-    let targets = [TargetRef::Message("said".into()), TargetRef::Source(source)];
-    for (target, held) in targets.iter().zip([
-        format!("SELECT FROM talk.conversations WHERE conversation_id='{app}' FOR UPDATE"),
-        format!("SELECT FROM goals.goals WHERE goal_id='{goal}' FOR UPDATE"),
-    ]) {
-        let named = target.display();
-        let words = format!("Forget {named}.");
-        let (order, _, _) =
-            insert_turn_msg(&c, ordering, "a", "running", &named, who, &words).await;
-        // The end of the job or turn gets the row first. It must not wait for the events lock after that.
-        batch!(c, &format!("BEGIN; {held}"));
-        let ((), forgotten, ()) = tokio::join!(
-            async {
-                match target {
-                    TargetRef::Message(_) => {
-                        let found = Ok("Found.".into());
-                        let live = Background::default();
-                        let queued = background::observe_and_queue(&s, &live, &agent, job, found);
-                        assert!(queued.await.unwrap());
-                    }
-                    _ => talk::test_rounds_spent(&s, &turn).await.unwrap(),
-                }
-            },
-            async {
-                waiting(&c, 1).await;
-                let only = std::slice::from_ref(target);
-                forget::run(&s, None, &agent, order, only, Scope::Item).await
-            },
-            async {
-                waiting(&c, 2).await;
-                batch!(c, "COMMIT");
-            }
-        );
-        assert_eq!(forgotten.unwrap().forgotten, [named]);
-        ex!(
-            c,
-            "UPDATE talk.turns SET state='complete', ended_at=now() WHERE turn_id=$1",
-            order
-        );
-    }
-    let limit: String = q1!(
-        c,
-        "SELECT limit_reason FROM goals.goals WHERE goal_id=$1",
-        goal
-    );
-    assert_eq!(limit, "rounds");
-}
-
-#[tokio::test]
-async fn a_forget_never_deadlocks_with_a_wake_that_quotes_the_message() {
-    let db = db_init("forget_wake", &["a"]);
-    let c = owner(&db).await;
-    let s = store(&db, 2).await;
-    let agent = AgentId::new("a");
-    let who = Some("person:owner");
-    let (app, conv) = (
-        open_conv(&c, "a", "app").await,
-        open_conv(&c, "a", "goal").await,
-    );
-    sh!(&s, |tx| goals::goal_open(
-        tx, &agent, conv, "Goal", "Do it.", None, None
-    )
-    .await);
-    let ordering = open_conv(&c, "a", "goal").await;
-    // The wake writes the first on the message as it tells it, and only reads the second.
-    for (uid, said_in) in [("told", app), ("own", conv)] {
-        let words = format!("The crate of {uid} stands in the attic.");
-        insert_turn_msg(&c, said_in, "a", "complete", uid, who, &words).await;
-        ex!(
-            c,
-            "UPDATE talk.messages SET session_id=$2::uuid::text, conversation_id=$2::uuid::text,
-                 native=(SELECT jsonb_build_object('ref', jsonb_build_object('kind','item','id',goal_id))
-                     FROM goals.goals WHERE conversation_id=$3)
-             WHERE uid=$1",
-            uid,
-            said_in,
-            conv
-        );
-        let order = format!("Forget msg:{uid}.");
-        let (order, _, _) =
-            insert_turn_msg(&c, ordering, "a", "running", &order, who, &order).await;
-        let target = [TargetRef::Message(uid.into())];
-        // The wake has the events lock and waits for its conversation. The forget has the message and waits for the wake.
-        batch!(
-            c,
-            &format!(
-                "BEGIN; SELECT FROM talk.conversations WHERE conversation_id='{conv}' FOR UPDATE"
-            )
-        );
-        let (woken, forgotten, ()) = tokio::join!(
-            s.scoped(&agent, async |tx| goals::test_admit_wake(tx, &agent, conv)
-                .await),
-            async {
-                waiting(&c, 1).await;
-                forget::run(&s, None, &agent, order, &target, Scope::Item).await
-            },
-            async {
-                waiting(&c, 2).await;
-                batch!(c, "COMMIT");
-            }
-        );
-        assert_eq!(forgotten.unwrap().forgotten, [target[0].display()]);
-        assert_eq!(woken.unwrap().contains(&words), uid == "own");
-        assert_eq!(
-            cnt!(c, "talk.messages WHERE strpos(content,$1)>0", words),
-            0
-        );
-        ex!(
-            c,
-            "UPDATE talk.turns SET state='complete', ended_at=now() WHERE turn_id=$1",
-            order
-        );
-    }
-}
-
-#[tokio::test]
-async fn the_end_of_a_job_never_deadlocks_with_the_start_of_a_turn_in_its_conversation() {
-    let db = db_init("forget_job_turn", &["a"]);
-    db.lina_core(&["person", "set", "--watch-agent", "a"]);
-    let c = owner(&db).await;
-    let s = store(&db, 2).await;
-    let agent = AgentId::new("a");
-    let who = Some("person:owner");
-    let app = open_conv(&c, "a", "app").await;
-    let (said, _, _) = insert_turn_msg(&c, app, "a", "complete", "said", who, "Look it up.").await;
-    let job = background::start_job(&s, &agent, app, said, None, "call", "Look up")
-        .await
-        .unwrap();
-    ex!(
-        c,
-        "INSERT INTO goals.goals(agent,goal_id,conversation_id,title,direction)
-         VALUES ('a',gen_random_uuid(),$1,'Goal','Do it')",
-        open_conv(&c, "a", "goal").await
-    );
-    let words = "And the weather?";
-    let (id, _, _) = insert_turn_msg(&c, app, "a", "running", "next", who, words).await;
-    let turn = Turn::test_new(agent.clone(), app, id, "next".into(), words.into(), false);
-    let services = TestServices::new(
-        s.clone(),
-        tmp_dir("forget-job-turn"),
-        std::sync::Arc::new(presend::Disabled),
-    );
-    // The job is first in line for the events lock and then needs the conversation, whose prompt the turn writes.
-    batch!(
-        c,
-        "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))"
-    );
-    let idle = Background::default();
-    let (queued, started, ()) = tokio::join!(
-        background::observe_and_queue(&s, &idle, &agent, job, Ok("Found.".into())),
-        async {
-            waiting(&c, 1).await;
-            talk::test_setup(&services, &turn).await
-        },
-        async {
-            waiting(&c, 2).await;
-            batch!(c, "COMMIT");
-        }
-    );
-    assert!(queued.unwrap());
-    started.unwrap();
-    let prompt: String = q1!(
-        c,
-        "SELECT system_prompt FROM talk.conversations WHERE conversation_id=$1",
-        app
-    );
-    assert_ne!(prompt, "");
-}
-
-#[tokio::test]
-async fn joining_two_people_never_deadlocks_with_a_forget_of_the_page_of_one() {
-    let db = db_init("join_forget_page", &["a"]);
-    let c = owner(&db).await;
-    let s = store(&db, 1).await;
-    batch!(
-        c,
-        "INSERT INTO memory.people(name) VALUES ('Kim'),('Kim K');
-         INSERT INTO memory.channel_accounts(channel,key) VALUES ('mail','kim'),('chat','kim');
-         INSERT INTO memory.person_links(account_id,person_id)
-             SELECT account_id,person_id FROM memory.channel_accounts JOIN memory.people
-                 ON people.name = CASE channel WHEN 'mail' THEN 'Kim' ELSE 'Kim K' END;
-         INSERT INTO memory.link_proposals(n,account_a,account_b,evidence)
-             SELECT 1,min(account_id),max(account_id),'{\"name\":\"Kim\"}' FROM memory.channel_accounts;
-         INSERT INTO memory.pages(slug,agent_id,type,title,compiled_truth,person)
-             SELECT 'kim','*','person','Kim','','roster:'||max(person_id) FROM memory.people WHERE name LIKE 'Kim%';
-         INSERT INTO goals.todos(todo_id,keeper,what,once_key,opened_by)
-             VALUES (gen_random_uuid(),'a','Same person?','linking','agent')"
-    );
-    let conv = open_conv(&c, "a", "app").await;
-    let who = Some("person:owner");
-    let (order, _, _) =
-        insert_turn_msg(&c, conv, "a", "running", "order", who, "Forget page:kim.").await;
-    let (agent, targets) = (AgentId::new("a"), [TargetRef::Page("kim".into())]);
-    let dsn = db.owner_dsn();
-    // The command reaches the page first. It must not wait for the events lock after that.
-    batch!(
-        c,
-        "BEGIN; SELECT FROM memory.pages WHERE slug='kim' FOR UPDATE"
-    );
-    let joined = tokio::task::spawn_blocking(move || {
-        lina_cli(
-            &[("LINA_STORE_OWNER_DSN", &dsn)],
-            &["roster", "answer", "1", "same"],
-        )
-    });
-    let (joined, forgotten, ()) = tokio::join!(
-        joined,
-        async {
-            waiting(&c, 1).await;
-            forget::run(&s, None, &agent, order, &targets, Scope::Item).await
-        },
-        async {
-            waiting(&c, 2).await;
-            batch!(c, "COMMIT");
-        }
-    );
-    cli_ok(&joined.unwrap());
-    assert_eq!(forgotten.unwrap().forgotten, ["page:kim"]);
-    assert_eq!(cnt!(c, "memory.pages WHERE slug='kim'"), 0);
-    assert_eq!(cnt!(c, "memory.people_joined"), 1);
-    assert_eq!(cnt!(c, "goals.todos WHERE state='open'"), 0);
+    .expect("the vector is saved once the forget has ended");
 }

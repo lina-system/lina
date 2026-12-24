@@ -420,7 +420,7 @@ async fn a_withdrawn_message_leaves_only_its_quote_in_the_goal_digests() {
     );
     let both = format!("{own}\n{elsewhere}");
     let after_part = format!("{own}\n{FORGOTTEN}");
-    // A digest names its quotes. One written before migration 0397 does not, and here it carries a picture as well.
+    // A digest names its quotes. One written before migration 0414 does not, and here it carries a picture as well.
     for (n, named) in [true, false].into_iter().enumerate() {
         // The line in the middle looks like the one a digest has for a summary.
         let gone_words = if named {
@@ -669,7 +669,7 @@ async fn a_withdrawn_message_leaves_only_its_quote_in_the_goal_digests() {
     assert!(next.contains(kept), "{next}");
 }
 
-/// A digest from before migration 0397 is searched for the line `talk.ledger_line` makes of a message, so that must be the
+/// A digest from before migration 0414 is searched for the line `talk.ledger_line` makes of a message, so that must be the
 /// line the request ledger stored, whatever the locale of the database counts as white space.
 #[tokio::test]
 async fn the_store_shortens_a_message_as_the_request_ledger_does() {

@@ -298,7 +298,7 @@ async fn a_wake_of_40_turns_reaches_every_older_turn_and_its_receipt_names_the_s
     let leaf = g.summary(0, 10, 19, &"Asked for prices. ".repeat(60)).await;
     let withdrawn = g.summary(0, 20, 24, "Named a private address.").await;
     g.forget("u18").await;
-    // A summary from before migration 0395, whose inputs still name a digest row.
+    // A summary from before migration 0411, whose inputs still name a digest row.
     let on_digest = g.summary(0, 25, 27, "Retold a digest.").await;
     g.owner
         .execute(

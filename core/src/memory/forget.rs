@@ -9,9 +9,16 @@ use uuid::Uuid;
 
 use crate::events;
 use crate::forge::Git;
-use crate::memory::pages;
+use crate::memory::{impact, pages};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::records;
+
+/// Every forget holds this from before its first row lock until it commits.
+pub(crate) const LOCK: &str =
+    "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))";
+
+const LOCK_SHARED: &str =
+    "SELECT pg_advisory_xact_lock_shared(hashtextextended('talk.forget_quoted_results', 0))";
 
 const ORDER_CTX: &str =
     "SELECT message_id, uid, conversation_id, turn_seq, turn_state, speaker, person_ref,
@@ -32,12 +39,6 @@ const FORGET_CHAN: &str = "SELECT outcome, affected_pages FROM memory.forget_cha
 const ENQUEUE_REPO_PURGE: &str = "SELECT memory.enqueue_repo_purge($1, $2, $3, $4, $5)";
 const MARK: &str =
     "SELECT forget_count, max_forget_id, shared_count, shared_mark FROM memory.forget_mark()";
-
-/// Every forget holds this from before its first row lock until it commits.
-pub(crate) const LOCK: &str =
-    "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))";
-const LOCK_SHARED: &str =
-    "SELECT pg_advisory_xact_lock_shared(hashtextextended('talk.forget_quoted_results', 0))";
 
 const STOPWORDS: &[&str] = &[
     "a",
@@ -309,7 +310,8 @@ struct RepoWork {
 }
 
 /// Keeps forgets out until `tx` ends, for a writer that puts the text of a summary or message in a goal digest or note, or
-/// receipts it, before it holds `events::LOCK`. Call it before locking any row.
+/// receipts it, before it holds `events::LOCK`, or that locks lines, summaries and messages in another order. Call it
+/// before locking any row.
 pub(crate) async fn hold_off(tx: &Transaction<'_>) -> Result<(), StoreError> {
     tx.execute(LOCK_SHARED, &[]).await?;
     Ok(())
@@ -423,8 +425,9 @@ async fn run_tx(
     // Serialize mutations before any target row or page lock so concurrent batch
     // forgets cannot deadlock against talk.forget_quoted_results' advisory lock.
     tx.execute(LOCK, &[]).await?;
-    // The events lock keeps out a wake that would store a summary this forget is about to withdraw. A saved edit takes its
-    // message before that lock.
+    // The events lock keeps out a wake that would store a summary this forget is about to withdraw. A binding takes the
+    // events lock and then the graph, and a saved edit its message and then the events lock. A line or page target locks its
+    // page. The promotion holds its messages when it asks for a page, so every message comes first.
     let uids: Vec<&str> = refs
         .iter()
         .filter_map(|target| match target {
@@ -432,8 +435,11 @@ async fn run_tx(
             _ => None,
         })
         .collect();
-    records::lock_for_forget(tx, &uids).await?;
+    if let Some(uid) = records::lock_to_forget(tx, &uids).await? {
+        return Err(not_permitted(&TargetRef::Message(uid)));
+    }
     tx.execute(events::LOCK, &[]).await?;
+    tx.execute(impact::LOCK_GRAPH, &[]).await?;
 
     // Record each explicit child before deleting a parent can cascade through it.
     let mut plan: Vec<_> = refs.iter().enumerate().collect();
@@ -474,13 +480,7 @@ async fn run_tx(
                 ));
             }
             _ => {
-                return Err(ForgetError::refuse(
-                    format!(
-                        "Cannot forget {}. Check the reference and your permissions.",
-                        target.display()
-                    ),
-                    true,
-                ));
+                return Err(not_permitted(target));
             }
         }
         match target {
@@ -627,6 +627,16 @@ fn validate_order(order: &Order, refs: &[TargetRef], scope: Scope) -> Result<(),
         }
     }
     Ok(())
+}
+
+fn not_permitted(target: &TargetRef) -> ForgetError {
+    ForgetError::refuse(
+        format!(
+            "Cannot forget {}. Check the reference and your permissions.",
+            target.display()
+        ),
+        true,
+    )
 }
 
 async fn authorize_target(

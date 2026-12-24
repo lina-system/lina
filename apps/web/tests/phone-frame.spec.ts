@@ -11,7 +11,7 @@ test("page headers follow the content column and share a surface", async ({ page
     for (const [route, content] of [
       ["desk", ".desk-search input"], ["feed", ".feed-post"], ["me", ".me-controls"],
       ["settings", ".settings-warnings"], ["settings/agents", ".settings-page .rows"],
-      ["nodes", ".nodes .group-card"], ["scenarios", ".scenario-catalog .empty"],
+      ["nodes", ".nodes .group-card"], ["scenarios", ".scenario-catalog .empty"], ["scenarios/one", ".scenario-detail .empty"],
       ["todos", ".quick-add-form"], ["talk/ag-1", ".agent-talk"], ["threads/ag-1/G1", ".thread-head"],
       ["desk/inbox/quote.pdf", width >= 900 ? ".desk-search input" : ".file-path"],
     ]) {
@@ -28,6 +28,12 @@ test("page headers follow the content column and share a surface", async ({ page
       const back = await header.evaluate(el => el.querySelector(".chat-back")?.getBoundingClientRect().toJSON());
       if (conversation) {
         expect.soft(back?.x + back?.width, `${width} ${route}`).toBeLessThanOrEqual(title.x);
+        continue;
+      }
+      if (route.startsWith("scenarios") && width >= 900) {
+        const page = (await header.boundingBox())!.x;
+        expect.soft(back?.x, `${width} ${route} Back`).toBeCloseTo(page + 8, 0);
+        expect.soft(title.x, `${width} ${route}`).toBeCloseTo(page + 60, 0);
         continue;
       }
       expect.soft(title.x, `${width} ${route}`).toBeCloseTo(Math.max(edge, back ? back.x + back.width + 8 : 0), 0);
@@ -347,7 +353,7 @@ test("the four tabs and pushed screens share a header surface and keep their bod
     const layered = ["me", "todos", "settings", "settings/alerts", "nodes", "scenarios"].includes(route);
     const ground = await page.locator("body").evaluate(el => getComputedStyle(el).backgroundColor);
     expect.soft(colors.header, route).toBe(ground);
-    expect.soft([...new Set(colors.body)], route).toEqual([layered ? "rgb(243, 246, 244)" : ground]);
+    expect.soft([...new Set(colors.body)], route).toEqual([layered ? "rgb(244, 246, 252)" : ground]);
   }
 });
 
@@ -427,9 +433,10 @@ test("phone controls and compact rows keep their gaps and empty labels align", a
   expect(starts).toEqual([16, 16, 16]);
   expect(await emptyCard.evaluate(el => {
     const range = document.createRange();
-    range.selectNodeContents(el);
-    return range.getBoundingClientRect().left - el.getBoundingClientRect().left;
-  })).toBe(16);
+    range.selectNode(el.lastChild!);
+    const title = range.getBoundingClientRect(), card = el.getBoundingClientRect();
+    return Math.abs(title.left + title.width / 2 - card.left - card.width / 2);
+  })).toBeLessThanOrEqual(1);
 });
 
 test("list tabs paint the accent over the bottom rule", async ({ page }) => {
@@ -560,8 +567,9 @@ for (const width of [390, 768, 1024, 1440]) {
     await gap("@.node-head span", ".nodes .row", "heading-after");
     if (width === 390) await gap(".nodes .row", "@.nodes .row + .row .node-cells .sub", "heading-after");
     await open("scenarios");
-    await gap(head, ".scenario-catalog .empty", "list-start");
-    await expect(page.locator(".scenario-catalog .empty")).toHaveCSS("height", "44px");
+    await expect(page.locator(".scenario-catalog .empty")).toBeVisible();
+    await gap(head, ".scenario-catalog .empty", phone ? "list-start" : "heading-before");
+    await expect(page.locator(".scenario-catalog .empty")).toHaveCSS("height", phone ? "180px" : "178px");
     await open("talk/ag-1/me");
     if (!phone) {
       const face = (await page.locator(".side-head .side-agent .mark").boundingBox())!;

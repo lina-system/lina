@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 use crate::memory::briefing::{self, RuleReceipt};
-use crate::memory::reads;
 use crate::memory::refine::summary::{self, Summary};
+use crate::memory::{forget, reads};
 use crate::services::Services;
 use crate::store::{StoreError, Transaction};
 use crate::talk::before::{self, Image};
@@ -60,6 +60,8 @@ pub(super) async fn compact(
     }
     cover(services, turn, window).await?;
     turn.scoped(&services.store, async |tx| {
+        // This locks the conversation and then its summaries, a forget the other way.
+        forget::hold_off(tx).await?;
         let Some((system, rules, image)) = place(tx, turn, false, services.briefing).await? else {
             return Ok(None);
         };
@@ -105,6 +107,8 @@ pub(super) async fn place_running(
 ) -> Result<Option<Placed>, StoreError> {
     let session = turn.session();
     turn.scoped(&services.store, async |tx| {
+        // As in `compact`. Before the read too: lines read during a forget would bring back what it took out.
+        forget::hold_off(tx).await?;
         // A withdrawal can remove earlier journal rows without renumbering this turn.
         let stored = lines::read_from(tx, &session, base).await?;
         let Ok(entries) = stored

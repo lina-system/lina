@@ -23,13 +23,7 @@ test("Home groups stay flat and settings family sections are raised", async ({ p
       const sections = page.locator(selector);
       await expect(sections.first(), route).toBeVisible();
       for (const section of await sections.all()) {
-        if (route === "scenarios") {
-          await expect(section).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-          await expect(section).toHaveCSS("border-radius", "0px");
-          await expect(section).toHaveCSS("box-shadow", "none");
-          continue;
-        }
-        await expect(section).toHaveCSS("background-color", colorScheme === "dark" ? "rgb(36, 42, 47)" : "rgb(255, 255, 255)");
+        await expect(section).toHaveCSS("background-color", colorScheme === "dark" ? "rgb(35, 37, 48)" : "rgb(255, 255, 255)");
         await expect(section).toHaveCSS("border-radius", "16px");
         await expect(section).toHaveCSS("box-shadow", colorScheme === "dark" ? /inset.*0px 2px 8px|0px 2px 8px.*inset/ : /0px 1px 2px.*0px 3px 10px/);
       }
@@ -68,8 +62,8 @@ test("the desktop frame keeps its geometry, two shadows and quieter dividers", a
     expect(surface.shadow).toContain("0px 1px 2px");
     expect(surface.shadow).toContain(colorScheme === "dark" ? "0px 16px 40px -12px" : "0px 12px 32px -12px");
     if (colorScheme === "dark") {
-      await expect(page.getByTestId("nav-home")).toHaveCSS("background-color", "rgb(43, 56, 56)");
-      await expect(page.getByTestId("nav-home")).toHaveCSS("color", "rgb(170, 214, 199)");
+      await expect(page.getByTestId("nav-home")).toHaveCSS("background-color", "rgb(44, 49, 69)");
+      await expect(page.getByTestId("nav-home")).toHaveCSS("color", "rgb(190, 203, 255)");
     }
   }
 });
@@ -98,6 +92,16 @@ for (const width of [390, 768, 1440]) {
         const edge = pane.x + columnInset + 16 + (insideCard ? 16 : 0);
         const labels = page.locator(selector);
         await expect(labels.first()).toBeVisible();
+        if (route === "scenarios") {
+          const centers = await labels.evaluateAll(nodes => nodes.map(node => {
+            const range = document.createRange();
+            range.selectNode(node.lastChild!);
+            const box = range.getBoundingClientRect();
+            return box.left + box.width / 2;
+          }));
+          expect.soft(centers.filter(x => Math.abs(x - pane.x - pane.width / 2) > 1), `${route} centred title`).toEqual([]);
+          continue;
+        }
         const positions = await labels.evaluateAll(nodes => nodes.map(node => {
           if (node instanceof SVGElement) return node.getBoundingClientRect().left;
           const range = document.createRange();

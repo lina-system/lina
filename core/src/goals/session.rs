@@ -630,7 +630,7 @@ impl Digest {
 }
 
 /// The text of `message` between two distances from the end, in characters. A forget takes it out by these (migration
-/// 0397). Text that changes before it, as a withdrawn summary does, does not move it.
+/// 0414). Text that changes before it, as a withdrawn summary does, does not move it.
 #[derive(Clone, Copy, Serialize)]
 struct Quote {
     message: i64,
@@ -657,7 +657,7 @@ struct Quoting {
 
 impl Quoting {
     fn new(prefix: &str, message: i64, words: &str, outside: Option<(i64, String)>) -> Self {
-        // A quoted line must not pass for one of the digest's own summary lines, which migration 0396 rewrites.
+        // A quoted line must not pass for one of the digest's own summary lines, which migration 0412 rewrites.
         let nested = |text: &str| text.replace("\n- [sum:", "\n  - [sum:");
         let mut words = nested(words);
         let mut quotes = Vec::new();

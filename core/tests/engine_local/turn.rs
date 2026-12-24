@@ -355,6 +355,79 @@ async fn a_message_is_answered_by_a_turn_on_the_engine() {
     );
 }
 
+/// Compaction locks the conversation and then its summaries, a forget the other way.
+#[tokio::test]
+async fn compaction_waits_for_a_forget_before_it_locks_the_conversation() {
+    use lina_core::store::{AgentId, Store};
+    use lina_core::talk::{TestServices, Turn, presend, test_engine, test_run_turn};
+
+    use crate::goal_history::{insert_msg, insert_turn};
+
+    let stand_in = StandIn::new("engine-turn", "compaction-forget");
+    stand_in.every(&[answer_frame("a1", Some(1_767_225_600_000), "Noted.")]);
+    let database = support::database("engine_turn_compaction_forget");
+    alpha(&database);
+    let (owner, forget) = (owner_client(&database).await, owner_client(&database).await);
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    // A stale conversation is compacted at the start of its next turn.
+    let conv: Uuid = scalar(
+        &owner,
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, stale)
+         VALUES (gen_random_uuid(), 'alpha', 'app', 'sys', true) RETURNING conversation_id",
+        &[],
+    )
+    .await;
+    let words = "And the weather?";
+    let id = insert_turn(&owner, conv, "queued").await;
+    insert_msg(
+        &owner,
+        "said",
+        conv,
+        Some(id),
+        "user",
+        "owner",
+        words,
+        json!({}),
+        None,
+        None,
+        "now()",
+    )
+    .await;
+    // What a running forget holds.
+    forget
+        .batch_execute(
+            "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
+        )
+        .await
+        .unwrap();
+    let agent = AgentId::new("alpha");
+    let turn = Turn::test_new(agent, conv, id, "said".into(), words.into(), false);
+    let services = TestServices::new(
+        store,
+        stand_in.home.clone(),
+        std::sync::Arc::new(presend::Disabled),
+    );
+    let engine = test_engine(stand_in.script.clone(), stand_in.home.clone());
+    let (frames, _heard) = tokio::sync::mpsc::unbounded_channel();
+    tokio::join!(
+        test_run_turn(&services, &engine, turn, frames, std::future::pending()),
+        async {
+            let waits = "SELECT EXISTS (SELECT FROM pg_stat_activity
+                WHERE datname = current_database() AND wait_event_type = 'Lock')";
+            wait_until("the compaction did not wait for the forget", async || {
+                scalar::<bool>(&owner, waits, &[]).await.then_some(())
+            })
+            .await;
+            let row = "SELECT FROM talk.conversations WHERE conversation_id = $1 FOR UPDATE NOWAIT";
+            forget.execute(row, &[&conv]).await.unwrap();
+            forget.batch_execute("COMMIT").await.unwrap();
+        }
+    );
+    let compacted = "SELECT NOT c.stale AND t.state = 'complete'
+        FROM talk.turns AS t JOIN talk.conversations AS c USING (conversation_id) WHERE t.turn_id = $1";
+    assert!(scalar::<bool>(&owner, compacted, &[&id]).await);
+}
+
 /// A conversation's compaction is the core's (lina#110): its `open` leaves the engine's own off, as it did before.
 #[tokio::test]
 async fn a_conversation_leaves_compaction_to_the_core() {
@@ -421,6 +494,7 @@ fn arguments(tool: &str) -> Value {
         }
         "notebook" => json!({"action": "search", "query": "notes"}),
         "open" => json!({"ref": "no-such-ref"}),
+        "recorded_failure" => json!({}),
         "remember" => json!({"text": "The person likes short notes."}),
         "request_parts" => json!({"action": "list"}),
         "rule" => json!({"action": "list"}),
@@ -566,7 +640,7 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
         api(&c.core),
         todos[0]["id"].as_str().unwrap()
     );
-    let (status, _) = exchange(client().post(url).json(&json!({"option": "approve"}))).await;
+    let (status, _) = exchange(approve(&url)).await;
     assert_eq!(status, 200);
     let t = c.settled(2).await;
     let answered: i64 = c
@@ -592,6 +666,49 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
     assert_card(&c.stand_in, "c-4");
 }
 
+/// The owner's device approves the card at `url`.
+fn approve(url: &str) -> reqwest::RequestBuilder {
+    client()
+        .post(url)
+        .header("x-forwarded-for", crate::server::OWNER_ADDRESS)
+        .json(&json!({"option": "approve"}))
+}
+
+#[tokio::test]
+async fn a_core_without_an_owner_device_takes_no_answer_to_an_approval() {
+    let c = TurnCtx::with_server("approval_no_owner", &[], |_| {
+        crate::server::NO_OWNER
+            .iter()
+            .map(|arg| (*arg).to_owned())
+            .collect()
+    })
+    .await;
+    c.post(&awaiting(&json!([command(
+        "original",
+        "chmod 777 example"
+    )])))
+    .await;
+    let cards = c.on_person().await;
+    let id = cards[0]["id"].as_str().unwrap();
+    let url = format!("{}/goals/items/{id}/answer", api(&c.core));
+    let token_only = |choice: &str| client().post(&url).json(&json!({"option": choice}));
+    for request in [token_only("approve"), token_only("reject"), approve(&url)] {
+        let (status, body) = exchange(request).await;
+        assert_eq!(
+            (status, body["error"]["code"].as_str()),
+            (403, Some("not_owner_device")),
+            "{body}"
+        );
+    }
+    assert_eq!(c.on_person().await[0]["id"], id);
+    assert_eq!(
+        c.scalar::<i64>("SELECT count(*) FROM permissions.call_grants", &[])
+            .await,
+        0
+    );
+    assert_eq!(c.turns().await.len(), 1);
+}
+
 #[tokio::test]
 async fn a_stale_approval_view_cannot_issue_a_grant() {
     let c = TurnCtx::new("stale_approval").await;
@@ -607,7 +724,7 @@ async fn a_stale_approval_view_cannot_issue_a_grant() {
         &[&Uuid::parse_str(id).unwrap()],
     ).await.unwrap();
     let url = format!("{}/goals/items/{id}/answer", api(&c.core));
-    let (status, _) = exchange(client().post(url).json(&json!({"option":"approve"}))).await;
+    let (status, _) = exchange(approve(&url)).await;
     assert_eq!(status, 409);
     assert_eq!(
         c.scalar::<i64>("SELECT count(*) FROM permissions.call_grants", &[])
@@ -633,7 +750,7 @@ async fn an_approval_survives_failed_writes_and_lets_only_one_racing_call_throug
         api(&c.core),
         card["id"].as_str().unwrap()
     );
-    let approve = || exchange(client().post(&url).json(&json!({"option": "approve"})));
+    let approve = || exchange(approve(&url));
     c.owner
         .batch_execute(
             "ALTER TABLE permissions.call_grants ADD CONSTRAINT fail_answer CHECK (false)",
@@ -740,6 +857,73 @@ async fn a_stop_ends_the_turn_on_the_engine_as_interrupted() {
     c.assert_stopped_after("stoppable", Duration::ZERO).await;
     assert!(!c.of("stop").is_empty(), "the engine was told to stop");
     assert!(c.of("hold").is_empty(), "a person's stop holds nothing");
+}
+
+#[tokio::test]
+async fn a_stop_while_a_held_engine_waits_for_an_answer_ends_the_turn() {
+    const TEXT: &str = "The person prefers green tea.";
+    let c = TurnCtx::new("stop_held").await;
+    // `remember` waits inside its insert until the test lets it go.
+    c.owner
+        .batch_execute(
+            "CREATE FUNCTION talk.hold_answer() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 PERFORM pg_advisory_xact_lock(65302);
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER hold_answer BEFORE INSERT ON memory.lines
+                 FOR EACH ROW EXECUTE FUNCTION talk.hold_answer();
+             SELECT pg_advisory_lock(65302);",
+        )
+        .await
+        .unwrap();
+    c.stand_in.next(&[
+        line_frame(json!({"type": "message", "id": "a1", "message": {"role": "assistant", "timestamp": 1, "stopReason": "toolUse", "content": [
+            {"type": "toolCall", "id": "slow", "name": "remember", "arguments": {"text": TEXT}},
+            {"type": "toolCall", "id": "after", "name": "work_list", "arguments": {}},
+        ]}})),
+        tool_call("slow", "remember", json!({"text": TEXT})),
+        json!({"type": "held"}),
+        tool_call("after", "work_list", json!({})),
+    ]);
+    let talking = c.post(TEXT);
+    tokio::pin!(talking);
+    // The core reads the engine's frames in order, so an answer to the later call means it has read `held`.
+    wait_talking(
+        &mut talking,
+        || c.of("tool_result").iter().any(|r| r["id"] == "after"),
+        "the core never answered the call after the hold",
+    )
+    .await;
+    assert!(
+        !c.of("tool_result").iter().any(|r| r["id"] == "slow"),
+        "the slow call is still open when the stop comes"
+    );
+    let stopped = client()
+        .post(format!("{}/alpha/talk/stop", c.core.agents))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stopped.status(), 204);
+    wait_talking(
+        &mut talking,
+        || !c.of("stop").is_empty(),
+        "the engine was never told to stop",
+    )
+    .await;
+    c.owner
+        .batch_execute("SELECT pg_advisory_unlock(65302)")
+        .await
+        .unwrap();
+
+    let stream = talking.await;
+    let ev = events(&stream);
+    assert_eq!(ev[ev.len() - 2..], ["run.cancelled", "done"], "{ev:?}");
+    assert_eq!(c.settled(1).await[0].1, "interrupted");
+
+    let next = c.post(&replying("s2")).await;
+    assert!(events(&next).contains(&"run.completed"), "{next:?}");
 }
 
 #[tokio::test]

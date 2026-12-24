@@ -3,7 +3,7 @@
 //! that stays is in the schema of its domain with its rows (migration 0206). And what it makes of a store that stopped
 //! at an earlier migration with rows of that time: each of those migrations rewrites the rows it was written for.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -78,7 +78,8 @@ fn moved(table: &str) -> String {
     .to_owned()
 }
 
-/// What must be gone after migrations 0204 to 0206 and is still there.
+/// What must be gone after migrations 0204 to 0206 and the move of tables to `channels` and is still there. A function that
+/// a later migration restates from an old version would still name a moved object in its body.
 async fn left(c: &Client) -> Vec<String> {
     let dropped: Vec<String> = DROPPED.iter().map(|t| (*t).to_owned()).collect();
     rows! { c, "SELECT 'schema ' || nspname FROM pg_namespace WHERE nspname IN ('ctx', 'ltm', 'brain', 'channel', 'reports', 'roster', 'vec', 'work')
@@ -87,6 +88,11 @@ async fn left(c: &Client) -> Vec<String> {
             WHERE n.nspname || '.' || c.relname = ANY ($1)
         UNION ALL SELECT 'column memory.pages.' || attname FROM pg_attribute WHERE attrelid = 'memory.pages'::regclass AND attname = 'root_id' AND NOT attisdropped
         UNION ALL SELECT 'function ' || oid::regprocedure FROM pg_proc WHERE proname ~ 'rule_offer'
+        UNION ALL SELECT 'relation memory.' || relname FROM pg_class WHERE relnamespace = 'memory'::regnamespace AND relname ~ '^channel_'
+        UNION ALL SELECT 'function ' || oid::regprocedure FROM pg_proc WHERE pronamespace = 'memory'::regnamespace AND proname ~ '^(channel_|add_channel_line$)'
+        UNION ALL SELECT 'in channels ' || relname FROM pg_class WHERE relnamespace = 'channels'::regnamespace AND relname ~ '^channel_'
+        UNION ALL SELECT 'in channels ' || proname FROM pg_proc WHERE pronamespace = 'channels'::regnamespace AND proname ~ '^channel_'
+        UNION ALL SELECT 'body of ' || oid::regprocedure FROM pg_proc WHERE prosrc ~ 'memory\\.(channel_|add_channel_line\\M)'
         ORDER BY 1", dropped }
 }
 
@@ -309,7 +315,8 @@ async fn the_assigned_and_prepared_migration_keeps_an_open_to_do_and_reads_it_as
     batch! { c, &format!("INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
         INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, shown_at)
         VALUES ('{OPEN_TODO}', 'alpha', 'Review the draft', 'It waits on it.', 'agent', now())") };
-    let row = "SELECT to_jsonb(w) - 'assigned_agent' - 'prepared' FROM goals.todos w";
+    let row = "SELECT to_jsonb(w) - 'assigned_agent' - 'prepared' - 'external_ref' - 'external_state' - 'external_revision'
+        - 'milestone' - 'labels' - 'import_key' - 'import_due' FROM goals.todos w";
     let before: Value = q1! { c, row };
     old.migrate("lina");
     let after: Value = q1! { c, row };
@@ -340,6 +347,30 @@ async fn the_assigned_and_prepared_migration_keeps_an_open_to_do_and_reads_it_as
     })
     .await;
     eq! { item_read(&migrated, OPEN_TODO).await, item_read(&fresh, todo.unwrap().0).await };
+}
+
+#[tokio::test]
+async fn the_external_items_migration_keeps_to_dos_and_numbers_tasks_by_their_first_pull_request() {
+    let (store, c) = store_below(&number_of("_goal_external_items.sql")).await;
+    batch! { c, &format!("INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO goals.todos (todo_id, keeper, what, once_key, opened_by, shown_at) VALUES ('{OPEN_TODO}', 'alpha', 'Review the draft', 'stuck:a', 'agent', now());
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'goal', 'You drive one goal.');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES ('00000000-0000-0000-0000-0000000000a1', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'Yard', 'd');
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief)
+            SELECT ('00000000-0000-0000-0000-000000000b0' || n)::uuid, '00000000-0000-0000-0000-0000000000a1', n, 'Task ' || n, 'w', 'other', 'b' FROM generate_series(1, 4) n;
+        INSERT INTO goals.pull_requests (pull_request_id, task_id, repo, branch, base, head, opened_at)
+            SELECT gen_random_uuid(), ('00000000-0000-0000-0000-000000000b0' || n)::uuid, repo, branch, 'main', 'h', at::timestamptz
+            FROM (VALUES (1, 'album', 'late', '2026-01-03'), (2, 'album', 'early', '2026-01-01'), (1, 'album', 'later', '2026-01-04'),
+                         (3, 'site', 'only', '2026-01-02')) AS p (n, repo, branch, at)") };
+    let row = "SELECT to_jsonb(w) FROM goals.todos w";
+    let before: Value = q1! { c, row };
+    store.migrate("lina");
+    let after: Value = q1! { c, row };
+    for (field, value) in before.as_object().unwrap() {
+        eq! { &after[field], value, "{field}" };
+    }
+    let numbers: Vec<(String, i32, i32)> = rows! { c, "SELECT i.repo, i.number, t.n FROM goals.forge_issues i JOIN goals.tasks t USING (task_id) ORDER BY 1, 2" => |r| (r.get(0), r.get(1), r.get(2)) };
+    eq! { numbers, [("album".to_owned(), 1, 2), ("album".to_owned(), 2, 1), ("site".to_owned(), 1, 3)] };
 }
 
 #[tokio::test]
@@ -559,7 +590,7 @@ async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_drop
     eq! { left(&c).await, Vec::<String>::new() };
     let schemas: Vec<String> = rows! { c, "SELECT DISTINCT n.nspname::text FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
     WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%' ORDER BY 1" };
-    eq! { schemas, ["goals", "learning", "memory", "permissions", "public", "talk", "world"] };
+    eq! { schemas, ["channels", "goals", "learning", "memory", "permissions", "public", "talk", "world"] };
 }
 
 #[tokio::test]
@@ -780,7 +811,7 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
     };
     eq! { after, stays };
     eq! { (after["talk.messages"], after["memory.pages"], after["public.settings"], after["talk.conversations"], after["public.nodes"]), (2, 2, 2, 2, 1) };
-    eq! { (after["goals.reports"], after["memory.chunks"], after["memory.people"], after["memory.channel_accounts"], after["world.agents"]), (1, 1, 2, 1, 2) };
+    eq! { (after["goals.reports"], after["memory.chunks"], after["memory.people"], after["channels.accounts"], after["world.agents"]), (1, 1, 2, 1, 2) };
     // The settings keep their revisions, and each names the machines as nodes: in the settings and in its changes.
     let settings: Vec<String> = rows! { c, "SELECT jsonb_build_array(settings, changes)::text FROM public.settings ORDER BY rev" };
     eq! { settings, [
@@ -1551,6 +1582,27 @@ async fn the_inactive_line_vectors_migration_keeps_existing_rows_and_drops_on_st
 }
 
 #[tokio::test]
+async fn the_withdrawn_confirmation_migration_clears_only_confirmations_by_forgotten_messages() {
+    let (store, c) = store_below(&number_of("_withdrawn_confirmation.sql")).await;
+    batch! { c, "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+            VALUES ('courier', '*', 'concept', 'Courier', 'It comes on Friday.'), ('ferry', '*', 'concept', 'Ferry', 'It is red.');
+        INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, forgotten_at)
+            VALUES ('a:gone', 'agent', 'a', 'user', 'owner', 'agent', '', 'forgotten', now()),
+                   ('a:kept', 'agent', 'a', 'user', 'owner', 'agent', 'The ferry is red.', 'x', NULL);
+        INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, confirmed_by)
+            SELECT '*', slug, current_date, 'external', said, message_id
+            FROM (VALUES ('courier', 'Parcel on Friday.', 'a:gone'), ('ferry', 'The ferry is red.', 'a:kept')) AS l(slug, said, by)
+            JOIN talk.messages ON uid = by" };
+    store.migrate("lina");
+    let after: Vec<(String, bool, String)> = rows! { c, "SELECT l.text, l.confirmed, p.compiled_truth
+    FROM memory.lines AS l JOIN memory.pages AS p ON p.slug = l.page_slug ORDER BY l.line_id" => |r| (r.get(0), r.get(1), r.get(2)) };
+    let row =
+        |text: &str, confirmed, compiled: &str| (text.to_owned(), confirmed, compiled.to_owned());
+    eq! { after, [row("Parcel on Friday.", false, ""), row("The ferry is red.", true, "It is red.")] };
+    eq! { cnt!(c, "memory.line_events WHERE kind = 'unconfirmed'"), 1 };
+}
+
+#[tokio::test]
 async fn the_world_events_migration_keeps_existing_world_rows_and_protects_new_tables() {
     let (store, c) = store_below(&number_of("_world_events.sql")).await;
     batch! { c, "INSERT INTO world.agents (agent_id, model, display_name) VALUES ('alpha', 'test-model', 'Alpha'), ('beta', 'test-model', 'Beta');
@@ -2266,4 +2318,233 @@ async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_r
         ("inner_deriver_jobs".to_owned(), true, true),
         ("inner_deriver_timers".to_owned(), true, true),
     ] };
+}
+
+#[tokio::test]
+async fn the_memory_impact_migration_links_existing_bindings_and_captures_a_missed_correction() {
+    let (store, c) = store_below(&number_of("_memory_impact.sql")).await;
+    let ids: Vec<Uuid> = (0..11).map(|_| Uuid::new_v4()).collect();
+    let [
+        conv,
+        goal,
+        kept,
+        missed,
+        kept_fu,
+        missed_fu,
+        demo,
+        delivery,
+        orphan,
+        orphan_fu,
+        forgotten,
+    ] = ids[..]
+    else {
+        unreachable!()
+    };
+    batch! { c, &format!("
+        INSERT INTO world.agents (agent_id, model, display_name) VALUES ('alpha', 'test-model', 'Alpha');
+        INSERT INTO talk.conversations (conversation_id, agent_id, holder, kind, system_prompt)
+            VALUES ('{conv}', 'alpha', 'owner', 'goal', 'You are alpha.');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state)
+            VALUES ('{goal}', 'alpha', '{conv}', 'Album launch', 'Ship it', 'open');
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief)
+            VALUES ('{kept}', '{goal}', 1, 'Demo', 'Done', 'other', 'Do it'),
+                   ('{missed}', '{goal}', 2, 'Master', 'Done', 'other', 'Do it'),
+                   ('{orphan}', '{goal}', 3, 'Print', 'Done', 'other', 'Do it');
+        INSERT INTO memory.pages (slug, holder, type, title, compiled_truth) VALUES ('album', 'owner', 'project', 'Album', '');
+        INSERT INTO memory.milestones (milestone_id, holder, project_page_id, deliverable, kind)
+            SELECT v.id, 'owner', page_id, 'Original', v.kind FROM memory.pages,
+                (VALUES ('{demo}'::uuid, 'demo'), ('{delivery}', 'final_delivery')) v(id, kind) WHERE slug = 'album';
+        INSERT INTO memory.claims (milestone_id, holder, due_date, source_key, replaced_at)
+            VALUES ('{demo}', 'owner', '2030-01-10', 'demo', NULL),
+                   ('{delivery}', 'owner', '2030-01-18', 'old', now()),
+                   ('{delivery}', 'owner', '2030-01-23', 'new', NULL);
+        INSERT INTO goals.task_deadlines (task_id, milestone_id, claim_id, due_date, zone, follow_up_id, edit_origin)
+            SELECT v.task, c.milestone_id, c.claim_id, c.due_date, 'UTC', v.fu, 'agent' FROM memory.claims c
+                JOIN (VALUES ('demo', '{kept}'::uuid, '{kept_fu}'::uuid), ('old', '{missed}', '{missed_fu}'))
+                    v(key, task, fu) ON v.key = c.source_key;
+        INSERT INTO goals.task_deadlines (task_id, milestone_id, claim_id, due_date, zone, follow_up_id, edit_origin)
+            VALUES ('{orphan}', '{forgotten}', gen_random_uuid(), '2030-01-15', 'UTC', '{orphan_fu}', 'agent');
+    ") };
+
+    store.migrate("lina");
+
+    let links: Vec<(String, Uuid, Uuid)> = rows! { c, "SELECT consumer_kind, consumer_id, input_id FROM memory.dependencies
+    WHERE input_kind <> 'claim' ORDER BY consumer_kind DESC, consumer_id" => |r| (r.get(0), r.get(1), r.get(2)) };
+    let mut expected = vec![
+        ("task".to_owned(), kept, demo),
+        ("task".to_owned(), missed, delivery),
+        ("task".to_owned(), orphan, forgotten),
+        ("reminder".to_owned(), kept_fu, kept),
+        ("reminder".to_owned(), missed_fu, missed),
+        ("reminder".to_owned(), orphan_fu, orphan),
+    ];
+    expected[..3].sort_by_key(|link| link.1);
+    expected[3..].sort_by_key(|link| link.1);
+    eq! { links, expected };
+    eq! { cnt! { c, "memory.dependencies d JOIN memory.claims m ON m.claim_id = d.input_id AND m.replaced_at IS NULL" }, 2 };
+    let event: (i64, i32) = c
+        .query_one(
+            "SELECT s.last_seq, jsonb_array_length(e.changes) FROM memory.graph_scopes s
+             JOIN memory.graph_events e ON e.agent_id = s.agent_id AND e.seq = s.last_seq",
+            &[],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1)))
+        .unwrap();
+    eq! { event, (1, 8) };
+    // One missed its correction, the other's milestone was already forgotten.
+    let captured: BTreeSet<Uuid> =
+        rows! { c, "SELECT consumer_id FROM memory.impact_captures WHERE settled_at IS NULL" }
+            .into_iter()
+            .collect();
+    eq! { captured, [missed, missed_fu, orphan, orphan_fu].into() };
+}
+
+#[tokio::test]
+async fn the_memory_impact_migration_holds_a_deadline_of_a_milestone_its_goal_cannot_read() {
+    let (store, c) = store_below(&number_of("_memory_impact.sql")).await;
+    let ids: Vec<Uuid> = (0..8).map(|_| Uuid::new_v4()).collect();
+    let [
+        conv,
+        goal,
+        theirs,
+        private,
+        shared,
+        theirs_ms,
+        private_ms,
+        shared_ms,
+    ] = ids[..]
+    else {
+        unreachable!()
+    };
+    let other: i64 =
+        q1! { c, "INSERT INTO memory.people (name) VALUES ('Second') RETURNING person_id" };
+    let group: i64 =
+        q1! { c, "INSERT INTO memory.groups (name) VALUES ('Band') RETURNING group_id" };
+    batch! { c, &format!("
+        INSERT INTO memory.group_members (group_id, person_id) SELECT {group}, person_id FROM memory.people;
+        INSERT INTO world.agents (agent_id, model, display_name)
+            VALUES ('alpha', 'test-model', 'Alpha'), ('beta', 'test-model', 'Beta');
+        INSERT INTO talk.conversations (conversation_id, agent_id, holder, kind, system_prompt)
+            VALUES ('{conv}', 'alpha', 'owner', 'goal', 'You are alpha.');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state)
+            VALUES ('{goal}', 'alpha', '{conv}', 'Album launch', 'Ship it', 'open');
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief)
+            VALUES ('{theirs}', '{goal}', 1, 'Demo', 'Done', 'other', 'Do it'),
+                   ('{private}', '{goal}', 2, 'Master', 'Done', 'other', 'Do it'),
+                   ('{shared}', '{goal}', 3, 'Print', 'Done', 'other', 'Do it');
+        INSERT INTO memory.pages (slug, agent_id, holder, type, title, compiled_truth)
+            VALUES ('theirs', '*', 'roster:{other}', 'project', 'Album', ''),
+                   ('private@beta', 'beta', 'owner', 'project', 'Album', ''),
+                   ('shared', '*', 'group:{group}', 'project', 'Album', '');
+        INSERT INTO memory.milestones (milestone_id, agent_id, holder, project_page_id, deliverable, kind)
+            SELECT v.id, p.agent_id, p.holder, p.page_id, 'Original', 'demo' FROM memory.pages p
+                JOIN (VALUES ('{theirs_ms}'::uuid, 'theirs'), ('{private_ms}', 'private@beta'), ('{shared_ms}', 'shared'))
+                    v(id, slug) USING (slug);
+        INSERT INTO memory.claims (milestone_id, agent_id, holder, due_date, source_key)
+            SELECT milestone_id, agent_id, holder, '2030-01-10', 'first' FROM memory.milestones;
+        INSERT INTO goals.task_deadlines (task_id, milestone_id, claim_id, due_date, zone, edit_origin)
+            SELECT v.task, c.milestone_id, c.claim_id, c.due_date, 'UTC', 'agent' FROM memory.claims c
+                JOIN (VALUES ('{theirs_ms}'::uuid, '{theirs}'::uuid), ('{private_ms}', '{private}'), ('{shared_ms}', '{shared}'))
+                    v(id, task) ON v.id = c.milestone_id;
+    ") };
+
+    store.migrate("lina");
+
+    let mut links: Vec<(Uuid, String, String, bool)> = rows! { c, "SELECT d.consumer_id, d.agent_id, d.holder,
+        EXISTS (SELECT FROM memory.impact_captures h WHERE h.dep_id = d.dep_id AND h.settled_at IS NULL)
+        FROM memory.dependencies d WHERE d.consumer_kind = 'task'" => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) };
+    let owners = |task, held| (task, "*".to_owned(), "owner".to_owned(), held);
+    let mut expected = vec![
+        owners(theirs, true),
+        owners(private, true),
+        (shared, "*".to_owned(), format!("group:{group}"), false),
+    ];
+    links.sort();
+    expected.sort();
+    eq! { links, expected };
+    // The person of the goal can clear both holds.
+    batch! { c, "SET lina.agent_id = 'alpha'" };
+    for task in [theirs, private] {
+        let settled: i64 = q1! { c, "SELECT memory.settle_captures('task', $1)", task };
+        eq! { settled, 1 };
+    }
+}
+
+/// The tables of `channels` with the rows that point at them, by the name each table has before the move from `memory`.
+const CHANNEL_TABLES: [(&str, &str); 5] = [
+    ("memory.channel_accounts", "channels.accounts"),
+    ("memory.channel_rooms", "channels.rooms"),
+    ("memory.channel_messages", "channels.messages"),
+    ("memory.channel_passes", "channels.passes"),
+    ("memory.channel_silences", "channels.silences"),
+];
+
+#[tokio::test]
+async fn the_channel_records_migration_moves_every_row_id_reference_and_rule() {
+    let (store, c) = store_below(&number_of("_channel_records.sql")).await;
+    batch! { c, "
+        INSERT INTO memory.channel_accounts (channel, key, name, read_since) VALUES
+            ('talk', 'rin', 'Rin', '2026-11-01Z'), ('talk', 'mira', 'Mira', NULL), ('talk', 'gone', NULL, NULL);
+        DELETE FROM memory.channel_accounts WHERE key = 'gone';
+        INSERT INTO memory.channel_rooms (account_id, key, name, left_out)
+            SELECT account_id, r.key, 'Room', r.out FROM memory.channel_accounts,
+                (VALUES ('a', false), ('b', true)) AS r(key, out) WHERE channel_accounts.key = 'rin';
+        INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live)
+            SELECT r.room_id, m.key, a.account_id, m.ts::timestamptz, 'The ferry leaves at nine.', m.live
+            FROM memory.channel_rooms r, memory.channel_accounts a,
+                (VALUES ('old', 'mira', '2026-10-01Z', false), ('new', 'rin', '2026-11-02Z', true)) AS m(key, who, ts, live)
+            WHERE r.key = 'a' AND a.key = m.who;
+        INSERT INTO memory.channel_passes (channel, node, good_at, good_messages) VALUES ('talk', 'mac', now(), 2);
+        INSERT INTO memory.channel_silences (channel, since) VALUES ('talk', now());
+        INSERT INTO memory.people (name) VALUES ('Mira');
+        INSERT INTO memory.person_links (account_id, person_id)
+            SELECT account_id, person_id FROM memory.channel_accounts, memory.people
+            WHERE key = 'mira' AND people.name = 'Mira';
+        SELECT memory.add_channel_line(NULL, 'Mira', '2026-11-02', 'The ferry leaves at nine.', message_id)
+            FROM memory.channel_messages WHERE key = 'new'" };
+    let mut before = Vec::new();
+    for (old, _) in CHANNEL_TABLES {
+        let held: Vec<Value> =
+            rows! { c, &format!("SELECT to_jsonb(t) FROM {old} AS t ORDER BY t::text") };
+        ok! { !held.is_empty(), "{old}" };
+        before.push(held);
+    }
+    let points = "SELECT (SELECT account_id FROM memory.person_links), (SELECT message_id FROM memory.line_channel_sources)";
+    let refs = c.query_one(points, &[]).await.unwrap();
+    let refs: (i64, i64) = (refs.get(0), refs.get(1));
+    // Without NOT NULL, which only PostgreSQL 18 keeps in pg_constraint: the migration adds a column that has it.
+    let rules = async |table: &str| -> Vec<String> {
+        rows! { c, "SELECT contype::text || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
+        WHERE conrelid = $1::text::regclass AND contype <> 'n' ORDER BY 1", table }
+    };
+    let mut ruled = Vec::new();
+    for (old, _) in CHANNEL_TABLES {
+        let named = |rule: String| {
+            CHANNEL_TABLES
+                .iter()
+                .fold(rule, |r, (old, new)| r.replace(old, new))
+        };
+        ruled.push(rules(old).await.into_iter().map(named).collect::<Vec<_>>());
+    }
+
+    store.migrate("lina");
+
+    for ((_, new), held) in CHANNEL_TABLES.iter().zip(before) {
+        let rows: Vec<Value> =
+            rows! { c, &format!("SELECT to_jsonb(t) FROM {new} AS t ORDER BY t::text") };
+        eq! { kept_columns(&held, rows), held, "{new}" };
+    }
+    let now = c.query_one(points, &[]).await.unwrap();
+    eq! { (now.get::<_, i64>(0), now.get::<_, i64>(1)), refs };
+    for ((_, new), ruled) in CHANNEL_TABLES.iter().zip(ruled) {
+        eq! { rules(new).await, ruled, "{new}" };
+    }
+    eq! { left(&c).await, Vec::<String>::new() };
+    let open: Vec<String> = rows! { c, "SELECT relname::text FROM pg_class WHERE relnamespace = 'channels'::regnamespace
+    AND relkind = 'r' AND has_table_privilege('lina_app', oid, 'SELECT, INSERT, UPDATE, DELETE')" };
+    eq! { open, Vec::<String>::new() };
+    // Ids go on after the ones used, a deleted one too.
+    let next: i64 = q1! { c, "INSERT INTO channels.accounts (channel, key) VALUES ('talk', 'next') RETURNING account_id" };
+    eq! { next, 4 };
 }

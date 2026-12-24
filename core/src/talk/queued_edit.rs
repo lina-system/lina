@@ -3,8 +3,9 @@
 //! A hold pauses dispatch of the queued turn in the database (`talk.queued_edits`)
 //! until the owner saves a replacement or cancels using the matching `edit_id`.
 //! `hold`, `save`, `cancel`, and `talk::begin` serialize in `edit_id` -> `talk.turns` (ascending `seq`)
-//! -> `talk.messages` -> `events::LOCK` order. `save` and the start of a goal turn keep forgets out first
-//! (`forget::hold_off`).
+//! -> `talk.messages` -> `events::LOCK` order. The start of a goal turn and a `save` in a goal conversation
+//! keep forgets out first (`forget::hold_off`). A `save` of a message with a pasted or forwarded part takes
+//! `forget::LOCK` before all of them, and the graph lock after `events::LOCK` if it deletes that part.
 
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -15,7 +16,7 @@ use uuid::Uuid;
 use super::input::Input;
 use super::{AGENT, FIRST_LINE, add_user_msg, uid};
 use crate::events;
-use crate::memory::{forget, reads, summaries};
+use crate::memory::{forget, impact::LOCK_GRAPH, reads, summaries};
 use crate::model::with_images;
 use crate::store::{AgentId, Store, StoreError, Transaction};
 
@@ -60,6 +61,16 @@ const FIND_OUTSIDE: &str = "SELECT message_id FROM talk.messages
      WHERE turn_id = $1 AND speaker = 'outside' AND message_id > $2
        AND native ?| array['forwarded', 'pasted']
      ORDER BY message_id LIMIT 1";
+const HAS_OUTSIDE: &str = "SELECT EXISTS (
+         SELECT FROM talk.messages AS m JOIN talk.messages AS o USING (turn_id)
+         WHERE m.agent_id = $1 AND m.uid = $2 AND o.speaker = 'outside' AND o.message_id > m.message_id
+           AND o.native ?| array['forwarded', 'pasted']
+     )";
+const IN_GOAL: &str = "SELECT EXISTS (
+         SELECT FROM talk.messages AS m JOIN talk.turns AS t USING (turn_id)
+             JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
+         WHERE m.agent_id = $1 AND m.uid = $2 AND c.kind = 'goal'
+     )";
 const UPDATE_OUTSIDE: &str = "UPDATE talk.messages
      SET content = $2,
          content_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex'),
@@ -89,10 +100,15 @@ const NEWER_QUEUED_GOAL_DIGEST: &str = "SELECT EXISTS (
            AND m.native ? 'digest'
            AND NOT (m.message_id = ANY($3))
      )";
+/// `digest_dropped` keeps the ids of the summaries only an earlier render showed: a result may have copied that one.
 const UPDATE_DIGEST: &str = "UPDATE talk.messages
      SET content = $2,
          content_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex'),
-         native = (native - 'quote_withdrawn') || $3::jsonb || jsonb_build_object('digest_refreshed', true)
+         native = (native - 'quote_withdrawn') || $3::jsonb || jsonb_build_object('digest_refreshed', true, 'digest_dropped', (
+             SELECT coalesce(jsonb_agg(DISTINCT id), '[]')
+             FROM jsonb_array_elements(coalesce(native -> 'digest_dropped', '[]')
+                 || coalesce(native -> 'digest_summaries', '[]')) AS shown (id)
+             WHERE NOT $3::jsonb -> 'digest_summaries' @> id))
      WHERE message_id = $1";
 const TURN_DIGEST: &str =
     "SELECT m.message_id, m.content, coalesce(m.native -> 'digest_summaries', '[]'),
@@ -456,9 +472,26 @@ pub(crate) async fn save(
                 let Some(agent_row) = tx.query_opt(AGENT, &[&agent.as_str()]).await? else {
                     return Ok(Err(SaveAttempt::Done(EditError::UnknownAgent)));
                 };
+                // A pasted or forwarded part is a message of its own. Changing it locks messages in another order than
+                // a forget, and removing it deletes every line that cites it. While the hold lasts, only this save
+                // adds such a part, so what is read here stays true.
+                if tx
+                    .query_one(HAS_OUTSIDE, &[&agent.as_str(), &message_uid])
+                    .await?
+                    .get::<_, bool>(0)
+                {
+                    tx.execute(forget::LOCK, &[]).await?;
+                }
+                // Only a goal conversation has digests to render again. A turn never changes its conversation.
+                if tx
+                    .query_one(IN_GOAL, &[&agent.as_str(), &message_uid])
+                    .await?
+                    .get::<_, bool>(0)
+                {
+                    forget::hold_off(tx).await?;
+                }
                 let timezone: String = agent_row.get("timezone");
                 let context_window: i32 = agent_row.get("context_window");
-                forget::hold_off(tx).await?;
                 let Some(edit) = tx.query_opt(LOCK_EDIT, &[&edit_id]).await? else {
                     return Ok(Err(SaveAttempt::Done(
                         missing_edit_error(tx, agent, message_uid).await?,
@@ -559,6 +592,8 @@ pub(crate) async fn save(
                         .await?;
                     }
                     (Some(outside_id), None) => {
+                        tx.execute(events::LOCK, &[]).await?;
+                        tx.execute(LOCK_GRAPH, &[]).await?;
                         tx.execute(DELETE_OUTSIDE, &[&outside_id]).await?;
                     }
                     (None, Some(block)) => {

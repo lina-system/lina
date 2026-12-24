@@ -53,6 +53,8 @@ macro_rules! srows {
 mod agent_effort;
 #[path = "memory_suite/ask.rs"]
 mod ask;
+#[path = "memory_suite/channel_backfill.rs"]
+mod channel_backfill;
 #[path = "memory_suite/channel_readers.rs"]
 mod channel_readers;
 #[path = "memory_suite/channel_search.rs"]
@@ -67,6 +69,8 @@ mod expand;
 mod forget;
 #[path = "memory_suite/history.rs"]
 mod history;
+#[path = "memory_suite/impact.rs"]
+mod impact;
 #[path = "memory_suite/learn.rs"]
 mod learn;
 #[path = "memory_suite/learn_findings.rs"]
