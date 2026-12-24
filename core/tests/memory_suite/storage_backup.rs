@@ -491,6 +491,8 @@ async fn the_new_backup_is_in_place_before_the_earlier_one_is_deleted() {
     fs::write(locked.join("file"), "earlier").unwrap();
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
     let _ = backup(&db, &backups, &forge, &[]);
+    let stored = "SELECT count(*) FROM public.storage_results WHERE good_at IS NOT NULL AND failing_since IS NULL";
+    eq! { owner(&db).await.query_one(stored, &[]).await.unwrap().get::<_, i64>(0), 1, "the new set is whole" };
     for name in [day.clone(), format!("{day}.lina-replaced")] {
         let locked = backups.join(name).join("locked");
         if locked.exists() {

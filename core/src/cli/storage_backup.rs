@@ -94,6 +94,7 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
         }
     }
     let made = made?;
+    finish_replacements(folder, &made.lock)?;
     prune(folder, made.day, keep)?;
     if let Some(home) = made.withdrawals {
         // The set does not know what was withdrawn while it was taken.
@@ -117,7 +118,7 @@ struct Made {
     /// The `LINA_HOME` whose withdrawals the folder keeps.
     withdrawals: Option<PathBuf>,
     /// Held until the older sets are gone.
-    _lock: File,
+    lock: File,
 }
 
 /// The core reads these lines for its notice.
@@ -263,11 +264,10 @@ impl Source<'_> {
         // A set replaces an older one only once a power loss cannot take its contents.
         to_disk(&partial)?;
         publish(folder, &lock, &partial, today)?;
-        finish_replacements(folder, &lock)?;
         Ok(Made {
             day: today,
             withdrawals: home.filter(|_| keeps_withdrawals),
-            _lock: lock,
+            lock,
         })
     }
 

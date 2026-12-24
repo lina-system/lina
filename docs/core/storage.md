@@ -363,7 +363,8 @@ this list of settings to look at again:
 - **Messenger, mail and calendar reading.** One you switched off is read again, with its item of the vault.
 - **Outside messages.** If you set their accept mode back from `auto`, they can start work without asking again.
 - **Routines and goals.** A routine you switched off or removed is on again, and a goal you stopped goes on.
-- **Notices.** Those you switched off, or a browser you unsubscribed, are back.
+- **Notices.** Those you switched off, or a browser you unsubscribed, are back. If a backup you ran yourself had failed and the set
+  is from the good one after it, the alert of that failure is open again: run one by hand under the same `--record` name.
 - **World and each agent's self refiner.** One you switched off is on again. With World on, agents can form new World events,
   moods and first messages until you switch it off, and a first message that was waiting at the backup can still go out.
 
@@ -388,7 +389,7 @@ Compares the database, the Forge and the large files, after a restore or at any 
 
 ## Stored results
 
-`public.storage_results` keeps the last result of each backup you run yourself and each recorded check by name: when it was last good, when it last failed and why (`dump_failed`, `bundle_failed`, `folder_failed` or `set_failed` for a backup, `lost` or `unfinished` for a check). A name has at most 64 lower-case letters, digits and hyphens, so no path or address is stored. Wrong arguments are no result, nor is a backup that is refused because another one runs in the folder. A backup counts as good once its set is complete, also when removing old sets or updating the withdrawals fails after it; the command still ends with that error. If the store cannot take the result, the command says so and still ends as the backup or the check did.
+`public.storage_results` keeps the last result of each backup you run yourself and each recorded check by name: when it was last good, when it last failed and why (`dump_failed`, `bundle_failed`, `folder_failed` or `set_failed` for a backup, `lost` or `unfinished` for a check). A name has at most 64 lower-case letters, digits and hyphens, so no path or address is stored. Wrong arguments are no result, nor is a backup that is refused because another one runs in the folder: only its exit code shows it. A backup counts as good once its set is complete, also when removing the set it replaced or sets past their days, or updating the withdrawals, fails after it; the command still ends with that error. If the store cannot take the result, the command says so and still ends as the backup or the check did.
 
 The first failure after a good result is one incident: a notice from the person's LINA agent and one [`risk` alert](goals.md#outgoing-notifications-and-pacing), stored with the result. Further failures add nothing. The next good result of the same name closes it. A good backup the core started does not: after a failed backup by hand, run one by hand again, because until then later failures by hand give no new alert. `lost` means that the check listed a row or a pointer with nothing behind it. A check that could not reach the Forge or the large files is `unfinished`: it shows no loss and no recovery, so it neither opens nor closes an incident.
 
