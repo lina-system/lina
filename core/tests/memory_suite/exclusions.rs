@@ -4672,7 +4672,7 @@ async fn an_old_message_brings_no_closed_line_back_and_no_excluded_detail_in() {
         said: 0,
     };
     let add = async |text: &str, message: i64| -> Option<i64> {
-        sc!(s, "a", |tx| {
+        sc!(&s, "a", |tx| {
             Ok(tx
                 .query_one(
                     "SELECT memory.add_line(memory.page_of('person:owner', false), NULL, current_date, $1, ARRAY[$2::bigint])",
@@ -4693,7 +4693,7 @@ async fn an_old_message_brings_no_closed_line_back_and_no_excluded_detail_in() {
     let (turn, moved) = t
         .say("a", conv, "I moved to Bergen and sold the boat.")
         .await;
-    let closed: (String, bool) = sc!(s, "a", |tx| {
+    let closed: (String, bool) = sc!(&s, "a", |tx| {
         let row = tx
             .query_one(
                 "SELECT kept.outcome, memory.end_line($3, 'outdated', ARRAY[$1::bigint])
