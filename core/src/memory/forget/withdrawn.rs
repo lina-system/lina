@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use tokio_postgres::types::ToSql;
 
 use super::{ForgetError, OrderedBy, RepoWork, Scope, TargetRef, enqueue_purges, erase};
-use crate::memory::keep::channels::{self, Room};
+use crate::channels::intake::{self, Room};
 use crate::store::{AgentId, StoreError, Transaction, scope};
 
 /// One row of the forget ledger: ids and digests, never the text. A channel message also names its room by the
@@ -20,10 +20,7 @@ pub struct Forgotten {
 }
 
 const LEDGER: &str =
-    "SELECT to_jsonb(f) - 'forget_id' - 'order_message_id', own.channel, own.key, r.key
-    FROM memory.forgotten AS f
-    LEFT JOIN memory.channel_rooms AS r ON r.room_id = f.channel_room_id
-    LEFT JOIN memory.channel_accounts AS own ON own.account_id = r.account_id
+    "SELECT to_jsonb(f) - 'forget_id' - 'order_message_id', f.channel_room_id FROM memory.forgotten AS f
     WHERE f.forgotten_at >= $1 ORDER BY f.forget_id";
 
 /// `e` is the ledger row in `$1`.
@@ -89,10 +86,6 @@ const STYLES: &str = entry!(
     "SELECT e.target_key FROM memory.style_lines AS s, e
         WHERE 'style:' || s.style_id = e.target_key AND s.status <> 'forgotten'"
 );
-const CHANNEL: &str = entry!(
-    "SELECT 'chan:' || m.message_id FROM memory.channel_messages AS m, e
-        WHERE 'chan:' || m.message_id = e.target_key OR (m.room_id = $2 AND m.key = e.channel_key)"
-);
 /// A goal's rule is visible to that goal's agent only, so the owner erases it by its id. The trigger on the latest
 /// version erases the others.
 const RULE: &str = entry!(
@@ -106,22 +99,16 @@ pub(crate) async fn ledger(
     tx: &Transaction<'_>,
     since: SystemTime,
 ) -> Result<Vec<Forgotten>, StoreError> {
-    Ok(tx
-        .query(LEDGER, &[&since])
-        .await?
+    let rows = tx.query(LEDGER, &[&since]).await?;
+    let ids: Vec<i64> = rows.iter().filter_map(|r| r.get(1)).collect();
+    let rooms = intake::rooms(tx, &ids).await?;
+    Ok(rows
         .iter()
-        .map(|r| {
-            let room = r
-                .get::<_, Option<String>>(3)
-                .zip(r.get::<_, Option<String>>(1).zip(r.get(2)));
-            Forgotten {
-                row: r.get(0),
-                room: room.map(|(room, (channel, account))| Room {
-                    channel,
-                    account,
-                    room,
-                }),
-            }
+        .map(|r| Forgotten {
+            row: r.get(0),
+            room: r
+                .get::<_, Option<i64>>(1)
+                .and_then(|id| rooms.get(&id).cloned()),
         })
         .collect())
 }
@@ -150,7 +137,7 @@ pub(crate) async fn replay(
             continue;
         }
         let room = match &entry.room {
-            Some(room) => Some(channels::room_id(tx, room).await?),
+            Some(room) => Some(intake::room_id(tx, room).await?),
             None => None,
         };
         again(tx, entry, room, &mut work).await?;
@@ -178,7 +165,7 @@ async fn again(
         "source" => of(SOURCES).await?,
         "page" | "page_history" => of(PAGES).await?,
         "style" => of(STYLES).await?,
-        "chan" => found(tx, CHANNEL, &[&entry.row, &room]).await?,
+        "chan" => parsed(intake::stored(tx, text("target_key"), room, text("channel_key")).await?)?,
         "rule" => {
             tx.execute(RULE, &[&entry.row]).await?;
             vec![]
@@ -239,9 +226,18 @@ async fn found(
     sql: &str,
     params: &[&(dyn ToSql + Sync)],
 ) -> Result<Vec<TargetRef>, ForgetError> {
-    tx.query(sql, params)
-        .await?
+    parsed(
+        tx.query(sql, params)
+            .await?
+            .iter()
+            .map(|r| r.get(0))
+            .collect(),
+    )
+}
+
+fn parsed(targets: Vec<String>) -> Result<Vec<TargetRef>, ForgetError> {
+    targets
         .iter()
-        .map(|r| TargetRef::parse(r.get(0)).map_err(|message| ForgetError::refuse(message, false)))
+        .map(|t| TargetRef::parse(t).map_err(|message| ForgetError::refuse(message, false)))
         .collect()
 }

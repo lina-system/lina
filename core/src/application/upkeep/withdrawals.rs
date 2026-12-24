@@ -18,9 +18,9 @@ use tokio_postgres::IsolationLevel;
 use uuid::Uuid;
 
 use super::backup;
+use crate::channels::intake::{self, Room};
 use crate::memory::forget::ForgetError;
 use crate::memory::forget::withdrawn::{self, Forgotten};
-use crate::memory::keep::channels::{self, Room};
 use crate::permissions::PairingId;
 use crate::permissions::withdrawn::{self as access, Revoked, SignedOut, revoke_again, revoked};
 use crate::platform::nodes::withdrawn::{self as nodes, Nodes};
@@ -214,7 +214,7 @@ impl Beside {
                 .map(|r| (r.get(0), r.get(1)))
                 .collect(),
             forgotten: withdrawn::ledger(&tx, since.into()).await?,
-            left_out: channels::left_out(&tx).await?,
+            left_out: intake::all_left_out(&tx).await?,
             revoked: revoked(&tx, since.into(), signed_out).await?,
             nodes: nodes::withdrawn(&tx).await?,
         };
@@ -247,7 +247,7 @@ impl Beside {
 /// A value that differs whenever the store has a withdrawal the last look had not.
 pub async fn mark(tx: &Transaction<'_>) -> Result<String, StoreError> {
     let forgotten = withdrawn::mark(tx).await?;
-    let rooms = channels::left_out(tx).await?.len();
+    let rooms = intake::all_left_out(tx).await?.len();
     let access = access::mark(tx).await?;
     let nodes = nodes::mark(tx).await?;
     Ok(format!("{forgotten} {rooms} {access} {nodes}"))
@@ -318,7 +318,7 @@ impl Withdrawals {
         let forgotten = withdrawn::replay(&tx, &self.forgotten).await?;
         let mut left_out = 0;
         for room in &self.left_out {
-            left_out += usize::from(channels::leave_out_again(&tx, room).await?);
+            left_out += usize::from(intake::leave_out_again(&tx, room).await?);
         }
         let revoked = revoke_again(&tx, &self.revoked).await?
             + nodes::withdraw_again(&tx, &self.nodes).await?;

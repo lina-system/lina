@@ -10,9 +10,9 @@ use std::time::SystemTime;
 use chrono::{DateTime, NaiveDate, Utc};
 use lina_core::artifacts;
 use lina_core::backup::{self, Disk};
+use lina_core::channels::intake::{self, ChannelMessage};
 use lina_core::forge::{Author, BRAIN, Change, Forge as _, Git};
 use lina_core::memory::forget::{self, Scope, TargetRef};
-use lina_core::memory::keep::channels::{self, ChannelMessage};
 use lina_core::memory::pages;
 use lina_core::nodes::{self, INVITE_LIFE, NodeChange};
 use lina_core::permissions::mcp_oauth::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
@@ -611,7 +611,7 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
         text: format!("Hello from {room}."),
         attachments: Vec::new(),
     };
-    channels::ingest(&mut r.c, &[message("left"), message("kept")])
+    intake::ingest(&mut r.c, &[message("left"), message("kept")])
         .await
         .unwrap();
     ex! { r.c, "INSERT INTO permissions.pairings (pairing_id, name, token_sha256, paired_at) VALUES (gen_random_uuid(), 'phone', '\\x01', now()), (gen_random_uuid(), 'tablet', '\\x02', now())" };
@@ -652,7 +652,7 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
         eq! { out.unwrap().forgotten.len(), 1 };
         ex! { r.c, "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1", turn };
     }
-    channels::leave_out(&mut r.c, "slack", "account", "left")
+    intake::leave_out(&mut r.c, "slack", "account", "left")
         .await
         .unwrap();
     ex! { r.c, "UPDATE permissions.pairings SET removed_at = now(), token_sha256 = NULL WHERE name = 'phone'" };
@@ -682,7 +682,7 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
     let slugs: Vec<String> =
         rows! { c, "SELECT slug FROM memory.pages WHERE slug IN ('ivy', 'oak')" };
     eq! { slugs, ["oak"] };
-    let texts: Vec<String> = rows! { c, "SELECT text FROM memory.channel_messages" };
+    let texts: Vec<String> = rows! { c, "SELECT text FROM channels.messages" };
     eq! { texts, ["Hello from kept."] };
     let paired: Vec<String> = rows! { c, "SELECT name FROM permissions.pairings WHERE removed_at IS NULL AND token_sha256 IS NOT NULL" };
     eq! { paired, ["tablet"] };

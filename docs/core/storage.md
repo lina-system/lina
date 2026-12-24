@@ -20,6 +20,17 @@ The core signs path-style S3 URLs for nodes. If the app cannot reach the primary
 
 The same pointer and size rules apply to both backends. The built-in store ignores `--large-files-app` and `--large-files-region`, because its addresses are paths on the core.
 
+### Large-file threshold
+
+`--large-files-threshold <bytes>` sets the largest file the core takes as it is. A larger file goes to the large-file store and Git holds its pointer. The default is `8388608` (8 MiB). The value is a whole number of bytes from `1048576` (1 MiB) to `14680064` (14 MiB), and any other value stops startup with a line that names it.
+
+- **Upper bound.** A talk message carries its images and files in base64, at most 20 MiB together (`input::MAX_BYTES`). Base64 makes bytes a third longer, so a file of 15 MiB would fill that limit alone and leave no room for the `data:` prefix of a picture. Above 15 MiB, a file would be too long for a message and too small for the store. 14 MiB is the largest whole MiB that always fits.
+- **Lower bound.** The core never reads the bytes of a stored file. The `open` tool, kit checks and the model's view of a picture work only on files below the threshold. 1 MiB stays above the result of a run (64 KiB), the content of an act (64 KiB) and a run's progress (128 KiB). A resume checkpoint does not follow the threshold: its journal has its own limit of 32 MiB.
+
+The core publishes the value as `{"pointer_threshold": <bytes>}` at `GET /api/lina/large-files` for the app and Telegram, and at `GET /api/lina/node/large-files` for nodes. Each client reads it before an upload, and `lina-node` reads it again at each retry and once after the core refuses a file for its size, so a restart of the core with another value needs no restart of a client. A client takes 8 MiB from a core that has no such route. A client from before the setting always splits at 8 MiB, so upgrade nodes and `lina-telegram` before you change the value.
+
+A new value applies to new uploads only. Files that are already saved stay as they are: a blob above a lowered threshold still reads as bytes, and a pointer below a raised one still reads from the store. A talk message that names a stored file by its sha256 and size is checked against the current value: after a raise, a stored file at or below the new threshold is refused with `400 invalid_file`, and the client has to send its bytes in the message instead.
+
 ## Current storage layout
 
 - **Forge (`--forge <git url with {repo}>`).** The Forge is the Git repositories the core keeps and the pull requests it holds on them: one repository per Desk area, `inbox` (unsorted Desk intake), and `brain` (Brain markdown knowledge). `lina-core` runs it with `git` and the database and needs no other service. [Pointers and transfers](#pointers-and-transfers) says which files are Git blobs and which are pointers. Direct edits and restores on Desk and Brain are taken only from the owner's devices ([README.md](README.md#owner-client-gate)). A file's version is its git blob id: Desk and Brain reads return it as `ETag`, and a direct edit replaces a file only while it is still the version its writer read ([README.md](README.md)). Core code that writes one file for a person or a tool uses the same check (`Git::replace`, `Git::read_version` in `core/src/forge.rs`).
@@ -70,7 +81,7 @@ On an owner device, select the deletion commit from `/desk/history`. Send its `r
 
 ## Pointers and transfers
 
-Size alone determines placement on a new upload. Desk and run uploads through the core each have an 8 MiB inline limit. Larger files up to 5 GiB use signed transfers. The core refuses larger uploads with `413 too_large`. The database records the hash and byte count. Git stores a LINA pointer because the core already verifies objects and issues URLs without a Git LFS server or client filters.
+Size alone determines placement on a new upload. Desk, run and talk uploads through the core are each limited to the [large-file threshold](#large-file-threshold), 8 MiB by default. Larger files up to 5 GiB use signed transfers. The core refuses larger uploads with `413 too_large`. The database records the hash and byte count. Git stores a LINA pointer because the core already verifies objects and issues URLs without a Git LFS server or client filters.
 
 For example, 9,000,000 zero bytes produce this Git blob.
 
@@ -204,9 +215,8 @@ The table lists technical prerequisites. Large-file deletion needs a separate im
 
 | Work | Depends on |
 | --- | --- |
-| External transfer APIs, the built-in store and its signed streaming paths, node cache and hold, and read-only restore check | Already in place. [Core storage settings](README.md#storage) and [node files](nodes.md) describe the current configuration. |
+| External transfer APIs, the built-in store and its signed streaming paths, the configurable size threshold, node cache and hold, and read-only restore check | Already in place. [Core storage settings](README.md#storage) and [node files](nodes.md) describe the current configuration. |
 | Desk file browsing and uploads in the app (#36, #37) | Existing Desk API and version checks. External transfers can use these today. |
-| Configurable size threshold (#761) | None. Publish the effective value to clients and nodes for both backends. |
 | Forget large-file objects and expire backup copies | Reference removal in #95 for live objects, and retention in #587 for backups. Verify the same deadline on both backends. |
 
 ## `lina-core storage backup`

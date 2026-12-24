@@ -115,6 +115,7 @@ const DISCORD_READER: Object = obj!(true, ["item", "account"], [
 const MAIL_READER: Object = obj!(true, ["item"], [
     "item" => Shape::Filled,
     "field" => Shape::Filled,
+    // No effect since lina#1911; a stored document that holds it is checked whole at the next change.
     "shared_mailboxes" => Shape::List(&Shape::Filled, Some(128)),
 ]);
 const CHANNEL_READERS: Object = obj!(true, [], [
