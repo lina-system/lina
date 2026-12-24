@@ -63,9 +63,11 @@ A `turn`, `goal_turn` or `subagent` row also keeps `conversation_id`, since a le
 ```sh
 lina-core storage backup <folder> --forge <git url with {repo}> [--store-container <name>]
 lina-core storage check --forge <git url with {repo}>
+lina-core storage restore <folder> <date> --forge <git url with {repo}> [--store-container <name>]
 lina-core data report <file> [--before <report>]
 ```
 
 - `data report` inspects all user tables inside one read-only snapshot transaction (`LINA_STORE_OWNER_DSN`), recording column lists, row counts, and order-independent MD5 row digests. With `--before`, it exits `0` only on `"only additions"` and `1` if any row changed or vanished. Two kinds of rows a migration writes again in place count as `rewritten by a migration`: a table `storage/postgres/renames.tsv` marks `rows`, when the report was taken before it moved; and a column a migration of `IN_PLACE` in `core/src/data_report.rs` sets from one value to another (`0212`, `public.events.source`), only when that migration ran after the report and only for the rows its transaction wrote (their `xmin` is its ledger row's), which must hold the new value and, with the old one put back, give the report's count and digest.
 - `storage backup` writes `db.dump` (`pg_dump`, or the store container's with `--store-container`) and Forge bundles under `<folder>/<UTC date>/`. `storage check` verifies DB, Forge refs/blobs, and large-file objects after restore.
-- Restoring a dump taken before migration `0204` or `0205` into a fresh cluster requires `CREATE ROLE honcho NOLOGIN` (pre-`0204`) or `CREATE ROLE lina_refiner NOLOGIN` (pre-`0205`) first; `lina-core migrate` drops them afterward.
+- `storage restore` puts a set with a `manifest.json` into a clean cluster, roles and grants included, and applies newer withdrawals before the store opens ([storage.md](core/storage.md#lina-core-storage-restore)). `public.backup_runs` keeps one row for each backup the core started by itself, and `public.installation` holds the id that ties `withdrawals.json` to this store. A `memory.forgotten` row a restore replayed has no `order_message_id`.
+- Restoring by hand a dump taken before migration `0204` or `0205` into a fresh cluster requires `CREATE ROLE honcho NOLOGIN` (pre-`0204`) or `CREATE ROLE lina_refiner NOLOGIN` (pre-`0205`) first; `lina-core migrate` drops them afterward.

@@ -1073,6 +1073,94 @@ async fn knowledge_refinement_applies_at_once_reverts_via_forge_and_protects_own
 }
 
 #[tokio::test]
+async fn a_review_writes_no_line_from_a_result_whose_line_a_restore_replayed_as_forgotten() {
+    let db = db_init("learn_replayed", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv = open_conv(&o, "alpha", "app").await;
+    ex!(
+        o,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('acme-kb', '*', 'concept', 'Acme KB', '')"
+    );
+    let mut results = Vec::new();
+    for (uid, body) in [
+        ("r-1", "Acme ships 42."),
+        ("r-2", "42 left Acme."),
+        ("r-3", "Birch has a mill."),
+        ("r-4", "A mill is Birch's."),
+    ] {
+        let (_, source, span, key) = seed_source_span(&o, &s, "alpha", conv, uid, body, 0, 5).await;
+        results.push((source, span, key));
+    }
+    // As a restore leaves it: the forget of a line drawn from the first result has no order.
+    ex!(
+        o,
+        "INSERT INTO memory.forgotten (kind, target_key, agent_id, person_ref, source_keys)
+         SELECT 'line', 'line:0', '*', 'person:owner', ARRAY[i.key] FROM memory.extraction_input('source', $1) AS i",
+        results[0].0
+    );
+
+    let finding = |key: &str, text: &str, of: &[(i64, i64, String)]| {
+        let spans: Vec<i64> = of.iter().map(|(_, span, _)| *span).collect();
+        let finding = json!({
+            "finding_key": key,
+            "title": key,
+            "summary": "Seen twice.",
+            "spans": spans,
+            "knowledge": {"page_slug": "acme-kb", "at": "2026-02-01", "text": text}
+        });
+        reply("kept", "pattern_kept", "Seen twice.", Some(finding))
+    };
+    let (acme, birch) = (
+        "Every delivery by Acme is 42 units.",
+        "Birch runs one mill.",
+    );
+    let magpie = Magpie::start(vec![
+        finding("acme-units", acme, &results[..2]),
+        finding("birch-mill", birch, &results[2..]),
+    ]);
+    let gateway = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let agent = AgentId::new("alpha");
+    let mut t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_783_000_000);
+    let mut outcomes = Vec::new();
+    for (n, pair) in results.chunks(2).enumerate() {
+        for (m, (_, span, key)) in pair.iter().enumerate() {
+            let session = open_conv(&o, "alpha", "goal").await.to_string();
+            let (event, subject) = (format!("e-{n}-{m}"), format!("sub:{n}:{m}"));
+            add_ev_with_spans(
+                &s,
+                "alpha",
+                &event,
+                &session,
+                key,
+                &subject,
+                "Seen",
+                &[*span],
+            )
+            .await;
+        }
+        let StepOutcome::Settled(rec) = learn::step_at(&s, &gateway, &agent, t).await.unwrap()
+        else {
+            panic!("expected settle {n}");
+        };
+        eq!(rec.status, ReviewStatus::Kept);
+        let finding = rec.finding.unwrap();
+        outcomes.push(finding["knowledge_outcome"].as_str().unwrap().to_owned());
+        t += COOLDOWN;
+    }
+    eq!(
+        outcomes,
+        ["missing_span", "applied"],
+        "a review learns a forgotten line again"
+    );
+    let texts: Vec<String> = rows!(o, "SELECT text FROM memory.lines");
+    eq!(texts, [birch]);
+}
+
+#[tokio::test]
 async fn owner_edit_conflicts_on_overlapping_revert_and_survives_unrelated_revert() {
     let db = db_init("learn_revert_conflicts", &["alpha"]);
     let o = owner(&db).await;

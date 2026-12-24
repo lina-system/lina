@@ -261,6 +261,12 @@ pub(crate) async fn turn_exists(tx: &Transaction<'_>, turn_id: Uuid) -> Result<b
     Ok(tx.query_one(TURN_EXISTS, &[&turn_id]).await?.get(0))
 }
 
+/// How many conversation turns are in progress.
+pub async fn running_turns(client: &Client) -> Result<i64, tokio_postgres::Error> {
+    let sql = "SELECT count(*) FROM talk.turns WHERE state = 'running'";
+    Ok(client.query_one(sql, &[]).await?.get(0))
+}
+
 pub async fn turn_failure(
     client: &Client,
     turn_id: Uuid,

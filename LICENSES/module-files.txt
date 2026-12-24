@@ -61,6 +61,7 @@ excluded core/src/memory/corrections.rs: the person's corrections, stored as rec
 excluded core/src/memory/feed.rs: news items agents propose, stored as records
 excluded core/src/memory/forget.rs: forgetting and its access checks
 excluded core/src/memory/forget/korean.rs: forgetting and its access checks
+excluded core/src/memory/forget/withdrawn.rs: forgetting and its access checks
 excluded core/src/memory/keep.rs: intake of outside messages and records
 excluded core/src/memory/mail_period.rs: intake of outside messages and records
 excluded core/src/memory/milestones.rs: project milestones and their evidence

@@ -13,6 +13,7 @@ pub mod redact;
 pub mod secrets;
 pub mod send;
 pub mod spend;
+pub(crate) mod withdrawn;
 pub mod words;
 pub mod write_grant;
 

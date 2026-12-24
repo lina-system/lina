@@ -308,7 +308,7 @@ impl Git {
     }
 
     /// Where `repo` lives on this machine, or `None` on a forge the core has no way to make a repository on.
-    fn local_folder(&self, repo: &str) -> Option<String> {
+    pub fn local_folder(&self, repo: &str) -> Option<String> {
         let url = self.url(repo);
         // git reads a file URL percent-decoded, so the folder made must be the decoded one.
         if url.starts_with("file://") {
@@ -318,7 +318,7 @@ impl Git {
         Path::new(&url).is_absolute().then_some(url)
     }
 
-    async fn make_repository(&self, repo: &str) -> Result<(), ForgeError> {
+    pub(crate) async fn make_repository(&self, repo: &str) -> Result<(), ForgeError> {
         let Some(folder) = self.local_folder(repo) else {
             return Err(ForgeError::NoRepository(repo.to_owned()));
         };
@@ -348,6 +348,10 @@ impl Git {
             let how = if reverting { NO_CONTENTS } else { "--depth=1" };
             let (scratch, dir, head) = match self.open_clone(repo, how).await {
                 Err(error) if !reverting && repository_absent(&error) => {
+                    // Only the first area page makes the Brain (`memory::pages`). Any other write is to one that is lost.
+                    if repo == BRAIN {
+                        return Err(ForgeError::NoRepository(repo.to_owned()));
+                    }
                     self.make_repository(repo).await?;
                     self.open_clone(repo, "--depth=1").await?
                 }
