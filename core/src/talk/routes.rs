@@ -524,10 +524,12 @@ async fn stop(State(app): AppState, Path(agent): Path<String>, uri: Uri) -> Stat
         .services
         .store
         .scoped(&agent, async |tx| {
+            // First, because it may take the forget lock alone, and the other only shares it.
+            talk::awaiting::cancel(tx, &agent, message.as_deref()).await?;
             if let Some((conversation, at)) = reached {
                 talk::awaiting::stop_queued(tx, &agent, conversation, at).await?;
             }
-            talk::awaiting::cancel(tx, &agent, message.as_deref()).await
+            Ok(())
         })
         .await
     {
