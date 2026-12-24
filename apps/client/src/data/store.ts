@@ -244,7 +244,8 @@ export class Store {
     if (later.length) await this.afterPaint();
     this.firstPaint();
     const reread = distinct([...this.wanted, ...this.ensured]).filter((r) => !isPending(r) && !hasRoute(SLOW_ROUTES, r) && !hasRoute(withLists, r));
-    const secondWave = await Promise.all([...later, ...reread].map((r) => (this.isBehind(r) ? this.loadBehind(r[1]!, this.lists()) : this.load(r[0], r[1]))));
+    const itemLists = this.lists().filter(([n]) => n === "items");
+    const secondWave = await Promise.all([...later, ...reread].map((r) => (this.isBehind(r) ? this.loadBehind(r[1]!, itemLists) : this.load(r[0], r[1]))));
     this.refreshes += 1;
     if (secondWave.some(Boolean)) this.changed(); else if (!listed) this.notify();
     this.keep();
