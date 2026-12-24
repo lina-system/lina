@@ -1008,5 +1008,42 @@ async fn the_verdicts_of_one_chat_are_found_by_its_index_and_not_among_every_dec
     );
 }
 
+/// The turn used one call id twice, and its first call was refused after all.
+#[tokio::test]
+async fn a_verdict_that_replaces_another_stands_in_its_place() {
+    let db = db_init("decisions_replaced", &["alpha"]);
+    let s = store(&db, 1).await;
+    let alpha = AgentId::new("alpha");
+    let (chat, turn) = (Uuid::new_v4(), Uuid::new_v4());
+    let own = owner(&db).await;
+    let mut ids = Vec::new();
+    for (kind, replaces) in [("allowed", false), ("allowed", false), ("blocked", true)] {
+        let mut evidence = serde_json::json!({"call": "same", "turn": turn});
+        if replaces {
+            evidence["replaces"] = ids[0].into();
+        }
+        let row = own
+            .query_one(
+                "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
+                 VALUES ('alpha', $1, $2, 'bash', 'fixture', $3) RETURNING decision_id",
+                &[&chat, &kind, &evidence],
+            )
+            .await
+            .unwrap();
+        ids.push(row.get::<_, i64>(0));
+    }
+    let found = s
+        .scoped(&alpha, async |tx| {
+            decision::of_turns(tx, &alpha, chat, &[turn]).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        found[&(turn, "same".to_owned())],
+        [ids[2], ids[1]],
+        "the refusal takes the first call's place"
+    );
+}
+
 #[path = "decisions/mixed.rs"]
 mod mixed;
