@@ -187,7 +187,7 @@ async function checkInstance(state) {
     // The build string is no screen text (lina-app#207): the sidebar carries it as data-version.
     const version = await page.getByTestId("sidebar").first().getAttribute("data-version");
     if (version !== state.version) problems.push(`page shows version ${version}, the build of this run has ${state.version}`);
-    const todos = (await page.getByTestId("home-count").textContent())?.trim();
+    const todos = (await page.getByTestId("home-todos").locator("small").textContent())?.trim();
     const labels = [];
     for (const index of [0, 1, 2]) {
       const label = await page.getByTestId(`goal-talk-${index}`).locator(".goal-agent-name").innerText();
@@ -1253,7 +1253,7 @@ const drivers = {
       check((await clear()) >= 0, "open, the last message is under the status line");
       return seen.join(", ") + "; start " + JSON.stringify(start);
     });
-    await step(wide ? "beside the chat at 1280, a page at 900 wide" : "full-screen page and return to chat", async () => {
+    await step(wide ? "beside the chat at 1280 and 900, a page once the list is unfolded" : "full-screen page and return to chat", async () => {
       await openChat();
       await panel().click();
       await side().waitFor();
@@ -1261,10 +1261,13 @@ const drivers = {
         check((await side().getAttribute("data-form")) === "aside", "the form is " + (await side().getAttribute("data-form")));
         const size = page.viewportSize();
         await page.setViewportSize({ width: 900, height: size.height });
+        await page.getByTestId("goal-strip").waitFor();
+        check((await side().getAttribute("data-form")) === "aside", "no room beside the folded list at 900");
+        await page.getByTestId("toggle-goals").click();
         await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-form") === "page");
         await page.setViewportSize(size);
         await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-form") === "aside");
-        return "aside, page at 900, aside again";
+        return "aside at 1280 and 900, page beside the unfolded list, aside again";
       }
       await finishAnimations(side());
       const box = await side().boundingBox(), { width, height } = page.viewportSize();
@@ -1298,15 +1301,16 @@ const drivers = {
       check(!after.includes(prefix + 2), "the dot came back after a reload: " + JSON.stringify(after));
       return "order " + order.join(" ") + "; dots " + first.join(" ") + " -> " + after.join(" ");
     });
-    await step("the same four tabs reach the nodes list through settings", async () => {
+    await step("the destinations reach the nodes list through settings", async () => {
       await openApp(page, "#/talk");
       const order = await page.locator(".destinations > button").evaluateAll(rows => rows.map(row => row.dataset.testid));
-      check(JSON.stringify(order) === JSON.stringify(["nav-home", "nav-feed", "nav-desk", "nav-settings"]), "unexpected tabs " + order);
+      const rail = page.viewportSize().width >= 900 ? ["chat-search", "nav-preferences"] : [];
+      check(JSON.stringify(order) === JSON.stringify(["nav-home", "nav-feed", "nav-desk", ...rail, "nav-settings"]), "unexpected tabs " + order);
       await page.getByTestId("nav-settings").click();
       await page.getByTestId("nav-nodes").getByRole("link").click();
       await page.getByTestId("screen-nodes").waitFor();
       check(new URL(page.url()).hash === "#/settings/device", "the address is " + new URL(page.url()).hash);
-      check(await page.getByTestId("nav-settings").getAttribute("aria-current") === "page", "the settings tab lost selection");
+      check(await page.getByTestId(rail.length ? "nav-preferences" : "nav-settings").getAttribute("aria-current") === "page", "the settings tab lost selection");
       return order.join(" ") + "; " + new URL(page.url()).hash;
     });
   },
@@ -1832,16 +1836,17 @@ const drivers = {
 
   async "phone-nav"(page, step) {
     const wide = page.viewportSize().width >= 900;
-    await step("Home and the same four destinations", async () => {
+    await step("Home and the same destinations", async () => {
       await openApp(page, "#/talk");
       const tabs = page.getByTestId(wide ? "rail" : "tab-bar");
       await tabs.waitFor();
-      check(await tabs.locator("button").count() === 4, "missing destinations");
+      check(await tabs.locator("button").count() === (wide ? 6 : 4), "missing destinations");
       check(!await page.locator(".menu-button, .navbar .back").count(), "extra root control");
       check(await page.getByTestId("agent-talk").count() === Number(wide), "wrong chat visibility");
       const tasks = page.getByTestId("home-todos");
       check(!await page.getByTestId("goal-list").getByRole("radiogroup").count(), "unexpected Home filter");
-      check(await page.getByTestId("home-count").innerText() === await tasks.locator("small").innerText(), "different counts");
+      if (wide) check(!await page.getByTestId("home-count").count(), "a second count on the rail");
+      else check(await page.getByTestId("home-count").innerText() === await tasks.locator("small").innerText(), "different counts");
       await tasks.click();
       await page.getByTestId("todo-quick-add").waitFor();
       check(wide ? await tasks.getAttribute("aria-current") === "page" : !await tasks.count(), "wrong task layout");
@@ -2104,7 +2109,7 @@ const drivers = {
       check(first === "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "the first row reads " + first);
       check((await row(1).getByTestId("talk-preview").count()) === 0, "a row with no message draws a second line");
       const previews = [first, ""];
-      // A row is the name, a mark while one of its goals runs, a dot when that agent waits, and one line. No count sits on the name (lina-app#339).
+      // A row is the name, one dot for its state (working, else waiting on the person), and one line. No count sits on the name (lina-app#339).
       const running = [];
       const waits = [];
       const widths = [];
@@ -2119,7 +2124,7 @@ const drivers = {
           check(await text(one.locator(".goal-agent-state")) === (index === 1 ? "결정 대기" : "진행 중"), "wrong agent status");
           check(Number(await text(one.locator("small"))) === await one.locator("..").locator(".goal-row").count(), "wrong goal count");
         }
-        check((await one.getByTestId("talk-wait").count()) === 1, "row " + index + " has no wait mark");
+        check((await one.getByTestId("talk-wait").count()) === Number(index === 1), "row " + index + " has the wrong wait mark");
         running.push(await one.getByTestId("talk-running").count());
         waits.push(shown);
         const preview = one.getByTestId("talk-preview");
@@ -2825,9 +2830,11 @@ const drivers = {
         const narrowed = await page.getByTestId("side-resize").evaluate((element) => ({ now: Number(element.getAttribute("aria-valuenow")), max: Number(element.getAttribute("aria-valuemax")) }));
         const narrowChat = await page.getByTestId("agent-talk").boundingBox();
         check(narrowed.now === narrowed.max && narrowChat.width >= 360, "at 1100 " + JSON.stringify(narrowed) + ", chat " + narrowChat.width + " px");
-        // At 1000 the desktop stays wide but the chat and inspector no longer fit side by side.
+        // At 1000 the goal list folds for the inspector. Unfolded by hand, it leaves the two no room side by side.
         const frame = page.getByTestId("side-panel");
         const asPage = async () => {
+          await page.getByTestId("goal-strip").waitFor();
+          await page.getByTestId("toggle-goals").click();
           await frame.and(page.locator('[data-form="page"]')).waitFor();
           await finishAnimations(frame);
           const look = await frame.evaluate((panel) => {
@@ -2850,10 +2857,11 @@ const drivers = {
         await page.getByTestId("report-card").first().click();
         await asPage();
         await page.setViewportSize({ width: 1010, height: size.height });
+        await page.getByTestId("toggle-goals").click();
         await page.getByTestId("side-resize").waitFor();
         const narrowest = await page.getByTestId("side-resize").evaluate((element) => Number(element.getAttribute("aria-valuenow")));
         const chat1010 = await page.getByTestId("agent-talk").boundingBox();
-        check(narrowest >= 320 && narrowest <= 340 && chat1010.width >= 360 && (await frame.getAttribute("data-form")) === "aside", "at 1010 the inspector is " + narrowest + " px, chat " + chat1010.width + " px");
+        check(narrowest >= 320 && chat1010.width >= 360 && (await frame.getAttribute("data-form")) === "aside", "at 1010 the inspector is " + narrowest + " px, chat " + chat1010.width + " px");
         await page.setViewportSize(size);
         await page.waitForFunction((width) => Number(document.querySelector("[data-testid=side-resize]").getAttribute("aria-valuenow")) === width, restored);
         return before + " -> " + after + " px; widest " + separator.max + " px, chat " + chat.width + " px; back to " + restored + "; at 1100 " + narrowed.now + " px, chat " + narrowChat.width + " px; at 1000 the page, closed and reopened; at 1010 the inspector at " + narrowest + " px, chat " + chat1010.width + " px";

@@ -165,7 +165,7 @@ test("closed memos have no box and expanded memos clear the next paragraph and p
   }
 });
 
-test("Home branches start at the parent name and end at the counts", async ({ page }) => {
+test("Home branches start past the parent's face edge, and counts and states end on one line", async ({ page }) => {
   for (const width of [390, 768, 1024, 1440]) {
     // Load fresh at each width: a hash-only goto keeps the page laid out for the previous width.
     await page.setViewportSize({ width, height: 900 });
@@ -177,12 +177,12 @@ test("Home branches start at the parent name and end at the counts", async ({ pa
     await settledAnimations(page);
     const edge = await pane.locator(".home-todos small").evaluate(el => el.getBoundingClientRect().right);
     const frame = (await page.locator(".phone-main, .split > .goal-list").first().boundingBox())!;
-    expect.soft(Math.abs(edge - (frame.x + frame.width - 16))).toBeLessThanOrEqual(1);
+    expect.soft(Math.abs(edge - (frame.x + frame.width - (width < 900 ? 16 : 20)))).toBeLessThanOrEqual(1);
     for (const group of await pane.locator(".goal-group:has(.goal-row)").all()) {
-      const name = (await group.locator(".goal-agent-name").boundingBox())!;
-      expect.soft((await group.locator(".goal-row .wrap-line").first().boundingBox())!.x).toBeGreaterThanOrEqual(name.x);
-      const ends = await group.locator("small").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().right));
-      expect.soft(ends.every(x => Math.abs(x - edge) <= 1)).toBe(true);
+      const face = (await group.locator(".goal-agent .mark").boundingBox())!;
+      expect.soft((await group.locator(".goal-row .wrap-line").first().boundingBox())!.x).toBeGreaterThanOrEqual(face.x);
+      const ends = await group.locator(".goal-agent small, .goal-row small").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().right));
+      expect.soft(ends.filter(x => Math.abs(x - edge) > 1)).toEqual([]);
       expect.soft(await group.locator(".goal-row a").evaluateAll(links => links.every(link => {
         const title = link.querySelector("span")!.getBoundingClientRect(), status = link.querySelector("small")!.getBoundingClientRect();
         return status.left - title.right >= 12 && status.top < title.top + 8;
@@ -204,13 +204,11 @@ test("Search aligns all results and highlights only the open search on the rail"
   expect.soft(field.height).toBeLessThanOrEqual(44);
   expect.soft(field.width).toBeLessThanOrEqual(850);
   if (page.viewportSize()!.width >= 600) {
-    const search = page.getByTestId("chat-search"), home = page.getByTestId("nav-home");
+    const search = page.getByTestId("chat-search"), home = page.getByTestId("nav-home"), desk = (await page.getByTestId("nav-desk").boundingBox())!;
     const button = (await search.boundingBox())!;
-    expect.soft((await home.boundingBox())!.y - button.y - button.height).toBeCloseTo(12, 0);
+    expect.soft(button.y - desk.y - desk.height).toBeCloseTo(6, 0);
     await expect.soft(home).toHaveCSS("background-color", "rgba(0, 0, 0, 0)", { timeout: 500 });
-    const badge = (await home.locator("small").boundingBox())!;
-    const tile = (await home.boundingBox())!;
-    expect(badge.x + badge.width).toBeLessThan(tile.x + tile.width);
+    await expect(home.locator("small")).toHaveCount(0);
   }
 });
 

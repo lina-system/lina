@@ -9,7 +9,7 @@ const views = {
     'sidebar-desk': 'desk',
     'goal-thread': 'goal/1',
     'goal-menu': 'goal/1',
-    'goal-solo': 'desk',
+    'goal-solo': 'talk/0',
     feed: 'feed/0',
     'feed-timeline': 'feed',
     'feed-compose': 'compose',

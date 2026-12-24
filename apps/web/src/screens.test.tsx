@@ -362,7 +362,7 @@ describe("agent talk", () => {
       expect(root.querySelectorAll("[data-testid=talk-stopped], .count.is-stopped-count")).toHaveLength(0);
       expect(root.querySelector("[data-testid=talk-name-line]")?.textContent).not.toMatch(/진행 중 \d|중단됨 \d/);
       const name = root.querySelector("[data-testid=talk-name-line] .one-line")?.textContent;
-      expect([root.querySelector("a")?.getAttribute("aria-label"), root.querySelector("[data-testid=talk-wait]")?.getAttribute("aria-hidden")]).toEqual([group ? `${name} 대화` : name, "true"]);
+      expect([root.querySelector("a")?.getAttribute("aria-label"), root.querySelectorAll("[data-testid=talk-running], [data-testid=talk-wait]").length]).toEqual([group ? `${name} 대화` : name, 1]);
       return name;
     };
     const w = await open("#/talk", { wide: true });
