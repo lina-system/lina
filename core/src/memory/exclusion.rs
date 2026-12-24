@@ -1,7 +1,7 @@
 //! What the person asked LINA not to keep from now on (lina#2323).
 //!
 //! An exclusion stores the scope alone and binds every agent until the person releases it. The store withholds what the
-//! open turn states of it and erases that when the turn ends (`0381_memory_exclusions.sql`). This module decides whether
+//! open turn states of it and erases that when the turn ends (`0387_memory_exclusions.sql`). This module decides whether
 //! the person's message asks for an exclusion or its release, and never touches what was kept before.
 
 use std::path::PathBuf;
