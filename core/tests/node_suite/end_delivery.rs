@@ -454,7 +454,7 @@ async fn a_node_frozen_past_its_lease_hands_in_the_work_with_its_files() {
         ("frozen_failed", false, 3, true),
         ("frozen_code", true, 0, true),
     ] {
-        let h = Harness::new(name).await;
+        let h = Harness::with_args(name, &["--lease", LEASE]).await;
         let (_, token) = h.join("worker").await;
         let kind = if code {
             TaskKind::Code {
