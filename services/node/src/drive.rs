@@ -23,6 +23,7 @@ use lina_core::goals::contract::node_tools::{
 };
 use lina_core::goals::contract::recovery::{Cause as Failure, classify};
 use lina_core::goals::contract::run_result::{Outcome, RunResult};
+use lina_core::large_files::Threshold;
 use lina_core::permissions::redact::Exact;
 use regex::{Captures, Regex};
 use rustix::process::{self, Pid, Signal};
@@ -35,6 +36,7 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 use uuid::Uuid;
 
 use crate::answers::{self, Answers};
+use crate::browser;
 use crate::build_cache::{BuildCacheConfig, PreparedBuildCache};
 use crate::fetch::FetchServer;
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
@@ -44,7 +46,7 @@ use crate::outbound::{self, AUDIT_LOG_FILE, OutboundGate};
 use crate::owner::{Ledger, LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
 use crate::preview;
 use crate::protocol::{
-    CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Release, Report,
+    Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Release, Report,
 };
 use crate::reclaim::{ResourcePhase, capture_process_identity};
 use crate::secrets::{self, Search};
@@ -142,6 +144,22 @@ pub fn held_command(
         .collect::<io::Result<Vec<_>>>()?;
     writable.extend(allowed.map(allowed_target).transpose()?);
     confinement_command(binary, &writable, outbound_ports)
+}
+
+/// What an external agent keeps of the node's own environment: where programs are, the language and the time zone. The
+/// node adds what it hands the run after this. Any other variable of the machine user may be a credential or lead to
+/// one (`SSH_AUTH_SOCK`, `GH_TOKEN`), so it stays out unless it is named here (lina#2037).
+const AGENT_ENV: [&str; 5] = ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ"];
+
+/// Starts the environment of an external agent, run or check, from [`AGENT_ENV`] and its private `home`. It drops every
+/// variable set on `command` before it.
+pub fn agent_env(command: &mut Command, home: &Path) {
+    command.env_clear().env("HOME", home);
+    command.envs(
+        AGENT_ENV
+            .iter()
+            .filter_map(|name| Some((name, env::var_os(name)?))),
+    );
 }
 
 /// The path the person allowed (lina#403), held as it stands: the node makes nothing for it, and a path that is not
@@ -592,31 +610,47 @@ where
     }
 }
 
-async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path) -> bool {
-    let Some(large) = retry_note(
-        &folder.log,
-        name,
-        || core.upload_large(held, name, path),
-        |e| matches!(e, LargeError::Core(c) if c.away()),
-    )
-    .await
-    else {
-        return false;
-    };
-    if matches!(large, Large::Stored) {
-        return true;
+async fn hand_in(
+    core: &Core,
+    held: Held,
+    name: &str,
+    path: &Path,
+    threshold: Threshold,
+) -> Result<(), LargeError> {
+    if let Large::ByCore = core.upload_large(held, name, path, threshold).await? {
+        let bytes = tokio::fs::read(path).await?;
+        core.upload(held, name, bytes).await?;
     }
-    let Ok(bytes) = tokio::fs::read(path)
-        .await
-        .inspect_err(|e| note(&folder.log, format_args!("could not upload {name}: {e}")))
-    else {
-        return false;
-    };
+    Ok(())
+}
+
+async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path) -> bool {
     retry_note(
         &folder.log,
         name,
-        || core.upload(held, name, bytes.clone()),
-        CallError::away,
+        || async {
+            let threshold = core.threshold().await?;
+            let refusal = match hand_in(core, held, name, path, threshold).await {
+                Err(LargeError::Core(e)) if e.refused_size() => e,
+                done => return done,
+            };
+            // The core can have restarted with another threshold since the read.
+            let now = core.threshold().await?;
+            if now == threshold {
+                return Err(refusal.into());
+            }
+            hand_in(core, held, name, path, now).await
+        },
+        // A 4xx that arrives is final. A store that refuses before it reads the whole body can break the connection first,
+        // which loses its answer: that is reported as `Unreachable`, like a dropped transfer, and tried again.
+        // A local read that fails during the send is also reported as `Unreachable`. The next try hashes the file first,
+        // so a file that stays unreadable ends there as `Read`.
+        |e| match e {
+            LargeError::Core(error) => error.away(),
+            LargeError::Unreachable(_) => true,
+            LargeError::Status(status) => status.is_server_error(),
+            LargeError::Read(_) => false,
+        },
     )
     .await
     .is_some()
@@ -830,6 +864,7 @@ struct RunDirs<'a> {
     container: Option<&'a ContainerConfig>,
     mac_account: Option<&'a MacAccountConfig>,
     build_cache: Option<&'a BuildCacheConfig>,
+    browser: Option<&'a mut browser::Host>,
 }
 
 impl RunDirs<'_> {
@@ -999,7 +1034,14 @@ async fn observed(
     let tool_version = match given.pinned.as_ref() {
         Some(pin) => pin.tool_version.clone(),
         None if tool.name != ENGINE && mounted => {
-            crate::upkeep::version(tool.name, program, None).await.ok()
+            // What the check unpacks into the run's home is used again by the run.
+            let home = (tool.kind == Kind::Agent).then(|| match image {
+                Some(_) => slot_home(temp),
+                None => agent_home(temp),
+            });
+            crate::upkeep::version(tool, program, home.as_deref())
+                .await
+                .ok()
         }
         None => None,
     };
@@ -1088,6 +1130,16 @@ impl Routed {
             None => args,
         }
     }
+}
+
+/// The private home of an external agent on the machine itself, in the run's own temp folder.
+fn agent_home(run_tmp: &Path) -> PathBuf {
+    run_tmp.join("home")
+}
+
+/// The home of a run in a container slot, beside its temp folder.
+fn slot_home(run_tmp: &Path) -> PathBuf {
+    run_tmp.with_file_name("home")
 }
 
 /// Writes the tool's home files into its private `home` (lina#1826), with the run's relay and model put in, so it reads
@@ -1213,7 +1265,7 @@ async fn start(
         let task_work = slot::absolute_mount_path(&folder.work);
         let run_tmp = slot::absolute_mount_path(&run_temp.tmp);
         let allowed_real = allowed.map(allowed_target).transpose()?;
-        let run_home = slot::absolute_mount_path(&run_temp.root).join("home");
+        let run_home = slot_home(&run_tmp);
         fs::create_dir_all(&run_home)?;
         seed_home(&run_home, tool, routed.as_ref())?;
         let (cmd_bin, bin_mount) = slot::container_binary(&binary);
@@ -1456,6 +1508,11 @@ async fn start(
             outbound_port: Some(outbound_port),
         };
         let mut command = mac_slot.start_command(&spec);
+        if tool.kind == Kind::Agent {
+            // The launcher may hand its own environment on: `sudo` keeps SSH_AUTH_SOCK.
+            // The run's secrets are handed as it is spawned.
+            agent_env(&mut command, &run_home);
+        }
         command.process_group(0).stdin(stdin);
         (command, None, Some(mac_slot))
     } else {
@@ -1478,6 +1535,12 @@ async fn start(
             allowed,
             &[outbound_port, dirs.ledger.port()],
         )?;
+        if tool.kind == Kind::Agent {
+            let home = agent_home(&run_temp.tmp);
+            fs::create_dir_all(&home)?;
+            seed_home(&home, tool, routed.as_ref())?;
+            agent_env(&mut command, &home);
+        }
         let oci_shims = run_temp.install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())?;
         let base_path = if oci_shims {
             let mut paths = vec![run_temp.bin.clone()];
@@ -1513,11 +1576,6 @@ async fn start(
         command.envs(preview::variables(port, given.run));
         command.envs(dirs.outbound.host_env());
         command.envs(Routed::env(routed.as_ref()));
-        if !tool.home_files.is_empty() {
-            let home = run_temp.tmp.join("home");
-            seed_home(&home, tool, routed.as_ref())?;
-            command.env("HOME", home);
-        }
         (command, None, None)
     };
     let writer_log = folder.log.try_clone()?;
@@ -1789,6 +1847,7 @@ pub struct Ties<'a> {
     pub container: Option<&'a ContainerConfig>,
     pub mac_account: Option<&'a MacAccountConfig>,
     pub build_cache: Option<&'a BuildCacheConfig>,
+    pub browser_host: Option<&'a Path>,
 }
 
 pub async fn drive(
@@ -2056,6 +2115,41 @@ pub async fn drive(
         )
         .await;
     }
+    let mut browser = None;
+    if let Some(lease) = &given.browser {
+        let starting = async {
+            let program = ties
+                .browser_host
+                .ok_or_else(|| io::Error::other("this node has no browser host"))?;
+            let files = run_temp.tmp.join("browser");
+            browser::Host::start(program, &node_root, lease, &files, outbound_gate.host_env()).await
+        };
+        let started = tokio::select! {
+            biased;
+            _ = &mut *stop => {
+                mark_phase(ResourcePhase::Reclaiming);
+                return None;
+            }
+            started = starting => started,
+        };
+        match started {
+            Ok(host) => browser = Some(host),
+            Err(error) => {
+                let line = format!("could not start the run's browser: {error}");
+                note(&folder.log, &line);
+                mark_phase(ResourcePhase::Reclaiming);
+                return prepare(
+                    stop,
+                    false,
+                    Report {
+                        line: Some(line),
+                        ..failed(Cause::Exit)
+                    },
+                )
+                .await;
+            }
+        }
+    }
     // The port is given back when this drive returns, after the tool's group is gone and the report is made.
     let brief = given
         .worker
@@ -2117,6 +2211,7 @@ pub async fn drive(
                 container,
                 mac_account,
                 build_cache,
+                browser: browser.as_mut(),
             },
             &mut given,
             tool,
@@ -2174,6 +2269,9 @@ pub async fn drive(
             None => watching.await,
         }
     };
+    if let Some(host) = browser {
+        host.close(browser::SAVE_LIMIT).await;
+    }
     mark_phase(ResourcePhase::Reclaiming);
     let (mut report, updates) = watched?;
     let mut files = Vec::new();
@@ -2326,6 +2424,11 @@ fn mac_account_env(
 #[cfg(test)]
 #[rustfmt::skip]
 mod tests {
+    use axum::body::Body;
+    use axum::extract::State;
+    use axum::http::{Method, StatusCode, Uri};
+    use axum::response::{IntoResponse as _, Response};
+    use axum::{Json, Router};
     use uuid::Uuid;
 
     use super::*;
@@ -2405,6 +2508,131 @@ esac
         assert!(!root.join("created").exists());
     }
 
+    const MIB: u64 = 1024 * 1024;
+    const READ: &str = "GET large-files";
+    const WHOLE: &str = "PUT artifacts";
+    const STORED: &str = "POST large-artifacts";
+
+    fn threshold(bytes: u64) -> Response {
+        Json(json!({"pointer_threshold": bytes})).into_response()
+    }
+
+    /// Hands in a file of `size` bytes to a core that gives `answers` in order: whether it was taken, and what the
+    /// core was asked.
+    async fn handed_in(size: u64, answers: Vec<Response>) -> (bool, Vec<String>) {
+        type Script = Arc<Mutex<(Vec<Response>, Vec<String>)>>;
+        let temp = TempDir::new("threshold");
+        let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        let held = Held {
+            run: Uuid::new_v4(),
+            claim: Uuid::new_v4(),
+        };
+        let path = temp.path().join("film.bin");
+        File::create(&path).unwrap().set_len(size).unwrap();
+        let script = Script::new(Mutex::new((answers, Vec::new())));
+        let router = Router::new()
+            .fallback(async |State(script): State<Script>, method: Method, uri: Uri, body: Body| {
+                // Read to its end, so the sender never sees a reset instead of the answer.
+                axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                let mut script = script.lock().unwrap();
+                let kind = uri.path().split('/').find(|p| {
+                    matches!(*p, "large-files" | "artifacts" | "large-artifacts")
+                });
+                script.1.push(format!("{method} {}", kind.unwrap()));
+                script.0.remove(0)
+            })
+            .with_state(Arc::clone(&script));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let core = Core::new(&address, "test".into()).unwrap();
+        let sent = send(&core, held, &folder, "film.bin", &path);
+        let taken = time::timeout(Duration::from_secs(60), sent).await.unwrap();
+        server.abort();
+        let asked = script.lock().unwrap().1.clone();
+        (taken, asked)
+    }
+
+    #[tokio::test]
+    async fn each_try_to_hand_in_a_file_reads_the_cores_threshold_again() {
+        for (size, answers, asked) in [
+            // A core from before the setting has no such route and splits at 8 MiB.
+            (
+                8 * MIB,
+                vec![StatusCode::NOT_FOUND.into_response(), StatusCode::NO_CONTENT.into_response()],
+                vec![READ, WHOLE],
+            ),
+            (
+                8 * MIB + 1,
+                vec![StatusCode::NOT_FOUND.into_response(), StatusCode::NO_CONTENT.into_response()],
+                vec![READ, STORED],
+            ),
+            // The core went away before it took the file, and came back with a lower setting.
+            (
+                2 * MIB,
+                vec![
+                    threshold(2 * MIB),
+                    StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    threshold(MIB),
+                    StatusCode::NO_CONTENT.into_response(),
+                ],
+                vec![READ, WHOLE, READ, STORED],
+            ),
+        ] {
+            let (taken, seen) = handed_in(size, answers).await;
+            assert!(taken, "{size}");
+            assert_eq!(seen, asked, "{size}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_refused_after_the_threshold_was_lowered_goes_to_the_store() {
+        let answers = vec![
+            threshold(2 * MIB),
+            StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            threshold(MIB),
+            StatusCode::NO_CONTENT.into_response(),
+        ];
+        let (taken, asked) = handed_in(2 * MIB, answers).await;
+        assert_eq!(asked, [READ, WHOLE, READ, STORED]);
+        assert!(taken);
+    }
+
+    #[tokio::test]
+    async fn a_file_refused_after_the_threshold_was_raised_goes_to_the_core() {
+        let answers = vec![
+            threshold(MIB),
+            StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+            threshold(2 * MIB),
+            StatusCode::NO_CONTENT.into_response(),
+        ];
+        let (taken, asked) = handed_in(2 * MIB, answers).await;
+        assert_eq!(asked, [READ, STORED, READ, WHOLE]);
+        assert!(taken);
+    }
+
+    #[tokio::test]
+    async fn a_file_refused_at_the_same_threshold_or_twice_stays_refused() {
+        let unchanged = vec![
+            threshold(2 * MIB),
+            StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            threshold(2 * MIB),
+        ];
+        let (taken, asked) = handed_in(2 * MIB, unchanged).await;
+        assert_eq!(asked, [READ, WHOLE, READ]);
+        assert!(!taken);
+
+        let twice = vec![
+            threshold(2 * MIB),
+            StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            threshold(MIB),
+            StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+        ];
+        let (taken, asked) = handed_in(2 * MIB, twice).await;
+        assert_eq!(asked, [READ, WHOLE, READ, STORED]);
+        assert!(!taken);
+    }
+
     // lina#1827: a first start records the tool's version line; a resume reports the recorded one, unknown included.
     #[tokio::test]
     async fn a_resume_reports_the_tool_version_its_first_start_recorded() {
@@ -2430,6 +2658,44 @@ esac
         });
         let resumed = observed(&given, &folder, tool, program, root, None).await.unwrap();
         assert_eq!(resumed.tool_version, None);
+    }
+
+    // lina#2037: an agent unpacks itself into its home, so its version check uses the home its run gets.
+    #[tokio::test]
+    async fn an_agents_version_check_uses_the_home_of_its_run() {
+        let temp = TempDir::new("agent_check_home");
+        let root = temp.path();
+        script(root, "oci", "#!/bin/sh\necho sha256:retained\n");
+        script(root, "agent", "#!/bin/sh\necho \"$HOME\"\n");
+        let mut cfg = ContainerConfig {
+            image: "stable".into(),
+            runtime: Some(root.join("oci")),
+            memory_mib: 1024,
+            cpus: 1.0,
+        };
+        let tool = lina_core::goals::contract::node_tools::TOOLS
+            .iter()
+            .find(|t| t.kind == Kind::Agent)
+            .unwrap();
+        let task = Uuid::new_v4();
+        let mut given: Given = serde_json::from_value(
+            json!({"run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":task,"goal":Uuid::new_v4()}),
+        )
+        .unwrap();
+        given.setup = Some(lina_core::goals::contract::runtime::setup(Some(tool.name), None, None, None, None));
+        let folder = Folder::open(root, task).unwrap();
+        let owner = Owner::for_run(given.run, given.goal, Duration::from_secs(90)).unwrap();
+        let (run, program) = (root.join("run"), root.join("agent"));
+        let tmp = run.join("tmp");
+        for (container, home) in [
+            (None, tmp.join("home")),
+            (Some((&mut cfg, root, &owner)), run.join("home")),
+        ] {
+            let seen = observed(&given, &folder, tool, &program, &tmp, container).await.unwrap();
+            assert_eq!(seen.tool_version.as_deref(), home.to_str());
+            let mode = std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&home).unwrap().permissions());
+            assert_eq!(mode & 0o777, 0o700, "{home:?}");
+        }
     }
 
     #[tokio::test]

@@ -134,7 +134,8 @@ run_lines! {
     failed_step => "A step failed.",
     finished_step => "Finished a step.",
     limit => "Waiting for the usage limit to reset.",
-    browser_profile => "Waiting for another run to finish with the same browser profile.",
+    browser_profile => "Waiting for its browser profile to be free.",
+    browser_gone => "The machine that kept its browser profile was removed. Plan the task again with a new profile.",
     browser_screen => "Waiting for the screen of its machine to be free.",
     pressure => "Requeued because the machine was under pressure.",
     drain => "Requeued because the machine is draining.",
@@ -381,10 +382,14 @@ macro_rules! open_commands {
 }
 
 /// The one line of run `r` of task `t`. Silence alone never reads as a stall: only the core's standing mark does.
+/// `read.rs` fills in `REMOVED_NODES`.
 pub(super) const RUN_LINE: &str = concat!("CASE
     WHEN r.state = 'queued' AND r.requeue_reason = 'pressure' THEN '", run_line!(pressure), "'
     WHEN r.state = 'queued' AND r.requeue_reason = 'drain' THEN '", run_line!(drain), "'
     WHEN r.state = 'queued' AND r.limit_until > now() THEN '", run_line!(limit), "'
+    WHEN r.state = 'queued' AND EXISTS (SELECT FROM goals.tasks bt JOIN goals.browser_profiles p
+        ON p.profile_id = (bt.needs #>> '{browser,profile}')::uuid JOIN REMOVED_NODES n USING (node_id)
+        WHERE bt.task_id = r.task_id) THEN '", run_line!(browser_gone), "'
     WHEN r.state = 'queued' AND EXISTS (SELECT FROM goals.browser_profiles p JOIN goals.tasks bt
         ON p.profile_id = (bt.needs #>> '{browser,profile}')::uuid
         WHERE bt.task_id = r.task_id AND p.run_id IS NOT NULL) THEN '", run_line!(browser_profile), "'

@@ -116,6 +116,7 @@ fn site<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TaskProfile {
     #[serde(flatten)]
     account: Account,
@@ -480,7 +481,7 @@ async fn change(
     let gstate = &goal.state;
     ensure!(
         gstate == "open",
-        format!("the goal is {gstate}: resume it with goal_set first")
+        format!("the goal is {gstate}: ask to resume it with goal_set first")
     );
     let mut dropped = Vec::new();
     for r in &args.drop {
@@ -1634,6 +1635,18 @@ mod tests {
         )]))
         .unwrap();
         assert_eq!(tasks(&add).unwrap()[0].proof.len(), 1);
+    }
+
+    #[test]
+    fn a_misspelled_field_of_a_browser_profile_is_refused_and_not_ignored() {
+        let account = json!({"site": "https://shop.example", "item": "shop login"});
+        let with = |field: &str| {
+            let mut profile = account.clone();
+            profile[field] = json!(true);
+            serde_json::from_value::<TaskProfile>(profile).map(|p| p.headed)
+        };
+        assert!(with("headed").unwrap());
+        assert!(with("headless").is_err());
     }
 
     #[test]

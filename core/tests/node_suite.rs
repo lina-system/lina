@@ -22,6 +22,9 @@ mod support;
 mod activity;
 #[path = "node_suite/acts.rs"]
 mod acts;
+#[cfg(target_os = "linux")]
+#[path = "node_suite/browser.rs"]
+mod browser;
 #[path = "node_suite/built_in_store.rs"]
 mod built_in_store;
 #[path = "node_suite/button.rs"]
@@ -75,6 +78,8 @@ mod skills;
 mod staging;
 #[path = "node_suite/state.rs"]
 mod state;
+#[path = "node_suite/threshold.rs"]
+mod threshold;
 #[path = "node_suite/upkeep.rs"]
 mod upkeep;
 #[path = "node_suite/usage.rs"]

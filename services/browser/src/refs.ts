@@ -20,10 +20,16 @@ const NAMED = /^\s*- ([a-z]+)(?: "((?:[^"\\]|\\.)*)")?/;
 const unescape = (name: string) => name.replace(/\\(.)/g, "$1");
 
 export class Refs {
+  /** Starts every ref of a signed-in run, so a ref of an earlier assignment of the profile names nothing here. */
+  readonly #prefix: string;
   #next = 1;
   readonly #byRaw = new Map<string, string>();
   readonly #minted = new Map<string, MintedRef>();
   readonly #generations = new Map<string, number>();
+
+  constructor(prefix = "") {
+    this.#prefix = prefix;
+  }
 
   generation(tab: string): number {
     return this.#generations.get(tab) ?? 0;
@@ -54,7 +60,7 @@ export class Refs {
       const key = `${tab}|${generation}|${raw}`;
       let ref = this.#byRaw.get(key);
       if (ref === undefined) {
-        ref = `e${this.#next++}`;
+        ref = `${this.#prefix}e${this.#next++}`;
         this.#byRaw.set(key, ref);
       }
       const m = NAMED.exec(line);

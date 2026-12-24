@@ -999,3 +999,50 @@ fn a_part_s_own_progress_is_a_start_row_of_that_part_and_nothing_after_its_end()
         ]
     );
 }
+
+#[test]
+fn a_signed_in_browser_shows_the_page_it_is_on_and_each_page_it_visited() {
+    let (mut r, base) = (reducer(), Instant::now());
+    r.page("https://shop.example/orders", at(base, 0));
+    let first = rows(&r.take(at(base, 0), 100));
+    r.page("https://shop.example/account", at(base, 1_000));
+    let second = rows(&r.take(at(base, 1_000), 100));
+    r.close(Ended::default(), at(base, 2_000));
+    let last = rows(&r.take(at(base, 2_000), 100));
+
+    let said = |rows: &[Value]| -> Vec<Value> {
+        rows.iter()
+            .map(|row| {
+                let data = &row["data"];
+                json!([row["kind"], data["phase"], data["intent"], data["address"]])
+            })
+            .collect()
+    };
+    let account = "https://shop.example/account";
+    assert_eq!(
+        said(&first),
+        [
+            json!(["step", "start", "https://shop.example/orders", null]),
+            json!(["source", null, null, "https://shop.example/orders"]),
+        ]
+    );
+    // The open step names the page the browser is on now, so the one before it ends first.
+    assert_eq!(
+        said(&second),
+        [
+            json!(["step", "end", null, null]),
+            json!(["step", "start", account, null]),
+            json!(["source", null, null, account]),
+        ]
+    );
+    assert_eq!(first[0]["data"]["id"], second[0]["data"]["id"]);
+    assert_eq!(second[1]["data"]["id"], last[0]["data"]["id"]);
+    assert_eq!(last[0]["data"]["phase"], "end");
+
+    // A value of the vault in an address stays out of both rows.
+    let mut r = reducer();
+    r.page(&format!("https://shop.example/{SECRET_A}"), at(base, 0));
+    let lines = r.take(at(base, 0), 100);
+    assert_eq!(kinds(&lines), ["step", "source"]);
+    assert!(!wire(&lines).contains(SECRET_A), "{}", wire(&lines));
+}

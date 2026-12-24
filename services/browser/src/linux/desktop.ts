@@ -204,10 +204,7 @@ class LinuxDesktop implements DesktopBackend {
 
   static async start(appsDir: string, runDir: string, apps: string[]): Promise<LinuxDesktop> {
     const executables = await Promise.all(apps.map((app) => appPath(appsDir, app)));
-    const folder = await fs.mkdtemp(path.join(os.tmpdir(), "lina-desktop-"));
-    await fs.chmod(folder, 0o700);
-    const xauthority = path.join(folder, "Xauthority");
-    await fs.writeFile(xauthority, authority(randomBytes(16)), { mode: 0o600 });
+    const { folder, xauthority } = await displayFolder();
     const home = path.join(folder, "home");
     await fs.mkdir(home, { mode: 0o700 });
 
@@ -512,6 +509,36 @@ async function appPath(appsDir: string, name: string): Promise<{ name: string; f
     throw new Error(`desktop app ${JSON.stringify(name)} is not an executable in the apps folder`);
   }
   return { name, file };
+}
+
+/** A private folder that holds the authority file of one display. */
+async function displayFolder(): Promise<{ folder: string; xauthority: string }> {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), "lina-desktop-"));
+  await fs.chmod(folder, 0o700);
+  const xauthority = path.join(folder, "Xauthority");
+  await fs.writeFile(xauthority, authority(randomBytes(16)), { mode: 0o600 });
+  return { folder, xauthority };
+}
+
+/** A display with nothing on it yet. A window put there is on no person's screen, so it cannot take the keyboard focus
+ * or come in front of their windows. */
+export async function startDisplay(): Promise<{ env: { DISPLAY: string; XAUTHORITY: string }; close(): Promise<void> }> {
+  const { folder, xauthority } = await displayFolder();
+  const removed = () => fs.rm(folder, { recursive: true, force: true });
+  try {
+    const { display, child } = await startXvfb({ PATH: process.env.PATH, XAUTHORITY: xauthority });
+    return {
+      env: { DISPLAY: display, XAUTHORITY: xauthority },
+      close: async () => {
+        signalGroup(child.pgid, "SIGTERM");
+        await child.exited;
+        await removed();
+      },
+    };
+  } catch (error) {
+    await removed();
+    throw error;
+  }
 }
 
 async function startXvfb(env: NodeJS.ProcessEnv): Promise<{ display: string; child: Child }> {

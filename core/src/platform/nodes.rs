@@ -1111,6 +1111,13 @@ pub(crate) const ACTIVE_OFFERS: &str = "(SELECT node_id, facts, tools, os_only
 /// Registry projection for claiming or taking over a run for a specific node id (including unjoined test nodes).
 pub(crate) const REGISTRY_FACTS: &str = "(SELECT node_id, facts, os_only FROM public.nodes)";
 
+/// Registry projection for placing a signed-in browser profile: the joined nodes that have a browser host.
+pub(crate) const BROWSER_HOSTS: &str = "(SELECT node_id, name, seen_at FROM public.nodes
+    WHERE removed_at IS NULL AND token_sha256 IS NOT NULL AND (facts->>'browser')::boolean)";
+
+/// Registry projection for telling what went with a removed node.
+pub(crate) const REMOVED: &str = "(SELECT node_id FROM public.nodes WHERE removed_at IS NOT NULL)";
+
 /// Registry projection for naming any node, including removed ones.
 pub(crate) const NODE_NAMES: &str = "(SELECT node_id, name FROM public.nodes)";
 

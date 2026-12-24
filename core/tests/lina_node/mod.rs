@@ -452,18 +452,19 @@ impl Runner {
     /// A node whose owner enabled the external `agents` (lina#1824).
     pub fn start_with_agents(
         folder: &Path,
-        core: &Core,
+        base: &str,
         token: &str,
         bin: &Path,
         flags: &[&str],
         agents: &[&str],
+        env_vars: &[(&str, &str)],
     ) -> Self {
         Self::start_with(
             folder,
-            &serde_json::json!({"core": base(core), "token": token, "room": 2, "agents": agents}),
+            &serde_json::json!({"core": base, "token": token, "room": 2, "agents": agents}),
             bin,
             flags,
-            &[],
+            env_vars,
         )
     }
     pub fn start_unconfined(folder: &Path, core: &Core, token: &str, bin: &Path) -> Self {
@@ -492,9 +493,14 @@ impl Runner {
             env_vars,
         )
     }
-    /// Returns once the node has written a line that contains `text`.
-    pub async fn logged(&mut self, text: &str) {
-        while !self.log.recv().await.unwrap().contains(text) {}
+    /// The next line of the node that contains `text`, once it is written.
+    pub async fn logged(&mut self, text: &str) -> String {
+        loop {
+            let line = self.log.recv().await.unwrap();
+            if line.contains(text) {
+                return line;
+            }
+        }
     }
     pub fn wait(&mut self) -> std::process::ExitStatus {
         self.child.wait().unwrap()

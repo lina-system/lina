@@ -10,8 +10,9 @@ use base64::engine::general_purpose::STANDARD;
 use futures_util::stream;
 use lina_core::artifacts;
 use lina_core::goals::contract::activity::Line;
+use lina_core::goals::contract::browser::Closing;
 use lina_core::goals::contract::check::{Request, Submission};
-use lina_core::large_files::{POINTER_LIMIT, Sha256, transfer_address};
+use lina_core::large_files::{Sha256, Threshold, transfer_address};
 use lina_core::nodes::{Facts, Failure};
 use reqwest::header::CONTENT_LENGTH;
 use reqwest::{Body, Method, RequestBuilder, Response, StatusCode, Url};
@@ -65,6 +66,9 @@ pub struct Answer {
     pub notes: Vec<Noted>,
     #[serde(default)]
     pub probe: Option<Probe>,
+    /// Profile generations whose run is over, asked again on every poll until this node says each is closed.
+    #[serde(default)]
+    pub close_profiles: Vec<Closing>,
 }
 
 /// A harmless, deterministic check the owner asked of this node; the core gives each one exactly once.
@@ -116,6 +120,8 @@ pub struct Given {
     #[serde(default)]
     pub activity_usage: BTreeMap<String, u64>,
     pub engine: Option<lina_core::goals::contract::worker::Engine>,
+    /// The signed-in browser profile this claim holds (lina#168).
+    pub browser: Option<lina_core::goals::contract::browser::Lease>,
     pub run: Uuid,
     pub claim: Uuid,
     #[serde(default)]
@@ -282,6 +288,14 @@ impl CallError {
             Self::Address(_) => false,
         }
     }
+
+    /// How the core refuses a file sent to the wrong side of its threshold: 413 `large_file` or 422 `small_file`.
+    pub fn refused_size(&self) -> bool {
+        matches!(
+            self,
+            Self::Status(StatusCode::PAYLOAD_TOO_LARGE | StatusCode::UNPROCESSABLE_ENTITY)
+        )
+    }
 }
 
 pub enum Large {
@@ -389,14 +403,19 @@ impl Core {
         held: Held,
         host: &str,
         size: Option<u64>,
+        page: bool,
         timeout: Duration,
     ) -> Result<SendAnswer, CallError> {
+        let mut asked = json!({"host": host, "size": size});
+        if page {
+            asked["page"] = json!(true);
+        }
         let url = Url::parse(&format!("{}/runs/{}/sends", self.base, held.run))?;
         let resp = self
             .req(Method::POST, url)
             .timeout(timeout)
             .header("x-lina-claim", held.claim.to_string())
-            .json(&json!({"host": host, "size": size}))
+            .json(&asked)
             .send()
             .await?;
         let status = resp.status();
@@ -465,7 +484,12 @@ impl Core {
             Option<&lina_core::goals::contract::sizing::capacity::Live>,
         ),
         (tools, failing): (&[&str], &[Failing]),
-        (claims, reclaims, exited): (&[Held], &[crate::reclaim::CleanupReport], &[Exited]),
+        (claims, reclaims, exited, closed_profiles): (
+            &[Held],
+            &[crate::reclaim::CleanupReport],
+            &[Exited],
+            &[Closing],
+        ),
     ) -> Result<Answer, CallError> {
         let (free_gpus, live) = capacity;
         let mut body = json!({
@@ -476,6 +500,9 @@ impl Core {
         });
         if !reclaims.is_empty() {
             body["reclaims"] = json!(reclaims);
+        }
+        if !closed_profiles.is_empty() {
+            body["closed_profiles"] = json!(closed_profiles);
         }
         if let Some(live) = live {
             body["live"] = json!(live);
@@ -814,13 +841,23 @@ impl Core {
         }
     }
 
+    /// Read before each upload, since the core can come back with another setting while a run works.
+    pub async fn threshold(&self) -> Result<Threshold, CallError> {
+        let url = Url::parse(&format!("{}/large-files", self.base))?;
+        match check_status(self.req(Method::GET, url), false).await {
+            Err(CallError::Status(StatusCode::NOT_FOUND)) => Ok(Threshold::DEFAULT),
+            answer => Ok(answer?.json().await?),
+        }
+    }
+
     pub async fn upload_large(
         &self,
         held: Held,
         name: &str,
         path: &Path,
+        threshold: Threshold,
     ) -> Result<Large, LargeError> {
-        if tokio::fs::metadata(path).await?.len() <= POINTER_LIMIT {
+        if tokio::fs::metadata(path).await?.len() <= threshold.bytes() {
             return Ok(Large::ByCore);
         }
         let (sha256, size) = hash_file(path).await?;

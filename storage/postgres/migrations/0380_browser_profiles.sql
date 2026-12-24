@@ -12,7 +12,7 @@ CREATE TABLE goals.browser_profiles (
     -- For people to read. Nothing finds a profile by it.
     name text NOT NULL CHECK (btrim(name) <> ''),
     -- The origin the account signs in to, as `https://host` or `https://host:port`.
-    site text NOT NULL CHECK (site ~ '^https?://[^/?#@]+$'),
+    site text NOT NULL CHECK (site ~ '^https://[^/?#@]+$'),
     -- The title of the account's vault item.
     item text NOT NULL CHECK (btrim(item) <> ''),
     node_id uuid NOT NULL REFERENCES public.nodes (node_id),
