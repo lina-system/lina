@@ -387,12 +387,11 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
   // A redraw can change the sizes around the thread. The word of that comes with a later frame, on a busy machine seconds
   // later, so a window that stood at its end is put there at once. With the same sizes it is left alone: the owner may
   // have begun to scroll up, in steps too small to count as leaving the end. What grows below the thread, such as a goal's
-  // report cards, does not count either: the latest answer stays in view (lina#2043). The room kept for the controls does,
-  // and on a phone everything in the window does, as for the observer of sizes there.
+  // report cards, does not count either: the latest answer stays in view (lina#2043). The room kept for the controls does.
   useLayoutEffect(() => {
     if (!list.current || !seen.current.lines.length || !atEnd.current) return;
     const scroller = scrollerOf(list.current), was = sized.current;
-    if (was && was.thread === list.current.offsetHeight && was.view === scroller.clientHeight && lastPad.current === padOf() && (scroller === list.current.parentElement || was.height === scroller.scrollHeight)) return;
+    if (was && was.thread === list.current.offsetHeight && was.view === scroller.clientHeight && lastPad.current === padOf()) return;
     if (scroller.scrollTop < lastTop.current) moved(scroller);
     if (atEnd.current && !springing.current) pin(scroller);
   });
