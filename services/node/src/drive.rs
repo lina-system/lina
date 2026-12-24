@@ -621,7 +621,7 @@ fn leak(handed: &Handed, file: &str) -> Leak {
 /// The work folder of an ended run, opened. A tool can leave a link in its place, which could lead to files of another
 /// task, so anything but a folder gives `None` and a line in the log.
 fn own_work(folder: &Folder) -> Option<Dir> {
-    match Dir::open(&folder.root, "").and_then(|root| root.folder("work")) {
+    match folder.task().folder("work") {
         Ok(Some(work)) => return Some(work),
         Ok(None) => note(
             &folder.log,
