@@ -322,6 +322,20 @@ async fn turning_world_off_during_a_reply_takes_its_state_out_before_the_next_re
     }
 }
 
+/// All that a client which connects now reads of the talk, with every notice and event written so far.
+async fn read_anew(own: &Client, services: &TestServices, turn: &Turn) -> String {
+    let history = talk::test_history_json(services, &turn.agent)
+        .await
+        .unwrap()
+        .expect("the agent has a talk");
+    let told = "SELECT coalesce(string_agg(said, ' '), '') FROM (
+            SELECT o::text AS said FROM public.outgoing AS o
+            UNION ALL SELECT p::text FROM public.pushes AS p
+            UNION ALL SELECT e::text FROM public.events AS e) AS all_said";
+    let told: String = own.query_one(told, &[]).await.unwrap().get(0);
+    format!("{history} {told}")
+}
+
 /// What an agent does behind words that wait for the `bond_reply` check stands as with World off, and is done once. The
 /// words themselves reach nobody (lina#181, lina#1953).
 #[tokio::test(flavor = "multi_thread")]
@@ -390,6 +404,8 @@ async fn work_behind_unchecked_words_stands_and_is_done_once_and_the_words_reach
             match case {
                 "pointed-at" => {
                     let here = meeting.arrived().await;
+                    let read = read_anew(&own, &services, &turn).await;
+                    assert!(!read.contains(RUDE), "{case}, while it runs: {read}");
                     talk::test_steer(&services, &turn, "This one.", Uuid::new_v4());
                     // The model starts over without World state and reaches the same step again.
                     let again = meeting.arrived().await;
@@ -403,6 +419,8 @@ async fn work_behind_unchecked_words_stands_and_is_done_once_and_the_words_reach
                 }
                 "stopped" => {
                     let _here = meeting.arrived().await;
+                    let read = read_anew(&own, &services, &turn).await;
+                    assert!(!read.contains(RUDE), "{case}, while it runs: {read}");
                     stop.send(()).unwrap();
                     std::future::pending().await
                 }
@@ -451,6 +469,9 @@ async fn work_behind_unchecked_words_stands_and_is_done_once_and_the_words_reach
             i64::from(case != "stopped"),
             "{case}: the reply"
         );
+        let read = read_anew(&own, &services, &turn).await;
+        assert!(!read.contains(RUDE), "{case}, read again: {read}");
+        assert_eq!(read.contains(REPLY), case != "stopped", "{case}: {read}");
         let kept = format!(
             "SELECT (SELECT count(*) FROM talk.messages WHERE content LIKE '%{RUDE}%')
                  + (SELECT count(*) FROM talk.session_lines WHERE line LIKE '%{RUDE}%')"
