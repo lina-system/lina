@@ -24,28 +24,39 @@ const LINK: &str = "UPDATE goals.goals SET task_id = $2 WHERE goal_id = $1";
 const CLOSED: &str = "SELECT FROM goals.goals WHERE goal_id = $1 AND agent = $2 AND state = 'done'";
 const FOLLOW: &str = "UPDATE goals.goals SET follows = $2 WHERE goal_id = $1";
 /// Single statement so inserting the old title and updating the current title share a snapshot.
-const RENAME: &str = "WITH old AS (
+const RENAME: &str = concat!(
+    "WITH old AS (
         SELECT goal_id, title FROM goals.goals WHERE goal_id = $1 AND title IS DISTINCT FROM $2),
     kept AS (
         INSERT INTO goals.goal_titles (goal_id, n, title)
         SELECT goal_id, coalesce((SELECT max(n) FROM goals.goal_titles WHERE goal_id = old.goal_id), 0) + 1, title
         FROM old RETURNING goal_id),
     renamed AS (
-        UPDATE goals.goals AS g SET title = $2, changed_at = now(), wake_tries = 0
+        UPDATE goals.goals AS g SET title = $2, ",
+    changed_at!(),
+    ", wake_tries = 0
         FROM old WHERE g.goal_id = old.goal_id RETURNING g.goal_id)
-    SELECT renamed.goal_id FROM renamed JOIN kept ON kept.goal_id = renamed.goal_id";
+    SELECT renamed.goal_id FROM renamed JOIN kept ON kept.goal_id = renamed.goal_id"
+);
 /// Single statement so keeping the old line and setting the new one share a snapshot.
-const EXPECT: &str = "WITH old AS (
+const EXPECT: &str = concat!(
+    "WITH old AS (
         SELECT goal_id, expected FROM goals.goals WHERE goal_id = $1 AND expected IS DISTINCT FROM $2),
     kept AS (
         INSERT INTO goals.goal_expected (goal_id, n, expected)
         SELECT goal_id, coalesce((SELECT max(n) FROM goals.goal_expected WHERE goal_id = old.goal_id), 0) + 1, expected
         FROM old WHERE expected IS NOT NULL)
-    UPDATE goals.goals AS g SET expected = $2, changed_at = now(), wake_tries = 0
-    FROM old WHERE g.goal_id = old.goal_id";
-const PLAYBOOK: &str =
-    "UPDATE goals.goals SET how = $2, what = $3, changed_at = now(), wake_tries = 0
-    WHERE goal_id = $1 AND (how, what) IS DISTINCT FROM ($2, $3)";
+    UPDATE goals.goals AS g SET expected = $2, ",
+    changed_at!(),
+    ", wake_tries = 0
+    FROM old WHERE g.goal_id = old.goal_id"
+);
+const PLAYBOOK: &str = concat!(
+    "UPDATE goals.goals SET how = $2, what = $3, ",
+    changed_at!(),
+    ", wake_tries = 0
+    WHERE goal_id = $1 AND (how, what) IS DISTINCT FROM ($2, $3)"
+);
 const RECHECK: &str =
     "UPDATE goals.tasks SET recheck = true WHERE goal_id = $1 AND state IN ('planned', 'done')";
 const KEEP: &str = "UPDATE goals.tasks SET recheck = false WHERE goal_id = $1 AND n = ANY($2)";
@@ -53,29 +64,45 @@ const TO_RECHECK: &str =
     "SELECT n FROM goals.tasks t WHERE goal_id = $1 AND recheck AND state IN ('planned', 'done')
       AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id
                       AND newer.needs->>'replaces' = t.n::text) ORDER BY n";
-const STOP: &str = "UPDATE goals.goals SET state = 'stopped', state_why = $2, end_reason = $4, state_at = coalesce($3::timestamptz, now()), changed_at = coalesce($3::timestamptz, now()), wake_tries = 0
-    WHERE goal_id = $1 AND state = 'open'";
+const STOP: &str = concat!(
+    "UPDATE goals.goals SET state = 'stopped', state_why = $2, end_reason = $4, state_at = coalesce($3::timestamptz, now()), ",
+    changed_at!("coalesce($3::timestamptz, now())"),
+    ", wake_tries = 0
+    WHERE goal_id = $1 AND state = 'open'"
+);
 const FIRST: &str = "SELECT t.goal_id FROM goals.goals g JOIN goals.tasks t USING (task_id)
     WHERE g.goal_id = $1 AND t.state = 'planned'";
 const PARTS: &str = "SELECT g.goal_id FROM goals.goals g JOIN goals.tasks t USING (task_id)
     WHERE t.goal_id = $1 AND t.state = 'planned' AND g.state = 'open' ORDER BY t.n";
 const LIVE_RUNS: &str = "SELECT r.run_id FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE t.goal_id = $1 AND r.state IN ('queued','running') ORDER BY t.n";
-const RESUME: &str = "UPDATE goals.goals SET state = 'open', state_why = '', end_reason = NULL, state_at = now(), changed_at = now(), wake_tries = 0, wakes = 0,
+const RESUME: &str = concat!(
+    "UPDATE goals.goals SET state = 'open', state_why = '', end_reason = NULL, state_at = now(), ",
+    changed_at!(),
+    ", wake_tries = 0, wakes = 0,
         limit_reason = NULL, final_turn = NULL
-    WHERE goal_id = $1 AND state = 'stopped'";
-const DONE: &str = "UPDATE goals.goals g SET state = 'done', state_why = $3,
+    WHERE goal_id = $1 AND state = 'stopped'"
+);
+const DONE: &str = concat!(
+    "UPDATE goals.goals g SET state = 'done', state_why = $3,
         end_reason = CASE WHEN $3 = 'person' THEN 'person_ended' ELSE 'completed' END,
-        line = coalesce($2, g.line), state_at = now(), changed_at = now(), wake_tries = 0
+        line = coalesce($2, g.line), state_at = now(), ",
+    changed_at!(),
+    ", wake_tries = 0
     WHERE g.goal_id = $1 AND g.state = 'open'
       AND NOT EXISTS (SELECT FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'planned')
       AND NOT EXISTS (SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id)
-                      WHERE t.goal_id = g.goal_id AND r.state NOT IN ('proven','accepted','rejected','cancelled'))";
+                      WHERE t.goal_id = g.goal_id AND r.state NOT IN ('proven','accepted','rejected','cancelled'))"
+);
 const HAND_BACK: &str = "UPDATE goals.tasks t SET state = 'done', state_at = now(), line = g.line
     FROM goals.goals g WHERE g.goal_id = $1 AND t.task_id = g.task_id AND t.state = 'planned'
     RETURNING t.task_id, t.goal_id";
-const AREA: &str = "UPDATE goals.goals SET area = $2, changed_at = now(), wake_tries = 0
-    WHERE goal_id = $1 AND state = 'open' AND area IS DISTINCT FROM $2";
+const AREA: &str = concat!(
+    "UPDATE goals.goals SET area = $2, ",
+    changed_at!(),
+    ", wake_tries = 0
+    WHERE goal_id = $1 AND state = 'open' AND area IS DISTINCT FROM $2"
+);
 /// A goal whose done mark the owner undid keeps its row, so the next end writes over it.
 const RETRO: &str = "INSERT INTO goals.retros (goal_id, worked, failed) VALUES ($1, $2, $3)
     ON CONFLICT (goal_id) DO UPDATE SET worked = excluded.worked, failed = excluded.failed, at = now()";
@@ -91,10 +118,13 @@ const MARK: &str = "SELECT g.state = 'done' AND g.state_why = 'person',
 const UNACCEPT: &str = "UPDATE goals.artifacts a SET accepted_at = NULL
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
     WHERE a.run_id = r.run_id AND g.goal_id = $1 AND a.accepted_at = g.state_at";
-const UNDO: &str =
-    "UPDATE goals.goals SET state = 'open', state_why = '', end_reason = NULL, state_at = now(), changed_at = now(),
+const UNDO: &str = concat!(
+    "UPDATE goals.goals SET state = 'open', state_why = '', end_reason = NULL, state_at = now(), ",
+    changed_at!(),
+    ",
         wake_tries = 0, wakes = 0
-    WHERE goal_id = $1";
+    WHERE goal_id = $1"
+);
 const KNOWN: &str = "SELECT FROM goals.goals WHERE goal_id = $1";
 /// A linked goal (`task_id` set) reports to the goal that handed it the part, never to the person, whatever its task's state.
 /// A goal that only carries a duty's check reports to its duty.
@@ -548,34 +578,6 @@ async fn goal_stop_inner(
     Ok(true)
 }
 
-pub struct ResumeGate {
-    pub conversation: Uuid,
-    pub stopped_at: SystemTime,
-    pub person_answered_since: bool,
-}
-
-/// Returns the stop timestamp, goal conversation, and whether the person answered a to-do of this goal since it stopped.
-pub(crate) async fn goal_resume_gate(
-    tx: &Transaction<'_>,
-    goal: GoalId,
-) -> Result<Option<ResumeGate>, StoreError> {
-    const SQL: &str = "SELECT g.conversation_id, g.state_at,
-            EXISTS (
-                SELECT 1 FROM goals.todos w
-                WHERE w.goal_id = g.goal_id
-                  AND w.state = 'done'
-                  AND w.ended_by = 'person'
-                  AND w.state_at >= g.state_at
-            )
-        FROM goals.goals g
-        WHERE g.goal_id = $1 AND g.state = 'stopped'";
-    Ok(tx.query_opt(SQL, &[&goal.0]).await?.map(|row| ResumeGate {
-        conversation: row.get(0),
-        stopped_at: row.get(1),
-        person_answered_since: row.get(2),
-    }))
-}
-
 pub(crate) async fn goal_resume_checked(
     tx: &Transaction<'_>,
     goal: GoalId,
@@ -583,6 +585,7 @@ pub(crate) async fn goal_resume_checked(
     let resumed = lock_exec_event(tx, RESUME, &[&goal.0], Kind::Goal, goal.0).await?;
     if resumed {
         super::ledger::clear_blocker_for_goal(tx, goal).await?;
+        super::resume_card::close(tx, goal).await?;
     }
     Ok(resumed)
 }

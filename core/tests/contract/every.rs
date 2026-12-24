@@ -718,11 +718,14 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "GET /reports/{id}" => to("/reports/rep_000000000001"), to("/reports/rep_0000000000ff");
         "goals" "GET /reports/{id}/images/{position}" => to("/reports/rep_000000000001/images/0"), to("/reports/rep_000000000001/images/1");
         "goals" "GET /runs/{run}/artifacts/{name}" => to(format!("/runs/{r}/artifacts/notes.md")), to(format!("/runs/{r}/artifacts/none.md"));
+        "platform" "GET /large-files" => to("/large-files");
         "platform" "GET /settings" => to("/settings");
         "platform" "GET /settings/history" => to("/settings/history?limit=5"), to("/settings/history?limit=0");
         "platform" "GET /settings/history/{rev}" => to("/settings/history/r1"), to("/settings/history/r9");
         "platform" "POST /settings/route" => with("/settings/route", json!({"labels": ["docs"], "size": "S"})), with("/settings/route", json!({"labels": "docs"}));
         "platform" "GET /settings/dnd" => to("/settings/dnd");
+        "platform" "GET /scenarios" => to("/scenarios");
+        "platform" "GET /scenarios/{id}" => to("/scenarios/compare-contract-revisions"), to("/scenarios/never-offered");
         "platform" "PUT /settings/dnd" => with("/settings/dnd", json!({"enabled": false, "zone": "UTC"})), with("/settings/dnd", json!({"daily_start": "23:00"}));
         "platform" "POST /intake" => with("/intake", json!({"request_key": "contract-intake-1", "agent": "alpha", "source": "owner", "text": "idea: check quarterly notes"})), with("/intake", json!({"request_key": "", "agent": "alpha", "source": "owner", "text": ""}));
         "platform" "GET /intake/decisions" => to("/intake/decisions?limit=10"), to("/intake/decisions?limit=0");

@@ -1,8 +1,8 @@
 // One command runs the suite against a target and writes the report as JSON:
 //
 //   node src/cli.ts --target fixture-reference --out result.json [--seed s] [--group g]... [--task id]... [--shuffle n]
-//   node src/cli.ts --target lina-host --host http://127.0.0.1:7300 --out result.json
-//   node src/cli.ts --target lina-host-tools --host http://127.0.0.1:7300 --out result.json --group structure
+//   node src/cli.ts --target lina-host --out result.json -- <command that starts the browser host>
+//   node src/cli.ts --target lina-host-tools --out result.json --group structure -- node ../../services/browser/src/main.ts
 //   node src/cli.ts --target manual --timeout 600 --out ~/scores/other-browser.json
 //   node src/cli.ts --list
 //
@@ -13,30 +13,30 @@ import { parseArgs } from "node:util";
 import { GROUPS, type GroupKey, type Target } from "./model.ts";
 import { Rng } from "./rng.ts";
 import { runSuite } from "./runner.ts";
+import { FreshHost } from "./targets/fresh-host.ts";
 import { LinaHost } from "./targets/lina-host.ts";
 import { LinaHostTools } from "./targets/lina-host-tools.ts";
 import { Manual } from "./targets/manual.ts";
 import { FixtureReference } from "./targets/reference.ts";
 import { SUITE } from "./tasks/index.ts";
 
-const TARGETS: Record<string, (host: string | undefined) => Target> = {
+const fresh = (name: string, through: (url: string) => Target) => (command: string[]) => {
+  if (command.length === 0) throw new Error(`--target ${name} needs the command that starts the host after --`);
+  return new FreshHost(name, command, through);
+};
+
+const TARGETS: Record<string, (command: string[]) => Target> = {
   "fixture-reference": () => new FixtureReference(),
-  "lina-host": (host) => {
-    if (!host) throw new Error("--target lina-host needs --host <url>");
-    return new LinaHost(host);
-  },
-  "lina-host-tools": (host) => {
-    if (!host) throw new Error("--target lina-host-tools needs --host <url>");
-    return new LinaHostTools(host);
-  },
+  "lina-host": fresh("lina-host", (url) => new LinaHost(url)),
+  "lina-host-tools": fresh("lina-host-tools", (url) => new LinaHostTools(url)),
   manual: () => new Manual(),
 };
 
 async function main(): Promise<number> {
-  const { values } = parseArgs({
+  const { values, positionals: command } = parseArgs({
+    allowPositionals: true,
     options: {
       target: { type: "string", default: "fixture-reference" },
-      host: { type: "string" },
       out: { type: "string" },
       seed: { type: "string", default: "lina-browser-suite" },
       group: { type: "string", multiple: true },
@@ -62,7 +62,7 @@ async function main(): Promise<number> {
 
   const timeoutMs = values.timeout === undefined ? undefined : Number(values.timeout) * 1000;
   if (timeoutMs !== undefined && !(timeoutMs > 0)) throw new Error("--timeout takes a number of seconds");
-  const report = await runSuite(tasks, make(values.host), {
+  const report = await runSuite(tasks, make(command), {
     seed: values.seed,
     timeoutMs,
     onResult: (r) => {

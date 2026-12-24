@@ -478,6 +478,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description Opens an ended to-do again and takes its answer back. Reopening an approval card, or a question that names an act, also takes back a yes that was not used yet, so only an owner device may do it (403 not_owner_device). */
         post: operations["reopenItem"];
         delete?: never;
         options?: never;
@@ -3451,6 +3452,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
