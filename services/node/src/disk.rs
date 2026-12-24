@@ -131,8 +131,8 @@ impl Lock {
         }
     }
 
-    /// Each holder locks a new file before renaming it into place, so a locked record always
-    /// names a live holder. Release and a crash both leave it unlocked, which `holder` ignores.
+    /// Each holder locks a new file before renaming it into place. Release and a crash both leave it
+    /// unlocked, which `holder` ignores. Only if another process locks an old record can it name a past holder.
     fn publish(
         self,
         folder: &Path,
