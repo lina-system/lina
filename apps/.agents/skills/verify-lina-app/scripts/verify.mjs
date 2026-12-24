@@ -352,7 +352,7 @@ async function serveScene(page, sourceOptions = {}, edit = () => {}) {
     const { longTalk, LONG_TALK_TURNS } = await server.ssrLoadModule("/web/tests/long-talk.ts");
     const source = new SyntheticSource(sourceOptions);
     edit(source);
-    for (const [name, id] of [["items"], ["items", api.finalItems()], ["agents"], ["settingsModels"]]) {
+    for (const [name, id] of [["items"], ["items", api.finalItems()], ["agents"], ["settingsModels"], ["quota"]]) {
       const result = await source.read(name, id);
       if (result.kind === "data") bodies.set(api.routePath(name, id), result.data);
     }
@@ -1379,8 +1379,19 @@ const drivers = {
       const lines = page.getByTestId("settings-remaining").getByTestId("service-quota");
       await lines.first().waitFor();
       const read = (await lines.allInnerTexts()).map((line) => line.replace(/\s+/g, " "));
-      check(read.length === 2 && read[0].startsWith("Claude 가장 적은 한도 · 남은 양 40% · ") && read[1].startsWith("ChatGPT 다 씀 · "), "the services read " + JSON.stringify(read));
+      check(read.length === 2 && read[0].startsWith("ChatGPT 다 씀 · ") && read[1].startsWith("Claude 가장 적은 한도 · 남은 양 40% · "), "the services read " + JSON.stringify(read));
       check(!read.join().includes("model-"), "a line names a model: " + JSON.stringify(read));
+      return read.join(" / ");
+    });
+    await step("read each account that gives nothing under its service, by its number alone", async () => {
+      await openApp(page, "#/settings/accounts", "&settings=accounts");
+      const lines = page.getByTestId("settings-remaining").getByTestId("service-quota");
+      await lines.first().waitFor();
+      const read = (await lines.allInnerTexts()).map((line) => line.replace(/\s+/g, " ").trim());
+      const wanted = [/^ChatGPT 쓸 수 있는 계정 없음 계정 1 일시 중지됨 계정 2 로그인 필요$/, /^Claude 가장 적은 한도 · 남은 양 40% · \d+일 후 계정 1 다 씀 · \d+일 후 계정 3 로그인 필요$/, /^Gemini 확인 못 함$/];
+      check(read.length === wanted.length && wanted.every((line, index) => line.test(read[index])), "the services read " + JSON.stringify(read));
+      const html = await page.getByTestId("settings-remaining").innerHTML();
+      check(!/digest-|plan-max|weekly|custom:|model-/.test(html), "a line shows an id, a plan or a limit's key");
       return read.join(" / ");
     });
     await step("read a gateway that could not be read as a failed read, not as no service", async () => {
