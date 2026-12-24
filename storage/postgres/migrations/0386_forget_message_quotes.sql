@@ -617,8 +617,7 @@ CREATE FUNCTION talk.quoted_findings(person text) RETURNS TABLE (finding_id uuid
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT item[2]::uuid, item[1], item[3], field.body
     FROM talk.messages AS m,
-        regexp_matches(
-            coalesce(talk.try_jsonb(m.content)->>'external', talk.call_result(m.content)->>'external', m.content),
+        regexp_matches(coalesce(talk.try_jsonb(m.content)->>'external', m.content),
             '^\[[0-9]+\] source: (finding:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})@v[0-9]+) \| date: [^|\n]* \| from: ([^\n]*)((?:\n>[^\n]*)*)',
             'gw') AS item,
         regexp_split_to_table(item[4], '\n> (?:Title|Summary|When|Step|Check|Limit): ') AS field(body)
