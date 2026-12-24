@@ -55,7 +55,9 @@ excluded cognition-engine/README.md: documentation
 excluded core/src/memory/admission.rs: text checks on what may enter memory
 excluded core/src/memory/briefing.rs: assembles the stored system prompt
 excluded core/src/memory/corrections.rs: the person's corrections, stored as records
+excluded core/src/memory/exclusion.rs: what the person asked not to keep, and its checks
 excluded core/src/memory/forget.rs: forgetting and its access checks
+excluded core/src/memory/forget/korean.rs: forgetting and its access checks
 excluded core/src/memory/keep.rs: intake of outside messages and records
 excluded core/src/memory/mail_period.rs: intake of outside messages and records
 excluded core/src/memory/milestones.rs: project milestones and their evidence
