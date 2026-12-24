@@ -145,7 +145,7 @@ export function GoalTitle({ item, shown, bar = false, opener, returnTo }: { item
   };
   const leave = () => { if (!field.current || actions.busy(key)) return; if (field.current.text === field.current.from) close(); else void send(false); };
   if (text === null) return <button type="button" ref={title} class={bar ? "detail-title-edit one-line" : "detail-title-edit"} aria-label={W.renameGoal(shown)} title={bar ? W.renameGoal(shown) : undefined} onClick={open}>{shown}</button>;
-  const input = <KoreanInput label={W.goalTitle} value={text} onValue={(next) => { if (field.current) field.current.text = next; setText(next); }} onEnter={() => void send(true)} onEscape={closeFromInside} onBlur={bar ? undefined : leave} autoFocus={holdFocus} disabled={actions.busy(key)} inline />;
+  const input = <KoreanInput label={W.goalTitle} value={text} saved={field.current?.from} onValue={(next) => { if (field.current) field.current.text = next; setText(next); }} onEnter={() => void send(true)} onEscape={closeFromInside} onBlur={bar ? undefined : leave} autoFocus={holdFocus} disabled={actions.busy(key)} inline />;
   if (!bar) return input;
   // The buttons take a press without taking the focus, so a press on `취소` is not first a leave that saves.
   const keepFocus = (event: MouseEvent) => event.preventDefault();

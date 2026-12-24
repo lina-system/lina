@@ -6,7 +6,13 @@
  */
 import { isRecord, logger } from "@lina-agent-runtime/utils";
 import type { ManagedChild, ManagedChildState } from "../spawn-child";
-import { type MCPTransportKind, MCPTransportError, normalizeMCPTransportError } from "../errors";
+import {
+	type MCPTransportKind,
+	MCPTransportError,
+	normalizeMCPTransportError,
+	reportsLostSession,
+	UNAVAILABLE_STATUS,
+} from "../errors";
 import {
 	isModernErrorCode,
 	MCP_LEGACY_PROTOCOL_VERSION,
@@ -91,26 +97,40 @@ function connectUpstream(upstream: Upstream, deps: McpPeerDeps, signal: AbortSig
 	return upstream.connect();
 }
 
-/** `error` as an {@link MCPTransportError}, with a subprocess's stderr tail appended: it usually names the cause. */
+/**
+ * `error`, which failed work a request had to wait for, as the failure of that
+ * request. It was never sent, so whatever is worth a new connection is worth
+ * sending it again.
+ */
+function unsentError(error: MCPTransportError, message = error.message): MCPTransportError {
+	const sessionLost = reportsLostSession(error);
+	const unavailable =
+		error.failure === "http_status" &&
+		typeof error.code === "number" &&
+		Object.hasOwn(UNAVAILABLE_STATUS, error.code);
+	return new MCPTransportError({
+		transport: error.transport,
+		stage: "connect",
+		failure: error.failure,
+		message,
+		retryable: error.retryable || error.failure === "connect" || sessionLost || unavailable,
+		code: error.code,
+		data: error.data,
+		traceId: error.traceId,
+		// The host forwards a server's own error as received, which would lose `retryable`.
+		rpc: sessionLost ? undefined : error.rpc,
+		cause: error,
+	});
+}
+
+/** `error` of a failed start as {@link unsentError}, with a subprocess's stderr tail appended: it usually names the cause. */
 function startError(error: unknown, upstream: Upstream): MCPTransportError {
 	const normalized = normalizeMCPTransportError(error, {
 		transport: upstream instanceof StdioUpstream ? "stdio" : "http",
 		stage: "connect",
 	});
 	const stderr = upstream instanceof StdioUpstream ? upstream.stderrTail().trim() : "";
-	if (stderr.length === 0) return normalized;
-	return new MCPTransportError({
-		transport: normalized.transport,
-		stage: normalized.stage,
-		failure: normalized.failure,
-		message: `${normalized.message}\n${stderr}`,
-		retryable: normalized.retryable,
-		code: normalized.code,
-		data: normalized.data,
-		traceId: normalized.traceId,
-		rpc: normalized.rpc,
-		cause: normalized,
-	});
+	return unsentError(normalized, stderr.length === 0 ? normalized.message : `${normalized.message}\n${stderr}`);
 }
 
 /** The `server/discover` answer a handshake-era server would give, built from its `initialize` result. */
@@ -467,6 +487,11 @@ class ModernPeer implements McpPeer {
 			return await this.#wire.call(method, params, options);
 		} catch (error) {
 			if (!(error instanceof MCPTransportError) || error.rpc?.code !== MCPErrorCode.HeaderMismatch) throw error;
+			if (error.stage === "redirect") {
+				// Whoever redirected the call may have run it: only the next call relearns the headers.
+				if (typeof params.name === "string") this.#paramHeaders.delete(params.name);
+				throw error;
+			}
 			// The tool's schema changed under us: relearn its headers and retry once.
 			await this.#loadTools(meta, options?.signal);
 			return this.#wire.call(method, params, options);
@@ -497,7 +522,7 @@ class ModernPeer implements McpPeer {
 	 * need it. A caller whose `signal` aborts leaves at once; the fetch itself
 	 * is aborted when no caller is left, and bounded by the spec's timeout.
 	 *
-	 * @throws MCPTransportError when the fetch fails or times out, or `signal` aborts.
+	 * @throws MCPTransportError when the fetch fails or times out, as {@link unsentError} of the waiting call, or `signal` aborts.
 	 */
 	async #loadTools(meta: Record<string, unknown>, signal: AbortSignal | undefined): Promise<void> {
 		if (signal?.aborted) throw this.#wire.aborted(signal);
@@ -518,6 +543,8 @@ class ModernPeer implements McpPeer {
 		load.waiters++;
 		try {
 			await this.#wire.untilAborted(load.done, signal);
+		} catch (error) {
+			throw unsentError(normalizeMCPTransportError(error, { transport: this.#wire.kind, stage: "connect" }));
 		} finally {
 			if (--load.waiters === 0) {
 				if (this.#toolsLoad === load) this.#toolsLoad = undefined;
@@ -1056,7 +1083,7 @@ export const mcpUpstreams: McpUpstreams = {
 				});
 			}
 			if (stdio) throw startError(error, stdio);
-			throw normalizeMCPTransportError(error, { transport: kind, stage: "connect" });
+			throw unsentError(normalizeMCPTransportError(error, { transport: kind, stage: "connect" }));
 		} finally {
 			await stdio?.close();
 		}

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { SyntheticSource } from "./data/synthetic-source";
-import { type GoalSend, type Sent, type ThreadLine, withGoalSends, withTurns } from "./screens/talk";
+import { clearChats, type GoalSend, keptChats, type Sent, type ThreadLine, withGoalSends, withTurns } from "./screens/talk";
 import { NO_ATTACHED } from "./screens/talk-attach";
 import { approvalOf } from "./fixtures/approvals";
 import { navigate } from "./router";
@@ -456,6 +456,24 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     expect(back.getByTestId("talk-target").textContent).toContain("릴리스 노트 정리");
     expect(item).toHaveBeenCalledTimes(1);
     expect(agent).not.toHaveBeenCalled();
+  });
+
+  test("a goal send refused after another account signed in does not come back to that account's field", async () => {
+    const source = new SyntheticSource({ todoList: true }), gate = openGate();
+    const item = vi.spyOn(source, "talk").mockImplementationOnce(async () => { await gate.promise; return { ok: false, status: 401, code: null }; });
+    const { view, talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    send(talk, "앞사람의 글");
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(1));
+    await act(async () => navigate({ name: "talk", id: "ag-2" }));
+    clearChats(view.store);
+    await act(async () => navigate({ name: "talk", id: "ag-1" }));
+    const next = within(view.getByTestId("agent-talk"));
+    await quote(next, "릴리스 노트 정리");
+    // The app waited for this answer first, so it has acted on it once the test has it too.
+    await act(async () => { gate.open(); await item.mock.results[0].value; });
+    expect(keptChats(view.store)).toEqual([]);
+    expect([field(next).value, next.queryByTestId("talk-target")]).toEqual(["", null]);
   });
 
   test("a picture alone sent to a goal is the person's line with the picture and the goal's name, not the goal's card", async () => {

@@ -67,6 +67,13 @@ interface Mailbox {
 // A late completion can update a reopened thread, never the view that replaced it.
 const boxes = new WeakMap<Store, Map<string, Mailbox>>();
 export const clearGoalDrafts = (store: Store) => boxes.delete(store);
+export interface KeptGoalDraft extends Pick<Mailbox, "text" | "attached" | "sends" | "error"> { readonly key: string; }
+export const goalDraftsBusy = (store: Store) => [...(boxes.get(store)?.values() ?? [])].some((box) => box.reading > 0 || box.sends.some((s) => s.state === "sending"));
+export const keptGoalDrafts = (store: Store): KeptGoalDraft[] => [...(boxes.get(store) ?? [])]
+  .map(([key, { text, attached, sends, error }]) => ({ key, text, attached, error, sends: sends.filter((s) => s.state === "unsent") }))
+  .filter((kept) => kept.text || hasAttached(kept.attached) || kept.sends.length > 0);
+export const restoreGoalDrafts = (store: Store, kept: readonly KeptGoalDraft[]) =>
+  boxes.set(store, new Map(kept.map(({ key, ...draft }) => [key, { ...draft, position: {}, reading: 0 }])));
 function mailbox(store: Store, goal: GoalItem) {
   const key = JSON.stringify([goal.agent, goal.id, goal.conversation_id]);
   const all = boxes.get(store) ?? new Map<string, Mailbox>();

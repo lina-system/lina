@@ -4,7 +4,8 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact
 import { type AgentTalkEvent, type AgentTalkHistory, type Item, newMessageId, sentMessageId, type TalkRequest, type ToolStep } from "../../../client/src/api/client";
 import type { Source, TalkResult } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
-import { readJson, writeJson } from "../../../client/src/data/storage";
+import { readJson, readStorage, storageOf, writeJson, writeStorage } from "../../../client/src/data/storage";
+import { SIGN_IN_KEY } from "../../../client/src/data/token";
 import { Markdown, plainLine } from "../markdown";
 import { storedTitle } from "../../../client/src/model";
 import { itemOpen } from "../../../client/src/model/items";
@@ -15,13 +16,13 @@ import { DraftReportCard, ReportCard, reportLinkClick } from "../report/viewer";
 import { ViewCard } from "../views/view-route";
 import { href, linkClick, navigate, openedAgain, type MessageTarget } from "../router";
 import { clock, clockAt } from "../../../client/src/time";
-import { type CardQuote, ItemCard } from "../ui/card";
+import { type CardQuote, ItemCard, useCardItem, useCards } from "../ui/card";
 import { PanelIcon, TargetIcon } from "../ui/icons";
 import { AgentMark, agentName, ErrorLine, SeenCtx, useApp, useDismiss, useResize } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
 import { MonitorCard } from "./agent-work";
 import { GoalSourcePicker } from "./goal-sources";
-import { setTalkTarget, talkTarget, type TalkTarget, useTalkTarget } from "../ui/talk-target";
+import { clearTalkTargets, setTalkTarget, talkTarget, type TalkTarget, useTalkTarget } from "../ui/talk-target";
 import { SEP, STATE_WORD, STEP_WORD, W } from "../../../client/src/words";
 import { DoingLine } from "./doing-line";
 import { type Attached, hasAttached, NO_ATTACHED, partsOf, SentAttachments, type Shown, shownOfHistory, shownOfSent } from "./talk-attach";
@@ -37,14 +38,16 @@ const OPEN_BUBBLE: TalkBubble = { id: null, text: "", open: true };
 const GROUP_GAP_S = 5 * 60, END_PX = 48, PREVIEW_READS = 2, RUNNING_KEY = "r-running", RUNNING_READ_MS = 300;
 export const APP_FIRST_LINE = "[LINA app]";
 
-interface Asked { readonly approval: boolean; readonly question: string; readonly content: string; readonly state: "open" | "answered" | "unanswered"; readonly answer: string | null; }
+interface Asked { readonly approval: boolean; readonly question: string; readonly content: string; readonly state: "open" | "answered" | "unanswered"; readonly answer: string | null; /** The item whose card this entry stands for, when the history has one. */ readonly item?: string; }
 const answerWord = (asked: Asked) => (asked.approval && asked.answer === "approve" ? W.approvalApprove : asked.approval && asked.answer === "reject" ? W.approvalReject : asked.answer);
 
 function AskedCard({ asked }: { asked: Asked }) {
   const answer = answerWord(asked), mark = asked.approval && asked.answer === "reject" ? "declined" : asked.state === "answered" ? "done" : "question";
+  // The history keeps the question and its answer; the reason is the item's.
+  const cardFor = useCards(), item = useCardItem(asked.approval ? undefined : asked.item), reason = item ? cardFor(item).reason : null;
   return (
     <div class="item-card is-folded" data-testid="talk-answered" role="group" aria-label={answer ? `${asked.question}${SEP}${answer}` : asked.question}>
-      <div class="item-card-row"><span class={`item-card-mark is-${mark}`} aria-hidden="true" /><span class="item-card-text"><span class="item-card-title">{asked.question}</span>{answer ? <span class="item-card-answer">{answer}</span> : null}</span></div>
+      <div class="item-card-row"><span class={`item-card-mark is-${mark}`} aria-hidden="true" /><span class="item-card-text"><span class="item-card-title">{asked.question}</span>{reason ? <span class="item-card-reason">{reason}</span> : null}{answer ? <span class="item-card-answer">{answer}</span> : null}</span></div>
     </div>
   );
 }
@@ -126,7 +129,7 @@ function dayWord(at: number, now: number): string {
 const drawnAsCard = (line: ThreadLine): line is ThreadLine & { readonly ref: MessageRef } => line.ref !== undefined && !(line.mine && (line.text.trim() || line.attached?.length));
 
 export function lapsedInPlace(lines: readonly ThreadLine[], itemOf: (id: string) => Item | undefined): readonly ThreadLine[] {
-  const taken = new Map<number, string>(), closed = new Map<number, string | undefined>(), moved = new Set<number>();
+  const taken = new Map<number, string>(), closed = new Map<number, { readonly item: string | undefined; readonly label: string | undefined }>(), moved = new Set<number>();
   lines.forEach((line, index) => {
     if (!drawnAsCard(line) || line.ref.kind !== "item") return;
     const item = itemOf(line.ref.id);
@@ -145,7 +148,10 @@ export function lapsedInPlace(lines: readonly ThreadLine[], itemOf: (id: string)
     // holds another answer than the history kept, the person's correction of that default (lina#709).
     const live = item?.kind === "todo" && !item.todo.approval && (item.todo.went_ahead || (item.todo.answer !== null && item.todo.answer !== lines[asked].asked?.answer));
     // The entry that stands for its card keeps the kind label the core put on the card (lina#522).
-    if (lines[asked].asked?.state === "answered" && !live) closed.set(asked, line.label);
+    if (lines[asked].asked?.state === "answered" && !live) {
+      // Several entries may match, and the card of one may be missing or not read yet, so the entry then names no item.
+      closed.set(asked, { item: open.length > 1 ? undefined : line.ref.id, label: line.label });
+    }
     // A card above its entry stays where the history lists it, with its kind label.
     else if (asked > index) { moved.add(asked); return; }
     else taken.set(asked, line.ref.id);
@@ -153,8 +159,8 @@ export function lapsedInPlace(lines: readonly ThreadLine[], itemOf: (id: string)
   });
   return lines.flatMap((line, index): ThreadLine[] => {
     if (moved.has(index)) return [];
-    const id = taken.get(index), label = closed.get(index);
-    if (id === undefined) return [label ? { ...line, label } : line];
+    const id = taken.get(index), stood = closed.get(index);
+    if (id === undefined) return [stood && line.asked ? { ...line, asked: { ...line.asked, ...(stood.item ? { item: stood.item } : {}) }, ...(stood.label ? { label: stood.label } : {}) } : line];
     return [{ key: line.key, mine: false, text: "", at: line.at, state: "kept", ...(line.agent ? { agent: line.agent } : {}), ref: { kind: "item", id } }];
   });
 }
@@ -184,7 +190,7 @@ function scrollerOf(element: Element): HTMLElement {
   }
   return (document.scrollingElement as HTMLElement | null) ?? document.documentElement;
 }
-const atBottom = (scroller: HTMLElement) => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= END_PX;
+const atBottom = (scroller: HTMLElement, grown = 0) => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= END_PX + grown;
 const scrollerEdge = (scroller: HTMLElement) => (scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top);
 
 // The kind of request the agent took on, above what it committed to; display only (docs/design/cards.md, Kind label).
@@ -222,16 +228,13 @@ export function TalkControls({ jumpSlot, children }: { jumpSlot: RefObject<HTMLD
     const el = controls.current, chat = el?.closest<HTMLElement>(".agent-talk"), turns = turnsOf();
     if (!el || !chat || !turns) return;
     // The scrollport must clear the whole stack, including the jump while reading up.
-    chat.closest<HTMLElement>(".stack")?.style.setProperty("--chat-controls-height", `${el.offsetHeight}px`);
+    document.documentElement.style.setProperty("--chat-controls-height", `${el.offsetHeight}px`);
     chat.style.setProperty("--chat-sb", `${(turns.offsetWidth - turns.clientWidth) / 2}px`);
     const pad = getComputedStyle(turns), thread = turns.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
     const room = [el.clientWidth <= ROOM.narrow ? "narrow" : "", el.clientWidth >= ROOM.beside ? "beside" : "", thread >= ROOM.gutter ? "gutter" : ""].filter(Boolean).join(" ");
     if (chat.dataset.room !== room) chat.dataset.room = room;
   }, []);
-  useLayoutEffect(() => {
-    const stack = controls.current?.closest<HTMLElement>(".stack");
-    return () => { stack?.style.removeProperty("--chat-controls-height"); };
-  }, []);
+  useLayoutEffect(() => () => { document.documentElement.style.removeProperty("--chat-controls-height"); }, []);
   return <div class="talk-controls" ref={controls}><div class="talk-jump-bar" ref={jumpSlot} />{children}</div>;
 }
 
@@ -258,7 +261,8 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
   const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null }>({ lines: [], lastMine: null });
   const topMessage = useRef<{ element: Element; gap: number } | null>(null), [away, setAway] = useState(false), [unseen, setUnseen] = useState(0);
   const name = agentName(model, agent) || "", { parts, docked, itemOf } = layout;
-  const pin = (scroller: HTMLElement) => { scroller.scrollTop = scroller.scrollHeight; lastTop.current = scroller.scrollTop; };
+  const lastPad = useRef<number | null>(null), padOf = () => parseFloat(getComputedStyle(list.current!.parentElement!).paddingBottom) || 0;
+  const pin = (scroller: HTMLElement) => { scroller.scrollTop = scroller.scrollHeight; lastTop.current = scroller.scrollTop; lastPad.current = padOf(); };
   // When new words show at the end while the owner is there, the ported use-stick-to-bottom's spring carries the window
   // down to them; reading up stops it. The window decides when to follow, as before: the kit only moves it. Opening the
   // chat, the owner's own message, a card and the button back to the latest move at once.
@@ -305,7 +309,9 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     // A page grown too short for the place read moves the window up by itself, which is not the owner reading up.
     if (!atEnd.current && scroller.scrollHeight - scroller.clientHeight < lastTop.current) { keepPlace(scroller); return; }
     if (!topMessage.current || changed) noteTop();
-    const end = atBottom(scroller);
+    // The offer of a new build makes room below the chat, which is no distance the owner scrolled from its end.
+    const pad = padOf(), end = atBottom(scroller, atEnd.current && lastPad.current !== null ? Math.max(0, pad - lastPad.current) : 0);
+    lastPad.current = pad;
     if (pending) box.reading = end ? undefined : readingPosition();
     const up = scroller.scrollTop < lastTop.current || (!end && scroller.scrollTop <= 0);
     lastTop.current = scroller.scrollTop;
@@ -338,6 +344,19 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     if (!atEnd.current) keepPlace(scroller);
     else if (!springing.current) pin(scroller);
   });
+  // A thread that shrinks lowers scrollTop by itself. If it grows again before the scroll event, that reads as the owner
+  // scrolling up. When a DOM change in the chat shrinks it and a separate, later one grows it, the lowered place is noted
+  // here in between, while it is still the end. Following the end stays with the size observer above (lina#2043).
+  useLayoutEffect(() => {
+    if (!list.current) return;
+    const observer = new MutationObserver(() => {
+      const scroller = list.current && scrollerOf(list.current);
+      if (!scroller || !seen.current.lines.length || !atEnd.current) return;
+      if (scroller.scrollTop < lastTop.current && atBottom(scroller)) moved(scroller);
+    });
+    observer.observe(list.current.closest(".agent-talk") ?? list.current, { subtree: true, childList: true, characterData: true, attributes: true });
+    return () => observer.disconnect();
+  }, []);
   // Lines already drawn when the window opens never play an arrival; only a line that arrives while it is open does.
   const opened = useRef<ReadonlySet<string> | null>(null);
   if (opened.current === null && lines.length) opened.current = new Set(lines.map((line) => line.key));
@@ -639,11 +658,30 @@ interface Outbox extends ReadingPosition { readingPictures: number; draft: Draft
 const outboxes = new WeakMap<Source, Map<string, Outbox>>(), replyFor = new WeakMap<Sent, Sent>(), liveOwner = new WeakMap<Sent, Sent>(), handedOff = new WeakSet<Sent>();
 let sentKeys = 0;
 
+/** Unsent words, what they were addressed to and what this window kept of them belong to the person who is signed in (lina#832). */
+export function clearTalkDrafts(store: Store) {
+  outboxes.delete(store.source);
+  clearTalkTargets(store);
+  dropKeptWords();
+}
+function dropKeptWords() {
+  const session = storageOf("session");
+  for (const key of Object.keys(session ?? {})) if (key.startsWith(STEERS_KEY) || key.startsWith(REPORT_DRAFT_KEY)) session?.removeItem?.(key);
+}
+/** Words this window kept under another sign-in are dropped before anything draws them. */
+export function claimKeptWords() {
+  const session = storageOf("session"), signIn = readStorage(SIGN_IN_KEY);
+  if (readStorage(SIGN_IN_KEY, session) === signIn) return;
+  dropKeptWords();
+  writeStorage(SIGN_IN_KEY, signIn, session);
+}
+
 interface KeptSteer { readonly id: string; readonly message: string; readonly at: number; }
 type KeptDraft = DraftReport & { readonly at: number };
-const keptSteers = (agent: string) => readJson<KeptSteer[]>("session", `lina-app:steers:${agent}`, []);
-const keepSteers = (agent: string, steers: readonly KeptSteer[]) => writeJson("session", `lina-app:steers:${agent}`, steers.length ? steers : null);
-const draftKey = (agent: string) => `lina-app:report-draft:${agent}`, keptDraft = (agent: string) => readJson<KeptDraft | null>("session", draftKey(agent), null), keepDraft = (agent: string, draft: KeptDraft | null) => writeJson("session", draftKey(agent), draft);
+const STEERS_KEY = "lina-app:steers:", REPORT_DRAFT_KEY = "lina-app:report-draft:";
+const keptSteers = (agent: string) => readJson<KeptSteer[]>("session", STEERS_KEY + agent, []);
+const keepSteers = (agent: string, steers: readonly KeptSteer[]) => writeJson("session", STEERS_KEY + agent, steers.length ? steers : null);
+const draftKey = (agent: string) => REPORT_DRAFT_KEY + agent, keptDraft = (agent: string) => readJson<KeptDraft | null>("session", draftKey(agent), null), keepDraft = (agent: string, draft: KeptDraft | null) => writeJson("session", draftKey(agent), draft);
 
 function keepDraftFrame(agent: string, event: AgentTalkEvent) {
   const kept = keptDraft(agent);
@@ -892,6 +930,44 @@ export function prepareTalkDraft(store: Store, agent: string, text: string) {
   box.draft = box.draft === EMPTY_DRAFT && !priorTarget ? { ...EMPTY_DRAFT, text } : { ...EMPTY_DRAFT, text, prior: box.draft, priorTarget };
   if (priorTarget) setTalkTarget(store, agent, null);
   box.window?.redraw();
+}
+
+export interface KeptChat { readonly agent: string; readonly draft: Draft; readonly target: TalkTarget | null; readonly refusal: Refusal | null; readonly unsent: readonly Sent[]; readonly goalSends: readonly GoalSend[]; }
+const openChats = (store: Store) => [...(outboxes.get(store.source) ?? [])];
+const readingSource = (target: TalkTarget | null | undefined) => target?.source?.kind === "reading" && !target.source.read;
+const draftReads = (draft: Draft): boolean => draft.prior !== null && (readingSource(draft.priorTarget) || draftReads(draft.prior));
+export const chatsBusy = (store: Store) => openChats(store).some(([agent, box]) => box.readingPictures > 0 || readingSource(talkTarget(store, agent)) || draftReads(box.draft) ||
+  box.turns.some((t) => t.state === "sending") || box.goalSends.some((s) => s.state === "sending"));
+// A target set aside with its draft still holds the reading it began with, a promise no storage takes, beside its result.
+const settledTarget = (target: TalkTarget): TalkTarget => target.source?.kind === "reading" ? { ...target, source: target.source.read } : target;
+const settledDraft = (draft: Draft): Draft => draft.prior ? { ...draft, prior: settledDraft(draft.prior), priorTarget: draft.priorTarget && settledTarget(draft.priorTarget) } : draft;
+
+/** Every chat's unsent draft and messages; whole only while `chatsBusy` is false. */
+export function keptChats(store: Store): KeptChat[] {
+  const kept = openChats(store).map(([agent, box]): KeptChat => {
+    const target = talkTarget(store, agent);
+    return {
+      agent, draft: settledDraft(box.draft), target: target && settledTarget(target), refusal: box.refusal,
+      unsent: box.turns.filter((t) => t.state === "unsent"), goalSends: box.goalSends.filter((s) => s.state === "unsent"),
+    };
+  });
+  return kept.filter((chat) => chat.draft !== EMPTY_DRAFT || chat.target || chat.refusal || chat.unsent.length > 0 || chat.goalSends.length > 0);
+}
+
+export function restoreChats(store: Store, kept: readonly KeptChat[]): void {
+  for (const { agent, draft, target, refusal, unsent, goalSends } of kept) {
+    const box = outbox(store.source, agent);
+    box.draft = draft; box.refusal = refusal;
+    box.turns.push(...unsent.map((turn) => ({ ...turn, key: `t${++sentKeys}` })));
+    box.goalSends.push(...goalSends);
+    if (target) setTalkTarget(store, agent, target);
+  }
+}
+
+/** What is unsent in this window belongs to the person who wrote it, not to the one who signs in next. */
+export function clearChats(store: Store): void {
+  for (const [agent] of openChats(store)) setTalkTarget(store, agent, null);
+  outboxes.delete(store.source);
 }
 
 export function TalkHead({ agent }: { agent: string }) {
@@ -1172,7 +1248,8 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
       }
       // Refused, nothing reached the goal: the words and their target come back to an empty field, never to the agent,
       // through the chat open now, or kept in the outbox for the next one when the chat was left meanwhile.
-      const outboxNow = outbox(store.source, agent), line = talkError(result);
+      // The outbox it was sent from: once another account signed in, the agent's current one is that account's.
+      const outboxNow = goalBox, line = talkError(result);
       // Leave a newer draft alone. The original line still owns its picture, destination and retry.
       const { draft, readingPictures } = outboxNow;
       if (readingPictures || draft.quote || (!sent.overPrior && (draft.text || hasAttached(draft.attached) || talkTarget(store, agent)))) {

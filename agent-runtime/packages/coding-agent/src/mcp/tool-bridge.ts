@@ -22,7 +22,8 @@ import { CONVERTIBLE_EXTENSIONS, convertBufferWithMarkit } from "../utils/markit
 import { schemaDeclaresIntentField } from "../utils/tool-schema";
 import { callTool } from "./client";
 import { elicitHandler } from "./elicitation";
-import { formatMCPToolFailure, MCPTransportError } from "./errors";
+import { formatMCPToolFailure, MCPTransportError, reportsLostSession, UNAVAILABLE_STATUS } from "./errors";
+import { OmpMeta, unusableResult } from "./host/contract";
 import { insufficientScopeOf } from "./oauth-discovery";
 import type {
 	MCPAuthChallenge,
@@ -58,9 +59,10 @@ export type MCPReconnect = (options?: MCPReconnectOptions) => Promise<MCPServerC
 export type MCPToolCallObserver = (toolCallId: string) => () => Promise<void>;
 
 /**
- * Network-level and stale-session errors that warrant a reconnect + single retry.
+ * Network-level and stale-session errors that warrant a reconnect.
  * Conservative: only catches errors where the server is likely alive but the
  * connection object is stale (dead SSE, expired session, refused after restart).
+ * Whether the failed call is then sent again is {@link mayRepeatCall}'s to say.
  */
 const RETRIABLE_PATTERNS = [
 	"econnrefused",
@@ -73,7 +75,6 @@ const RETRIABLE_PATTERNS = [
 	"transport closed",
 	"network error",
 ];
-const EXPIRED_SESSION = /(?:unknown|expired|invalid) session|session (?:not found|expired|is invalid)/i;
 
 export function isRetriableConnectionError(error: unknown): boolean {
 	if (!(error instanceof Error)) return false;
@@ -86,10 +87,13 @@ export function isRetriableConnectionError(error: unknown): boolean {
 		) {
 			return error.retryable;
 		}
-		if (error.failure === "http_status" && (error.code === 404 || error.code === 502 || error.code === 503))
+		if (
+			error.failure === "http_status" &&
+			typeof error.code === "number" &&
+			Object.hasOwn(UNAVAILABLE_STATUS, error.code)
+		)
 			return true;
-		// An expired HTTP session (`-32001 Unknown or expired session`) never ran the call: re-initialize and retry.
-		return isStaleSessionError(error);
+		return reportsLostSession(error);
 	}
 	const msg = error.message.toLowerCase();
 	// Stale session (server restarted, old session ID is gone)
@@ -98,16 +102,12 @@ export function isRetriableConnectionError(error: unknown): boolean {
 }
 
 /**
- * Whether a server refused a call because the session it held is gone. The
- * host replaces a session it sees expire and reports that as retryable; what
- * arrives here otherwise still sits in the upstream and needs a restart.
+ * Whether a failed call may be sent a second time: it certainly did not run,
+ * or the server declares that running the tool twice changes nothing more.
  */
-function isStaleSessionError(error: unknown): error is MCPTransportError {
-	return (
-		error instanceof MCPTransportError &&
-		(error.failure === "http_status" || error.failure === "json_rpc") &&
-		EXPIRED_SESSION.test(error.message)
-	);
+function mayRepeatCall(error: unknown, tool: MCPToolDefinition): boolean {
+	if (tool.annotations?.readOnlyHint === true || tool.annotations?.idempotentHint === true) return true;
+	return error instanceof MCPTransportError && error.retryable;
 }
 
 type MCPToolArgs = NonNullable<MCPToolCallParams["arguments"]>;
@@ -491,7 +491,15 @@ function structuredContentAlreadyInText(structured: unknown, content: MCPContent
 }
 
 /** Build a CustomToolResult from a callTool response. */
-async function buildResult(
+async function buildResult(...args: Parameters<typeof readResult>): Promise<CustomToolResult<MCPToolDetails>> {
+	try {
+		return await readResult(...args);
+	} catch (error) {
+		throw unusableResult(args[0], error);
+	}
+}
+
+async function readResult(
 	result: MCPToolCallResult,
 	sessionManager: CustomToolContext["sessionManager"],
 	serverName: string,
@@ -500,12 +508,14 @@ async function buildResult(
 	providerName?: string,
 ): Promise<CustomToolResult<MCPToolDetails>> {
 	const { content, rawContent } = await formatMCPContent(result.content, sessionManager);
+	// The mark is between the host and this file; the details are saved with the session.
+	const { [OmpMeta.redirected]: _redirected, ...meta } = result._meta ?? {};
 	const details: MCPToolDetails = {
 		serverName,
 		mcpToolName,
 		isError: result.isError,
 		rawContent,
-		mcpMeta: result._meta,
+		mcpMeta: Object.keys(meta).length > 0 ? meta : undefined,
 		provider,
 		providerName,
 	};
@@ -648,6 +658,16 @@ async function callToolWithAuthRetry(
 		const result = await callTool(connection, toolName, args, options);
 		refused = { connection, result };
 		authChallenge = getMcpAuthChallenge(result);
+		if (authChallenge && result._meta?.[OmpMeta.redirected] === true) {
+			const error = new MCPTransportError({
+				transport: "http",
+				stage: "redirect",
+				failure: "unknown",
+				message: "The server redirected the call and then asked for authorization",
+				retryable: false,
+			});
+			refused = { connection, error };
+		}
 	} catch (error) {
 		// The server refused the call before running it for want of scope:
 		// step up exactly like a tool-result challenge, and retry once.
@@ -664,8 +684,11 @@ async function callToolWithAuthRetry(
 		rethrowIfAborted(error, signal);
 		return { connection, error };
 	}
-	// Authorization declined or failed: the refusal stands.
-	if (!newConnection) return refused;
+	// Authorization declined or failed: the refusal stands. After a redirect it is no proof that
+	// the call did not run, so the authorization serves the next one.
+	if (!newConnection || (refused.error instanceof MCPTransportError && refused.error.stage === "redirect")) {
+		return refused;
+	}
 
 	try {
 		return {
@@ -1099,11 +1122,16 @@ export class MCPTool implements CustomTool<TSchema, MCPToolDetails> {
 		} catch (error) {
 			rethrowIfAborted(error, signal);
 			if (this.reconnect && isRetriableConnectionError(error)) {
-				const staleSession = isStaleSessionError(error) && !error.retryable;
+				// The host replaces a session it sees expire and reports that as retryable;
+				// any other lost session still sits in the upstream, which needs a restart.
+				const staleSession = error instanceof MCPTransportError && !error.retryable && reportsLostSession(error);
 				const newConn = await reconnectWithAbort(this.reconnect, signal, { staleSession });
 				if (newConn) {
 					// Rebind so subsequent calls on this instance use the fresh connection
 					this.connection = newConn;
+					if (!mayRepeatCall(error, this.tool)) {
+						return buildErrorResult(error, newConn.name, this.tool.name, provider, providerName);
+					}
 					const retryProvider = newConn._source?.provider ?? provider;
 					const retryProviderName = newConn._source?.providerName ?? providerName;
 					try {
