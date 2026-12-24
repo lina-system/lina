@@ -117,7 +117,7 @@
   .goal-row > button[aria-pressed=false]:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
 }
 /* The link owns the whole row until hover, keyboard focus or a held press reveals related work. */
-.split .goal-row:is(:hover, :focus-within) > button, .stack .goal-row > button:focus { opacity: 1; pointer-events: auto; }
+.split .goal-row:is(:hover, :focus-within) > button, .stack .goal-row > button:is(:focus, :active) { opacity: 1; pointer-events: auto; }
 
 /* Related work: beside the list on a wide window, so the rows keep their place. A held row shows the same sheet until release. */
 .goal-solo { position: relative; display: grid; gap: 6px; padding: 12px 12px 14px; border: var(--line) solid var(--edge); border-radius: var(--r-bubble); background: var(--raised); overflow-wrap: anywhere; }
