@@ -22,6 +22,7 @@ import {
 
 /** Typed but not saved, per view, part and item, so the same view opened again from a card or the Desk shows it. */
 const DRAFTS = new Map<string, Readonly<Record<string, string>>>();
+export const viewTextUnsaved = () => [...DRAFTS.values()].some((values) => Object.values(values).some((value) => value.trim() && value !== "false"));
 /** An edit whose answer was lost, kept whole: sent again it is the same request (id, source, base and change), so the
  *  core writes it once, and a source changed or made again since then answers it as a conflict instead of taking it. */
 const PENDING = new Map<string, ViewEdit>();
