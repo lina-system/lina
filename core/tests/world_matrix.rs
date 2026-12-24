@@ -18,11 +18,15 @@ use std::sync::Arc;
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 use lina_core::outgoing::{self, Kind, NewOutgoing, Purpose};
-use lina_core::store::Store;
+use lina_core::store::{AgentId, Store};
 use lina_core::talk::bond_guard::{BondReplyBoundary, EmptyInner};
-use lina_core::talk::presend::{self, Boundary, CheckOutcome, DraftReply, SafePath, TurnContext};
+use lina_core::talk::presend::{
+    self, Boundary, CheckOutcome, DraftReply, NeedsCheck, SafePath, TurnContext,
+};
 use lina_core::world::bonds::{self, BondEventInput, EventKind, OWNER_PERSON_ID};
-use lina_core::world::context::{self, BondSlot, PrivateFeeling, Provider, Snapshot};
+use lina_core::world::context::{
+    self, BondSlot, Live, PrivateFeeling, Provider, Snapshot, SnapshotFuture, system_clock,
+};
 use lina_core::world::friendships;
 use serde_json::json;
 
@@ -113,7 +117,17 @@ async fn world_rows(place: &Place<'_>) -> Snapshot {
         .unwrap()
 }
 
-/// What `lina-core serve` wires today: World rows may exist, and no turn reads them.
+/// The `bond_reply` check of lina#179, asking this place's judge.
+fn bond_reply(place: &Place<'_>) -> Arc<BondReplyBoundary> {
+    Arc::new(BondReplyBoundary::new(
+        place.store.clone(),
+        Arc::clone(&place.judge),
+        Arc::new(EmptyInner),
+        system_clock(),
+    ))
+}
+
+/// What `lina-core serve` wires today: the stored World state and the `bond_reply` check of lina#179.
 struct Today;
 
 impl Producer for Today {
@@ -121,8 +135,8 @@ impl Producer for Today {
         async move {
             world_rows(place).await;
             Wiring {
-                world: Arc::new(context::Disabled),
-                boundary: Arc::new(presend::Disabled),
+                world: Arc::new(Live::new(place.store.clone(), system_clock())),
+                boundary: bond_reply(place),
             }
         }
         .boxed()
@@ -132,8 +146,8 @@ impl Producer for Today {
 struct Held(Snapshot);
 
 impl Provider for Held {
-    fn snapshot(&self, _agent: &str) -> Snapshot {
-        self.0.clone()
+    fn snapshot<'a>(&'a self, _agent: &'a AgentId) -> SnapshotFuture<'a> {
+        Box::pin(async { Ok(self.0.clone()) })
     }
 }
 
@@ -160,12 +174,7 @@ impl Producer for Guard {
         async move {
             Wiring {
                 world: Arc::new(Held(world_rows(place).await)),
-                boundary: Arc::new(BondReplyBoundary::new(
-                    place.store.clone(),
-                    Arc::clone(&place.judge),
-                    Arc::new(EmptyInner),
-                    true,
-                )),
+                boundary: bond_reply(place),
             }
         }
         .boxed()
@@ -178,8 +187,8 @@ struct Sulking;
 struct PutOff(Store);
 
 impl Boundary for PutOff {
-    fn needs_check(&self, _turn: &TurnContext) -> bool {
-        true
+    fn needs_check<'a>(&'a self, _turn: &'a TurnContext) -> NeedsCheck<'a> {
+        Box::pin(async { true })
     }
 
     fn check<'a>(
@@ -226,17 +235,14 @@ async fn a_filled_private_slot_changes_no_accepted_work() {
     assert!(differences.is_empty(), "{}", report(&differences));
 }
 
-/// The check holds back an ordinary reply when its judge is missing or finds fault twice, which is why `serve` does
-/// not wire it yet. No protected work may meet it.
+/// The check holds back an ordinary reply when its judge finds fault twice. No protected work may meet it, and without a
+/// judge no reply does.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_bond_reply_check_changes_no_protected_work() {
     let differences: Vec<Difference> = compare("matrix_guard", &Guard)
         .await
         .into_iter()
-        .filter(|d| {
-            d.work != "ordinary_work"
-                || !matches!(d.trouble, Trouble::JudgeMissing | Trouble::JudgeWrong)
-        })
+        .filter(|d| d.work != "ordinary_work" || d.trouble != Trouble::JudgeWrong)
         .collect();
     assert!(differences.is_empty(), "{}", report(&differences));
 }

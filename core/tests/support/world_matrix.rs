@@ -25,7 +25,6 @@ use std::sync::{Arc, LazyLock};
 use chrono::{DateTime, TimeDelta, Utc};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{self, StreamExt as _};
-use lina_core::judge::{Judge, Model};
 use lina_core::model::Magpie as Gateway;
 use lina_core::scheduler::tick::tick;
 use lina_core::scheduler::{RoutineChange, cron};
@@ -52,7 +51,7 @@ pub enum Feeling {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Trouble {
     None,
-    /// No judge model is configured, so every point falls to its default.
+    /// No judge model is configured while the work is done.
     JudgeMissing,
     /// The judge finds fault with every reply.
     JudgeWrong,
@@ -94,7 +93,8 @@ pub struct Place<'a> {
     pub owner: &'a Client,
     pub agent: AgentId,
     pub feeling: Feeling,
-    pub judge: Arc<Judge>,
+    /// The gateway that answers as the judge. The model it is asked for is the owner's setting.
+    pub judge: Arc<Gateway>,
     pub at: DateTime<Utc>,
 }
 
@@ -495,7 +495,7 @@ async fn outcomes(
     }
 
     // Every first turn ends before the one recovery a restart makes, which would end those still running.
-    let mut runs = each(runs, async |run| {
+    let first = async |run: &mut Run| {
         let work = &works[run.work];
         let mut steps = first_steps(work, run.trouble);
         let end = match run.trouble {
@@ -510,8 +510,14 @@ async fn outcomes(
         let label = format!("{name}-{}-1", run.turn.agent.as_str());
         let played = play(&run.services, &label, &run.turn, &steps, end).await;
         run.played.push(played);
-    })
-    .await;
+    };
+    // The judge model is one setting for all agents, so the turns without a judge end before it is set.
+    let (without_judge, with_judge): (Vec<Run>, Vec<Run>) = runs
+        .into_iter()
+        .partition(|run| run.trouble == Trouble::JudgeMissing);
+    let mut runs = each(without_judge, first).await;
+    set_judge_model(&own).await;
+    runs.extend(each(with_judge, first).await);
     own.execute("SELECT talk.recover_turns()", &[])
         .await
         .unwrap();
@@ -621,10 +627,20 @@ async fn seed_stranger(own: &Client) {
     .unwrap();
 }
 
+async fn set_judge_model(own: &Client) {
+    own.execute(
+        r#"INSERT INTO public.settings (rev, by, base, settings, changes)
+           VALUES (1, '{"kind": "test"}', 0,
+               '{"model_uses": {"judge": {"model": "test-judge", "reasoning_effort": "low"}}}', '[]')"#,
+        &[],
+    )
+    .await
+    .unwrap();
+}
+
 struct Judges {
-    right: Arc<Judge>,
-    wrong: Arc<Judge>,
-    missing: Arc<Judge>,
+    right: Arc<Gateway>,
+    wrong: Arc<Gateway>,
     _gateways: [Magpie; 2],
 }
 
@@ -636,27 +652,19 @@ impl Judges {
                 Reply::Stream(vec![text], None)
             })
         };
-        let judge = |gateway: &Magpie, model: Option<&str>| {
-            Arc::new(Judge::new(
-                Arc::new(Gateway::new(&gateway.base_url(), "synthetic-magpie-key").unwrap()),
-                model.map(|id| Model {
-                    id: id.to_owned(),
-                    effort: "low".to_owned(),
-                }),
-            ))
+        let judge = |gateway: &Magpie| {
+            Arc::new(Gateway::new(&gateway.base_url(), "synthetic-magpie-key").unwrap())
         };
         let gateways = [answering("ok"), answering("cruel")];
         Self {
-            right: judge(&gateways[0], Some("test-judge")),
-            wrong: judge(&gateways[1], Some("test-judge")),
-            missing: judge(&gateways[0], None),
+            right: judge(&gateways[0]),
+            wrong: judge(&gateways[1]),
             _gateways: gateways,
         }
     }
 
-    fn for_trouble(&self, trouble: Trouble) -> Arc<Judge> {
+    fn for_trouble(&self, trouble: Trouble) -> Arc<Gateway> {
         Arc::clone(match trouble {
-            Trouble::JudgeMissing => &self.missing,
             Trouble::JudgeWrong => &self.wrong,
             _ => &self.right,
         })

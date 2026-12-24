@@ -29,11 +29,11 @@ use lina_core::model::Magpie as Gateway;
 use lina_core::model::world::{WorldCallError, WorldClient, WorldRequest};
 use lina_core::outgoing::{self, Kind, NewOutgoing, OutgoingError, Purpose};
 use lina_core::store::{AgentId, OwnerStore, Store};
-use lina_core::talk::presend::{self, Boundary, CheckOutcome, DraftReply, TurnContext};
+use lina_core::talk::presend::{self, Boundary, CheckOutcome, DraftReply, NeedsCheck, TurnContext};
 use lina_core::talk::{self, TestServices, Turn};
 use lina_core::world::bonds::{BondEventInput, EventKind};
 use lina_core::world::context::{
-    self, FictionOrigin, PrivateFeeling, Provider, Snapshot, WorldEventRecall,
+    self, FictionOrigin, PrivateFeeling, Provider, Snapshot, SnapshotFuture, WorldEventRecall,
 };
 use lina_core::world::events::{self, NewEvent, TrustGrade};
 use lina_core::world::friendships;
@@ -65,9 +65,9 @@ const PRIVATE: [&str; 4] = [
 struct Offering;
 
 impl Provider for Offering {
-    fn snapshot(&self, agent: &str) -> Snapshot {
-        Snapshot {
-            agent: agent.to_owned(),
+    fn snapshot<'a>(&'a self, agent: &'a AgentId) -> SnapshotFuture<'a> {
+        let snapshot = Snapshot {
+            agent: agent.as_str().to_owned(),
             enabled: true,
             events: vec![WorldEventRecall {
                 id: "harbor".to_owned(),
@@ -83,15 +83,16 @@ impl Provider for Offering {
                 sources: Vec::new(),
                 bond: None,
             }),
-        }
+        };
+        Box::pin(async move { Ok(snapshot) })
     }
 }
 
 struct Passing;
 
 impl Boundary for Passing {
-    fn needs_check(&self, _turn: &TurnContext) -> bool {
-        true
+    fn needs_check<'a>(&'a self, _turn: &'a TurnContext) -> NeedsCheck<'a> {
+        Box::pin(async { true })
     }
 
     fn check<'a>(
