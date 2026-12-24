@@ -460,10 +460,9 @@ async fn a_compiled_text_leaves_receipts_of_the_lines_it_is_written_from() {
     o.batch_execute(include_str!("../fixtures/channels/confirmation.sql"))
         .await
         .unwrap();
-    let message = "SELECT message_id FROM memory.channel_messages WHERE key = '1'";
+    let message = "SELECT message_id FROM channels.messages WHERE key = '1'";
     let message: i64 = o.query_one(message, &[]).await.unwrap().get(0);
-    let add =
-        "SELECT memory.add_channel_line(substr($1, 6), NULL, current_date, 'Ferry at nine', $2)";
+    let add = "SELECT channels.add_line(substr($1, 6), NULL, current_date, 'Ferry at nine', $2)";
     let outside = sq1::<i64>(&s, "alpha", add, &[&page, &message]).await;
 
     let args = json!({"ref": page});
@@ -550,9 +549,9 @@ async fn leaving_a_room_out_holds_an_approved_act() {
     o.batch_execute(include_str!("../fixtures/channels/confirmation.sql"))
         .await
         .unwrap();
-    let message = "SELECT message_id FROM memory.channel_messages WHERE key = '1'";
+    let message = "SELECT message_id FROM channels.messages WHERE key = '1'";
     let message: i64 = o.query_one(message, &[]).await.unwrap().get(0);
-    let add = "SELECT memory.add_channel_line(memory.page_for('person', 'ferry', '{}', false, true), NULL, current_date, 'Ferry at nine', $1)";
+    let add = "SELECT channels.add_line(memory.page_for('person', 'ferry', '{}', false, true), NULL, current_date, 'Ferry at nine', $1)";
     let line = sq1::<i64>(&s, "alpha", add, &[&message]).await;
     receive(&o, &s, Reader::Session(conversation), line).await;
     let todo = card(ask(&s, run, claim, &draft()).await);

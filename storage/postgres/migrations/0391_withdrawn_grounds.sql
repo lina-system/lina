@@ -12,11 +12,12 @@
 -- (core/src/goals/outward.rs). Only whether the number grew counts, so one request may leave several notes.
 -- Zero existing rows are read, removed or rewritten: what was forgotten before this migration left no trace to note.
 -- Rollback:
---   DROP TRIGGER note_left_out_room ON memory.channel_rooms;
+--   DROP TRIGGER note_left_out_room ON channels.rooms;
 --   DROP TRIGGER note_forgotten_summary ON memory.summaries;
 --   DROP TRIGGER note_forgotten_grounds ON memory.forgotten;
 --   DROP TABLE goals.withdrawn_grounds;
---   DROP FUNCTION memory.note_left_out_room(), memory.note_forgotten_summary(), memory.note_forgotten_grounds(),
+--   DROP FUNCTION memory.note_left_out_room(), channels.messages_for_update(bigint),
+--       memory.note_forgotten_summary(), memory.note_forgotten_grounds(),
 --       memory.note_withdrawn(bigint[], bigint[]), goals.settle_withdrawn_ground(),
 --       goals.note_withdrawn_ground(uuid, uuid, bigint[], uuid[]), memory.any_gone(bigint[], uuid[]);
 --   ALTER TABLE goals.act_attempts DROP COLUMN withdrawn_at, DROP COLUMN withdrawn_before;
@@ -171,18 +172,26 @@ REVOKE ALL ON FUNCTION memory.note_forgotten_summary() FROM PUBLIC;
 CREATE TRIGGER note_forgotten_summary BEFORE DELETE ON memory.summaries
     FOR EACH ROW EXECUTE FUNCTION memory.note_forgotten_summary();
 
+-- The ids of a room's messages, each locked for a delete until the caller's transaction ends. Like
+-- channels.message_for_update, it is called only by functions of the owner.
+CREATE FUNCTION channels.messages_for_update(of_room bigint) RETURNS SETOF bigint
+    LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
+    SELECT message_id FROM channels.messages WHERE room_id = of_room ORDER BY message_id FOR UPDATE;
+$$;
+REVOKE ALL ON FUNCTION channels.messages_for_update(bigint) FROM PUBLIC;
+
 -- Leaving a room out writes no ledger row. It marks the room and then deletes its messages. They are locked before the
 -- lines, as in memory.forget_channel and in the extraction, which hold a message when they lock a line drawn from it.
 CREATE FUNCTION memory.note_left_out_room() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    gone_messages bigint[] := ARRAY(SELECT channels.messages_for_update(NEW.room_id));
 BEGIN
-    PERFORM FROM memory.channel_messages WHERE room_id = NEW.room_id ORDER BY message_id FOR UPDATE;
+    -- Read after the locks are held, so a line whose message was being extracted is seen.
     PERFORM memory.note_withdrawn(
-        ARRAY(SELECT s.line_id FROM memory.line_channel_sources s
-              JOIN memory.channel_messages m USING (message_id) WHERE m.room_id = NEW.room_id),
-        '{}');
+        ARRAY(SELECT line_id FROM memory.line_channel_sources WHERE message_id = ANY(gone_messages)), '{}');
     RETURN NULL;
 END $$;
 REVOKE ALL ON FUNCTION memory.note_left_out_room() FROM PUBLIC;
-CREATE TRIGGER note_left_out_room AFTER UPDATE OF left_out ON memory.channel_rooms
+CREATE TRIGGER note_left_out_room AFTER UPDATE OF left_out ON channels.rooms
     FOR EACH ROW WHEN (NEW.left_out AND NOT OLD.left_out) EXECUTE FUNCTION memory.note_left_out_room();

@@ -1,44 +1,57 @@
 //! `lina-core keep channels <export file>` and `... leave-out <channel> <account> <room>` (lina#1468).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::hash::Hash;
 use std::io::{BufRead, BufReader};
+use std::time::SystemTime;
 
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio_postgres::{Client, Statement, Transaction};
+use tokio_postgres::{Client, GenericClient, Statement, Transaction};
 
-use super::KeepError;
+use super::IntakeError;
 use crate::permissions::redact;
 
 /// Serializes intake and roster ops so extract marks cannot skip lower ids committed after higher ones.
-pub(in crate::memory) const LOCK: &str = "SELECT pg_advisory_xact_lock(4210019)";
-const OWN: &str = "INSERT INTO memory.channel_accounts (channel, key, read_since) VALUES ($1, $2, now())
-     ON CONFLICT (channel, key) DO UPDATE SET read_since = COALESCE(channel_accounts.read_since, EXCLUDED.read_since)
+pub(crate) const LOCK: &str = "SELECT pg_advisory_xact_lock(4210019)";
+const OWN: &str = "INSERT INTO channels.accounts (channel, key, read_since) VALUES ($1, $2, now())
+     ON CONFLICT (channel, key) DO UPDATE SET read_since = COALESCE(accounts.read_since, EXCLUDED.read_since)
      RETURNING account_id";
-const ACCOUNT: &str = "INSERT INTO memory.channel_accounts (channel, key, name, phone, mail) VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT (channel, key) DO UPDATE SET name = COALESCE(EXCLUDED.name, channel_accounts.name),
-         phone = COALESCE(EXCLUDED.phone, channel_accounts.phone), mail = COALESCE(EXCLUDED.mail, channel_accounts.mail)
+const ACCOUNT: &str = "INSERT INTO channels.accounts (channel, key, name, phone, mail) VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (channel, key) DO UPDATE SET name = COALESCE(EXCLUDED.name, accounts.name),
+         phone = COALESCE(EXCLUDED.phone, accounts.phone), mail = COALESCE(EXCLUDED.mail, accounts.mail)
      RETURNING account_id";
-const ROOM: &str = "INSERT INTO memory.channel_rooms (account_id, key, name) VALUES ($1, $2, $3)
-     ON CONFLICT (account_id, key) DO UPDATE SET name = COALESCE(EXCLUDED.name, channel_rooms.name)
-         WHERE NOT channel_rooms.left_out
+const ROOM: &str = "INSERT INTO channels.rooms (account_id, key, name) VALUES ($1, $2, $3)
+     ON CONFLICT (account_id, key) DO UPDATE SET name = COALESCE(EXCLUDED.name, rooms.name)
+         WHERE NOT rooms.left_out
      RETURNING room_id";
-const MESSAGE: &str = "INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, attachments, live)
+const MESSAGE: &str = "INSERT INTO channels.messages (room_id, key, sender, ts, text, attachments, live)
      VALUES ($1, $2, $3, $4::text::timestamptz, $5, $6, $4::text::timestamptz > (
-         SELECT own.read_since FROM memory.channel_rooms AS r JOIN memory.channel_accounts AS own USING (account_id)
+         SELECT own.read_since FROM channels.rooms AS r JOIN channels.accounts AS own USING (account_id)
          WHERE r.room_id = $1))
      ON CONFLICT (room_id, key) DO UPDATE SET sender = EXCLUDED.sender, ts = EXCLUDED.ts, text = EXCLUDED.text,
          attachments = EXCLUDED.attachments
-     WHERE (channel_messages.sender, channel_messages.ts, channel_messages.text, channel_messages.attachments)
+     WHERE (messages.sender, messages.ts, messages.text, messages.attachments)
          IS DISTINCT FROM (EXCLUDED.sender, EXCLUDED.ts, EXCLUDED.text, EXCLUDED.attachments)";
+/// An imported message fills a missing name and never replaces what is stored: a later message told it.
+const HISTORY_ACCOUNT: &str = "INSERT INTO channels.accounts (channel, key, name, phone, mail) VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (channel, key) DO UPDATE SET name = COALESCE(accounts.name, EXCLUDED.name),
+         phone = COALESCE(accounts.phone, EXCLUDED.phone), mail = COALESCE(accounts.mail, EXCLUDED.mail)
+     RETURNING account_id";
+const HISTORY_ROOM: &str = "INSERT INTO channels.rooms (account_id, key, name) VALUES ($1, $2, $3)
+     ON CONFLICT (account_id, key) DO UPDATE SET name = COALESCE(rooms.name, EXCLUDED.name)
+         WHERE NOT rooms.left_out
+     RETURNING room_id";
+const HISTORY_MESSAGE: &str = "INSERT INTO channels.messages (room_id, key, sender, ts, text, attachments, live)
+     VALUES ($1, $2, $3, $4::text::timestamptz, $5, $6, false) ON CONFLICT (room_id, key) DO NOTHING";
+const LEFT_OUT: &str = "SELECT key FROM channels.rooms WHERE account_id = $1 AND left_out";
 const LEAVE_OUT: &str =
-    "UPDATE memory.channel_rooms AS r SET left_out = true FROM memory.channel_accounts AS own
+    "UPDATE channels.rooms AS r SET left_out = true FROM channels.accounts AS own
      WHERE own.account_id = r.account_id AND own.channel = $1 AND own.key = $2 AND r.key = $3
      RETURNING r.room_id";
-const FORGET: &str = "DELETE FROM memory.channel_messages WHERE room_id = $1";
+const FORGET: &str = "DELETE FROM channels.messages WHERE room_id = $1";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelAttachment {
@@ -100,8 +113,22 @@ struct Message {
     attachments: Value,
 }
 
-struct Intake<'a> {
-    tx: Transaction<'a>,
+/// A message the collector stored, already masked, from before its account was connected.
+pub(crate) struct Earlier {
+    pub id: i64,
+    pub at: SystemTime,
+    pub ts: String,
+    pub room: Option<String>,
+    pub room_name: Option<String>,
+    pub key: Option<String>,
+    pub sender: Option<String>,
+    pub sender_name: Option<String>,
+    pub text: String,
+    pub attachments: Option<Value>,
+}
+
+pub(super) struct Intake<'a> {
+    tx: &'a Transaction<'a>,
     own: Statement,
     account: Statement,
     room: Statement,
@@ -112,11 +139,11 @@ struct Intake<'a> {
     rooms: HashMap<(i64, String), (i64, Details<1>)>,
 }
 
-pub async fn keep(client: &mut Client, path: &str) -> Result<(), KeepError> {
+pub async fn keep(client: &mut Client, path: &str) -> Result<(), IntakeError> {
     let reader = BufReader::new(File::open(path)?);
     let mut lines = Vec::new();
     for (index, raw) in reader.lines().enumerate() {
-        let parsed: ExportLine = serde_json::from_str(&raw?).map_err(|_| KeepError::Export {
+        let parsed: ExportLine = serde_json::from_str(&raw?).map_err(|_| IntakeError::Export {
             line: index + 1,
             rule: LINE_SHAPE,
         })?;
@@ -134,45 +161,49 @@ pub async fn keep(client: &mut Client, path: &str) -> Result<(), KeepError> {
 pub async fn keep_batch(
     client: &mut Client,
     lines: &[ExportLine],
-) -> Result<KeepResult, KeepError> {
+) -> Result<KeepResult, IntakeError> {
     if lines.is_empty() {
         return Ok(KeepResult { read: 0, wrote: 0 });
     }
     let mut messages = Vec::with_capacity(lines.len());
     for (index, line) in lines.iter().enumerate() {
-        let message = validate_raw(line.as_raw()).map_err(|rule| KeepError::Export {
+        let message = validate_raw(line.as_raw()).map_err(|rule| IntakeError::Export {
             line: index + 1,
             rule,
         })?;
         messages.push(message);
     }
-    let mut intake = Intake::open(client).await?;
+    let tx = client.transaction().await?;
+    tx.execute(LOCK, &[]).await?;
+    let mut intake = Intake::open(&tx).await?;
     let mut wrote = 0;
     for message in messages {
         wrote += intake.put(message).await?;
     }
-    intake.tx.commit().await?;
+    tx.commit().await?;
     Ok(KeepResult {
         read: lines.len(),
         wrote,
     })
 }
 
-/// Atomically validates, masks, and upserts a batch of channel messages into `memory.channel_*`.
-pub async fn ingest(client: &mut Client, messages: &[ChannelMessage]) -> Result<u64, KeepError> {
+/// Atomically validates, masks, and upserts a batch of channel messages into `channels.*`.
+pub async fn ingest(client: &mut Client, messages: &[ChannelMessage]) -> Result<u64, IntakeError> {
     if messages.is_empty() {
         return Ok(0);
     }
-    let mut intake = Intake::open(client).await?;
+    let tx = client.transaction().await?;
+    tx.execute(LOCK, &[]).await?;
+    let mut intake = Intake::open(&tx).await?;
     let mut wrote = 0;
     for (index, msg) in messages.iter().enumerate() {
-        let message = validate_raw(msg.as_raw()).map_err(|rule| KeepError::Export {
+        let message = validate_raw(msg.as_raw()).map_err(|rule| IntakeError::Export {
             line: index + 1,
             rule,
         })?;
         wrote += intake.put(message).await?;
     }
-    intake.tx.commit().await?;
+    tx.commit().await?;
     Ok(wrote)
 }
 
@@ -181,14 +212,14 @@ pub async fn leave_out(
     channel: &str,
     account: &str,
     room: &str,
-) -> Result<(), KeepError> {
+) -> Result<(), IntakeError> {
     let [channel, account, room] = [channel, account, room].map(redact::stored);
     let tx = client.transaction().await?;
     let Some(left) = tx
         .query_opt(LEAVE_OUT, &[&channel, &account, &room])
         .await?
     else {
-        return Err(KeepError::NoRoom {
+        return Err(IntakeError::NoRoom {
             channel,
             account,
             room,
@@ -288,6 +319,37 @@ fn validate_raw(line: RawMessage<'_>) -> Result<Message, &'static str> {
     })
 }
 
+/// The rooms of an account the owner left out, by key.
+pub(crate) async fn left_out(
+    client: &impl GenericClient,
+    account: i64,
+) -> Result<HashSet<String>, tokio_postgres::Error> {
+    let rows = client.query(LEFT_OUT, &[&account]).await?;
+    Ok(rows.into_iter().map(|r| r.get(0)).collect())
+}
+
+/// The name and kind of each attachment; a collector's other fields stay in its own record.
+fn kept_attachments(stored: Option<Value>) -> Value {
+    let Some(Value::Array(items)) = stored else {
+        return json!([]);
+    };
+    let first = |item: &Value, keys: &[&str], or: &str| {
+        keys.iter()
+            .find_map(|k| item[k].as_str().filter(|v| !v.is_empty()))
+            .unwrap_or(or)
+            .to_owned()
+    };
+    items
+        .iter()
+        .map(|item| {
+            json!({
+                "name": first(item, &["name", "filename", "title"], "unnamed"),
+                "kind": first(item, &["kind", "mime_type", "mimetype", "type"], "file"),
+            })
+        })
+        .collect()
+}
+
 fn filled(value: &str, rule: &'static str) -> Result<String, &'static str> {
     Some(redact::stored(value))
         .filter(|v| !v.is_empty())
@@ -295,14 +357,25 @@ fn filled(value: &str, rule: &'static str) -> Result<String, &'static str> {
 }
 
 impl<'a> Intake<'a> {
-    async fn open(client: &'a mut Client) -> Result<Self, KeepError> {
-        let tx = client.transaction().await?;
-        tx.execute(LOCK, &[]).await?;
+    async fn open(tx: &'a Transaction<'a>) -> Result<Self, IntakeError> {
+        Self::with(tx, ACCOUNT, ROOM, MESSAGE).await
+    }
+
+    pub(super) async fn history(tx: &'a Transaction<'a>) -> Result<Self, IntakeError> {
+        Self::with(tx, HISTORY_ACCOUNT, HISTORY_ROOM, HISTORY_MESSAGE).await
+    }
+
+    async fn with(
+        tx: &'a Transaction<'a>,
+        account: &str,
+        room: &str,
+        message: &str,
+    ) -> Result<Self, IntakeError> {
         Ok(Self {
             own: tx.prepare(OWN).await?,
-            account: tx.prepare(ACCOUNT).await?,
-            room: tx.prepare(ROOM).await?,
-            message: tx.prepare(MESSAGE).await?,
+            account: tx.prepare(account).await?,
+            room: tx.prepare(room).await?,
+            message: tx.prepare(message).await?,
             tx,
             owns: HashMap::new(),
             accounts: HashMap::new(),
@@ -310,19 +383,63 @@ impl<'a> Intake<'a> {
         })
     }
 
-    async fn put(&mut self, m: Message) -> Result<u64, KeepError> {
+    async fn put(&mut self, m: Message) -> Result<u64, IntakeError> {
         let own = self.own(m.own).await?;
+        self.put_in(
+            own,
+            m.sender,
+            (m.room, m.room_name),
+            (m.key, m.ts, m.text, m.attachments),
+        )
+        .await
+    }
+
+    /// Rows written for an earlier message of `own`, or none when a field the store requires is missing.
+    pub(super) async fn earlier(
+        &mut self,
+        own: i64,
+        channel: &str,
+        m: Earlier,
+    ) -> Result<Option<u64>, IntakeError> {
+        let given = |value: Option<String>| value.filter(|v| !v.is_empty());
+        let (Some(room), Some(key), Some(sender)) = (given(m.room), given(m.key), given(m.sender))
+        else {
+            return Ok(None);
+        };
+        let sender = (
+            channel.to_owned(),
+            sender,
+            [given(m.sender_name), None, None],
+        );
+        let attachments = kept_attachments(m.attachments);
+        self.put_in(
+            own,
+            sender,
+            (room, [given(m.room_name)]),
+            (key, m.ts, m.text, attachments),
+        )
+        .await
+        .map(Some)
+    }
+
+    async fn put_in(
+        &mut self,
+        own: i64,
+        sender: (String, String, Details<3>),
+        (room, room_name): (String, Details<1>),
+        (key, ts, text, attachments): (String, String, String, Value),
+    ) -> Result<u64, IntakeError> {
         // Room before sender so a left-out room writes no sender account.
-        let Some(room) = self.room(own, m.room, m.room_name).await? else {
+        let Some(room) = self.room(own, room, room_name).await? else {
             return Ok(0);
         };
-        let sender = self.account(m.sender).await?;
+        let sender = self.account(sender).await?;
         let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
-            &[&room, &m.key, &sender, &m.ts, &m.text, &m.attachments];
+            &[&room, &key, &sender, &ts, &text, &attachments];
         Ok(self.tx.execute(&self.message, args).await?)
     }
 
-    async fn own(&mut self, row: (String, String)) -> Result<i64, KeepError> {
+    async fn own(&mut self, row: (String, String)) -> Result<i64, IntakeError> {
         if let Some(id) = self.owns.get(&row) {
             return Ok(*id);
         }
@@ -338,7 +455,7 @@ impl<'a> Intake<'a> {
     async fn account(
         &mut self,
         (channel, key, details): (String, String, Details<3>),
-    ) -> Result<i64, KeepError> {
+    ) -> Result<i64, IntakeError> {
         let row = (channel, key);
         if let Some((id, known)) = self.accounts.get(&row)
             && holds(known, &details)
@@ -360,7 +477,7 @@ impl<'a> Intake<'a> {
         own: i64,
         key: String,
         name: Details<1>,
-    ) -> Result<Option<i64>, KeepError> {
+    ) -> Result<Option<i64>, IntakeError> {
         let row = (own, key);
         if let Some((id, known)) = self.rooms.get(&row)
             && holds(known, &name)

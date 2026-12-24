@@ -1,10 +1,10 @@
 //! Core-enforced forgetting: scope separation, person-vs-agent authority, anti-recreation,
 //! kept sources/spans (#1899), briefing freshness, and disposable Brain repository history purge (lina#95).
 
+use lina_core::channels::intake::{self, ChannelMessage};
 use lina_core::forge::{Author, BRAIN, Change, Forge, Git};
 use lina_core::memory::briefing;
 use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
-use lina_core::memory::keep::channels::{self, ChannelMessage};
 use lina_core::memory::pages;
 use lina_core::store::AgentId;
 use tokio_postgres::Client;
@@ -2381,14 +2381,14 @@ async fn forget_channel_message_blocks_redelivery_while_ingesting_new_messages()
     };
 
     eq!(
-        channels::ingest(&mut c, std::slice::from_ref(&msg_1))
+        intake::ingest(&mut c, std::slice::from_ref(&msg_1))
             .await
             .unwrap(),
         1
     );
     let chan_id: i64 = q1!(
         c,
-        "SELECT message_id FROM memory.channel_messages WHERE key = 'ext-1'"
+        "SELECT message_id FROM channels.messages WHERE key = 'ext-1'"
     );
 
     let (forget_turn, _, _) = insert_turn_msg(
@@ -2411,23 +2411,23 @@ async fn forget_channel_message_blocks_redelivery_while_ingesting_new_messages()
     )
     .await
     .unwrap();
-    eq!(cnt!(c, "memory.channel_messages"), 0);
+    eq!(cnt!(c, "channels.messages"), 0);
 
     // Re-delivering the forgotten (room_id, key) alongside a new message in the same batch
     // must suppress the forgotten message while ingesting the new one normally.
-    let wrote = channels::ingest(&mut c, &[msg_1, msg_2]).await.unwrap();
+    let wrote = intake::ingest(&mut c, &[msg_1, msg_2]).await.unwrap();
     eq!(
         wrote,
         1,
         "only the non-forgotten new message should be written"
     );
     eq!(
-        cnt!(c, "memory.channel_messages WHERE key = 'ext-1'"),
+        cnt!(c, "channels.messages WHERE key = 'ext-1'"),
         0,
         "redelivered forgotten channel message must not be recreated"
     );
     eq!(
-        cnt!(c, "memory.channel_messages WHERE key = 'ext-2'"),
+        cnt!(c, "channels.messages WHERE key = 'ext-2'"),
         1,
         "new channel message in the same batch must ingest normally"
     );

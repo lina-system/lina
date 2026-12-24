@@ -87,9 +87,9 @@ async fn message(o: &Client, uid: &str) -> i64 {
 }
 
 async fn channel_line(o: &Client, a: &Client, key: &str, text: &str) -> i64 {
-    let sql = "SELECT message_id FROM memory.channel_messages WHERE key = $1";
+    let sql = "SELECT message_id FROM channels.messages WHERE key = $1";
     let source: i64 = one(o, sql, &[&key]).await;
-    let add = "SELECT memory.add_channel_line(memory.page_for('person','ferry','{}',false,true), NULL, current_date, $1, $2)";
+    let add = "SELECT channels.add_line(memory.page_for('person','ferry','{}',false,true), NULL, current_date, $1, $2)";
     one(a, add, &[&text, &source]).await
 }
 
@@ -212,7 +212,7 @@ async fn each_kind_of_request_to_forget_is_noted() {
     // A channel message, and then the other room as a whole.
     let sailing = channel_line(&o, &a, "3", "First sailing").await;
     read(&a, RUN, "open", "line_id", sailing).await;
-    let third = "SELECT message_id FROM memory.channel_messages WHERE key = '3'";
+    let third = "SELECT message_id FROM channels.messages WHERE key = '3'";
     let third: i64 = one(&o, third, &[]).await;
     forgotten("memory.forget_channel($1, $2, 'owner')", third).await;
     assert_eq!(noted(&o, &mut seen).await, ["run 1"]);
@@ -333,7 +333,7 @@ async fn leaving_a_room_out_locks_its_messages_before_its_lines() {
     exec(&o, "BEGIN").await;
     exec(
         &o,
-        "SELECT FROM memory.channel_messages WHERE key = '2' FOR SHARE",
+        "SELECT FROM channels.messages WHERE key = '2' FOR SHARE",
     )
     .await;
     let left = tokio::task::spawn_blocking(move || {
@@ -477,18 +477,18 @@ async fn linking_two_people_and_splitting_them_leaves_no_note() {
     exec(&o, include_str!("../fixtures/channels/confirmation.sql")).await;
     exec(
         &o,
-        "INSERT INTO memory.channel_accounts(channel, key, name) VALUES ('sample', 'f1', 'Ferry'), ('sample', 'f2', 'Ferry');
-        UPDATE memory.channel_messages m SET sender = a.account_id FROM memory.channel_accounts a
+        "INSERT INTO channels.accounts(channel, key, name) VALUES ('sample', 'f1', 'Ferry'), ('sample', 'f2', 'Ferry');
+        UPDATE channels.messages m SET sender = a.account_id FROM channels.accounts a
             WHERE (m.key, a.key) IN (('1', 'f1'), ('2', 'f2'));
         INSERT INTO memory.link_proposals(n, account_a, account_b, evidence)
             SELECT 1, min(account_id), max(account_id), jsonb_build_object('name', 'Ferry')
-            FROM memory.channel_accounts WHERE key IN ('f1', 'f2')",
+            FROM channels.accounts WHERE key IN ('f1', 'f2')",
     )
     .await;
     let a = agent(&db, "a").await;
     let ferry = channel_line(&o, &a, "1", "Ferry at nine").await;
     let link = "INSERT INTO memory.line_channel_sources(line_id, message_id)
-        SELECT $1, message_id FROM memory.channel_messages WHERE key = '2'";
+        SELECT $1, message_id FROM channels.messages WHERE key = '2'";
     run(&o, link, &[&ferry]).await;
     read(&a, SESSION, "open", "line_id", ferry).await;
 

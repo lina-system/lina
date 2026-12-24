@@ -32,7 +32,7 @@ impl ReadProof {
         // Pass records only advance. A repeated timestamp cannot identify a new read.
         let previous = owner
             .query_opt(
-                "SELECT FROM memory.channel_passes WHERE channel=$2 AND node='core'
+                "SELECT FROM channels.passes WHERE channel=$2 AND node='core'
                  AND greatest(good_at, failed_at) >= $1::text::timestamptz",
                 &[&at, &channel],
             )
@@ -86,9 +86,9 @@ const STATUS: &str = "WITH current AS (
         p.held_at IS NOT NULL AS held,
         (p.held_at IS NOT NULL OR p.failed_at >= coalesce(p.good_at, '-infinity'))
             AND EXISTS (SELECT FROM public.settings s WHERE s.rev > c.prior AND s.at <= p.failed_at) AS failed
-    FROM connection c LEFT JOIN memory.channel_passes p ON p.channel = c.channel AND p.node = 'core'
+    FROM connection c LEFT JOIN channels.passes p ON p.channel = c.channel AND p.node = 'core'
     WHERE c.channel <> 'calendar' OR NOT EXISTS (
-        SELECT FROM memory.channel_rooms r JOIN memory.channel_accounts a USING (account_id)
+        SELECT FROM channels.rooms r JOIN channels.accounts a USING (account_id)
         WHERE a.channel = 'calendar' AND a.key = c.config->>'account' AND r.key = a.key AND r.left_out)";
 
 impl ReaderState {
