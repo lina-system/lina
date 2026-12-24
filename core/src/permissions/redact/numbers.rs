@@ -254,14 +254,14 @@ mod tests {
     #[test]
     fn a_nul_splits_neither_a_field_name_nor_a_number() {
         for given in [
-            json!({"account_number": "110\0234567890"}),
-            json!({"account\0_number": "110234567890"}),
+            json!({"account_number": "110\x00234567890"}),
+            json!({"account\x00_number": "110234567890"}),
         ] {
             assert_eq!(captured_json(&given), json!({"account_number": SECRET}));
         }
         for mask in [captured_json, stored_json] {
             assert_eq!(
-                mask(&json!({"pass\0word": ["orchard"]})),
+                mask(&json!({"pass\x00word": ["orchard"]})),
                 json!({"password": [SECRET]})
             );
         }
