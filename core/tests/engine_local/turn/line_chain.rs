@@ -70,7 +70,7 @@ fn own(opened: &Value) -> Value {
 }
 
 /// Keeps `result` as the stored result of an `open` call.
-pub(super) async fn keep_result(c: &TurnCtx, uid: &str, result: &Value) {
+async fn keep_result(c: &TurnCtx, uid: &str, result: &Value) {
     c.owner
         .execute(
             "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, tool_call_id, tool_name, grade, content, content_sha256, ts)

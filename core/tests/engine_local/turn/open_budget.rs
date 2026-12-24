@@ -1,6 +1,6 @@
 //! Every page of `open` stays under its byte limit and moves on, whatever surrounds the text (lina#2359).
 
-use super::line_chain::{keep_result, parsed, turn};
+use super::line_chain::{parsed, turn};
 use super::*;
 
 const LIMIT: usize = 24 * 1024;
@@ -292,7 +292,15 @@ async fn a_named_secret_at_the_start_of_a_page_stays_masked() {
         "SELECT call_id FROM talk.tool_calls WHERE call_id LIKE 'pot-%' OR call_id LIKE 'shed-%'";
     for row in c.owner.query(opened, &[]).await.unwrap() {
         let id: &str = row.get(0);
-        keep_result(&c, id, &parsed(&c.stand_in, id)).await;
+        c.owner
+            .execute(
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, tool_call_id, tool_name, grade, content, content_sha256, ts)
+                 SELECT $1, 'agent', agent_id, conversation_id::text, conversation_id::text, turn_id, 'tool', $1, 'open', 'agent', $2, encode(sha256(convert_to($2, 'UTF8')), 'hex'), now()
+                 FROM talk.tool_calls WHERE call_id = $1",
+                &[&id, &parsed(&c.stand_in, id).to_string()],
+            )
+            .await
+            .unwrap();
     }
     let forgotten = format!("line:{kept}");
     let calls = [("forget-pot", "forget", json!({"refs": [forgotten]}))];
