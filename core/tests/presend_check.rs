@@ -12,6 +12,7 @@ use std::future::Future;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -2691,6 +2692,81 @@ async fn a_call_that_outlives_its_engine_does_not_answer_a_call_of_the_next() {
         "the second engine got the answer of the first one's call: {answer}"
     );
     assert_eq!(snapshot(&own, &svc, &turn).await.turn_state, "complete");
+}
+
+/// Needs no check when it is first asked and one from then on, as when World is turned on during a turn.
+#[derive(Default)]
+struct LateCheck {
+    asked: AtomicU32,
+    checked: AtomicU32,
+}
+
+impl Boundary for LateCheck {
+    fn needs_check<'a>(&'a self, _turn: &'a TurnContext) -> NeedsCheck<'a> {
+        Box::pin(async { self.asked.fetch_add(1, Ordering::SeqCst) > 0 })
+    }
+
+    fn check<'a>(
+        &'a self,
+        _turn: &'a TurnContext,
+        _draft: &'a DraftReply,
+    ) -> Pin<Box<dyn Future<Output = CheckOutcome> + Send + 'a>> {
+        self.checked.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { CheckOutcome::Pass })
+    }
+}
+
+/// The tools of a turn that started unchecked hold nothing back, so a check that began on its next engine would miss what
+/// they sent. Such a turn stays unchecked to its end.
+#[tokio::test]
+async fn a_turn_that_started_unchecked_stays_so_on_its_next_engine() {
+    let db = support::database("presend_late_check");
+    let own = owner(&db).await;
+    let turn = seed_turn(&own).await;
+    let eng = ScriptedEngine::new(
+        "late_check",
+        json!([
+            [
+                {"type": "touch", "file": "asked"},
+                {"type": "wait_file", "file": "changed"},
+                {"type": "settled", "says": 1, "outcome": "failed",
+                    "error": {"message": "busy", "status": 429, "retry_after_ms": 1}}
+            ],
+            [
+                {"type": "line", "line": assistant_line("a1", 100, "Here you are.")},
+                {"type": "settled", "says": 1, "outcome": "completed"}
+            ]
+        ]),
+    );
+    let boundary = Arc::new(LateCheck::default());
+    let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+    let svc = services(store, eng.dir.join("home"), boundary.clone());
+    let (task, _stop) = run_turn(&svc, &eng, &turn);
+    eng.wait_for("asked").await;
+    // New instructions make the retry start another engine.
+    own.batch_execute(&format!(
+        "INSERT INTO world.responsibility_areas (area, label) VALUES ('accounts', 'Accounts');
+         INSERT INTO world.responsibilities (area, agent_id, is_default) VALUES ('accounts', '{AGENT}', true);"
+    ))
+    .await
+    .unwrap();
+    eng.touch("changed");
+    tokio::time::timeout(WAIT, task)
+        .await
+        .expect("the turn ends")
+        .unwrap();
+
+    assert_eq!(
+        fs::read_to_string(eng.path("starts")).unwrap().trim(),
+        "2",
+        "the retry started no other engine"
+    );
+    assert_eq!(boundary.checked.load(Ordering::SeqCst), 0, "a late check");
+    let end = snapshot(&own, &svc, &turn).await;
+    assert_eq!(
+        (end.turn_state.as_str(), end.assistant_messages),
+        ("complete", 1)
+    );
 }
 
 /// Runs `turn` on the scripted engine. The turn is stopped once the sender sends; dropping it stops nothing.
