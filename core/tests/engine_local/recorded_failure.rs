@@ -240,7 +240,7 @@ impl Setup {
         let row = self
             .owner
             .query_one(
-                "UPDATE public.routines SET next_due = date_trunc('day', now()) WHERE name = $1
+                "UPDATE public.routines SET next_due = date_trunc('day', now(), 'UTC') WHERE name = $1
                  RETURNING routine_id, next_due",
                 &[&name],
             )
