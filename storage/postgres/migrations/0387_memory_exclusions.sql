@@ -481,7 +481,7 @@ CREATE FUNCTION memory.stated(content text, scope text) RETURNS TABLE (reach tex
             '(?<![0-9A-Za-z])((?!(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|MON|TUE|WED|THU|FRI|SAT|SUN)\y)(?=[A-Z])' || beside
                 || ' [0-9]{1,4} (?=[A-Z])' || beside || ')(?![0-9A-Za-z])']) AS p,
             -- A time such as 10AM belongs to no code.
-            regexp_matches(regexp_replace(s, '(?<![0-9A-Za-z])[0-9]{1,2}[AP]M(?![0-9A-Za-z])', ',', 'g'), p, 'g') AS t
+            regexp_matches(regexp_replace(s, '(?<![0-9A-Za-z])(?:0?[1-9]|1[0-2])[AP]M(?![0-9A-Za-z])', ',', 'g'), p, 'g') AS t
         WHERE t[1] ~ '[A-Za-z가-힣]|^[0-9]{2,4}(?: [0-9]{3,4}){2}' AND t[1] !~ '^[0-9]+ ?(?:년|월|일|시|분|초|시간|개월|주년|주일|박|명|개|원|천|만|억|천원|만원|살|세|대|장|권|쪽|번|회|차|동|층|평|등)[가-힣]? ?[0-9]'
             AND t[1] !~* '^(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun|am|pm) [0-9]{1,4}$'
             AND regexp_replace(t[1], '\y[A-Z]+ ', '', 'g') !~ whole
@@ -881,9 +881,9 @@ END $$;
 -- The person's reply to a card is stored as the to-do's answer, as the answer of the call that asked, often in an earlier turn,
 -- and as a decision of the goal. A reply points to its card, or its turn ended the to-do with the whole message. An option
 -- offered on the card is the agent's text and stays. The core ends the card first and queues the turn after it in one
--- transaction, so "since" is when that transaction began. A card reopened since then has lost its answer, but the decision and
--- the call keep theirs. "replies" are the person's messages of the turn, each with its content and native. Returns the
--- cards with what each offered.
+-- transaction, so "since" is when that transaction began. A card reopened since then has lost its answer, also when it was
+-- ended again without words, but the decision and the call keep theirs. "replies" are the person's messages of the turn,
+-- each with its content and native. Returns the cards with what each offered.
 CREATE FUNCTION goals.erase_withheld_answers(agent text, conversation uuid, since timestamptz, replies jsonb, scopes text[], gone text[],
         marks text[]) RETURNS TABLE (once_key text, offered text[])
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -892,17 +892,17 @@ DECLARE
     card record;
 BEGIN
     FOR card IN
-        SELECT w.todo_id, w.what || ' -> ' AS asked, w.once_key, w.options || w.recommend AS offered, w.answer,
+        SELECT w.todo_id, w.what || ' -> ' AS asked, w.once_key, w.options || w.recommend AS offered, nullif(w.answer, '') AS answer,
             talk.without_withheld(w.answer, scopes, gone, marks) AS rest
         FROM goals.todos AS w
-        WHERE w.state_at >= since AND (w.state = 'open' OR w.answer <> '') AND EXISTS (
+        WHERE w.state_at >= since AND EXISTS (
             SELECT FROM jsonb_to_recordset(replies) AS m(content text, native jsonb)
             WHERE w.todo_id::text IN (m.native #>> '{ref,id}', m.native ->> 'answers')
                 OR (w.answer_source = 'this_turn' AND w.keeper = erase_withheld_answers.agent
-                    OR starts_with(w.once_key, 'question:' || conversation || ':clarify:')) AND strpos(m.content, w.answer) > 0)
+                    OR starts_with(w.once_key, 'question:' || conversation || ':clarify:')) AND strpos(m.content, nullif(w.answer, '')) > 0)
     LOOP
         UPDATE goals.todos AS w SET answer = card.rest, note = talk.erase_in_text(w.note, gone, marks)
-        WHERE w.todo_id = card.todo_id AND w.answer <> ALL (card.offered);
+        WHERE w.todo_id = card.todo_id AND card.answer <> ALL (card.offered);
         -- "<question> -> <answer>", or "<question> -> <the agent's line> (the person: <answer>)".
         UPDATE goals.decisions AS d
         SET sentence = card.asked || CASE WHEN strpos(o.said, card.answer) > 0

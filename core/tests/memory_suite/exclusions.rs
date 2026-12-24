@@ -3212,14 +3212,14 @@ async fn a_typed_answer_loses_the_sentence_wherever_a_card_wrote_it() {
     let mark = "[not kept: studio room number].";
     let therapist = "[not kept: therapist].";
     let mut wrong = Vec::new();
-    for (n, (what, options, answer, key, source, is_reopened, left)) in [
+    for (n, (what, options, answer, key, source, later, left)) in [
         (
             "Where to?",
             &[][..],
             room,
             "ref",
             None,
-            false,
+            None,
             mark.to_owned(),
         ),
         (
@@ -3228,7 +3228,7 @@ async fn a_typed_answer_loses_the_sentence_wherever_a_card_wrote_it() {
             room,
             "",
             Some("this_turn"),
-            false,
+            None,
             mark.to_owned(),
         ),
         (
@@ -3237,7 +3237,7 @@ async fn a_typed_answer_loses_the_sentence_wherever_a_card_wrote_it() {
             room,
             "ref",
             None,
-            true,
+            Some("open"),
             mark.to_owned(),
         ),
         (
@@ -3246,7 +3246,17 @@ async fn a_typed_answer_loses_the_sentence_wherever_a_card_wrote_it() {
             room,
             "answers",
             None,
-            true,
+            Some("open"),
+            mark.to_owned(),
+        ),
+        // Reopened, then closed by the agent without words.
+        (
+            "Where to after that?",
+            &[][..],
+            room,
+            "ref",
+            None,
+            Some("done"),
             mark.to_owned(),
         ),
         // The message quotes the question, so its sentence is longer than the answer.
@@ -3256,7 +3266,7 @@ async fn a_typed_answer_loses_the_sentence_wherever_a_card_wrote_it() {
             "dana reed. She is kind.",
             "answers",
             None,
-            false,
+            None,
             format!("{therapist} {therapist}"),
         ),
         (
@@ -3265,7 +3275,7 @@ async fn a_typed_answer_loses_the_sentence_wherever_a_card_wrote_it() {
             "QZ4471",
             "answers",
             None,
-            false,
+            None,
             "QZ4471".to_owned(),
         ),
         (
@@ -3274,7 +3284,7 @@ async fn a_typed_answer_loses_the_sentence_wherever_a_card_wrote_it() {
             "QZ4471",
             "answers",
             None,
-            true,
+            Some("open"),
             "QZ4471".to_owned(),
         ),
     ]
@@ -3342,11 +3352,13 @@ async fn a_typed_answer_loses_the_sentence_wherever_a_card_wrote_it() {
             );
             batch!(c, "COMMIT");
         }
-        if is_reopened {
+        if let Some(state) = later {
             ex!(
                 c,
-                "UPDATE goals.todos SET state = 'open', answer = NULL, ended_by = NULL, state_at = now() WHERE todo_id = $1",
-                id
+                "UPDATE goals.todos SET state = $2, answer = NULL, ended_by = CASE WHEN $2 = 'done' THEN 'agent' END,
+                     answer_source = CASE WHEN $2 = 'done' THEN 'earlier' END, state_at = clock_timestamp() WHERE todo_id = $1",
+                id,
+                state
             );
         }
         t.end(turn, "complete").await;
@@ -3363,7 +3375,7 @@ async fn a_typed_answer_loses_the_sentence_wherever_a_card_wrote_it() {
         );
         let answers = vec![left.clone(); usize::from(is_reply)];
         if (&calls, &decided) != (&answers, &format!("{what} -> {left}"))
-            || kept != (!is_reopened).then_some(left)
+            || kept != later.is_none().then_some(left)
         {
             wrong.push(format!("{what}: {kept:?} / {calls:?} / {decided}"));
         }
