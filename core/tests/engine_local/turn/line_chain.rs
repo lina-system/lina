@@ -9,7 +9,7 @@ const WEDNESDAY: &str = "The delivery is on Wednesday.";
 const PAGE: &str = "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES
     ('delivery', '*', 'concept', 'Delivery', ''), ('beta-notes', 'beta', 'concept', 'Notes', '')";
 
-fn parsed(stand_in: &StandIn, id: &str) -> Value {
+pub(super) fn parsed(stand_in: &StandIn, id: &str) -> Value {
     let answer = stand_in.answer(id);
     let text = answer["text"].as_str().unwrap();
     serde_json::from_str(text).unwrap_or_else(|e| panic!("{id}: {e}: {text}"))
@@ -70,7 +70,7 @@ fn own(opened: &Value) -> Value {
 }
 
 /// Keeps `result` as the stored result of an `open` call.
-async fn keep_result(c: &TurnCtx, uid: &str, result: &Value) {
+pub(super) async fn keep_result(c: &TurnCtx, uid: &str, result: &Value) {
     c.owner
         .execute(
             "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, tool_call_id, tool_name, grade, content, content_sha256, ts)

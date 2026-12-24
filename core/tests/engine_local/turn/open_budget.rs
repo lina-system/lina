@@ -1,6 +1,6 @@
 //! Every page of `open` stays under its byte limit and moves on, whatever surrounds the text (lina#2359).
 
-use super::line_chain::turn;
+use super::line_chain::{keep_result, parsed, turn};
 use super::*;
 
 const LIMIT: usize = 24 * 1024;
@@ -287,6 +287,13 @@ async fn a_named_secret_at_the_start_of_a_page_stays_masked() {
         .await;
     let (_, whole) = read_whole(&c, "pot", "page:shed", 0).await;
     assert!(whole.contains("blue pot"), "{}", &whole[7_900..]);
+    // The stand-in engine stores no results, so the pages are kept here as the engine would.
+    let opened =
+        "SELECT call_id FROM talk.tool_calls WHERE call_id LIKE 'pot-%' OR call_id LIKE 'shed-%'";
+    for row in c.owner.query(opened, &[]).await.unwrap() {
+        let id: &str = row.get(0);
+        keep_result(&c, id, &parsed(&c.stand_in, id)).await;
+    }
     let forgotten = format!("line:{kept}");
     let calls = [("forget-pot", "forget", json!({"refs": [forgotten]}))];
     let got = turn(

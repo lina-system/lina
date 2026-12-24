@@ -1,4 +1,5 @@
 use super::routine_outputs::Expectation;
+use crate::channels::records::ACCOUNTS;
 use crate::store::{AgentId, StoreError, Transaction};
 use std::time::SystemTime;
 use uuid::Uuid;
@@ -11,12 +12,12 @@ pub(crate) async fn find(
     revision: i64,
     account: &str,
 ) -> Result<Option<i64>, StoreError> {
-    let sql="SELECT b.id FROM memory.routine_bindings b JOIN memory.channel_accounts a USING(account_id)
+    let sql = format!("SELECT b.id FROM memory.routine_bindings b JOIN ({ACCOUNTS}) a USING(account_id)
 WHERE b.routine_id=$1 AND b.agent_id=$2 AND b.conversation_id=$3 AND b.revision=$4 AND b.holder='owner' AND b.output='mail_count'
-AND a.channel='mail' AND a.key=$5";
+AND a.channel='mail' AND a.key=$5");
     Ok(tx
         .query_opt(
-            sql,
+            &sql,
             &[
                 &routine,
                 &keeper.as_str(),
@@ -55,14 +56,14 @@ impl MailCount<'_> {
         &self,
         tx: &Transaction<'_>,
     ) -> Result<Option<(i64, i64)>, StoreError> {
-        let sql="INSERT INTO memory.routine_bindings AS b(routine_id,revision,agent_id,conversation_id,cron,zone,account_id,holder,output)
-SELECT $1,$2,$3,$4,$5,$6,a.account_id,'owner','mail_count' FROM memory.channel_accounts a WHERE a.channel='mail' AND a.key=$7 AND a.read_since IS NOT NULL
+        let sql = format!("INSERT INTO memory.routine_bindings AS b(routine_id,revision,agent_id,conversation_id,cron,zone,account_id,holder,output)
+SELECT $1,$2,$3,$4,$5,$6,a.account_id,'owner','mail_count' FROM ({ACCOUNTS}) a WHERE a.channel='mail' AND a.key=$7 AND a.read_since IS NOT NULL
 ON CONFLICT (routine_id,revision,output) DO UPDATE SET account_id=excluded.account_id
          WHERE (b.account_id,b.agent_id,b.conversation_id,b.zone,b.cron,b.holder)=(excluded.account_id,excluded.agent_id,excluded.conversation_id,excluded.zone,excluded.cron,excluded.holder)
-         RETURNING id,account_id";
+         RETURNING id,account_id");
         Ok(tx
             .query_opt(
-                sql,
+                &sql,
                 &[
                     &self.routine,
                     &self.revision,
@@ -83,13 +84,13 @@ ON CONFLICT (routine_id,revision,output) DO UPDATE SET account_id=excluded.accou
         id: i64,
         account_id: i64,
     ) -> Result<bool, StoreError> {
-        let sql="SELECT FROM memory.routine_bindings b JOIN memory.channel_accounts a USING(account_id)
+        let sql = format!("SELECT FROM memory.routine_bindings b JOIN ({ACCOUNTS}) a USING(account_id)
             WHERE b.id=$1 AND b.account_id=$2 AND a.key=$3 AND a.channel='mail' AND a.read_since IS NOT NULL
             AND b.conversation_id=$4 AND b.cron=$5 AND b.zone=$6 AND b.agent_id=$7 AND b.revision=$8
-            AND b.routine_id=$9 AND b.holder='owner' AND b.output='mail_count' FOR SHARE OF b,a";
+            AND b.routine_id=$9 AND b.holder='owner' AND b.output='mail_count' FOR SHARE OF b,a");
         Ok(tx
             .query_opt(
-                sql,
+                &sql,
                 &[
                     &id,
                     &account_id,
