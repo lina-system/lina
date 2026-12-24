@@ -93,10 +93,10 @@ CREATE FUNCTION memory.note_withdrawn(gone_lines bigint[], gone_spans bigint[]) 
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     -- The caller deletes these rows next. Locking them now waits for a receipt of a line or a passage that is still being
-    -- written, which the read below would otherwise miss, and keeps out later ones. A receipt of a finding refers to the
-    -- finding alone, so one written at this moment can be missed when a source or a passage is forgotten. The findings are
-    -- not locked for it: the writer of a receipt locks the finding and then its messages, and a request to forget a message
-    -- holds that message already, so the two could wait for each other.
+    -- written, which the read below would otherwise miss, and keeps out later ones. The findings are not locked. A receipt
+    -- of a finding locks the finding's messages and then the finding (memory.check_read_sources), so a request to forget a
+    -- message waits for it or has it refused. A request to forget a source or a passage holds no message, and can miss a
+    -- receipt of a finding that is written at this moment.
     PERFORM FROM memory.spans WHERE span_id = ANY(gone_spans) ORDER BY span_id FOR UPDATE;
     PERFORM FROM memory.lines WHERE line_id = ANY(gone_lines) ORDER BY line_id FOR UPDATE;
     PERFORM goals.note_withdrawn_ground(r.turn_id, r.run_id,
