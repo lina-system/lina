@@ -403,6 +403,7 @@ pub(crate) async fn final_record(tx: &Transaction<'_>, turn: &Turn) -> Result<bo
 }
 
 pub(crate) async fn rounds_spent(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
+    goals::lock(tx).await?;
     let sql = "UPDATE goals.goals SET limit_reason = 'rounds'
         WHERE conversation_id = $1 AND state = 'open' AND limit_reason IS NULL";
     tx.execute(sql, &[&turn.conversation]).await?;

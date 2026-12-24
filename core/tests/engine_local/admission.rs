@@ -3,12 +3,15 @@ use chrono::{DateTime, TimeDelta, Utc};
 use lina_core::goals::{self, GoalId};
 use lina_core::intake::{self, IntakeConfig, IntakeRequest, Source};
 use lina_core::memory::forget::{self, Scope, TargetRef};
+use lina_core::memory::reads;
 use lina_core::scheduler::{RoutineChange, cron};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::SystemTime;
 use tokio::sync::Barrier;
 use uuid::Uuid;
+
+use super::server::GOAL_DRIVER_ON;
 
 const GROUP: usize = 10;
 const RECALL_RECORDS: usize = 6;
@@ -641,6 +644,109 @@ async fn a_message_to_a_goal_and_a_forgotten_message_of_it_both_go_through() {
             + (SELECT count(*) FROM memory.sources) + (SELECT count(*) FROM memory.summaries)";
         assert_eq!(scalar::<i64>(&owner, left, &[]).await, 0, "{name}");
     }
+}
+
+#[tokio::test]
+async fn a_goals_turn_out_of_rounds_ends_beside_a_forgotten_message_the_goal_read() {
+    let name = "rounds_beside_forget";
+    let db = support::database(name);
+    let owner = owner_client(&db).await;
+    let (goal, conversation, finished, asking) = goal_and_chat(&db, &owner).await;
+    let source: i64 = scalar(
+        &owner,
+        "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+            SELECT 'alpha', turn_id, message_id, 'pasted_text', 'pasted', encode(sha256('green tea'), 'hex'), 9, 'green tea'
+            FROM talk.messages WHERE uid = 'alpha:complete' RETURNING source_id",
+        &[],
+    )
+    .await;
+    let (store, _) = one_session(&db).await;
+    store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            let span = tx
+                .query_one("SELECT memory.add_span($1, 0, 9)", &[&source])
+                .await?
+                .get(0);
+            reads::record_span(tx, reads::Target::Turn(finished), "open", span).await
+        })
+        .await
+        .unwrap();
+    // The core ends what runs when it starts. The end of the goal's turn waits until the forget is in the queue.
+    owner
+        .batch_execute(
+            "UPDATE talk.turns SET state = 'complete' WHERE state = 'running';
+             CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM pg_advisory_xact_lock(1089); RETURN NEW; END $$;
+             CREATE TRIGGER hold BEFORE UPDATE OF state ON talk.turns FOR EACH ROW
+                WHEN (NEW.state = 'complete') EXECUTE FUNCTION memory.hold();
+             SELECT pg_advisory_lock(1089);",
+        )
+        .await
+        .unwrap();
+    let stand = StandIn::new("admission", name);
+    stand.every(&[
+        answer_frame("a1", Some(1), "Looked at two vendors."),
+        json!({"type": "settled", "says": 1, "outcome": "round_limit"}),
+    ]);
+    let magpie = Magpie::start(vec![]);
+    let _core = stand.core(&db, &magpie, GOAL_DRIVER_ON);
+    let waits = "SELECT EXISTS (SELECT FROM pg_locks AS waiting JOIN pg_locks AS turns USING (pid)
+            JOIN pg_database ON pg_database.oid = turns.database
+        WHERE datname = current_database() AND NOT waiting.granted
+            AND turns.relation = 'talk.turns'::regclass AND turns.mode = 'RowExclusiveLock'";
+    let ending = async |sql: String| {
+        wait_until("the turn's end never waited", async || {
+            scalar::<bool>(&owner, &sql, &[]).await.then_some(())
+        })
+        .await;
+    };
+    ending(format!("{waits} AND waiting.objid = 1089)")).await;
+    owner
+        .execute(
+            "UPDATE talk.turns SET state = 'running' WHERE turn_id = $1",
+            &[&asking],
+        )
+        .await
+        .unwrap();
+
+    let (pid, forget) = forgetting(&db, asking).await;
+    owner
+        .batch_execute(&format!("BEGIN; {EVENTS_LOCK}"))
+        .await
+        .unwrap();
+    let forget = tokio::spawn(forget);
+    waits_for_events(&owner, pid).await;
+    owner
+        .batch_execute("SELECT pg_advisory_unlock(1089)")
+        .await
+        .unwrap();
+    ending(format!(
+        "{waits} AND pid <> {pid} AND waiting.objid IS DISTINCT FROM 1089)"
+    ))
+    .await;
+    owner.batch_execute("COMMIT").await.unwrap();
+
+    assert_eq!(
+        forget.await.unwrap(),
+        Ok(vec!["msg:alpha:complete".to_owned()])
+    );
+    // The goal's next turn may be queued by then, so only the first turn after the finished one counts.
+    let ended = "SELECT state FROM (SELECT state FROM talk.turns WHERE conversation_id = $1 AND turn_id <> $2
+        ORDER BY seq LIMIT 1) AS first WHERE state <> 'running'";
+    let state = wait_until("the goal's turn never ended", async || {
+        col::<String>(&owner, ended, &[&conversation, &finished])
+            .await
+            .pop()
+    })
+    .await;
+    assert_eq!(state, "complete");
+    let reason = "SELECT limit_reason FROM goals.goals WHERE goal_id = $1";
+    assert_eq!(
+        scalar::<Option<String>>(&owner, reason, &[&goal])
+            .await
+            .as_deref(),
+        Some("rounds")
+    );
 }
 
 #[tokio::test]
