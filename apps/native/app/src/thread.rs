@@ -809,7 +809,7 @@ mod tests {
         let posted = post(&source, &mut cx, "good morning");
         scroll(&mut cx, 700.);
         source.take(&id, posted.id.clone(), posted.text.clone());
-        cx.run_until_parked();
+        answer(posted, Ok(Taken::InHistory), &mut cx);
         assert_eq!(thread.read_with(&cx, |thread, _| thread.unseen), 0);
         source.receive(&id, Author::Agent, "good morning to you");
         cx.run_until_parked();
