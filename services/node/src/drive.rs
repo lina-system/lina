@@ -104,6 +104,28 @@ impl Drop for Group {
     }
 }
 
+/// The folders under the home that a tool whose writes the node holds keeps its state in, or `None` for a tool that runs
+/// under its own sandbox.
+fn held_state(tool: &Tool, mode: Mode) -> Option<&'static [&'static str]> {
+    match (mode, &tool.unconfined) {
+        (Mode::Unconfined, Some(u)) => Some(u.state),
+        // The node holds the writes of a tool with no sandbox of its own: the shell and every external agent.
+        _ if tool.name == SHELL || tool.kind == Kind::Agent => Some(&[]),
+        _ => None,
+    }
+}
+
+/// The real paths of the node's folders that a run on the host may write beside its own: every tool the node holds but
+/// the shell gets all of `tasks` and `files`. `files` is made only for such a tool.
+fn shared_writable(folder: &Folder, tool: &Tool, mode: Mode) -> io::Result<Vec<PathBuf>> {
+    if tool.name == SHELL || held_state(tool, mode).is_none() {
+        return Ok(Vec::new());
+    }
+    let [tasks, files] = folder.shared();
+    fs::create_dir_all(&files)?;
+    Ok(vec![fs::canonicalize(tasks)?, fs::canonicalize(files)?])
+}
+
 /// Starts `binary` so that it can write only in `folders`, the temporary folders, the tool's own state and the path the
 /// person allowed. Each of `folders` is given by its real path. One that a link leads elsewhere is refused, because an
 /// earlier run may have made that link.
@@ -115,17 +137,12 @@ pub fn held_command(
     allowed: Option<&Path>,
     outbound_ports: &[u16],
 ) -> io::Result<Command> {
-    let state = match (mode, &tool.unconfined) {
-        (Mode::Unconfined, Some(u)) => u.state,
-        // The node holds the writes of a tool with no sandbox of its own: the shell and every external agent.
-        _ if tool.name == SHELL || tool.kind == Kind::Agent => &[],
-        _ => {
-            return if outbound_ports.is_empty() {
-                Ok(Command::new(binary))
-            } else {
-                outbound_command(binary, outbound_ports)
-            };
-        }
+    let Some(state) = held_state(tool, mode) else {
+        return if outbound_ports.is_empty() {
+            Ok(Command::new(binary))
+        } else {
+            outbound_command(binary, outbound_ports)
+        };
     };
     let home = if state.is_empty() {
         None
@@ -1288,8 +1305,6 @@ async fn start(
         Brief::Stdin => Stdio::from(File::open(folder.root.join("brief.md"))?),
         Brief::After(_) => Stdio::null(),
     };
-    let [tasks, files] = folder.shared();
-    fs::create_dir_all(&files)?;
     let build_cache = if dirs.volume.is_none()
         && tool.name == SHELL
         && let Some(cfg) = dirs.build_cache
@@ -1339,6 +1354,8 @@ async fn start(
                 readonly: false,
             },
         ];
+        let [_, files] = folder.shared();
+        fs::create_dir_all(&files)?;
         let files = slot::absolute_mount_path(&files);
         mounts.push(SlotMount {
             source: files.clone(),
@@ -1575,12 +1592,9 @@ async fn start(
             )
         })?;
         let work = placed(&folder.root)?.join("work");
-        let (tasks, files) = (fs::canonicalize(&tasks)?, fs::canonicalize(&files)?);
-        let writable_folders: Vec<&Path> = if tool.name == SHELL {
-            vec![&work, &run_temp.tmp]
-        } else {
-            vec![&work, &tasks, &files, &run_temp.tmp]
-        };
+        let shared = shared_writable(folder, tool, mode)?;
+        let mut writable_folders: Vec<&Path> = vec![&work, &run_temp.tmp];
+        writable_folders.extend(shared.iter().map(PathBuf::as_path));
         let mut command = held_command(
             &binary,
             tool,
@@ -3149,6 +3163,25 @@ esac
             .expect("the device is refused");
         held.args(["-c", "echo x > /dev/zero"]);
         assert!(held.status().await.unwrap().success());
+    }
+
+    #[test]
+    fn the_folder_of_large_files_is_made_only_for_a_tool_that_may_write_it() {
+        let tool = |name| lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == name).unwrap();
+        for (name, mode, written) in [
+            (SHELL, Mode::Confined, false),
+            ("claude", Mode::Confined, false),
+            ("cursor", Mode::Confined, false),
+            ("cursor", Mode::Unconfined, true),
+            ("omo", Mode::Confined, true),
+        ] {
+            let temp = TempDir::new("shared-writable");
+            let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+            let node = temp.path().canonicalize().unwrap();
+            let expected = if written { vec![node.join("tasks"), node.join("files")] } else { Vec::new() };
+            assert_eq!(shared_writable(&folder, tool(name), mode).unwrap(), expected, "{name}");
+            assert_eq!(node.join("files").exists(), written, "{name}");
+        }
     }
 
     #[tokio::test]
