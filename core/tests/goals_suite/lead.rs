@@ -177,7 +177,10 @@ async fn the_next_unaddressed_chat_reaches_a_saved_lead_that_restarts_and_outage
 
     let before = events_after(&team.s, 0).await.len();
     eq! { team.changed(json!({"lead": "beta"})).await["lead"], "beta" };
-    eq! { events_after(&team.s, 0).await[before..], [("agents".into(), "responsibilities".into(), "owner".into())] };
+    let mut events = events_after(&team.s, 0).await.split_off(before);
+    // Alpha's turn runs on beside the change, and its message and its end are announced whenever they are stored.
+    events.retain(|e| *e != ("talk".into(), "message".into(), "alpha".into()));
+    eq! { events, [("agents".into(), "responsibilities".into(), "owner".into())] };
 
     let agree = async |team: &Team, words: &str| {
         eq! { team.said(words, json!({})).await["agent"], "beta" };
