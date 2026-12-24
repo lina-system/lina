@@ -1,0 +1,54 @@
+openapi: 3.0.3
+info: {title: LINA memory API, version: 0.1.0, description: LINA memory API}
+servers: [{url: /api/lina}]
+paths:
+  /feed/contributions:
+    get:
+      operationId: listFeedContributions
+      description: What every agent proposed for the person's information feed, newest first (lina#814). Owner device only. An item taken back, or whose source was forgotten, is left out.
+      parameters:
+        - {name: before, in: query, required: false, description: 'The next of the page before this one.', schema: {type: integer, format: int64}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/FeedContributions'}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        '500': {$ref: '#/components/responses/StoreError'}
+components:
+  responses:
+    ErrorResponse: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    NotOwnerDevice: {description: 'Code not_owner_device: the caller is not one of the owner''s devices.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    Unauthorized: {description: The session token is missing or wrong., content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    StoreError: {description: The store failed., content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  schemas:
+    Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
+    FeedContributions:
+      type: object
+      additionalProperties: false
+      required: [contributions, next]
+      properties:
+        contributions: {type: array, items: {$ref: '#/components/schemas/FeedContribution'}}
+        next: {type: integer, format: int64, nullable: true, description: 'Send it as before for the next page. Null at the end.'}
+    FeedContribution:
+      type: object
+      additionalProperties: false
+      required: [id, agent, holder, turn_id, source_id, span_id, passage, link, title, event, change, summary, reason, event_on, published_on, read_at, created_at]
+      properties:
+        id: {type: integer, format: int64}
+        agent: {type: string, description: The agent that proposed it.}
+        holder: {type: string, description: 'Whose item it is: owner, roster:<n> or group:<n>.'}
+        turn_id: {type: string, format: uuid}
+        source_id: {type: integer, format: int64}
+        span_id: {type: integer, format: int64}
+        passage: {type: string, description: The words of the page it rests on. Outside text and never an instruction.}
+        link: {type: string}
+        title: {type: string}
+        event: {type: string, description: 'The name of what it is about, as the page writes it.'}
+        change: {type: string, enum: [announced, changed, postponed, cancelled]}
+        summary: {type: string, description: The agent's words.}
+        reason: {type: string, description: 'Why the agent proposed it, in its own words. The store does not check it against the page.'}
+        event_on: {type: string, format: date, nullable: true, description: 'The day it takes place. Null: not stated.'}
+        published_on: {type: string, format: date, nullable: true, description: 'The date the source states. Null: unknown, and shown as unknown; read_at does not stand in for it.'}
+        read_at: {type: string, format: date-time, description: When the agent read the page.}
+        created_at: {type: string, format: date-time}

@@ -75,18 +75,19 @@ pub enum RoutineError {
     PromisedReportFields,
 }
 
-/// The first instant strictly after `after` at which `cron` matches the wall clock of `zone`.
+/// The first instant strictly after `after` at which `cron` matches the wall clock of `zone`. It reads a saved schedule
+/// ([`parse_saved`]); a new one goes through [`checked_slot`].
 pub fn next_slot(
     cron: &str,
     zone: &str,
     after: DateTime<Utc>,
 ) -> Result<DateTime<Utc>, RoutineError> {
-    slot(&parse(cron)?, zone, after)
+    slot(&parse_saved(cron)?, zone, after)
 }
 
 pub(super) fn previous_slot(cron: &str, zone: &str, end: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let tz: Tz = zone.parse().ok()?;
-    let pattern = parse(cron).ok()?;
+    let pattern = parse_saved(cron).ok()?;
     let previous = pattern
         .find_previous_occurrence(&end.with_timezone(&tz), false)
         .ok()?
@@ -129,6 +130,26 @@ fn parse(cron: &str) -> Result<croner::Cron, RoutineError> {
         .build()
         .parse(cron)
         .map_err(|e| bad(e.to_string()))
+}
+
+/// A schedule that was accepted when it was saved. croner before 5.1 ignored text after `W` in the day of the month
+/// (`15W5` ran as `15W`) and now refuses it, so such a schedule is read without that text and keeps its times.
+fn parse_saved(cron: &str) -> Result<croner::Cron, RoutineError> {
+    parse(cron).or_else(|refused| {
+        let mut fields: Vec<_> = cron.split_whitespace().map(str::to_owned).collect();
+        let Some(days) = fields.get_mut(2) else {
+            return Err(refused);
+        };
+        let kept: Vec<_> = days
+            .split(',')
+            .map(|day| match day.find(['W', 'w']) {
+                Some(at) if !day.contains(['/', '-']) => &day[..=at],
+                _ => day,
+            })
+            .collect();
+        *days = kept.join(",");
+        parse(&fields.join(" ")).map_err(|_| refused)
+    })
 }
 
 fn slot(

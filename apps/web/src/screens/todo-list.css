@@ -62,7 +62,7 @@
 .todos .decision-panel > .item-card { border: 0; border-radius: 0; overflow: visible; }
 .todos .decision-panel .item-card-row { padding: 0 0 8px; }
 .todos .decision-panel .item-card:not(.is-approval) > .item-card-row { display: none; }
-.todos .decision-panel .item-card-tiles { padding: 0 0 4px; }
+.todos .decision-panel :is(.item-card-tiles, .item-card-reason) { margin: 0; padding: 0 0 4px; }
 .todos .decision-panel .item-card-rest { margin: 4px 0; }
 .todos .list-section { margin-top: var(--heading-before); }
 .todos .list-section .section-head { padding: 0; }

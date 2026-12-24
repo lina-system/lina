@@ -189,7 +189,7 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
     setWide(false);
     window.history.replaceState(null, "", "/app/");
     let choose: (req: OpenRequest) => void = () => {};
-    const host: PushHost = { ios: false, standalone: () => false, permission: () => null, requestPermission: async () => "denied", manager: async () => null, close() {}, show() {}, onOpen: (l) => ((choose = l), () => {}) };
+    const host: PushHost = { ios: false, standalone: () => false, permission: () => null, requestPermission: async () => "denied", manager: async () => null, badge: null, close() {}, onOpen: (l) => ((choose = l), () => {}) };
     const probe = new SyntheticSource();
     const agents = await probe.read("agents"), items = await probe.read("items");
     if (agents.kind !== "data" || items.kind !== "data") throw new Error("no synthetic read");
@@ -280,7 +280,7 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
     const chipIn = (el: Element) => { const c = el.querySelector<HTMLElement>("[data-testid=install-label]")!; expect(c, "chip in the head").toBeTruthy(); return c; };
     for (const hash of ["#/todos", "#/settings", "#/talk/ag-1"]) {
       const v = await openSynth(hash, true, { text: "시험 사본", kind: "test" });
-      const chip = chipIn(v.container.querySelector(".toolbar-tools")!);
+      const chip = chipIn(v.container.querySelector(".content > .toolbar .toolbar-tools")!);
       expect(chip.textContent, hash).toBe("시험 사본");
       expect(chip.classList.contains("is-test"), hash).toBe(true);
       expect(v.getAllByTestId("install-label"), hash).toHaveLength(1);

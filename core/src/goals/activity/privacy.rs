@@ -44,21 +44,6 @@ static IBAN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b").unwrap());
 static CARD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d(?:[ -]?\d){12,18}\b").unwrap());
 
-fn luhn(digits: &str) -> bool {
-    let numbers: Vec<u32> = digits.chars().filter_map(|c| c.to_digit(10)).collect();
-    let sum: u32 = numbers
-        .iter()
-        .rev()
-        .enumerate()
-        .map(|(at, &d)| match (at % 2, d * 2) {
-            (1, doubled) if doubled > 9 => doubled - 9,
-            (1, doubled) => doubled,
-            _ => d,
-        })
-        .sum();
-    (13..=19).contains(&numbers.len()) && sum.is_multiple_of(10)
-}
-
 pub fn masked(text: &str) -> String {
     once(redact::stored(&mask_credentials_and_numbers(text)))
 }
@@ -73,7 +58,7 @@ fn mask_credentials_and_numbers(text: &str) -> String {
         SCHEME_CREDENTIAL.replace_all(&text, |c: &Captures| format!("{}{}{secret}", &c[1], &c[2]));
     let text = IBAN.replace_all(&text, secret);
     let text = CARD.replace_all(&text, |c: &Captures| {
-        if luhn(&c[0]) {
+        if redact::luhn(&c[0]) {
             secret.to_owned()
         } else {
             c[0].to_owned()

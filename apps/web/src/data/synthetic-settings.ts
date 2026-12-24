@@ -1,6 +1,6 @@
-import type { Settings, SettingsAuditLine, SettingsHistory, SettingsModelCheck, SettingsModels, SettingsRevision, SettingsView } from "../../../client/src/api/client";
-import type { SettingsScene } from "../fixtures/synthetic";
-import { ACCESS, BUILTIN_RUNNER, diffSettings, findModel, parseModel, RULE_SIZES, runnerTable } from "../../../client/src/model/settings";
+import type { Routes, Settings, SettingsAuditLine, SettingsHistory, SettingsModelCheck, SettingsModels, SettingsRevision, SettingsView } from "../../../client/src/api/client";
+import type { SceneAccount, SettingsScene } from "../fixtures/synthetic";
+import { ACCESS, BUILTIN_RUNNER, diffSettings, findModel, parseModel, RULE_SIZES, runnerTable, serviceOf, SERVICES } from "../../../client/src/model/settings";
 
 export const currentSettings = (scene: SettingsScene): Settings => scene.revisions[scene.revisions.length - 1];
 
@@ -30,6 +30,7 @@ const WARN: Partial<Record<ModelState, (who: string) => string>> = {
 };
 const FALLBACK_WHO = "대체";
 const stateOf = (value: string, settings: Settings, scene: SettingsScene): ModelState => {
+  if (scene.modelsDown) return "unknown";
   const ref = parseModel(value, settings);
   return ref ? (findModel(ref, scene.models)?.state ?? "off") : "unknown";
 };
@@ -39,20 +40,39 @@ function check(who: string, value: string | undefined, fallback: string | null, 
   if (!value) return { model: null, state: null, usable: true, fallback, warning: null };
   const state = stateOf(value, settings, scene);
   if (usable(state)) return { model: value, state, usable: true, fallback, warning: null };
-  const tail = who === FALLBACK_WHO ? " · 다음 실행은 원래 모델로 갑니다" : fallback && usable(stateOf(fallback, settings, scene)) ? ` · 다음 실행은 ${fallback}로 갑니다` : " · 대체 모델이 없습니다";
+  const tail = who === FALLBACK_WHO ? " · 다음 실행은 원래 모델로 갑니다" : fallback ? ` · 다음 실행은 ${fallback}로 갑니다` : " · 대체 모델이 없습니다";
   return { model: value, state, usable: false, fallback, warning: `${WARN[state]?.(who) ?? who}${tail}` };
 }
 
-const MODELS_DOWN = { source: "magpie", message: "magpie did not answer; the models are the last good list" };
+const MODELS_DOWN = { source: "magpie", message: "magpie GET /models: no answer" };
 
 export function modelsView(scene: SettingsScene, at: number): SettingsModels {
   const settings = currentSettings(scene), fallback = settings.worker?.models?.fallback ?? null;
-  const runners = Object.entries(settings.worker?.runners ?? {}).filter(([, r]) => r.on !== false).map(([name, r]) => ({ name, ...check(name, r.model, r.fallback_model || fallback, settings, scene) }));
+  const runners = Object.entries(settings.worker?.runners ?? {}).map(([name, r]) => ({ name, ...check(name, r.model, r.fallback_model || fallback, settings, scene) }));
   const modes = Object.entries(settings.worker?.models?.defaults ?? {}).map(([mode, value]) => ({ mode, ...check(`${mode} 기본`, value, fallback, settings, scene) }));
   const fallbackCheck = check(FALLBACK_WHO, fallback ?? undefined, null, settings, scene);
   const warnings = [...runners, ...modes, fallbackCheck].map((e) => e.warning).filter((line): line is string => Boolean(line));
-  const down = scene.modelsReadAt !== null;
-  return { version: 1, at: down ? scene.modelsReadAt : at, errors: down ? [MODELS_DOWN] : [], models: structuredClone(scene.models), runners, modes, fallback: fallbackCheck, warnings };
+  return { version: 1, at, errors: scene.modelsDown ? [MODELS_DOWN] : [], models: scene.modelsDown ? [] : structuredClone(scene.models), runners, modes, fallback: fallbackCheck, warnings };
+}
+
+const mainLimit = ({ limits }: SceneAccount) => limits.find(({ key }) => key === "weekly") ?? limits.find(({ key }) => key === "monthly");
+/** As `quota_view` in core/src/adapters/serve/magpie.rs: accounts grouped by service in its order, without their five-hour limits. */
+export function quotaView(scene: SettingsScene, at: number): Routes["quota"] {
+  if (scene.modelsDown) return { version: 1, at, errors: [{ source: "magpie", message: "magpie GET /quotas: no answer" }], quota: null, missing: null };
+  const known = SERVICES.map(([service]) => service), place = (service: string) => (known.includes(service) ? known.indexOf(service) : known.length);
+  const services = [...new Set(scene.accounts.map(({ provider }) => serviceOf(provider)))].sort((a, b) => place(a) - place(b) || (a < b ? -1 : 1));
+  const quota = services.map((service) => {
+    const own = scene.accounts.filter(({ provider }) => serviceOf(provider) === service), mains = own.flatMap((account) => mainLimit(account)?.percent ?? []);
+    return {
+      service, percent: mains.length ? mains.reduce((sum, percent) => sum + percent, 0) / mains.length : null, ratePerHour: null,
+      accounts: own.map((account, index) => ({
+        id: account.id, number: index + 1, plan: account.plan, paused: account.state === "paused", active: false, state: account.state ?? "ok" as const,
+        unavailable: !account.limits.length, mainWindow: mainLimit(account)?.key ?? null, warn: false,
+        windows: account.limits.filter(({ short }) => !short).map(({ key, percent, resetAt }) => ({ key, percent, left: Math.min(100, Math.max(0, 100 - percent)), resetAt, ratePerHour: null, warn: false })),
+      })),
+    };
+  });
+  return { version: 1, at, errors: [], quota, missing: known.filter((service) => !services.includes(service)) };
 }
 
 const RULE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,40}$/;
