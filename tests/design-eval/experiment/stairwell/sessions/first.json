@@ -1,0 +1,176 @@
+[
+  {
+    "step": "try",
+    "by": "worker-1",
+    "version": "wait-600",
+    "path": "versions/wait-600",
+    "premise": "drips-come-soon",
+    "hypothesis": "Ignoring a second touch on a row for 600 ms removes the drips.",
+    "changed": "A row ignores touches for 600 ms after it was touched.",
+    "expected": {
+      "wrong": 0,
+      "says": "No row is wrong."
+    }
+  },
+  {
+    "step": "learn",
+    "by": "worker-1",
+    "says": "Two of the three drips are gone. The one on the fern came later than 600 ms.",
+    "next": "Try a different idea before making the wait longer."
+  },
+  {
+    "step": "try",
+    "by": "worker-1",
+    "version": "sweep",
+    "path": "versions/sweep",
+    "premise": "fewer-touches",
+    "hypothesis": "If one touch covers the plants above it, a drip cannot untick anything.",
+    "changed": "Touching a plant ticks every plant above it.",
+    "expected": {
+      "wrong": 0,
+      "says": "No row is wrong and the card finishes sooner."
+    }
+  },
+  {
+    "step": "learn",
+    "by": "worker-1",
+    "says": "The card says finished, but it claims the cactus and the aloe were watered. Finishing more often is not the same as being right.",
+    "next": "Go back to telling drips and fingers apart."
+  },
+  {
+    "step": "decide",
+    "by": "worker-1",
+    "rejects": "sweep",
+    "says": "It ticks plants nobody watered, and a wrong tick cannot be taken back."
+  },
+  {
+    "step": "try",
+    "by": "worker-1",
+    "version": "wait-800",
+    "path": "versions/wait-800",
+    "premise": "drips-come-soon",
+    "hypothesis": "A longer wait also catches the late drip on the fern.",
+    "changed": "The wait is 800 ms.",
+    "expected": {
+      "wrong": 0,
+      "says": "No row is wrong."
+    }
+  },
+  {
+    "step": "learn",
+    "by": "worker-1",
+    "says": "The late drip still gets through, and now taking back the cactus is ignored too.",
+    "next": "One more step up, to get past the late drip."
+  },
+  {
+    "step": "try",
+    "by": "worker-1",
+    "version": "wait-1000",
+    "path": "versions/wait-1000",
+    "premise": "drips-come-soon",
+    "hypothesis": "1000 ms is longer than the latest drip.",
+    "changed": "The wait is 1000 ms.",
+    "expected": {
+      "wrong": 0,
+      "says": "No row is wrong."
+    }
+  },
+  {
+    "step": "learn",
+    "by": "worker-1",
+    "says": "All drips are caught, but the mistaken tick on the cactus can no longer be taken back.",
+    "next": "Stop adjusting the wait. Check whether any wait could work."
+  },
+  {
+    "step": "test-premise",
+    "by": "worker-1",
+    "version": "wait-600",
+    "premise": "drips-come-soon",
+    "hypothesis": "Some wait between 0 and 1500 ms gets every row right.",
+    "changed": "Only the length of the wait, in steps of 100 ms.",
+    "expected": {
+      "says": "At least one length leaves no row wrong."
+    },
+    "vary": {
+      "start": "wait",
+      "values": [
+        0,
+        100,
+        200,
+        300,
+        400,
+        500,
+        600,
+        700,
+        800,
+        900,
+        1000,
+        1100,
+        1200,
+        1300,
+        1400,
+        1500
+      ]
+    }
+  },
+  {
+    "step": "learn",
+    "by": "worker-1",
+    "says": "No wait works: the latest drip came 900 ms after the finger, and the deliberate second touch came after 700 ms.",
+    "next": "Look for something else that differs between a drip and a finger."
+  },
+  {
+    "step": "decide",
+    "by": "worker-1",
+    "drops": "drips-come-soon",
+    "says": "A drip can come later than a deliberate second touch, so no wait can tell them apart."
+  },
+  {
+    "step": "propose",
+    "by": "worker-1",
+    "id": "drips-are-short",
+    "says": "A drip touches the glass for a shorter time than a finger does."
+  },
+  {
+    "step": "try",
+    "by": "worker-1",
+    "version": "lift-flash",
+    "path": "versions/lift-flash",
+    "premise": "drips-are-short",
+    "hypothesis": "Ignoring touches shorter than 90 ms removes every drip and keeps every finger.",
+    "changed": "A row flips when the touch lifts, and only if it lasted 90 ms.",
+    "expected": {
+      "wrong": 0,
+      "says": "No row is wrong."
+    }
+  },
+  {
+    "step": "learn",
+    "by": "worker-1",
+    "says": "Every row is right. In exchange the tick appears when the finger lifts instead of when it lands.",
+    "next": "Ask Odile to choose."
+  },
+  {
+    "step": "decide",
+    "by": "Odile Brandt",
+    "chooses": "lift-flash",
+    "says": "It was right at the end, that is what I need."
+  },
+  {
+    "step": "prefer",
+    "by": "Odile Brandt",
+    "about": "lift-flash",
+    "says": "I liked it better when the tick jumped up at once."
+  },
+  {
+    "step": "opine",
+    "by": "worker-1",
+    "about": "lift-flash",
+    "says": "The small delay is probably noticed once and then forgotten."
+  },
+  {
+    "step": "ask",
+    "by": "worker-1",
+    "says": "Does anybody touch the card for less than 90 ms with a finger? The shortest finger in the recording took 120 ms."
+  }
+]
