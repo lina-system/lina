@@ -286,7 +286,8 @@ fn open_git(git_dir: &Path) -> Option<Dir> {
         .ok()?
 }
 
-fn resolve(git: &Dir, name: &str) -> Option<String> {
+/// As [`sha`], from an opened git folder.
+pub fn resolve(git: &Dir, name: &str) -> Option<String> {
     let mut name = name.to_owned();
     for _ in 0..REF_DEPTH {
         let text = loose(git, &name).or_else(|| packed(git, &name))?;
