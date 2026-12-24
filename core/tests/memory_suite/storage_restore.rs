@@ -1145,10 +1145,14 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     // Only its node could end this run.
     ex! { r.c, "UPDATE goals.runs SET state = 'running', node_id = (SELECT node_id FROM public.nodes WHERE name = 'gone'), claim = gen_random_uuid(), lease_until = now()" };
     ex! { r.c, "INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary) VALUES ('alpha', $1, 'act:mail', 'mail')", r.conversation };
+    ex! { r.c, "INSERT INTO goals.browser_profiles (owner, name, site, item, node_id, generation)
+    VALUES ('owner', 'work', 'https://shop.example', 'Shop', $1, 10)", ids[2].0 };
     let folder = r.backups();
     fs::create_dir(&folder).unwrap();
     cli_ok(&r.storage(&["storage", "schedule", folder.to_str().unwrap()]));
     cli_ok(&r.backup());
+    // Five more runs used the profile, and its node opens none of these generations again.
+    ex! { r.c, "UPDATE goals.browser_profiles SET generation = 15" };
 
     // The running core notices each of them and writes it down.
     let owner = OwnerStore::connect(r.db.owner_dsn().parse().unwrap(), 1)
@@ -1189,6 +1193,8 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     }
     eq! { by_token(&copy, "same-token").await, Some(ids[2]) };
     let c = r.restored().await;
+    let generation: i64 = q1!(c, "SELECT generation FROM goals.browser_profiles");
+    ok! { generation > 15, "the node has closed generation {generation}" };
     let runs: Vec<String> = rows! { c, "SELECT state FROM goals.runs ORDER BY state" };
     eq! { runs, ["cancelled", "queued"] };
     let roster: Vec<String> = rows! { c, "SELECT m->>'name' || ' ' || (m->>'lifecycle') FROM jsonb_array_elements(
