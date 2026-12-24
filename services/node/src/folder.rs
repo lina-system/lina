@@ -194,7 +194,7 @@ impl Dir {
         self.put(name, mode, |file| file.write_all(bytes))
     }
 
-    fn put(
+    pub fn put(
         &self,
         name: impl AsRef<OsStr>,
         mode: Mode,
