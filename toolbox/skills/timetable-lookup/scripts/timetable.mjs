@@ -202,7 +202,7 @@ function search(sheets, { from, to, date, after, before }) {
           times.push(minutes);
         });
         // A note or a type that slid down would leave the train above and join the next one.
-        if (!number && (times.length || [DAYS, TYPE].some((name) => plain(row[at(name)])))) {
+        if (!/^\d{1,5}$/.test(number) && (times.length || [DAYS, TYPE].some((name) => plain(row[at(name)])))) {
           throw new Unreadable('train_unknown', `${sheet}: a row has times, a day note or a train type but no train number`);
         }
         // A column that moved makes the train arrive before it left, which past midnight reads as almost a day.
@@ -212,7 +212,6 @@ function search(sheets, { from, to, date, after, before }) {
         const leaves = time(row[dep], where);
         const reaches = time(row[arr], where);
         if (leaves === undefined || reaches === undefined) continue;
-        if (!/^\d{1,5}$/.test(number)) throw new Unreadable('train_unknown', `${where}: times without a train number`);
         if (leaves < clock(after) || leaves > clock(before)) continue;
         if (leaves === reaches) throw new Unreadable('time_unknown', `${where}: it leaves and arrives at ${shown(leaves)}`);
         if (!runsOn(row[at(DAYS)], date, where)) continue;

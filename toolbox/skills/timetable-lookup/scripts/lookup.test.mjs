@@ -199,6 +199,9 @@ test('changed or corrupted columns are never read as no trains', async () => {
     ...[2, 4].map((column) => ['train_unknown', workbook({ 가상선: [HEADER, first(SHEET[2]).with(column, undefined), Array(6).fill(undefined).with(column, SHEET[2][column])] })]),
     // A day note or a train type slid down one row, so the train above would lose it and the next one take it.
     ...[5, 1].map((column) => ['train_unknown', workbook({ 가상선: [HEADER, first(SHEET[2]), first(SHEET[3]).with(column, SHEET[2][column]), Array(6).fill(undefined).with(column, SHEET[3][column])] })]),
+    // The same above a footnote that stands under the train numbers.
+    ...[5, 1].map((column) => ['train_unknown', workbook({ 가상선: [HEADER, first(SHEET[2]), first(SHEET[3]).with(column, SHEET[2][column]), ['※ 임시열차 별도', ...Array(5).fill(undefined)].with(column, SHEET[3][column])] })]),
+    ['train_unknown', workbook({ 가상선: [HEADER, first(SHEET[2]).with(2, undefined), ['※ 임시열차 별도', ...Array(5).fill(undefined)].with(2, SHEET[2][2])] })],
     // The first of two stacked tables lost its heading and stores its times with their day, the second does not.
     ['columns_changed', workbook({ 가상선: [HEADER.with(0, ''), first(SHEET[2]).map((cell) => (typeof cell === 'number' ? 46082 + cell : cell)), HEADER, first(SHEET[3])] })],
     // A lost heading over times that are stored with their day.
@@ -216,6 +219,11 @@ test('changed or corrupted columns are never read as no trains', async () => {
     const { code, out } = await run({}, { bytes });
     assert.deepEqual([code, out.result, out.reason, out.trains], [1, 'unreadable', reason, undefined]);
   }
+});
+
+test('a footnote alone under the train numbers is passed over', async () => {
+  const rows = [HEADER, SHEET[2].slice(0, 6)];
+  assert.deepEqual(numbers(await run({}, { bytes: workbook({ 가상선: [...rows, ['※ 임시열차 별도']] }) })), ['901']);
 });
 
 test('a hidden sheet is not read, and a train on the sheets of two lines is given once', async () => {
