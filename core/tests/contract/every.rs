@@ -36,11 +36,7 @@ mod channel_coverage;
 #[path = "mail_recovery.rs"]
 mod mail_recovery;
 
-/// The do-not-disturb routes are gone from the core (lina#177). They leave the contract with the app's control.
-const NOT_YET: &[(&str, &str, u32)] = &[
-    ("platform", "GET /settings/dnd", 160),
-    ("platform", "PUT /settings/dnd", 160),
-];
+const NOT_YET: &[(&str, &str, u32)] = &[];
 const LENS: &str = "synthetic-token-lens";
 const PUSH_KEY: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
 

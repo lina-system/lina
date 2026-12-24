@@ -6,7 +6,7 @@ export const BACKOFF_BASE_MS = 1_000, BACKOFF_MAX_MS = 30_000, LIVE_SETTLE_MS = 
 export const backoffMs = (attempt: number, random: () => number) =>
   Math.round(Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** attempt) * (0.5 + random() / 2));
 
-export const SETTINGS_ROUTES: Want = [["settings"], ["dnd"], ["modelUses"], ["settingsHistory", SETTINGS_HISTORY.recent], ["settingsHistory", SETTINGS_HISTORY.all]];
+export const SETTINGS_ROUTES: Want = [["settings"], ["modelUses"], ["settingsHistory", SETTINGS_HISTORY.recent], ["settingsHistory", SETTINGS_HISTORY.all]];
 export const SETTINGS_REVISED: Want = [...SETTINGS_ROUTES, ["settingsModels"]];
 
 export function routesFor(events: readonly ChangeEvent[], store: Pick<Store, "readIds" | "wantedIds">): Want {

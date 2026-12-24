@@ -243,16 +243,6 @@ paths:
       operationId: routeWorkSettings
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RouteRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RouteView'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
-  /settings/dnd:
-    get:
-      operationId: getDnd
-      description: Read the single do-not-disturb state that every notification delivery follows.
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DndStatus'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
-    put:
-      operationId: putDnd
-      description: Update the single do-not-disturb state and append one settings event on change.
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DndState'}}}}
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DndStatus'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/InvalidSettings'}, '500': {$ref: '#/components/responses/StoreError'}}
   /outgoing/released:
     get:
       operationId: listReleasedOutgoing
@@ -747,7 +737,6 @@ components:
           type: object
           description: Per-person day-start hours (0-23), keyed by person id. One person's hour does not change another's day.
           additionalProperties: {type: integer, minimum: 0, maximum: 23}
-        dnd: {$ref: '#/components/schemas/DndState'}
         notifications:
           type: object
           additionalProperties: false
@@ -1058,29 +1047,6 @@ components:
         status: {type: string, enum: [failed]}
         code: {type: string}
     ChannelIntakeResult: {oneOf: [{$ref: '#/components/schemas/ChannelIntakeOkResult'}, {$ref: '#/components/schemas/ChannelIntakeFailedResult'}]}
-    DndState:
-      type: object
-      additionalProperties: false
-      properties:
-        enabled: {type: boolean}
-        until: {type: string, format: date-time, nullable: true}
-        daily_start: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', nullable: true}
-        daily_end: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', nullable: true}
-        zone: {type: string, nullable: true}
-        override_until_next_window: {type: string, format: date-time, nullable: true}
-    DndStatus:
-      type: object
-      additionalProperties: false
-      required: [active, enabled]
-      properties:
-        active: {type: boolean}
-        enabled: {type: boolean}
-        until: {type: string, format: date-time}
-        daily_start: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
-        daily_end: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
-        zone: {type: string}
-        override_until_next_window: {type: string, format: date-time}
-        ends_at: {type: string, format: date-time}
     OutgoingAttention:
       type: object
       additionalProperties: false
@@ -1109,7 +1075,7 @@ components:
         deliver_after_rfc3339: {type: string, format: date-time}
         sent_at_rfc3339: {type: string, format: date-time}
         once_key: {type: string, nullable: true}
-        delivery_kind: {type: string, enum: [single, dnd_summary, later_digest]}
+        delivery_kind: {type: string, enum: [single, later_digest]}
         delivery_tag: {type: string, nullable: true}
     ReleasedOutgoingView:
       type: object
