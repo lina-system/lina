@@ -35,6 +35,8 @@ pub const NODE_LABEL: &str = "lina.node";
 pub const CLAIM_GEN_LABEL: &str = "lina.claim_generation";
 
 pub const LEDGER_FILE: &str = "ledger.jsonl";
+/// Names of the container runtimes this node's runs have used, one per line. Absent until the first.
+pub const USED_RUNTIMES_FILE: &str = "container-runtimes";
 pub const RUNS_DIR: &str = "runs";
 pub const OWNER_FILE: &str = "owner.json";
 pub const TEMP_SUBDIR: &str = "tmp";
@@ -324,8 +326,66 @@ impl Ledger {
             process,
             runtime: runtime.map(Path::to_path_buf),
         };
+        if let Some(runtime) = runtime {
+            self.remember_runtime(runtime).map_err(OwnerError::Ledger)?;
+        }
         self.append_synced(&entry)?;
         Ok(entry)
+    }
+
+    /// Keeps the name of a runtime for good. An entry goes once its object is missing, but a build that
+    /// outlives its run, a second image under one tag or a renamed container can still be there.
+    pub fn remember_runtime(&self, runtime: &Path) -> io::Result<()> {
+        let Some(name) = runtime.file_name().and_then(|n| n.to_str()) else {
+            return Ok(());
+        };
+        let path = self.path.with_file_name(USED_RUNTIMES_FILE);
+        let parent = path
+            .parent()
+            .ok_or_else(|| io::Error::other("ledger path has no parent"))?;
+        fs::create_dir_all(parent)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&path)?;
+        file.lock()?;
+        let mut kept = Vec::new();
+        file.read_to_end(&mut kept)?;
+        if kept
+            .split(|b| *b == b'\n')
+            .any(|line| line == name.as_bytes())
+        {
+            return Ok(());
+        }
+        // A crash can leave the last name without its line end.
+        let gap = if kept.last().is_some_and(|b| *b != b'\n') {
+            "\n"
+        } else {
+            ""
+        };
+        let written = file
+            .write_all(format!("{gap}{name}\n").as_bytes())
+            .and_then(|()| file.sync_all());
+        if let Err(err) = written {
+            file.set_len(kept.len() as u64)?;
+            return Err(err);
+        }
+        sync_dir(parent)
+    }
+
+    /// Names given to [`Self::remember_runtime`].
+    pub fn used_runtimes(&self) -> io::Result<Vec<String>> {
+        let mut file = match File::open(self.path.with_file_name(USED_RUNTIMES_FILE)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        file.lock_shared()?;
+        let mut kept = Vec::new();
+        file.read_to_end(&mut kept)?;
+        let kept = String::from_utf8_lossy(&kept);
+        Ok(kept.lines().map(str::to_owned).collect())
     }
 
     fn append_synced(&self, entry: &LedgerEntry) -> Result<(), OwnerError> {
