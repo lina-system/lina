@@ -446,22 +446,21 @@ pub async fn withdraw_claimed(
     Ok(row.get(0))
 }
 
-/// The bond event that the finished appraisal of a message led to or repeated.
-pub async fn bond_entry_of(
+/// The bond events that the finished appraisals of `messages` led to or repeated.
+pub async fn bond_entries_of(
     tx: &Transaction<'_>,
     person_id: &str,
-    message_id: i64,
-) -> Result<Option<Uuid>, StoreError> {
-    let row = tx
-        .query_opt(
+    messages: &[i64],
+) -> Result<Vec<Uuid>, StoreError> {
+    let rows = tx
+        .query(
             "SELECT created_bond_entry_id FROM memory.inner_deriver_jobs
-             WHERE person_id = $1 AND source_message_id = $2 AND state = 'done'
-                 AND created_bond_entry_id IS NOT NULL
-             ORDER BY created_at LIMIT 1",
-            &[&person_id, &message_id],
+             WHERE person_id = $1 AND source_message_id = ANY($2) AND state = 'done'
+                 AND created_bond_entry_id IS NOT NULL",
+            &[&person_id, &messages],
         )
         .await?;
-    Ok(row.map(|r| r.get(0)))
+    Ok(rows.iter().map(|row| row.get(0)).collect())
 }
 
 pub async fn list_jobs_for_person(

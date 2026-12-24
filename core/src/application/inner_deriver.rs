@@ -43,7 +43,7 @@ pub struct AppraisalConfig {
     pub max_attempts: i32,
     pub scan_batch: i64,
     pub no_answer_wait_minutes: i64,
-    /// Let-go lines and earlier readings listed for the job.
+    /// Let-go lines, latest earlier readings, and older messages that made a request, listed for the job; each its own limit.
     pub earlier_items: usize,
     /// Silence after which the next message counts as the first after a gap.
     pub gap_hours: i64,
@@ -114,7 +114,7 @@ Output raw JSON only with these exact keys and no extra keys:\n\
 - \"let_go_ids\": array of note_id UUIDs copied from input held_notes that are now let go\n\
 - \"admitted_ids\": array of note_id UUIDs copied from input held_notes or let_go_notes whose line the agent's own reply in event.reply says to the person\n\
 - \"corrects\": the ref of the entry in earlier_readings that the person now says was read wrongly, or null\n\
-- \"repeats\": the ref of the entry in earlier_readings whose suggestion or request the person brings up again, or null\n\
+- \"repeats\": array of the refs of every entry in earlier_readings that holds the same suggestion or request the person brings up again, or an empty array\n\
 - \"heavy_news\": boolean (true only when the person shared heavy news about their own life)\n\
 - \"reluctance\": boolean (true only when what must be said goes against what feels welcome)\n\n\
 Hard rules:\n\
@@ -123,7 +123,7 @@ Hard rules:\n\
 - A kind is something the person said in a message. An ended goal or a time that came has no kind; say only what the agent felt about it.\n\
 - Do not repeat or invent another agent's state, taste-derived world episodes, or goal/run data.\n\
 - Set corrects only when the person names or clearly points at that one earlier message (such as saying it was a joke); then kind is null. An apology is not a correction, and neither is a wish that the agent stop being upset.\n\
-- The same suggestion or request brought up again, in any wording, is one thing said once: set repeats to its first entry in the list. Something new about it is no repeat.\n\
+- The same suggestion or request brought up again, in any wording, is one thing: name every entry that holds it in repeats. The message still has the kind it has on its own. Something new about it is no repeat.\n\
 - When the person accepts a suggestion, that is about what they accepted and nothing more. about names only that part.\n\
 - Read the event in the agent's own way, but never state another time, place or outcome than the event gives. Leave out what it does not say.\n\
 - Silence, a late answer or few answers alone say nothing about what the person feels. The agent may miss the person or feel let down, but never conclude from it that the person dislikes the agent or does not want contact.\n\
@@ -153,7 +153,7 @@ pub struct AppraisalAnswer {
     #[serde(default)]
     pub corrects: Option<String>,
     #[serde(default)]
-    pub repeats: Option<String>,
+    pub repeats: Option<Vec<String>>,
     #[serde(default)]
     pub heavy_news: bool,
     #[serde(default)]
@@ -173,8 +173,8 @@ pub struct ValidatedAppraisal {
     pub admitted_ids: Vec<Uuid>,
     /// The earlier message whose reading the person took back.
     pub corrects: Option<i64>,
-    /// The earlier message whose suggestion or request this one only brings up again.
-    pub repeats: Option<i64>,
+    /// The earlier messages that hold the suggestion or request this one brings up again.
+    pub repeats: Vec<i64>,
     pub heavy_news: bool,
     pub reluctance: bool,
 }
@@ -457,15 +457,18 @@ pub fn parse_and_validate_answer(
             return Err(DeriverError::InvalidAdmittedId);
         }
     }
-    let earlier = |name: String| named.earlier.get(name.trim()).copied();
+    let earlier = |name: &str| named.earlier.get(name.trim()).copied();
     let corrects = answer
         .corrects
-        .map(|name| earlier(name).ok_or(DeriverError::UnknownCorrection))
+        .map(|name| earlier(&name).ok_or(DeriverError::UnknownCorrection))
         .transpose()?;
     let repeats = answer
         .repeats
+        .unwrap_or_default()
+        .iter()
+        .filter(|name| !name.trim().is_empty())
         .map(|name| earlier(name).ok_or(DeriverError::UnknownRepeat))
-        .transpose()?;
+        .collect::<Result<Vec<_>, _>>()?;
     if corrects.is_some() && kind.is_some() {
         return Err(DeriverError::CorrectionWithKind);
     }
@@ -798,22 +801,30 @@ struct EarlierReadings {
     notes: BTreeMap<Uuid, i32>,
 }
 
-/// The latest messages the agent already read something into, each under a ref an answer can name.
+/// The latest messages the agent already read something into, and those in `requests` however old, newest first and each
+/// once, under a ref an answer can name.
 async fn earlier_readings(
     tx: &crate::store::Transaction<'_>,
     notes: &[InnerNoteRecord],
     source: &InnerSource,
     limit: usize,
+    requests: &[i64],
 ) -> Result<EarlierReadings, StoreError> {
-    let read: Vec<(i64, &InnerNoteRecord)> = notes
+    let mut listed = BTreeSet::new();
+    let mut read: Vec<(i64, &InnerNoteRecord)> = notes
         .iter()
         .filter(|note| note.state != InnerState::Withdrawn && note.source != *source)
         .filter_map(|note| match note.source {
             InnerSource::Message { message_id, .. } => Some((message_id, note)),
             InnerSource::Goal(_) | InnerSource::Timer(_) => None,
         })
-        .take(limit)
+        .filter(|(id, _)| listed.insert(*id))
         .collect();
+    let mut place = 0;
+    read.retain(|(id, _)| {
+        place += 1;
+        place <= limit || requests.contains(id)
+    });
     let ids: Vec<i64> = read.iter().map(|(id, _)| *id).collect();
     let said: BTreeMap<i64, records::AppraisalCandidate> = records::owner_messages_by_ids(tx, &ids)
         .await?
@@ -880,7 +891,11 @@ async fn prepare_context(
             let notes = inner::list_for_person(tx, person_id).await?;
             let (held_notes, held_revisions) = build_held_inputs(&notes);
             let let_go_notes = let_go_inputs(&notes, config.earlier_items);
-            let earlier = earlier_readings(tx, &notes, &job.source, config.earlier_items).await?;
+            // A request the person made long ago stays listed, so bringing it up again is seen as a repeat.
+            let requests =
+                bonds::request_messages(tx, agent, person_id, config.earlier_items).await?;
+            let earlier =
+                earlier_readings(tx, &notes, &job.source, config.earlier_items, &requests).await?;
             // Read first, so where a message is also a recent one, the revision of the earlier read stays.
             let mut message_revisions = earlier.messages;
 
@@ -1295,13 +1310,13 @@ pub async fn run_once(
                 }
             }
 
-            // Brought up again, a suggestion is still the one event it was. Another kind this time is an event of its own.
-            let counted = match validated.repeats {
-                Some(earlier) => inner_deriver::bond_entry_of(tx, person_id, earlier).await?,
-                None => None,
-            };
-            let counted = match counted {
-                Some(entry) if bonds::kind_of(tx, entry).await? == validated.kind => Some(entry),
+            // Brought up again, a suggestion is still the one event it was. Praise or an insult beside it is a new one.
+            let counted = match validated.kind {
+                Some(kind) if bonds::REQUEST_KINDS.contains(&kind) => {
+                    let said = &validated.repeats;
+                    let entries = inner_deriver::bond_entries_of(tx, person_id, said).await?;
+                    bonds::first_event_of(tx, agent, person_id, kind, said, &entries).await?
+                }
                 _ => None,
             };
 
@@ -1525,11 +1540,11 @@ mod tests {
             )
         };
         let named = read(&format!(
-            r#""kind":null,"admitted_ids":["{held_id}","{let_go_id}"],"corrects":"r1","repeats":"r1""#
+            r#""kind":null,"admitted_ids":["{held_id}","{let_go_id}"],"corrects":"r1","repeats":["r1",""]"#
         ))
         .unwrap();
         assert_eq!(named.admitted_ids.len(), 2);
-        assert_eq!((named.corrects, named.repeats), (Some(41), Some(41)));
+        assert_eq!((named.corrects, named.repeats), (Some(41), vec![41]));
         for bad in [
             format!(r#""kind":null,"admitted_ids":["{other_id}"]"#),
             format!(r#""kind":null,"admitted_ids":["{held_id}"],"let_go_ids":["{held_id}"]"#),
@@ -1541,7 +1556,7 @@ mod tests {
             Err(DeriverError::UnknownCorrection)
         ));
         assert!(matches!(
-            read(r#""kind":"thanks","repeats":"r2""#),
+            read(r#""kind":"thanks","repeats":["r1","r2"]"#),
             Err(DeriverError::UnknownRepeat)
         ));
         assert!(matches!(

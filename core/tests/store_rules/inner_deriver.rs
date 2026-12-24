@@ -2767,7 +2767,7 @@ async fn a_refused_answer_leaves_none_of_its_words_in_the_reason() {
         ("heavy_news", with("heavy_news", json!("mother died"))),
         ("kind", with("kind", json!("mother died"))),
         ("corrects", with("corrects", json!("mother died"))),
-        ("repeats", with("repeats", json!("mother died"))),
+        ("repeats", with("repeats", json!(["mother died"]))),
         ("let_go_ids", with("let_go_ids", json!(["mother died"]))),
         ("held", with("held", json!("mother died 2 days ago"))),
         ("phrase", with("about", json!("mother died ".repeat(20)))),

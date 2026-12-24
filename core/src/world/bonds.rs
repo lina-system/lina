@@ -1236,18 +1236,59 @@ pub async fn apply(tx: &Transaction<'_>, input: &BondEventInput) -> Result<Apply
     })
 }
 
-/// The kind of one of the calling agent's own events that still counts.
-pub async fn kind_of(
+/// The kinds whose evidence is the suggestion or request itself, so the same one brought up again is no new evidence.
+pub const REQUEST_KINDS: [EventKind; 3] = [
+    EventKind::RepeatedDislike,
+    EventKind::AttendingToLiking,
+    EventKind::MakingUp,
+];
+
+/// The messages behind the latest events of [`REQUEST_KINDS`] between `agent` and `person`.
+pub async fn request_messages(
     tx: &Transaction<'_>,
-    entry_id: Uuid,
-) -> Result<Option<EventKind>, StoreError> {
-    let row = tx
-        .query_opt(
-            "SELECT kind FROM world.bond_events WHERE entry_id = $1 AND state = 'active'",
-            &[&entry_id],
+    agent: &AgentId,
+    person: &str,
+    limit: usize,
+) -> Result<Vec<i64>, StoreError> {
+    let kinds = REQUEST_KINDS.map(EventKind::as_str);
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = tx
+        .query(
+            "SELECT message_id FROM world.bond_events
+             WHERE agent_id = $1 AND person_id = $2 AND kind = ANY($3) AND state = 'active'
+                 AND message_id IS NOT NULL
+             ORDER BY occurred_at DESC, entry_id DESC LIMIT $4",
+            &[&agent.as_str(), &person, &&kinds[..], &limit],
         )
         .await?;
-    Ok(row.and_then(|r| EventKind::parse(r.get(0))))
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
+/// The first event of `kind` that still counts and rests on one of `messages` or is one of `entries`.
+pub async fn first_event_of(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    person: &str,
+    kind: EventKind,
+    messages: &[i64],
+    entries: &[Uuid],
+) -> Result<Option<Uuid>, StoreError> {
+    let row = tx
+        .query_opt(
+            "SELECT entry_id FROM world.bond_events
+             WHERE agent_id = $1 AND person_id = $2 AND kind = $3 AND state = 'active'
+                 AND (message_id = ANY($4) OR entry_id = ANY($5))
+             ORDER BY occurred_at, entry_id LIMIT 1",
+            &[
+                &agent.as_str(),
+                &person,
+                &kind.as_str(),
+                &messages,
+                &entries,
+            ],
+        )
+        .await?;
+    Ok(row.map(|r| r.get(0)))
 }
 
 /// Reads the calling agent's own stored persona text for appraisal context (never another agent).
