@@ -1911,7 +1911,15 @@ fn sweep_keeps_entries_whose_runtime_cannot_be_asked_or_told() {
     let blind = sweep();
     assert_eq!(left(), ["shared", "elsewhere", "stopped"]);
     assert_eq!(blind.total_removed(), 0, "{blind:?}");
-    assert_eq!(blind.errors.len(), 3, "{:?}", blind.errors);
+    // Each failed listing names its runtime too, and Docker's listings all succeed.
+    let listing_errors = &blind.listing_errors;
+    assert_eq!(listing_errors.len(), 8, "{listing_errors:?}");
+    for runtime in [&podman.binary, &removed] {
+        let named = format!("s: {}: ", runtime.display());
+        let count = listing_errors.iter().filter(|e| e.contains(&named)).count();
+        assert_eq!(count, 4, "{named}: {listing_errors:?}");
+    }
+    assert_eq!(blind.errors.len(), 3 + 8, "{:?}", blind.errors);
     for (name, runtime) in [
         ("shared", &podman.binary),
         ("elsewhere", &removed),
@@ -2003,16 +2011,21 @@ fn an_old_entry_one_runtime_holds_does_not_wait_for_a_stopped_one() {
     for name in ["held", "gone"] {
         ledger.record(ObjectKind::Volume, name, &owner).unwrap();
     }
-    fs::write(
-        podman_state.join("held.volume"),
-        format!("held\t{run}\t{}\t{node_id}\t1\n", owner.expires),
-    )
-    .unwrap();
+    // Only Podman's own listing knows the second one.
+    for name in ["held", "unrecorded"] {
+        fs::write(
+            podman_state.join(format!("{name}.volume")),
+            format!("{name}\t{run}\t{}\t{node_id}\t1\n", owner.expires),
+        )
+        .unwrap();
+    }
 
     let report =
         sweep_once_with_assignments(&node_dir, &runtimes, &|_, _| false, &OsProcessTable, now);
-    assert_eq!(report.removed_volumes, ["held"], "{report:?}");
+    assert_eq!(report.removed_volumes, ["held", "unrecorded"], "{report:?}");
     assert!(!podman_state.join("held.volume").exists());
+    assert!(!podman_state.join("unrecorded.volume").exists());
+    assert_eq!(report.listing_errors.len(), 4, "{report:?}");
     let left: Vec<String> = ledger
         .read_all()
         .unwrap()
@@ -2024,4 +2037,106 @@ fn an_old_entry_one_runtime_holds_does_not_wait_for_a_stopped_one() {
         ["gone"],
         "Docker may still hold what Podman does not have"
     );
+}
+
+/// A running program its own user may not inspect, as the engine makes itself: the kernel marks a program whose file
+/// cannot be read not dumpable. It leads a process group of its own.
+#[cfg(target_os = "linux")]
+fn uninspectable(scratch: &Scratch) -> std::process::Child {
+    use std::os::unix::process::CommandExt as _;
+    use std::process::Command;
+
+    let program = scratch.0.join("sleep");
+    // Written by another process, so no program this one starts meanwhile holds the file open for writing.
+    let made = Command::new("install")
+        .args(["-m", "0111", "/bin/sleep"])
+        .arg(&program)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let child = Command::new(&program)
+        .arg("60")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let hidden = fs::read_link(format!("/proc/{}/exe", child.id())).unwrap_err();
+    assert_eq!(hidden.kind(), io::ErrorKind::PermissionDenied);
+    child
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_the_node_may_not_inspect_is_still_recorded() {
+    let mut child = uninspectable(&Scratch::new("reclaim_capture_hidden"));
+    let recorded = super::reclaim::capture_process_identity(child.id() as i32);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let recorded = recorded.unwrap();
+    assert_eq!(recorded.pid, child.id() as i32);
+    assert_eq!(recorded.executable, "");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_restarted_node_ends_a_leftover_process_it_may_not_inspect_and_no_other_instance() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let scratch = Scratch::new("reclaim_sweep_hidden");
+    let node_dir = scratch.0.join("node");
+    fs::create_dir_all(&node_dir).unwrap();
+    let ledger = Ledger::in_folder(&node_dir);
+    // The link was read before the process closed itself, or it was closed already.
+    for executable in ["/opt/engine", ""] {
+        let mut child = uninspectable(&scratch);
+        let pid = child.id() as i32;
+        let stat = fs::read(format!("/proc/{pid}/stat")).unwrap();
+        let identity = ProcessIdentity {
+            boot_id: OsProcessTable.current_boot_id().unwrap(),
+            pid,
+            start_ticks: super::reclaim::parse_linux_stat_start_ticks(&stat).unwrap(),
+            executable: executable.into(),
+        };
+        let earlier = ProcessIdentity {
+            start_ticks: identity.start_ticks - 1,
+            ..identity.clone()
+        };
+        let now = unix_now();
+        let owner = Owner::new(Uuid::new_v4(), Some(Uuid::new_v4()), now + 3600)
+            .unwrap()
+            .with_node(node_id_for_folder(&node_dir))
+            .with_claim_generation(1);
+        let sweep = || {
+            let table = &OsProcessTable;
+            sweep_once_with_assignments(
+                &node_dir,
+                &OciRuntimes::default(),
+                &|_, _| false,
+                table,
+                now,
+            )
+        };
+
+        // An earlier process that had the same number.
+        ledger
+            .record_process("pid:earlier", &owner, earlier)
+            .unwrap();
+        let other = sweep();
+        let spared = child.try_wait().unwrap().is_none();
+        ledger
+            .record_process(format!("pid:{pid}"), &owner, identity)
+            .unwrap();
+        let first = sweep();
+        if !first.errors.is_empty() {
+            child.kill().unwrap();
+        }
+        let ended = child.wait().unwrap();
+        assert_eq!(first.errors, [""; 0], "recorded as {executable:?}");
+        assert_eq!(first.remaining_ids, [format!("pid:{pid}")]);
+        assert_eq!(ended.signal(), Some(9));
+        assert!(spared && other.remaining_ids.is_empty(), "{other:?}");
+
+        let second = sweep();
+        assert!(second.remaining_ids.is_empty(), "{second:?}");
+        assert!(ledger.read_all().unwrap().is_empty());
+    }
 }

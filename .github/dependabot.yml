@@ -10,10 +10,10 @@ updates:
       - /services/browser/test/desktop-apps/lib/ledger
     labels: [dependencies, javascript, no-issue]
     ignore:
-      # Vitest reads a jsdom Blob's bytes through a bindings file jsdom 31 no longer ships
-      # (vitest-dev/vitest#12288); remove this once #1997 moves the app tests to jsdom 31.
+      # Vitest 5.1.2 reads a jsdom Blob's bytes through a bindings file jsdom 31.3 no longer ships;
+      # remove this with the first Vitest release that carries vitest-dev/vitest#12353.
       - dependency-name: jsdom
-        versions: [">=31"]
+        versions: [">=31.3"]
     schedule:
       interval: weekly
     groups:
