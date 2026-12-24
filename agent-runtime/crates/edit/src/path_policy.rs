@@ -164,9 +164,15 @@ impl PathPolicy {
 			&& scheme
 				.bytes()
 				.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'));
-		let local =
-			scheme.len() == 1 || (scheme.eq_ignore_ascii_case("file") && path.starts_with('/'));
-		if !is_scheme || local {
+		if scheme.eq_ignore_ascii_case("file") && path.starts_with('/') {
+			return match file_url_path(url) {
+				Some(_) => Address::Path,
+				None => Address::Refused(format!(
+					"Edit target '{display}' names no file on this machine. Use the plain path."
+				)),
+			};
+		}
+		if !is_scheme || scheme.len() == 1 {
 			return Address::Path;
 		}
 		Address::Refused(unknown_uri_target(display, None))
@@ -390,11 +396,8 @@ fn expand_path(value: &str, home: &Path) -> String {
 			}
 		})
 		.collect();
-	if value
-		.get(..7)
-		.is_some_and(|s| s.eq_ignore_ascii_case("file://"))
-	{
-		value = percent_decode(value.get(7..).unwrap_or_default()).unwrap_or(value);
+	if let Some(path) = file_url_path(&value) {
+		value = path;
 	}
 	let stripped = strip_windows_verbatim(&value);
 	if stripped.len() != value.len() {
@@ -403,11 +406,10 @@ fn expand_path(value: &str, home: &Path) -> String {
 	if value == "~" {
 		return home.to_string_lossy().into_owned();
 	}
-	if let Some(rest) = value
-		.strip_prefix("~/")
-		.or_else(|| value.strip_prefix("~\\"))
-	{
-		return home.join(rest).to_string_lossy().into_owned();
+	if value.starts_with("~/") || value.starts_with("~\\") {
+		// Joined as text, as the host does: `Path::join` would let `~//x` leave
+		// the home folder.
+		return format!("{}{}", home.to_string_lossy(), &value[1..]);
 	}
 	if let Some(rest) = value.strip_prefix('~') {
 		return home.join(rest).to_string_lossy().into_owned();
@@ -474,6 +476,32 @@ fn plain_prefix(prefix: Prefix<'_>, rooted: bool) -> Option<OsString> {
 		},
 		_ => None,
 	}
+}
+
+/// The path a `file://` URL names on this machine: an empty host or
+/// `localhost`, then an absolute path. `None` for every other text, also where
+/// a URL parser reads it otherwise than its letters stand (`?`, `#`, `\`, an
+/// encoded `/`, an empty folder name, a `..` behind a drive letter).
+fn file_url_path(url: &str) -> Option<String> {
+	let (scheme, rest) = url.split_at_checked(7)?;
+	if !scheme.eq_ignore_ascii_case("file://") {
+		return None;
+	}
+	let path = match rest.split_at_checked(9) {
+		Some((host, path)) if host.eq_ignore_ascii_case("localhost") => path,
+		_ => rest,
+	};
+	let plain = path.starts_with('/')
+		&& path.trim_end() == path
+		&& !path.contains(|c: char| matches!(c, '?' | '#' | '\\') || c.is_control())
+		&& !path.to_ascii_lowercase().contains("%2f");
+	let decoded = plain.then(|| percent_decode(path).ok()).flatten()?;
+	let climbs_drive = decoded
+		.as_bytes()
+		.get(2)
+		.is_some_and(|b| matches!(b, b':' | b'|'))
+		&& decoded.split('/').any(|part| part == "..");
+	(!decoded.contains("//") && !climbs_drive).then_some(decoded)
 }
 
 fn percent_decode(value: &str) -> Result<String, String> {
@@ -842,11 +870,28 @@ mod tests {
 		let disk = |authored: &str| p.resolve(authored, &urls).unwrap().location;
 		assert_eq!(disk("/"), Location::Disk(tmp.path().to_owned()));
 		assert_eq!(disk("@~/x"), Location::Disk(tmp.path().join("home/x")));
+		assert_eq!(disk("~//x"), Location::Disk(tmp.path().join("home/x")));
 		assert_eq!(disk(":./x"), Location::Disk(tmp.path().join("./x")));
 		// The file URL's `/tmp/...` path maps to a POSIX root; on Windows it
 		// resolves onto the current drive instead (`C:\tmp\...`).
 		#[cfg(unix)]
-		assert_eq!(disk("file:///tmp/a%20b"), Location::Disk("/tmp/a b".into()));
+		for url in ["file:///tmp/a%20b", "FILE://localhost/tmp/a%20b", "file:///tmp/x/../a%20b"] {
+			assert_eq!(disk(url), Location::Disk("/tmp/a b".into()), "{url}");
+		}
+		for url in [
+			"file://../../x",
+			"file://..%2f..%2fx",
+			"file://host/x",
+			"file:///tmp/..%2Fx",
+			"file:///tmp/x?y",
+			"file:///tmp//../x",
+			"file:///c:/../tmp/x",
+			"file:///tmp\\x",
+			"file://x",
+			"file://",
+		] {
+			assert!(matches!(p.resolve(url, &urls), Err(EditError::Apply(_))), "{url}");
+		}
 		// Scheme-colon names without a slash, Windows drives, and `./`-prefixed
 		// URI-shaped names are plain paths.
 		assert_eq!(disk("sbx:x"), Location::Disk(tmp.path().join("sbx:x")));

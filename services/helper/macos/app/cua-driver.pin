@@ -1,9 +1,9 @@
 {
-  "version": "0.38.0",
-  "asset": "cua-driver-rs-0.38.0-darwin-arm64.tar.gz",
-  "sha256": "5f71191c082ca07c9dfc13b7c9a6eec60a82818c245a93534cc0eb7911471d72",
+  "version": "0.84.1",
+  "asset": "cua-driver-rs-0.84.1-darwin-arm64.tar.gz",
+  "sha256": "7e5dafe638814366f8d97bdb59eafbe06a5791503e05972e62941b68f13270a2",
   "identifier": "cua-driver",
   "team": "YCK386LBJ7",
-  "cdhash_arm64": "b067c86ef1ca3e63a8c86eba9fe29d61bd00ad68",
-  "cdhash_full_sha256_arm64": "b067c86ef1ca3e63a8c86eba9fe29d61bd00ad68641d133c7fbf52d659a2a2e4"
+  "cdhash_arm64": "12d82e9efdbca7febe1a36a140946ed43f17947c",
+  "cdhash_full_sha256_arm64": "12d82e9efdbca7febe1a36a140946ed43f17947c3b9430dde708c40b3f9cda2c"
 }
