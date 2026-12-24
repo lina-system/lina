@@ -31,6 +31,7 @@ use crate::settings::ModelChoice;
 use crate::store::{AgentId, Store, StoreError};
 use crate::talk::records;
 use crate::world::bonds::{self, ApplyResult, BondError, BondEventInput, EventKind, SourceOrigin};
+use crate::world::friendships;
 use crate::world::models::{WorldModels, WorldStep};
 
 /// The baseline numbers of the job in one place (not tuned).
@@ -68,6 +69,10 @@ impl Default for AppraisalConfig {
         }
     }
 }
+
+/// A job about something older than this is dropped. An event is queued within a day, and its tries take minutes, so only one
+/// that waited for a model or a stopped server gets this old.
+const MAX_JOB_AGE_HOURS: i64 = 25;
 
 /// Default daytime reading hours (08..=21) matching `platform::outgoing::pacing`.
 const DEFAULT_READ_HOURS: &[u8] = &[8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21];
@@ -834,6 +839,17 @@ fn note_revisions(
         .collect()
 }
 
+/// Whether `job` is about something from before World was last turned on, or too old to be felt now.
+async fn is_past(
+    tx: &crate::store::Transaction<'_>,
+    job: &ClaimedJob,
+    now: DateTime<Utc>,
+) -> Result<bool, StoreError> {
+    let too_old = job.occurred_at < now - TimeDelta::hours(MAX_JOB_AGE_HOURS);
+    let on_since = friendships::on_since(tx).await?;
+    Ok(too_old || on_since.is_some_and(|on| job.occurred_at < on))
+}
+
 /// Reads what the request of `job` carries, or withdraws the job and returns `None` when its event no longer stands.
 async fn prepare_context(
     store: &Store,
@@ -845,6 +861,10 @@ async fn prepare_context(
 ) -> Result<Option<Prepared>, StoreError> {
     store
         .scoped(agent, async |tx| {
+            if is_past(tx, job, now).await? {
+                inner_deriver::withdraw_claimed(tx, job.job_id, job.claim_token, now).await?;
+                return Ok(None);
+            }
             let persona = bonds::read_persona(tx).await?;
             let bond_state = bonds::read(tx, agent, person_id, now).await?;
             let notes = inner::list_for_person(tx, person_id).await?;

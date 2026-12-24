@@ -32,6 +32,14 @@ async fn world_on(owner: &Client, since: DateTime<Utc>) {
         .unwrap();
 }
 
+async fn world_off(owner: &Client, at: DateTime<Utc>) {
+    let at: std::time::SystemTime = at.into();
+    owner
+        .execute("SELECT world.set_enabled(false, $1)", &[&at])
+        .await
+        .unwrap();
+}
+
 async fn set_models(owner: &Client) {
     owner
         .batch_execute(
@@ -487,6 +495,92 @@ async fn a_question_from_before_world_was_on_is_no_unanswered_question() {
     assert_eq!(next, None);
     let timers = "SELECT count(*) FROM memory.inner_deriver_timers";
     assert_eq!(count_of(&owner, timers, &[]).await, 0);
+}
+
+/// A question and a message were waiting when World went off, or when the server stopped. Weeks later neither is felt.
+#[tokio::test]
+async fn what_waited_since_before_a_long_break_is_not_felt_after_it() {
+    for (name, switched) in [
+        ("inner_events_break_world_off", true),
+        ("inner_events_break_server_stopped", false),
+    ] {
+        let (db, owner) = open_owner(name).await;
+        seed_agent(&owner, "alpha", "Steady helper.").await;
+        let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+        let alpha = AgentId::new("alpha");
+        let t0 = ts("2026-12-01T10:00:00Z");
+        world_on(&owner, t0 - TimeDelta::hours(1)).await;
+        set_models(&owner).await;
+        let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+        let magpie = Magpie::start(vec![
+            Reply::Busy(1),
+            answer(json!({"kind": "rough_words", "felt": "stung", "heavy_news": true})),
+        ]);
+        let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
+        let pass = async |now| {
+            inner_events::pass(&store, &gateway, &alpha, now, CONFIG())
+                .await
+                .unwrap()
+        };
+        let text = "My mother died, and you were useless.";
+        let (_, turn) = say(&owner, conversation, "news", text, t0).await;
+        let text = "Shall I sort the shelf?";
+        reply(&owner, conversation, turn, "question", text, t0).await;
+        pass(t0).await;
+        assert_eq!(magpie.requests().len(), 1, "{name}");
+        let timers = "SELECT count(*) FROM memory.inner_deriver_timers WHERE state = 'scheduled'";
+        assert_eq!(count_of(&owner, timers, &[]).await, 1, "{name}");
+
+        let back = t0 + TimeDelta::days(5);
+        if switched {
+            world_off(&owner, t0 + TimeDelta::seconds(10)).await;
+            world_on(&owner, back).await;
+        }
+        pass(back).await;
+        assert_eq!(magpie.requests().len(), 1, "{name}: an old message is read");
+        assert!(
+            kinds(&owner).await.is_empty(),
+            "{name}: an old question counts"
+        );
+        assert_eq!(count_of(&owner, timers, &[]).await, 0, "{name}");
+        assert_eq!(jobs(&owner).await[0].1, "withdrawn", "{name}");
+    }
+}
+
+/// World goes off and on again within the hour: what waited is from before it was turned on.
+#[tokio::test]
+async fn what_waited_when_world_went_off_is_not_felt_once_it_is_on_again() {
+    let (db, owner) = open_owner("inner_events_short_break").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let t0 = ts("2026-12-01T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    set_models(&owner).await;
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    let magpie = Magpie::start(vec![Reply::Busy(1), answer(json!({"felt": "stung"}))]);
+    let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
+    let pass = async |now| {
+        inner_events::pass(&store, &gateway, &alpha, now, CONFIG())
+            .await
+            .unwrap()
+    };
+    let (_, turn) = say(&owner, conversation, "remark", "That was useless.", t0).await;
+    let text = "Shall I do it again?";
+    reply(&owner, conversation, turn, "question", text, t0).await;
+    pass(t0).await;
+    world_off(&owner, t0 + TimeDelta::seconds(10)).await;
+    world_on(&owner, t0 + TimeDelta::hours(1)).await;
+    pass(t0 + TimeDelta::hours(2)).await;
+    assert!(
+        kinds(&owner).await.is_empty(),
+        "a question from before World was on counts"
+    );
+    assert_eq!(
+        magpie.requests().len(),
+        1,
+        "a message from before World was on is read"
+    );
 }
 
 /// One silence of nine days, in which the agent writes first three times at growing gaps.

@@ -29,6 +29,9 @@ const FRESH_HOURS: i64 = 24;
 
 /// What one pass reads before it changes anything.
 struct Seen {
+    /// When World was last turned on.
+    on_since: DateTime<Utc>,
+    /// The same or a day ago, whichever is later.
     since: DateTime<Utc>,
     model: Option<settings::ModelChoice>,
     ended: Vec<goals::Ended>,
@@ -117,10 +120,9 @@ pub async fn pass(
         let fact = BondEventInput::unanswered_first_message(&state, message, at.date_naive(), at);
         appraisal::apply_record_fact(store, agent, &fact).await?;
     }
-    let spoke_first = seen.first_message.is_some();
     store
         .scoped(agent, async |tx| {
-            wait_for_answer(tx, agent, spoke_first, seen.since, now, config).await
+            wait_for_answer(tx, agent, &seen, now, config).await
         })
         .await?;
     appraisal::fire_due_timers(store, agent, OWNER_PERSON_ID, now, config).await?;
@@ -177,6 +179,7 @@ async fn look(
         });
     }
     Ok(Some(Seen {
+        on_since,
         since,
         model: settings::appraisal_model(tx).await?,
         ended: goals::ended_since(tx, agent, since).await?,
@@ -209,17 +212,16 @@ async fn unanswered_at(
 }
 
 /// Keeps one timer on the question that ends the conversation, and none once the person or the agent went on. After a
-/// message the agent sent first there is none either: that silence is one fact already. A question from before `since`
-/// opens none.
+/// message the agent sent first there is none either: that silence is one fact already. A question from before World was
+/// turned on has none, and neither has one whose wait ended more than a day ago.
 async fn wait_for_answer(
     tx: &Transaction<'_>,
     agent: &AgentId,
-    spoke_first: bool,
-    since: DateTime<Utc>,
+    seen: &Seen,
     now: DateTime<Utc>,
     config: AppraisalConfig,
 ) -> Result<(), StoreError> {
-    let question = match spoke_first {
+    let question = match seen.first_message.is_some() {
         true => None,
         false => records::open_question(tx).await?,
     };
@@ -227,16 +229,18 @@ async fn wait_for_answer(
         inner_deriver::cancel_timers_by_kind(tx, OWNER_PERSON_ID, TimerKind::NoAnswer, now).await?;
         return Ok(());
     };
+    let wait = TimeDelta::minutes(config.no_answer_wait_minutes);
+    let due_at = unanswered_at(tx, agent, asked_at, wait).await?;
+    if asked_at < seen.on_since || due_at.is_some_and(|at| at < seen.since) {
+        inner_deriver::cancel_timers_by_kind(tx, OWNER_PERSON_ID, TimerKind::NoAnswer, now).await?;
+        return Ok(());
+    }
     let key = format!("question:{message}");
     if inner_deriver::timer_known(tx, OWNER_PERSON_ID, &key).await? {
         return Ok(());
     }
     inner_deriver::cancel_timers_by_kind(tx, OWNER_PERSON_ID, TimerKind::NoAnswer, now).await?;
-    if asked_at < since {
-        return Ok(());
-    }
-    let wait = TimeDelta::minutes(config.no_answer_wait_minutes);
-    let Some(due_at) = unanswered_at(tx, agent, asked_at, wait).await? else {
+    let Some(due_at) = due_at else {
         return Ok(());
     };
     inner_deriver::schedule_timer(
