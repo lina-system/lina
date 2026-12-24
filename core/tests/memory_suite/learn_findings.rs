@@ -181,6 +181,9 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
 #[tokio::test]
 async fn finding_versions_require_two_spans_two_sources_refuse_stale_and_unshown_ids() {
     let db = db_init("learn_findings_versions", &["alpha"]);
+    // The two zones never share a date, and the rules are dated in the agent's at the claim and at the end.
+    db.lina_core(&["agent", "set", "alpha", "--timezone", "Pacific/Pago_Pago"]);
+    db.lina_core(&["person", "set", "--timezone", "Pacific/Kiritimati"]);
     let o = owner(&db).await;
     let s = store(&db, 2).await;
     let agent = AgentId::new("alpha");
