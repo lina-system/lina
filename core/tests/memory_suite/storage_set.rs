@@ -358,6 +358,6 @@ async fn a_lost_brain_is_not_made_again_and_the_set_that_has_it_stays() {
 
     // Forgetting a refined page takes the mark of the index with it, which nothing can write again now.
     ex! { r.c, "DELETE FROM memory.refine_marks WHERE refiner = 'index'" };
-    ex! { r.c, "INSERT INTO memory.forgotten (kind, target_key, page_id, agent_id, person_ref) VALUES ('refinement', '1', 1, '*', 'person:owner')" };
+    ex! { r.c, "INSERT INTO memory.forgotten (kind, target_key, page_id, content_sha256, agent_id, person_ref) VALUES ('refinement', '1', 1, 'x', '*', 'person:owner')" };
     ok! { missing(correct().await) && !repo.exists(), "made again without the mark" };
 }
