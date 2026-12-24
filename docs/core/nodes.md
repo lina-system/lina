@@ -177,6 +177,39 @@ For `lo SIOCSIFFLAGS` check the running executable path and AppArmor audit log. 
 cannot enforce the sandbox, it does not start the command. A later `did not start on the core`
 in the same verdict is a separate failure of the check the core reruns on its own machine.
 
+## macOS command checks and leased loopback ports
+
+macOS has no private loopback, and `sandbox-exec` can filter a loopback address only by its port. For each command,
+including each `then` step, the node leases 16 random TCP ports from 32768 to 49151 that nothing on the machine uses.
+It holds them until the command ends, and the sandbox profile allows TCP on those ports only. Unix service sockets, UDP
+and outside addresses stay unreachable. So do other host listeners, with two exceptions: a process of the node's own user,
+or of root, that joins a leased port during the check, and a process the command leaves running after its end (see the
+limits below). This is weaker than the private loopback of a Linux check. The owner accepted both exceptions on
+2026-12-24.
+
+A TCP socket that binds `127.0.0.1` or `::1` with port zero gets a free leased port. A library the node loads into the
+command through `DYLD_INSERT_LIBRARIES` picks it. The library confines nothing: without it, the sandbox refuses the bind.
+macOS removes that variable when it starts a system program, such as `/bin/sh`, `/usr/bin/env` or `/usr/bin/python3`,
+and everything started from one lacks the library. Name the runtime itself (`node --test`, not `npm test` or a shell
+script), or bind a port listed in `LINA_LOOPBACK_PORTS` with `SO_REUSEADDR` set. Every command gets that list. The node
+does not load the library into a system program or a script whose first line names one, which includes `#!/usr/bin/env node`.
+
+Limits:
+
+- A listener on all addresses (`0.0.0.0` or `::`), a fixed port outside the lease, an IPv4 address written as IPv6
+  (`::ffff:127.0.0.1`) and a 17th open listener on one address are refused. Listeners on `127.0.0.1` and `::1` can have
+  the same port number.
+- The port is the whole boundary. A process of the node's own user, or of root, can still join a leased port if it binds
+  that exact number on one address with `SO_REUSEADDR` or `SO_REUSEPORT` during the check. macOS never assigns such a
+  port by itself and refuses it to other users.
+- The node ends the command's process group. A process that left the group keeps running with access to the 16 ports,
+  which the node no longer holds. It can reach any listener that takes one of them later, of any user or of a later check.
+- Host processes can connect to the check's listeners while they are open.
+- A connection to a leased port without a listener gets no answer and times out, where Linux refuses it at once.
+- A script without a `#!` line gets the library, although `/bin/sh` runs it. Give it that line.
+- With System Integrity Protection off, macOS may leave the variable in place. A system program that the command starts
+  itself then inherits the library and can abort.
+
 ## Joining and polling
 
 1. Create a 10-minute single-use invite code, in either of two ways. Both mint the code and open the invite through the same function, and both keep the node under an agent.
