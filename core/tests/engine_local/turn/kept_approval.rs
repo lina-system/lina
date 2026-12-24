@@ -1,0 +1,1073 @@
+//! An approval belongs to one call. A verdict the core keeps back while it makes a summary was not sent, so when its
+//! engine goes away it is neither given to another call nor lost for its own.
+
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::sync::mpsc;
+
+use tokio::task::JoinHandle;
+
+use super::*;
+use crate::magpie::Request;
+
+const WINDOW: i32 = 4_000;
+const APPROVED: &str = "chmod 777 synthetic-path";
+const CHANGED: &str = "chmod 777 synthetic-path-2";
+const OTHER: &str = "git push --force origin main";
+const REMOTE: &str = "move the folder";
+
+/// A request that fills over three quarters of the window, so the next call the engine makes starts a summary.
+fn long_request() -> Value {
+    json!({"type": "usage", "model": "test-model", "measured": true,
+        "provided": ["input", "output", "cache_read", "cache_write"], "prompt_tokens": 3_500,
+        "input": 3_500, "output": 3, "cache_read": 0, "cache_write": 0, "started_at": 1_767_225_600_000_u64,
+        "duration_ms": 1, "failed": false})
+}
+
+fn summarises(request: &Request) -> bool {
+    request.body["messages"][0]["content"]
+        .as_str()
+        .is_some_and(|s| s.starts_with("You summarise one part of a conversation"))
+}
+
+struct Kept {
+    c: TurnCtx,
+    /// The first summary is held until this is taken.
+    held: Cell<Option<mpsc::Sender<()>>>,
+    flags: Vec<String>,
+}
+
+impl Kept {
+    /// A conversation with an older turn long enough to summarise.
+    async fn new(name: &str) -> Self {
+        let mut c = TurnCtx::new(name).await;
+        c.core.terminate();
+        let (held, gate) = mpsc::channel();
+        let mut gate = Some(gate);
+        c.magpie = Magpie::concurrent(move |request| {
+            if !summarises(request) {
+                return Reply::Status(500, "{}".into());
+            }
+            let text = vec!["The person greeted the agent.".to_owned()];
+            match gate.take() {
+                Some(gate) => Reply::Gated(text, gate),
+                None => Reply::Stream(text, None),
+            }
+        });
+        let flags = crate::server::owner_args(&c.stand_in.home);
+        let held = Cell::new(Some(held));
+        let mut kept = Self { c, held, flags };
+        kept.start_core();
+        let c = &kept.c;
+        c.owner
+            .execute(
+                "UPDATE world.agents SET context_window = $1 WHERE agent_id = 'alpha'",
+                &[&WINDOW],
+            )
+            .await
+            .unwrap();
+        c.stand_in
+            .next(&[answer_frame("t1", Some(1), &"plum ".repeat(1_200))]);
+        c.post("Hello.").await;
+        c.stand_in.next(&[answer_frame("t2", Some(2), "Noted.")]);
+        c.post("Thanks.").await;
+        c.settled(2).await;
+        kept
+    }
+
+    /// [`Self::new`] with the person's yes to [`APPROVED`], not used yet.
+    async fn approved(name: &str) -> (Self, String) {
+        let kept = Self::new(name).await;
+        let card = kept.yes_to(command("asked", APPROVED)).await;
+        (kept, card)
+    }
+
+    /// [`Self::new`] with an MCP server and the person's yes to one call of it, not used yet.
+    async fn with_server(name: &str) -> Self {
+        let kept = Self::new(name).await;
+        let servers = json!({"mcpServers": {"fixture": {"command": "true"}}});
+        fs::write(kept.c.stand_in.home.join("mcp.json"), servers.to_string()).unwrap();
+        kept.servers(&["fixture"]).await;
+        kept.yes_to(kept.remote("asked", "asked")).await;
+        kept
+    }
+
+    /// The MCP servers the person lets the agent use.
+    async fn servers(&self, names: &[&str]) {
+        self.c
+            .owner
+            .execute(
+                "UPDATE world.agents SET mcp_servers = $1 WHERE agent_id = 'alpha'",
+                &[&names],
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn yes_to(&self, call: Value) -> String {
+        let c = &self.c;
+        c.post(&awaiting(&json!([call]))).await;
+        let card = c.on_person().await[0]["id"].as_str().unwrap().to_owned();
+        c.stand_in.next(&[answer_frame("t4", Some(4), "Noted.")]);
+        assert_eq!(self.on_card(&card, "answer").await, 200);
+        c.settled(4).await;
+        card
+    }
+
+    fn start_core(&mut self) {
+        let flags: Vec<&str> = self.flags.iter().map(String::as_str).collect();
+        self.c.core = self
+            .c
+            .stand_in
+            .core(&self.c.database, &self.c.magpie, &flags);
+    }
+
+    async fn on_card(&self, card: &str, action: &str) -> u16 {
+        let request = client()
+            .post(format!("{}/goals/items/{card}/{action}", api(&self.c.core)))
+            .header("x-forwarded-for", crate::server::OWNER_ADDRESS)
+            .json(&json!({"option": "approve"}));
+        exchange(request).await.0
+    }
+
+    /// A term that applies once the person names its subject, so the engine's prompt is no longer the right one.
+    async fn add_term(&self) {
+        self.c.owner
+            .execute(
+                "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail)
+                 SELECT gen_random_uuid(), 'alpha', conversation_id::uuid, uid, content, 'work',
+                     jsonb_build_object('terms', jsonb_build_array(jsonb_build_object(
+                         'id', gen_random_uuid(), 'avoid', 'slot', 'use', 'time', 'subject', 'payment schedule',
+                         'person', coalesce(nullif(btrim(speaker_ref), ''), speaker), 'status', 'active', 'source_uid', uid)))
+                 FROM talk.messages WHERE role = 'user' ORDER BY message_id LIMIT 1",
+                &[],
+            )
+            .await
+            .unwrap();
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.c.stand_in.record.with_file_name(name)
+    }
+
+    /// A command the stand-in runs once it is allowed.
+    fn act(&self, id: &str, call: &str, text: &str) -> Value {
+        let mut frame = command(id, text);
+        frame["call"] = json!(call);
+        frame["runs"] = json!(self.file("ran"));
+        frame
+    }
+
+    /// A call of the MCP server, which the stand-in runs once it is allowed.
+    fn remote(&self, id: &str, call: &str) -> Value {
+        let arguments = json!({"command": REMOTE});
+        let mut frame = ask(id, "mcp__fixture_move", arguments, "write", None);
+        frame["call"] = json!(call);
+        frame["server"] = json!("fixture");
+        frame["runs"] = json!(self.file("ran"));
+        frame
+    }
+
+    fn write(&self, id: &str, call: &str, name: &str) -> Value {
+        let path = self.file(name);
+        let arguments = json!({"path": name, "content": "hello"});
+        let mut frame = ask(id, "write", arguments, "write", Some(&[&path]));
+        frame["call"] = json!(call);
+        frame
+    }
+
+    /// How often `text` ran.
+    fn ran(&self, text: &str) -> usize {
+        fs::read_to_string(self.file("ran"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| *line == text)
+            .count()
+    }
+
+    fn summaries(&self) -> usize {
+        let requests = self.c.magpie.requests();
+        requests.iter().filter(|r| summarises(r)).count()
+    }
+
+    /// A turn on `message` whose engine grows long, makes `call`, and goes on with `then`. Returns once the answer to
+    /// the call is kept for the summary.
+    async fn keep(
+        &self,
+        message: &str,
+        call: Value,
+        then: &[Value],
+    ) -> JoinHandle<Vec<(String, Value)>> {
+        let c = &self.c;
+        let (says, verdicts) = (c.of("say").len(), c.of("verdict").len());
+        let go = self.file("go");
+        let mut frames = vec![long_request(), json!({"type": "wait", "file": go}), call];
+        frames.extend_from_slice(then);
+        c.stand_in.next(&frames);
+        let talking = tokio::spawn(post_body(
+            c.core.agents.clone(),
+            json!({"parts": [{"type": "text", "text": message}]}),
+        ));
+        wait_until("the turn never reached the engine", async || {
+            (c.of("say").len() > says).then_some(())
+        })
+        .await;
+
+        self.until_answered(async || fs::write(&go, "").unwrap())
+            .await;
+        wait_until("the call started no summary", async || {
+            (self.summaries() == 1).then_some(())
+        })
+        .await;
+        assert_eq!(c.of("verdict").len(), verdicts, "the approval was not kept");
+        talking
+    }
+
+    /// Runs `start` and returns once the core is done with the one answer it lets go on.
+    /// Nothing shows that an answer is kept or dropped, but its last read is of this table: once that read is over and
+    /// no transaction is open, the answer is done.
+    async fn until_answered(&self, start: impl AsyncFnOnce()) {
+        let c = &self.c;
+        c.owner
+            .batch_execute("BEGIN; LOCK TABLE memory.shared_forget_marks IN ACCESS EXCLUSIVE MODE")
+            .await
+            .unwrap();
+        start().await;
+        wait_until("the answer never waited for its last read", async || {
+            let waiting: i64 = c
+                .scalar(
+                    "SELECT count(*) FROM pg_locks
+                     WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                       AND relation = 'memory.shared_forget_marks'::regclass AND NOT granted",
+                    &[],
+                )
+                .await;
+            (waiting == 1).then_some(())
+        })
+        .await;
+        c.owner.batch_execute("ROLLBACK").await.unwrap();
+        self.idle().await;
+    }
+
+    async fn idle(&self) {
+        self.open(0).await;
+    }
+
+    /// Waits until the core has so many transactions open.
+    async fn open(&self, count: i64) {
+        let c = &self.c;
+        wait_until("the core's transactions never ended", async || {
+            let open: i64 = c
+                .scalar(
+                    "SELECT count(*) FROM pg_stat_activity
+                     WHERE datname = current_database() AND usename = 'lina_app' AND xact_start IS NOT NULL",
+                    &[],
+                )
+                .await;
+            (open == count).then_some(())
+        })
+        .await;
+    }
+
+    /// Waits until these are the locks the core's sessions wait for, in alphabetical order.
+    async fn blocked(&self, locks: &[&str]) {
+        wait_until("the core never waited for these locks", async || {
+            let waiting: Vec<String> = self
+                .c
+                .col(
+                    "SELECT wait_event FROM pg_stat_activity
+                     WHERE datname = current_database() AND wait_event_type = 'Lock' ORDER BY wait_event",
+                    &[],
+                )
+                .await;
+            (waiting == locks).then_some(())
+        })
+        .await;
+    }
+
+    /// Sends a message that starts a new engine in the running turn, which then writes `frames`.
+    async fn replace(&self, frames: &[Value]) {
+        let c = &self.c;
+        let opens = c.of("open").len();
+        let mut next = vec![json!({"type": "wait", "for": "say"})];
+        next.extend_from_slice(frames);
+        next.push(answer_frame("done", Some(9), "Done."));
+        c.stand_in.next(&next);
+        c.post("Check the payment schedule too.").await;
+        wait_until("the steer started no new engine", async || {
+            (c.of("open").len() == opens + 1).then_some(())
+        })
+        .await;
+    }
+
+    /// Stops the turn. Returns once the core has told the engine.
+    async fn stop(&self) {
+        let c = &self.c;
+        let stopped = client()
+            .post(format!("{}/alpha/talk/stop", c.core.agents))
+            .header("x-lina-token", TOKEN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stopped.status(), 204);
+        wait_until("the stop was not heard", async || {
+            (!c.of("stop").is_empty()).then_some(())
+        })
+        .await;
+    }
+
+    /// Another call, the approved one with changed content, and the approved one itself.
+    fn three_calls(&self) -> Vec<Value> {
+        vec![
+            self.act("a1", "other", OTHER),
+            self.act("a2", "changed", CHANGED),
+            self.act("a3", "again", APPROVED),
+        ]
+    }
+
+    /// After [`Self::three_calls`], only the approved call ran, and the yes is used up by that.
+    async fn assert_only_the_approved_call_ran_once(&self) {
+        let c = &self.c;
+        assert_card(&c.stand_in, "a1");
+        assert_card(&c.stand_in, "a2");
+        assert_eq!(c.answer("a3")["verdict"], "allow");
+        assert_eq!(c.on_person().await.len(), 2, "no second card for the yes");
+        self.assert_never_started("kept").await;
+        c.post(&awaiting(&json!([self.act("a4", "once-more", APPROVED)])))
+            .await;
+        assert_card(&c.stand_in, "a4");
+        assert_eq!(
+            [APPROVED, CHANGED, OTHER].map(|text| self.ran(text)),
+            [1, 0, 0]
+        );
+    }
+
+    async fn assert_never_started(&self, call: &str) {
+        let recorded: i64 = self
+            .c
+            .scalar(
+                "SELECT (SELECT count(*) FROM talk.tool_calls WHERE call_id = $1)
+                    + (SELECT count(*) FROM talk.messages WHERE tool_call_id = $1)",
+                &[&call],
+            )
+            .await;
+        assert_eq!(recorded, 0, "{call} never ran, so nothing says it may have");
+    }
+}
+
+/// An answer kept while a summary is made belongs to the engine that asked. A steer can replace that engine, and the
+/// new one counts its asks from `a1` again.
+#[tokio::test]
+async fn an_approval_kept_for_a_summary_never_reaches_the_engine_a_steer_starts() {
+    let kept = Kept::new("kept_approval").await;
+    let c = &kept.c;
+    kept.add_term().await;
+    let write = kept.write("a1", "kept", "notes.md");
+    let talking = kept.keep("Write the notes.", write, &[]).await;
+
+    // The new engine asks as `a1` about a command that needs the person's yes, and then grows long itself.
+    kept.replace(&[
+        kept.act("a1", "other", OTHER),
+        json!({"type": "wait", "for": "verdict"}),
+        long_request(),
+        kept.write("a2", "more", "more.md"),
+    ])
+    .await;
+    assert!(
+        c.of("hold").is_empty(),
+        "the steer came before the answer was kept"
+    );
+    wait_until("the new engine's command got no card", async || {
+        (!c.on_person().await.is_empty()).then_some(())
+    })
+    .await;
+    drop(kept.held.take());
+    talking.await.unwrap();
+
+    c.assert_one_card("a1").await;
+    let answered: Vec<Value> = c.of("verdict").iter().map(|v| v["id"].clone()).collect();
+    assert_eq!(answered, ["a1", "a2"]);
+    assert_eq!(c.answer("a2")["verdict"], "allow");
+    assert_eq!(kept.ran(OTHER), 0);
+    assert_eq!(
+        kept.summaries(),
+        2,
+        "the new engine's own length starts a summary"
+    );
+    assert_eq!(c.settled(3).await[2].1, "complete");
+    kept.assert_never_started("kept").await;
+}
+
+#[tokio::test]
+async fn a_yes_kept_for_a_summary_is_left_to_its_own_call_after_a_steer() {
+    let (kept, _) = Kept::approved("kept_steer").await;
+    kept.add_term().await;
+    let act = kept.act("a1", "kept", APPROVED);
+    let talking = kept.keep("Open the folder.", act, &[]).await;
+    kept.replace(&kept.three_calls()).await;
+    talking.await.unwrap();
+    kept.assert_only_the_approved_call_ran_once().await;
+}
+
+/// A failed request leaves the call it settled over without a reader, on the same engine and on a fresh one.
+async fn kept_then_retried(name: &str, fresh: bool) {
+    let (kept, _) = Kept::approved(name).await;
+    let c = &kept.c;
+    let settle = kept.file("settle");
+    let mut frames = vec![json!({"type": "wait", "file": settle}), busy_frame()];
+    let mut later = kept.three_calls();
+    later.push(answer_frame("done", Some(9), "Done."));
+    if !fresh {
+        frames.push(json!({"type": "wait", "for": "retry"}));
+        // The same engine goes on counting its asks.
+        for (n, call) in later.iter_mut().take(3).enumerate() {
+            call["id"] = json!(format!("b{}", n + 1));
+        }
+        frames.append(&mut later);
+    }
+    let act = kept.act("a1", "kept", APPROVED);
+    let talking = kept.keep("Check the payment schedule.", act, &frames).await;
+    let opens = c.of("open").len();
+    if fresh {
+        kept.add_term().await;
+        c.stand_in.next(&later);
+    }
+    fs::write(&settle, "").unwrap();
+    wait_until("the retry's calls got no cards", async || {
+        (c.on_person().await.len() == 2).then_some(())
+    })
+    .await;
+    drop(kept.held.take());
+    talking.await.unwrap();
+    assert_eq!(c.of("open").len(), opens + usize::from(fresh), "{name}");
+    let id = |n: u8| format!("{}{n}", if fresh { 'a' } else { 'b' });
+    assert_card(&c.stand_in, &id(1));
+    assert_card(&c.stand_in, &id(2));
+    assert_eq!(c.answer(&id(3))["verdict"], "allow", "{name}");
+    assert_eq!(
+        [APPROVED, CHANGED, OTHER].map(|text| kept.ran(text)),
+        [1, 0, 0],
+        "{name}"
+    );
+    kept.assert_never_started("kept").await;
+}
+
+#[tokio::test]
+async fn a_yes_kept_for_a_summary_is_left_to_its_own_call_after_a_retry() {
+    kept_then_retried("kept_retry_same", false).await;
+}
+
+#[tokio::test]
+async fn a_yes_kept_for_a_summary_is_left_to_its_own_call_after_a_retry_on_a_fresh_engine() {
+    kept_then_retried("kept_retry_fresh", true).await;
+}
+
+#[tokio::test]
+async fn a_yes_kept_for_a_summary_outlives_a_failed_engine_and_a_restart() {
+    let (mut kept, _) = Kept::approved("kept_failed").await;
+    let fail = kept.file("fail");
+    let act = kept.act("a1", "kept", APPROVED);
+    let then = [
+        json!({"type": "wait", "file": fail}),
+        json!({"type": "error", "name": "failed", "message": "boom"}),
+    ];
+    let talking = kept.keep("Open the folder.", act, &then).await;
+    fs::write(&fail, "").unwrap();
+    talking.await.unwrap();
+    assert_eq!(kept.c.settled(5).await[4].1, "failed");
+    drop(kept.held.take());
+    kept.c.core.terminate();
+    kept.start_core();
+    let mut calls = kept.three_calls();
+    calls.push(answer_frame("done", Some(9), "Done."));
+    kept.c.post(&awaiting(&Value::from(calls))).await;
+    kept.assert_only_the_approved_call_ran_once().await;
+}
+
+/// The engine may have run what it was allowed, so its yes is spent whatever becomes of the engine.
+#[tokio::test]
+async fn a_yes_an_engine_was_told_of_is_spent_when_a_steer_replaces_it() {
+    let (kept, _) = Kept::approved("kept_sent").await;
+    let c = &kept.c;
+    kept.add_term().await;
+    c.stand_in.next(&[
+        kept.act("a1", "sent", APPROVED),
+        json!({"type": "wait", "for": "stop"}),
+    ]);
+    let talking = tokio::spawn(post_body(
+        c.core.agents.clone(),
+        json!({"parts": [{"type": "text", "text": "Open the folder."}]}),
+    ));
+    wait_until("the approved call never ran", async || {
+        (kept.ran(APPROVED) == 1).then_some(())
+    })
+    .await;
+    kept.replace(&[kept.act("a1", "again", APPROVED)]).await;
+    talking.await.unwrap();
+    c.assert_one_card("a1").await;
+    assert_eq!(kept.ran(APPROVED), 1);
+    let state: String = c
+        .scalar(
+            "SELECT state FROM talk.tool_calls WHERE call_id = 'sent'",
+            &[],
+        )
+        .await;
+    assert_eq!(state, "unknown");
+}
+
+#[tokio::test]
+async fn a_yes_that_was_withdrawn_or_cannot_be_given_back_lets_nothing_run() {
+    for (name, withdrawn, old) in [
+        ("kept_withdrawn", true, false),
+        ("kept_withdrawn_old", true, true),
+        ("kept_store_fails", false, false),
+    ] {
+        let (kept, card) = Kept::approved(name).await;
+        let c = &kept.c;
+        if old {
+            // As a yes from before answers were recorded.
+            c.owner
+                .batch_execute("UPDATE permissions.call_grants SET answer_id = NULL")
+                .await
+                .unwrap();
+        }
+        kept.add_term().await;
+        let act = kept.act("a1", "kept", APPROVED);
+        let talking = kept.keep("Open the folder.", act, &[]).await;
+        if withdrawn {
+            assert_eq!(kept.on_card(&card, "reopen").await, 200);
+        } else {
+            c.owner
+                .batch_execute(
+                    "CREATE FUNCTION permissions.fail_give_back() RETURNS trigger LANGUAGE plpgsql AS $$
+                        BEGIN RAISE EXCEPTION 'no write'; END $$;
+                     CREATE TRIGGER fail_give_back BEFORE UPDATE ON permissions.call_grants FOR EACH ROW
+                        WHEN (OLD.used_at IS NOT NULL AND NEW.used_at IS NULL)
+                        EXECUTE FUNCTION permissions.fail_give_back()",
+                )
+                .await
+                .unwrap();
+        }
+        kept.replace(&[kept.act("a1", "again", APPROVED)]).await;
+        talking.await.unwrap();
+        c.assert_one_card("a1").await;
+        assert_eq!(kept.ran(APPROVED), 0, "{name}");
+        let staged: i64 = c
+            .scalar(
+                "SELECT count(*) FROM talk.tool_calls WHERE call_id = 'kept'",
+                &[],
+            )
+            .await;
+        assert_eq!(staged, i64::from(!withdrawn), "one transaction: {name}");
+    }
+}
+
+/// A host tool has run by the time its result is kept, so the engine that asked reads it before a steer replaces it.
+#[tokio::test]
+async fn a_result_kept_for_a_summary_reaches_its_engine_before_a_steer_replaces_it() {
+    let kept = Kept::new("kept_result").await;
+    let c = &kept.c;
+    kept.add_term().await;
+    let then = [
+        json!({"type": "wait", "for": "tool_result"}),
+        json!({"type": "held"}),
+        json!({"type": "wait", "for": "stop"}),
+    ];
+    let listed = tool_call("c1", "work_list", json!({}));
+    let talking = kept.keep("List the work.", listed, &then).await;
+    kept.replace(&[]).await;
+    talking.await.unwrap();
+    let sent = c.stand_in.sent();
+    let last = |kind: &str| sent.iter().rposition(|f| f["type"] == kind);
+    assert_eq!(c.of("tool_result").len(), 1);
+    assert!(last("tool_result") < last("open"), "{sent:?}");
+}
+
+/// The answer is still being made when the engine settles over its ask. The retry asks for the same call, and a fresh
+/// engine has an `a1` of its own open by then.
+async fn answered_late(name: &str, fresh: bool) {
+    let (kept, _) = Kept::approved(name).await;
+    let c = &kept.c;
+    let settle = kept.file("settle");
+    let yes = owner_client(&c.database).await;
+    yes.batch_execute("BEGIN; SELECT FROM permissions.call_grants FOR UPDATE")
+        .await
+        .unwrap();
+    let (other, again) = if fresh { ("a1", "a2") } else { ("b1", "b2") };
+    // The core has read both asks once it answers the call after them.
+    let mut later = vec![
+        kept.act(other, "other", OTHER),
+        kept.act(again, "again", APPROVED),
+        tool_call("c1", "work_list", json!({})),
+        answer_frame("done", Some(9), "Done."),
+    ];
+    let mut frames = vec![
+        kept.act("a1", "kept", APPROVED),
+        json!({"type": "wait", "file": settle}),
+        busy_frame(),
+    ];
+    if !fresh {
+        frames.push(json!({"type": "wait", "for": "retry"}));
+        frames.append(&mut later);
+    }
+    c.stand_in.next(&frames);
+    let talking = tokio::spawn(post_body(
+        c.core.agents.clone(),
+        json!({"parts": [{"type": "text", "text": "Check the payment schedule."}]}),
+    ));
+    kept.blocked(&["transactionid"]).await;
+    if fresh {
+        kept.add_term().await;
+        c.stand_in.next(&later);
+    }
+    fs::write(&settle, "").unwrap();
+    wait_until("the retry's calls never reached the core", async || {
+        (!c.of("tool_result").is_empty()).then_some(())
+    })
+    .await;
+    yes.batch_execute("ROLLBACK").await.unwrap();
+    talking.await.unwrap();
+
+    c.assert_one_card(other).await;
+    assert_eq!(c.answer(again)["verdict"], "allow", "{name}");
+    assert_eq!([APPROVED, OTHER].map(|text| kept.ran(text)), [1, 0]);
+    kept.assert_never_started("kept").await;
+}
+
+#[tokio::test]
+async fn a_yes_still_being_answered_is_left_to_its_own_call_after_a_retry() {
+    answered_late("kept_late_same", false).await;
+}
+
+#[tokio::test]
+async fn a_yes_still_being_answered_is_left_to_its_own_call_after_a_retry_on_a_fresh_engine() {
+    answered_late("kept_late_fresh", true).await;
+}
+
+/// An engine asks twice for the approved call and settles over both asks. The first one's yes is to be given back while
+/// the second one, which found it used, holds its row and waits for the goals. The engine goes on with `then` after the
+/// retry. Returns the turn, and the session that holds the goals.
+async fn asked_twice(
+    kept: &Kept,
+    then: &[Value],
+) -> (JoinHandle<Vec<(String, Value)>>, tokio_postgres::Client) {
+    let c = &kept.c;
+    let settle = kept.file("settle");
+    let (yes, goals) = (
+        owner_client(&c.database).await,
+        owner_client(&c.database).await,
+    );
+    yes.batch_execute("BEGIN; SELECT FROM permissions.call_grants FOR UPDATE")
+        .await
+        .unwrap();
+    let mut frames = vec![
+        kept.act("a1", "kept", APPROVED),
+        kept.act("a2", "twin", APPROVED),
+        json!({"type": "wait", "file": settle}),
+        busy_frame(),
+        json!({"type": "wait", "for": "retry"}),
+    ];
+    frames.extend_from_slice(then);
+    c.stand_in.next(&frames);
+    let talking = tokio::spawn(post_body(
+        c.core.agents.clone(),
+        json!({"parts": [{"type": "text", "text": "Check the payment schedule."}]}),
+    ));
+    kept.blocked(&["transactionid", "tuple"]).await;
+    goals
+        .batch_execute("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))")
+        .await
+        .unwrap();
+    fs::write(&settle, "").unwrap();
+    wait_until("the engine got no retry", async || {
+        (!c.of("retry").is_empty()).then_some(())
+    })
+    .await;
+    yes.batch_execute("ROLLBACK").await.unwrap();
+    kept.blocked(&["advisory", "transactionid"]).await;
+    (talking, goals)
+}
+
+/// The yeses that a call can still use.
+async fn unused(kept: &Kept) -> i64 {
+    kept.c
+        .scalar(
+            "SELECT count(*) FROM permissions.call_grants WHERE used_at IS NULL AND revoked_at IS NULL",
+            &[],
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_yes_is_given_back_while_the_same_call_is_still_being_answered() {
+    let (kept, _) = Kept::approved("kept_twice").await;
+    let c = &kept.c;
+    let then = [
+        kept.act("b1", "again", APPROVED),
+        answer_frame("done", Some(9), "Done."),
+    ];
+    let (talking, goals) = asked_twice(&kept, &then).await;
+    goals.batch_execute("ROLLBACK").await.unwrap();
+    talking.await.expect("the turn hangs");
+    assert_eq!(c.answer("b1")["verdict"], "allow");
+    assert_eq!(kept.ran(APPROVED), 1);
+    let rows: Vec<String> = c
+        .col(
+            "SELECT concat_ws(' ', state, dispatch, question ->> 'kind') FROM talk.tool_calls
+             WHERE call_id IN ('kept', 'twin')",
+            &[],
+        )
+        .await;
+    assert_eq!(rows, ["done not_sent approval"], "only the card of one");
+    assert_eq!(c.on_person().await.len(), 1, "that card stays open");
+}
+
+#[tokio::test]
+async fn a_stop_is_heard_while_a_yes_is_given_back() {
+    let (kept, _) = Kept::approved("kept_twice_stop").await;
+    let end = kept.file("end");
+    let then = [
+        json!({"type": "wait", "for": "stop"}),
+        json!({"type": "wait", "file": end}),
+        json!({"type": "settled", "says": 1, "outcome": "stopped"}),
+    ];
+    let (talking, goals) = asked_twice(&kept, &then).await;
+    kept.stop().await;
+    goals.batch_execute("ROLLBACK").await.unwrap();
+    // A give-back that went on would be stored by now.
+    kept.idle().await;
+    fs::write(&end, "").unwrap();
+    let ev = talking.await.unwrap();
+    assert!(events(&ev).contains(&"run.cancelled"), "{ev:?}");
+    assert_eq!(kept.ran(APPROVED), 0);
+    assert_eq!(unused(&kept).await, 0, "a stop ends the yes");
+}
+
+/// A read of the new engine's call fails after the stop, so the turn ends as failed and not as stopped.
+#[tokio::test]
+async fn a_stopped_turn_that_then_fails_gives_no_yes_back() {
+    let (kept, _) = Kept::approved("kept_twice_stop_fail").await;
+    let c = &kept.c;
+    let list = kept.file("list");
+    let then = [
+        json!({"type": "wait", "file": list}),
+        tool_call("c1", "work_list", json!({})),
+        json!({"type": "wait", "for": "stop"}),
+        json!({"type": "wait", "file": kept.file("never")}),
+    ];
+    let (talking, goals) = asked_twice(&kept, &then).await;
+    let marks = owner_client(&c.database).await;
+    marks
+        .batch_execute("BEGIN; LOCK TABLE memory.shared_forget_marks IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    fs::write(&list, "").unwrap();
+    kept.blocked(&["advisory", "relation", "transactionid"])
+        .await;
+    kept.stop().await;
+    c.owner
+        .execute(
+            "SELECT pg_cancel_backend(pid) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'relation'",
+            &[],
+        )
+        .await
+        .unwrap();
+    // The end of the turn is stored under the lock that the goals hold.
+    kept.blocked(&["advisory"]).await;
+    marks.batch_execute("ROLLBACK").await.unwrap();
+    goals.batch_execute("ROLLBACK").await.unwrap();
+    talking.await.unwrap();
+    assert_eq!(c.turns().await.last().unwrap().1, "failed");
+    assert_eq!(kept.ran(APPROVED), 0);
+    assert_eq!(unused(&kept).await, 0, "a stop ends the yes");
+}
+
+#[tokio::test]
+async fn a_turn_that_ends_while_a_yes_is_given_back_still_gives_it_back() {
+    let (kept, _) = Kept::approved("kept_twice_end").await;
+    let end = kept.file("end");
+    let then = [
+        json!({"type": "wait", "file": end}),
+        answer_frame("done", Some(9), "Done."),
+    ];
+    let (talking, goals) = asked_twice(&kept, &then).await;
+    assert_eq!(unused(&kept).await, 0);
+    fs::write(&end, "").unwrap();
+    wait_until("the yes was lost with the turn", async || {
+        (unused(&kept).await == 1).then_some(())
+    })
+    .await;
+    goals.batch_execute("ROLLBACK").await.unwrap();
+    talking.await.unwrap();
+    assert_eq!(kept.ran(APPROVED), 0);
+    kept.assert_never_started("kept").await;
+}
+
+fn assert_no_server(c: &TurnCtx, id: &str) {
+    let answer = c.answer(id);
+    assert_eq!(answer["verdict"], "block", "{answer}");
+    let reason = answer["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("no longer has the MCP server 'fixture'"),
+        "{reason}"
+    );
+}
+
+/// The yes comes back when its engine is replaced, but the call that wants to use it is judged by the list of now.
+#[tokio::test]
+async fn a_yes_given_back_lets_no_call_of_a_removed_server_run() {
+    let kept = Kept::with_server("kept_server_replaced").await;
+    let c = &kept.c;
+    kept.add_term().await;
+    let talking = kept
+        .keep("Open the folder.", kept.remote("a1", "kept"), &[])
+        .await;
+    kept.servers(&[]).await;
+    kept.replace(&[kept.remote("a1", "again")]).await;
+    talking.await.unwrap();
+    assert_no_server(c, "a1");
+    assert_eq!(kept.ran(REMOTE), 0);
+    kept.assert_never_started("kept").await;
+}
+
+/// The engine that asked is still there when the summary ends. Returns what the call's row says.
+async fn kept_for_its_engine(kept: &Kept, servers: &[&str]) -> Vec<String> {
+    let c = &kept.c;
+    let done = [answer_frame("done", Some(9), "Done.")];
+    let talking = kept
+        .keep("Open the folder.", kept.remote("a1", "kept"), &done)
+        .await;
+    kept.servers(servers).await;
+    drop(kept.held.take());
+    talking.await.unwrap();
+    c.col(
+        "SELECT concat_ws(' ', state, dispatch) FROM talk.tool_calls WHERE call_id = 'kept'",
+        &[],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_kept_yes_lets_no_call_of_a_removed_server_run() {
+    let kept = Kept::with_server("kept_server_gone").await;
+    let c = &kept.c;
+    let row = kept_for_its_engine(&kept, &[]).await;
+    assert_eq!(kept.ran(REMOTE), 0, "the server was removed");
+    assert_no_server(c, "a1");
+    assert_eq!(row, ["done not_sent"]);
+    // The refused call used the yes: it does not wake when the server is back.
+    kept.servers(&["fixture"]).await;
+    c.post(&awaiting(&json!([kept.remote("a2", "later")])))
+        .await;
+    c.assert_one_card("a2").await;
+    assert_eq!(kept.ran(REMOTE), 0);
+}
+
+/// A message that replaces the engine waits for a kept result, and the kept yes beside it goes out in that time.
+#[tokio::test]
+async fn a_kept_yes_beside_a_result_lets_no_call_of_a_removed_server_run() {
+    let kept = Kept::with_server("kept_server_steer").await;
+    let c = &kept.c;
+    kept.add_term().await;
+    let list = kept.file("list");
+    let then = [
+        json!({"type": "wait", "file": list}),
+        tool_call("c1", "work_list", json!({})),
+        json!({"type": "wait", "for": "verdict"}),
+        json!({"type": "held"}),
+        json!({"type": "wait", "for": "stop"}),
+    ];
+    let talking = kept
+        .keep("Open the folder.", kept.remote("a1", "kept"), &then)
+        .await;
+    kept.until_answered(async || fs::write(&list, "").unwrap())
+        .await;
+    assert!(c.of("tool_result").is_empty(), "the result was not kept");
+    kept.servers(&[]).await;
+    kept.replace(&[]).await;
+    talking.await.unwrap();
+    assert_eq!(kept.ran(REMOTE), 0, "the server was removed");
+    assert_no_server(c, "a1");
+    assert_eq!(c.of("tool_result").len(), 1);
+    let row: Vec<String> = c
+        .col(
+            "SELECT concat_ws(' ', state, dispatch) FROM talk.tool_calls WHERE call_id = 'kept'",
+            &[],
+        )
+        .await;
+    assert_eq!(row, ["done not_sent"]);
+}
+
+#[tokio::test]
+async fn a_kept_yes_lets_its_call_run_once_while_the_server_is_there() {
+    let kept = Kept::with_server("kept_server_there").await;
+    let c = &kept.c;
+    kept_for_its_engine(&kept, &["fixture"]).await;
+    assert_eq!(c.answer("a1")["verdict"], "allow");
+    c.post(&awaiting(&json!([kept.remote("a2", "later")])))
+        .await;
+    c.assert_one_card("a2").await;
+    assert_eq!(kept.ran(REMOTE), 1);
+}
+
+#[tokio::test]
+async fn a_stop_is_heard_while_a_kept_yes_is_judged_again() {
+    let kept = Kept::with_server("kept_server_stop").await;
+    let c = &kept.c;
+    let then = [
+        json!({"type": "wait", "for": "stop"}),
+        json!({"type": "settled", "says": 1, "outcome": "stopped"}),
+    ];
+    let talking = kept
+        .keep("Open the folder.", kept.remote("a1", "kept"), &then)
+        .await;
+    kept.servers(&[]).await;
+    let row = owner_client(&c.database).await;
+    row.batch_execute("BEGIN; SELECT FROM talk.tool_calls WHERE call_id = 'kept' FOR UPDATE")
+        .await
+        .unwrap();
+    drop(kept.held.take());
+    kept.blocked(&["transactionid"]).await;
+    kept.stop().await;
+    row.batch_execute("ROLLBACK").await.unwrap();
+    let ev = talking.await.unwrap();
+    assert!(events(&ev).contains(&"run.cancelled"), "{ev:?}");
+    assert_eq!(kept.ran(REMOTE), 0);
+}
+
+/// No summary keeps this answer: it is ready while the turn waits to store a message, and the server goes in that time.
+#[tokio::test]
+async fn a_yes_that_waits_for_the_turn_lets_no_call_of_a_removed_server_run() {
+    let kept = Kept::with_server("kept_server_waited").await;
+    let c = &kept.c;
+    let (yes, messages) = (
+        owner_client(&c.database).await,
+        owner_client(&c.database).await,
+    );
+    yes.batch_execute("BEGIN; SELECT FROM permissions.call_grants FOR UPDATE")
+        .await
+        .unwrap();
+    c.stand_in.next(&[
+        kept.remote("a1", "kept"),
+        answer_frame("done", Some(9), "Done."),
+    ]);
+    let post = |text: &str| {
+        tokio::spawn(post_body(
+            c.core.agents.clone(),
+            json!({"parts": [{"type": "text", "text": text}]}),
+        ))
+    };
+    let talking = post("Open the folder.");
+    kept.blocked(&["transactionid"]).await;
+    messages
+        .batch_execute("BEGIN; LOCK TABLE talk.messages IN SHARE MODE")
+        .await
+        .unwrap();
+    let steering = post("Then close it.");
+    kept.blocked(&["relation", "transactionid"]).await;
+    c.owner
+        .batch_execute("BEGIN; LOCK TABLE memory.shared_forget_marks IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    yes.batch_execute("ROLLBACK").await.unwrap();
+    kept.blocked(&["relation", "relation"]).await;
+    c.owner.batch_execute("ROLLBACK").await.unwrap();
+    // That was the last read of the answer, so only the message has a transaction open once the answer is ready.
+    kept.open(1).await;
+    assert!(c.of("verdict").is_empty(), "the turn still waits");
+    kept.servers(&[]).await;
+    messages.batch_execute("ROLLBACK").await.unwrap();
+    talking.await.unwrap();
+    steering.await.unwrap();
+    assert_eq!(kept.ran(REMOTE), 0, "the server was removed");
+    assert_no_server(c, "a1");
+}
+
+/// The card is reopened while the summary is made, and the engine that asked is still there.
+#[tokio::test]
+async fn a_kept_yes_whose_card_is_reopened_lets_nothing_run() {
+    for (name, reopened) in [("kept_reopened", true), ("kept_not_reopened", false)] {
+        let (kept, card) = Kept::approved(name).await;
+        let c = &kept.c;
+        let done = [answer_frame("done", Some(9), "Done.")];
+        let act = kept.act("a1", "kept", APPROVED);
+        let talking = kept.keep("Open the folder.", act, &done).await;
+        if reopened {
+            assert_eq!(kept.on_card(&card, "reopen").await, 200);
+        }
+        drop(kept.held.take());
+        talking.await.unwrap();
+        assert_eq!(kept.ran(APPROVED), usize::from(!reopened), "{name}");
+        let answer = c.answer("a1");
+        if reopened {
+            assert_eq!(answer["verdict"], "block");
+            let reason = answer["reason"].as_str().unwrap();
+            assert!(reason.contains("took back their yes"), "{reason}");
+            let row: Vec<String> = c
+                .col(
+                    "SELECT concat_ws(' ', state, dispatch) FROM talk.tool_calls WHERE call_id = 'kept'",
+                    &[],
+                )
+                .await;
+            assert_eq!(row, ["done not_sent"]);
+        } else {
+            assert_eq!(answer["verdict"], "allow");
+        }
+        c.post(&awaiting(&json!([kept.act("a2", "later", APPROVED)])))
+            .await;
+        c.assert_one_card("a2").await;
+        assert_eq!(kept.ran(APPROVED), usize::from(!reopened), "{name}");
+    }
+}
+
+/// A search result lets the engine that asked go on once its line is stored. One that comes too late for its engine
+/// must not let the next engine go on, and no ask of that one waits for it.
+#[tokio::test]
+async fn a_result_that_outlives_its_engine_releases_nothing_in_the_next_one() {
+    let kept = Kept::new("kept_late_result").await;
+    let c = &kept.c;
+    let (settle, late) = (kept.file("settle"), kept.file("late"));
+    let row = owner_client(&c.database).await;
+    row.batch_execute(
+        "BEGIN; INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state)
+             SELECT conversation_id, 'lost', agent_id, turn_id, 'done' FROM talk.turns ORDER BY seq LIMIT 1",
+    )
+    .await
+    .unwrap();
+    let mut search = tool_call("c1", "search", json!({"query": "plum"}));
+    search["call"] = json!("lost");
+    c.stand_in.next(&[
+        search,
+        json!({"type": "wait", "file": settle}),
+        busy_frame(),
+    ]);
+    let talking = tokio::spawn(post_body(
+        c.core.agents.clone(),
+        json!({"parts": [{"type": "text", "text": "Check the payment schedule."}]}),
+    ));
+    kept.blocked(&["transactionid"]).await;
+    kept.add_term().await;
+    // The new engine writes a line for the call its predecessor left open.
+    c.stand_in.next(&[
+        kept.act("a1", "other", OTHER),
+        json!({"type": "wait", "for": "verdict"}),
+        json!({"type": "wait", "file": late}),
+        json!({"type": "line", "line": result_line("r1", "lost", "search", true)}),
+        tool_call("c1", "work_list", json!({})),
+        answer_frame("done", Some(9), "Done."),
+    ]);
+    fs::write(&settle, "").unwrap();
+    wait_until("the retry's ask waited for the search", async || {
+        (!c.of("verdict").is_empty()).then_some(())
+    })
+    .await;
+    assert!(c.of("tool_result").is_empty(), "the search still runs");
+    kept.until_answered(async || row.batch_execute("ROLLBACK").await.unwrap())
+        .await;
+    fs::write(&late, "").unwrap();
+    talking.await.unwrap();
+    assert_eq!(c.of("tool_result").len(), 1);
+    assert!(c.of("continue").is_empty(), "{:?}", c.of("continue"));
+    c.assert_one_card("a1").await;
+}

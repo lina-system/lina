@@ -38,6 +38,9 @@ const QUESTION: &str = "INSERT INTO talk.tool_calls AS calls
 const DONE: &str = "UPDATE talk.tool_calls SET state = 'done'
     WHERE conversation_id = $1 AND call_id = $2 AND turn_id = $3 AND state = 'staged'";
 
+const UNSTAGE: &str = "DELETE FROM talk.tool_calls
+    WHERE conversation_id = $1 AND call_id = $2 AND turn_id = $3 AND state = 'staged'";
+
 /// Monotonic dispatch transition: once `sent` is recorded, neither a refusal nor a lost reply downgrades it.
 const DISPATCH: &str = "UPDATE talk.tool_calls
     SET dispatch = CASE WHEN dispatch = 'sent' THEN 'sent' ELSE $4 END
@@ -189,6 +192,19 @@ pub(crate) async fn mark_done(
     turn: Uuid,
 ) -> Result<u64, StoreError> {
     Ok(tx.execute(DONE, &[&conversation, &call_id, &turn]).await?)
+}
+
+/// Removes the row of a call that was never let run, so its id is free again. False when it is no longer staged.
+pub(crate) async fn unstage(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    call_id: &str,
+    turn: Uuid,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .execute(UNSTAGE, &[&conversation, &call_id, &turn])
+        .await?
+        > 0)
 }
 
 pub(crate) async fn record_dispatch(
