@@ -689,20 +689,20 @@ async fn an_engine_that_replaces_one_at_its_first_command_gets_no_private_feelin
         std::future::pending(),
     );
     let whole = async { tokio::join!(running, person) };
-    let _ = tokio::time::timeout(WAIT, whole)
-        .await
-        .expect("the turn ends in time");
+    let ended = tokio::time::timeout(WAIT, whole).await;
     let sent: Vec<String> = engine
         .played()
         .frames
         .iter()
         .map(|frames| serde_json::to_string(frames).unwrap())
         .collect();
-    assert_eq!(sent.len(), 2, "the engine is replaced once");
+    // Before the end of the turn: with the feeling the engine is replaced once more, and the scripted one does not end.
     for felt in &PRIVATE[..3] {
         assert!(sent[0].contains(felt), "{felt}");
-        assert!(!sent[1].contains(felt), "{felt}");
+        assert!(!sent[1].contains(felt), "the next engine is told: {felt}");
     }
+    let _ = ended.expect("the turn ends in time");
+    assert_eq!(sent.len(), 2, "the engine is replaced once");
     let told = format!("SELECT count(*) FROM talk.messages WHERE content = '{REPLY}'");
     assert_eq!(count(&own, &told).await, 1);
 }
