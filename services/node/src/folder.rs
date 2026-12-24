@@ -212,8 +212,8 @@ impl Dir {
         Ok(File::from(self.0.try_clone()?))
     }
 
-    /// Makes a file in place of anything at `name` and takes the name away again, so whoever else can write to this
-    /// folder finds no way to it. It is open to read and write and goes when it is closed.
+    /// Makes a file, open to read and write, that goes when it is closed. It has the name `name` for a moment, so use it
+    /// only in a folder no run can write.
     pub fn unnamed(&self, name: impl AsRef<OsStr>) -> io::Result<File> {
         let name = name.as_ref();
         self.remove(name)?;
@@ -262,7 +262,10 @@ impl Dir {
             let _ = at::unlinkat(&self.0, &tmp, AtFlags::empty());
             return Err(e);
         }
-        at::renameat(&self.0, &tmp, &self.0, name.as_ref()).map_err(Into::into)
+        at::renameat(&self.0, &tmp, &self.0, name.as_ref()).map_err(|e| {
+            let _ = at::unlinkat(&self.0, &tmp, AtFlags::empty());
+            e.into()
+        })
     }
 
     pub fn symlink(&self, from: &Path, name: &OsStr) -> io::Result<()> {
@@ -815,7 +818,11 @@ impl Folder {
                 .read("exclude")?
                 .unwrap_or_default();
         }
-        Dir::open(&self.root, "")?.write("brief.md", brief.as_bytes())?;
+        let root = Dir::open(&self.root, "")?;
+        if root.folder("brief.md")?.is_some() {
+            root.remove("brief.md")?;
+        }
+        root.write("brief.md", brief.as_bytes())?;
         Ok(Prepared {
             continued,
             checkout,

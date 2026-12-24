@@ -677,7 +677,7 @@ async fn send(
 async fn upload_artifacts(
     core: &Core,
     held: Held,
-    folder: &Folder,
+    (folder, temp): (&Folder, &RunTemp),
     text: &str,
     secrets: &[Handed],
     uploaded: &mut Vec<String>,
@@ -710,8 +710,8 @@ async fn upload_artifacts(
             }
             continue;
         }
-        // Snapshot beside work/ and scan as copied so lingering processes cannot alter sent bytes.
-        match secrets::snapshot(file, &folder.root, secrets).await {
+        // Snapshot out of reach of the run and scan as copied so lingering processes cannot alter sent bytes.
+        match secrets::snapshot(file, &temp.root, secrets).await {
             Ok(Ok(copy)) => {
                 if send(core, held, folder, name, &copy).await {
                     uploaded.push(name.clone());
@@ -1244,7 +1244,7 @@ async fn start(
         _ if events => Stdio::piped(),
         Brief::Stdin => {
             // Not brief.md: a tool that can write to the task folder can change that file.
-            let mut input = Dir::open(&folder.root, "")?.unnamed("stdin")?;
+            let mut input = Dir::open(&run_temp.root, "")?.unnamed("stdin")?;
             input.write_all(prepared.brief.as_bytes())?;
             input.rewind()?;
             Stdio::from(input)
@@ -2254,7 +2254,7 @@ pub async fn drive(
         && let Some(text) = &report.result
     {
         let leak = tokio::select! {
-            leak = upload_artifacts(core, held, &folder, text, &given.secrets, &mut files) => leak,
+            leak = upload_artifacts(core, held, (&folder, &run_temp), text, &given.secrets, &mut files) => leak,
             _ = &mut *stop => return None,
         };
         if leak.is_some() {
@@ -2839,8 +2839,10 @@ esac
         let core = Core::new(&base, "fixture".into()).unwrap();
         let held = Held { run: Uuid::new_v4(), claim: Uuid::new_v4() };
         let mut uploaded = Vec::new();
+        let owner = Owner::for_run(held.run, Some(held.run), Duration::from_secs(90)).unwrap();
+        let run_temp = prepare_run_temp(temp.path(), &owner).unwrap();
         let text = "result: done\nstands: ok\nnext: none\nartifacts: own.bin\n";
-        let leak = upload_artifacts(&core, held, &folder, text, &[], &mut uploaded).await;
+        let leak = upload_artifacts(&core, held, (&folder, &run_temp), text, &[], &mut uploaded).await;
         assert!(leak.is_none());
         let body = stored.try_recv().unwrap();
         assert!(body.iter().all(|b| *b == b'w'), "the file outside was sent");
@@ -2868,6 +2870,8 @@ esac
         let held = Held { run: Uuid::new_v4(), claim: Uuid::new_v4() };
         let text = "result: done\nstands: ok\nnext: none\nartifacts: notes.md\n";
         let secrets = [handed("API_KEY", b"sk-test-upload-value")];
+        let owner = Owner::for_run(held.run, Some(held.run), Duration::from_secs(90)).unwrap();
+        let run_temp = prepare_run_temp(temp.path(), &owner).unwrap();
         for left_by in ["a crash", "a tool"] {
             if left_by == "a crash" {
                 fs::write(&copy, "the longer copy an earlier run left\n").unwrap();
@@ -2877,7 +2881,7 @@ esac
             let mut uploaded = Vec::new();
             // The copy is made where no tool can write, so a task folder that takes no new file does not matter.
             fs::set_permissions(&folder.root, fs::Permissions::from_mode(0o500)).unwrap();
-            let leak = upload_artifacts(&core, held, &folder, text, &secrets, &mut uploaded).await;
+            let leak = upload_artifacts(&core, held, (&folder, &run_temp), text, &secrets, &mut uploaded).await;
             fs::set_permissions(&folder.root, fs::Permissions::from_mode(0o700)).unwrap();
             assert_eq!(fs::read(&outside).unwrap(), b"keep\n", "the node wrote the copy through a link");
             assert!(leak.is_none(), "left by {left_by}");
