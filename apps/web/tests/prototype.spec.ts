@@ -548,3 +548,83 @@ test("holding Space previews a goal in a list unfolded beside the panel while th
   await expect(page.locator(".g-detail.g-held")).toHaveCount(0);
   await expect(page).toHaveURL(origin + "#talk/0/state");
 });
+
+test("the profile opens the notice list, and Escape closes only the list", async ({ page }) => {
+  const phone = (page.viewportSize()?.width ?? 0) <= 900;
+  const notices = page.getByRole("region", { name: "알림" });
+  const open = async () => {
+    await button(page, "김서연 프로필").click();
+    await button(page, "알림").click();
+    await expect(notices.getByRole("listitem")).toHaveCount(3);
+  };
+  await page.goto(origin + (phone ? "#menu" : "#talk/0/state"));
+  await open();
+  if (!phone) {
+    await page.keyboard.press("Escape");
+    await expect(notices).toHaveCount(0);
+    await expect(page).toHaveURL(origin + "#talk/0/state");
+    await expect(button(page, "김서연 프로필")).toBeFocused();
+    await page.reload();
+    await open();
+  }
+  await notices.getByRole("button", { name: /^안 읽음/ }).click();
+  await expect(notices.getByRole("listitem")).toHaveCount(2);
+  await notices.getByRole("listitem").nth(1).getByRole("button").click();
+  await expect(notices).toHaveCount(0);
+  await expect(page).toHaveURL(origin + "#talk/1");
+  if (phone) return;
+  await open();
+  await expect(notices.getByRole("button", { name: /^안 읽음/ })).toHaveText("안 읽음0");
+  await page.goBack();
+  await expect(notices).toHaveCount(0);
+});
+
+test("an agent's state opens its activity and notes, and the way back keeps the chat's place", async ({ page }) => {
+  const phone = (page.viewportSize()?.width ?? 0) <= 900;
+  const field = page.getByRole("textbox", { name: "리나에게 메시지" });
+  // A page that slides out keeps its own `main` for a moment.
+  const chat = page.locator("#app main");
+  const row = (name: RegExp) => page.locator(".set-row").filter({ hasText: name });
+  for (const width of phone ? [390] : [1440, 1024]) {
+    if (!phone) await page.setViewportSize({ width, height: 700 });
+    await page.goto("about:blank");
+    await page.goto(origin + "#talk/0");
+    await chat.evaluate((el) => { el.scrollTop = 60; });
+    await button(page, "리나 상태").click();
+    await row(/^활동/).click();
+    await expect(page.getByRole("heading", { name: "이번 주 기록" })).toBeVisible();
+    await expect(field).toBeVisible({ visible: width === 1440 });
+    if (width === 1440) expect(await chat.evaluate((el) => el.scrollTop)).toBe(60);
+    await page.getByRole("group", { name: "기간" }).getByRole("button", { name: "전체" }).click();
+    await expect(page.getByRole("heading", { name: "전체 기록" })).toBeVisible();
+    if (phone) await page.goBack();
+    else await page.keyboard.press("Escape");
+    await row(/^실험 노트/).click();
+    await expect(page.getByRole("list", { name: "실험 노트" }).getByRole("listitem")).toHaveCount(3);
+    await page.getByRole("button", { name: /^주간 묶음 발송/ }).click();
+    await expect(page.getByRole("heading", { name: "기대 결과" })).toBeVisible();
+    await button(page, "뒤로").click();
+    await expect(page).toHaveURL(origin + "#talk/0/notebook");
+    if (phone) {
+      await page.goBack();
+      await expect(page).toHaveURL(origin + "#talk/0/state");
+      await page.goBack();
+    } else await button(page, "닫기").click();
+    await expect(page).toHaveURL(origin + "#talk/0");
+    await expect(field).toBeVisible();
+    await expect.poll(() => chat.evaluate((el) => el.scrollTop)).toBe(60);
+  }
+});
+
+test("a note's action writes a request into the agent's field and shows it", async ({ page }) => {
+  const phone = (page.viewportSize()?.width ?? 0) <= 900;
+  const field = page.getByRole("textbox", { name: "리나에게 메시지" });
+  for (const width of phone ? [390] : [1440, 1024]) {
+    if (!phone) await page.setViewportSize({ width, height: 700 });
+    await page.goto("about:blank");
+    await page.goto(origin + "#talk/0/note1");
+    await button(page, "다시 열기").click();
+    await expect(field).toBeVisible();
+    await expect(field).toHaveValue("실험 노트에서 「주간 묶음 발송」 항목을 다시 열어 줘.");
+  }
+});

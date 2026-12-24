@@ -3,17 +3,16 @@ import { PageHeader } from "../ui/page-header";
 import { reportKey } from "../../../client/src/api/client";
 import { ReportView, type useSheetDrag } from "../report/viewer";
 import type { SideItem } from "../side";
-import { useCards } from "../ui/card";
 import { BackIcon, ExpandIcon } from "../ui/icons";
 import { AgentMark, agentName, CloseButton, useApp, useDismiss } from "../ui/parts";
-import { FromPanel, useOpen, useSideNav } from "../ui/side-nav";
+import { FromPanel, useSideNav } from "../ui/side-nav";
 import { AUTOMATION, REPORT_WORD, W } from "../../../client/src/words";
+import { Activity } from "./agent-activity";
 import { AgentSettingsScreen } from "./agent-settings";
 import { Notebook } from "./notebook";
 import { AgentWork, AutomationDetail, Automations } from "./agent-work";
 import { ResultScreen } from "./results";
 import { ItemScreen } from "./details";
-import { useTurnWord } from "./talk";
 
 const KIND_WORD: Readonly<Record<string, string>> = { goal: W.goals, todo: W.todo, task: W.cards };
 
@@ -35,24 +34,6 @@ function useTitle(top: SideItem): string {
 
 const screenOf = (top: SideItem) =>
   top.kind === "item" || top.kind === "report" || top.kind === "entry" || top.kind === "automation" ? `${top.kind}:${top.id}` : top.kind === "result" ? `result:${top.run}:${top.path}` : top.kind;
-
-function Activity({ agent }: { agent: string }) {
-  const { model } = useApp(), cardFor = useCards(), open = useOpen(), turn = useTurnWord(agent), goals = model.agentGoals.find((e) => e.agent.id === agent)?.goals ?? [];
-  return (
-    <section class="side-activity" data-testid="side-activity">
-      {turn ? <p class="side-turn" data-testid="side-turn">{turn}</p> : null}
-      {goals.length ? (
-        <ul class="rows group-card" aria-label={W.goals}>
-          {goals.map((g) => (
-            <li key={g.id} class="row todo-row" data-testid="side-goal" data-id={g.id}>
-              <button type="button" class="row-button" onClick={() => open({ kind: "item", id: g.id })}><span class="lines"><span class="title wrap-line">{g.title}</span><span class="sub wrap-line">{cardFor(g.item).status}</span></span></button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </section>
-  );
-}
 
 function AgentHeading({ agent }: { agent: string }) {
   return <div class="side-agent" data-testid="side-agent"><AgentMark id={agent} /><h2 class="side-title one-line">{agentName(useApp().model, agent)}</h2></div>;

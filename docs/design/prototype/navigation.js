@@ -171,7 +171,8 @@ function ancestors(route) {
   else if (route.page === 'view') up.push('desk')
   else if (route.id != null && !listed.includes(route.page)) up.push(route.page)
   if (route.sub) up.push(route.key)
-  if (route.sub === 'routines') up.push(route.key + '/state')
+  if (besideChat.indexOf(route.sub) > 0) up.push(route.key + '/state')
+  if (/^note\d/.test(route.sub)) up.push(route.key + '/notebook')
   if (route.pick) up.push(route.key + '/' + route.sub)
   return up
 }
@@ -196,6 +197,8 @@ function go(path, state = {}, { replace = false } = {}) {
   state.scroll = {
     '.rail': prev.scroll['.rail'] || [0, 0],
     ...(page === 'feed' && route.page === 'feed' ? { '.digest': prev.scroll['.digest'] || [0, 0] } : {}),
+    // The chat keeps its place while the panel beside it changes.
+    ...(!mobile.matches && route.key === current.key && besideChat.includes(route.sub) ? { main: prev.scroll.main } : {}),
     ...state.scroll,
   }
   transition(route, state, false, sibling)

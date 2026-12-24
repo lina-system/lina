@@ -53,7 +53,7 @@ for (const phone of [false, true]) {
     ),
   )
   const paths = run(
-    `['menu','todo','search','compose','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...Object.keys(nodePages).map(k=>'nodes/'+k),'account',...tools.map((_,i)=>'view/'+i),'scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign','talk/'+i+'/state','talk/'+i+'/routines']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...monitors.map(m=>'talk/'+m.a+'/monitor'),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
+    `['menu','todo','search','compose','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...Object.keys(nodePages).map(k=>'nodes/'+k),'account',...tools.map((_,i)=>'view/'+i),'scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign',...besideChat.map(s=>'talk/'+i+'/'+s)]),...runs.map(r=>'talk/'+r.a+'/'+r.id),...monitors.map(m=>'talk/'+m.a+'/monitor'),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
   )
   function check(path, html) {
     checked++
@@ -248,6 +248,7 @@ for (const phone of [false, true]) {
   assert.match(state(3), /쉬는 중/)
   // The routines are a page above the state. A pause there is the state its row on the first page shows.
   assert.deepEqual(up('talk/0/routines'), [...(phone ? ['home'] : []), 'talk/0', 'talk/0/state'])
+  assert.deepEqual(up('talk/0/note1'), [...(phone ? ['home'] : []), 'talk/0', 'talk/0/state', 'talk/0/notebook'])
   assert.match(state(0, 'routines'), /정기 실행[^]*만든 이 김서연[^]*모니터[^]*만든 이 리나/)
   assert.match(shown['기록과 설정'], /사용 중 2/)
   run('actions.pauseRoutine(0)')
