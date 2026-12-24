@@ -400,7 +400,7 @@ impl McpOAuthProxy {
             not_stored("late sign-in", grant_id, &error);
         }
         self.mark_shared(ending, &record);
-        // Without an address of its own, the old access beside it can be revoked, but not this.
+        // The old access beside it can have an address where this has none. Then this cannot be revoked.
         record.revocation_endpoint.is_some() && self.can_revoke(ending, grant_id)
     }
 

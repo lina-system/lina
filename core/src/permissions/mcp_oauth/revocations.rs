@@ -153,6 +153,24 @@ async fn a_late_sign_in_opens_a_revoked_ending_again() {
 }
 
 #[tokio::test]
+async fn a_late_sign_in_can_be_revoked_only_at_an_address_of_its_own() {
+    let a = account("working-access").await;
+    sign_out(&a).await;
+    let endpoint = a.record.revocation_endpoint.clone();
+    for (endpoint, revocable) in [(None, false), (endpoint, true)] {
+        let mut late = a.record.clone();
+        late.sign_in = Some(Uuid::new_v4());
+        late.revocation_endpoint = endpoint;
+        let refused = a.rt.proxy.publish(late, a.record.generation).await;
+        assert!(
+            matches!(refused, Err(proxy::Unpublished::SignedOut { held }) if held == revocable),
+            "{refused:?}"
+        );
+    }
+    a.end();
+}
+
+#[tokio::test]
 async fn a_failed_revocation_stays_open_and_a_repeat_finishes_it() {
     let a = account("working-access").await;
     let id = sign_out(&a).await;
