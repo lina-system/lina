@@ -632,6 +632,10 @@ for (const place of ["me-quick", "profile-menu"]) test(`a notification setting t
   expect(onAt).toBeGreaterThan(0);
   await toggle.click();
   await reasonIsRed(refusal);
+  // Announced where it was pressed, and no longer once the focus is elsewhere.
+  await expect(at.getByRole("alert")).toHaveText(refusal);
+  await (place === "me-quick" ? page.getByTestId("person") : at.getByTestId("bell")).focus();
+  await expect(at.getByRole("alert")).toHaveCount(0);
   await expect(toggle).toHaveAttribute("aria-checked", "true");
   expect(await places()).toEqual(before);
 
@@ -652,4 +656,5 @@ for (const place of ["me-quick", "profile-menu"]) test(`a notification setting t
   unreadable = false;
   await at.getByRole("button", { name: "다시 시도" }).click();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(toggle).toBeFocused();
 });

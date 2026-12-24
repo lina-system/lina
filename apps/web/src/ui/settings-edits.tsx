@@ -4,7 +4,7 @@ import type { Settings, SettingsPatch, SettingsView, SettingsWritten } from "../
 import { SETTINGS_REVISED } from "../../../client/src/data/live";
 import type { WriteResult } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
-import { mergePatch } from "../../../client/src/model/settings";
+import { diffSettings, mergePatch } from "../../../client/src/model/settings";
 import { W } from "../../../client/src/words";
 import type { Actions } from "./actions";
 import { needContext } from "./parts";
@@ -79,10 +79,12 @@ export class SettingsEdits {
     }
     else if (result.status === 412) await this.stale();
     else {
-      const text = settingsError(result);
+      const text = settingsError(result), asked = this.edits;
       this.errors.set(key, { text, revisions: new Set([revision]) }); await this.dropQueued();
-      // A newer state already hides the reason, so it is said once instead. Without an answer the save may have landed.
-      if (result.status !== 0 && this.view && this.view.revision.id !== revision) this.actions.note(text);
+      // A newer state already hides the reason, so it is said once instead, unless that state holds every choice: the save may have landed.
+      // A rollback has no choice to compare, so only one without an answer may have landed.
+      const now = this.view?.settings ?? {}, held = diffSettings(now, asked.reduce<Settings>((s, e) => mergePatch(s, e.patch), now)).length === 0;
+      if (!(held && (key !== ROLLBACK_KEY || result.status === 0)) && this.view && this.view.revision.id !== revision) this.actions.note(text);
     }
   }
 

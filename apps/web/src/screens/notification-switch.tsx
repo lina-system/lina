@@ -8,7 +8,7 @@ import { useSettingsEdits } from "../ui/settings-edits";
 /** The person's one notification setting, shared by every client. The core sends alerts until it is turned off. */
 export function NotificationSwitch() {
   const { store } = useApp(), edits = useSettingsEdits(), toggle = useRef<HTMLButtonElement>(null), retry = useRef<HTMLButtonElement>(null), asked = useRef(false);
-  // Only the copy that was pressed announces, until the focus leaves it: a copy that opens later, or shows again behind a closed menu, stays quiet.
+  // Only the copy that was pressed announces, until the focus leaves it (WebKit gives a pressed button none, so the press does): a copy that opens later, or shows again behind a closed menu, stays quiet.
   const [pressed, setPressed] = useState(false), reasonId = useId();
   const status = store.status("settings"), on = edits.settings().notifications?.enabled ?? true, error = edits.error("notifications");
   // While a choice is being saved, and after a refusal, the last value read still stands, so a press sends the next choice.
@@ -17,13 +17,15 @@ export function NotificationSwitch() {
   // The keyboard stays on this setting when the switch is disabled under it and when the retry it stood on goes away.
   useLayoutEffect(() => {
     if (failed) { if (document.activeElement === toggle.current) retry.current?.focus({ preventScroll: true }); return; }
-    if (asked.current && document.activeElement === document.body) toggle.current?.focus({ preventScroll: true });
+    // WebKit leaves the focus of a pointer press on the dialog. A control the person has moved to keeps it.
+    const stands = document.activeElement;
+    if (asked.current && (stands === document.body || stands === toggle.current?.closest("dialog"))) toggle.current?.focus({ preventScroll: true });
     asked.current = false;
   }, [failed]);
   return <>
     {/* A switch without a value is announced as off, so an unknown setting is a plain disabled button. */}
     <button ref={toggle} type="button" role={known ? "switch" : undefined} class="profile-row" data-testid="notification-switch" aria-label={W.notifyAll} aria-checked={known ? on : undefined} aria-describedby={reason ? reasonId : undefined}
-      disabled={!known || !edits.writable} onBlur={() => setPressed(false)} onClick={() => { setPressed(true); edits.change("notifications", { notifications: { enabled: !on } }); }}>
+      disabled={!known || !edits.writable} onBlur={() => setPressed(false)} onClick={(event) => { event.currentTarget.focus({ preventScroll: true }); setPressed(true); edits.change("notifications", { notifications: { enabled: !on } }); }}>
       <BellIcon /><span>{W.notifyAll}</span>{failed ? null : <small>{!known ? W.loading : on ? W.switchOn : W.switchOff}</small>}
       <span class={known ? "switch" : "switch is-unknown"} aria-hidden="true" />
     </button>

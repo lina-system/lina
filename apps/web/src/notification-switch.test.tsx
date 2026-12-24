@@ -118,7 +118,19 @@ test("a refusal is also said when the change made elsewhere is first read after 
   await waitFor(() => expect(note.mock.calls).toEqual([["refused"]]));
 });
 
-test("a choice that was saved without an answer is not called unsent", async () => {
+test("a choice that got no answer and is not in the newer setting is said once", async () => {
+  const source = new SyntheticSource(), { view, toggle } = await openSwitch(source, "Me"), note = vi.fn();
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  let ended = 0;
+  const edits = new SettingsEdits(view.store, { note }, () => { ended += 1; });
+  vi.spyOn(source, "patchSettings").mockImplementationOnce(async () => { source.settingsWrittenElsewhere(); return { ok: false, status: 0, detail: null }; });
+  edits.change("notifications", { notifications: { enabled: false } });
+  // One notice when the choice is made, one when its save has ended and the settings are read again.
+  await waitFor(() => expect(ended).toBe(2));
+  expect([edits.settings().notifications?.enabled ?? true, edits.error("notifications"), note.mock.calls]).toEqual([true, undefined, [[W.writeFailed]]]);
+});
+
+test.each([0, 504])("a choice that was saved without the core's answer (%i) is not called unsent", async (status) => {
   const source = new SyntheticSource(), send = source.patchSettings.bind(source), { view, toggle } = await openSwitch(source, "Me"), note = vi.fn();
   await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
   let ended = 0;
@@ -126,12 +138,36 @@ test("a choice that was saved without an answer is not called unsent", async () 
   vi.spyOn(source, "patchSettings").mockImplementationOnce(async (...args) => {
     await send(...args);
     await waitFor(() => expect(edits.view!.revision.id).not.toBe(before));
-    return { ok: false, status: 0, detail: null };
+    return { ok: false, status, detail: null };
   });
   edits.change("notifications", { notifications: { enabled: false } });
   // One notice when the choice is made, one when its save has ended and the settings are read again.
   await waitFor(() => expect(ended).toBe(2));
   expect([edits.settings().notifications?.enabled, edits.error("notifications"), note.mock.calls]).toEqual([false, undefined, []]);
+});
+
+test.each([0, 504])("a choice made while the one before it ends without the core's answer (%i) is not lost in silence", async (status) => {
+  const source = new SyntheticSource(), send = source.patchSettings.bind(source), { view, toggle } = await openSwitch(source, "Me"), note = vi.fn();
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  const edits = new SettingsEdits(view.store, { note }, () => {}), write = vi.spyOn(source, "patchSettings").mockImplementationOnce(async (...args) => { await send(...args); return { ok: false, status, detail: null }; });
+  edits.change("notifications", { notifications: { enabled: false } });
+  edits.change("notifications", { notifications: { enabled: true } });
+  await waitFor(() => expect(note.mock.calls).toEqual([[W.writeFailed]]));
+  expect([edits.settings().notifications?.enabled, write.mock.calls.length]).toEqual([false, 1]);
+});
+
+test("a rule that was saved is not called unsent because the core gives its fields back in another order", async () => {
+  const source = new SyntheticSource(), send = source.patchSettings.bind(source), { view, toggle } = await openSwitch(source, "Me"), note = vi.fn();
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  let ended = 0;
+  const edits = new SettingsEdits(view.store, { note }, () => { ended += 1; }), rule = { name: "probe", runner: "lina-engine" };
+  vi.spyOn(source, "patchSettings").mockImplementationOnce(async (_, revision) => {
+    expect((await send({ worker: { routing: [{ ...rule, when: { size: ["S"], labels_any: ["probe"] } }] } }, revision)).ok).toBe(true);
+    return { ok: false, status: 0, detail: null };
+  });
+  edits.change("rules", { worker: { routing: [{ ...rule, when: { labels_any: ["probe"], size: ["S"] } }] } });
+  await waitFor(() => expect(ended).toBe(2));
+  expect([edits.settings().worker?.routing?.map(({ name }) => name), note.mock.calls]).toEqual([["probe"], []]);
 });
 
 test.each(PLACES)("on %s, the keyboard returns to the switch when the setting is read again without a press on the retry", async (place) => {
@@ -188,6 +224,21 @@ test.each(PLACES)("on %s, a refusal is announced where it was pressed, and not a
   expect(reasons()).toEqual([null]);
 });
 
+test.each(PLACES)("on %s, a refusal stops being announced once the focus moves on, also where a press gives a button no focus", async (place) => {
+  const source = new SyntheticSource();
+  vi.spyOn(source, "patchSettings").mockResolvedValueOnce({ ok: false, status: 0, detail: null });
+  const { view, toggle } = await openSwitch(source, place), at = placed(view, place);
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  // WebKit takes the focus off a button that is pressed by pointer.
+  toggle.blur();
+  fireEvent.click(toggle);
+  expect((await at.findByRole("alert")).textContent).toBe(W.writeFailed);
+  // On Me the card that opens the menu, in the menu another of its rows.
+  await act(async () => (place === "Me" ? view.getByTestId("person") : at.getByTestId("bell")).focus());
+  expect(at.getByText(W.writeFailed)).toBeTruthy();
+  expect(at.queryByRole("alert")).toBeNull();
+});
+
 test.each(PLACES)("on %s, a saved choice whose new setting cannot be read shows neither on nor off, and a retry reads it again", async (place) => {
   const source = new SyntheticSource(), read = source.read.bind(source), write = vi.spyOn(source, "patchSettings");
   const { view, toggle } = await openSwitch(source, place);
@@ -208,6 +259,22 @@ test.each(PLACES)("on %s, a saved choice whose new setting cannot be read shows 
   expect([toggle.getAttribute("role"), toggle.getAttribute("aria-checked"), placed(view, place).queryByText(W.readFailed())]).toEqual(["switch", "false", null]);
   expect(document.activeElement).toBe(toggle);
   expect(write).toHaveBeenCalledTimes(1);
+});
+
+test.each([["the menu itself, as WebKit does on a pointer press", "profile-menu", "notification-switch"], ["another control", "bell", "bell"]])("after a retry the focus on %s ends on the right control", async (_, stands, ends) => {
+  const source = new SyntheticSource(), read = source.read.bind(source), { view, toggle } = await openSwitch(source, "the profile menu"), menu = view.getByTestId("profile-menu");
+  const part = (id: string) => (id === "profile-menu" ? menu : within(menu).getByTestId(id));
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  let down = true;
+  source.read = (async (name, id) => name === "settings" && down ? { kind: "failed", offline: false, at: 1 } : read(name, id)) as SyntheticSource["read"];
+  await act(() => view.store.invalidate([["settings"]]));
+  // A browser can focus an open dialog; jsdom needs the attribute for it.
+  menu.tabIndex = -1;
+  down = false;
+  fireEvent.click(within(menu).getByRole("button", { name: W.retry }));
+  part(stands).focus();
+  await waitFor(() => expect(toggle.getAttribute("role")).toBe("switch"));
+  expect(document.activeElement).toBe(part(ends));
 });
 
 test.each(PLACES)("on %s, a press after a refused save sends the choice again, also when the read after the refusal failed", async (place) => {
