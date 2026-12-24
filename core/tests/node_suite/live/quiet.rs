@@ -194,6 +194,63 @@ async fn the_core_keeps_the_last_contact_and_its_incident_together_and_tells_it_
 }
 
 #[tokio::test]
+async fn a_core_that_restarted_tells_of_a_node_only_once_it_has_missed_it_for_the_whole_silence() {
+    let (h, gate) = gated("quietstart", &[]).await;
+    let (id, token) = h.join("box").await;
+    let node = h.scripted(&token);
+    let mut runs = Vec::new();
+    let mut held: Vec<(String, String)> = Vec::new();
+    for title in ["One", "Two"] {
+        runs.push(h.queue_one(title, TaskOpts::default()).await.2);
+        let claims: Vec<(&str, &str)> = held.iter().map(|(r, c)| (&**r, &**c)).collect();
+        let run = node.poll(1, &claims).await["run"].clone();
+        let text = |key: &str| run[key].as_str().unwrap().to_owned();
+        held.push((text("run"), text("claim")));
+    }
+    let lease = async |h: &Harness, run: usize, ends: &str| {
+        let sql =
+            "UPDATE goals.runs SET lease_until = now() + $2::text::interval WHERE run_id = $1";
+        let changed = h
+            .shared(async |tx| Ok(tx.execute(sql, &[&runs[run].0, &ends]).await?))
+            .await;
+        assert_eq!(changed, 1);
+    };
+    lease(&h, 0, "-2100 seconds").await;
+    lease(&h, 1, "1 hour").await;
+    // The node was connected for a day. Only its first contact is stored, whenever the last one was.
+    h.shared(async |tx| {
+        let sql = "UPDATE public.nodes SET seen_at = now() - interval '1 day' WHERE node_id = $1 AND seen_current";
+        assert_eq!(tx.execute(sql, &[&id.0]).await?, 1);
+        Ok(())
+    })
+    .await;
+    let (_, key) = contact(&h, id).await;
+
+    let args = ["--lease", "1", "--hold", "1800", "--goal-driver", "on"];
+    let h = restart(h, &args, &gate);
+    // Each look recovers lost runs before it looks for silent nodes, so a second recovery proves one whole look.
+    let recovered = async |run: usize| {
+        eventually("the lost run was not recovered", async || {
+            (run_state(&h.store, runs[run]).await == "cancelled").then_some(())
+        })
+        .await;
+    };
+    recovered(0).await;
+    lease(&h, 1, "-2100 seconds").await;
+    recovered(1).await;
+    assert_eq!(alerts(&h).await, []);
+
+    // A node that stays away is told all the same, by the contact that is stored and not by the start of the core.
+    let args = ["--lease", "1", "--hold", "1", "--goal-driver", "on"];
+    let h = restart(h, &args, &gate);
+    let told = eventually("the silent node was not told", async || {
+        Some(alerts(&h).await).filter(|a| !a.is_empty())
+    })
+    .await;
+    assert_eq!(told, [(key, true)]);
+}
+
+#[tokio::test]
 async fn a_lost_run_counts_its_quiet_time_from_the_lease_and_not_from_a_stored_first_contact() {
     let (h, gate) = gated("quietlease", &[]).await;
     let (id, token) = h.join("box").await;

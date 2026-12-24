@@ -299,8 +299,8 @@ pub(super) async fn goals(app: Arc<App>) {
             // Its own transaction: a failure here undoes no recovery of a run.
             drive::shared_or(store, async |tx| {
                 let silence = app.lease + app.hold;
-                nodes::record_quiet_with_contacts(tx, SystemTime::now(), silence, Some(&contacts))
-                    .await
+                let heard = Some((&contacts, app.started.elapsed()));
+                nodes::record_quiet_with_contacts(tx, SystemTime::now(), silence, heard).await
             })
             .await;
             drop(reports);
