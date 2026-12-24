@@ -89,6 +89,12 @@ db() {
     docker exec lina-server-db-1 psql -U lina -d lina -Atc "$1"
 }
 
+# settings <json>: a revision with these top-level settings over the newest ones.
+settings() {
+    db "INSERT INTO public.settings (rev, by, base, settings) SELECT coalesce(max(rev), 0) + 1, '{}', coalesce(max(rev), 0),
+        coalesce((SELECT settings FROM public.settings ORDER BY rev DESC LIMIT 1), '{}') || '$1' FROM public.settings" >/dev/null
+}
+
 migrations() {
     db "SELECT count(*), max(version) FROM public.schema_migrations"
 }
@@ -537,6 +543,9 @@ heard || fail "the last release that worked does not answer with its data"
 # This backup was taken with the later migration in the store.
 db "DELETE FROM public.schema_migrations WHERE version = '9999'" >/dev/null
 old "after the restore the finished run printed"
+# The backup of the next upgrade holds a tool server and a reader, which are taken away after it.
+db "UPDATE world.agents SET mcp_servers = '{check-upgrade}' WHERE agent_id = 'lina'" >/dev/null
+settings '{"channels": {"check-upgrade": true}}'
 install_from "$candidate" >"$tmp/once-more.out" 2>&1 || fail "the upgrade after that restore failed"
 [[ ! -e $worked ]] || fail "an upgrade that finished kept a backup of more than 30 days ago"
 [[ ! -e $root/backups/.was-running ]] || fail "an upgrade that finished would start a server that is stopped later"
@@ -576,6 +585,20 @@ if [[ $("$(dirname "${old_restore#bash }")/release/lina-core" 2>&1 || true) != *
     owner_core keep channels "$tmp/new-room.jsonl" >/dev/null
     owner_core keep channels leave-out talk t-check r-new >/dev/null
     refused "$old_restore" "cannot repeat that" "after a room it never had was left out"
+    db "UPDATE channels.rooms SET left_out = false WHERE key = 'r-new'" >/dev/null
+    db "UPDATE world.agents SET mcp_servers = '{}' WHERE agent_id = 'lina'" >/dev/null
+    refused "$old_restore" "cannot repeat that" "after a tool server was taken off an agent"
+    db "UPDATE world.agents SET mcp_servers = '{check-upgrade}' WHERE agent_id = 'lina'" >/dev/null
+    settings '{"channels": {"check-upgrade": false}}'
+    refused "$old_restore" "cannot repeat that" "after a messenger was switched off"
+    settings '{"channels": {"check-upgrade": true}, "intake": {"accept_mode": {"agent": "observe"}}}'
+    refused "$old_restore" "cannot repeat that" "after agents could no longer start work by themselves"
+    settings '{"intake": {}}'
+    db "WITH kept AS (INSERT INTO goals.todos (todo_id, keeper, what, opened_by, state, ended_by)
+            VALUES (gen_random_uuid(), 'lina', 'check-upgrade', 'agent', 'done', 'core') RETURNING todo_id)
+        INSERT INTO goals.spend_cards (todo_id, kind, day_cap, month_cap, margin, approved, answered_at)
+            SELECT todo_id, 'caps', 1, 600000000, 50, true, now() FROM kept" >/dev/null
+    refused "$old_restore" "cannot repeat that" "after a spending limit was lowered"
     owner_core keep channels leave-out talk t-check r-one >/dev/null
     expect "a way back to $old_version, which cannot repeat what was withdrawn since, is refused"
 else

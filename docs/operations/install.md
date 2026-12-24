@@ -264,13 +264,15 @@ If it is cut short, run it again; the install command refuses until it has finis
 aside, puts the old one back and makes sure of this before the server can start. When the old release and the one in place
 both keep the [list of withdrawals](../core/storage.md#lina-core-storage-withdrawals), the old release applies it. Releases
 up to `v0.1.0-alpha.2` cannot, so there the script compares the two stores and goes back only when nothing was forgotten and
-no room left out since, and the store in place still has every access that the old one gives.
+no room left out since, and the store in place still has every access that the old one gives. Tool servers of an agent,
+reading by the server, accept modes, spending allowances and spending limits count too: one that you took away, switched off
+or lowered since stops the way back, and one that you added or raised does not.
 It also compares them when the old store is from before the old release's own migrations.
 
 If it cannot make sure, it says why, the old store stays closed, and the store and programs in place stay as they were. A
 server that was running is started again. That happens when:
 
-- you withdrew something after the upgrade, or LINA used an approval that you had given before it, and the old release
+- you withdrew, switched off or lowered something after the upgrade, or LINA used an approval that you had given before it, and the old release
   cannot repeat that;
 - `withdrawals.json` beside the backup is damaged, cannot be brought up to date or belongs to another installation;
 - the old store cannot be put back, for example on a full disk. During the restore the disk holds both stores;

@@ -370,15 +370,38 @@ in_force() {
             WHERE used_at IS NULL AND to_jsonb(g)->>'revoked_at' IS NULL
         UNION ALL SELECT 'write', todo_id::text, granted_at::text, '' FROM permissions.write_grants
             WHERE granted_at IS NOT NULL AND run_id IS NULL
+        UNION ALL SELECT 'agent tool server', agent_id, unnest(mcp_servers), '' FROM world.agents
+        UNION ALL SELECT 'reading', c.key, md5(jsonb_build_array(r->'item', r->'field', r->'account')::text), ''
+            FROM (SELECT settings FROM public.settings ORDER BY rev DESC LIMIT 1) AS s,
+                jsonb_each(s.settings->'channels') AS c, LATERAL (SELECT s.settings->'channel_readers'->c.key) AS reader(r)
+            WHERE c.value = 'true'
         $passkeys" | LC_ALL=C sort
 }
-# What the store set aside has withdrawn and the store put back has not. Fails when one of them cannot be read.
+# How far agents may spend and start work by themselves, each with its amount last. Without a row the defaults of lina-core hold.
+limits() {
+    sql "$1" "WITH cards AS (
+            SELECT DISTINCT ON (service) * FROM goals.spend_cards
+            WHERE approved AND kind IN ('standing', 'caps') ORDER BY service, answered_at DESC, todo_id DESC
+        ), caps AS (SELECT * FROM (SELECT 1) AS one LEFT JOIN cards ON service IS NULL AND kind = 'caps'),
+        modes AS (SELECT (SELECT settings->'intake'->'accept_mode' FROM public.settings ORDER BY rev DESC LIMIT 1) AS mode)
+        SELECT 'allowance', service, amount FROM cards WHERE service IS NOT NULL
+        UNION ALL SELECT 'limit', 'day', coalesce(day_cap, 120000000) FROM caps
+        UNION ALL SELECT 'limit', 'month', coalesce(month_cap, 600000000) FROM caps
+        UNION ALL SELECT 'limit', 'margin', coalesce(margin, 50) FROM caps
+        UNION ALL SELECT 'accept', 'agent', array_position('{off,observe,auto}', coalesce(mode->>'agent', 'auto')) FROM modes
+        UNION ALL SELECT 'accept', 'outside', array_position('{off,observe,auto}', coalesce(mode->>'outside', 'observe')) FROM modes"
+}
+# What the store set aside has withdrawn or lowered and the store put back has not. Fails when one of them cannot be read.
 withdrawn() {
-    local was_forgotten now_forgotten was_in_force now_in_force
+    local was_forgotten now_forgotten was_in_force now_in_force was_limits now_limits
     was_forgotten=$(forgotten lina) && now_forgotten=$(forgotten lina_aside) || return 1
     was_in_force=$(in_force lina) && now_in_force=$(in_force lina_aside) || return 1
+    was_limits=$(limits lina) && now_limits=$(limits lina_aside) || return 1
     LC_ALL=C comm -13 <(echo "$was_forgotten") <(echo "$now_forgotten") || return 1
-    LC_ALL=C comm -23 <(echo "$was_in_force") <(echo "$now_in_force")
+    LC_ALL=C comm -23 <(echo "$was_in_force") <(echo "$now_in_force") || return 1
+    awk '{ amount = $0; sub(/.*[|]/, "", amount); name = substr($0, 1, length($0) - length(amount)) }
+        NR == FNR { now[name] = amount; next }
+        !(name in now) || amount + 0 > now[name] + 0' <(echo "$now_limits") <(echo "$was_limits")
 }
 # Brings the list beside a backup up to the store in place. Before its migrations that store fits the older release only.
 bring_up_to_date() {
@@ -489,7 +512,7 @@ if [[ $phase != ready ]]; then
     fi
     if [[ -z $why && $phase == compare ]]; then
         since=$(withdrawn) || why="the store of the backup and the store in place could not be compared"
-        [[ -z $since ]] || why="something was forgotten, left out, revoked or used up since the backup, or the store in place never had it, and lina-server $installed cannot repeat that"
+        [[ -z $since ]] || why="something was forgotten, left out, revoked, switched off, lowered or used up since the backup, or the store in place never had it, and lina-server $installed cannot repeat that"
     fi
     if [[ -z $why ]] && ! owed_by_brain; then
         why="what the Brain still has to remove could not be kept"
