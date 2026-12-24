@@ -14,7 +14,6 @@ use crate::{Answer, ApiError, ClientName, NewItem, OutgoingMessage, ServerUrl, T
 const CONNECT: Duration = Duration::from_secs(10);
 /// From the first byte sent to the last byte read. A talk stream has its own limit.
 const ANSWER: Duration = Duration::from_secs(30);
-const TALK_PAGE: usize = 50;
 
 const TOKEN_HEADER: &str = "x-lina-token";
 const CLIENT_HEADER: &str = "x-lina-client";
@@ -80,12 +79,17 @@ impl Api {
         read(self.get(&["goals", "items"])).await
     }
 
-    /// The newest messages of a conversation, or the ones before `before`.
+    /// The newest messages of a conversation, or the ones before `before`, at most `limit` of them (1 to 500).
     ///
     /// # Errors
     /// Any [`ApiError`].
-    pub async fn talk_page(&self, of: &ConversationKey, before: Option<&MessageId>) -> Result<TalkPage, ApiError> {
-        let request = self.get(&talk_path(of)).query(&[("limit", TALK_PAGE)]);
+    pub async fn talk_page(
+        &self,
+        of: &ConversationKey,
+        before: Option<&MessageId>,
+        limit: usize,
+    ) -> Result<TalkPage, ApiError> {
+        let request = self.get(&talk_path(of)).query(&[("limit", limit)]);
         read(request.query(&before.map(|id| [("before", id.as_str())]))).await
     }
 

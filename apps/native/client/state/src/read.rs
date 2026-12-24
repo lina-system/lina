@@ -25,6 +25,8 @@ pub enum ReadRequest {
         conversation: ConversationKey,
         /// The page before this message, or the newest page.
         before: Option<MessageId>,
+        /// How many messages the page may hold.
+        limit: usize,
     },
 }
 
