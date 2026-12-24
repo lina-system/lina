@@ -120,13 +120,18 @@ export function replace(file, make, undo = () => {}) {
     renameSync(next, file);
     return record;
   } catch (error) {
-    try {
-      // On a full disk `undo` needs the room that the unfinished record takes.
-      if (existsSync(next)) truncateSync(next);
-      undo(error);
-    } finally {
-      rmSync(next, { force: true });
-    }
+    // Each step runs even if the one before it failed, and the first error stays the one that is thrown.
+    const also = (step, failed) => {
+      try {
+        step();
+      } catch (failure) {
+        error.message += `; ${failed}: ${failure.message}`;
+      }
+    };
+    // On a full disk `undo` needs the room that the unfinished record takes.
+    also(() => { if (existsSync(next)) truncateSync(next); }, `${next} was not emptied`);
+    also(() => undo(error), 'not undone');
+    also(() => rmSync(next, { force: true }), `${next} is left`);
     throw error;
   }
 }

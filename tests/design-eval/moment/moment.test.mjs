@@ -537,6 +537,15 @@ test('what a failed save undoes has the room that the unfinished file took', () 
   assert.equal(size, 0);
 });
 
+test('a lock file that can be neither emptied nor deleted hides no error and stops no undo', () => {
+  const file = decided();
+  const next = `${file}.next`;
+  let undone = false;
+  // A folder has taken the place of the lock file.
+  assert.throws(() => replace(file, () => { rmSync(next); mkdirSync(next); throw new Error('no'); }, () => { undone = true; }), /^Error: no; .*\.next is left: /);
+  assert.equal(undone, true);
+});
+
 test('a case that a failed hand-over cannot delete is named beside the first error', () => {
   const file = decided();
   const real = JSON.stringify;

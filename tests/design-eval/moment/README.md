@@ -94,6 +94,7 @@ message names, then restrict or remove again. A `resume` whose record was delete
 - The names of people, the speaker, the artifact and who gave permission are not checked for quotes. A name written without
   breaks, such as `itJumpedHere`, is not noticed as one either.
 - If the disk refuses to take a deleted case back after a failed save, that case is lost, and the message names it.
+- A `hand-over` whose project cannot be saved deletes the case it made, also while a `resume` is writing that case.
 - A copy somebody made of the recording, the output or the correction record is out of reach of `restrict` and `remove`.
 - A decision in a person's own words can still paraphrase the recording, and that echo stays after `remove`. A quote in
   another spelling or language, from another recording, or from a part already withheld is not noticed either. Nor are one
