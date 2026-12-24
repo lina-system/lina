@@ -10,13 +10,14 @@ import { back, currentPath, defaultListFor, href, linkClick, navigate } from "..
 import { PictureStage, usePictureKeys, type StepControl } from "../report/pictures";
 import { ReportCard } from "../report/viewer";
 import { CloseIcon, FileIcon, FolderIcon } from "../ui/icons";
-import { agentName, Box, ErrorLine, Link, OutputFace, useApp } from "../ui/parts";
+import { agentName, Box, ErrorLine, Link, useApp } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
 import { FILE_WORDS, REPORT_WORD, runWord, SEP, VIEW_WORD, W } from "../../../client/src/words";
 import { DeskFileScreen } from "./desk-file";
 import { fetchContent, readFailure, useAddress, type Content } from "./desk-media";
 import { FrameClose, Header } from "./details";
 import { DownloadIcon, RetryIcon } from "./desk-icons";
+import { ResultFace } from "./desk-revision";
 import { useResultSource } from "./file-context";
 import { GoalSourceLinks } from "./goal-sources";
 
@@ -56,13 +57,13 @@ function ImageResult({ run, name, address }: { run: string; name: string; addres
   const gone = file && (file.ok ? !content : file.status === 404 || file.status === 410);
   return <li ref={row}>{gone
     ? <span class="output-card is-gone"><FolderIcon /><span class="output-name one-line">{name}</span><span class="sub">{W.notFound}</span></span>
-    : <Link class="output-card" href={address}><OutputFace name={name}>{content ? <Thumbnail content={content} failed={<span class="sub">{W.readFailed()}</span>} /> : file ? <span class="sub">{W.readFailed()}</span> : null}</OutputFace></Link>}
+    : <Link class="output-card" href={address}><ResultFace run={run} name={name}>{content ? <Thumbnail content={content} failed={<span class="sub">{W.readFailed()}</span>} /> : file ? <span class="sub">{W.readFailed()}</span> : null}</ResultFace></Link>}
   </li>;
 }
 
 const FileResult = ({ run, path }: { run: string; path: string }) => {
   const address = href({ name: "result", run, path });
-  return previewOf(path) === "image" ? <ImageResult run={run} name={path} address={address} /> : <li><Link class="output-card" href={address}><OutputFace name={path} /></Link></li>;
+  return previewOf(path) === "image" ? <ImageResult run={run} name={path} address={address} /> : <li><Link class="output-card" href={address}><ResultFace run={run} name={path} /></Link></li>;
 };
 
 function RunRows({ run }: { run: Run }) {

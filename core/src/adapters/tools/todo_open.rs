@@ -16,7 +16,7 @@ use crate::goals::session;
 use crate::goals::{self, AskedIn, GoalId, NewTodo, OpenedBy, Same, TodoId};
 use crate::nodes;
 use crate::permissions::ask::todo::{APPROVE, REJECT};
-use crate::permissions::write_grant;
+use crate::permissions::{floor, write_grant};
 use crate::store::{AgentId, Transaction};
 use crate::talk::point::{self, Pointer, PointerKind};
 use crate::talk::{self, Kind};
@@ -25,8 +25,12 @@ const BUDGET: usize = 1_000;
 /// The result of a decision the person already answered (lina#766).
 const ANSWERED_BEFORE: &str =
     "The person already answered this decision, and no to-do was opened: go on with their answer.";
-const KEPT_ASK: &str =
-    "SELECT coalesce(recommend, ''), judgement, what FROM goals.todos WHERE todo_id = $1";
+/// The result for a question on hold (lina#607): one asked again, which does not notify the person, or a new card for the
+/// same decision, which notifies them once like any new card.
+const ON_HOLD: &str = "The person put this question on hold: do not go on with your recommendation. Wait until they answer or \
+lift the hold.";
+const KEPT_ASK: &str = "SELECT coalesce(recommend, ''), judgement, what, on_hold_since IS NOT NULL
+    FROM goals.todos WHERE todo_id = $1";
 const KEPT: &str = "SELECT state FROM goals.goals WHERE goal_id = $1 AND agent = $2";
 
 #[derive(Deserialize)]
@@ -62,7 +66,7 @@ struct WriteArg {
 pub fn register(tools: &mut Tools, needs: &Needs) {
     let mut parameters = obj!({
         "what": {"type": "string", "description": "What the person must do or decide, as one short line"},
-        "why": {"type": "string", "description": "Why it is needed: what waits on it"},
+        "why": {"type": "string", "description": "Why it is needed: what waits on it. For a judgement, the premise the decision rests on and the cost of getting it wrong"},
         "recommend": {"type": "string", "description": "The option the work goes on with when nobody answers; needed whenever options are given, and left out on a judgement"},
         "options": {"type": "array", "items": {"type": "string"}, "description": "The answers you offer, for a decision; leave out for a plain to-do"},
         "due": {"type": "string", "description": "The date it is due, YYYY-MM-DD"},
@@ -313,15 +317,12 @@ async fn open(
     // Outside the gate a question goes ahead on its recommendation (lina#112): at once in a goal's session, which
     // stays open for the person, and from a conversation when nobody answers before the wait is over.
     // A judgement waits for the person's own answer (lina#114).
-    // A card asked again keeps its recommendation, judgement and title (crate::goals::todo_same), and goes on with those.
-    let (kept, judgement, what): (String, bool, String) = match again {
-        true => {
-            let row = tx.query_one(KEPT_ASK, &[&todo.0]).await?;
-            (row.get(0), row.get(1), row.get(2))
-        }
-        false => (new.recommend.to_owned(), args.judgement, args.what.clone()),
-    };
-    let go_on_with = (!kept.is_empty() && !judgement).then_some(kept.as_str());
+    // The stored card decides: one asked again keeps its recommendation, judgement and title (crate::goals::todo_same),
+    // and a new one for a decision on hold is on hold too (lina#607).
+    let row = tx.query_one(KEPT_ASK, &[&todo.0]).await?;
+    let (kept, judgement, what, on_hold): (String, bool, String, bool) =
+        (row.get(0), row.get(1), row.get(2), row.get(3));
+    let go_on_with = (!kept.is_empty() && !judgement && !on_hold).then_some(kept.as_str());
     if let Some(recommend) = go_on_with {
         match &conv_goal {
             Some(g) => goals::went_ahead(tx, g.id, todo, &what, recommend).await?,
@@ -337,6 +338,9 @@ async fn open(
     };
     if let (Some(_), Some(recommend)) = (&conv_goal, go_on_with) {
         out["go_on_with"] = json!(recommend);
+    }
+    if on_hold {
+        out["on_hold"] = json!(ON_HOLD);
     }
     Ok(out)
 }
@@ -365,7 +369,7 @@ async fn ask_write(
     );
     let task = goal_task(tx, goal, n).await?;
     let target = write_grant::target(&asked.target).ok_or_else(|| {
-        err("write.target must be an absolute path below the root, with no `.` or `..` in it")
+        err("write.target must be an absolute path below the root, on one line and with no `.` or `..` in it")
     })?;
     let node = nodes::joined(tx, &asked.node)
         .await?
@@ -409,7 +413,7 @@ async fn ask_write(
         .await?
         .expect("a to-do with no once key always opens");
     let approval = json!({"target": shown, "data": {"write": {"target": write.target, "node": asked.node.trim(), "task": n}}});
-    goals::todo_approval(tx, todo, &approval).await?;
+    goals::todo_approval(tx, todo, floor::RUN_WRITE, &approval).await?;
     write_grant::ask(tx, &ctx.agent, todo.0, task.0, &write).await?;
     card_res(tx, chat, ctx.conv, todo, None).await
 }

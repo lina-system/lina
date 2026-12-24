@@ -290,7 +290,7 @@ impl Magpie {
         let mut authorization = HeaderValue::from_str(&format!("Bearer {api_key}"))
             .map_err(|_| "the magpie API key is not a valid header value")?;
         authorization.set_sensitive(true);
-        let http = Client::builder()
+        let http = crate::http_client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .no_proxy()

@@ -33,8 +33,13 @@ enum ActionArguments {
         if value == .string("frontmost") { return "frontmost" }
         return try bundleID(value)
     }
-    static func grant(_ name: String, probe: @Sendable () -> [String: JSONValue]) throws {
-        guard probe()[name] == .bool(true) else { throw HelperError(.permissionMissing, name) }
+    /// Refuses an action while an OS permission it needs is missing.
+    static func grants(for action: String, probe: @Sendable () -> [String: JSONValue]) throws {
+        guard let needed = SystemActions.permissions.first(where: { $0.key == action })?.value else {
+            throw HelperError(.internalError, "no permissions are declared for \(action)")
+        }
+        let held = probe()
+        if let missing = needed.first(where: { held[$0] != .bool(true) }) { throw HelperError(.permissionMissing, missing) }
     }
 }
 

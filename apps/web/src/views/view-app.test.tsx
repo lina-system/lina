@@ -1,11 +1,15 @@
 // lina#25 inside the app: the Desk lists views by name and opens them by id, a goal lists its own views among its
 // results, the original files open as they are, and the same view opens again with what was typed, on a phone too.
-import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test } from "vitest";
+import { App } from "../app";
+import { HttpSource } from "../../../client/src/data/http-source";
+import { Store } from "../../../client/src/data/store";
 import { SyntheticSource } from "../data/synthetic-source";
 import { VIEW_EXAMPLES } from "../data/synthetic-views";
 import { href, parse } from "../router";
 import { openApp } from "../test/helpers";
+import { HEAD_WORD } from "../../../client/src/views/view-words";
 import { VIEW_WORD } from "../../../client/src/words";
 
 afterEach(async () => { await act(async () => cleanup()); });
@@ -31,6 +35,18 @@ test("the Desk lists views by name and opens one by its id; typed input is there
   expect(((await waitFor(() => app.getByLabelText("What to review"))) as HTMLInputElement).value).toBe("Lease");
 });
 
+test("text typed in a view is not there for the next person once a sign-in ends", async () => {
+  const field = async () => { const app = await openApp("#/views/view_7c2e91a04b6d"); return (await app.findByLabelText("What to review")) as HTMLInputElement; };
+  fireEvent.input(await field(), { target: { value: "Private lease" } });
+  cleanup();
+  expect((await field()).value).toBe("Private lease");
+  cleanup();
+  const ended = render(<App store={new Store(new HttpSource("web", { fetch: async () => new Response(null, { status: 401 }), token: () => null }))} />);
+  await ended.findByTestId("token-entry");
+  cleanup();
+  expect((await field()).value).toBe("");
+});
+
 test("a view's original files open as they are, unless the view hides their names", async () => {
   const source = new SyntheticSource({ now: now() });
   const open = { ...VIEW_EXAMPLES.compare, id: "view_000000000001", title: "Open names", layout: VIEW_EXAMPLES.compare.layout.map((p) => (p.id === "listen" ? { ...p, labels: "shown" as const } : p)) };
@@ -44,6 +60,35 @@ test("a view's original files open as they are, unless the view hides their name
   const hidden = await openApp("#/views/view_3f9a1c20b7de");
   await waitFor(() => hidden.getByRole("heading", { name: "Mix comparison" }));
   expect(hidden.queryByTestId("view-originals")).toBeNull();
+});
+
+test("a window's bar says where the compared files are and closes the view, and names no folder when the view hides names", async () => {
+  const source = new SyntheticSource({ now: now() });
+  source.viewCore.put({ ...VIEW_EXAMPLES.compare, id: "view_000000000001", title: "Open names", layout: VIEW_EXAMPLES.compare.layout.map((p) => (p.id === "listen" ? { ...p, labels: "shown" as const } : p)) });
+  const app = await openApp("#/views/view_000000000001", { source });
+  const bar = (await waitFor(() => app.getByRole("heading", { name: "Open names" }))).closest("header")!;
+  expect(bar.textContent).toContain(`${VIEW_WORD.view} · album/`);
+  expect(bar.textContent).toContain(HEAD_WORD.files(3));
+  fireEvent.click(within(bar).getByTestId("frame-close"));
+  await waitFor(() => expect(app.queryByRole("heading", { name: "Open names" })).toBeNull());
+  cleanup();
+  const hidden = await openApp("#/views/view_3f9a1c20b7de");
+  expect((await waitFor(() => hidden.getByRole("heading", { name: "Mix comparison" }))).closest("header")!.textContent).not.toContain("album");
+});
+
+test("Escape closes the sharing panel first and gives its button the focus, and only then the view", async () => {
+  const app = await openApp("#/views/view_7c2e91a04b6d");
+  const panel = await waitFor(() => app.getByTestId("view-sharing")) as HTMLDetailsElement, button = panel.querySelector("summary")!;
+  fireEvent.click(button);
+  expect(panel.open).toBe(true);
+  const agent = within(panel).getByRole("combobox");
+  agent.focus();
+  fireEvent.keyDown(agent, { key: "Escape" });
+  expect(panel.open).toBe(false);
+  expect(document.activeElement).toBe(button);
+  expect(app.getByRole("heading", { name: "Review queue" })).toBeTruthy();
+  fireEvent.keyDown(button, { key: "Escape" });
+  await waitFor(() => expect(app.queryByRole("heading", { name: "Review queue" })).toBeNull());
 });
 
 test("a goal lists its own views among its results and opens them by id", async () => {

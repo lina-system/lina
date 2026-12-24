@@ -1,10 +1,10 @@
 import { act, cleanup, fireEvent, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { sentMessageId, type AgentTalkEvent, type AgentTalkHistory, type TalkRequest } from "../../client/src/api/client";
+import { sentMessageId, talkText, type AgentTalkEvent, type AgentTalkHistory, type TalkRequest } from "../../client/src/api/client";
 import type { AgentTalkResult } from "../../client/src/data/source";
 import { SyntheticSource } from "./data/synthetic-source";
 import { keptLines, threadOf } from "./screens/talk";
-import { bubbleFrames, FAKE_TIMERS, openFakeApp, sendTalk, talkFrame, typeText } from "./test/helpers";
+import { bubbleFrames, FAKE_TIMERS, openFakeApp, openGate, sendTalk, talkFrame, typeText } from "./test/helpers";
 import { W } from "../../client/src/words";
 
 afterEach(async () => {
@@ -237,6 +237,112 @@ describe("an unsent message and the history", () => {
     expect([box.queryByTestId("talk-unsent"), box.queryByTestId("talk-resend")]).toEqual([null, null]);
     expect(box.getAllByTestId("talk-reply").map((each) => each.textContent).at(-1)).toContain("늦게 보인 답");
     expect(bodies).toHaveLength(1);
+  });
+});
+
+// The core stores a message and tells every window of it before it answers the send (lina#2769).
+class StoresFirst extends SyntheticSource {
+  readonly history = () => this.agentTalks.get("ag-1")!;
+  readonly tell = () => this.talked("ag-1");
+  hold(answer: (id: string) => AgentTalkResult) {
+    const gate = openGate();
+    vi.spyOn(this as SyntheticSource, "agentTalk").mockImplementationOnce(async (agent, body) => {
+      const text = talkText(body), id = sentMessageId(agent, body.id!);
+      this.history().push({ id, role: "user", content: `[LINA app]\n${text}`, text, timestamp: Date.now() / 1000 });
+      this.tell();
+      await gate.promise;
+      return answer(id);
+    });
+    return gate.open;
+  }
+}
+const takenAs = (delivery?: "steered") => (id: string) => streamOf(async function* () {
+  yield talkFrame("talk.started", { agent: "ag-1", session_id: session.session_id, message_id: id, ...(delivery ? { delivery } : {}) });
+  if (!delivery) { yield talkFrame("run.started", session); yield* bubbleFrames(session, `a-${id}`, "받았어요"); yield talkFrame("run.completed", { ...session, message_id: `a-${id}` }); }
+  yield talkFrame("done", session);
+});
+
+describe("a message the history holds before its send is answered", () => {
+  async function opened() {
+    vi.useFakeTimers(FAKE_TIMERS);
+    const source = new StoresFirst(), view = await openFakeApp("#/talk/ag-1", source), root = view.getByTestId("agent-talk"), box = within(root);
+    const flush = async (ms = 1_000) => { for (let round = 0; round < 3; round += 1) await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+    const said = () => box.queryAllByTestId(/^talk-(mine|reply)$/).map((each) => each.querySelector(".talk-bubble")?.textContent).slice(2);
+    return { source, root, box, flush, said };
+  }
+
+  test("is drawn once, and the same words sent again are a second line", async () => {
+    const { source, root, box, flush, said } = await opened();
+    for (const [sent, before] of [[1, []], [2, ["계속해 주세요", "받았어요"]]] as const) {
+      const answer = source.hold(takenAs());
+      sendTalk(root, "계속해 주세요"); await flush();
+      expect(said()).toEqual([...before, "계속해 주세요"]);
+      expect(box.getAllByTestId("talk-mine").at(-1)!.dataset.state).toBe("sending");
+      answer(); await flush(3_000);
+      expect(said()).toEqual(Array.from({ length: sent }, () => ["계속해 주세요", "받았어요"]).flat());
+    }
+  });
+
+  test("is drawn once by a read that began before the send, until the stream names it and after", async () => {
+    const { source, root, flush, said } = await opened(), real = source.agentTalkHistory.bind(source), early = openGate(), later = openGate(), named = openGate();
+    let gate = early, reads = 0;
+    vi.spyOn(source, "agentTalkHistory").mockImplementation(async (agent) => { reads += 1; await gate.promise; return real(agent); });
+    source.tell(); await flush();
+    expect(reads).toBeGreaterThan(0);
+    gate = later;
+    const answer = source.hold((id) => streamOf(async function* () { await named.promise; const taken = takenAs()(id); if (taken.ok) yield* taken.events; }));
+    sendTalk(root, "먼저 읽기 시작"); await flush();
+    early.open(); await flush();
+    expect(said()).toEqual(["먼저 읽기 시작"]);
+    answer(); await flush();
+    expect(said().filter(Boolean)).toEqual(["먼저 읽기 시작"]);
+    named.open(); later.open(); await flush(3_000);
+    expect(said()).toEqual(["먼저 읽기 시작", "받았어요"]);
+  });
+
+  test("is drawn once beside the turn it steers, which goes on", async () => {
+    const { source, root, box, flush, said } = await opened(), rest = openGate();
+    vi.spyOn(source, "agentTalk").mockImplementationOnce(async (agent, body) => {
+      const id = sentMessageId(agent, body.id!), text = talkText(body);
+      source.history().push({ id, role: "user", content: text, text, state: "running", timestamp: Date.now() / 1000 }); source.tell();
+      return streamOf(async function* () {
+        yield talkFrame("talk.started", { agent, session_id: session.session_id, message_id: id });
+        yield talkFrame("run.started", session);
+        yield* bubbleFrames(session, "a-first", "살펴볼게요");
+        await rest.promise;
+        yield* bubbleFrames(session, "a-last", "다 봤어요");
+        yield talkFrame("run.completed", { ...session, message_id: "a-last" });
+        yield talkFrame("done", session);
+      });
+    });
+    sendTalk(root, "확인해 주세요"); await flush(3_000);
+    const answer = source.hold(takenAs("steered"));
+    sendTalk(root, "이것도요"); await flush();
+    expect(said().filter((text) => text === "이것도요")).toHaveLength(1);
+    expect(said().slice(0, 2)).toEqual(["확인해 주세요", "살펴볼게요"]);
+    answer(); await flush(3_000);
+    expect(said().filter((text) => text === "이것도요")).toHaveLength(1);
+    rest.open(); await flush(3_000);
+    expect(said().filter(Boolean).sort()).toEqual(["다 봤어요", "살펴볼게요", "이것도요", "확인해 주세요"]);
+    expect(box.queryByTestId("write-error")).toBeNull();
+  });
+
+  test("keeps the reply the history already gives under it", async () => {
+    const { source, root, flush, said } = await opened(), answer = source.hold(takenAs());
+    sendTalk(root, "빨리 답해 주세요"); await flush();
+    source.history().push({ id: `a-${source.history().at(-1)!.id}`, role: "assistant", content: "받았어요", timestamp: Date.now() / 1000 }); source.tell(); await flush();
+    expect(said()).toEqual(["빨리 답해 주세요", "받았어요"]);
+    answer(); await flush(3_000);
+    expect(said()).toEqual(["빨리 답해 주세요", "받았어요"]);
+  });
+
+  test("is no unsent message when the answer is then lost, also while the history cannot be read again", async () => {
+    const { source, root, box, flush, said } = await opened(), answer = source.hold(() => NO_ANSWER);
+    sendTalk(root, "답이 끊긴 말"); await flush();
+    vi.spyOn(source, "agentTalkHistory").mockImplementation(() => new Promise(() => undefined));
+    answer(); await flush(3_000);
+    expect(said()).toEqual(["답이 끊긴 말"]);
+    expect([box.queryByTestId("talk-unsent"), box.queryByTestId("talk-resend"), box.queryByTestId("write-error")]).toEqual([null, null, null]);
   });
 });
 

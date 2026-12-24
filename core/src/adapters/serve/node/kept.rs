@@ -4,9 +4,7 @@ use axum::http::Uri;
 use serde::Serialize;
 use tokio_postgres::types::Json;
 
-use super::{
-    AppState, HeaderMap, Machine, Path, Refusal, Res, State, StatusCode, Uuid, artifacts, hex,
-};
+use super::{AppState, HeaderMap, Machine, Path, Refusal, Res, State, StatusCode, Uuid, artifacts};
 use crate::permissions::{
     decision::NodeCopy,
     keep::{self, archive},
@@ -79,7 +77,7 @@ async fn upload(
     body: Bytes,
 ) -> Res<StatusCode> {
     let (body, digest, valid) = tokio::task::spawn_blocking(move || {
-        let digest = hex(&artifacts::sha256(&body));
+        let digest = base16ct::lower::encode_string(&artifacts::sha256(&body));
         let valid = headers.get("x-lina-sha256").and_then(|h| h.to_str().ok()) == Some(&digest)
             && archive::valid(id, &body);
         (body, digest, valid)
@@ -159,7 +157,7 @@ async fn download(
     let bytes = tokio::fs::read(copy.path(&app.services.home.join(keep::FOLDER)))
         .await
         .map_err(|_| missing())?;
-    if hex(&artifacts::sha256(&bytes)) != copy.digest {
+    if base16ct::lower::encode_string(&artifacts::sha256(&bytes)) != copy.digest {
         return Err(Refusal::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "copy_corrupt",

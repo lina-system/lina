@@ -1,4 +1,8 @@
 use super::*;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, Method, Uri};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 async fn send(node: &ScriptedRunner, run: RunId, body: &Value) -> reqwest::Response {
@@ -136,6 +140,543 @@ async fn end_registration_separates_lease_recovery_from_explicit_stop() {
     }
 }
 use sha2::Digest;
+
+async fn expire_lease(h: &Harness, run: RunId) {
+    h.shared(async |tx| {
+        let sql =
+            "UPDATE goals.runs SET lease_until=now()-interval '1 minute' WHERE run_id=$1 AND state='running'";
+        assert_eq!(tx.execute(sql, &[&run.0]).await?, 1);
+        Ok(())
+    })
+    .await;
+}
+
+/// Waits until a lease that no poll renews is over.
+async fn lease_runs_out(h: &Harness, run: RunId) {
+    eventually("the lease did not end", async || {
+        h.shared(async |tx| {
+            let sql = "SELECT lease_until < clock_timestamp() FROM goals.runs WHERE run_id=$1";
+            Ok(tx.query_one(sql, &[&run.0]).await?.get::<_, bool>(0))
+        })
+        .await
+        .then_some(())
+    })
+    .await;
+}
+
+async fn assert_stale(reply: reqwest::Response, what: &str) {
+    assert_eq!(reply.status(), StatusCode::CONFLICT, "{what}");
+    let refusal: Value = reply.json().await.unwrap();
+    assert_eq!(refusal["error"]["code"], "stale_claim", "{what}");
+}
+
+#[tokio::test]
+async fn an_expired_lease_takes_finished_work_only_while_its_claim_stands() {
+    let h = Harness::new("end_after_lease").await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    let code = TaskKind::Code {
+        repo: lina_node::origin(&h.scratch.0).to_str().unwrap().into(),
+        base: None,
+    };
+    for (fate, kind, exit_code) in [
+        ("held", TaskKind::Other { doer: None }, 0),
+        ("cancelled", TaskKind::Other { doer: None }, 0),
+        // These wait for a poll to renew the lease.
+        ("failed", TaskKind::Other { doer: None }, 3),
+        ("code", code, 0),
+        // Last: the core queues another run for it.
+        ("reassigned", TaskKind::Other { doer: None }, 0),
+    ] {
+        let opts = TaskOpts {
+            kind,
+            ..Default::default()
+        };
+        let (.., run) = h.queue_one(fate, opts).await;
+        let given = node.poll(1, &[]).await;
+        assert_eq!(given["run"]["run"], json!(run.0));
+        let claim = given["run"]["claim"].as_str().unwrap();
+        expire_lease(&h, run).await;
+        let revoked = h
+            .shared(async |tx| match fate {
+                "cancelled" => goals::run_cancel(tx, run).await,
+                "reassigned" => goals::run_cancel_silent(tx, run, Duration::from_secs(30)).await,
+                _ => Ok(false),
+            })
+            .await;
+        let upload = node
+            .client
+            .put(format!("{}/runs/{}/artifacts/notes.md", node.base, run.0))
+            .bearer_auth(&token)
+            .header("x-lina-claim", claim)
+            .header("x-lina-sha256", goals::resume::hash(b"notes"))
+            .body("notes")
+            .send()
+            .await
+            .unwrap();
+        let body = json!({"claim":claim,"checks":false,"cause":"exit","exit_code":exit_code});
+        if revoked {
+            assert_stale(upload, fate).await;
+        } else {
+            assert_eq!(upload.status(), StatusCode::NO_CONTENT, "{fate}");
+        }
+        if fate == "held" {
+            assert_eq!(send(&node, run, &body).await.status(), StatusCode::ACCEPTED);
+            let reply = send(&node, run, &body).await;
+            assert_eq!(reply.headers()["x-lina-end-outcome"], "recorded");
+            h.reaches(run, "unverified").await;
+            continue;
+        }
+        assert_stale(send(&node, run, &body).await, fate).await;
+        let state = if revoked { "cancelled" } else { "running" };
+        assert_eq!(h.run_state(run).await, state, "{fate}");
+        // A later poll renews a claim that stands, and only then the report counts.
+        node.poll(0, &[(&run.0.to_string(), claim)]).await;
+        let reply = send(&node, run, &body).await;
+        if revoked {
+            assert_stale(reply, fate).await;
+            assert_eq!(h.run_state(run).await, "cancelled", "{fate}");
+        } else {
+            assert_eq!(reply.status(), StatusCode::ACCEPTED, "{fate}");
+        }
+    }
+}
+
+/// At the limit no other run replaces a lost one, so a refused report would lose the work for good.
+#[tokio::test]
+async fn finished_work_counts_after_the_lease_at_the_run_limit() {
+    let h = Harness::new("late_at_limit").await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    let (goal, task, run) = h.queue_one("limit", TaskOpts::default()).await;
+    let given = node.poll(1, &[]).await;
+    assert_eq!(given["run"]["run"], json!(run.0));
+    let (own, connection) = tokio_postgres::connect(&h.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let earlier = own
+        .execute(
+            "WITH t AS (INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief, tool, state, state_why)
+                 VALUES (gen_random_uuid(), $1, 99, 'Earlier', 'Checked', 'other', 'Earlier work', 'claude', 'dropped', 'Not needed')
+                 RETURNING task_id)
+             INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, state_at)
+             SELECT gen_random_uuid(), task_id, i, 'Earlier work', 'plan', 'cancelled', now()
+             FROM t, generate_series(1, 39) AS i",
+            &[&goal.0],
+        )
+        .await
+        .unwrap();
+    assert_eq!(earlier, 39);
+    expire_lease(&h, run).await;
+    let body = json!({"claim":given["run"]["claim"],"checks":false,"cause":"exit","exit_code":0,"result":"result: done\nstands: Written.\nnext: Read.\n"});
+    // As a node does: the first request registers the report, the second one records it.
+    assert_eq!(send(&node, run, &body).await.status(), StatusCode::ACCEPTED);
+    let reply = send(&node, run, &body).await;
+    assert_eq!(reply.headers()["x-lina-end-outcome"], "recorded");
+    h.reaches(run, "unverified").await;
+    let runs: i64 = own
+        .query_one(
+            "SELECT count(*) FROM goals.runs WHERE task_id = $1",
+            &[&task.0],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(runs, 1);
+}
+
+#[tokio::test]
+async fn a_late_hand_back_takes_the_branch_only_at_the_persons_commit() {
+    let h = Harness::new("late_hand_back").await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    let kind = TaskKind::Code {
+        repo: lina_node::origin(&h.scratch.0).to_str().unwrap().into(),
+        base: None,
+    };
+    let (_, task, _) = h
+        .queue_one(
+            "code",
+            TaskOpts {
+                kind,
+                ..Default::default()
+            },
+        )
+        .await;
+    let theirs = "b".repeat(40);
+    h.shared(async |tx| {
+        assert_eq!(
+            goals::branch_take_over(tx, task).await?,
+            goals::Moved::Moved
+        );
+        assert_eq!(
+            goals::branch_hand_back(tx, task, &theirs).await?,
+            goals::Moved::Moved
+        );
+        Ok(())
+    })
+    .await;
+    let given = node.poll(1, &[]).await;
+    let run = RunId(serde_json::from_value(given["run"]["run"].clone()).unwrap());
+    expire_lease(&h, run).await;
+    for (head, status, holder) in [
+        ("a".repeat(40), StatusCode::CONFLICT, "owner"),
+        (theirs, StatusCode::NO_CONTENT, "run"),
+    ] {
+        let reply = node
+            .client
+            .post(format!("{}/runs/{}/push", node.base, run.0))
+            .bearer_auth(&token)
+            .json(&json!({"claim":given["run"]["claim"],"head":head}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), status, "{head}");
+        let held: String = h
+            .shared(async |tx| {
+                let sql = "SELECT branch_holder FROM goals.tasks WHERE task_id=$1";
+                Ok(tx.query_one(sql, &[&task.0]).await?.get(0))
+            })
+            .await;
+        assert_eq!(held, holder);
+    }
+}
+
+/// Stands between a node and the core, and answers 502 to every path that contains one of the fragments in `refused`.
+#[derive(Clone)]
+struct Relay {
+    core: String,
+    client: reqwest::Client,
+    refused: Arc<Mutex<&'static [&'static str]>>,
+    /// The last part of each path asked for, and the status the node got.
+    seen: Arc<Mutex<Vec<(String, StatusCode)>>>,
+}
+
+impl Relay {
+    async fn start(core: &Core) -> (Self, String) {
+        let relay = Self {
+            core: lina_node::base(core).to_owned(),
+            client: lina_core::http_client::new(),
+            refused: Arc::default(),
+            seen: Arc::default(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let router = axum::Router::new()
+            .fallback(relayed)
+            .with_state(relay.clone());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        (relay, url)
+    }
+
+    fn refuse(&self, paths: &'static [&'static str]) {
+        *self.refused.lock().unwrap() = paths;
+    }
+
+    async fn answered(&self, name: &str, status: StatusCode) {
+        eventually("the node did not get that answer", async || {
+            let seen = self.seen.lock().unwrap();
+            seen.iter()
+                .any(|(n, s)| n == name && *s == status)
+                .then_some(())
+        })
+        .await;
+    }
+}
+
+async fn relayed(
+    State(relay): State<Relay>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> (StatusCode, HeaderMap, Bytes) {
+    let path = uri.path();
+    let refused = *relay.refused.lock().unwrap();
+    let answer = if refused.iter().any(|part| path.contains(part)) {
+        (StatusCode::BAD_GATEWAY, HeaderMap::new(), Bytes::new())
+    } else {
+        let request = relay
+            .client
+            .request(method, format!("{}{uri}", relay.core))
+            .headers(headers)
+            .body(body);
+        let mut reply = request.send().await.unwrap();
+        let (status, headers) = (reply.status(), std::mem::take(reply.headers_mut()));
+        (status, headers, reply.bytes().await.unwrap())
+    };
+    let name = path.rsplit('/').next().unwrap().to_owned();
+    if name != "poll" && !answer.0.is_success() {
+        eprintln!("relay: {name} got {}", answer.0);
+    }
+    relay.seen.lock().unwrap().push((name, answer.0));
+    answer
+}
+
+#[tokio::test]
+async fn a_node_keeps_an_end_refused_after_the_lease_until_the_core_takes_it_or_stops_the_run() {
+    let brief = "echo once >> work-count; until test -f proceed; do sleep 0.1; done; exit 3";
+    for cancelled in [false, true] {
+        let h = Harness::new(if cancelled { "late_stop" } else { "late_kept" }).await;
+        let (_, token) = h.join("worker").await;
+        let opts = TaskOpts {
+            brief,
+            ..Default::default()
+        };
+        let (_, task, run) = h.queue_one("work", opts).await;
+        let (relay, url) = Relay::start(&h.core).await;
+        let _runner = lina_node::Runner::start_at(&h.dir("worker"), &url, &token, 1, &h.bin, &[]);
+        let work = h.task_dir("worker", task).join("work");
+        eventually("worker did not start", async || {
+            work.join("work-count").is_file().then_some(())
+        })
+        .await;
+        // Without polls the lease ends, and the node reports before it polls again.
+        relay.refuse(&["/poll"]);
+        relay.answered("poll", StatusCode::BAD_GATEWAY).await;
+        expire_lease(&h, run).await;
+        fs::write(work.join("proceed"), b"").unwrap();
+        relay.answered("end-report", StatusCode::CONFLICT).await;
+        if cancelled {
+            assert!(h.shared(async |tx| goals::run_cancel(tx, run).await).await);
+        }
+        relay.refuse(&[]);
+        let saved = h.dir("worker").join("end-reports");
+        eventually("the node kept the report", async || {
+            let mut names = fs::read_dir(&saved)
+                .unwrap()
+                .map(|e| e.unwrap().file_name());
+            names
+                .all(|n| n.as_encoded_bytes().starts_with(b"."))
+                .then_some(())
+        })
+        .await;
+        let state = if cancelled { "cancelled" } else { "unverified" };
+        h.reaches(run, state).await;
+        assert_eq!(
+            fs::read_to_string(work.join("work-count")).unwrap(),
+            "once\n"
+        );
+    }
+}
+
+/// The node stands still past its lease, as after a sleep of its machine, and hands the work in before its next poll.
+#[tokio::test]
+async fn a_node_frozen_past_its_lease_hands_in_the_work_with_its_files() {
+    use rustix::process::{Pid, Signal, kill_process};
+    for (name, code, exit, refused_first) in [
+        ("frozen_done", false, 0, false),
+        ("frozen_failed", false, 3, true),
+        ("frozen_code", true, 0, true),
+    ] {
+        let h = Harness::with_args(name, &["--lease", LEASE]).await;
+        let (_, token) = h.join("worker").await;
+        let kind = if code {
+            TaskKind::Code {
+                repo: lina_node::origin(&h.scratch.0).to_str().unwrap().into(),
+                base: None,
+            }
+        } else {
+            TaskKind::Other { doer: None }
+        };
+        let commit = if code {
+            "git add notes.md; git commit -qm done;"
+        } else {
+            ""
+        };
+        let brief = format!(
+            "echo once >> ../work-count; until test -f ../proceed; do sleep 0.1; done; echo notes > notes.md; {commit} printf 'result: done\\nstands: It is written.\\nnext: Read it.\\nartifacts: notes.md\\n\\nSee it.\\n' > RESULT.md; echo > ../ended; exit {exit}"
+        );
+        let opts = TaskOpts {
+            kind,
+            brief: &brief,
+            ..Default::default()
+        };
+        let (_, task, run) = h.queue_one("work", opts).await;
+        let (relay, url) = Relay::start(&h.core).await;
+        let runner = lina_node::Runner::start_at(&h.dir("worker"), &url, &token, 1, &h.bin, &[]);
+        let folder = h.task_dir("worker", task);
+        eventually("worker did not start", async || {
+            folder.join("work-count").is_file().then_some(())
+        })
+        .await;
+        let node = Pid::from_raw(i32::try_from(runner.pid()).unwrap()).unwrap();
+        kill_process(node, Signal::STOP).unwrap();
+        fs::write(folder.join("proceed"), b"").unwrap();
+        lease_runs_out(&h, run).await;
+        eventually("the tool did not end", async || {
+            folder.join("ended").is_file().then_some(())
+        })
+        .await;
+        // The node can poll first when it goes on, which renews the lease and hides the fault.
+        relay.refuse(&["/poll"]);
+        kill_process(node, Signal::CONT).unwrap();
+        let first = if refused_first {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::ACCEPTED
+        };
+        relay.answered("end-report", first).await;
+        relay.refuse(&[]);
+        let (_, exit_code, result, head) = h.reaches(run, "unverified").await;
+        assert_eq!(exit_code, Some(exit), "{name}");
+        assert!(result.unwrap().contains("It is written."), "{name}");
+        assert_eq!(head.is_some(), code, "{name}");
+        let kept: (i64, i64) = h
+            .shared(async |tx| {
+                let sql = "SELECT (SELECT count(*) FROM goals.artifacts WHERE run_id=$1 AND name='notes.md'),
+                    (SELECT count(*) FROM goals.runs WHERE task_id=$2)";
+                let row = tx.query_one(sql, &[&run.0, &task.0]).await?;
+                Ok((row.get(0), row.get(1)))
+            })
+            .await;
+        assert_eq!(kept, (1, 1), "{name}: the file, and no second run");
+        assert_eq!(
+            fs::read_to_string(folder.join("work-count")).unwrap(),
+            "once\n"
+        );
+    }
+}
+
+const COMMITS: &str = "echo once >> work-count; until test -f proceed; do sleep 0.1; done; rm proceed; printf 'result: done\\nstands: It is written.\\nnext: Read it.\\n' > RESULT.md; git add work-count; git commit -qm done";
+
+/// A real node behind a relay, with a code run at work until `proceed` is written to the returned folder.
+async fn committing(h: &Harness) -> (Relay, lina_node::Runner, TaskId, RunId, PathBuf) {
+    let (_, token) = h.join("worker").await;
+    let opts = TaskOpts {
+        kind: TaskKind::Code {
+            repo: lina_node::origin(&h.scratch.0).to_str().unwrap().into(),
+            base: None,
+        },
+        brief: COMMITS,
+        ..Default::default()
+    };
+    let (_, task, run) = h.queue_one("work", opts).await;
+    let (relay, url) = Relay::start(&h.core).await;
+    let runner = lina_node::Runner::start_at(&h.dir("worker"), &url, &token, 1, &h.bin, &[]);
+    let work = h.task_dir("worker", task).join("work");
+    eventually("worker did not start", async || {
+        work.join("work-count").is_file().then_some(())
+    })
+    .await;
+    (relay, runner, task, run, work)
+}
+
+#[tokio::test]
+async fn a_commit_made_while_the_core_is_away_is_pushed_before_the_run_is_reported() {
+    // The lease is short and runs out through failed polls, which the node repeats soon. After a poll that went well it
+    // waits a third of the lease, so a lease ended in the store would be renewed only then.
+    let h = Harness::with_args("away_push", &["--lease", LEASE]).await;
+    let (relay, _runner, task, run, work) = committing(&h).await;
+    relay.refuse(&["/"]);
+    fs::write(work.join("proceed"), b"").unwrap();
+    relay.answered("push", StatusCode::BAD_GATEWAY).await;
+    lease_runs_out(&h, run).await;
+    // No poll renews the lease before the push went through, so the push always meets a lease that is over.
+    relay.refuse(&["/poll"]);
+    relay.answered("push", StatusCode::NO_CONTENT).await;
+    relay.refuse(&[]);
+    let (.., head) = h.reaches(run, "unverified").await;
+    let branch = format!("lina/{}", task.0);
+    let pushed = lina_node::tip(&h.scratch.0.join("origin.git"), &branch);
+    assert!(head.is_some() && head == pushed, "{head:?} {pushed:?}");
+    assert_eq!(
+        fs::read_to_string(work.join("work-count")).unwrap(),
+        "once\n"
+    );
+}
+
+#[tokio::test]
+async fn a_stop_ends_the_wait_for_the_last_push() {
+    let h = Harness::new("stop_last_push").await;
+    let (relay, _runner, task, run, work) = committing(&h).await;
+    relay.refuse(&["/push"]);
+    fs::write(work.join("proceed"), b"").unwrap();
+    relay.answered("push", StatusCode::BAD_GATEWAY).await;
+    assert!(h.shared(async |tx| goals::run_cancel(tx, run).await).await);
+    eventually("the node did not end the run", async || {
+        h.shared(async |tx| {
+            let sql = "SELECT exit_confirmed FROM goals.runs WHERE run_id=$1";
+            Ok(tx
+                .query_one(sql, &[&run.0])
+                .await?
+                .get::<_, Option<bool>>(0))
+        })
+        .await
+        .filter(|confirmed| *confirmed)
+    })
+    .await;
+    let seen = relay.seen.lock().unwrap().clone();
+    assert!(!seen.iter().any(|(n, _)| n == "end-report"), "{seen:?}");
+    let branch = format!("lina/{}", task.0);
+    let pushed = lina_node::tip(&h.scratch.0.join("origin.git"), &branch);
+    assert_eq!(pushed, None);
+}
+
+#[tokio::test]
+async fn a_restarted_node_delivers_its_saved_end_after_the_lease_expired() {
+    let mut h = Harness::new("saved_end_after_lease").await;
+    let (_, token) = h.join("worker").await;
+    let brief = "echo once >> work-count; until test -f proceed; do sleep 0.1; done";
+    let (_, task, run) = h
+        .queue_one(
+            "work",
+            TaskOpts {
+                brief,
+                ..Default::default()
+            },
+        )
+        .await;
+    let mut runner = h.runner("slot", &token, 1, &[]);
+    let work = h.task_dir("slot", task).join("work");
+    eventually("worker did not start", async || {
+        work.join("work-count").is_file().then_some(())
+    })
+    .await;
+    let claim: Uuid = h
+        .shared(async |tx| {
+            let sql = "SELECT claim FROM goals.runs WHERE run_id=$1";
+            Ok(tx.query_one(sql, &[&run.0]).await?.get(0))
+        })
+        .await;
+    let saved = h.dir("slot").join("end-reports").join(format!(
+        "{}.{}.{}",
+        run.0,
+        task.0,
+        goals::resume::hash(claim.as_bytes())
+    ));
+    h.core.terminate();
+    fs::write(work.join("proceed"), b"").unwrap();
+    eventually("the end was not saved", async || {
+        saved.is_file().then_some(())
+    })
+    .await;
+    runner.kill();
+    expire_lease(&h, run).await;
+    h.core = Core::start(&h.db, &h.magpie);
+    let _runner = h.runner("slot", &token, 1, &[]);
+    eventually("the saved end was not settled", async || {
+        (!saved.exists()).then_some(())
+    })
+    .await;
+    let (recorded, runs): (i64, i64) = h
+        .shared(async |tx| {
+            let sql = "SELECT (SELECT count(*) FROM goals.end_reports WHERE run_id=$1 AND state='recorded'), (SELECT count(*) FROM goals.runs WHERE task_id=$2)";
+            let row = tx.query_one(sql, &[&run.0, &task.0]).await?;
+            Ok((row.get(0), row.get(1)))
+        })
+        .await;
+    assert_eq!(
+        (recorded, runs),
+        (1, 1),
+        "the node dropped its saved end unrecorded"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("work-count")).unwrap(),
+        "once\n"
+    );
+}
 
 #[tokio::test]
 async fn worker_recovers_exact_bytes_after_either_reply_is_lost() {
@@ -530,7 +1071,7 @@ async fn a_live_node_recovers_a_check_after_the_claim_and_two_replies_are_lost()
         let failed = Arc::new(Notify::new());
         let resume = Arc::new(Notify::new());
         let attempts = Arc::new(AtomicUsize::new(0));
-        let client = reqwest::Client::new();
+        let client = lina_core::http_client::new();
         let router = Router::new().fallback({
             let (failed, resume, attempts) = (failed.clone(), resume.clone(), attempts.clone());
             let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));

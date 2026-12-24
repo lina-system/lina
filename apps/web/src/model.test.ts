@@ -3,7 +3,6 @@ import type { AgentCard, AgentTalkHistory, GoalItem, Item, Run, TaskItem, TodoIt
 import { HttpSource } from "../../client/src/data/http-source";
 import { Store } from "../../client/src/data/store";
 import { storedCopy } from "../../client/src/data/stored";
-import { TOKEN_KEY } from "../../client/src/data/token";
 import { SyntheticSource } from "./data/synthetic-source";
 import { buildModel, cardTitle, goalCards, goalState, itemChoices, itemContext, restatesReason, stopReasonText, storedTitle, unseenAgents, wholeTitle } from "../../client/src/model";
 import { cardOf, resultFile, runLink } from "../../client/src/model/card";
@@ -267,6 +266,17 @@ describe("plainText, nowMayShow, deskNodes", () => {
     expect(nodes.map(({ name, path }) => [name, path])).toEqual([["싱글 발매 준비", id], ["scans", "scans"], ["quote.pdf", "quote.pdf"]]);
     expect(nodes[0].children.map((node) => node.name)).toEqual(["result.md"]);
   });
+
+  // Numbers count too, so the old order, which followed the machine's language, fails this in every language.
+  test("deskNodes puts folders and files in one order, whatever language the machine has", () => {
+    const names = ["scans", "10차 녹음", "싱글", "2차 녹음"], sorted = ["2차 녹음", "10차 녹음", "싱글", "scans"], changed_at = 1_796_000_000;
+    const order = (direction: 1 | -1) => deskNodes({ repo: "inbox", entries: names.flatMap((name) => [
+      { path: `${name}.md`, kind: "file" as const, size: 1, changed_at }, { path: name, kind: "folder" as const, changed_at },
+    ]) }, { column: "name", direction }).map((node) => node.name);
+    expect(order(1)).toEqual([...sorted, ...sorted.map((name) => `${name}.md`)]);
+    const back = [...sorted].reverse();
+    expect(order(-1)).toEqual([...back, ...back.map((name) => `${name}.md`)]);
+  });
 });
 
 describe("todos, cards, goals, and agents", () => {
@@ -287,10 +297,38 @@ describe("todos, cards, goals, and agents", () => {
     const inGoal = makeTodo({ id: "q1", title: "어느 카드로 할까요?", goal_id: goal.id, todo: { options: ["신한", "국민"] } });
     expect(cardOf(inGoal, ctx([goal, inGoal]))).toMatchObject({ above: "질문 · 리나 · 가계부 자동 정리", status: "" });
     expect(cardOf(lapsed, ctx([lapsed]))).toMatchObject({ above: "질문 · 리나", status: "" });
+    // A judgement says so, gives its reason and recommends nothing, even when a recommendation is recorded.
+    const judged = makeTodo({ id: "q2", title: "원안으로 낼까요?", todo: { options: ["원안", "수정본"], recommend: "수정본", reason: "원작자의 동의가 아직 없어요.", judgement: true } });
+    expect(cardOf(judged, ctx([judged]))).toMatchObject({ above: "판단 · 리나", reason: "원작자의 동의가 아직 없어요.", options: [{ value: "원안", recommended: false }, { value: "수정본", recommended: false }] });
     // The person's own to-do is a row with its mark: nothing stands above its title.
     expect(cardOf(own, ctx([own])).above).toBeNull();
     const approval = makeTodo({ id: "ap", title: "secret_share", todo: { options: ["reject", "approve"], approval: approvalOf("secret-share") } });
     expect(cardOf(approval, ctx([approval]))).toMatchObject({ above: null, options: [{ value: "approve" }, { value: "reject" }] });
+  });
+
+  test("an answered question keeps its reason once its goal has ended; a ticked to-do and an approval have none (lina#1670)", () => {
+    const reason = "계약서에 주소가 필요해요.", done = { state: "done", on_person: false } as const;
+    const asked = makeTodo({ ...done, id: "asked", title: "새 주소가 어디예요?", todo: { reason, answer: "서울", answered_by: "person" } });
+    // The core makes a question without options endable once its goal is done or stopped.
+    const ended = makeTodo({ ...asked, todo: { ...asked.todo, endable: true } });
+    const byAgent = makeTodo({ ...done, id: "by-agent", todo: { reason, answer: "서울", answered_by: "agent", answer_source: "evidence" } });
+    const ticked = makeTodo({ ...done, id: "ticked", title: "서명한 신청서 보내기", todo: { reason, answer: "", answered_by: "person", endable: true } });
+    const approved = makeTodo({ ...done, id: "approved", todo: { reason, options: ["approve", "reject"], answer: "approve", answered_by: "person", approval: approvalOf("find-delete") } });
+    expect([asked, ended, byAgent, ticked, approved].map((item) => cardOf(item, ctx([item])).reason)).toEqual([reason, reason, reason, null, null]);
+  });
+
+  test("of two questions with one title and answer, an entry names no item until both cards are read (lina#1670)", () => {
+    const first = makeTodo({ ...answeredTodo, id: "first" }), second = makeTodo({ ...answeredTodo, id: "second" });
+    const messages = [first, second].flatMap(({ id }, i) => [
+      { id: `call-${id}`, role: "clarify", content: lapsed.title, timestamp: 100 + i * 10, question: q("answered", "빨강") },
+      { id: `card-${id}`, role: "assistant", content: "", timestamp: 101 + i * 10, ref: { kind: "item", id } },
+    ]);
+    const named = (items: readonly Item[]) => lapsedInPlace(keptLines({ agent: "ag", messages } as unknown as AgentTalkHistory), (id) => items.find((item) => item.id === id)).flatMap((line) => line.asked ? [line.asked.item] : []);
+    expect(named([second])).toEqual([undefined, undefined]);
+    expect(named([first, second])).toEqual(["first", "second"]);
+    // The history may lack the first one's card; the second's still may not stand for it.
+    messages.splice(1, 1);
+    expect(named([first, second])).toEqual([undefined, undefined]);
   });
 
   test("agent-opened vs person to-dos: marks, groups, and inline lapsed card placement", () => {
@@ -422,7 +460,7 @@ describe("todos, cards, goals, and agents", () => {
     expect(m.unlisted.has("t2")).toBe(true);
     expect(goalState(m, g1).state).toBe("in_progress");
 
-    const bag = new Map([[TOKEN_KEY, "token-a"]]);
+    const bag = new Map<string, string>();
     const kept = storedCopy(new HttpSource("web", { fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), { storage: () => ({ getItem: (k) => bag.get(k) ?? null, setItem: (k, v) => void bag.set(k, v), removeItem: (k) => void bag.delete(k) }), origin: "https://hub.test", app: "test-1" });
     const { waits: _, ...old } = g1.goal;
     kept?.save({ cursor: "1", owner: null, routes: { items: { data: { items: [{ ...g1, state: "waiting", goal: old }] }, receivedAt: NOW } } });

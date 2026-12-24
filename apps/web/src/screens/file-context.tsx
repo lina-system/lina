@@ -132,9 +132,12 @@ function Citations({ repo, path, brain }: Address & { brain: string }) {
   return <>{pages.map((page) => <Row key={page} icon={<DocsIcon />} label={F.brain}><a href={href({ name: "file", repo: brain, path: page })} onClick={linkClick}>{page}</a></Row>)}</>;
 }
 
-/** The Desk file a run's result was saved to, with the goal it belongs to; null until it is found. */
-export function useResultSource(run: string | undefined, path: string): { goal: string; lookup: Lookup } | null {
-  const { store } = useApp(), [source, setSource] = useState<{ goal: string; lookup: Lookup } | null>(null);
+/** The Desk file a run's result was saved to and the version it was saved as, with the goal it belongs to. */
+export type ResultSource = { goal: string; lookup: Lookup; saved: Address & { commit: string } };
+
+/** Null until it is found. */
+export function useResultSource(run: string | undefined, path: string): ResultSource | null {
+  const { store } = useApp(), [source, setSource] = useState<ResultSource | null>(null);
   const tree = store.get("desk");
   useEffect(() => { if (!WORK_ONLY) store.ensure([["desk"]]); }, [store]);
   useEffect(() => {
@@ -153,7 +156,7 @@ export function useResultSource(run: string | undefined, path: string): { goal: 
         if (result.kind === "failed" && result.denied) return store.credentialRefused();
         if (result.kind !== "data" || result.data.repo !== candidate.repo || result.data.path !== candidate.path) continue;
         const found = result.data.artifacts.find((a) => a.repo === candidate.repo && a.path === candidate.path && a.commit && a.run === run && a.path === `${a.goal}/${path}`);
-        if (found) return setSource({ goal: found.goal, lookup: { ...result.data, artifacts: [found] } });
+        if (found?.commit) return setSource({ goal: found.goal, lookup: { ...result.data, artifacts: [found] }, saved: { ...candidate, commit: found.commit } });
       }
     }
     setSource(null);

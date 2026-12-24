@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,6 +32,13 @@ pub const OWNER_ADDRESS: &str = "100.64.0.1";
 #[allow(dead_code, reason = "only the tests of the app's writes pass the gate")]
 pub const OTHER_ADDRESS: &str = "100.64.0.2";
 
+/// The serve arguments of a core without an owner device, as a fresh install starts.
+#[allow(
+    dead_code,
+    reason = "only the tests of a core without an owner read it"
+)]
+pub const NO_OWNER: &[&str] = &["--owner-login", "", "--owner-devices", ""];
+
 const TAILSCALE: &str = r#"#!/bin/sh
 [ "$1 $2" = "whois --json" ] || exit 1
 login=owner@example.com
@@ -51,6 +58,7 @@ pub fn owner_args(folder: &Path) -> Vec<String> {
     let script = folder.join("tailscale");
     fs::write(&script, TAILSCALE).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let own_user = fs::metadata(&script).unwrap().uid().to_string();
     [
         "--owner-login",
         "owner@example.com",
@@ -58,6 +66,9 @@ pub fn owner_args(folder: &Path) -> Vec<String> {
         "phone",
         "--tailscale",
         script.to_str().unwrap(),
+        // The tests stand in for the proxy and run as the core's own user.
+        "--local-proxy",
+        &own_user,
     ]
     .map(str::to_owned)
     .to_vec()
@@ -99,6 +110,9 @@ pub fn command(database: &Database, magpie: &Magpie) -> Command {
     command.arg("--engine").arg(engine());
     #[cfg(not(feature = "engine"))]
     command.arg("--engine").arg(stand_in());
+    // Only an owner device may answer an approval card, so every test core has one. A request comes from it only when
+    // it names OWNER_ADDRESS, and NO_OWNER or a test's own flags win.
+    command.args(owner_args(&home()));
     command
 }
 
@@ -299,6 +313,19 @@ impl Core {
                 "the core did not exit on SIGTERM"
             );
             thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Waits for the core to end by itself.
+    #[allow(dead_code, reason = "only the test of a panic lets the core end")]
+    pub async fn ended(&mut self) -> process::ExitStatus {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "the core did not end");
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 

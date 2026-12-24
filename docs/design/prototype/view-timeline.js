@@ -10,7 +10,7 @@ function replies(key, limit) {
     .replies.slice(0, limit)
     .map(
       (r) =>
-        `<div class="strand response">${portrait(r.a ?? 5)}<div>${author(r.a, r.time)}<p>${esc(r.text).replace(/@(리나|모아|이든|하루|솔|유리)/g, '<b class="mention">@$1</b>')}</p></div></div>`,
+        `<div class="strand response ${r.a == null ? 'mine' : ''}">${portrait(r.a ?? 5)}<div>${author(r.a, r.time)}<p>${esc(r.text).replace(/@(리나|모아|이든|하루|솔|유리)/g, '<b class="mention">@$1</b>')}</p></div></div>`,
     )
     .join('')
 }

@@ -1,4 +1,4 @@
-//! Single notification classification table, upgrade-only ordering, and channel presentation rules.
+//! Single notification classification table, upgrade-only ordering, and presentation rules.
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
@@ -36,8 +36,7 @@ pub fn is_due_today_or_past(
 /// Single classification table for all outgoing records.
 ///
 /// - `now`: `risk`; blocking `question`/`approval`/`hand_over` due today (in the person's time zone)
-///   or marked with irreversible loss on wait; threshold-exceeded `monitor`; `reach_out` (rings
-///   immediately outside DND, excluded from the app badge count).
+///   or marked with irreversible loss on wait; threshold-exceeded `monitor`; `reach_out` (rings at once).
 /// - `later`: blocking `question`/`approval`/`hand_over` not in `now`; due `follow_up`; `goal_end`;
 ///   failed or stopped run notices; `report`.
 /// - `listed`: non-blocking items, ordinary `notice`, and any item with no stricter rule.

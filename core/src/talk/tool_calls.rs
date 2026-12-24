@@ -7,6 +7,10 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::goals;
+use crate::permissions::ask::{
+    Act,
+    todo::{Key, Kind},
+};
 use crate::store::{StoreError, Transaction};
 
 /// A call id comes from the model. For mutating calls, an insert conflict grants no execution right.
@@ -21,7 +25,8 @@ const STAGE_APPROVED: &str = "INSERT INTO talk.tool_calls
     VALUES ($1, CASE WHEN EXISTS (
         SELECT FROM talk.tool_calls WHERE conversation_id = $1 AND call_id = $2 AND turn_id <> $4
             AND question ->> 'version' = $6 AND question ->> 'kind' = 'approval'
-        ) THEN $2 || ':' || $4::uuid::text ELSE $2 END, $3, $4, 'staged', $5, $7, 'not_sent', $2)
+        ) THEN $2 || ':' || $4::uuid::text ELSE $2 END, $3, $4, 'staged', $5, $7,
+        CASE WHEN $7 THEN 'unknown' ELSE 'not_sent' END, $2)
     ON CONFLICT DO NOTHING
     RETURNING call_id";
 
@@ -36,6 +41,9 @@ const QUESTION: &str = "INSERT INTO talk.tool_calls AS calls
         WHERE calls.turn_id = excluded.turn_id";
 
 const DONE: &str = "UPDATE talk.tool_calls SET state = 'done'
+    WHERE conversation_id = $1 AND call_id = $2 AND turn_id = $3 AND state = 'staged'";
+
+const UNSTAGE: &str = "DELETE FROM talk.tool_calls
     WHERE conversation_id = $1 AND call_id = $2 AND turn_id = $3 AND state = 'staged'";
 
 /// Monotonic dispatch transition: once `sent` is recorded, neither a refusal nor a lost reply downgrades it.
@@ -191,6 +199,19 @@ pub(crate) async fn mark_done(
     Ok(tx.execute(DONE, &[&conversation, &call_id, &turn]).await?)
 }
 
+/// Removes the row of a call that was never let run, so its id is free again. False when it is no longer staged.
+pub(crate) async fn unstage(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    call_id: &str,
+    turn: Uuid,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .execute(UNSTAGE, &[&conversation, &call_id, &turn])
+        .await?
+        > 0)
+}
+
 pub(crate) async fn record_dispatch(
     tx: &Transaction<'_>,
     conversation: Uuid,
@@ -214,15 +235,23 @@ pub async fn agent_of(
         .map(|r| r.get(0)))
 }
 
-pub(crate) async fn act_json(
+/// The conversation and the act of a clarification that names one. Reads as the agent that asked.
+pub(crate) async fn named_act(
     tx: &Transaction<'_>,
-    conversation: Uuid,
-    version: &str,
-) -> Result<Option<Value>, StoreError> {
-    Ok(tx
-        .query_opt(ACT, &[&conversation, &version])
-        .await?
-        .map(|r| r.get(0)))
+    key: Option<&Key>,
+) -> Result<Option<(Uuid, Act)>, StoreError> {
+    let Some(Key::Question {
+        kind: Kind::Clarify,
+        conversation,
+        content_version,
+        secret: None,
+    }) = key
+    else {
+        return Ok(None);
+    };
+    let row = tx.query_opt(ACT, &[conversation, content_version]).await?;
+    let act = row.and_then(|r| serde_json::from_value(r.get(0)).ok());
+    Ok(act.map(|act| (*conversation, act)))
 }
 
 /// Closes open to-dos from an interrupted turn so later answers cannot fire or grant.

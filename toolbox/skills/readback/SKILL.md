@@ -1,6 +1,7 @@
 ---
 name: readback
 description: "Verify the model's understanding of a user's instruction before spending non-trivial work. Use when a request is long, bundled, high-stakes, hard to undo, or has ambiguous scope or referents such as this, that, it, the other one, whatever is cleaner, or whichever order makes sense. Also use when the person asks you to say in your own words what their goals are and what problem they are trying to solve, or when a skill's step calls for that restatement, such as interrogate's intent step. Restate internally, cross-check against available context, proceed silently when resolved, say the restatement aloud when it is asked for, and surface only a genuine surviving fork."
+session-note: "Confirm a long or risky request before the work. (요청 이해 확인, 다시 말해 보기)"
 ---
 
 Restate an instruction in your own words and check it against context before work starts on it.

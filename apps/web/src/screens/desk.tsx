@@ -73,7 +73,7 @@ function Upload({ repo }: { repo: string }) {
   const send = async (file: File) => {
     setBusy(true); setError("");
     // macOS hands over a Korean name in separate letters, which would pass for another name.
-    const result = await api.save({ repo, path: file.name.normalize("NFC") }, file, { kind: "create" });
+    const result = await store.write(() => api.save({ repo, path: file.name.normalize("NFC") }, file, { kind: "create" }), { refresh: false });
     if (!result.ok) setError(result.status === 412 || result.status === 409 ? DESK_WORD.exists : result.status === 401 || result.status === 403 ? FILE_VERSION_WORD.denied : W.saveFailed);
     if (result.ok || result.status === 0) await store.invalidate([["desk"]]);
     setBusy(false);
@@ -288,7 +288,7 @@ function File({ repo, node, depth }: { repo: string; node: Extract<DeskNode, { k
   const { selected } = useApp(), to = href({ name: "file", repo, path: node.path });
   const { changed_at, changed_by, size } = node.entry;
   const { pins, toggle, wide, tree } = useContext(List), key = folderKey(repo, node.path), pinned = pins.includes(key);
-  const link = { href: to, style: { "--depth": depth }, "aria-label": node.name, "aria-current": selected === to ? "page" as const : undefined, onClick: (e: MouseEvent) => linkClick(e, "desk") };
+  const link = { href: to, style: { "--depth": depth }, "aria-label": node.name, "aria-current": selected?.split("?")[0] === to ? "page" as const : undefined, onClick: (e: MouseEvent) => linkClick(e, "desk") };
   if (tree) return <li><a {...link} class="desk-row"><span class="desk-name"><FileTextIcon /><span>{node.name}</span></span></a></li>;
   return <li class="desk-file-row"><button type="button" class="desk-pin" aria-label={`${node.name} ${W.pinned}`} aria-pressed={pinned} onClick={() => toggle(key)}>{wide ? <StarIcon /> : pinned ? "★" : "☆"}</button><a {...link} class="desk-row desk-entry">
     <span class="desk-name">{wide ? <FileTextIcon /> : <FileIcon />}<span>{node.name}</span></span>

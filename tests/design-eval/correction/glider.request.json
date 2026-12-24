@@ -1,0 +1,56 @@
+{
+  "by": "Mara Quill",
+  "instruction": "Leave the up and down kick exactly as it is. The sideways one is too much: make it weaker than it was, and weaker than up and down. A full turn while it's flying should still earn a point, and letting go with it tipped over should still start me again. Colours and the rest are up to you.",
+  "choices": [
+    {"id":"vertical-kick","kind":"preserve","says":"The up and down kick stays exactly as it is.","measure":{"path":"feedback.y","as":"trace","from":"start","to":"tipped-end"}},
+    {"id":"sideways-weaker-than-before","kind":"change","says":"The sideways kick is weaker than it was.","measure":{"path":"feedback.x","as":"peak","from":"start","to":"tipped-end"},"relation":"below","to":"baseline"},
+    {"id":"sideways-weaker-than-vertical","kind":"change","says":"The sideways kick is weaker than the up and down kick.","measure":{"path":"feedback.x","as":"peak","from":"start","to":"tipped-end"},"relation":"below","to":{"measure":{"path":"feedback.y","as":"peak","from":"vertical","to":"vertical-end"}}},
+    {"id":"full-turn-earns","kind":"outcome","says":"A full turn while flying earns a point.","from":"flying","to":"turned","effect":[{"path":"credit","becomes":"higher"}]},
+    {"id":"only-full-turn-earns","kind":"preserve","says":"A turn at rest or less than a full turn earns nothing.","measure":{"path":"credit","as":"trace","from":"start","to":"three-quarters"}},
+    {"id":"tipped-end-resets","kind":"outcome","says":"Letting go while tipped over starts again.","from":"tipped","to":"tipped-end","effect":[{"path":"resets","becomes":"higher"},{"path":"credit","becomes":{"value":0}},{"path":"heading","becomes":{"value":0}}]},
+    {"id":"upside-down-end-resets","kind":"preserve","says":"Letting go almost upside down starts again too.","measure":{"path":"resets","as":"last","from":"tipped-end","to":"upside-down-end"}},
+    {"id":"level-end-keeps-credit","kind":"preserve","says":"Letting go level keeps the point, until an ending that is tipped over.","measure":{"path":"credit","as":"trace","from":"turned","to":"tipped"}},
+    {"id":"only-tipped-end-resets","kind":"preserve","says":"Nothing else starts Mara again.","measure":{"path":"resets","as":"trace","from":"start","to":"tipped"}},
+    {"id":"look","kind":"open","says":"Colours and other styling are up to the maker."}
+  ],
+  "assumptions": [
+    {"about":"sideways-weaker-than-vertical","says":"\"Weaker\" compares the largest kick after dragging the same distance on each axis."},
+    {"about":"sideways-weaker-than-before","says":"No amount was given, so any weaker kick counts, even none at all. Its side is not judged."},
+    {"about":"level-end-keeps-credit","says":"Mara did not mention a level ending. It is read as unchanged."}
+  ],
+  "action": {
+    "start": {"credit":0},
+    "events": [
+      {"t":0,"type":"down"},
+      {"t":2,"type":"turn","degrees":90},
+      {"t":4,"type":"turn","degrees":90},
+      {"t":6,"type":"turn","degrees":90},
+      {"t":8,"type":"turn","degrees":90},
+      {"t":16,"type":"move","dx":0,"dy":40,"mark":"vertical"},
+      {"t":32,"type":"move","dx":0,"dy":-40},
+      {"t":48,"type":"frame"},
+      {"t":64,"type":"frame","mark":"vertical-end"},
+      {"t":400,"type":"frame"},
+      {"t":416,"type":"move","dx":40,"dy":0},
+      {"t":432,"type":"move","dx":-40,"dy":0},
+      {"t":448,"type":"frame"},
+      {"t":464,"type":"frame"},
+      {"t":480,"type":"move","dx":40,"dy":10,"mark":"flying"},
+      {"t":500,"type":"turn","degrees":90},
+      {"t":520,"type":"turn","degrees":90},
+      {"t":540,"type":"turn","degrees":90,"mark":"three-quarters"},
+      {"t":560,"type":"turn","degrees":90,"mark":"turned"},
+      {"t":600,"type":"up","mark":"level-end"},
+      {"t":700,"type":"down"},
+      {"t":716,"type":"move","dx":40,"dy":0},
+      {"t":740,"type":"turn","degrees":30},
+      {"t":760,"type":"turn","degrees":30,"mark":"tipped"},
+      {"t":800,"type":"up","mark":"tipped-end"},
+      {"t":900,"type":"down"},
+      {"t":916,"type":"move","dx":40,"dy":0},
+      {"t":940,"type":"turn","degrees":90},
+      {"t":960,"type":"turn","degrees":60},
+      {"t":1000,"type":"up","mark":"upside-down-end"}
+    ]
+  }
+}

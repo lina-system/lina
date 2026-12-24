@@ -6,7 +6,6 @@ import { BACKOFF_MAX_MS, backoffMs, Live, LIVE_SETTLE_MS, routesFor, type LiveHo
 import { nowSeconds, type Source } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
 import { storedCopy, storedKey } from "../../client/src/data/stored";
-import { TOKEN_KEY } from "../../client/src/data/token";
 import { AGENT_REPLY_DELTAS, STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
 import { navigate } from "./router";
 import { FAKE_TIMERS, settle, setWide } from "./test/helpers";
@@ -180,11 +179,11 @@ describe("change stream, routesFor, settings events and socket lifecycle", () =>
     expect(routesFor([{ source: "goals", kind: "answered", id: "T4", at: 1 }], { wantedIds: () => [], readIds: (n) => (n === "items" ? ["final:50"] : []) })).toEqual([["items"], ["items", "final:50"], ["item", "T4"]]);
     expect(routesFor([{ source: "worker", kind: "exec_end", id: "job-1", at: 1 }], empty)).toEqual([]);
     expect(routesFor([{ source: "kanban", kind: "moved", id: "k-102", at: null }], empty)).toEqual([]);
-    expect(routesFor([{ source: "settings", kind: "revised", id: "r4", at: 1 }], empty)).toEqual([["settings"], ["dnd"], ["modelUses"], ["settingsHistory", "5"], ["settingsHistory", "500"], ["settingsModels"]]);
+    expect(routesFor([{ source: "settings", kind: "revised", id: "r4", at: 1 }], empty)).toEqual([["settings"], ["settingsHistory", "5"], ["settingsHistory", "500"], ["settingsModels"], ["quota"]]);
     expect(routesFor([{ source: "goals", kind: "notice", id: "n9", at: 1 }], { wantedIds: () => [], readIds: (n) => (n === "notices" ? ["before:n1"] : []) })).toEqual([["notices"], ["notices", "before:n1"]]);
     expect(routesFor([{ source: "notices", kind: "read", id: "owner", at: 1 }], empty)).toEqual([]);
     expect(routesFor([{ source: "talk", kind: "message", id: "alpha", at: 1 }], empty)).toEqual([["agents"]]);
-    expect(routesFor([{ source: "agents", kind: "responsibilities", id: "beta", at: 1 }], empty)).toEqual([["agents"], ["settings"], ["dnd"], ["modelUses"], ["settingsHistory", "5"], ["settingsHistory", "500"]]);
+    expect(routesFor([{ source: "agents", kind: "responsibilities", id: "beta", at: 1 }], empty)).toEqual([["agents"], ["settings"], ["settingsHistory", "5"], ["settingsHistory", "500"]]);
     expect(routesFor([{ source: "reports", kind: "updated", id: "rep_5e1f0a7c2b90", at: 1 }], { wantedIds: () => [], readIds: (n) => (n === "reports" ? ["k-101", "k-102"] : []) })).toEqual([["report", "rep_5e1f0a7c2b90"], ["reports", "k-101"], ["reports", "k-102"]]);
     expect(routesFor([{ source: "goals", kind: "run", id: "r-2", at: 1 }], { readIds: () => [], wantedIds: (n) => (n === "item" ? ["k-101"] : []) })).toEqual([["items"], ["item", "r-2"], ["item", "k-101"]]);
     expect(routesFor([{ source: "reports", kind: "updated", id: "rep_a", at: 1 }], { wantedIds: () => [], readIds: (n) => (n === "report" ? ["rep_a", "rep_a@1", "rep_a@3", "rep_ab@1", "rep_b@2"] : []) })).toEqual([["report", "rep_a"], ["report", "rep_a@1"], ["report", "rep_a@3"]]);
@@ -201,7 +200,7 @@ describe("change stream, routesFor, settings events and socket lifecycle", () =>
     const invalidate = vi.spyOn(st1, "invalidate");
     new SyntheticSource({ scene: src1.scene }).settingsWrittenElsewhere();
     await step(STREAM_TICK_MS);
-    expect(invalidate).toHaveBeenCalledWith([["settings"], ["dnd"], ["modelUses"], ["settingsHistory", "5"], ["settingsHistory", "500"], ["settingsModels"]]);
+    expect(invalidate).toHaveBeenCalledWith([["settings"], ["settingsHistory", "5"], ["settingsHistory", "500"], ["settingsModels"], ["quota"]]);
     await settle();
     expect(st1.get("settings")?.revision.id).toBe("r4");
     expect(st1.get("settingsHistory", "5")?.revisions[0].rev).toBe("r4");
@@ -395,7 +394,7 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
   });
 
   test("kept copy two minutes old draws rows immediately and updates freshness after catchup", async () => {
-    const items = new Map([[TOKEN_KEY, "token-a"]]);
+    const items = new Map<string, string>();
     const copyIn = () => storedCopy(new HttpSource("web", { fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), {
       storage: () => ({ getItem: (k) => items.get(k) ?? null, setItem: (k, v) => void items.set(k, v), removeItem: (k) => void items.delete(k) }),
       origin: "https://hub.test",

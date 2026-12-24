@@ -1,9 +1,11 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Address, Lookup, Version, VersionSource } from "../../../client/src/data/desk-versions";
 import type { DeskFile, ReadResult, Source, WriteResult } from "../../../client/src/data/source";
+import type { Store } from "../../../client/src/data/store";
 import { DESK_WORD, previewOf, sizeLabel } from "../../../client/src/model/desk";
 import { dateClock } from "../../../client/src/time";
+import { href, linkClick, plainClick } from "../router";
 import { useApp, useMedia } from "../ui/parts";
 import { FILE_VERSION_WORD as V, FILE_WORDS, REPORT_WORD, SEP, W } from "../../../client/src/words";
 import { CheckIcon } from "../ui/icons";
@@ -13,13 +15,38 @@ import { fetchContent, useAddress } from "./desk-media";
 import "./desk-versions.css";
 
 /** A file in a window's own pane: its bar holds the actions, and its history follows the preview. */
-type Frame = { bar: (actions: ComponentChildren) => ComponentChildren; body: (children: ComponentChildren) => ComponentChildren; preview: ComponentChildren };
+export type Frame = { bar: (actions: ComponentChildren) => ComponentChildren; body: (children: ComponentChildren) => ComponentChildren; preview: ComponentChildren };
 /** `download` draws the control that gives the file as it is now, under the label it is handed. */
 type FileProps = Address & { file: DeskFile | null; lookup?: Lookup; onChanged: (notice?: string) => void; download?: (label: ComponentChildren) => ComponentChildren; frame?: Frame };
 type Loaded = Extract<DeskFile, { ok: true }>;
 type Draft = { kind: "text"; value: string; original: string } | { kind: "upload"; value: File };
 type Conflict = { kind: "unread" } | { kind: "latest"; etag: string; content: string | Blob };
 type Panel = { kind: "closed" } | { kind: "compare"; etag: string; commit: string } | { kind: "editing"; etag: string; draft: Draft; conflict?: Conflict };
+
+/** What was left open on each file, an unsaved edit or a compare, for as long as this sign-in lasts. */
+const LEFT = new WeakMap<Source, Map<string, Panel>>();
+function leftOpen(source: Source) {
+  const left = LEFT.get(source) ?? new Map<string, Panel>();
+  LEFT.set(source, left);
+  return left;
+}
+/** An answer still under way keeps the old map, so it cannot bring an edit back for the next person. */
+export const clearFileEdits = (source: Source) => { LEFT.delete(source); };
+/** A save or a restore under way, by what was open when it was sent, so that a panel opened again meanwhile waits for the same answer. */
+const SENT = new WeakMap<Panel, Promise<WriteResult<unknown>>>();
+/** Who asks for the current file wants to see it, not a compare left open on it. An edit stays, and so does a compare whose restore has no answer yet. */
+export function dropCompare(source: Source, repo: string, path: string) {
+  const left = leftOpen(source), key = JSON.stringify([repo, path]), was = left.get(key);
+  if (was?.kind === "compare" && !SENT.has(was)) left.delete(key);
+}
+export function openCurrent(event: MouseEvent, source: Source, repo: string, path: string) {
+  if (plainClick(event)) dropCompare(source, repo, path);
+  linkClick(event);
+}
+/** A text field knows only LF, so line ends alone are no change. */
+const lines = (text: string) => text.replace(/\r\n?/g, "\n");
+const isChanged = ({ draft }: Extract<Panel, { kind: "editing" }>) => draft.kind === "upload" || lines(draft.original) !== lines(draft.value);
+export const hasUnsavedEdit = (source: Source) => [...(LEFT.get(source)?.values() ?? [])].some((panel) => panel.kind === "editing" && isChanged(panel));
 
 /** A file is a draft while any result saved to it is one, and final once every one is. */
 export function fileState(lookup: Lookup | undefined, repo: string, path: string): "draft" | "final" | null {
@@ -44,12 +71,12 @@ function LatestFile({ blob, name }: { blob: Blob; name: string }) {
 export function DeskVersions(props: FileProps) {
   const { store } = useApp();
   const { file, repo, path, download, frame } = props, api = store.source.deskVersions;
-  if (api && file?.ok && file.etag) return <VersionPanel key={JSON.stringify([repo, path])} {...props} file={file} etag={file.etag} api={api} source={store.source} />;
+  if (api && file?.ok && file.etag) return <VersionPanel key={JSON.stringify([repo, path])} {...props} file={file} etag={file.etag} api={api} store={store} />;
   const actions = download ? <div class="file-actions">{download(<>{frame && <DownloadIcon />}{FILE_WORDS.download}</>)}</div> : null;
   return frame ? <>{frame.bar(actions)}{frame.body(frame.preview)}</> : actions;
 }
 
-type ReadFailure = "failed" | "offline" | "denied";
+export type ReadFailure = "failed" | "offline" | "denied";
 export const failureOf = (result: ReadResult<unknown>): ReadFailure => result.kind !== "failed" ? "failed" : result.denied ? "denied" : result.offline ? "offline" : "failed";
 /**
  * A line for what could not be read; reading again helps unless the access was refused. The button stays while it reads,
@@ -75,9 +102,6 @@ export function FailedLine({ failure, what, busy, retry }: { failure: ReadFailur
   return <p class="version-line" role="status" ref={line} tabIndex={-1}>{busy ? W.loading : failure === "offline" ? W.offline : W.readFailed(what)} {failure !== "denied" && <button type="button" class="text-button" aria-disabled={busy} onClick={() => { if (!busy) retry(); }}>{W.retry}</button>}</p>;
 }
 
-/** The first line of a version's message. The core ends a run's title with the run's id, which says nothing to a reader. */
-const changeLine = (message: string) => message.split("\n")[0].replace(/ \(run [\da-f-]{36}\)$/, "");
-
 /** The longest history whose steps are each compared for their line counts: one request a step. */
 const COUNTED = 10;
 
@@ -86,7 +110,7 @@ const countRows = (diff: string) => {
   return [of("+"), of("-")] as const;
 };
 
-type VersionProps = FileProps & { file: Loaded; etag: string; api: VersionSource; source: Source };
+type VersionProps = FileProps & { file: Loaded; etag: string; api: VersionSource; store: Store };
 
 function versionName(path: string, number: number) {
   const name = path.slice(path.lastIndexOf("/") + 1), dot = name.lastIndexOf(".");
@@ -94,9 +118,42 @@ function versionName(path: string, number: number) {
   return `${name.slice(0, at)}-${REPORT_WORD.version(number)}${name.slice(at)}`;
 }
 
-export function VersionPanel({ repo, path, file, etag, api, source, lookup, onChanged, download: current, frame }: VersionProps) {
-  const [panel, setPanel] = useState<Panel>({ kind: "closed" }), [versions, setVersions] = useState<readonly Version[] | ReadFailure | null>(null), [reads, setReads] = useState(0), [again, setAgain] = useState(false);
-  const [busy, setBusy] = useState(false), [error, setError] = useState(""), row = useRef<HTMLDivElement>(null);
+/** What a person or an agent wrote about a version; the core's own words for a save or a restore, and the run id it ends a run's title with, say nothing new. */
+export function ownMessage({ message }: Version, path: string) {
+  const line = message.split("\n")[0].replace(/ \(run [\da-f-]{36}\)$/, "");
+  return line === `Save ${path}` || line.startsWith(`Restore ${path} to `) ? "" : line;
+}
+
+/** Every version as a button, the oldest first. A long history scrolls sideways and opens on its newest end. */
+export function VersionRow({ versions, shown, disabled, pick }: { versions: readonly Version[]; shown?: Version; disabled?: boolean; pick: (version: Version) => void }) {
+  const row = useRef<HTMLDivElement>(null), count = versions.length;
+  useLayoutEffect(() => { if (row.current) row.current.scrollLeft = row.current.scrollWidth; }, [count]);
+  return <div class="version-row" role="group" aria-label={REPORT_WORD.history} ref={row}>
+    {[...versions].reverse().flatMap((v, index) => [
+      index ? <span key={`to-${v.commit}`} class="version-step" aria-hidden="true">→</span> : null,
+      <button key={v.commit} type="button" disabled={disabled} aria-pressed={v === shown} onClick={() => pick(v)}>
+        {v === versions[0] ? REPORT_WORD.currentVersion(count) : REPORT_WORD.version(index + 1)}
+      </button>,
+    ])}
+  </div>;
+}
+
+export const VersionLine = ({ version, number }: { version: Version; number: number }) =>
+  <p class="version-line" data-testid="version-line">{REPORT_WORD.version(number)}{SEP}{version.author.kind === "person" ? V.person : W.agents}{SEP}{version.author.name}{SEP}<time dateTime={new Date(version.at * 1000).toISOString()}>{dateClock(version.at)}</time></p>;
+
+export function VersionPanel({ repo, path, file, etag, api, store, lookup, onChanged, download: current, frame }: VersionProps) {
+  const [left] = useState(() => leftOpen(store.source)), key = JSON.stringify([repo, path]);
+  const [panel, drawPanel] = useState<Panel>(() => {
+    const was = left.get(key);
+    return !was || (was.kind === "editing" && was.etag !== etag && !isChanged(was)) ? { kind: "closed" } : was;
+  });
+  function setPanel(next: Panel) {
+    if (next.kind === "closed") left.delete(key);
+    else left.set(key, next);
+    drawPanel(next);
+  }
+  const [versions, setVersions] = useState<readonly Version[] | ReadFailure | null>(null), [reads, setReads] = useState(0), [again, setAgain] = useState(false);
+  const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [changes, setChanges] = useState<ReadonlyMap<string, readonly [number, number]>>(new Map());
   const address = { repo, path }, preview = previewOf(path), text = preview === "text" || preview === "markdown";
   const draft = fileState(lookup, repo, path) === "draft";
@@ -116,33 +173,46 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
     })).then((steps) => { if (live) setChanges(new Map(steps.flat())); });
     return () => { live = false; };
   }, [api, repo, path, versions, counted]);
-  // A long history scrolls sideways and opens on its newest end.
-  useLayoutEffect(() => { if (row.current) row.current.scrollLeft = row.current.scrollWidth; }, [count]);
+  const here = useRef(true);
+  useEffect(() => () => { here.current = false; }, []);
   function show(next: Panel) { setPanel(next); setError(""); }
   async function edit() {
     setBusy(true);
     const value = await readContent(file, true);
+    if (!here.current) return;
     setBusy(false);
     if (typeof value !== "string") setError(W.readFailed());
     else show({ kind: "editing", etag, draft: { kind: "text", value, original: value } });
   }
-  async function compare(editing: Extract<Panel, { kind: "editing" }>) {
+  async function compare(editing: Extract<Panel, { kind: "editing" }>, read?: Loaded) {
     setBusy(true);
-    const latest = await source.deskFile(repo, path);
+    const latest = read ?? await store.source.deskFile(repo, path);
     const content = latest.ok ? await readContent(latest, text) : null;
     setBusy(false);
+    const now = left.get(key);
+    // The panel that was left, or this one, has already put a newer state here.
+    if (now !== editing) { if (now) drawPanel(now); return; }
     if (latest.ok && latest.etag && content !== null) show({ ...editing, conflict: { kind: "latest", etag: latest.etag, content } });
     else show({ ...editing, conflict: { kind: "unread" } });
   }
   async function write(request: () => Promise<WriteResult<unknown>>, stale: string = V.reopen) {
+    const sent = left.get(key), answer = store.write(request, { refresh: false });
+    if (sent) SENT.set(sent, answer);
+    return answered(answer, sent, stale);
+  }
+  async function answered(answer: Promise<WriteResult<unknown>>, sent: Panel | undefined, stale: string = V.reopen) {
     setBusy(true);
     setError("");
-    const result = await request();
+    const result = await answer;
+    if (sent) SENT.delete(sent);
     if (result.ok) {
-      show({ kind: "closed" });
+      if (left.get(key) === sent) left.delete(key);
+      if (!left.has(key)) show({ kind: "closed" });
       onChanged();
-    } else if (result.status === 412 || result.status === 409) {
+    } else if (!here.current) return;
+    else if (result.status === 412 || result.status === 409) {
       if (panel.kind === "editing") return compare(panel);
+      show({ kind: "closed" });
       onChanged(stale);
     } else setError(result.status === 401 || result.status === 403 ? V.denied : W.saveFailed);
     setBusy(false);
@@ -160,13 +230,20 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
     } else setError(W.readFailed());
     setBusy(false);
   }
+  // The file moved on while the edit was away: both texts show before anything can be saved. Before the paint, so that no answer slips past.
+  useLayoutEffect(() => {
+    const answer = SENT.get(panel);
+    if (answer) void answered(answer, panel);
+    else if (panel.kind === "editing" && (panel.conflict?.kind === "latest" ? panel.conflict.etag : panel.etag) !== etag) void compare(panel, file);
+  }, []);
   const close = () => show({ kind: "closed" });
   // The API lists the newest first; a version's number counts from the oldest.
-  const at = panel.kind === "compare" ? Math.max(listed.findIndex((v) => v.commit === panel.commit), 0) : 0, shown = listed[at], number = count - at;
+  const chosen = panel.kind === "compare" ? listed.findIndex((v) => v.commit === panel.commit) : -1, compared = panel.kind === "compare" && chosen >= 0 ? panel : null;
+  const at = Math.max(chosen, 0), shown = listed[at], number = count - at;
   const name = path.slice(path.lastIndexOf("/") + 1), editing = panel.kind === "editing", restore = (commit: string, tag: string) => write(() => api.restore({ repo, path, commit }, tag), V.restoreFailed);
-  const actions = !editing && <div class="file-actions" data-compare={panel.kind === "compare" || undefined}>
-    {panel.kind === "compare" ? <>
-      <button type="button" class="is-main" disabled={busy} onClick={() => restore(panel.commit, panel.etag)}>{frame && <RestoreIcon />}{V.restoreVersion(number)}</button>
+  const actions = !editing && <div class="file-actions" data-compare={compared ? true : undefined}>
+    {compared ? <>
+      <button type="button" class="is-main" disabled={busy} onClick={() => restore(compared.commit, compared.etag)}>{frame && <RestoreIcon />}{V.restoreVersion(number)}</button>
       <button type="button" disabled={busy} onClick={close}>{V.closeCompare}</button>
     </> : <>
       {text ? <button type="button" class="is-main" disabled={busy} onClick={edit}>{frame && <PencilIcon />}{W.edit}</button> : (
@@ -178,25 +255,18 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
       {draft && <button type="button" disabled={busy} onClick={() => write(() => api.accept(address))}>{V.accept}</button>}
     </>}
     {current?.(<>{frame && <DownloadIcon />}{count ? V.downloadOf(count) : FILE_WORDS.download}</>)}
-    {panel.kind === "compare" && <button type="button" disabled={busy} onClick={() => download(panel.commit, number)}>{frame && <DownloadIcon />}{V.downloadOf(number)}</button>}
+    {compared && <button type="button" disabled={busy} onClick={() => download(compared.commit, number)}>{frame && <DownloadIcon />}{V.downloadOf(number)}</button>}
   </div>;
-  const barred = frame && panel.kind === "closed";
+  const barred = frame && !compared && !editing;
   const section = (
     <section class="desk-versions" aria-label={V.label} aria-busy={busy}>
       <div class="version-head">
-        <div class="version-row" role="group" aria-label={REPORT_WORD.history} ref={row}>
-          {[...listed].reverse().flatMap((v, index) => [
-            index ? <span key={`to-${v.commit}`} class="version-step" aria-hidden="true">→</span> : null,
-            <button key={v.commit} type="button" disabled={busy || editing} aria-pressed={v === shown} onClick={() => v === listed[0] ? close() : show({ kind: "compare", etag, commit: v.commit })}>
-              {v === listed[0] ? REPORT_WORD.currentVersion(count) : REPORT_WORD.version(index + 1)}
-            </button>,
-          ])}
-        </div>
+        <VersionRow versions={listed} shown={shown} disabled={busy || editing} pick={(v) => v === listed[0] ? close() : show({ kind: "compare", etag, commit: v.commit })} />
         {frame && editing && <span class="version-editing">{DESK_WORD.editing}</span>}
-        {shown ? <p class="version-line" data-testid="version-line">{REPORT_WORD.version(number)}{SEP}{shown.author.kind === "person" ? V.person : W.agents}{SEP}{shown.author.name}{SEP}<time dateTime={new Date(shown.at * 1000).toISOString()}>{dateClock(shown.at)}</time></p>
+        {shown ? <><VersionLine version={shown} number={number} />{compared && <a class="version-open" href={href({ name: "file", repo, path, commit: compared.commit })} onClick={linkClick}>{V.openVersion(number)}</a>}</>
           : typeof versions === "string" ? <FailedLine failure={versions} what={REPORT_WORD.history} busy={again} retry={() => { setAgain(true); setReads(reads + 1); }} /> : null}
       </div>
-      {panel.kind === "compare" && text && <Diff key={`${panel.commit} ${listed[0].commit}`} api={api} file={address} from={panel.commit} to={listed[0].commit} label={`${REPORT_WORD.version(number)} → ${REPORT_WORD.version(count)}`} head={frame && name} />}
+      {compared && text && <Diff key={`${compared.commit} ${listed[0].commit}`} api={api} file={address} from={compared.commit} to={listed[0].commit} label={`${REPORT_WORD.version(number)} → ${REPORT_WORD.version(count)}`} head={frame && name} />}
       {editing && <Editor name={name} panel={panel} busy={busy} focused={Boolean(frame)} setPanel={setPanel} cancel={close} retry={() => compare(panel)} save={(content, tag) => write(() => api.save(address, content, { kind: "edit", etag: tag }))} />}
       {!barred && actions}
       {error && <p role="alert">{error}</p>}
@@ -209,8 +279,8 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
     {count > 0 && <section class="version-history">
       <h2 class="desk-body-head">{DESK_WORD.history}<span class="desk-count">{count}</span></h2>
       <ol>{listed.map((v, index) => {
-        const n = count - index, message = changeLine(v.message), step = changes.get(v.commit);
-        const title = [!message.endsWith(path) && !message.startsWith(`Restore ${path} to `) && message, index > 0 && v === shown && DESK_WORD.comparing].filter(Boolean).join(SEP);
+        const n = count - index, message = ownMessage(v, path), step = changes.get(v.commit);
+        const title = [message, index > 0 && v === shown && DESK_WORD.comparing].filter(Boolean).join(SEP);
         return <li key={v.commit} data-current={index ? undefined : ""}>
           <b>{REPORT_WORD.version(n)}</b>
           <div>{title && <strong>{title}</strong>}<span><Author by={v.author} />{SEP}<time dateTime={new Date(v.at * 1000).toISOString()}>{dateClock(v.at)}</time></span></div>
@@ -223,16 +293,20 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
   </>)}</>;
 }
 
+/** The draft as a save writes it, in the line ends the file came with. */
+const textBlob = ({ original, value }: Extract<Draft, { kind: "text" }>) => new Blob([original.includes("\r\n") ? value.replace(/\r?\n/g, "\r\n") : value]);
+
 function Editor({ name, panel, busy, focused, setPanel, cancel, retry, save }: {
   name: string; panel: Extract<Panel, { kind: "editing" }>; busy: boolean; focused: boolean; setPanel: (next: Panel) => void;
   cancel: () => void; retry: () => void; save: (content: Blob, tag: string) => void;
 }) {
-  const { draft, conflict } = panel, field = useRef<HTMLTextAreaElement>(null);
+  const { draft, conflict } = panel, field = useRef<HTMLTextAreaElement>(null), id = useId();
+  const rows = draft.kind === "text" ? lines(draft.value).split("\n") : [];
   // The bar's Edit button leaves with the bar's actions, so the field takes the focus from it.
   useLayoutEffect(() => { if (focused) field.current?.focus({ preventScroll: true }); }, []);
-  const unchanged = draft.kind === "text" && draft.original === draft.value;
+  const unchanged = !isChanged(panel);
   const submit = () => {
-    const value = draft.kind === "upload" ? draft.value : new Blob([draft.original.includes("\r\n") ? draft.value.replace(/\r?\n/g, "\r\n") : draft.value]);
+    const value = draft.kind === "upload" ? draft.value : textBlob(draft);
     save(value, conflict?.kind === "latest" ? conflict.etag : panel.etag);
   };
   return <div class="version-editor">
@@ -242,7 +316,12 @@ function Editor({ name, panel, busy, focused, setPanel, cancel, retry, save }: {
         : typeof conflict.content === "string" ? <><p>{V.current}</p><pre class="desk-text">{conflict.content}</pre></>
         : <LatestFile name={name} blob={conflict.content} />}
     </div>}
-    {draft.kind === "text" ? <label>{V.mine}<textarea ref={field} disabled={busy} rows={10} value={draft.value} onInput={(event) => setPanel({ ...panel, draft: { ...draft, value: event.currentTarget.value } })} /></label> : <p>{draft.value.name}{SEP}{sizeLabel(draft.value.size)}</p>}
+    {draft.kind === "text" ? <div class="version-draft">
+      <label for={id}>{conflict ? V.mine : V.edit}</label><span data-testid="draft-size">{V.draftSize(rows.length, sizeLabel(textBlob(draft).size))}</span>
+      {/* The same text under the field gives each line its number, also where a line wraps, and the box its height. */}
+      <div class="version-field"><ol aria-hidden="true">{rows.map((line, index) => <li key={index}>{line}</li>)}</ol>
+        <textarea id={id} ref={field} disabled={busy} spellcheck={false} value={draft.value} data-saved={lines(draft.original)} onInput={(event) => setPanel({ ...panel, draft: { ...draft, value: event.currentTarget.value } })} /></div>
+    </div> : <p data-unsaved>{draft.value.name}{SEP}{sizeLabel(draft.value.size)}</p>}
     <div class="file-actions">
       <button type="button" class="is-main" disabled={busy || unchanged || conflict?.kind === "unread"} onClick={submit}>{focused && <CheckIcon />}{conflict ? V.saveOver : W.save}</button>
       <button type="button" disabled={busy} onClick={cancel}>{W.cancel}</button>
@@ -287,7 +366,7 @@ const Counts = ({ added, removed }: { added: number; removed: number }) => <span
 </span>;
 
 /** `head` is the file's name in a window's own pane, which sets the two texts side by side where it is wide enough. */
-function Diff({ api, file, from, to, label, head }: { api: VersionSource; file: Address; from: string; to: string; label: string; head?: string }) {
+export function Diff({ api, file, from, to, label, head }: { api: VersionSource; file: Address; from: string; to: string; label: string; head?: string }) {
   const [diff, setDiff] = useState<string | null>(null), [failure, setFailure] = useState<ReadFailure | null>(null), [reads, setReads] = useState(0), [again, setAgain] = useState(false), roomy = useMedia("(min-width: 1200px)");
   useEffect(() => {
     let current = true;

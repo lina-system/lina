@@ -5,7 +5,6 @@
 //! and `tool_search` prefix checks live in `agent-runtime/lina/test/prompt-contract.test.ts`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -50,13 +49,16 @@ const ALLOWED_APP_TOOLS: &[&str] = &[
     "clarify",
     "day_start",
     "expand",
+    "feed_propose",
     "forget",
     "goal_open",
     "goal_tell",
     "kind",
     "mcp_connection",
     "notebook",
+    "notifications_set",
     "open",
+    "recorded_failure",
     "remember",
     "report",
     "request_parts",
@@ -81,11 +83,13 @@ const ALLOWED_GOAL_TOOLS: &[&str] = &[
     "calculate",
     "check_review",
     "expand",
+    "feed_propose",
     "goal_set",
     "notebook",
     "notice",
     "open",
     "plan",
+    "recorded_failure",
     "report",
     "rule",
     "run_note",
@@ -218,7 +222,7 @@ const BUDGETS: &[(PartKind, usize)] = &[
     (PartKind::AgentIdentity, 1_000),
     (PartKind::OtherAgents, 4_000),
     (PartKind::Persona, 8_000),
-    // core/src/goals/session.md is ~8,754 chars
+    // core/src/goals/session.md is ~9,984 chars
     (PartKind::GoalInstructions, 10_000),
     (PartKind::FinalRecordPrompt, 500),
     (PartKind::SubagentBlock, 2_000),
@@ -253,12 +257,7 @@ struct Part {
 
 impl Part {
     fn from_text(kind: PartKind, placement: Placement, text: &str, omitted: usize) -> Self {
-        let mut hasher = Sha256::new();
-        hasher.update(text.as_bytes());
-        let mut sha256 = String::with_capacity(64);
-        for byte in hasher.finalize() {
-            let _ = write!(sha256, "{byte:02x}");
-        }
+        let sha256 = base16ct::lower::encode_string(&Sha256::digest(text.as_bytes()));
         Self {
             kind,
             placement,
@@ -695,7 +694,7 @@ impl StandIn {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
+    lina_core::http_client::builder()
         .no_proxy()
         .default_headers(support::client_headers("web"))
         .build()
@@ -774,6 +773,7 @@ fn facts() -> Facts {
         fast_link: true,
         hostname: String::new(),
         os_only: false,
+        beside_server: false,
     }
 }
 

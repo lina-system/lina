@@ -16,7 +16,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, SecondsFormat};
 use futures_util::{StreamExt, stream};
-use lina_core::large_files::{LARGEST, POINTER_LIMIT, transfer_address};
+use lina_core::large_files::{LARGEST, Threshold, transfer_address};
 use reqwest::StatusCode;
 use reqwest::header::CONTENT_LENGTH;
 use serde::{Deserialize, Serialize};
@@ -36,7 +36,6 @@ const RETRY: Duration = Duration::from_secs(1);
 const STALL: Duration = Duration::from_secs(60);
 /// Matches the one-hour expiry of the signed upload URL from the core.
 const UPLOAD_LIFE: Duration = Duration::from_secs(60 * 60);
-const INLINE_LIMIT: u64 = POINTER_LIMIT;
 const SPOOL_CHUNK: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -268,9 +267,9 @@ enum Body {
 }
 
 impl Body {
-    fn push(&mut self, chunk: &[u8]) -> Result<(), Error> {
+    fn push(&mut self, chunk: &[u8], threshold: Threshold) -> Result<(), Error> {
         match self {
-            Self::Inline(bytes) if (bytes.len() + chunk.len()) as u64 <= INLINE_LIMIT => {
+            Self::Inline(bytes) if (bytes.len() + chunk.len()) as u64 <= threshold.bytes() => {
                 bytes.extend_from_slice(chunk);
             }
             Self::Inline(bytes) => {
@@ -457,16 +456,15 @@ struct OutgoingDelivery {
     cursor: Option<CursorPos>,
 }
 
-/// Groups contiguous `dnd_summary` and `later_digest` rows by `(delivery_kind, delivery_tag)`
-/// into one title-summary message (`disable_notification: true` for passive summaries/digests)
-/// while keeping `single` rows individual.
+/// Groups contiguous `later_digest` rows by `delivery_tag` into one silent title list
+/// (`disable_notification: true`) while keeping `single` rows individual.
 fn build_outgoing_deliveries(rows: &[Value]) -> Vec<OutgoingDelivery> {
     let mut out = Vec::new();
     let mut idx = 0;
     while idx < rows.len() {
         let row = &rows[idx];
         let kind = row["delivery_kind"].as_str().unwrap_or("single");
-        if kind == "dnd_summary" || kind == "later_digest" {
+        if kind == "later_digest" {
             let group_tag = row["delivery_tag"]
                 .as_str()
                 .map(str::to_owned)
@@ -495,15 +493,11 @@ fn build_outgoing_deliveries(rows: &[Value]) -> Vec<OutgoingDelivery> {
                 }
                 let title = cur["title"].as_str().unwrap_or_default().trim();
                 if !title.is_empty() {
-                    if kind == "later_digest" {
-                        let agent = cur["agent"].as_str().unwrap_or_default().trim();
-                        if agent.is_empty() {
-                            lines.push(format!("- {title}"));
-                        } else {
-                            lines.push(format!("- {agent} - {title}"));
-                        }
-                    } else {
+                    let agent = cur["agent"].as_str().unwrap_or_default().trim();
+                    if agent.is_empty() {
                         lines.push(format!("- {title}"));
+                    } else {
+                        lines.push(format!("- {agent} - {title}"));
                     }
                 }
                 if let Some(sent_at) = cur["sent_at_rfc3339"].as_str() {
@@ -514,15 +508,10 @@ fn build_outgoing_deliveries(rows: &[Value]) -> Vec<OutgoingDelivery> {
                 }
                 idx += 1;
             }
-            let header = if kind == "dnd_summary" {
-                "While quiet"
-            } else {
-                "Waiting items"
-            };
             let text = if lines.is_empty() {
                 String::new()
             } else {
-                format!("{header}\n{}", lines.join("\n"))
+                format!("Waiting items\n{}", lines.join("\n"))
             };
             out.push(OutgoingDelivery {
                 text,
@@ -625,7 +614,22 @@ impl Client {
         }
     }
 
+    /// Read for each file, since the core can come back with another setting while the bridge runs.
+    async fn threshold(&self) -> Result<Threshold, Error> {
+        let resp = self
+            .core_get("large-files")
+            .send()
+            .await
+            .map_err(Error::http)?;
+        match resp.status() {
+            StatusCode::NOT_FOUND => Ok(Threshold::DEFAULT),
+            status if status.is_success() => resp.json().await.map_err(Error::http),
+            _ => Err(refusal(resp).await),
+        }
+    }
+
     async fn fetch(&self, file_id: &str) -> Result<Fetched, Error> {
+        let threshold = self.threshold().await?;
         let info = self
             .bot_api(
                 "getFile",
@@ -651,7 +655,7 @@ impl Client {
         }
         let (mut chunks, mut body) = (resp.bytes_stream(), Body::Inline(Vec::new()));
         while let Some(chunk) = within(STALL, "Telegram", chunks.next()).await? {
-            body.push(&chunk.map_err(Error::http)?)?;
+            body.push(&chunk.map_err(Error::http)?, threshold)?;
         }
         Ok(Fetched {
             path: path.to_owned(),
@@ -763,9 +767,34 @@ impl Client {
     }
 
     /// Reads only rows already released by the core's single outgoing dispatcher (`state = 'sent'`),
-    /// so Telegram obeys the same do-not-disturb and pacing state as every other channel.
+    /// so Telegram obeys the same notification switch and pacing as every other delivery.
     /// Tracks and persists `(sent_at_rfc3339, id)` at microsecond precision after each delivery.
+    /// Asks the core again before every message, because the person may have turned notifications off, or seen or
+    /// answered the item, while the one before it was on its way.
     async fn deliver_released(&self, cursor: &mut ReleasedCursor) -> Result<usize, Error> {
+        let mut delivered = 0;
+        while let Some(item) = self.next_released(cursor).await? {
+            if !item.text.is_empty() {
+                for part in split(&item.text) {
+                    let mut msg = json!({"chat_id": self.config.owner, "text": part});
+                    if item.silent {
+                        msg["disable_notification"] = json!(true);
+                    }
+                    self.bot_api("sendMessage", msg, Duration::from_secs(30))
+                        .await?;
+                }
+                delivered += 1;
+            }
+            let Some(pos) = item.cursor else { break };
+            cursor.advance(pos.after, pos.after_id)?;
+        }
+        Ok(delivered)
+    }
+
+    async fn next_released(
+        &self,
+        cursor: &ReleasedCursor,
+    ) -> Result<Option<OutgoingDelivery>, Error> {
         let mut req = self.core_get("outgoing/released").query(&[
             ("agent", self.config.agent.as_str()),
             ("after", cursor.pos.after.as_str()),
@@ -778,27 +807,9 @@ impl Client {
             return Err(refusal(resp).await);
         }
         let payload: Value = resp.json().await.map_err(Error::http)?;
-        let Some(rows) = payload["released"].as_array() else {
-            return Ok(0);
-        };
-        let mut delivered = 0;
-        for item in build_outgoing_deliveries(rows) {
-            if !item.text.is_empty() {
-                for part in split(&item.text) {
-                    let mut msg = json!({"chat_id": self.config.owner, "text": part});
-                    if item.silent {
-                        msg["disable_notification"] = json!(true);
-                    }
-                    self.bot_api("sendMessage", msg, Duration::from_secs(30))
-                        .await?;
-                }
-                delivered += 1;
-            }
-            if let Some(pos) = item.cursor {
-                cursor.advance(pos.after, pos.after_id)?;
-            }
-        }
-        Ok(delivered)
+        Ok(payload["released"]
+            .as_array()
+            .and_then(|rows| build_outgoing_deliveries(rows).into_iter().next()))
     }
 
     async fn talk(&self, parts: &[Value]) -> Result<Vec<String>, Error> {
@@ -896,7 +907,9 @@ async fn run(config: Config) -> Result<Infallible, Error> {
     let bot_token = required("TELEGRAM_BOT_TOKEN")?;
     let api = config.bot_api.trim_end_matches('/').to_owned();
     let client = Client {
-        http: reqwest::Client::builder().build().map_err(Error::http)?,
+        http: lina_core::http_client::builder()
+            .build()
+            .map_err(Error::http)?,
         bot: format!("{api}/bot{bot_token}"),
         files: format!("{api}/file/bot{bot_token}"),
         app_token: required("LINA_APP_TOKEN")?,
@@ -985,25 +998,112 @@ mod tests {
         let _ = fs::remove_dir(&dir);
     }
 
+    /// Runs one delivery against a core and a Bot API that both answer at one address, and returns the texts sent. The
+    /// core releases two notifications; with `turned_off`, the person turns notifications off during the first message.
+    async fn delivered(name: &str, turned_off: bool) -> Vec<String> {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let taken = std::sync::Arc::clone(&sent);
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let (head, body) = loop {
+                    let mut chunk = [0; 4096];
+                    let read = socket.read(&mut chunk).await.unwrap();
+                    assert!(read > 0, "the request ended early");
+                    request.extend_from_slice(&chunk[..read]);
+                    let text = String::from_utf8(request.clone()).unwrap();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        continue;
+                    };
+                    let length = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length: "))
+                        .map_or(0, |n| n.parse().unwrap());
+                    if body.len() == length {
+                        break (head.to_owned(), body.to_owned());
+                    }
+                };
+                let reply = if head.starts_with("POST /bottest/sendMessage") {
+                    let message: Value = serde_json::from_str(&body).unwrap();
+                    let text = message["text"].as_str().unwrap().to_owned();
+                    taken.lock().unwrap().push(text);
+                    json!({"ok": true, "result": {}})
+                } else {
+                    let row = |n: u8| {
+                        json!({"id": format!("id-{n}"), "title": format!("Alert {n}"), "body": "",
+                            "delivery_kind": "single", "sent_at_rfc3339": "2026-12-14T12:00:00.000000Z"})
+                    };
+                    let off = turned_off && !taken.lock().unwrap().is_empty();
+                    let rows = match (off, head.lines().next().unwrap()) {
+                        (true, _) => vec![],
+                        (_, line) if line.contains("after_id=id-2") => vec![],
+                        (_, line) if line.contains("after_id=id-1") => vec![row(2)],
+                        _ => vec![row(1), row(2)],
+                    };
+                    json!({ "released": rows })
+                }
+                .to_string();
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                socket.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        let dir = env::temp_dir().join(format!("lina-tg-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let client = Client {
+            http: lina_core::http_client::new(),
+            bot: format!("{origin}/bottest"),
+            files: String::new(),
+            app_token: "test".to_owned(),
+            config: Config {
+                agent: "alpha".to_owned(),
+                bot_api: origin.clone(),
+                core: origin,
+                owner: 1,
+                receipts: dir.join("receipts.json"),
+            },
+        };
+        let mut cursor = ReleasedCursor::load_or_init(&client.config.receipts).unwrap();
+        let count = client.deliver_released(&mut cursor).await.unwrap();
+        server.abort();
+        fs::remove_dir_all(&dir).unwrap();
+        let sent = sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), count);
+        sent
+    }
+
+    #[tokio::test]
+    async fn notifications_turned_off_between_two_messages_stop_the_second() {
+        assert_eq!(delivered("on", false).await, ["Alert 1", "Alert 2"]);
+        assert_eq!(delivered("off", true).await, ["Alert 1"]);
+    }
+
     #[test]
-    fn build_outgoing_deliveries_groups_summaries_and_digests_silently() {
+    fn build_outgoing_deliveries_groups_each_digest_silently() {
         let rows = vec![
             json!({
                 "id": "id-1",
                 "agent": "alpha",
-                "title": "Held item 1",
+                "title": "Earlier item 1",
                 "body": "Long body that must not be bombed",
-                "delivery_kind": "dnd_summary",
-                "delivery_tag": "dnd-summary:100",
+                "delivery_kind": "later_digest",
+                "delivery_tag": "later-digest:100",
                 "sent_at_rfc3339": "2026-12-14T11:00:00.000000Z"
             }),
             json!({
                 "id": "id-2",
                 "agent": "beta",
-                "title": "Held item 2",
+                "title": "Earlier item 2",
                 "body": "Another body",
-                "delivery_kind": "dnd_summary",
-                "delivery_tag": "dnd-summary:100",
+                "delivery_kind": "later_digest",
+                "delivery_tag": "later-digest:100",
                 "sent_at_rfc3339": "2026-12-14T11:00:00.000000Z"
             }),
             json!({
@@ -1039,7 +1139,7 @@ mod tests {
 
         assert_eq!(
             deliveries[0].text,
-            "While quiet\n- Held item 1\n- Held item 2"
+            "Waiting items\n- alpha - Earlier item 1\n- beta - Earlier item 2"
         );
         assert!(deliveries[0].silent);
         assert_eq!(

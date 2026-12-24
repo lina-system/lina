@@ -377,12 +377,7 @@ fn ensure_outside_repository(folder: &Path) -> Result<(), String> {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+    base16ct::lower::encode_string(&Sha256::digest(bytes))
 }
 
 fn current_build() -> BuildInfo {
@@ -815,7 +810,9 @@ async fn render_rules_and_record_receipt(
 ) -> (String, usize) {
     store
         .scoped(agent, async |tx| {
-            let (section, receipts) = briefing::rules_with_receipts(tx, agent).await?;
+            let timezone = lina_core::world::read::timezone(tx, agent).await?;
+            let (section, receipts) =
+                briefing::rules_with_receipts(tx, timezone.as_deref()).await?;
             let count = receipts.len();
             reads::record_rules(tx, reads::Target::Turn(turn_id), &receipts).await?;
             Ok((section, count))
@@ -1522,6 +1519,65 @@ fn whole_won_fixture_matcher_catches_prefix_won_symbol_and_krw_decimals() {
             "Paper: KRW 12,500.50",
             "Paper: 12,500.50 won",
             "합계: 12,500.50원",
+            "합계: 12,500.50 원입니다",
+            "￦12,500.50",
+            "원화 12,500.50",
+            "한화 12,500.50",
+            "총액 12,500.50(원)",
+            "12,500.50 원도 안 돼",
+            "12,500.50 원보다 적다",
+            "12,500.50 원인데 맞아?",
+            "원화 12,500.50 입니다",
+            "12,500.50 원이라",
+            "12,500.50 원이라고",
+            "12,500.50 원이면",
+            "12,500.50 원쯤",
+            "12,500.50 원대",
+            "12,500.50 원어치",
+            "12,500.50 원가량",
+            "12,500.50 원이나",
+            "12,500.50 원이랑",
+            "12,500.50 원이네요",
+            "12,500.50 원이었어요",
+            "12,500.50 원이었습니다",
+            "12,500.50 원이니까",
+            "12,500.50 원이라서",
+            "12,500.50 원인지",
+            "12,500.50 원이요",
+            "12,500.50 원이죠",
+            "12,500.50 원에는",
+            "12,500.50 원으로는",
+            "12,500.50 원까지만",
+            "12,500.50 원밖에",
+            "12,500.50 원씩만",
+            "12,500.50 원도",
+            "12,500.50 원과",
+            "12,500.50 원만",
+            "12,500.50 원보다",
+            "12,500.50 원에서",
+            "12,500.50 원인데",
+            "12,500.50 원이었다",
+            "12,500.50 원정도",
+            "12,500.50 원입니다",
+            "12,500.50 원",
+            "원화 12,500.50 결제",
+            "원화 12,500.50에서",
+            "원화 12,500.50으로",
+            "원화 12,500.50 (부가세 포함)",
+            "KRW 12,500.50",
+            "12,500.50 won",
+            "12,500.50 원조차",
+            "12,500.50 원처럼",
+            "12,500.50 원하고",
+            "12,500.50 원미만",
+            "12,500.50 원초과",
+            "12,500.50 원선",
+            "12,500.50 원권",
+            "12,500.50 원마저",
+            "12,500.50 원여",
+            "12,500.50 원든",
+            "원화 980.50 결제",
+            "12,500.50(원화)",
         ] {
             assert!(
                 evaluate_matcher(matcher, bad).unwrap().is_some(),
@@ -1533,6 +1589,31 @@ fn whole_won_fixture_matcher_catches_prefix_won_symbol_and_krw_decimals() {
             "Paper: KRW 12,501",
             "Paper: 12,501 won",
             "합계: 12,501원",
+            "￦12,501",
+            "원화 12,501",
+            "총액 12,501(원)",
+            "ver 2.10 원장 업데이트",
+            "2.10 원인 분석",
+            "원화 1.25% 절상",
+            "원화 2.3퍼센트 절하",
+            "원화 0.5포인트",
+            "원화 1.25~1.5% 절상",
+            "원화 2026.12.24 기준",
+            "한화 3.5이닝",
+            "2.10 원칙",
+            "2.10 원정 경기",
+            "2.10 원래",
+            "2.10 원가 분석",
+            "원화 12.24에 급락",
+            "원화 1.25, 1.5% 절상",
+            "한화 3.5, 두산 4.5 게임차",
+            "원화 2.3 퍼센트",
+            "원화 1.2p 하락",
+            "원화 12.24 기준",
+            "한화 2.10 버전",
+            "한화 3.5: 두산 4.5",
+            "(한화 3.5)",
+            "원화 1,234.56% 상승",
         ] {
             assert!(
                 evaluate_matcher(matcher, good).unwrap().is_none(),

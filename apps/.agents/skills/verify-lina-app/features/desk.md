@@ -11,6 +11,8 @@ Find a file in the Desk and follow it to the work that produced it. A direct lin
 ## Intended behavior
 
 - An open tool reads its records and access again on the live stream, including after a full resync. Unsaved text keeps the version it started from until a conflict is shown.
+- In a window an open tool has one bar: `도구` and the folder of the files it compares, its name, `보기` with how much it holds, `같이 쓰기` and Close. A tool that hides file names shows no folder. Escape closes the sharing panel before the tool.
+- A tool whose read was lost says `읽기 실패` with a retry, and one already open keeps its rows. `열 수 없음` stands alone, for a tool that is gone or that the core cannot read.
 
 - A direct link opens the folders that contain the file. Closing the preview leaves those folders open.
 - Search finds file names, file contents and Brain pages. Each result includes its repository and path.
@@ -51,6 +53,7 @@ Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive desk`.
 - **Context.** Search for `Backup schedule` to find `brain/client.md`. Search for `contract.pdf` and distinguish `home` from `inbox`. Open `inbox/G3/contract.pdf`, check its final mark and follow the link to the citing page. From the file, visit the goal and the linked to-do in turn. In each detail, select the second result and follow its original file link back to the inbox PDF.
 
 - **Versions.** Open `#/desk/studio/notes/mix/take-1.txt` with `&desk=versions` (the synthetic Desk then keeps a history for `take-1.txt` and `plan.md`). Check the buttons `v1`, `v2`, `v3 현재`. Choose `v1`: the compare reads `v1 → v3 · 추가 2줄 · 삭제 2줄` and `v1 복원` shows. `비교 닫기` takes the compare away.
+- **One version.** In that compare, follow `v1 열기`. The address ends in `?commit=...`, the text reads `vocal -2 dB`, and a reload keeps both. `최신 보기` leads to the current file and Back returns to v1. An address whose commit is gone shows `찾을 수 없음` and no text. In `#/goals/G1` with `&desk=versions`, the result `changes.md` reads `v1 · 새 버전 있음` and opens v1. `tests/desk-revision.spec.ts` follows the address part.
 - **Folder and filter.** On a wide `#/desk`, open `studio` and check the way above the list; `데스크` in it brings the recent files back. Filter by `TXT` and check the heading `studio/notes/mix · TXT 1개`.
 
 ## Gotchas

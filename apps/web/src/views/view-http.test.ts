@@ -22,6 +22,19 @@ describe("views over HTTP", () => {
     expect(JSON.parse(String(calls[2].init?.body))).toEqual(EDIT);
   });
 
+  test("a read that was lost is told apart from a view the core cannot read", async () => {
+    const cut = () => new Response(new ReadableStream({ start: (body) => body.error(new TypeError("terminated")) }), { status: 200, headers: { "Content-Type": "application/json" } });
+    const code = async (reply: () => Response) => { const r = await source(reply).http.openView(EDIT.id); return r.ok ? "ok" : r.code; };
+    expect(await code(() => { throw new TypeError("offline"); })).toBe("failed");
+    expect(await code(cut)).toBe("failed");
+    expect(await code(() => answer(502, { error: { code: "forge_error", message: "x" } }))).toBe("failed");
+    expect(await code(() => answer(400, { error: { code: "invalid_edit", message: "x" } }))).toBe("unreadable");
+    expect(await code(() => answer(422, { error: { code: "unsupported", message: "x" } }))).toBe("unreadable");
+    expect(await code(() => answer(401, {}))).toBe("not_allowed");
+    // Of the 404s, only the core's own word that there is no such view may clear what was typed.
+    expect(await code(() => new Response("<h1>Not found</h1>", { status: 404 }))).toBe("failed");
+  });
+
   test("each refusal is read apart, and a conflict carries the current data", async () => {
     const replies: Response[] = [
       answer(409, { error: { code: "conflict", message: "x" }, source: "pick", current: { version: "v1:e002", records: [{ id: "one", chosen: "f_c3" }] }, attempted: EDIT.change }),

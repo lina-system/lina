@@ -8,16 +8,41 @@ test("raised lists share a tinted pane and a centered column with room inside ea
     await gotoSynthetic(page, `#/${route}`, "&chats=demo&todos=prepared");
     const card = page.locator(route === "scenarios" ? ".scenario-catalog .empty" : ".group-card").last();
     await expect(card).toBeVisible();
-    const layout = await card.evaluate(el => {
-      const pane = el.closest(".phone-main, .list-pane, .detail-pane")!;
-      const p = pane.getBoundingClientRect(), c = el.getBoundingClientRect();
-      return { left: c.left - p.left, right: p.right - c.right, width: c.width, available: pane.clientWidth,
-        inset: getComputedStyle(el).paddingLeft, ground: getComputedStyle(pane).backgroundColor };
+    const layout = await card.evaluate(list => {
+      // Beside the menu a list under a title of its own lies flat in the titled card, which is then the raised surface.
+      const el = list.closest(".settings-body .is-titled") ?? list;
+      // Beside the settings menu a short list is a centered column and any other page starts at the left, 24px in.
+      const page = el.closest(".settings-body > .settings"), painted = el.closest(".phone-main, .list-pane, .detail-pane")!, pane = page?.parentElement ?? painted;
+      const p = pane.getBoundingClientRect(), c = (el.closest(".settings-columns") ?? el).getBoundingClientRect();
+      const short = page?.matches(".settings-index, [data-page=agents]");
+      return { widest: page ? (short ? 568 : 1064) : 850, gutter: page ? 24 : 16, centered: !page || !!short, left: c.left - p.left, right: p.right - c.right, width: c.width, available: pane.clientWidth,
+        inset: getComputedStyle(el).paddingLeft, ground: getComputedStyle(painted).backgroundColor };
     });
-    expect.soft(Math.abs(layout.left - layout.right), route).toBeLessThanOrEqual(1);
-    expect.soft(layout.width, route).toBe(Math.min(850, layout.available) - 32);
-    expect.soft(layout.inset, route).toBe("16px");
-    expect.soft(layout.ground, route).toMatch(/^rgb\((243, 246, 244|26, 31, 35)\)$/);
+    if (layout.centered) expect.soft(Math.abs(layout.left - layout.right), route).toBeLessThanOrEqual(1);
+    else expect.soft(layout.left, route).toBe(layout.gutter);
+    expect.soft(layout.width, route).toBe(Math.min(route === "scenarios" ? 552 : layout.widest, layout.available) - 2 * layout.gutter);
+    expect.soft(layout.inset, route).toBe(route === "scenarios" ? "32px" : layout.gutter === 24 ? "20px" : "16px");
+    expect.soft(layout.ground, route).toMatch(layout.gutter === 24 ? /^rgb\((238, 241, 250|30, 32, 41)\)$/ : /^rgb\((244, 246, 252|26, 28, 36)\)$/);
+  }
+});
+
+test("a scenario screen fits its pane when an item opens beside it", async ({ page }) => {
+  for (const width of [900, 1024, 1440]) for (const route of ["scenarios", "scenarios/one"]) {
+    await page.setViewportSize({ width, height: 900 });
+    await gotoSynthetic(page, `#/${route}`, `&width=${width}`);
+    const card = page.locator(".list-pane .scenario-empty");
+    await expect(card).toBeVisible();
+    await page.keyboard.press("Control+k");
+    const search = page.getByTestId("search-palette");
+    await search.getByRole("textbox").fill("릴리스 변경");
+    await search.getByText("릴리스 변경 목록 정리", { exact: true }).first().click();
+    await expect(page).toHaveURL(/#\/items\/k-101$/);
+    await expect(page.locator(".detail-pane")).toBeVisible();
+    const layout = await card.evaluate(el => {
+      const pane = el.closest(".list-pane")!, p = pane.getBoundingClientRect(), c = el.getBoundingClientRect();
+      return { overflow: pane.scrollWidth - pane.clientWidth, left: c.left - p.left, right: p.left + pane.clientLeft + pane.clientWidth - c.right };
+    });
+    expect.soft(layout, `${width} ${route}`).toEqual({ overflow: 0, left: 16, right: 16 });
   }
 });
 
@@ -35,7 +60,7 @@ test("profile controls have equal heights and a shared trailing inset", async ({
     height: row.getBoundingClientRect().height,
     inset: row.getBoundingClientRect().right - row.lastElementChild!.getBoundingClientRect().right,
   })));
-  expect(bounds).toEqual(Array(3).fill({ height: 68, inset: 0 }));
+  expect(bounds).toEqual(Array(2).fill({ height: 68, inset: 0 }));
 });
 
 test("quick add placeholder and task titles share a text start", async ({ page }) => {
@@ -47,15 +72,36 @@ test("quick add placeholder and task titles share a text start", async ({ page }
   for (const x of offsets) expect.soft(Math.abs(x - start)).toBeLessThanOrEqual(1);
 });
 
-test("node labels align with values and the add action has its own surface", async ({ page }) => {
+test("node states end on one line and the add action has its own surface", async ({ page }) => {
   await gotoSynthetic(page, "#/nodes");
-  const positions = (selector: string) => page.locator(selector).evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().x));
-  const headings = await positions(".node-head > span");
-  expect(headings).toHaveLength(4);
-  for (const row of await page.getByTestId("node-row").all()) {
-    expect(await row.locator(".node-cells > span").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().x))).toEqual(headings);
-  }
+  const ends = await page.getByTestId("node-row").locator(".settings-pill, button").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().right));
+  expect(ends).toHaveLength(2);
+  expect(ends).toEqual(Array(2).fill(ends[0]));
   await expect(page.getByTestId("node-join")).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+});
+
+test("the rows by use share their columns and stay inside the card", async ({ page }) => {
+  await gotoSynthetic(page, "#/settings/usage", "&usage=demo");
+  const read = () => page.getByTestId("usage-use").evaluateAll(all => all.map(el => {
+    const row = el.getBoundingClientRect(), box = (selector: string) => el.querySelector(selector)!.getBoundingClientRect();
+    return { name: box(".usage-name").left, bar: [box("progress").left, box("progress").width], share: box(".usage-share").right, tokens: box(".usage-tokens").right, inside: box(".usage-tokens").right <= row.right };
+  }));
+  const rows = await read();
+  expect(rows).toHaveLength(7);
+  expect(rows).toEqual(Array(7).fill({ ...rows[0], inside: true }));
+  // The largest number a sum can hold widens the column of every row alike.
+  await page.getByTestId("usage-use").nth(1).locator(".usage-tokens").evaluate(el => { el.textContent = `${Number.MAX_SAFE_INTEGER.toLocaleString("ko-KR")} 토큰`; });
+  const wide = await read();
+  expect(wide).toEqual(Array(7).fill({ ...wide[0], inside: true }));
+  expect(wide[0].bar[1]).toBeGreaterThan(80);
+});
+
+test("a service's line is never cut on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoSynthetic(page, "#/settings/accounts", "&settings=accounts");
+  await expect(page.getByTestId("quota-account")).toHaveCount(4);
+  const lines = await page.getByTestId("service-quota").locator(".settings-value").evaluateAll(all => all.map(el => ({ cut: el.scrollWidth > el.clientWidth, inside: el.getBoundingClientRect().right <= el.closest("li")!.getBoundingClientRect().right })));
+  expect(lines).toEqual(Array(7).fill({ cut: false, inside: true }));
 });
 
 test("quick add, grouping and cards line up, with space for a wrapped goal", async ({ page }) => {
@@ -98,18 +144,34 @@ test("Desk only accents filters with applied values", async ({ page }) => {
   }));
 });
 
-test("recent file scrollers show whole cards before scrolling", async ({ page }) => {
-  for (const [width, route] of [[390, "desk"], [768, "desk"], [1024, "desk"], [1440, "desk"]] as const) {
-    await page.setViewportSize({ width, height: 900 });
-    await gotoSynthetic(page, `#/${route}`);
-    const items = page.locator(".desk-cards").first();
-    await expect(items).toBeVisible();
-    const right = await items.evaluate(el => {
-      const end = el.getBoundingClientRect().right;
-      return [...el.children].map(child => child.getBoundingClientRect()).filter(box => box.x < end).map(box => end - box.right);
-    });
-    expect.soft(Math.min(...right), String(width)).toBeCloseTo(0, 0);
+for (const width of [390, 768, 1024, 1440]) test(`recent file scrollers at ${width} show whole cards before scrolling`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await gotoSynthetic(page, "#/desk");
+  const items = page.locator(".desk-cards").first();
+  await expect(items).toBeVisible();
+  const right = await items.evaluate(el => {
+    const end = el.getBoundingClientRect().right;
+    return [...el.children].map(child => child.getBoundingClientRect()).filter(box => box.x < end).map(box => end - box.right);
+  });
+  expect(Math.min(...right)).toBeCloseTo(0, 0);
+});
+
+test("the notice for a core of another release stands under the Desk's title, beside an open file too", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 844 });
+  const notice = page.getByTestId("version-notice"), box = async (selector: string) => (await page.locator(selector).first().boundingBox())!;
+  for (const [hash, content] of [["#/desk", ".desk-cards"], ["#/desk/inbox/quote.pdf", ".desk-files"]] as const) {
+    await gotoSynthetic(page, hash, "&core=0.0.1-alpha.1.1");
+    await expect(page.locator(content).first()).toBeVisible();
+    await expect(notice).toBeVisible();
+    const title = await box(".toolbar"), shown = (await notice.boundingBox())!, list = await box(".list-pane");
+    expect.soft([shown.x, shown.width], hash).toEqual([title.x, title.width]);
+    expect.soft(shown.y, hash).toBeCloseTo(title.y + title.height, 0);
+    expect.soft(list.y, hash).toBeCloseTo(shown.y + shown.height, 0);
+    expect.soft((await box(".notice-banner")).x, hash).toBe((await box(content)).x);
   }
+  const file = await box(".detail-pane"), title = await box(".toolbar");
+  expect.soft(file.y).toBeCloseTo(title.y, 0);
+  expect.soft(file.height).toBeGreaterThan(800);
 });
 
 for (const width of [1024, 1440]) test(`an open file at ${width} leaves the Desk a column and fills the rest, its actions on one line and Close last`, async ({ page }) => {

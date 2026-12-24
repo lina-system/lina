@@ -8,61 +8,109 @@ pub(crate) mod write;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr};
+use std::iter;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde_json::Value;
+use serde_json::{Value, json};
 use url::{Host, Url};
 
 use crate::permissions::ask::Question;
+use crate::permissions::floor::{self, Code};
 use crate::permissions::redact;
 use crate::skills;
 use crate::wire::frame::{Ask, Tier};
 use crate::wire::landlock;
 use crate::wire::servers::Access;
 
-/// Stable id and reason for each ordinary allow path (lina#586, lina#2213).
-/// Adding a variant requires updating `ALL`, `id`, and `reason`, which a unit test verifies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AllowRule {
-    FreeTool,
-    BashAllowed,
-    BashReadOnly,
-    BashScratchHeld,
-    CopyOwnHost,
-    ReadAllowed,
-    WriteAllowed,
-    McpRead,
+/// The variants of a verdict's rule and the stable id each is stored under (lina#586). `ALL` and `id` come from the same
+/// list as the variants, so a new path cannot leave its id out.
+macro_rules! rule_ids {
+    ($(#[$doc:meta])* $name:ident { $($(#[$note:meta])* $variant:ident = $id:literal,)+ }) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum $name { $($(#[$note])* $variant,)+ }
+
+        impl $name {
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)+];
+
+            pub fn id(self) -> &'static str {
+                match self { $(Self::$variant => $id,)+ }
+            }
+
+            pub fn parse(id: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|rule| rule.id() == id)
+            }
+        }
+    };
+}
+
+rule_ids! {
+    /// Why a call was let through (lina#586, lina#2213).
+    AllowRule {
+        FreeTool = "policy.free_tool",
+        BashAllowed = "policy.bash.allowed",
+        BashReadOnly = "policy.bash.read_only",
+        BashScratchHeld = "policy.bash.scratch_held",
+        CopyOwnHost = "policy.ssh.own_host_copy",
+        ReadAllowed = "policy.read.allowed",
+        WriteAllowed = "policy.write.allowed",
+        McpRead = "policy.mcp.read",
+        KeptCopy = "policy.kept.copy",
+        KeptOnNode = "policy.kept.node",
+        NothingToKeep = "policy.kept.nothing",
+        HostTool = "policy.host_tool",
+        ApprovalGrant = "approval.grant",
+        ApprovalActGrant = "approval.act_grant",
+    }
+}
+
+rule_ids! {
+    /// Why a call did not run (lina#586).
+    BlockRule {
+        KeptStore = "policy.block.kept_store",
+        EngineState = "policy.block.engine_state",
+        NoCommand = "policy.block.no_command",
+        NoTargets = "policy.block.no_targets",
+        RunsProgram = "policy.block.runs_program",
+        McpNotGiven = "policy.block.mcp_not_given",
+        /// The agent lost the server while the turn ran.
+        McpRemoved = "policy.block.mcp_removed",
+        /// Whether the agent still has the server could not be read.
+        McpUnread = "policy.block.mcp_unread",
+        NodeStore = "policy.block.node_store",
+        HardLine = "policy.block.hard_line",
+        ReadRefused = "policy.block.read",
+        WriteRefused = "policy.block.write",
+        UnknownTarget = "policy.block.unknown_target",
+        /// The same command already failed for writing outside the scratch folder that holds it.
+        OutsideScratch = "policy.block.outside_scratch",
+        /// The turn, or the subagent it started, has no use of this tool.
+        TurnLimits = "policy.block.turn_limits",
+        /// The turn made the same call too many times.
+        Repeated = "policy.block.repeated",
+        /// A report the person's stop or new message interrupted.
+        InterruptedReport = "policy.block.interrupted_report",
+        /// Whether a memory was forgotten since could not be read, so none was looked up.
+        MemoryUnverified = "policy.block.memory_unverified",
+        /// The call's id already names another call of the conversation.
+        ReusedCall = "policy.block.reused_call",
+        /// The result of an earlier call that changes something was not saved in this turn.
+        UnsavedResult = "policy.block.unsaved_result",
+        /// The verdict that let the call through could not be stored.
+        Unrecorded = "policy.block.unrecorded",
+        /// The person took back their yes before the call was let run.
+        TakenBack = "policy.block.taken_back",
+        /// Whether the person's yes still holds could not be read.
+        UnreadYes = "policy.block.unread_yes",
+        /// It waits for the person's yes on a card, and runs as a new call after it.
+        AwaitsApproval = "approval.asked",
+    }
 }
 
 impl AllowRule {
-    #[cfg(test)]
-    pub const ALL: [Self; 8] = [
-        Self::FreeTool,
-        Self::BashAllowed,
-        Self::BashReadOnly,
-        Self::BashScratchHeld,
-        Self::CopyOwnHost,
-        Self::ReadAllowed,
-        Self::WriteAllowed,
-        Self::McpRead,
-    ];
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::FreeTool => "policy.free_tool",
-            Self::BashAllowed => "policy.bash.allowed",
-            Self::BashReadOnly => "policy.bash.read_only",
-            Self::BashScratchHeld => "policy.bash.scratch_held",
-            Self::CopyOwnHost => "policy.ssh.own_host_copy",
-            Self::ReadAllowed => "policy.read.allowed",
-            Self::WriteAllowed => "policy.write.allowed",
-            Self::McpRead => "policy.mcp.read",
-        }
-    }
-
     pub fn reason(self) -> &'static str {
         match self {
             Self::FreeTool => "tool is internal or read-only and requires no approval",
@@ -75,6 +123,12 @@ impl AllowRule {
                 "write target passed system, credential, skill, and config checks"
             }
             Self::McpRead => "MCP tool is read-only on a server granted to this turn",
+            Self::KeptCopy => "ran it after keeping a snapshot of what it may change",
+            Self::KeptOnNode => "ran it after the node kept a copy of what it may change",
+            Self::NothingToKeep => "nothing this command changes needs a copy",
+            Self::HostTool => "tool is the core's own and this call needs no approval",
+            Self::ApprovalGrant => "allowed by the owner's explicit approval on its card",
+            Self::ApprovalActGrant => "allowed by the owner's explicit yes to the named act",
         }
     }
 }
@@ -82,10 +136,10 @@ impl AllowRule {
 pub enum Rule {
     Allow(AllowRule),
     /// Never runs; the text says why, and the model reads it.
-    Block(String),
-    /// Never runs, as [`Rule::Block`], and the refusal is a decision row (crate::permissions::decision::refused): a call
-    /// that would change the engine's state.
-    Refused(String),
+    Block(BlockRule, String),
+    /// Never runs, as [`Rule::Block`], and the refusal stands as a ground for later judgments: a call that would change
+    /// the engine's state.
+    Refused(BlockRule, String),
     Card(Question),
     /// A command or a file write that runs once the core has kept a copy of what it deletes or writes over
     /// (crate::permissions::keep), and asks with this card when no copy can be kept.
@@ -98,7 +152,8 @@ pub struct Roots<'a> {
     pub scratch: Option<&'a Path>,
     /// The role of the agent whose turn this is: a skill another role has is not its to read.
     pub role: &'a str,
-    /// The names an `ssh` target may give one of the person's own machines (`nodes::own_hosts`, lina#614).
+    /// The names an `ssh` target may give one of the person's own machines (`nodes::own_hosts`, lina#614). For a copy,
+    /// only those of machines with a joined node (`nodes::node_hosts`).
     pub own: &'a [String],
 }
 
@@ -111,51 +166,68 @@ const FREE: [&str; 4] = ["task", "wait", "todo", "web_search"];
 pub(crate) const TREE: &str = "tree\0";
 const SHOWN_ARGUMENTS: usize = 1_200;
 
-fn card_of(target: String, summary: String) -> Rule {
-    Rule::Card(Question::Approval {
+/// The card of a call of `tool`. The tool stays the approval's `action`, which a check of the approval names.
+fn card_of(tool: &str, code: Code, target: String, summary: String) -> Question {
+    Question::Approval {
         target,
         summary,
-        code: None,
-        data: None,
-    })
+        code,
+        data: Some(json!({"action": tool})),
+    }
 }
 
 /// Verdict on one call of the engine's own tools, based on tool-reported `tier` and `targets`.
 pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
     if ask.tool == "bash" {
         return match ask.arguments.get("command").and_then(Value::as_str) {
-            Some(text) if reaches_kept(text, roots) => Rule::Block(KEPT.to_owned()),
-            Some(text) if changes_engine(text, roots) => Rule::Refused(ENGINE_STATE.to_owned()),
+            Some(text) if reaches_kept(text, roots) => {
+                Rule::Block(BlockRule::KeptStore, KEPT.to_owned())
+            }
+            Some(text) if changes_engine(text, roots) => {
+                Rule::Refused(BlockRule::EngineState, ENGINE_STATE.to_owned())
+            }
             Some(text) => command_rule(text, roots.scratch, landlock::available(), roots.own),
-            None => Rule::Block("bash needs the command as the string `command`.".to_owned()),
+            None => Rule::Block(
+                BlockRule::NoCommand,
+                "bash needs the command as the string `command`.".to_owned(),
+            ),
         };
     }
     if FREE.contains(&ask.tool.as_str()) {
         return Rule::Allow(AllowRule::FreeTool);
     }
     let Some(targets) = &ask.targets else {
-        return Rule::Block(format!(
-            "The tool {} is not available here: it did not say which files this call touches.",
-            ask.tool
-        ));
+        return Rule::Block(
+            BlockRule::NoTargets,
+            format!(
+                "The tool {} is not available here: it did not say which files this call touches.",
+                ask.tool
+            ),
+        );
     };
     match ask.tier {
         Tier::Read => readable(&ask.tool, targets, roots),
         Tier::Write => writable(&ask.tool, targets, roots),
         // Engine tools reach Exec with targets only for reads that run something (e.g. `ssh://` or PDF image).
-        Tier::Exec => Rule::Block(format!(
-            "The tool {} is not available here for a call that runs a program on a file.",
-            ask.tool
-        )),
+        Tier::Exec => Rule::Block(
+            BlockRule::RunsProgram,
+            format!(
+                "The tool {} is not available here for a call that runs a program on a file.",
+                ask.tool
+            ),
+        ),
     }
 }
 
 pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule {
     let Some(access) = given.get(server) else {
-        return Rule::Block(format!(
-            "The tool {} is not available here: this turn was not given the MCP server '{server}'.",
-            ask.tool
-        ));
+        return Rule::Block(
+            BlockRule::McpNotGiven,
+            format!(
+                "The tool {} is not available here: this turn was not given the MCP server '{server}'.",
+                ask.tool
+            ),
+        );
     };
     if ask.tier == Tier::Read {
         return Rule::Allow(AllowRule::McpRead);
@@ -166,13 +238,15 @@ pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule
     if shown.len() < masked.len() {
         shown.push_str("... [arguments truncated]");
     }
-    card_of(
+    Rule::Card(card_of(
+        &ask.tool,
+        floor::MCP_WRITE,
         access.card(&format!("MCP server '{server}'")),
         format!(
             "{} on the untrusted MCP server '{server}' with {shown}",
             ask.tool
         ),
-    )
+    ))
 }
 
 /// Checks whether a model-free `shell` command is allowed under the workspace-held command policy.
@@ -198,6 +272,7 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool, own: &[String]) 
         && command::may_read_node_store(inner)
     {
         return Rule::Block(
+            BlockRule::NodeStore,
             "Refused: this command may read the node's undo copies. Name a specific path outside the node store."
                 .to_owned(),
         );
@@ -208,7 +283,7 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool, own: &[String]) 
         command::verdict(text, &[])
     };
     match verdict {
-        command::Verdict::Refused(why) => Rule::Block(why.to_owned()),
+        command::Verdict::Refused(why) => Rule::Block(BlockRule::HardLine, why.to_owned()),
         command::Verdict::Asks(hit) => {
             // The host can replace this card only after a joined node supplies a recoverable copy.
             let remote = command::ssh_host(text).filter(|h| command::own_host(h, own));
@@ -274,13 +349,16 @@ static KEPT_WORD: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the kept pattern compiles")
 });
 
+/// A write of a file tool to what the core keeps in the home ([`write::in_core_state`]).
+const CORE_STATE: &str = "Refused: this place in LINA_HOME is not an agent's to write. In LINA_HOME an agent writes only in work/, scratch/, agents/<name>/ and assets/, in a Markdown file directly in LINA_HOME, and in the folder the owner set for it. Write there, or in a folder outside LINA_HOME.";
+
 const ENGINE_STATE: &str = "Refused: this command or tool changes the engine's own state (LINA_HOME/engine), which no agent writes. Work in the folder the terminal starts in, or name another folder.";
 
 /// The command text with `$LINA_HOME` and the runtime's home put in, under its name and the name from before the rename
 /// (`$LINA_ENGINE_HOME`), which its shells also hold ([`crate::wire::pump::runtime_env`]).
-fn with_homes(text: &str, roots: &Roots) -> String {
-    let core = roots.home.to_string_lossy();
-    let engine = roots.home.join(ENGINE);
+pub(crate) fn with_homes(text: &str, home: &Path) -> String {
+    let core = home.to_string_lossy();
+    let engine = home.join(ENGINE);
     let engine = engine.to_string_lossy();
     text.replace("${LINA_AGENT_RUNTIME_HOME}", &engine)
         .replace("$LINA_AGENT_RUNTIME_HOME", &engine)
@@ -294,7 +372,7 @@ fn with_homes(text: &str, roots: &Roots) -> String {
 fn changes_engine(text: &str, roots: &Roots) -> bool {
     !command::scope::read_only(text)
         && (read::in_engine(&read::led(roots.workdir), roots.home)
-            || named_paths(&with_homes(text, roots), roots)
+            || named_paths(&with_homes(text, roots.home), roots)
                 .iter()
                 .any(|p| read::in_engine(p, roots.home)))
 }
@@ -302,7 +380,7 @@ fn changes_engine(text: &str, roots: &Roots) -> bool {
 /// Whether a command could read the store of kept copies (crate::permissions::keep): a path it names lies in the store
 /// ([`named_paths`]), or a search through a folder that holds the store, or `kept` named where it could lead there.
 fn reaches_kept(text: &str, roots: &Roots) -> bool {
-    let text = with_homes(text, roots);
+    let text = with_homes(text, roots.home);
     let paths = named_paths(&text, roots);
     let recursive = RECURSIVE.is_match(&text);
     let workdir = read::led(roots.workdir);
@@ -615,7 +693,7 @@ pub(crate) fn unkept_card(command: &str, why: &str) -> Question {
     Question::Approval {
         target: command.to_owned(),
         summary: format!("{why}, so it could not be undone"),
-        code: Some("unkept"),
+        code: floor::UNKEPT,
         data: None,
     }
 }
@@ -626,7 +704,7 @@ pub(crate) fn command_card(command: &str, hit: command::Hit) -> Question {
     Question::Approval {
         target: command.to_owned(),
         summary: hit.why.to_owned(),
-        code: Some(hit.code),
+        code: Code::listed(hit.code),
         data: None,
     }
 }
@@ -636,6 +714,7 @@ pub(crate) fn write_card(
     raw: &str,
     workdir: Option<&Path>,
     bytes: Option<usize>,
+    code: Code,
 ) -> Question {
     let target = redact::file_content(raw, false);
     let verb = match read::resolve(raw, workdir) {
@@ -643,27 +722,25 @@ pub(crate) fn write_card(
         _ => "create",
     };
     let size = bytes.map(|b| format!(" ({b} bytes)")).unwrap_or_default();
-    Question::Approval {
-        summary: format!("{tool}: {verb} {target}{size}"),
-        target,
-        code: None,
-        data: None,
-    }
+    let summary = format!("{tool}: {verb} {target}{size}");
+    card_of(tool, code, target, summary)
 }
 
 fn readable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
     if let Some(refusal) = targets.iter().find_map(|t| read_refusal(t, roots)) {
-        return Rule::Block(refusal);
+        return Rule::Block(BlockRule::ReadRefused, refusal);
     }
     targets
         .iter()
         .find(|t| private_address(t))
         .map_or(Rule::Allow(AllowRule::ReadAllowed), |t| {
             let target = redact::url_credentials(t);
-            card_of(
+            Rule::Card(card_of(
+                tool,
+                floor::PRIVATE_READ,
                 target.clone(),
                 format!("{tool}: {target} is on this machine or its private network"),
-            )
+            ))
         })
 }
 
@@ -686,19 +763,35 @@ pub(crate) fn private_host(host: &Host<&str>) -> bool {
     }
 }
 
-/// Whether an address is loopback, private, shared, link-local, unspecified or reserved.
+/// The IPv4 address an IPv6 address carries: mapped, translated, NAT64 (RFC 6052) or 6to4 (RFC 3056).
+#[rustfmt::skip]
+pub(crate) fn carried_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
+    match ip.segments() {
+        [0, 0, 0, 0, 0, 0xffff, hi, lo] | [0, 0, 0, 0, 0xffff, 0, hi, lo] | [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] | [0x2002, hi, lo, ..] => {
+            Some(Ipv4Addr::from(u32::from(hi) << 16 | u32::from(lo)))
+        }
+        _ => None,
+    }
+}
+
+/// Whether an address is loopback, private, shared, link-local, unspecified or reserved. An IPv6 address that carries an
+/// IPv4 address (mapped, translated, NAT64, 6to4) is also judged by the one it carries, where a gateway would take it.
 #[rustfmt::skip]
 pub(crate) fn private_ip(ip: IpAddr) -> bool {
     fn v4(ip: Ipv4Addr) -> bool {
         let [a, b, ..] = ip.octets();
-        ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+        a == 0 || ip.is_loopback() || ip.is_private() || ip.is_link_local()
             || (a == 100 && b & 0xc0 == 64) || a >= 224
     }
     match ip {
         IpAddr::V4(ip) => v4(ip),
         IpAddr::V6(ip) => {
             let f = ip.segments()[0];
-            ip.is_loopback() || ip.is_unspecified() || f & 0xfe00 == 0xfc00 || f & 0xffc0 == 0xfe80 || ip.to_ipv4_mapped().is_some_and(v4)
+            // `::`, `::1` and the deprecated IPv4-compatible addresses, the NAT64 prefix for use inside one network (RFC 8215),
+            // and Teredo, which tunnels to an IPv4 host (RFC 4380).
+            let refused = matches!(ip.segments(), [0, 0, 0, 0, 0, 0, ..] | [0x64, 0xff9b, 1, ..] | [0x2001, 0, ..]);
+            // fe80::/9 is link-local and the deprecated site-local fec0::/10.
+            f & 0xfe00 == 0xfc00 || f & 0xff80 == 0xfe80 || refused || carried_ipv4(ip).is_some_and(v4)
         }
     }
 }
@@ -745,26 +838,41 @@ fn read_refusal(target: &str, roots: &Roots) -> Option<String> {
     None
 }
 
+/// The refusal of a write to `target`, if its place refuses one.
+fn unwritable(target: &str, roots: &Roots) -> Option<Rule> {
+    let path = Path::new(target);
+    if !path.is_absolute() {
+        return Some(Rule::Block(BlockRule::UnknownTarget, unknown(target)));
+    }
+    if [read::normalize(path), read::led(path)]
+        .iter()
+        .any(|p| read::in_engine(p, roots.home))
+    {
+        return Some(Rule::Refused(
+            BlockRule::EngineState,
+            ENGINE_STATE.to_owned(),
+        ));
+    }
+    if let Err(refusal) = write::authorize(target, Some(roots.workdir), roots.home) {
+        return Some(Rule::Block(BlockRule::WriteRefused, error(&refusal)));
+    }
+    write::in_core_state(path, roots)
+        .then(|| Rule::Refused(BlockRule::WriteRefused, CORE_STATE.to_owned()))
+}
+
 fn writable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
     let (mut asks, mut kept) = (None, None);
     for target in targets {
-        let path = Path::new(target);
-        if !path.is_absolute() {
-            return Rule::Block(unknown(target));
-        }
-        if [read::normalize(path), read::led(path)]
-            .iter()
-            .any(|p| read::in_engine(p, roots.home))
+        if let Some(refusal) = iter::once(target.as_str())
+            .chain(write::containers(target))
+            .find_map(|file| unwritable(file, roots))
         {
-            return Rule::Refused(ENGINE_STATE.to_owned());
+            return refusal;
         }
-        if let Err(refusal) = write::authorize(target, Some(roots.workdir), roots.home) {
-            return Rule::Block(error(&refusal));
-        }
-        let card = || Some(write_card(tool, target, Some(roots.workdir), None));
+        let card = |code| Some(write_card(tool, target, Some(roots.workdir), None, code));
         match write::gate(target, Some(roots.workdir)) {
-            Some(write::Gate::Asks) if asks.is_none() => asks = card(),
-            Some(write::Gate::Kept(_)) if kept.is_none() => kept = card(),
+            Some(write::Gate::Asks) if asks.is_none() => asks = card(floor::GIT_CONFIG_WRITE),
+            Some(write::Gate::Kept(_)) if kept.is_none() => kept = card(floor::WRITE_UNKEPT),
             _ => {}
         }
     }
@@ -820,10 +928,10 @@ mod tests {
             arguments: args.as_object().unwrap().clone(), tier, targets: targets.map(<[String]>::to_vec), server: None, subagent: false, search: false,
         }
     }
-    fn blocked(r: Rule) -> String { match r { Rule::Block(w) => w, _ => panic!("expected block") } }
-    fn card(r: Rule) -> String { match r { Rule::Card(q) => q.asked().what, Rule::Allow(rule) => panic!("allowed: {}", rule.id()), Rule::Keep(_) => panic!("kept"), Rule::Block(w) | Rule::Refused(w) => panic!("blocked: {w}") } }
+    fn blocked(r: Rule) -> String { match r { Rule::Block(_, w) => w, _ => panic!("expected block") } }
+    fn card(r: Rule) -> String { match r { Rule::Card(q) => q.asked().what, Rule::Allow(rule) => panic!("allowed: {}", rule.id()), Rule::Keep(_) => panic!("kept"), Rule::Block(_, w) | Rule::Refused(_, w) => panic!("blocked: {w}") } }
     /// The card a kept call asks with when no copy can be kept.
-    fn kept(r: Rule) -> String { match r { Rule::Keep(q) => q.asked().what, Rule::Card(q) => panic!("card: {}", q.asked().what), Rule::Allow(rule) => panic!("allowed: {}", rule.id()), Rule::Block(w) | Rule::Refused(w) => panic!("blocked: {w}") } }
+    fn kept(r: Rule) -> String { match r { Rule::Keep(q) => q.asked().what, Rule::Card(q) => panic!("card: {}", q.asked().what), Rule::Allow(rule) => panic!("allowed: {}", rule.id()), Rule::Block(_, w) | Rule::Refused(_, w) => panic!("blocked: {w}") } }
 
     #[test]
     fn every_allow_rule_has_a_unique_non_empty_id_and_reason() {
@@ -834,6 +942,11 @@ mod tests {
             assert!(ids.insert(rule.id()), "duplicate allow rule id: {}", rule.id());
         }
         assert_eq!(ids.len(), AllowRule::ALL.len());
+        // A stored id names one rule, so an allow and a block never share one.
+        for rule in BlockRule::ALL {
+            assert!(!rule.id().trim().is_empty(), "{rule:?}");
+            assert!(ids.insert(rule.id()), "duplicate block rule id: {}", rule.id());
+        }
     }
 
     #[test]
@@ -876,7 +989,7 @@ mod tests {
         let bash = |t: &str, workdir: &Path| {
             rule(&asked("bash", json!({"command": t}), Tier::Exec, None), &Roots { workdir, home: &p.home, scratch: None, role: "planner", own: &[] })
         };
-        let refused = |r: Rule, t: &str| assert!(matches!(&r, Rule::Block(w) if w.contains("LINA_HOME/kept")), "{t}");
+        let refused = |r: Rule, t: &str| assert!(matches!(&r, Rule::Block(BlockRule::KeptStore, w) if w.contains("LINA_HOME/kept")), "{t}");
         for t in [
             format!("cat {file}"), format!("rg sk- {home}"), format!("grep -rn sk- {home}/"), format!("head -c 99 {home}/kept/objects/*/*"),
             "cat $LINA_HOME/kept/objects/ab/cd".into(), "cat ${LINA_HOME}/kept/objects/ab/cd".into(), format!("find {home} -type f -exec cat {{}} +"),
@@ -907,21 +1020,172 @@ mod tests {
         let bash = |t: &str, workdir: &Path| {
             rule(&asked("bash", json!({"command": t}), Tier::Exec, None), &Roots { workdir, home: &p.home, scratch: None, role: "planner", own: &[] })
         };
-        let refused = |r: Rule, t: &str| assert!(matches!(&r, Rule::Refused(w) if w.contains("LINA_HOME/engine")), "{t}");
+        let refused = |r: Rule, t: &str| assert!(matches!(&r, Rule::Refused(BlockRule::EngineState, w) if w.contains("LINA_HOME/engine")), "{t}");
         for t in [
             format!("rm {}/agent.db", engine.display()), "rm -f $LINA_AGENT_RUNTIME_HOME/agent.db".into(), "echo x > ${LINA_AGENT_RUNTIME_HOME}/x".into(),
             "rm -f $LINA_ENGINE_HOME/agent.db".into(), "echo x > ${LINA_ENGINE_HOME}/x".into(),
-            "cp notes.txt $LINA_HOME/engine/".into(), "rm -rf ../../engine".into(), "sqlite3 ../../engine/agent.db 'DELETE FROM t'".into(),
+            "cp notes.txt $LINA_HOME/engine/".into(), "echo x >$LINA_HOME/engine/agent.db".into(),
+            "(echo x) >$LINA_HOME/engine/agent.db".into(), "echo x >../../engine/agent.db".into(), "rm -rf ../../engine".into(), "sqlite3 ../../engine/agent.db 'DELETE FROM t'".into(),
         ] {
             refused(bash(&t, &work), &t);
         }
         refused(bash("rm agent.db", &engine), "a write from the engine's folder");
         for t in ["rm notes.txt", "cat ../../engine/agent.db", "ls $LINA_AGENT_RUNTIME_HOME"] {
-            assert!(!matches!(bash(t, &work), Rule::Refused(_) | Rule::Block(_)), "{t}");
+            assert!(!matches!(bash(t, &work), Rule::Refused(..) | Rule::Block(..)), "{t}");
         }
         refused(p.wr("write", &[engine.join("agent.db").display().to_string()]), "write tool");
         refused(p.wr("edit", &[format!("{}/../../engine/models.yml", work.display())]), "edit tool through ..");
         assert!(matches!(p.wr("write", &[work.join("notes.txt").display().to_string()]), Rule::Allow(_)));
+    }
+
+    /// What lies in the LINA home is the core's, but for the places named as an agent's own: a file or folder nobody
+    /// listed is refused too.
+    #[test]
+    fn a_file_tool_writes_nothing_the_core_keeps_in_the_home() {
+        let p = Place::new("core-state");
+        let mut let_through = Vec::new();
+        for path in [
+            "artifacts/run/hash", "large-files/files/ab", "large-files/brain/ab", "large-files/partial/ab", "mcp.json",
+            "kept/objects/ab/cd", "kept/snapshots/a.json", "engine/agent.db", "forge/a/b", "desk/inbox/a", "status/a.png",
+            "person/avatar.png", "last-panic.json", "last-panic.json.partial", "channel-readers-state.json",
+            "routine-checks/check.sh", "profiles/alpha/notes.md", "tool-results/a.txt", "natives/a.node", "env",
+            "lina-core", "lina-node", "apps/web/index.html", "store/store.env", "repos/a.git/config", "not-listed/a", "unlisted", "notes.txt", "notes/a.md",
+        ] {
+            for there in [false, true] {
+                let file = p.home.join(path);
+                if there { fs::create_dir_all(file.parent().unwrap()).unwrap(); fs::write(&file, "the core's\n").unwrap(); }
+                for tool in ["write", "edit"] {
+                    let ruled = p.wr(tool, &[file.display().to_string()]);
+                    if !matches!(ruled, Rule::Refused(..)) {
+                        let_through.push(format!("{tool} {path} there={there} {}", match ruled {
+                            Rule::Allow(_) => "allowed", Rule::Keep(_) => "kept", Rule::Card(_) => "asked", _ => "blocked",
+                        }));
+                    }
+                }
+                if there { fs::remove_file(&file).unwrap(); }
+            }
+        }
+        assert!(let_through.is_empty(), "{let_through:#?}");
+    }
+
+    #[test]
+    fn a_file_tool_does_not_edit_the_sign_ins_and_webhooks_it_may_not_read() {
+        let p = Place::new("blind");
+        let mut let_through = Vec::new();
+        for folder in ["", "agents/beta/", "agents/unmade/"] {
+            for name in ["auth.json", "webhook_subscriptions.json"] {
+                let path = p.home.join(format!("{folder}{name}"));
+                if !folder.ends_with("unmade/") { fs::create_dir_all(path.parent().unwrap()).unwrap(); fs::write(&path, "{}").unwrap(); }
+                if !matches!(p.wr("edit", &[path.display().to_string()]), Rule::Block(..)) { let_through.push(path); }
+            }
+        }
+        assert!(let_through.is_empty(), "{let_through:#?}");
+    }
+
+    #[test]
+    fn neither_a_link_nor_dots_lead_a_file_tool_to_what_the_core_keeps() {
+        use std::os::unix::fs::symlink;
+        let p = Place::new("core-led");
+        let (work, big) = (p.home.join("work/c1"), p.root.join("big"));
+        for d in [&work, &big, &p.home.join("artifacts"), &p.home.join("agents/beta")] { fs::create_dir_all(d).unwrap(); }
+        let big = fs::canonicalize(big).unwrap();
+        fs::write(p.home.join("mcp.json"), "{}\n").unwrap();
+        symlink(p.home.join("artifacts"), p.workdir.join("folder")).unwrap();
+        symlink(p.home.join("mcp.json"), p.workdir.join("file")).unwrap();
+        symlink(p.home.join("mcp.json"), p.home.join("notes.md")).unwrap();
+        symlink(p.home.join("agents/beta"), p.workdir.join("inner")).unwrap();
+        symlink(&p.home, p.root.join("alias")).unwrap();
+        symlink(&big, p.home.join("large-files")).unwrap();
+        let mut let_through = Vec::new();
+        for path in [
+            p.workdir.join("folder/a"), p.workdir.join("file"), p.home.join("notes.md"), p.workdir.join("inner/../../mcp.json"),
+            work.join("../../mcp.json"), p.home.join("agents/beta/../../forge/a"), p.root.join("alias/mcp.json"),
+            p.home.join("large-files/files/a"), big.join("files/a"),
+        ] {
+            if !matches!(p.wr("write", &[path.display().to_string()]), Rule::Refused(BlockRule::WriteRefused, _)) { let_through.push(path); }
+        }
+        // One path among several is enough.
+        let both = [work.join("a.txt"), p.home.join("mcp.json")].map(|f| f.display().to_string());
+        if !matches!(p.wr("edit", &both), Rule::Refused(..)) { let_through.push("two targets".into()); }
+        assert!(let_through.is_empty(), "{let_through:#?}");
+    }
+
+    #[test]
+    fn a_file_tool_writes_in_every_place_of_an_agent() {
+        let p = Place::new("agent-places");
+        let allowed = |roots: &Roots, path: &Path| {
+            let target = [path.display().to_string()];
+            assert!(matches!(rule(&asked("write", json!({}), Tier::Write, Some(&target)), roots), Rule::Allow(_)), "{}", path.display());
+        };
+        let outside = Roots { workdir: &p.workdir, home: &p.home, scratch: None, role: "planner", own: &[] };
+        for path in [
+            "work/c1/notes.txt", "work/c1/src/a.rs", "scratch/c1/a.txt", "agents/beta/notes.md", "agents/unmade/deep/notes.txt",
+            "agents/beta/assets/avatar.png", "assets/avatar.png", "notes.md",
+        ] {
+            allowed(&outside, &p.home.join(path));
+        }
+        for path in ["AGENTS.md", "CLAUDE.md", "SOUL.md", "soul.overlay.md"] {
+            kept(p.wr("write", &[p.home.join(path).display().to_string()]));
+        }
+        for path in [p.workdir.join("mcp.json"), p.workdir.join("artifacts/a"), p.root.join("elsewhere/a.txt")] {
+            allowed(&outside, &path);
+        }
+        // The folder the owner gave the agent, also one inside the home, but not the home itself.
+        let given = p.home.join("projects/site");
+        fs::create_dir_all(&given).unwrap();
+        let inside = Roots { workdir: &given, ..outside };
+        allowed(&inside, &given.join("index.html"));
+        for (workdir, path) in [(&given, p.home.join("projects/other/a")), (&given, p.home.join("mcp.json")), (&p.home, p.home.join("mcp.json"))] {
+            let target = [path.display().to_string()];
+            let ruled = rule(&asked("write", json!({}), Tier::Write, Some(&target)), &Roots { workdir, home: &p.home, scratch: None, role: "planner", own: &[] });
+            assert!(matches!(ruled, Rule::Refused(..)), "{}", path.display());
+        }
+    }
+
+    /// A row of a database or a member of an archive is written by opening the file before the mark.
+    #[test]
+    fn a_member_of_a_file_is_judged_by_the_file_it_opens() {
+        use std::os::unix::fs::symlink;
+        let p = Place::new("member");
+        for d in ["engine", "agents/beta", "work/c1/dir"] { fs::create_dir_all(p.home.join(d)).unwrap(); }
+        for f in ["engine/agent.db", "agents/beta/state.db"] { fs::write(p.home.join(f), "x").unwrap(); }
+        symlink(p.home.join("engine/agent.db"), p.workdir.join("x.db")).unwrap();
+        symlink(p.home.join("engine/agent.db"), p.workdir.join("plain")).unwrap();
+        let at = |path: PathBuf| p.wr("write", &[path.display().to_string()]);
+        let mut let_through = Vec::new();
+        for path in [
+            p.workdir.join("x.db:rows:1"), p.workdir.join("x.db?q=1"), p.workdir.join("plain:raw"), p.workdir.join("plain:a.md"), p.home.join("new.tar:note.md"), p.home.join(".tar:note.md"), p.home.join("a.db:rows:1.md"),
+            p.home.join("agents/beta/state.db:rows:1"),
+        ] {
+            if !matches!(at(path.clone()), Rule::Refused(..) | Rule::Block(..)) { let_through.push(path); }
+        }
+        assert!(let_through.is_empty(), "{let_through:#?}");
+        for path in ["work/c1/own.db:rows:1", "work/c1/new.tar:note.md", "work/c1/dir:a.md", "Meeting: june.md", "What now?.md"] {
+            assert!(matches!(at(p.home.join(path)), Rule::Allow(_)), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_core_folder_linked_below_the_first_level_is_refused_and_a_link_to_an_agents_place_is_not() {
+        use std::os::unix::fs::symlink;
+        let p = Place::new("inner-links");
+        let disk = fs::canonicalize(&p.root).unwrap().join("disk");
+        for d in [&disk, &p.home.join("large-files"), &p.home.join("agents/beta")] { fs::create_dir_all(d).unwrap(); }
+        symlink(&disk, p.home.join("large-files/files")).unwrap();
+        symlink(p.home.join("agents/beta"), p.home.join("mine")).unwrap();
+        let at = |path: PathBuf| p.wr("write", &[path.display().to_string()]);
+        assert!(matches!(at(p.home.join("agents/beta/notes.md")), Rule::Allow(_)));
+        for path in [p.home.join("large-files/files/ab"), disk.join("ab")] {
+            assert!(matches!(at(path.clone()), Rule::Refused(..)), "{}", path.display());
+        }
+    }
+
+    #[test]
+    fn a_store_of_an_agent_is_refused_in_any_letter_case() {
+        let p = Place::new("case");
+        for path in ["agents/beta/Skills/x/SKILL.md", "agents/beta/Auth.json"] {
+            assert!(matches!(p.wr("write", &[p.home.join(path).display().to_string()]), Rule::Block(..)), "{path}");
+        }
     }
 
     #[test]
@@ -999,6 +1263,27 @@ mod tests {
         blocked(p.ruled(&asked("read", json!({}), Tier::Exec, Some(&[p.workdir.to_str().unwrap().into()]))));
     }
 
+    /// Each card of an engine or MCP tool names its act and the tool, and a yes to an agent's question about the act
+    /// grants it as it did before the card had a code.
+    #[test]
+    fn each_tool_card_names_its_code_and_its_tool_and_still_takes_a_yes_to_a_question() {
+        let p = Place::new("codes");
+        let at = |name: &str| [p.workdir.join(name).display().to_string()];
+        let servers = BTreeMap::from([("shut".into(), Access { session: None, secrets: vec![] })]);
+        for (ruled, code, tool, ground) in [
+            (served(&asked("mcp__shut_send", json!({}), Tier::Write, None), "shut", &servers), "mcp_write", "mcp__shut_send", Some(floor::Ground::Delivery)),
+            (p.wr("write", &at(".git/config")), "git_config_write", "write", Some(floor::Ground::Irreversible)),
+            (p.wr("edit", &at("AGENTS.md")), "write_unkept", "edit", Some(floor::Ground::Irreversible)),
+            (p.rd(&["http://192.168.1.1/x".into()]), "private_read", "read", None),
+        ] {
+            let (Rule::Card(q) | Rule::Keep(q)) = ruled else { panic!("no card: {code}") };
+            let shown = q.asked();
+            assert_eq!((shown.code, shown.data), (Some(code), Some(json!({"action": tool}))));
+            assert_eq!(floor::ground(code), ground, "{code}");
+            assert!(!floor::on_floor(&q, None), "{code}");
+        }
+    }
+
     #[test]
     fn private_and_public_web_addresses() {
         let p = Place::new("private");
@@ -1008,11 +1293,13 @@ mod tests {
             "http://127.1/x", "http://2130706433/x", "https://10.1.2.3/x", "http://172.16.0.1/x",
             "http://172.31.255.255/x", "http://192.168.1.1/x", "http://169.254.169.254/latest/meta-data",
             "http://0.0.0.0/x", "http://[::1]/x", "http://[::]/x", "http://[fe80::1]/x", "http://[fd00::1]/x",
-            "http://[::ffff:127.0.0.1]/x", "http://metadata.google.internal/x", "http://100.100.100.200/x",
+            "http://[::ffff:127.0.0.1]/x", "http://[::127.0.0.1]/x", "http://[::ffff:0:10.0.0.1]/x", "http://0.1.2.3/x", "http://[64:ff9b::a00:1]/x", "http://[64:ff9b:1::808:808]/x",
+            "http://[2002:c0a8:101::1]/x", "http://metadata.google.internal/x", "http://100.100.100.200/x",
             "http://224.0.0.1/x", "http://255.255.255.255/x", "http://nas.local/", "http://printer.home.arpa/", "http://router/",
         ] { assert!(card(rd(addr)).contains("private network"), "{addr}"); }
         for addr in [
             "https://example.com/a", "http://172.32.0.1/x", "http://8.8.8.8/x", "http://[2001:db8::1]/x",
+            "http://[64:ff9b::808:808]/x", "http://[2002:808:808::1]/x",
             "http://localhost.example.com/x", "http://100.63.0.1/x", "http://100.128.0.1/x",
         ] { assert!(matches!(rd(addr), Rule::Allow(_)), "{addr}"); }
         assert!(!card(rd("http://user:pw@127.0.0.1/x")).contains("pw"));
@@ -1066,7 +1353,7 @@ mod tests {
             "ssh build-host 'rg label ~/work'",
             "ssh build-host 'grep -r label ~/work'",
         ] {
-            assert!(matches!(at(text), Rule::Block(_)), "{text}");
+            assert!(matches!(at(text), Rule::Block(..)), "{text}");
         }
         // Another host, or a form that is not one plain `ssh` call to one host: its rule's card, as before.
         for text in [

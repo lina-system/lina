@@ -1,0 +1,16 @@
+{
+  "says": "birch can read pictures and the kit can read tables, at the same versions",
+  "items": {
+    "synthetic/birch": {
+      "capabilities": [
+        "text",
+        "image-input"
+      ]
+    },
+    "script-kit": {
+      "capabilities": [
+        "table-input"
+      ]
+    }
+  }
+}

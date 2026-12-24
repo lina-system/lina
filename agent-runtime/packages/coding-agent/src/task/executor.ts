@@ -135,7 +135,7 @@ import {
 	TOOLS_SOURCE_ID,
 	TOOLS_SOURCE_LABEL,
 } from "../async/text-tap";
-import { attributeSubagentError } from "./error-attribution";
+import { subagentErrorText } from "./subagent-error";
 import { resolveAgentPrewalkDefault } from "./prewalk";
 import { isReadOnlyAgent } from "./read-only-policy";
 import { formatTaskResultSummary } from "./result-summary";
@@ -3342,7 +3342,7 @@ async function driveSessionToResult(
 				}
 			} else if (lastAssistant.stopReason === "error") {
 				exitCode = 1;
-				error ??= attributeSubagentError(lastAssistant.errorMessage, lastAssistant);
+				error ??= subagentErrorText(lastAssistant.errorMessage);
 			}
 		}
 
@@ -3766,7 +3766,7 @@ async function relayWakeTurnOutput(args: {
 	yielded: boolean;
 	result: SingleResult | undefined;
 	turnText: string;
-	/** Short, attributed peer-visible error text (no stack) when the turn died on an error. */
+	/** Short peer-visible error text (no stack, provider or model) when the turn died on an error. */
 	error: string | undefined;
 	/** Whether the turn was aborted (runtime limit, cancellation, hard abort). */
 	aborted: boolean;
@@ -3814,8 +3814,8 @@ function wakeTurnFailed(outcome: { error: string | undefined; aborted: boolean; 
 /**
  * Body for a wake-turn relay, distinguishing the terminal outcomes a waiter
  * would otherwise see as the same generic "stopped without replying" note:
- * a real answer (yield summary or turn text), a provider failure carrying the
- * attributed `[provider/model] <error>`, a cancellation with its reason, a
+ * a real answer (yield summary or turn text), a provider failure carrying its
+ * error text, a cancellation with its reason, a
  * finalization throw, a completed turn whose only output was an IRC message
  * (`alreadyMessaged`, reached from the parent-owned wake job), or a turn that
  * ran and produced nothing. A turn that yielded an artifact before failing is
@@ -4174,12 +4174,10 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 				runtimeLimitExceeded || budgetExceeded || (lastAssistant?.stopReason === "aborted" && !yielded);
 			// Two error lanes. `error` carries full diagnostics (a thrown turn
 			// error's stack) for `done.error`, logs, and lifecycle. `errorForPeer`
-			// carries only the short, attributed message: a stack trace injected
+			// carries only the short message: a stack trace injected
 			// into another agent's model context is noise, not signal.
 			const providerError =
-				lastAssistant?.stopReason === "error"
-					? attributeSubagentError(lastAssistant.errorMessage, lastAssistant)
-					: undefined;
+				lastAssistant?.stopReason === "error" ? subagentErrorText(lastAssistant.errorMessage) : undefined;
 			const thrown = providerError === undefined && turnError !== undefined && !yielded ? turnError : undefined;
 			const error =
 				providerError ??

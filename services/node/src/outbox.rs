@@ -2,7 +2,7 @@ use crate::{
     PAUSE, check,
     folder::Folder,
     owner,
-    protocol::{Core, Exited, Held, Report},
+    protocol::{CallError, Core, Exited, Held, Report},
 };
 use lina_core::goals::contract::check::Reading;
 use lina_core::goals::contract::{check::Request, delivery::Key};
@@ -176,7 +176,9 @@ impl Pending {
             file,
         }
     }
-    pub async fn deliver(&self, core: &Core) -> Result<Option<Check>, crate::protocol::CallError> {
+    /// On [`CallError::StaleEnd`] the report stays: a poll that still names the run renews its lease, and the core then
+    /// takes the report. Once the run is stopped or the node restarted, nothing renews it.
+    pub async fn deliver(&self, core: &Core) -> Result<Option<Check>, CallError> {
         let request = core
             .send_end(self.held, &self.body, self.checks, self.file.is_some())
             .await?;
@@ -294,6 +296,8 @@ async fn resume(root: &Path, core: &Core, file: &Path, target: &check::Target) -
                 match pending.deliver(core).await {
                     Ok(Some(check)) => break check,
                     Ok(None) => return Ok(()),
+                    // This node holds the run no more, so no poll of it renews the lease.
+                    Err(CallError::StaleEnd) => return clear(Some(file)),
                     Err(_) => sleep(PAUSE).await,
                 }
             }

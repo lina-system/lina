@@ -68,7 +68,10 @@ async fn a_title_with_no_known_client_is_refused_and_nothing_is_written() {
     let (_db, s, core, _m, goal) = open("goal_title_client").await;
     let before = kept(&s, goal).await;
     let path = format!("{}/goals/items/{}/title", api(&core), goal.0);
-    let bare = reqwest::Client::builder().no_proxy().build().unwrap();
+    let bare = lina_core::http_client::builder()
+        .no_proxy()
+        .build()
+        .unwrap();
     for client in [None, Some("toaster")] {
         let mut q = bare
             .post(&path)
@@ -229,9 +232,10 @@ async fn goal_open_names_the_done_goal_it_follows_and_refuses_one_that_is_not_do
         ("app", call_id("open", "goal_open", follows(running, LATER))),
         ("app", call_id("done", "goal_open", follows(old, LATER))),
         ("app", text("The goal is open.")),
-        ("goal", text("Nothing to plan yet.")),
     ]);
-    let core = driver(&db, &m);
+    // With the goal driver on, the end of `old` opens a turn of its own in this conversation, which takes the replies
+    // above and the person's message.
+    let core = Core::start(&db, &m);
     talk(&core, "Buy chairs again.").await;
     wait_asked(&m, "app", 3).await;
 

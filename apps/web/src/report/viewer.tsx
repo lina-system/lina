@@ -6,7 +6,7 @@ import { href, plainClick } from "../router";
 import type { SideItem } from "../side";
 import { ago, dateClock } from "../../../client/src/time";
 import { ChevronIcon, ReportIcon } from "../ui/icons";
-import { AgentMark, agentName, Box, CloseButton, useApp, useDismiss, useResize } from "../ui/parts";
+import { AgentMark, agentName, Box, CloseButton, useApp, useDismiss, useOutgoingSeen, useResize } from "../ui/parts";
 import { useLinkClick, useOpen } from "../ui/side-nav";
 import { REPORT_WORD, SEP, VIEW_WORD, W } from "../../../client/src/words";
 import { ReportBody } from "./body";
@@ -70,6 +70,7 @@ export function ReportView({ id, version, onClose, onEscape, head = true }: { id
   const [size, setSize] = useState<TextSize>(savedSize), [seen, setSeen] = useState<number | null>(null);
   const versionBar = useRef<HTMLDivElement>(null);
   useEscape(onEscape ?? onClose);
+  useOutgoingSeen("report", report ? id : null);
   useLayoutEffect(() => {
     const box = versionBar.current, shown = box?.querySelector<HTMLElement>("[aria-pressed=true]");
     if (box && shown) box.scrollLeft = shown.offsetLeft - (box.clientWidth - shown.offsetWidth) / 2;

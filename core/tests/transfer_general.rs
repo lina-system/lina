@@ -120,6 +120,29 @@ async fn start_work(s: &Store, goal: Uuid) -> Active {
 
     (claimed.run, claimed.claim)
 }
+/// The agent that keeps the task of `run` and the task's Forge issue, after `edit` numbers it if one is given.
+async fn forge_issue(
+    s: &Store,
+    (run, _): Active,
+    edit: Option<goals::IssueEdit<'_>>,
+) -> (Value, Value) {
+    let item = common::shared(s, async |tx| {
+        let task = tx
+            .query_one(
+                "SELECT task_id FROM goals.runs WHERE run_id = $1",
+                &[&run.0],
+            )
+            .await?
+            .get(0);
+        if let Some(edit) = edit {
+            goals::forge_issue(tx, goals::TaskId(task), "album", edit).await?;
+        }
+        goals::item(tx, task, Duration::ZERO).await
+    })
+    .await;
+    let item = serde_json::to_value(item).unwrap();
+    (item["agent"].clone(), item["task"]["forge_issue"].clone())
+}
 const VERIFIED: &str = "Supplier confirmed delivery on 2027-03-18.";
 const DRAFTS: [&str; 2] = [
     "Draft two of the delivery notes.",
@@ -134,10 +157,7 @@ const OUTSIDE: [&str; 3] = [
 ];
 fn sha(text: &str) -> String {
     use sha2::Digest;
-    sha2::Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    base16ct::lower::encode_string(&sha2::Sha256::digest(text.as_bytes()))
 }
 async fn claim_task(s: &Store, goal: Uuid, title: &str, machine: &str) -> Active {
     let (machine, _) = common::join_machine(s, machine, &["claude"], &[]).await;
@@ -667,7 +687,18 @@ async fn exercise(name: &str, mode: Case) {
         None
     };
     let draft = json!({"to":"meeting-room", "text":"Menu confirmed"});
+    let mut issue = Value::Null;
     if mode == Case::Outward {
+        let gate = goals::IssueEdit {
+            milestone: Some("Gate"),
+            ..Default::default()
+        };
+        let (agent, numbered) = forge_issue(&s, active.unwrap(), Some(gate)).await;
+        assert_eq!(
+            (&agent, &numbered["number"], &numbered["milestone"]),
+            (&json!("alpha"), &json!(1), &json!("Gate"))
+        );
+        issue = numbered;
         approve(&s, "alpha", begin(&s, active.unwrap(), &draft).await.1).await;
     }
     let stale_card = if mode == Case::Late {
@@ -1082,7 +1113,13 @@ async fn exercise(name: &str, mode: Case) {
             let beta = AgentId::new("beta");
             let (beta_rules, _) = s
                 .scoped(&beta, async |tx| {
-                    lina_core::memory::briefing::rules_with_receipts_for_goal(tx, &beta, goal).await
+                    let timezone = lina_core::world::read::timezone(tx, &beta).await?;
+                    lina_core::memory::briefing::rules_with_receipts_for_goal(
+                        tx,
+                        timezone.as_deref(),
+                        goal,
+                    )
+                    .await
                 })
                 .await
                 .unwrap();
@@ -1093,7 +1130,8 @@ async fn exercise(name: &str, mode: Case) {
             let alpha = AgentId::new("alpha");
             let (alpha_rules, _) = s
                 .scoped(&alpha, async |tx| {
-                    lina_core::memory::briefing::rules_with_receipts(tx, &alpha).await
+                    let timezone = lina_core::world::read::timezone(tx, &alpha).await?;
+                    lina_core::memory::briefing::rules_with_receipts(tx, timezone.as_deref()).await
                 })
                 .await
                 .unwrap();
@@ -1290,6 +1328,21 @@ async fn exercise(name: &str, mode: Case) {
         check_late_card(&s, active.unwrap(), card, &draft).await;
     }
     if mode == Case::Outward {
+        // The issue came through the transfer whole, and the new keeper's retry gives out no other (lina#1138).
+        for edit in [None, Some(goals::IssueEdit::default())] {
+            assert_eq!(
+                forge_issue(&s, active.unwrap(), edit).await,
+                (json!("beta"), issue.clone())
+            );
+        }
+        let issues: i64 = common::shared(&s, async |tx| {
+            Ok(tx
+                .query_one("SELECT count(*) FROM goals.forge_issues", &[])
+                .await?
+                .get(0))
+        })
+        .await;
+        assert_eq!(issues, 1);
         check_action(&db, &s, active.unwrap(), &draft).await;
     }
     if mode == Case::RestrictedAfter {
@@ -1648,6 +1701,72 @@ async fn outward() {
 #[tokio::test]
 async fn race() {
     exercise("transfer_race", Case::Race).await;
+}
+
+/// A message with a field `talk.handoff_origins` does not know is refused, so nothing unexpected is handed over.
+#[tokio::test]
+async fn only_a_message_with_known_fields_can_be_handed_over() {
+    let db = alpha_db("transfer_fields");
+    let model = Magpie::concurrent(|_| says("Received."));
+    let args = owner_args(&scratch("transfer_fields"));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let core = Core::start_with_args(&db, &model, &args);
+    let message = input(&core, &db, DATA[0]).await;
+    let mut admin = owner(&db).await;
+    let received_at = |at: Value| format!("native || '{}'::jsonb", json!({"received_at": at}));
+    let mut cases = vec![
+        ("native".to_owned(), true),
+        // As messages were stored before they carried the time they arrived.
+        ("native - 'received_at'".to_owned(), true),
+        (r#"native || '{"unknown": true}'::jsonb"#.to_owned(), false),
+        (received_at(json!(true)), false),
+        (received_at(json!("yesterday")), false),
+        (received_at(Value::Null), false),
+        (received_at(json!("2027-03-18T09:30:00+09:00")), false),
+        (received_at(json!("2027-03-18T00:30:00Z")), false),
+        (received_at(json!("2027-03-18T00:30:00.1234+00:00")), false),
+        (received_at(json!("on 2027-03-18T00:30:00+00:00")), false),
+        (received_at(json!("2027-03-18T00:30:00+00:00 sharp")), false),
+    ];
+    // Every length to_rfc3339 gives: no fraction, then three, six and nine digits.
+    for (nanos, digits) in [(0, 0), (120_000_000, 3), (123_456_000, 6), (123_456_789, 9)] {
+        let at = chrono::DateTime::from_timestamp(1_805_362_200, nanos)
+            .unwrap()
+            .to_rfc3339();
+        let fraction = at
+            .split_once('.')
+            .map_or(0, |(_, rest)| rest.len() - "+00:00".len());
+        assert_eq!(fraction, digits, "{at}");
+        cases.push((received_at(json!(at)), true));
+    }
+    for (native, accepted) in cases {
+        let tx = admin.transaction().await.unwrap();
+        let had_time: bool = tx
+            .query_one(
+                "SELECT native ? 'received_at' FROM talk.messages WHERE message_id = $1",
+                &[&message],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert!(had_time, "the core stored no time of arrival");
+        tx.execute(
+            &format!("UPDATE talk.messages SET native = {native} WHERE message_id = $1"),
+            &[&message],
+        )
+        .await
+        .unwrap();
+        let found: bool = tx
+            .query_one(
+                "SELECT EXISTS (SELECT FROM talk.handoff_origins('alpha', ARRAY[$1::bigint]))",
+                &[&message],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(found, accepted, "{native}");
+        tx.rollback().await.unwrap();
+    }
 }
 
 #[tokio::test]
