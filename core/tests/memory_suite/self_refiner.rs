@@ -1763,12 +1763,16 @@ async fn a_persona_is_read_once_and_its_own_sentences_and_the_persons_rule_win()
     .unwrap()));
     ok!(set);
     // What the person says about feelings before the first reading takes the place of that one value.
+    let told_rule = Uuid::new_v4();
+    ex!(
+        life.owner,
+        "INSERT INTO memory.standing_rules (rule_id, version, kind, scope, agent_id, statement, source_uid, said_at, recorded_by, status)
+         VALUES ($1, 1, 'conduct', 'agent', 'agent:delta', 'Always tell me how you feel.', 'old', '2026-01-01', 'agent:delta', 'active')",
+        told_rule
+    );
     sc!(&life.store, "delta", |tx| {
-        tx.execute(
-            "SELECT world.set_feeling_rule(gen_random_uuid(), 'high')",
-            &[],
-        )
-        .await?;
+        tx.execute("SELECT world.set_feeling_rule($1, 'high')", &[&told_rule])
+            .await?;
         Ok(())
     });
     life.night().await;
@@ -1807,7 +1811,8 @@ async fn a_persona_is_read_once_and_its_own_sentences_and_the_persons_rule_win()
     eq!(rule("delta").await, told);
     ex!(
         life.owner,
-        "UPDATE world.agents SET feeling_rule = NULL, feeling_rule_reveal = NULL"
+        "UPDATE memory.standing_rules SET forgotten_at = now() WHERE rule_id = $1",
+        told_rule
     );
     eq!(rule("delta").await, first);
 
