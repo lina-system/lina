@@ -1031,7 +1031,6 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
     let path = format!("/goals/items/{}/answer", todo.0);
     let (status, said) = post_json(&core, &path, Some(&json!({"text": "Go on."})), true).await;
     assert_eq!(status, 200, "{said}");
-    assert!(from_owner_device(&s, todo).await);
 
     wait_asked(&m, "goal", 2).await;
     assert_eq!(goal_state(&s, goal).await, "stopped");
@@ -1049,7 +1048,7 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
 }
 
 #[tokio::test]
-async fn an_answer_from_no_owner_device_leaves_a_goal_stopped() {
+async fn an_answer_from_no_owner_device_does_not_let_the_agent_ask_again_after_a_no() {
     let why = "it used its 40 runs";
     let (db, s, goal, conv) = stopped_setup("goal_answer_no_device").await;
     let nt = NewTodo {
@@ -1066,7 +1065,6 @@ async fn an_answer_from_no_owner_device_leaves_a_goal_stopped() {
     decline(&s, goal).await;
     assert_may_not_ask(&m, &s, goal, conv, 1).await;
     answer_item(&core, todo.0, "Go on.").await;
-    assert!(!from_owner_device(&s, todo).await);
     assert_may_not_ask(&m, &s, goal, conv, 2).await;
 }
 
@@ -1896,10 +1894,6 @@ async fn assert_asked(m: &Magpie, s: &Store, goal: GoalId, turn: usize) {
     assert_eq!(resume_cards(s, goal).await.len(), 1);
     assert_eq!(goal_state(s, goal).await, "stopped");
 }
-async fn from_owner_device(s: &Store, todo: TodoId) -> bool {
-    let sql = "SELECT owner_device FROM goals.todos WHERE todo_id = $1 AND state = 'done'";
-    q1(s, sql, &[&todo.0]).await
-}
 
 #[tokio::test]
 async fn a_message_that_names_a_stopped_goal_lets_it_ask_again_only_from_an_owner_device() {
@@ -1974,55 +1968,22 @@ async fn settled_todo(name: &str) -> (Database, Store, GoalId, TodoId) {
     assert_eq!(attached, 1);
     (db, s, goal, todo)
 }
-async fn check_off(core: &Core, todo: TodoId, owner: bool) {
-    let body = json!({"items": [todo.0.to_string()]});
-    let (status, said) = post_json(core, "/goals/items/check", Some(&body), owner).await;
-    assert_eq!(status, 200, "{said}");
-}
 
 #[tokio::test]
-async fn a_to_do_checked_off_on_an_owner_device_names_it_and_leaves_its_goal_stopped() {
+async fn a_to_do_checked_off_on_an_owner_device_leaves_its_goal_stopped() {
     let (db, s, goal, todo) = settled_todo("goal_checked_off").await;
     let mut replies = asking(1);
     replies.push(("app", text("The goal is stopped.")));
     let m = keyed(replies);
     let core = owner_core(&db, &m, "goal-checked-off", true);
-    check_off(&core, todo, true).await;
-    assert!(from_owner_device(&s, todo).await);
+    let body = json!({"items": [todo.0.to_string()]});
+    let (status, said) = post_json(&core, "/goals/items/check", Some(&body), true).await;
+    assert_eq!(status, 200, "{said}");
     assert_asked(&m, &s, goal, 1).await;
 }
 
 #[tokio::test]
-async fn a_to_do_ended_again_from_elsewhere_keeps_nothing_of_the_owner_devices_answer() {
-    // The second end is a check from another client, or one that says nothing of where it came from.
-    for checked in [true, false] {
-        let name = format!("goal_ended_again_{checked}");
-        let (db, s, goal, todo) = settled_todo(&name).await;
-        let m = keyed(vec![]);
-        let core = owner_core(&db, &m, &format!("{name}_core"), false);
-        let path = format!("/goals/items/{}", todo.0);
-        let answer = format!("{path}/answer");
-        let (status, said) = post_json(&core, &answer, Some(&json!({"text": ""})), true).await;
-        assert_eq!(status, 200, "{said}");
-        assert!(from_owner_device(&s, todo).await);
-        let (status, said) = post_json(&core, &format!("{path}/reopen"), None, false).await;
-        assert_eq!(status, 200, "{said}");
-        if checked {
-            check_off(&core, todo, false).await;
-        } else {
-            let ended = shared(&s, async |tx| {
-                goals::todo_answer(tx, todo, Answer::Text("")).await
-            })
-            .await;
-            assert_eq!(ended, goals::Answered::Ended(vec![todo]));
-        }
-        assert!(!from_owner_device(&s, todo).await);
-        assert_eq!(goal_state(&s, goal).await, "stopped");
-    }
-}
-
-#[tokio::test]
-async fn a_to_do_ended_by_a_numbered_reply_names_its_device_and_leaves_its_goal_stopped() {
+async fn a_to_do_ended_by_a_numbered_reply_leaves_its_goal_stopped() {
     let (db, s, goal, _) = stopped_setup("goal_numbered_reply").await;
     let todo = open_todo(&s, "alpha", new_todo(Some(goal), REPORT)).await;
     let mut replies = vec![
@@ -2036,6 +1997,6 @@ async fn a_to_do_ended_by_a_numbered_reply_names_its_device_and_leaves_its_goal_
     wait_app_complete(&s).await;
     owner_talk(&core, "alpha", "What is open?").await;
     owner_talk(&core, "alpha", "1 done").await;
-    assert!(from_owner_device(&s, todo).await);
+    assert_eq!(todo_state(&s, todo.0).await, "done");
     assert_asked(&m, &s, goal, 1).await;
 }

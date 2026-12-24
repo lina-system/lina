@@ -652,7 +652,6 @@ async fn answer(
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
             };
-            goals::todos_answered_from(tx, &todos, device.is_some()).await?;
             if (spend || resume) && todos.contains(&todo) {
                 if spend {
                     goals::spend::answered(tx, todo).await?;
@@ -682,7 +681,7 @@ struct CheckBody {
     items: Vec<Uuid>,
 }
 
-async fn check(State(app): AppState, device: Option<Device>, body: Bytes) -> JsonRes {
+async fn check(State(app): AppState, body: Bytes) -> JsonRes {
     let todos: Vec<TodoId> = serde_json::from_slice::<CheckBody>(&body)
         .ok()
         .filter(|b| !b.items.is_empty())
@@ -699,10 +698,7 @@ async fn check(State(app): AppState, device: Option<Device>, body: Bytes) -> Jso
     let items = app
         .shared(async |tx| {
             Ok(match goals::todos_check(tx, &todos).await? {
-                TodosChecked::Ended(ended) => {
-                    goals::todos_answered_from(tx, &ended, device.is_some()).await?;
-                    Ok(load_items(tx, &ended, app.hold).await?)
-                }
+                TodosChecked::Ended(ended) => Ok(load_items(tx, &ended, app.hold).await?),
                 TodosChecked::Refused(todo) => Err(Refusal::conflict(
                     "no_evidence",
                     format!(
@@ -1245,7 +1241,6 @@ async fn answer_todo(
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
             };
-            goals::todos_answered_from(tx, &todos, device.is_some()).await?;
             // A chat's approval is recorded below with the turn that asked for it.
             if let (Some(told), Answer::Option(choice @ (APPROVE | REJECT))) = (&pre_told, answer)
                 && told.approval.is_some()
