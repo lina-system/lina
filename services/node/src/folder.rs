@@ -251,14 +251,19 @@ impl Dir {
         Ok(at::renameat(&self.0, from, &self.0, to)?)
     }
 
-    /// Copies all this folder holds into `to`: folders, regular files with their mode, and links as links.
+    /// Copies all this folder holds into `to`: folders, regular files with their mode and time, and links as links. The
+    /// index of a checkout must keep its time (see `seal::copy_index`), and a rename keeps the time of every file too.
     pub fn copy_into(&self, to: &Self) -> io::Result<()> {
         for name in self.names()? {
             if let Some(folder) = self.folder(&name)? {
                 folder.copy_into(&to.sub(&name)?)?;
             } else if let Some(mut file) = self.regular(&name)? {
-                let mode = Mode::from_raw_mode(file.metadata()?.mode() & 0o777);
-                to.put(&name, mode, |to| io::copy(&mut file, to).map(drop))?;
+                let meta = file.metadata()?;
+                let mode = Mode::from_raw_mode(meta.mode() & 0o777);
+                to.put(&name, mode, |to| {
+                    io::copy(&mut file, to)?;
+                    to.set_modified(meta.modified()?)
+                })?;
             } else {
                 let target = at::readlinkat(&self.0, &name, Vec::new())?;
                 to.symlink(Path::new(OsStr::from_bytes(target.as_bytes())), &name)?;
