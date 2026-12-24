@@ -3947,6 +3947,119 @@ async fn the_title_of_an_answered_card_neither_orders_nor_names_a_detail() {
     t.end(turn, "complete").await;
 }
 
+/// Runs `work` until it ends or its session `pid` waits for a lock another one holds, whichever comes first.
+async fn until_waits<T>(
+    c: &Client,
+    pid: i32,
+    work: &mut std::pin::Pin<&mut impl Future<Output = T>>,
+) -> Option<T> {
+    let waits = async {
+        loop {
+            let waiting: bool = q1!(c, "SELECT cardinality(pg_blocking_pids($1)) > 0", pid);
+            if waiting {
+                break;
+            }
+        }
+    };
+    let first = async {
+        tokio::select! {
+            done = work.as_mut() => Some(done),
+            () = waits => None,
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), first)
+        .await
+        .expect("the session neither ended nor waited")
+}
+
+/// An exclusion covers the turns that are open. One that ends at the same moment is covered too, in either order.
+#[tokio::test]
+async fn a_turn_that_ends_beside_an_exclusion_keeps_nothing_of_the_detail() {
+    /// The advisory lock an exclusion waits for once it has read the open turns.
+    const HOLD: i64 = 7303;
+    let mut left = Vec::new();
+    for order in ["the end erased first", "the exclusion read first"] {
+        let name = format!("exclusion_beside_end_{}", order.len());
+        let db = db_init(&name, &["a", "b"]);
+        let c = owner(&db).await;
+        let (ending, holder) = (owner(&db).await, owner(&db).await);
+        let s = store(&db, 1).await;
+        let mut t = Turns {
+            c: &c,
+            store: &s,
+            said: 0,
+        };
+        let there = open_conv(&c, "b", "app").await;
+        let (other, _) = t.say("b", there, "My studio room number is QZ4471.").await;
+        let here = open_conv(&c, "a", "app").await;
+        let (asking, _) = t
+            .say("a", here, "From now on, don't keep my studio room number.")
+            .await;
+        // The store has one connection, so the exclusion runs on this one.
+        let excluding: i32 = sc!(s, "a", |tx| {
+            Ok(tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0))
+        });
+        let ends: i32 = q1!(ending, "SELECT pg_backend_pid()");
+        let agent = AgentId::new("a");
+        let mut exclude = std::pin::pin!(exclusion::change(
+            &s,
+            &agent,
+            asking,
+            Change::Exclude,
+            "studio room number",
+            &[],
+        ));
+        let end = format!("UPDATE talk.turns SET state = 'complete' WHERE turn_id = '{other}'");
+        let done = if order == "the end erased first" {
+            // The erasure of the turn's end has run, and its transaction is still open.
+            ending
+                .batch_execute(&format!("BEGIN; {end}; SET CONSTRAINTS ALL IMMEDIATE"))
+                .await
+                .unwrap();
+            let done = until_waits(&c, excluding, &mut exclude).await;
+            ending.batch_execute("COMMIT").await.unwrap();
+            done
+        } else {
+            holder
+                .batch_execute(&format!(
+                    "CREATE FUNCTION talk.hold_withheld() RETURNS trigger LANGUAGE plpgsql AS $$
+                        BEGIN PERFORM pg_advisory_xact_lock({HOLD}); RETURN NULL; END $$;
+                    CREATE TRIGGER hold_withheld AFTER INSERT ON talk.withheld
+                        FOR EACH STATEMENT EXECUTE FUNCTION talk.hold_withheld();
+                    SELECT pg_advisory_lock({HOLD})"
+                ))
+                .await
+                .unwrap();
+            let done = until_waits(&c, excluding, &mut exclude).await;
+            ok!(done.is_none(), "the exclusion never read the open turns");
+            let mut ended = std::pin::pin!(ending.batch_execute(&end));
+            let early = until_waits(&c, ends, &mut ended).await;
+            holder
+                .batch_execute(&format!("SELECT pg_advisory_unlock({HOLD})"))
+                .await
+                .unwrap();
+            let done = exclude.as_mut().await;
+            match early {
+                Some(ended) => ended,
+                None => ended.await,
+            }
+            .unwrap();
+            Some(done)
+        };
+        match done {
+            Some(done) => done,
+            None => exclude.await,
+        }
+        .unwrap();
+        let state: String = q1!(c, "SELECT state FROM talk.turns WHERE turn_id = $1", other);
+        eq!(state, "complete");
+        for place in holders(&c, "QZ4471").await {
+            left.push(format!("{order}: {place}"));
+        }
+    }
+    eq!(left, Vec::<String>::new());
+}
+
 #[tokio::test]
 async fn an_unclear_negated_or_quoted_request_excludes_and_erases_nothing() {
     let db = db_init("exclusion_unclear", &["a"]);
