@@ -5,7 +5,7 @@ import type { DeskFile, ReadResult, Source, WriteResult } from "../../../client/
 import type { Store } from "../../../client/src/data/store";
 import { DESK_WORD, previewOf, sizeLabel } from "../../../client/src/model/desk";
 import { dateClock } from "../../../client/src/time";
-import { href, linkClick } from "../router";
+import { href, linkClick, plainClick } from "../router";
 import { useApp, useMedia } from "../ui/parts";
 import { FILE_VERSION_WORD as V, FILE_WORDS, REPORT_WORD, SEP, W } from "../../../client/src/words";
 import { CheckIcon } from "../ui/icons";
@@ -32,13 +32,17 @@ function leftOpen(source: Source) {
 }
 /** An answer still under way keeps the old map, so it cannot bring an edit back for the next person. */
 export const clearFileEdits = (source: Source) => { LEFT.delete(source); };
-/** Who asks for the current file wants to see it, not a compare left open on it. An edit stays. */
-export function dropCompare(source: Source, repo: string, path: string) {
-  const left = leftOpen(source), key = JSON.stringify([repo, path]);
-  if (left.get(key)?.kind === "compare") left.delete(key);
-}
 /** A save or a restore under way, by what was open when it was sent, so that a panel opened again meanwhile waits for the same answer. */
 const SENT = new WeakMap<Panel, Promise<WriteResult<unknown>>>();
+/** Who asks for the current file wants to see it, not a compare left open on it. An edit stays, and so does a compare whose restore has no answer yet. */
+export function dropCompare(source: Source, repo: string, path: string) {
+  const left = leftOpen(source), key = JSON.stringify([repo, path]), was = left.get(key);
+  if (was?.kind === "compare" && !SENT.has(was)) left.delete(key);
+}
+export function openCurrent(event: MouseEvent, source: Source, repo: string, path: string) {
+  if (plainClick(event)) dropCompare(source, repo, path);
+  linkClick(event);
+}
 /** A text field knows only LF, so line ends alone are no change. */
 const lines = (text: string) => text.replace(/\r\n?/g, "\n");
 const isChanged = ({ draft }: Extract<Panel, { kind: "editing" }>) => draft.kind === "upload" || lines(draft.original) !== lines(draft.value);

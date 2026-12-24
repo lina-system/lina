@@ -8,13 +8,13 @@ import { CodeBlock } from "../kit/code-block";
 import { blockFence } from "../report/blocks";
 import { CheckIcon } from "../ui/icons";
 import { useApp } from "../ui/parts";
-import { href, linkClick } from "../router";
+import { href } from "../router";
 import { CODE_WORD, FILE_VERSION_WORD, FILE_WORDS, REPORT_WORD, SEP, W } from "../../../client/src/words";
 import { CopyIcon, DownloadIcon, EyeIcon, FileCodeIcon, OpenOutIcon, SourceIcon } from "./desk-icons";
 import { AudioPreview, download, fetchContent, mediaFailure, PreviewStatus, readFailure, RetryPreview, useAddress, VideoPreview, type Content } from "./desk-media";
 import { OfficePreview } from "./desk-office";
 import { PdfPages } from "./desk-pdf";
-import { DeskVersions, FailedLine, failureOf, fileState } from "./desk-versions";
+import { DeskVersions, FailedLine, failureOf, fileState, openCurrent } from "./desk-versions";
 import { FrameClose, Header } from "./details";
 import { RevisionPanel, useHistory } from "./desk-revision";
 import { FileContext, useResultSource } from "./file-context";
@@ -82,7 +82,7 @@ function FileView({ repo, run, path, commit, read, head = true, reload, notice }
     {origin && file?.ok && <GoalSourceLinks goal={origin.goal} lookup={origin.lookup} />}
   </>;
   const source = origin && file?.ok && !older && <footer class="file-actions file-foot">
-    <a href={href({ name: "file", repo: origin.lookup.repo, path: origin.lookup.path })} title={`${origin.lookup.repo}/${origin.lookup.path}`} onClick={linkClick} data-testid="file-open-desk">{FILE_WORDS.openInDesk}</a>
+    <a href={href({ name: "file", repo: origin.lookup.repo, path: origin.lookup.path })} title={`${origin.lookup.repo}/${origin.lookup.path}`} onClick={(event) => openCurrent(event, store.source, origin.lookup.repo, origin.lookup.path)} data-testid="file-open-desk">{FILE_WORDS.openInDesk}</a>
   </footer>;
   const revision = { saved: file?.ok && (named || history) ? saved : null, versions: history, place, readAgain, reading, download, preview, newest: saved && <NewestPreview repo={saved.repo} path={saved.path} name={name} />, toCurrent: Boolean(named) || older };
   if (framed) {

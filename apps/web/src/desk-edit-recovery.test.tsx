@@ -4,7 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { SyntheticVersions } from "./data/synthetic-desk-versions";
 import { SyntheticSource } from "./data/synthetic-source";
 import { reloadKeepingDrafts } from "./kept-drafts";
-import { navigate } from "./router";
+import { href, navigate } from "./router";
 import { App } from "./app";
 import { HttpSource } from "../../client/src/data/http-source";
 import { Store } from "../../client/src/data/store";
@@ -115,6 +115,50 @@ test("asking a version's page for the current file keeps an unsaved edit", async
   const asked = await app.findByRole("link", button("최신 보기"));
   await act(async () => { fireEvent.click(asked); });
   expect((await app.findByLabelText("텍스트 편집") as HTMLTextAreaElement).value).toBe("my own line");
+});
+
+test.each([[true, "v4 현재"], [false, "v1"]])("a restore still under way is answered after the reader asked for the current file (kept: %s)", async (kept, pressed) => {
+  const source = new SyntheticSource({ deskVersions: true }), api = source.deskVersions!, restore = api.restore.bind(api);
+  const app = await openApp(address, { source });
+  let answer = () => {};
+  vi.spyOn(api, "restore").mockImplementation((version, etag) => new Promise((resolve) => { answer = () => resolve(kept ? restore(version, etag) : { ok: false, status: 503, detail: null }); }));
+  fireEvent.click(await app.findByRole("button", button("v1")));
+  const opened = (await app.findByRole("link", button("v1 열기"))).getAttribute("href")!;
+  fireEvent.click(app.container.querySelector(".file-actions .is-main")!);
+  await go(opened);
+  const asked = await app.findByRole("link", button("최신 보기"));
+  await act(async () => { fireEvent.click(asked); });
+  await app.findByTestId("version-diff");
+  await act(async () => { answer(); });
+  await waitFor(() => expect(app.getByRole("button", button(pressed)).getAttribute("aria-pressed")).toBe("true"));
+  if (!kept) expect(app.getByRole("alert").textContent).toBe("저장하지 못함 · 다시 시도");
+});
+
+test("opening the current file in a new tab keeps the compare in this one", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), app = await openApp(address, { source });
+  fireEvent.click(await app.findByRole("button", button("v1")));
+  await go((await app.findByRole("link", button("v1 열기"))).getAttribute("href")!);
+  const asked = await app.findByRole("link", button("최신 보기"));
+  await act(async () => { fireEvent.click(asked, { metaKey: true }); });
+  await go(address);
+  await app.findByTestId("version-diff");
+});
+
+test("a delivered result's way to its Desk file shows the current file, not a compare left open there", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), file = { repo: "inbox", path: "G1/changes.md" };
+  const history = await source.deskVersions!.history(file), lookup = await source.deskLookup(file.repo, file.path);
+  if (history.kind !== "data" || lookup.kind !== "data") throw new Error("no history or lookup");
+  const [{ run, ...delivered }] = lookup.data.artifacts, commit = history.data.versions[0].commit;
+  source.deskLookup = async () => ({ ...lookup, data: { ...lookup.data, artifacts: [{ ...delivered, run, commit }] } });
+  const app = await openApp("#/desk/inbox/G1/changes.md", { source });
+  fireEvent.click(await app.findByRole("button", button("v1")));
+  await app.findByTestId("version-diff");
+  await go(href({ name: "result", run: run!, path: "changes.md" }));
+  const asked = await app.findByTestId("file-open-desk");
+  await act(async () => { fireEvent.click(asked); });
+  await app.findByRole("button", button("편집"));
+  await waitFor(() => expect(app.getByRole("button", button("v2 현재")).getAttribute("aria-pressed")).toBe("true"));
+  expect(app.queryByTestId("version-diff")).toBeNull();
 });
 
 test("closing the page warns only while an unsaved edit would be lost", async () => {

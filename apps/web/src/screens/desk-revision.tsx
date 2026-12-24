@@ -3,10 +3,10 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { Address, Version } from "../../../client/src/data/desk-versions";
 import { previewOf } from "../../../client/src/model/desk";
 import { FILE_VERSION_WORD as V, REPORT_WORD, SEP } from "../../../client/src/words";
-import { href, linkClick, navigate } from "../router";
+import { href, navigate } from "../router";
 import { OutputFace, useApp } from "../ui/parts";
 import { DownloadIcon } from "./desk-icons";
-import { Diff, dropCompare, FailedLine, failureOf, type Frame, ownMessage, type ReadFailure, VersionLine, VersionRow } from "./desk-versions";
+import { Diff, dropCompare, FailedLine, failureOf, type Frame, openCurrent, ownMessage, type ReadFailure, VersionLine, VersionRow } from "./desk-versions";
 import { useResultSource } from "./file-context";
 
 export type Saved = Address & { readonly commit: string };
@@ -66,7 +66,7 @@ export function RevisionPanel({ saved, versions, place: { at, failure }, readAga
   const kind = previewOf(path), text = kind === "text" || kind === "markdown", current = { name: "file", repo, path } as const;
   const comparable = Boolean(api && kind) && listed.length > 0 && at !== 0, open = comparable && comparing, name = shown ? REPORT_WORD.version(number) : V.shown;
   const actions = <div class="file-actions">
-    {toCurrent && <a class="is-main" href={href(current)} onClick={(event) => { dropCompare(store.source, repo, path); linkClick(event); }}>{REPORT_WORD.newest}</a>}
+    {toCurrent && <a class="is-main" href={href(current)} onClick={(event) => openCurrent(event, store.source, repo, path)}>{REPORT_WORD.newest}</a>}
     {comparable && <button type="button" aria-expanded={comparing} onClick={() => setComparing(!comparing)}>{comparing ? V.closeCompare : V.compareCurrent}</button>}
     {download?.(<>{frame && <DownloadIcon />}{shown ? V.downloadOf(number) : V.downloadShown}</>)}
   </div>;
