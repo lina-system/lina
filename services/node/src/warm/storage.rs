@@ -1,5 +1,5 @@
 use super::*;
-use crate::owner::{Ledger, ObjectKind, Owner};
+use crate::owner::{Ledger, ObjectKind, Owner, Runtime};
 use std::collections::HashSet;
 
 #[derive(Serialize, Deserialize)]
@@ -139,9 +139,16 @@ impl Store {
             else {
                 continue;
             };
-            let r = self.ready(key)?;
+            let held = pins.contains(key) || Some(key) == keep;
+            let Some(r) = disk::present(self.ready(key))? else {
+                // `publish` writes the record before the rename, so this is what an interrupted delete left.
+                if !held {
+                    fs::remove_dir_all(dir)?;
+                }
+                continue;
+            };
             total = total.saturating_add(r.size);
-            if pins.contains(key) || Some(key) == keep {
+            if held {
                 continue;
             }
             let id = identity(&r.base.repo, &r.base.base);
@@ -165,6 +172,7 @@ impl Store {
     pub(super) fn reserve(
         &self,
         owner: &Owner,
+        rt: &Runtime,
         image: &str,
         base: Option<(&str, &str)>,
     ) -> io::Result<PathBuf> {
@@ -202,7 +210,12 @@ impl Store {
         }
         let dir = self.root.join("runs").join(format!("warm-{}", owner.run));
         Ledger::in_folder(&self.node)
-            .record(ObjectKind::TempDir, dir.to_string_lossy(), owner)
+            .record_in_runtime(
+                ObjectKind::TempDir,
+                dir.to_string_lossy(),
+                owner,
+                &rt.binary,
+            )
             .map_err(io::Error::other)?;
         fs::create_dir(&dir)?;
         owner::write_synced_atomic(&dir.join(owner::OWNER_FILE), &serde_json::to_vec(owner)?)?;
@@ -227,7 +240,7 @@ impl Store {
         let _gate = disk::UnlockOnDrop(gate);
         let id = identity(&job.base.repo, &job.base.base);
         let dir = self.root.join("gen").join(key);
-        if !dir.exists() {
+        if disk::present(self.ready(key))?.is_none() {
             let ready = Ready {
                 base: job.base.clone(),
                 image: image.into(),

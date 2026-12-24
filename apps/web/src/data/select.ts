@@ -6,7 +6,7 @@ import { SyntheticSource, type SettingsScript, type StreamScript, type TalkScrip
 
 const TALK_SCRIPTS: readonly string[] = ["busy", "down", "none", "lost", "arrived"] satisfies TalkScript[];
 const STREAM_SCRIPTS: readonly string[] = ["down", "drop", "resync", "token", "talk"] satisfies StreamScript[];
-const SETTINGS_SCRIPTS: readonly string[] = ["readonly", "empty", "stale", "race", "models-down", "many-warnings"] satisfies SettingsScript[];
+const SETTINGS_SCRIPTS: readonly string[] = ["readonly", "empty", "stale", "race", "models-down", "accounts"] satisfies SettingsScript[];
 
 export function chooseSource(location: Pick<Location, "search"> = window.location, flag: string | undefined = import.meta.env.VITE_LINA_SOURCE): Source {
   const params = new URLSearchParams(location.search);
@@ -30,9 +30,11 @@ export function chooseSource(location: Pick<Location, "search"> = window.locatio
       cards: params.get("cards") === "demo",
       deskVersions: params.get("desk") === "versions",
       chats: params.get("chats") === "demo",
+      usage: params.get("usage") === "demo",
       attached: params.get("attached") === "demo",
       layout: params.get("chat") === "layout" || params.get("chat") === "long",
       long: params.get("chat") === "long",
+      core: params.get("core") ?? undefined,
     });
 
     if (typeof window !== "undefined") {

@@ -57,10 +57,15 @@ impl Exits {
         let node = owner::node_id_for_folder(root);
         let runtime = container.and_then(|cfg| cfg.resolve_runtime().ok());
         let mut removed = Vec::new();
-        let active = std::collections::HashSet::new();
         let now = slot::unix_now();
         if container.is_some() {
-            let report = slot::sweep_once(root, runtime.as_ref(), &active, now);
+            let report = slot::sweep_once_with_assignments(
+                root,
+                &slot::OciRuntimes::on_host(container),
+                &|_, _| false,
+                &crate::reclaim::OsProcessTable,
+                now,
+            );
             for error in report.errors {
                 eprintln!("lina-node: sweep: {error}");
             }
@@ -69,18 +74,16 @@ impl Exits {
                 runtime: runtime.as_ref().map(runtime_id),
             };
         } else if let Some(cfg) = account {
-            let report = mac_slot::sweep_once(root, cfg, &active, now);
+            let report = mac_slot::sweep_once(root, cfg, &std::collections::HashSet::new(), now);
             for error in report.errors {
                 eprintln!("lina-node: mac sweep: {error}");
             }
             removed = report.removed_accounts;
             self.slot = Slot::Account { node: node.clone() };
         } else {
-            let host_rt = slot::default_runtime();
             let report = slot::sweep_once_with_assignments(
                 root,
-                host_rt.as_ref(),
-                host_rt.is_some(),
+                &slot::OciRuntimes::on_host(None),
                 &|_, _| false,
                 &crate::reclaim::OsProcessTable,
                 now,
@@ -133,7 +136,7 @@ fn runtime_id(runtime: &owner::Runtime) -> String {
 }
 
 fn container_gone(runtime: &owner::Runtime, node: &str, run: Uuid) -> bool {
-    // Sweep discovery intentionally treats query errors as empty. Exit proof cannot.
+    // Sweep discovery reports a failed query and goes on without it. Exit proof cannot.
     Command::new(&runtime.binary)
         .args([
             "ps",

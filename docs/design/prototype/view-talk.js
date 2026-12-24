@@ -3,7 +3,6 @@ let agent = 0,
   target = null
 const oneShotGoals = new Map(),
   replyTargets = new Map()
-const replyKey = () => (current?.page === 'goal' ? 'goal:' + current.id : composerKey())
 // Reply sits beside the time at its size, so a long thread is not ruled by repeated controls.
 const replyMark = () => btn('replyTo', '답장', 'reply-mark')
 const replyChip = (key) =>
@@ -15,6 +14,42 @@ function composerKey(route = current) {
     ? 'run:' + route.sub
     : 'agent:' + (route?.page === 'talk' ? route.id : agent)
 }
+// Names the conversation a route shows: an agent's chat, a run or a goal. Their pickers and a monitor's page show none.
+function conversationKey(route = current) {
+  // A desktop draws the last chat for a phone's home.
+  if (!mobile.matches && ['menu', 'home'].includes(route.page)) route = parse('home')
+  if (route.page === 'goal') return 'goal:' + route.id
+  // On a desktop the chat stays beside its agent's panel.
+  if (!mobile.matches && route.page === 'talk' && besideChat.includes(route.sub)) return composerKey(route)
+  if (route.page !== 'talk' || route.pick || (route.sub && !/^\d+$/.test(route.sub))) return null
+  return composerKey(route)
+}
+// Every conversation keeps one reading place, whichever visit shows it: the first visible block and its offset.
+// A bare scroll offset would drift when the waiting list above the messages folds or the width changes.
+const readingPlace = (() => {
+  const places = new Map()
+  const blocks = (main) => [...main.querySelectorAll('.chat > :not(.wait, .gt-new), .gt-new > *')]
+  const offset = (main, block) => block.getBoundingClientRect().top - main.getBoundingClientRect().top
+  const hasNew = (key) => {
+    const [kind, id] = key.split(':')
+    return kind === 'goal' ? goalTalk.hasNew(id) : kind === 'agent' && messages[id].length > 0
+  }
+  function save(key, main) {
+    const all = blocks(main),
+      top = main.getBoundingClientRect().top,
+      index = all.findIndex((block) => block.getBoundingClientRect().bottom > top)
+    places.set(key, { index, offset: offset(main, all.at(index)) })
+  }
+  function restore(key, main) {
+    const place = places.get(key)
+    if (place)
+      main.scrollTop = Math.round(main.scrollTop + offset(main, blocks(main).at(place.index)) - place.offset)
+    else main.scrollTop = hasNew(key) ? main.scrollHeight : 0
+  }
+  // The next visit opens at the newest message.
+  const drop = (key) => places.delete(key)
+  return { save, restore, drop }
+})()
 function composerAttachments(route = current) {
   const k = composerKey(route)
   return (attachments[k] ||= [])
@@ -32,12 +67,26 @@ function references(k) {
         .join('')
 }
 const messages = agents.map(() => [])
+// A to-do under its agent's words is outlined on the page. One with something prepared stands on its own raised card.
 const taskRow = (t, i) =>
-  `<div id="task${i}" class="task ${t.done ? 'done' : ''}">${t.kind === 'todo' ? check(t, i) : icon('goal')}<div class="grow"><strong>${esc(t.title)}</strong><small>${esc(t.note)}</small></div></div>`
+  t.kind === 'todo'
+    ? `<div id="task${i}" class="task own ${t.link ? 'primary' : ''} ${t.done ? 'done' : ''}">${check(t, i)}<div class="grow"><strong>${esc(t.title)}</strong>${t.link ? `<small>${esc(t.note)}</small>` : ''}</div>${t.due ? `<small class="${t.due === '오늘' ? 'orange' : ''}">${t.due}</small>` : ''}${portrait(t.a)}</div>`
+    : `<div id="task${i}" class="task own primary goal ${t.done ? 'done' : ''}"><span class="goalmark">${icon('goal')}</span><div class="grow"><strong>${esc(t.title)}</strong><small>${esc(t.note)}</small></div></div>`
 function askCard(t, i) {
+  const note = t.note ? `<span>${esc(t.note)}</span>` : ''
   return t.done
-    ? `<div id="task${i}" class="ask settled">${icon('check')}<div><strong>${esc(t.title)}</strong><small>${esc(t.done)}</small></div></div>`
-    : `<div id="task${i}" class="ask ${t.kind}"><small>${askWord[t.kind]} · ${names[t.a]} · ${t.goal}</small><strong>${esc(t.title)}</strong><span>${esc(t.note)}</span><div class="options">${decisions(t, i)}</div></div>`
+    ? `<div id="task${i}" class="ask settled">${icon('check')}<div><strong>${esc(t.title)}</strong>${t.kind === 'ask' ? note : ''}<small>${esc(t.done)}</small></div></div>`
+    : `<div id="task${i}" class="ask ${t.kind}"><small>${askWord[t.kind]} · ${names[t.a]} · ${t.goal}</small><strong>${esc(t.title)}</strong>${t.kind === 'approve' ? note : ''}<div class="options">${decisions(t, i)}</div>${t.kind === 'approve' ? '' : note}</div>`
+}
+const monitorCard = (m) =>
+  btn(
+    `go:talk/${m.a}/monitor`,
+    `<span class="tile">${icon('activity')}</span><span class="grow"><strong>${esc(m.name)}</strong><span>${esc(m.line)}</span></span>${icon('next')}`,
+    'monitorCard',
+  )
+function monitorPage(a) {
+  const m = monitors.find((m) => m.a === a)
+  return `<div class="page recipe"><small>모니터 · ${m.state}</small><h2>${esc(m.name)}</h2><p>${esc(m.when)}</p><h3>실행 기록</h3>${m.history.map(([at, value]) => `<div class="row"><span class="grow">${at}</span><small>${value}</small></div>`).join('')}</div>`
 }
 function conversation() {
   const w = waiting(agent)
@@ -56,6 +105,7 @@ function conversation() {
         ),
       )
       .join('')}
+    ${monitors.filter((m) => m.a === agent).map(monitorCard).join('')}
     <div class="tasks">${draw(false, taskRow)}</div>${draw(true, askCard)}</div>
     ${messages[agent].map(message).join('')}</div>`
 }

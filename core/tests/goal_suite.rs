@@ -4,6 +4,11 @@ use lina_mock_magpie as magpie;
 #[allow(dead_code)]
 mod lina_node;
 mod opening;
+#[allow(dead_code, reason = "each suite uses the calls it needs")]
+#[path = "support/passkey.rs"]
+mod passkey;
+#[path = "support/releases.rs"]
+mod releases;
 mod runner;
 mod server;
 mod support;
@@ -56,6 +61,8 @@ mod goal_read;
 mod goal_resend;
 #[path = "goal_suite/goal_resend_worker.rs"]
 mod goal_resend_worker;
+#[path = "goal_suite/goal_resume.rs"]
+mod goal_resume;
 #[path = "goal_suite/goal_todos.rs"]
 mod goal_todos;
 #[path = "goal_suite/goal_watch.rs"]
@@ -70,6 +77,8 @@ mod handoff_contract;
 mod judge_planning;
 #[path = "goal_suite/limit_wait.rs"]
 mod limit_wait;
+#[path = "goal_suite/multi_step.rs"]
+mod multi_step;
 #[path = "goal_suite/outcome.rs"]
 mod outcome;
 #[path = "goal_suite/outward.rs"]
@@ -88,6 +97,8 @@ mod run_reads;
 mod stall;
 #[path = "goal_suite/tick.rs"]
 mod tick;
+#[path = "goal_suite/turn_waits.rs"]
+mod turn_waits;
 #[path = "goal_suite/verify.rs"]
 mod verify;
 #[path = "goal_suite/view_tool.rs"]

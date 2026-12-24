@@ -2,6 +2,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Address, Lookup, Version, VersionSource } from "../../../client/src/data/desk-versions";
 import type { DeskFile, ReadResult, Source, WriteResult } from "../../../client/src/data/source";
+import type { Store } from "../../../client/src/data/store";
 import { DESK_WORD, previewOf, sizeLabel } from "../../../client/src/model/desk";
 import { dateClock } from "../../../client/src/time";
 import { href, linkClick } from "../router";
@@ -61,7 +62,7 @@ function LatestFile({ blob, name }: { blob: Blob; name: string }) {
 export function DeskVersions(props: FileProps) {
   const { store } = useApp();
   const { file, repo, path, download, frame } = props, api = store.source.deskVersions;
-  if (api && file?.ok && file.etag) return <VersionPanel key={JSON.stringify([repo, path])} {...props} file={file} etag={file.etag} api={api} source={store.source} />;
+  if (api && file?.ok && file.etag) return <VersionPanel key={JSON.stringify([repo, path])} {...props} file={file} etag={file.etag} api={api} store={store} />;
   const actions = download ? <div class="file-actions">{download(<>{frame && <DownloadIcon />}{FILE_WORDS.download}</>)}</div> : null;
   return frame ? <>{frame.bar(actions)}{frame.body(frame.preview)}</> : actions;
 }
@@ -100,7 +101,7 @@ const countRows = (diff: string) => {
   return [of("+"), of("-")] as const;
 };
 
-type VersionProps = FileProps & { file: Loaded; etag: string; api: VersionSource; source: Source };
+type VersionProps = FileProps & { file: Loaded; etag: string; api: VersionSource; store: Store };
 
 function versionName(path: string, number: number) {
   const name = path.slice(path.lastIndexOf("/") + 1), dot = name.lastIndexOf(".");
@@ -131,8 +132,8 @@ export function VersionRow({ versions, shown, disabled, pick }: { versions: read
 export const VersionLine = ({ version, number }: { version: Version; number: number }) =>
   <p class="version-line" data-testid="version-line">{REPORT_WORD.version(number)}{SEP}{version.author.kind === "person" ? V.person : W.agents}{SEP}{version.author.name}{SEP}<time dateTime={new Date(version.at * 1000).toISOString()}>{dateClock(version.at)}</time></p>;
 
-export function VersionPanel({ repo, path, file, etag, api, source, lookup, onChanged, download: current, frame }: VersionProps) {
-  const [left] = useState(() => leftOpen(source)), key = JSON.stringify([repo, path]);
+export function VersionPanel({ repo, path, file, etag, api, store, lookup, onChanged, download: current, frame }: VersionProps) {
+  const [left] = useState(() => leftOpen(store.source)), key = JSON.stringify([repo, path]);
   const [panel, drawPanel] = useState<Panel>(() => {
     const was = left.get(key);
     return !was || (was.kind === "editing" && was.etag !== etag && !isChanged(was)) ? { kind: "closed" } : was;
@@ -176,7 +177,7 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
   }
   async function compare(editing: Extract<Panel, { kind: "editing" }>, read?: Loaded) {
     setBusy(true);
-    const latest = read ?? await source.deskFile(repo, path);
+    const latest = read ?? await store.source.deskFile(repo, path);
     const content = latest.ok ? await readContent(latest, text) : null;
     setBusy(false);
     const now = left.get(key);
@@ -186,7 +187,7 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
     else show({ ...editing, conflict: { kind: "unread" } });
   }
   async function write(request: () => Promise<WriteResult<unknown>>, stale: string = V.reopen) {
-    const sent = left.get(key), answer = request();
+    const sent = left.get(key), answer = store.write(request, { refresh: false });
     if (sent) SENT.set(sent, answer);
     return answered(answer, sent, stale);
   }
@@ -310,8 +311,8 @@ function Editor({ name, panel, busy, focused, setPanel, cancel, retry, save }: {
       <label for={id}>{conflict ? V.mine : V.edit}</label><span data-testid="draft-size">{V.draftSize(rows.length, sizeLabel(textBlob(draft).size))}</span>
       {/* The same text under the field gives each line its number, also where a line wraps, and the box its height. */}
       <div class="version-field"><ol aria-hidden="true">{rows.map((line, index) => <li key={index}>{line}</li>)}</ol>
-        <textarea id={id} ref={field} disabled={busy} spellcheck={false} value={draft.value} onInput={(event) => setPanel({ ...panel, draft: { ...draft, value: event.currentTarget.value } })} /></div>
-    </div> : <p>{draft.value.name}{SEP}{sizeLabel(draft.value.size)}</p>}
+        <textarea id={id} ref={field} disabled={busy} spellcheck={false} value={draft.value} data-saved={lines(draft.original)} onInput={(event) => setPanel({ ...panel, draft: { ...draft, value: event.currentTarget.value } })} /></div>
+    </div> : <p data-unsaved>{draft.value.name}{SEP}{sizeLabel(draft.value.size)}</p>}
     <div class="file-actions">
       <button type="button" class="is-main" disabled={busy || unchanged || conflict?.kind === "unread"} onClick={submit}>{focused && <CheckIcon />}{conflict ? V.saveOver : W.save}</button>
       <button type="button" disabled={busy} onClick={cancel}>{W.cancel}</button>

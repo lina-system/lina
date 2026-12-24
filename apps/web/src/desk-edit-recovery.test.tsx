@@ -1,14 +1,19 @@
-import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
 import { h, render as draw } from "preact";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { SyntheticVersions } from "./data/synthetic-desk-versions";
 import { SyntheticSource } from "./data/synthetic-source";
+import { reloadKeepingDrafts } from "./kept-drafts";
 import { navigate } from "./router";
 import { App } from "./app";
 import { HttpSource } from "../../client/src/data/http-source";
 import { Store } from "../../client/src/data/store";
+import { TOKEN_KEY, writeToken } from "../../client/src/data/token";
+import { W } from "../../client/src/words";
 import { clearFileEdits, hasUnsavedEdit, VersionPanel } from "./screens/desk-versions";
-import { openApp } from "./test/helpers";
+import { openApp, openGate, settle, signedIn } from "./test/helpers";
+
+afterEach(async () => { await act(async () => cleanup()); localStorage.clear(); sessionStorage.clear(); });
 
 const take = { repo: "studio", path: "notes/mix/take-1.txt" }, address = "#/desk/studio/notes/mix/take-1.txt";
 const button = (name: string) => ({ name, exact: true });
@@ -95,10 +100,22 @@ test("closing the page warns only while an unsaved edit would be lost", async ()
   expect(warned()).toBe(false);
 });
 
+test("an edit left on another screen holds the reload for an update until it is cancelled", async () => {
+  const { app, file, visitGoal } = await editing(true);
+  await visitGoal();
+  expect(await reloadKeepingDrafts(app.store, null)).toBe("unsaved");
+  await go(address);
+  fireEvent.click(await (await file()).findByRole("button", button("취소")));
+  await visitGoal();
+  // Nothing holds it any more; the test's browser only has no database to keep drafts in.
+  vi.spyOn(console, "error").mockImplementationOnce(() => {});
+  expect(await reloadKeepingDrafts(app.store, null)).toBe("failed");
+});
+
 test("another sign-in never sees the edit, not even from an answer that arrives after access ended", async () => {
   const source = new SyntheticSource({ deskVersions: true }), api = source.deskVersions!, opened = await source.deskFile(take.repo, take.path);
   if (!opened.ok || !opened.etag) throw new Error("no file");
-  const panel = () => render(<VersionPanel {...take} file={opened} etag={opened.etag!} source={source} api={api} onChanged={vi.fn()} />);
+  const panel = () => render(<VersionPanel {...take} file={opened} etag={opened.etag!} store={new Store(source)} api={api} onChanged={vi.fn()} />);
   let answer: (value: Awaited<ReturnType<typeof api.save>>) => void = () => {};
   vi.spyOn(api, "save").mockReturnValue(new Promise((resolve) => { answer = resolve; }));
   const first = panel();
@@ -117,7 +134,7 @@ test("the app drops an unsaved edit when the sign-in ends", async () => {
   const synthetic = new SyntheticSource({ deskVersions: true }), opened = await synthetic.deskFile(take.repo, take.path);
   if (!opened.ok || !opened.etag) throw new Error("no file");
   const source = new HttpSource("web", { fetch: async () => new Response(null, { status: 401 }), token: () => null });
-  const panel = render(<VersionPanel {...take} file={opened} etag={opened.etag} source={source} api={synthetic.deskVersions!} onChanged={vi.fn()} />);
+  const panel = render(<VersionPanel {...take} file={opened} etag={opened.etag} store={new Store(source)} api={synthetic.deskVersions!} onChanged={vi.fn()} />);
   fireEvent.click(panel.getByRole("button", button("편집")));
   fireEvent.input(await panel.findByLabelText("텍스트 편집"), { target: { value: "private line" } });
   cleanup();
@@ -173,7 +190,7 @@ test("an Edit press whose text arrives after a visit does not undo what was type
   if (!opened.ok || !opened.etag || opened.kind !== "bytes") throw new Error("no file");
   let late = () => {};
   const slow = Object.assign(new Blob(["slow"]), { arrayBuffer: () => new Promise<ArrayBuffer>((done) => { late = () => done(new TextEncoder().encode("slow").buffer as ArrayBuffer); }) });
-  const show = (blob: Blob) => render(<VersionPanel {...take} file={{ ...opened, blob }} etag={opened.etag!} source={source} api={source.deskVersions!} onChanged={vi.fn()} />);
+  const show = (blob: Blob) => render(<VersionPanel {...take} file={{ ...opened, blob }} etag={opened.etag!} store={new Store(source)} api={source.deskVersions!} onChanged={vi.fn()} />);
   fireEvent.click(show(slow).getByRole("button", button("편집")));
   await waitFor(() => expect(late.length).toBe(0));
   await act(async () => cleanup());
@@ -189,7 +206,7 @@ test("an Edit press whose text arrives after a visit does not undo what was type
 test.each([["CRLF", "\r\n"], ["CR", "\r"]])("a text with %s line ends is unchanged once the typing is undone", async (_, end) => {
   const source = new SyntheticSource({ deskVersions: true }), opened = await source.deskFile(take.repo, take.path);
   if (!opened.ok || !opened.etag || opened.kind !== "bytes") throw new Error("no file");
-  const panel = render(<VersionPanel {...take} file={{ ...opened, blob: new Blob([`a${end}b${end}`]) }} etag={opened.etag} source={source} api={source.deskVersions!} onChanged={vi.fn()} />);
+  const panel = render(<VersionPanel {...take} file={{ ...opened, blob: new Blob([`a${end}b${end}`]) }} etag={opened.etag} store={new Store(source)} api={source.deskVersions!} onChanged={vi.fn()} />);
   fireEvent.click(panel.getByRole("button", button("편집")));
   const field = await panel.findByLabelText("텍스트 편집");
   fireEvent.input(field, { target: { value: "a\nb\nc" } });
@@ -203,7 +220,7 @@ test.each([["CRLF", "\r\n"], ["CR", "\r"]])("a text with %s line ends is unchang
 async function edited(source: SyntheticSource, value: string) {
   const opened = await source.deskFile(take.repo, take.path);
   if (!opened.ok || !opened.etag || opened.kind !== "bytes") throw new Error("no file");
-  const props = { ...take, file: opened, etag: opened.etag, source, api: source.deskVersions!, onChanged: vi.fn() };
+  const props = { ...take, file: opened, etag: opened.etag, store: new Store(source), api: source.deskVersions!, onChanged: vi.fn() };
   const panel = render(<VersionPanel {...props} />);
   fireEvent.click(panel.getByRole("button", button("편집")));
   fireEvent.input(await panel.findByLabelText("텍스트 편집"), { target: { value } });
@@ -245,4 +262,85 @@ test("a conflict found by the panel that was left shows in the one that is open"
   await act(async () => second());
   await back.findByText("their line");
   expect((back.getByLabelText("내 초안") as HTMLTextAreaElement).value).toBe("my own line");
+});
+
+/** The app of someone who signed in with token-a, with an unsaved edit open. */
+async function signedInEdit() {
+  const core = new SyntheticSource({ deskVersions: true }), save = vi.spyOn(core.deskVersions!, "save"), restart = vi.fn();
+  const source = Object.assign(signedIn(core), { deskVersions: core.deskVersions });
+  const { store } = await openApp(address, { source, restart });
+  fireEvent.click(await screen.findByRole("button", button("편집")));
+  fireEvent.input(await screen.findByLabelText("텍스트 편집"), { target: { value: "my own line" } });
+  return { source, store, save, restart, refuse: () => act(async () => store.credentialRefused()) };
+}
+const enter = async (token: string) => {
+  fireEvent.input(await screen.findByLabelText(W.appToken), { target: { value: token } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: W.enter })); });
+};
+const otherWindow = (token: string) => act(async () => {
+  writeToken(token);
+  window.dispatchEvent(new StorageEvent("storage", { key: TOKEN_KEY, newValue: token }));
+});
+const signOut = async () => {
+  await go("#/settings/devices");
+  fireEvent.click(await screen.findByTestId("forget-device"));
+  await screen.findByTestId("token-entry");
+  await go(address);
+};
+const onlyTokenScreen = () => {
+  expect(screen.getByTestId("token-entry")).toBeTruthy();
+  expect(screen.queryByTestId("screen-file")).toBeNull();
+  expect(screen.queryByDisplayValue("my own line")).toBeNull();
+  expect(document.body.textContent).not.toContain("my own line");
+};
+const fileWithoutEdit = async () => {
+  await screen.findByRole("button", button("편집"));
+  expect(screen.queryByLabelText("텍스트 편집")).toBeNull();
+  expect(document.body.textContent).not.toContain("my own line");
+};
+
+test("a refused token hides the edit and sends nothing, and the same token brings it back", async () => {
+  const { save, restart, refuse } = await signedInEdit();
+  await refuse();
+  onlyTokenScreen();
+  await enter("token-a");
+  expect((await screen.findByLabelText<HTMLTextAreaElement>("텍스트 편집")).value).toBe("my own line");
+  expect(save).not.toHaveBeenCalled();
+  expect(restart).not.toHaveBeenCalled();
+});
+
+type Signed = Awaited<ReturnType<typeof signedInEdit>>;
+test.each<[string, (app: Signed) => Promise<unknown>, "token-a" | "token-b"]>([
+  ["signing out", signOut, "token-a"],
+  ["a refusal and another token here", ({ refuse }) => refuse(), "token-b"],
+  ["another token in another window", () => otherWindow("token-b"), "token-b"],
+  ["a refusal and another token in another window", async ({ refuse }) => { await refuse(); await otherWindow("token-b"); }, "token-a"],
+])("the edit is gone after %s", async (_, leave, token) => {
+  const app = await signedInEdit();
+  await leave(app);
+  onlyTokenScreen();
+  await enter(token);
+  // A token that changes goes on only once the kept drafts were cleared.
+  await waitFor(() => expect(hasUnsavedEdit(app.source)).toBe(false));
+  // Another token starts a new page; the first one goes on in this page.
+  expect(app.restart).toHaveBeenCalledTimes(token === "token-b" ? 1 : 0);
+  if (token === "token-a") await fileWithoutEdit();
+  expect(app.save).not.toHaveBeenCalled();
+});
+
+test.each(["save", "read"] as const)("an old %s answered after the sign-out does not bring the edit back", async (late) => {
+  const { source, save } = await signedInEdit(), gate = openGate(), deskFile = source.deskFile;
+  save.mockImplementationOnce(async () => { if (late === "save") await gate.promise; return { ok: false, status: 412, detail: null }; });
+  const read = vi.spyOn(source, "deskFile");
+  // A refused save reads the file again to show both texts; that read is the later of the two answers.
+  if (late === "read") read.mockImplementationOnce(async (...file) => { await gate.promise; return deskFile(...file); });
+  fireEvent.click(screen.getByRole("button", button("저장")));
+  await waitFor(() => expect(late === "save" ? save : read).toHaveBeenCalledOnce());
+  await otherWindow("token-b");
+  await enter("token-a");
+  await fileWithoutEdit();
+  await act(async () => { gate.open(); await settle(); });
+  await fileWithoutEdit();
+  expect(hasUnsavedEdit(source)).toBe(false);
+  expect(save).toHaveBeenCalledOnce();
 });

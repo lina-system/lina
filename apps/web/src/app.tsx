@@ -7,11 +7,13 @@ import { nextSeen, readSeen, writeSeen } from "./data/seen";
 import { nowSeconds } from "../../client/src/data/source";
 import { useClock, useStore, type Store, type Want } from "../../client/src/data/store";
 import { forgetToken, readToken } from "../../client/src/data/token";
+import { clearKeptDrafts } from "./kept-drafts";
 import { WORK_ONLY } from "./mode";
 import { buildModel, firstChat, type Model } from "../../client/src/model";
+import { sideToUpdate } from "../../client/src/model/core-version";
 import { itemAgent } from "../../client/src/model/items";
 import { heldQuestion, todoTitle } from "../../client/src/model/todos";
-import { browserPushHost, type OpenRequest, type PushHost } from "./push";
+import { browserPushHost, Outgoing, type OpenRequest, type PushHost } from "./push";
 import { ReportView, useInspectorWidth } from "./report/viewer";
 import { activeTab, back, baseOf, defaultListFor, forgetPaths, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { Bell } from "./screens/bell";
@@ -29,20 +31,25 @@ import { FrameClose, ItemScreen } from "./screens/details";
 import { ResultScreen } from "./screens/results";
 import { NodesScreen } from "./screens/nodes";
 import { SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
+import { inSettings } from "./screens/settings/find";
+import { settingAncestors } from "./screens/settings/pages";
+import { HeaderSlot, SettingsColumn } from "./screens/settings/shell";
 import { SidePanel } from "./screens/side-panel";
-import { AgentTalk, clearPreviews, TalkHead, TalkPanelButton } from "./screens/talk";
+import { AgentTalk, claimKeptWords, clearPreviews, clearTalkDrafts, TalkHead, TalkPanelButton } from "./screens/talk";
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
 import { captureScroll, phoneRegions, restoreScroll } from "./ui/canon/phone-stack";
 import { slideMotion } from "./stack-motion";
 import { TokenEntry } from "./token-entry";
+import { APP_VERSION } from "./version";
 import { ActionsCtx, useActions, useActionsFor } from "./ui/actions";
-import { BackIcon } from "./ui/icons";
+import { BackIcon, WarningIcon } from "./ui/icons";
 import { PageHeader } from "./ui/page-header";
 import { InstallLabel } from "./ui/install-label";
-import { Ctx, SeenCtx, useApp, useMedia, type AppContext } from "./ui/parts";
+import { Ctx, OutgoingCtx, SeenCtx, useApp, useMedia, type AppContext } from "./ui/parts";
 import { PushCtx, usePushFor } from "./ui/push-row";
 import { SettingsCtx, useSettingsEditsFor } from "./ui/settings-edits";
 import { SideNavCtx, useSideNav, useSideNavFor } from "./ui/side-nav";
+import { UpdateOffer } from "./ui/update-offer";
 import { FEED_WORD, REPORT_WORD, SEP, W, VIEW_WORD, WORK_GROUP } from "../../client/src/words";
 
 export const WIDE_QUERY = "(min-width: 900px)";
@@ -107,7 +114,7 @@ function wantsFor(route: Route, store: Store): Want {
   if (route.name === "desk" || route.name === "file" || route.name === "view") return [["desk"]];
   if (route.name === "nodes") return [["settings"], ["devices"]];
   if (route.name === "settings" || route.name === "setting") {
-    const want: Want = [["settings"], ["settingsModels"], ["agentUsage"], ["connections"], ["devices"], ["status"], ["settingsHistory", SETTINGS_HISTORY.recent]];
+    const want: Want = [["settings"], ["settingsModels"], ["quota"], ["agentUsage"], ["connections"], ["devices"], ["status"], ["settingsHistory", SETTINGS_HISTORY.recent]];
     return route.name === "setting" && route.page === "history" ? [...want, ["settingsHistory", SETTINGS_HISTORY.all]] : want;
   }
   return [];
@@ -173,6 +180,11 @@ export function Freshness() {
   );
 }
 
+function VersionNotice() {
+  const { store } = useApp(), update = sideToUpdate(APP_VERSION, store.get("status")?.core_version);
+  return update ? <div class="version-notice" role="status" data-testid="version-notice"><p class="notice-banner"><WarningIcon /><span>{W.updateNeeded[update]}</span></p></div> : null;
+}
+
 export function pushHref(model: Model, request: OpenRequest): string {
   if (!WORK_ONLY) return request.hash;
   if (request.kind === "reply") { const item = model.items.get(request.target); return item ? href({ name: item.kind === "goal" ? "goal" : "item", id: request.target }) : href({ name: "todos" }); }
@@ -203,6 +215,7 @@ export function Toast() {
   return (
     <div class="toast-slot" aria-live="polite">
       {toast ? <div class="toast" role="status" data-testid="toast" key={toast.id}><span>{toast.text}</span>{toast.onUndo ? <button type="button" class="toast-undo" onClick={() => actions.undoToast()}>{W.undo}</button> : null}</div> : null}
+      <UpdateOffer covered={toast !== null} />
     </div>
   );
 }
@@ -257,26 +270,32 @@ function useScrollKeeping(panes: Panes, keys: Record<keyof Panes, string>, saved
     for (const n of paneNames) {
       if (previous.current[n] === keys[n] && saved[n] === undefined) delete mounted[n];
     }
+    // A conversation drawn from this device's copy has already gone to its own reading place.
+    if (mounted.main?.querySelector("[data-thread-key]")) delete mounted.main;
     restoreScroll(mounted, saved);
     previous.current = { ...keys };
   }, [keys.list, keys.detail, keys.main]);
 }
 
 function WideFrame({ route, tab, title, titleNode, tools, stack, beside = false, panesRef, panesClass, panesStyle, children, after }: { route: Route; tab?: string; title?: ComponentChildren; titleNode?: ComponentChildren; tools?: ComponentChildren; stack?: readonly string[]; beside?: boolean; panesRef?: RefObject<HTMLDivElement | null>; panesClass: string; panesStyle?: Record<string, string>; children: ComponentChildren; after?: ComponentChildren }) {
-  const goals = useGoals(), { page } = useApp(), narrow = useMedia(SQUEEZED_QUERY, window.innerWidth < 1043);
-  const atHome = !WORK_ONLY && activeTab() === "home", squeezed = beside && narrow;
+  const goals = useGoals(), { page } = useApp(), narrow = useMedia(SQUEEZED_QUERY, window.innerWidth < 1043), [slot, setSlot] = useState<HTMLElement | null>(null);
+  const settings = inSettings(route), nested = route.name === "setting" && settingAncestors(route.page).length > 0;
+  // Browser Forward and a notification can open Settings while Home is still the active tab.
+  const listed = !WORK_ONLY && activeTab() === "home" && !settings, squeezed = beside && narrow;
   useLayoutEffect(() => { goals.squeezed.current = squeezed; if (!squeezed) goals.setHeld(false); }, [squeezed]);
-  const List = goals.open && (!squeezed || goals.held) ? GoalList : GoalStrip;
+  const List = (squeezed ? goals.held : goals.open) ? GoalList : GoalStrip;
   return (
     <div class={`split${tab === "talk" ? " is-talk" : ""}`} data-rail={WORK_ONLY ? undefined : "compact"} data-layout="wide" data-beside={beside || undefined} data-tab={tab} data-lina-mode={WORK_ONLY ? "work" : "full"}>
       <aside class="sidebar"><Sidebar current={route} /></aside>
-      {atHome && <List route={route} />}
+      {listed && <List route={route} />}
+      {settings && <SettingsColumn route={route} />}
       <div class="content" inert={page === "search"}>
-        <PageHeader kind="toolbar" tools={<><InstallLabel />{tools}</>}>
-          {stack && <PageBack stack={stack} />}
+        <PageHeader kind="toolbar" tools={<><InstallLabel />{settings && <span class="settings-header-end" ref={setSlot} />}{tools}</>}>
+          {stack && (!settings || nested) && <PageBack stack={stack} />}
           <div class="toolbar-title">{titleNode ?? <ToolbarName title={String(title ?? "")} />}<Freshness /></div>
         </PageHeader>
-        <div class={panesClass} data-testid="panes" ref={panesRef} style={panesStyle}>{children}</div>
+        <VersionNotice />
+        <div class={panesClass} data-testid="panes" ref={panesRef} style={panesStyle}><HeaderSlot.Provider value={slot}>{children}</HeaderSlot.Provider></div>
       </div>
       {after}
       {!WORK_ONLY && <SearchLayer />}
@@ -304,13 +323,13 @@ function TalkShell({ route, drawn, stack }: { route: Route; drawn: boolean; stac
 
 function FrameBody({ route }: { route: Route }) {
   const { wide } = useApp();
-  if (wide && route.name === "setting") return <><div class="detail-sheet-bar"><FrameClose /></div><Screen route={route} /></>;
   if (route.name !== "todos" || route.panel?.kind !== "detail") return <Screen route={route} />;
   return <div data-testid="todo-panel">{wide && <TodoPanelHead panel={route.panel} />}<TodoPanelBody panel={route.panel} /></div>;
 }
 
 function WideShell({ route, stack, scroll }: { route: Route; stack: readonly string[]; scroll: Readonly<Record<string, number>> }) {
-  const { model, store, page } = useApp(), frame = isFrame(route) ? route : null, base = baseOf(route, stack), tab = tabOf(base);
+  // A device opens in the page's own pane, beside the settings menu, not over the list it came from.
+  const { model, store, page } = useApp(), device = isFrame(route) && route.name === "setting", frame = isFrame(route) && !device ? route : null, base = device ? route : baseOf(route, stack), tab = tabOf(base);
   const alone = base.name === "thread" || base.name === "setting" || base.name === "article" || base.name === "scenario";
   const listRoute: Route = base.name === "home" ? { name: "todos" } : isList(base) || alone ? base : (lastListIn(stack, tab) ?? defaultListFor(base));
   const detailRoute = frame ?? (isList(route) || route.name === "home" || alone ? null : route), panel = !frame && listRoute.name === "todos" ? (listRoute.panel ?? null) : null;
@@ -318,9 +337,9 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
   useScrollKeeping({ list: listRef, detail: detailRef }, { list: listRoute.name === "todos" ? href({ name: "todos" }) : href(listRoute), detail: detailRoute ? href(detailRoute) : panel ? href(listRoute) : "", main: "" }, scroll);
   return (
     <WideFrame route={listRoute} stack={WORK_ONLY ? undefined : stack} beside={panel !== null || detailRoute !== null} title={page === "compose" ? FEED_WORD.compose : titleOf(listRoute, model, store)} titleNode={listRoute.name === "thread" ? <ThreadHead route={listRoute} /> : null}
-      tools={WORK_ONLY ? <Bell /> : listRoute.name === "feed" ? <FeedTool /> : null}
+      tools={WORK_ONLY ? <Bell /> : listRoute.name === "feed" ? <FeedTool view={listRoute.view} /> : device ? <FrameClose /> : null}
       panesClass={detailRoute ? "panes" : panel ? "talk-panes" : "panes is-folded"}>
-      <section class={listRoute.name === "thread" ? "pane talk-pane" : "pane list-pane"} ref={listRef} aria-label={titleOf(listRoute, model, store)}><Screen route={listRoute} /></section>
+      <section class={listRoute.name === "thread" ? "pane talk-pane" : "pane list-pane"} ref={listRef} aria-label={titleOf(listRoute, model, store)}>{device ? <div class="detail-frame" data-testid="detail-frame" data-frame="panel"><Screen route={listRoute} /></div> : <Screen route={listRoute} />}</section>
       {detailRoute ? (
         <section class="pane detail-pane" ref={detailRef} aria-label={titleOf(detailRoute, model, store)} data-testid="detail-pane">
           {frame ? <div class="detail-frame" data-testid="detail-frame" data-frame="panel"><FrameBody key={href(frame)} route={frame} /></div> : <Screen route={detailRoute} />}
@@ -347,13 +366,14 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
   return (
     <div class="stack" data-rail={rail || undefined} data-layout="phone" data-lina-mode={WORK_ONLY ? "work" : "full"}>
       <PageHeader kind={talkAgent || panel || goalList ? "navbar is-talk" : "navbar"} inert={sideOpen || !!page}
-        tools={<><InstallLabel />{route.name === "feed" && <FeedTool />}{talkAgent ? <TalkPanelButton agent={talkAgent} /> : null}{WORK_ONLY ? <Bell /> : !rail && conversation && !sideOpen && <SearchButton />}</>}>
+        tools={<><InstallLabel />{route.name === "feed" && <FeedTool view={route.view} />}{talkAgent ? <TalkPanelButton agent={talkAgent} /> : null}{WORK_ONLY ? <Bell /> : !rail && conversation && !sideOpen && <SearchButton />}</>}>
         {!panel && page !== "compose" && <PageBack stack={stack} />}
         {route.name === "thread" ? <ThreadHead route={route} />
           : panel ? <TodoPanelHead panel={panel} bar />
           : talkAgent ? <TalkHead agent={talkAgent} />
           : <h1 class="toolbar-name one-line" data-testid="screen-title">{goalList ? W.home : titleOf(route, model, store)}</h1>}
       </PageHeader>
+      <VersionNotice />
       <main class="phone-main" ref={mainRef} inert={sideOpen || !!page} data-testid={frame ? "detail-frame" : undefined} data-frame={frame ? "page" : undefined}>
         {frame ? <FrameBody key={href(route)} route={route} /> : panel ? <TodoPanelBody panel={panel} /> : <Screen route={route} />}
       </main>
@@ -365,7 +385,15 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
   );
 }
 
-export function App({ store, pushHost, label = null }: { store: Store; pushHost?: PushHost; label?: AppLabel | null }) {
+/**
+ * Whether unsent words outlast a change of token. The core names no person to compare, so for now only the same token
+ * counts as the same person (lina#832).
+ */
+const samePerson = (token: string, kept: string | null) => token === kept;
+
+const reload = () => window.location.reload();
+
+export function App({ store, pushHost, label = null, restart = reload }: { store: Store; pushHost?: PushHost; label?: AppLabel | null; restart?: () => void }) {
   const host = useMemo(() => pushHost ?? browserPushHost(), []), version = useStore(store), tick = useClock(), now = Math.max(tick, nowSeconds()), wide = useWide();
   const nav = useNav(), minute = Math.floor(now / 60), actions = useActionsFor(store, (m) => host.close(m)), settingsEdits = useSettingsEditsFor(store, actions), [seen, setSeen] = useState(readSeen);
   const goals = useGoalNavigation(), roomy = wide;
@@ -389,12 +417,38 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   const model = useMemo(() => buildModel({ ...store.input(), pending: actions.pending(), seen: shown && shownAt !== null ? new Map(seen).set(shown, shownAt) : seen }, now), [version, minute, actions.version, seen, shown, shownAt]);
   const latest = useRef(model);
   latest.current = model;
-  const push = usePushFor(store.source, host, store.painted, (req) => navigate(pushHref(latest.current, req), { again: true })), notices = store.get("notices")?.notices;
-  useEffect(() => push.tell(notices), [notices]);
-  const [kept, setKept] = useState<string | null>(() => (store.source instanceof HttpSource ? readToken() : null)), entry = store.source instanceof HttpSource && (kept === null || store.denied);
+  const push = usePushFor(store.source, host, store.painted, (req) => navigate(pushHref(latest.current, req), { again: true }));
+  const [kept, setKept] = useState<string | null>(() => {
+    if (!(store.source instanceof HttpSource)) return null;
+    const token = readToken();
+    if (token !== null) store.source.signInAs(token);
+    claimKeptWords();
+    return token;
+  }), entry = store.source instanceof HttpSource && (kept === null || store.denied);
+  const clearDrafts = () => { clearTalkDrafts(store); clearGoalDrafts(store); clearFileEdits(store.source); actions.forget(); settingsEdits.forget(); };
+  const signIn = (token: string) => {
+    if (!samePerson(token, kept)) { clearDrafts(); host.badge?.(0); }
+    // Someone else starts on a new page: nothing this one still runs, holds or typed goes on under their token.
+    if (store.source instanceof HttpSource && !store.source.signInAs(token)) {
+      setKept(null);
+      return restart();
+    }
+    claimKeptWords();
+    setKept(token);
+  };
+  // Another window signed in or out: for anyone else this one asks for the token again, and its drafts are cleared.
+  useEffect(() => {
+    const changed = () => {
+      const token = readToken();
+      if (token === null || !samePerson(token, kept)) setKept(null);
+    };
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
+  }, [kept]);
   useLayoutEffect(() => {
-    if (entry) { clearPreviews(store.source); clearGoalDrafts(store); clearFileEdits(store.source); }
-    else return startLive(store);
+    if (!entry) return startLive(store);
+    clearPreviews(store.source);
+    if (kept === null) { store.signOut(); clearDrafts(); }
   }, [store, entry]);
   useEffect(() => {
     const warn = (event: Event) => { if (hasUnsavedEdit(store.source)) event.preventDefault(); };
@@ -402,7 +456,9 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
     return () => window.removeEventListener("beforeunload", warn);
   }, [store]);
   useLayoutEffect(() => { if (!entry) store.want(wantsFor(nav.route, store)); }, [nav.hash, version, entry]);
-  useEffect(() => { if (!entry && push.state === "unknown") void push.start(); }, [entry, push]);
+  useEffect(() => { if (entry && readToken() === null) push.signedOut(); else if (!entry && push.state === "unknown") void push.start(); }, [entry, kept, push]);
+  const outgoing = useMemo(() => new Outgoing(store.source, host), [store, host]);
+  useEffect(() => { if (entry) outgoing.clear(); else void outgoing.update(); }, [outgoing, entry, store.version, store.outgoingChanges]);
   const sought = nav.route.name === "talks" ? nav.route.card : undefined;
   useEffect(() => {
     if (WORK_ONLY) return;
@@ -421,14 +477,14 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   if (isFrame(nav.route)) stood.current = { base: href(base), hash: nav.hash };
   else if (stood.current && stood.current.base !== nav.hash) stood.current = null;
   const selected = isFrame(nav.route) ? nav.hash : (stood.current?.hash ?? (isList(nav.route) ? null : nav.hash));
-  const forgetDevice = store.source instanceof HttpSource ? () => { forgetToken(); store.deviceForgotten(); forgetPins(); forgetPaths(); setKept(null); } : null;
+  const forgetDevice = store.source instanceof HttpSource ? () => { forgetToken(); forgetPins(); forgetPaths(); setKept(null); void clearKeptDrafts().catch((error) => console.error("the kept drafts were not removed", error)); } : null;
   const page = pageOf(nav.hash);
   const context: AppContext = { model, store, now, wide, selected, label, forgetDevice,
     page: page === "compose" ? (store.source.personalPosts ? page : null) : wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);
-  if (entry) return <TokenEntry store={store} onKept={setKept} />;
+  if (entry) return <TokenEntry store={store} onKept={signIn} />;
   return (
-    <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}><GoalNavigation.Provider value={goals}>
+    <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}><OutgoingCtx.Provider value={outgoing}><GoalNavigation.Provider value={goals}>
       {wide && !WORK_ONLY && (route.name === "talk" || (roomy && (route.name === "talks" || route.name === "threads"))) ? <TalkShell route={route} drawn={drawn === shown} stack={nav.state.stack} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
-    </GoalNavigation.Provider></SeenCtx.Provider></SideNavCtx.Provider><Toast /></SettingsCtx.Provider></PushCtx.Provider></ActionsCtx.Provider></Ctx.Provider>
+    </GoalNavigation.Provider></OutgoingCtx.Provider></SeenCtx.Provider></SideNavCtx.Provider><Toast /></SettingsCtx.Provider></PushCtx.Provider></ActionsCtx.Provider></Ctx.Provider>
   );
 }

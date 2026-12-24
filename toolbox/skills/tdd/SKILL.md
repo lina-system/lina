@@ -1,7 +1,7 @@
 ---
 name: tdd
 description: "Use only when the person explicitly asks for TDD, a failing test, or a regression test, OR when the bug has an obvious cheap local test target. Skip when the test path is unclear, expensive, integration-heavy, or not requested."
-disable-model-invocation: true
+session-note: "Asked for TDD, a failing test or a regression test. (TDD, 실패하는 테스트 먼저, 회귀 테스트)"
 ---
 
 # TDD Bug Fix

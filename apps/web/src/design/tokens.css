@@ -8,8 +8,8 @@
   --list-start: 12px; /* space.list-start */
   --heading-before: 20px; /* space.heading-before */
   --heading-after: 8px; /* space.heading-after */
-  --soft: #d6eae2; /* light.accent-soft */
-  --hover: #e5eeea; /* light.hover-bg */
+  --soft: #e2e8f8; /* light.accent-soft */
+  --hover: #eaeff9; /* light.hover-bg */
   --font-sans: 'Pretendard Variable', Pretendard, -apple-system, BlinkMacSystemFont, system-ui, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', 'Apple Color Emoji', 'Segoe UI Emoji', sans-serif; /* type.font */
   --t-meta: 12px; /* type.desktop.meta.size */
   --lh-meta: 16px; /* type.desktop.meta.line */
@@ -40,31 +40,32 @@
   --ls-label: -0.01em; /* type.tracking */
   --ls-body: -0.01em; /* type.tracking */
   --ls-title: -0.02em; /* type.heading-tracking */
-  --label: #1d2927; /* light.text */
-  --label-2: #52615d; /* light.muted */
-  --bg: #fdfefc; /* light.surface */
-  --bg-2: #eff4f1; /* light.canvas */
+  --label: #1f212b; /* light.text */
+  --label-2: #565b6e; /* light.muted */
+  --bg: #fcfdff; /* light.surface */
+  --bg-2: #eef1fa; /* light.canvas */
   --raised: #ffffff; /* light.raised */
-  --talk-ground: #f3f6f4; /* light.talk-ground */
-  --talk-bubble: #e2ebe6; /* light.talk-bubble */
+  --talk-ground: #f4f6fc; /* light.talk-ground */
+  --talk-bubble: #e5ebf9; /* light.talk-bubble */
   --talk-raised: #ffffff; /* light.talk-raised */
-  --talk-card-shadow: 0 1px 2px rgb(20 44 36 / 0.06), 0 3px 10px rgb(20 44 36 / 0.05); /* light.talk-card-shadow */
+  --talk-card-shadow: 0 1px 2px rgb(31 33 43 / 0.06), 0 3px 10px rgb(31 33 43 / 0.05); /* light.talk-card-shadow */
   --talk-composer-shadow: 0 2px 4px rgb(0 0 0 / 0.06), 0 10px 28px -8px rgb(0 0 0 / 0.18); /* light.talk-composer-shadow */
-  --separator: #d5dfda; /* light.divider */
-  --flat-select: #d6eae2; /* light.flat-select */
+  --separator: #dde2ee; /* light.divider */
+  --flat-select: #e2e8f8; /* light.flat-select */
   --card-raised: #ffffff; /* light.card-raised */
-  --card-shadow: 0 1px 2px rgb(20 44 36 / 0.06), 0 3px 10px rgb(20 44 36 / 0.05); /* light.card-shadow */
-  --flat-ink: #0c5c4a; /* light.flat-ink */
-  --edge: rgba(27, 59, 47, 0.10); /* light.edge */
-  --frame-shadow: 0 1px 2px rgb(24 48 40 / 0.06), 0 12px 32px -12px rgb(24 48 40 / 0.16); /* light.frame-shadow */
+  --card-shadow: 0 1px 2px rgb(31 33 43 / 0.06), 0 3px 10px rgb(31 33 43 / 0.05); /* light.card-shadow */
+  --flat-ink: #324a9e; /* light.flat-ink */
+  --flat-rule: rgba(31, 33, 43, 0.08); /* light.flat-rule */
+  --edge: rgba(31, 33, 43, 0.10); /* light.edge */
+  --frame-shadow: 0 1px 2px rgb(31 33 43 / 0.06), 0 12px 32px -12px rgb(31 33 43 / 0.16); /* light.frame-shadow */
   --pane-divider-opacity: 8%; /* shape.pane-divider-opacity */
-  --accent: #0c6856; /* light.accent */
-  --accent-fill: #136859; /* light.accent-fill */
+  --accent: #405ab7; /* light.accent */
+  --accent-fill: #405ab7; /* light.accent-fill */
   --on-accent: #ffffff; /* light.on-accent */
-  --placeholder: #566460; /* light.placeholder */
-  --field-line: #81847c; /* light.field-line */
-  --ring: #237162; /* light.ring */
-  --error-text: #8a3418; /* light.error-text */
+  --placeholder: #595e70; /* light.placeholder */
+  --field-line: #7c8194; /* light.field-line */
+  --ring: #405ab7; /* light.ring */
+  --error-text: #962f1b; /* light.error-text */
   --online: #2f9e6b; /* light.online */
   --away: #c08a2b; /* light.away */
   --busy: #b4472f; /* light.busy */
@@ -86,7 +87,7 @@
   --group-inset: 8px; /* shape.group-inset */
   --ring-width: 3px; /* interaction.ring-width */
   --ring-offset: 2px; /* interaction.ring-offset */
-  --focus-inner: #fdfefc; /* interaction.focus-inner */
+  --focus-inner: #fcfdff; /* interaction.focus-inner */
   --touch-min: 44px; /* interaction.touch-min */
   --motion-duration: 160ms; /* interaction.duration */
   --motion-enter-duration: 240ms; /* interaction.enter-duration */
@@ -97,30 +98,30 @@
   /* The app's own light values (docs/design/web-app.md#app-adoption). The rail sits on the mat, the bar on the page. */
   --label-3: rgba(60, 60, 67, 0.3);
   --fill: rgba(120, 120, 128, 0.12);
-  --sidebar: #dfe9e5;
-  --bar: #fdfefc;
+  --sidebar: #eef1fa;
+  --bar: #fcfdff;
   --pane-divider: color-mix(in srgb, var(--label) var(--pane-divider-opacity), transparent);
   /* State colours keep their hue. As words they take the -text shade, which reaches 4.5:1 on the page, the sidebar
      and a chip fill in both schemes; the state colour itself marks shapes. */
   --red: #ff3b30;
-  --red-text: #8f2c1c;
-  --orange-text: #884a0c;
+  --red-text: #962f1b;
+  --orange-text: #8a4c0c;
   --green: #34c759;
   --grey: #8e8e93;
   /* Red behind white words (the bell's count, the stopped pills): the state red's hue, dark enough for 4.5:1, the
      same in dark. --on-fill is those words and an agent mark's letter: white in both schemes, where --on-accent
      turns dark on the dark scheme's light accent. */
-  --red-fill: #e0201b;
+  --red-fill: #d6302a;
   --on-fill: #ffffff;
   --choice-bg: var(--accent-fill);
   --choice-ink: var(--on-accent);
   --orange: #ff9500;
   /* The owner's chat bubble, the dim layer under a sheet, and the toast, which is dark in both schemes. */
-  --bubble-mine: #ecf1ee;
+  --bubble-mine: #e8edf8;
   --scrim: rgba(0, 0, 0, 0.3);
-  --toast-bg: rgba(30, 30, 32, 0.94);
+  --toast-bg: rgba(23, 24, 31, 0.94);
   --on-toast: #ffffff;
-  --toast-action: #64d2ff;
+  --toast-action: #7fa3ff;
   /* The top tabs: the track the other tabs show and the selected one, the same at every width (lina-app#143). */
   --tab-track: rgba(120, 120, 128, 0.12);
   --tab-current: #ffffff;
@@ -130,11 +131,11 @@
 
   /* Agent marks: a white letter on each, at least 4.5:1, the same in dark; none reads as the accent, red, orange or the
      nodes' green: 30 or more CIE76 units and 30 or more degrees of OKLCH hue from each. */
-  --agent-0: #7a45c8;
-  --agent-1: #2559b6;
+  --agent-0: #833ec2;
+  --agent-1: #1d6b63;
   --agent-2: #a8327a;
   --agent-3: #62682a;
-  --agent-4: #2a7592;
+  --agent-4: #246c8c;
   --agent-5: #6b3873;
 
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -175,6 +176,8 @@
   --shadow-raise: 0 1px 2px rgb(0 0 0 / 0.12); /* the selected segment of a segmented control */
   --shadow-field: 0 1px 3px rgb(22 39 32 / 0.02); /* the composer, which stands in the page */
   --shadow-knob: 0 1px 3px rgb(0 0 0 / 0.25); /* a switch's knob */
+  --shadow-pressed: inset 0 1px 2px rgb(31 33 43 / 0.14); /* a round button that is on */
+  --shadow-face: inset 0 0 0 1px rgb(255 255 255 / 0.14), 0 1px 2px rgb(31 33 43 / 0.14); /* a face in the rail and the goal list */
   --sidebar-width: 240px;
   --list-width: 380px;
   --toolbar: 60px;
@@ -213,25 +216,26 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --soft: #27443c; --hover: #293137;
-    --label: #edf1f1; --label-2: #aeb9ba; --label-3: rgba(235, 235, 245, 0.3); --separator: #363e43;
-    --fill: rgba(120, 120, 128, 0.24); --bg: #171b1f; --bg-2: #20252a; --raised: #23282d; --sidebar: #0b1013; --bar: #171b1f;
+    --soft: #2c3145; --hover: #292c3a;
+    --label: #f0f2fa; --label-2: #b0b6c8; --label-3: rgba(235, 235, 245, 0.3); --separator: #343848;
+    --fill: rgba(120, 120, 128, 0.24); --bg: #17181f; --bg-2: #1e2029; --raised: #232530; --sidebar: #111218; --bar: #17181f;
     /* BEGIN dark tokens.json */
-    --talk-ground: #1a1f23;
-    --talk-bubble: #2b3237;
-    --talk-raised: #242a2f;
+    --talk-ground: #1a1c24;
+    --talk-bubble: #2b2e3b;
+    --talk-raised: #232530;
     --talk-card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
     --talk-composer-shadow: var(--talk-card-shadow);
-    --flat-select: #27443c;
-    --card-raised: #242a2f;
+    --flat-select: #2c3145;
+    --card-raised: #232530;
     --card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
-    --flat-ink: #aad6c7;
-    --edge: rgba(225, 240, 245, 0.10);
+    --flat-ink: #becbff;
+    --flat-rule: rgba(240, 242, 250, 0.08);
+    --edge: rgba(240, 242, 250, 0.10);
     --frame-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -12px rgb(0 0 0 / 0.55);
-    --accent: #8bb9ab;
-    --accent-fill: #699487;
-    --on-accent: #0b1512;
-    --ring: #78a698;
+    --accent: #94adff;
+    --accent-fill: #5c86ff;
+    --on-accent: #0f1220;
+    --ring: #6e95ff;
     --online: #3db57e;
     --away: #d9a04a;
     --busy: #d9654c;
@@ -249,32 +253,33 @@
     --tab-track: rgba(0, 0, 0, 0.4); --tab-current: #64696d;
     --glass-rim: linear-gradient(160deg, rgb(255 255 255 / 0.3), rgb(255 255 255 / 0.08) 35%, rgb(255 255 255 / 0.03) 60%, rgb(255 255 255 / 0.14));
     --glass-shine: radial-gradient(120% 70% at 18% -10%, rgb(255 255 255 / 0.1), rgb(255 255 255 / 0) 55%);
-    --placeholder: #adb6b7;
-    --field-line: #787e81; --focus-inner: #171b1f; --error-text: #ffb4a2; --orange-text: #ffcd95; --bubble-mine: #252c31;
+    --placeholder: #a8aebf;
+    --field-line: #7e8296; --focus-inner: #17181f; --error-text: #ffb4a2; --orange-text: #ffcd95; --bubble-mine: #272a38;
   }
 }
 
 /* BEGIN chosen dark: written by `node scripts/design-tokens.mjs` from the system's dark block above; edit that one. */
 :root[data-theme="dark"] {
-  --soft: #27443c; --hover: #293137;
-  --label: #edf1f1; --label-2: #aeb9ba; --label-3: rgba(235, 235, 245, 0.3); --separator: #363e43;
-  --fill: rgba(120, 120, 128, 0.24); --bg: #171b1f; --bg-2: #20252a; --raised: #23282d; --sidebar: #0b1013; --bar: #171b1f;
+  --soft: #2c3145; --hover: #292c3a;
+  --label: #f0f2fa; --label-2: #b0b6c8; --label-3: rgba(235, 235, 245, 0.3); --separator: #343848;
+  --fill: rgba(120, 120, 128, 0.24); --bg: #17181f; --bg-2: #1e2029; --raised: #232530; --sidebar: #111218; --bar: #17181f;
   /* BEGIN dark tokens.json */
-  --talk-ground: #1a1f23;
-  --talk-bubble: #2b3237;
-  --talk-raised: #242a2f;
+  --talk-ground: #1a1c24;
+  --talk-bubble: #2b2e3b;
+  --talk-raised: #232530;
   --talk-card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
   --talk-composer-shadow: var(--talk-card-shadow);
-  --flat-select: #27443c;
-  --card-raised: #242a2f;
+  --flat-select: #2c3145;
+  --card-raised: #232530;
   --card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
-  --flat-ink: #aad6c7;
-  --edge: rgba(225, 240, 245, 0.10);
+  --flat-ink: #becbff;
+  --flat-rule: rgba(240, 242, 250, 0.08);
+  --edge: rgba(240, 242, 250, 0.10);
   --frame-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -12px rgb(0 0 0 / 0.55);
-  --accent: #8bb9ab;
-  --accent-fill: #699487;
-  --on-accent: #0b1512;
-  --ring: #78a698;
+  --accent: #94adff;
+  --accent-fill: #5c86ff;
+  --on-accent: #0f1220;
+  --ring: #6e95ff;
   --online: #3db57e;
   --away: #d9a04a;
   --busy: #d9654c;
@@ -292,8 +297,8 @@
   --tab-track: rgba(0, 0, 0, 0.4); --tab-current: #64696d;
   --glass-rim: linear-gradient(160deg, rgb(255 255 255 / 0.3), rgb(255 255 255 / 0.08) 35%, rgb(255 255 255 / 0.03) 60%, rgb(255 255 255 / 0.14));
   --glass-shine: radial-gradient(120% 70% at 18% -10%, rgb(255 255 255 / 0.1), rgb(255 255 255 / 0) 55%);
-  --placeholder: #adb6b7;
-  --field-line: #787e81; --focus-inner: #171b1f; --error-text: #ffb4a2; --orange-text: #ffcd95; --bubble-mine: #252c31;
+  --placeholder: #a8aebf;
+  --field-line: #7e8296; --focus-inner: #17181f; --error-text: #ffb4a2; --orange-text: #ffcd95; --bubble-mine: #272a38;
 }
 /* END chosen dark */
 

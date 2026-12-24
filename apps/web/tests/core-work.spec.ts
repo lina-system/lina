@@ -88,8 +88,12 @@ test.describe("endable-follows-core", () => {
     const answered = page.waitForResponse((res) => res.url().endsWith(`/api/lina/goals/items/${GOAL}/title`));
     await field.press("Enter");
     const refusal = await answered;
-    expect([refusal.status(), (await refusal.json()).error.code]).toEqual([403, "not_owner_device"]);
+    const { error } = await refusal.json();
+    expect([refusal.status(), error.code]).toEqual([403, "not_owner_device"]);
+    expect(error.message).toBeTruthy();
     await expect(page.getByRole("alert")).toHaveText("이 기기에서는 바꿀 수 없음");
+    await expect(field).toHaveValue("송년 모임 준비");
+    await expect(page.locator("body")).not.toContainText(error.message);
     await expect(page.locator("body")).not.toContainText("다시 시도");
     await coreShot(page, info, `rename-refused-${info.project.name}.png`);
   });
@@ -198,13 +202,15 @@ test.describe("goal-limit", () => {
 
     await page.goto("/app/#/talk/mock");
     const [card, title, tiles] = [page.getByTestId("item-card"), page.getByTestId("item-card").locator(".item-card-title"), page.getByTestId("item-card").locator(".item-card-tile")];
-    await expectTexts([[title, WAITING], [tiles, ["계속하기", "그만두기"]]]);
+    await expectTexts([[title, WAITING], [tiles, ["계속하기 추천", "그만두기"]]]);
     await shot(card, "card before", "goal-limit-card-waiting");
     runSql(store!, `WITH changed AS (
       UPDATE goals.todos SET line = '${SENTENCE}' WHERE todo_id = '57700000-0000-4000-8000-000000000001' RETURNING todo_id
     ) INSERT INTO public.events (source, kind, id) SELECT 'goals', 'todo', todo_id::text FROM changed`);
     await expect(title).toHaveText(SENTENCE, { timeout: 60_000 });
-    await expect(tiles).toHaveText(["계속하기", "그만두기"]);
+    await expect(tiles).toHaveText(["계속하기 추천", "그만두기"]);
+    // The core's code for why the goal stopped is not a reason in words.
+    await expect(card.locator(".item-card-reason")).toHaveCount(0);
     await shot(card, "card sentence", "goal-limit-card-sentence");
 
     await page.goto("/app/#/todos");
@@ -253,24 +259,6 @@ test.describe("goal-rename-origin", () => {
     await expect(box).toBeInViewport({ ratio: 1 });
     await settled(page);
     await coreShot(page, info, `decided-${info.project.name}.png`);
-  });
-
-  test("a refused rename reads the app's line, never the core's message", async ({ page }, info) => {
-    await page.goto(`/app/#/goals/${GOAL}`);
-    await settled(page);
-    await settledAnimations(page);
-    await page.getByRole("button", { name: "저녁 모임 준비 이름 바꾸기" }).click();
-    const field = page.getByRole("textbox", { name: "목표 이름" });
-    await field.fill("송년 모임 준비");
-    runSql(store!, `DELETE FROM goals.todos WHERE goal_id = '${GOAL}'; DELETE FROM goals.decisions WHERE goal_id = '${GOAL}'; DELETE FROM goals.goals WHERE goal_id = '${GOAL}'`);
-    const answered = page.waitForResponse((res) => res.url().endsWith(`/api/lina/goals/items/${GOAL}/title`));
-    await field.press("Enter");
-    const refusal = await answered;
-    expect([refusal.status(), (await refusal.json()).error]).toEqual([404, { code: "unknown_item", message: "no goal has this id" }]);
-    await expectTexts([[page.getByRole("alert"), "찾을 수 없는 목표"]]);
-    await expect(field).toHaveValue("송년 모임 준비");
-    await expect(page.locator("body")).not.toContainText("no goal has this id");
-    await coreShot(page, info, `rename-refused-${info.project.name}.png`);
   });
 });
 

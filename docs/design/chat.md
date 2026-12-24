@@ -24,10 +24,23 @@ drawn page.
   label dates them.
 - A turn that continues after a card does not repeat the face and the name.
 
+## Opening a conversation
+
+- An agent's chat or a goal's conversation opens with the copy this device keeps. The line above the field says
+  `최신 내용을 가져오는 중` until the core has answered. Without the core the copy stays, and the line says that the latest
+  content could not be read. When the core answers with a failure, the copy goes.
+- The device keeps the newest 200 messages of each conversation, within one limit for all of them. A reply under way is
+  not kept.
+- Every kept conversation is dropped and read again each time the core is reached, and when a message changes it. So a
+  forgotten message does not outlive the next contact. Forgetting the device and a refused token clear the conversations
+  and the lists. A kept conversation belongs to the sign-in it was read under and is shown to nobody else.
+
 ## Widths
 
-- Text, tables, code, every card and the composer span the column. A goal or a to-do is a flat row, not a box.
-- The tool-steps summary is as wide as its content, at the same left edge.
+- Text, tables, code, every card and the composer span the column. A goal or a to-do is a card of its own ([cards.md](cards.md#card-layout)).
+- The tool-steps summary is as wide as its content, at the same left edge. In the open list, a call with a recorded
+  decision opens to one line: whether it was allowed or not run, and the rule or approval behind it. The app reads the
+  decision only then.
 - The owner's messages are bubbles on the right, at most 75% of the column.
 - The pictures of an owner's message are 120 px squares (96 px on a phone), cropped to fill, in a row under its words at
   the right edge; its references are chips in a row under them. Both wrap inside the same 75%. A picture that is still
@@ -55,11 +68,11 @@ Code and tables keep their own spacing.
 
 | Radius | Used by |
 | --- | --- |
-| `--r-card` (20 px) | Question and approval cards in the chat, and the composer |
+| `--r-card` (20 px) | Question and approval cards in the chat, their buttons, and the composer |
 | `--r-item` (16 px) | File cards, and the docked approval card on a wide window |
 | `--r-bubble` (14 px) | The owner's bubble |
 | `--r-box` (12 px) | Tables, code, the list `@` opens, report cards and an answered question's card |
-| `--r-pill` | Chips and the buttons of a card |
+| `--r-pill` | Chips |
 
 ## Composer
 
@@ -146,6 +159,75 @@ Code and tables keep their own spacing.
   (`기다리는 것 4`). It has no box, only a rule under it. It stays at the top while the thread scrolls and opens to one
   line per item, each of which goes to that item's card.
 
+## Right panel
+
+The right panel shows the state of the open conversation's agent ([#1982](https://github.com/lina-system/lina/issues/1982)).
+It is the bottom page of that agent's side panel; goals, reports and settings open on top of it.
+
+### Opening and size
+
+- The panel button at the right of the chat's header, or the agent's face and name in it, opens the panel. The close
+  button, Escape and the browser's Back close it. Opening and closing keep the thread's place and the draft.
+- The panel stands beside the chat, at the window's right edge. It starts 380 px wide (340 px in a window under 1440 px).
+  Its left edge drags from 320 px up to the width that leaves the chat 360 px, and the width is kept on the device.
+- Its header holds the agent's face and name and one close button. A page opened from the panel has Back, its title and
+  Close.
+- In a window that cannot hold both widths, and on a phone, the panel is a full page over the chat. A phone page enters
+  from the right, and its header has Back in place of Close. The sections keep their order and take the page's width.
+
+### What it shows
+
+The agent's card comes first, then the sections in this order, each under a small heading.
+
+| Part | Content |
+| --- | --- |
+| The agent's card | The face, the name and the role. Under them, what it does now: the running goal, which opens the goal. With several, the one that changed last. With none, the step of the turn that is going, else `쉬는 중`. Nothing stands there until the goals and the chat's history are read. |
+| `오늘 World에서` | One line about the agent's day in World. |
+| `요즘 우리` | One line about how things are lately with the owner, from work done together, in the agent's own voice. |
+| `취향` | A few of the agent's tastes in one sentence. |
+| `목표` | The agent's goals, running ones first, each with its state and time. |
+| `기록과 설정` | `활동`, `반복 작업` with how many are on, watching or waiting and the next run, `실험 노트` with its counts, and `에이전트 설정`. |
+
+`반복 작업` opens the agent's routines and watches in the same panel, grouped by kind: the name, the state, the next run, a
+switch that pauses and resumes, and under it when it runs or what it watches, its last run and who created it. Pressing one
+opens its facts, its controls and its run history.
+
+- A section with no data is not drawn: no heading, no placeholder, no error. A read that fails, is refused on this device or
+  is still going counts as no data. One that failed is made again with the next change that arrives. The goals and the
+  records keep their own empty and failed lines.
+- No screen, button or line here opens the agent's feelings, in words or as a number, gauge, step or name of a mood, and a
+  hidden mood is never hinted at. Feelings show in what the agent does. `요즘 우리` is about the relationship and the work done
+  together, not a view of the feelings. A time or a count that belongs to the work, such as a schedule, may be shown.
+- A schedule is said in plain words (`평일 09:00`). One that has no plain words shows only its next run in the list; its own
+  page keeps the schedule as written. A monitor says its measure, threshold and unit with `이상`, `이하`, `초과` or `미만`, and a
+  follow-up its date and time.
+- In `목표` a goal's ring takes its tile's ink, not the agent's colour ([cards](cards.md)): the agent's colour is hard to see on
+  the tile in dark, and every goal here is the same agent's.
+- The list, a routine's own page and the count on the first page read one record. A pause or resume changes that record, and
+  every place shows it. Who created it is information and does not decide who may change it.
+- The panel pauses and resumes a routine. It has no control that ends one. Only one that is on or paused has a switch.
+- The tastes sentence is shown as the core sends it. The settings page has no tastes line; it keeps its
+  relationship line.
+
+### Read model
+
+| Field | Source | Now |
+| --- | --- | --- |
+| Name, face and role | `GET /agents`: `name`, `color`, `specialty` | Shown |
+| Doing now | `GET /goals/items`: the agent's goals with `state: running`, their `title`; with none, the agent's talk history: whether a turn is going | Shown |
+| Day in World | None | Missing: a line about the agent's day, such as `world_day` on `GET /agents/{agent}` |
+| Lately with the owner | None. `relationship` on `GET /agents/{agent}` is one of two fixed sentences that say whether shared history exists. It is not the agent's voice and says nothing about recent work. | Missing: a line the agent wrote, such as `lately` on `GET /agents/{agent}` |
+| Tastes | `GET /agents/{agent}`: `taste_summary`, absent until a taste is adopted | Shown |
+| Routines and watches | `GET /agents/{agent}/automations`: `kind`, `state`, `name`, `when`, `next_run`, `fires`; `POST .../{id}/pause` and `.../resume` | Shown |
+| Notebook counts | `GET /agents/{agent}/notebook`: the number of entries, and of those with `verdict: open` | Shown |
+| Who created a routine or watch | None. `volunteered` says that the agent offered a check, not who created it. | Missing: the creator, such as `created_by` on `Automation` |
+
+- The app leaves out what is missing. It never fills a missing field with a guess or a fixed sentence.
+- No payload the panel reads carries an agent-state number, step or mood name, under any field name, and none
+  puts a feeling into words: the core leaves inner state out. A number in these payloads is about the work: a time, a count,
+  a cost, an order or a value a monitor reads.
+- A free sentence cannot be checked by its type. A new one is shown only when the core code that writes it keeps this rule.
+
 ## Goal thread
 
 - A goal's thread uses the same column, spacing and composer. Its header holds the goal's title with the goal's state
@@ -175,8 +257,8 @@ The code of these parts is in `apps/web/src/kit/`; where it comes from is record
 
 - **Tool steps.** The tools an agent used before a reply sit above that reply. The core keeps them in the conversation
   history (`tools` on a history message: step, input, done or failed, time), so a reopened chat draws them as the live
-  turn did. They are plain lines of small text, 22 px each, with no box. One finished step is one row: mark, name and
-  input, time. The row never wraps: a long input is cut, and the time stays beside it. The marks are grey glyphs with
+  turn did. They are plain lines of small text, 22 px each, with no box; on a phone a step that opens is 44 px. One
+  finished step is one row: mark, name and input, time. The row never wraps: a long input is cut, and the time stays beside it. The marks are grey glyphs with
   no colour of their own, so a failed step says `실패` before its time. Several make a summary row (the first step's
   name, how many more, total time) that opens to one row per step. While a step runs, the row says what is going on,
   how many steps are done, and opens by itself.
@@ -191,7 +273,7 @@ The code of these parts is in `apps/web/src/kit/`; where it comes from is record
 - **Tables.** A tinted header row, lines between the cells, stripes, numbers aligned right, and sideways scrolling inside
   the table's own box.
 - **Question chips.** The options of a question are round chips, 36 px tall and 44 px on a phone. The recommended option
-  is filled and marked with a star.
+  is filled and marked `추천`, and the reason stands under the chips. Pressing a chip answers at once.
 - **Approval card.** What it is for in small words, the item under it, who asks and where, then two buttons, approving
   first.
 - **Kind label.** Where the core attaches one (`kind_label`, see [cards.md](cards.md#kind-label)), a small flat pill, a

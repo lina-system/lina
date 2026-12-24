@@ -172,9 +172,8 @@ pub fn calendar(today: NaiveDate, timezone: &str) -> String {
     )
 }
 
-pub fn setup(model: &str, effort: &str, person: Option<&str>) -> String {
-    let line = format!("Model: {model}. Reasoning effort: {effort}.");
-    person.map_or(line.clone(), |name| format!("{line} The person: {name}."))
+pub fn person(name: &str) -> String {
+    format!("The person: {name}.")
 }
 
 pub fn inbox(folder: &Path) -> String {
@@ -189,7 +188,7 @@ pub fn inbox(folder: &Path) -> String {
 mod tests {
     use chrono::NaiveDate;
 
-    use super::{BASE, BASE_CHARS, calendar, goal_system, setup, system};
+    use super::{BASE, BASE_CHARS, calendar, goal_system, person, system};
     use crate::memory::briefing::Briefing;
     use crate::world::others::Other;
 
@@ -265,9 +264,8 @@ mod tests {
     }
 
     #[test]
-    fn setup_and_calendar_render_expected_lines() {
-        assert_eq!(setup("claude/opus-5-5", "high", Some("Mira")), "Model: claude/opus-5-5. Reasoning effort: high. The person: Mira.");
-        assert_eq!(setup("claude/opus-5-5", "high", None), "Model: claude/opus-5-5. Reasoning effort: high.");
+    fn person_and_calendar_render_expected_lines() {
+        assert_eq!(person("Mira"), "The person: Mira.");
         let today = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
         assert_eq!(calendar(today, "Asia/Seoul"),
             "Today is Friday 2026-12-04 (Asia/Seoul).\nThe next 14 days: Sat 2026-12-05, Sun 2026-12-06, \

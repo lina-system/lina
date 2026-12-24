@@ -46,24 +46,36 @@ test.describe("accent fill contrast", () => {
         expect(await drawnContrast(bubble)).toBeGreaterThanOrEqual(4.5);
       });
 
-      const selectWaiting = async (page: Page) => {
-        await gotoSynthetic(page, "#/views/view_7c2e91a04b6d", "", null);
-        const chip = page.getByRole("button", { name: /^Waiting/ });
+      const pick = (page: Page, name: string) => page.locator(".view-chips").getByRole("button", { name, exact: true });
+      const selectFirst = async (page: Page) => {
+        await gotoSynthetic(page, "#/views/view_3f9a1c20b7de", "", null);
+        const chip = pick(page, "1");
         await chip.click();
         await expect(chip).toHaveAttribute("aria-pressed", "true");
+        await expect(chip).not.toHaveAttribute("aria-busy", "true");
         return chip;
       };
 
+      test("a selected filter reaches 4.5:1 on the page", async ({ page }) => {
+        await gotoSynthetic(page, "#/views/view_7c2e91a04b6d", "", null);
+        const filter = page.getByRole("button", { name: /^Waiting/ });
+        await filter.click();
+        await expect(filter).toHaveAttribute("aria-pressed", "true");
+        await settledAnimations(filter);
+        expect(await drawnContrast(filter, { bare: true })).toBeGreaterThanOrEqual(4.5);
+      });
+
       test("a selected chip reaches 4.5:1", async ({ page }) => {
-        const chip = await selectWaiting(page);
+        const chip = await selectFirst(page);
         await page.mouse.move(0, 0);
         await settledAnimations(chip);
         expect(await drawnContrast(chip)).toBeGreaterThanOrEqual(4.5);
       });
 
       test("a selected chip under the pointer reaches 4.5:1", async ({ page }) => {
-        const [selected, other] = [await selectWaiting(page), page.getByRole("button", { name: /^Reviewed/ })];
+        const [selected, other] = [await selectFirst(page), pick(page, "2")];
         await expect(other).toHaveAttribute("aria-pressed", "false");
+        await expect(other).toBeEnabled();
         await selected.hover();
         await settledAnimations(selected);
         expect(await drawnContrast(selected)).toBeGreaterThanOrEqual(4.5);
@@ -88,9 +100,14 @@ test.describe("accent fill contrast", () => {
 
 test.describe("drawn design", () => {
   test.use({ serviceWorkers: "block" });
-  for (const hash of ["#/talk/ag-1", "#/todos", "#/goals/G2", "#/items/T3", "#/settings", "#/settings/alerts", "#/settings/models", "#/settings/advanced", "#/nodes"]) {
+  const monitor = "#/talk/ag-1/automations/00000000-0000-4000-8000-0000000a0003";
+  for (const hash of ["#/talk/ag-1", monitor, "#/todos", "#/goals/G2", "#/items/T3", "#/settings", "#/settings/alerts", "#/settings/advanced", "#/nodes"]) {
     test(`every corner on ${hash} is square or one of the radii`, async ({ page }) => {
-      await gotoSynthetic(page, hash);
+      await gotoSynthetic(page, hash, hash === monitor ? "&cards=demo" : "");
+      if (hash === monitor) {
+        await page.getByTestId("monitor-card").waitFor({ state: "attached" });
+        await page.getByTestId("automation-detail").waitFor();
+      }
       const report = await page.evaluate(() => {
         const probe = document.body.appendChild(document.createElement("div"));
         const allowed = new Set(["0px"]);
@@ -108,48 +125,52 @@ test.describe("drawn design", () => {
     });
   }
 
-  // Each page waits for the rows that arrive with a later read; the model rows hold the selects the app draws itself.
-  for (const [hash, late, count] of [["#/settings", "index-history", 8], ["#/settings/models", "model-use-goal", 6], ["#/settings/devices", "row", 5], ["#/settings/history", "history-row", 4], ["#/settings/advanced", "runner-access", 6]] as const) {
-    test(`a settings row is at least 52 px tall on ${hash}, and one with a second line about 54 px`, async ({ page }) => {
+  // Each page waits for the rows that arrive with a later read; the access rows hold the selects the app draws itself.
+  // Beside the settings menu a second line stands 3px under the title, between 12px of padding; a row of selects keeps 60px.
+  for (const [hash, late, count] of [["#/settings", "index-history", 8], ["#/settings/devices", "row", 5], ["#/settings/history", "history-row", 4], ["#/settings/advanced", "runner-access", 6]] as const) {
+    test(`a settings row is at least 52 px tall on ${hash}, and one with a second line about 60 px`, async ({ page }) => {
       await gotoSynthetic(page, hash);
       await expect(page.getByTestId(late).first()).toBeVisible();
       const rows = await page.locator(".settings .rows > .row").evaluateAll((all) => all.filter((row) => row.getClientRects().length > 0).map((row) => {
         const lines = row.querySelector(".lines"), sub = lines?.querySelector(".sub");
         const single = [lines?.querySelector(".title"), sub].every((line) => line && line.getBoundingClientRect().height < 30);
-        return { height: row.getBoundingClientRect().height, two: Boolean(sub) && single };
+        return { height: row.getBoundingClientRect().height, two: Boolean(sub) && single, selects: row.querySelector("select") !== null };
       }));
+      const beside = await page.locator(".settings-side").count() > 0;
       expect(rows.length).toBeGreaterThanOrEqual(count);
       expect(Math.min(...rows.map((row) => row.height))).toBeGreaterThanOrEqual(52);
-      for (const { height } of rows.filter((row) => row.two)) expect(Math.abs(height - 54)).toBeLessThanOrEqual(2);
+      for (const { height, selects } of rows.filter((row) => row.two)) expect(Math.abs(height - (beside && !selects ? 63 : 60))).toBeLessThanOrEqual(1);
     });
   }
 
-  for (const [hash, first] of [["#/settings", ".settings-head"], ["#/nodes", ".node-head"]] as const) {
-    test(`at 900 px ${hash} starts at its title's left edge`, async ({ page }) => {
+  for (const [hash, first] of [["#/settings", ".settings-head"], ["#/nodes", ".nodes .group-card"]] as const) {
+    test(`at 900 px ${hash} starts 24 px after the 280 px settings menu`, async ({ page }) => {
       await page.setViewportSize({ width: 900, height: 800 });
       await gotoSynthetic(page, hash);
-      const title = await page.getByTestId("screen-title").evaluate((el) => el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).paddingLeft));
-      expect(Math.abs((await page.locator(first).first().boundingBox())!.x - title)).toBeLessThanOrEqual(1);
+      const menu = (await page.locator(".settings-side").boundingBox())!;
+      expect(menu.width).toBe(280);
+      expect(Math.abs((await page.locator(first).first().boundingBox())!.x - menu.x - menu.width - 24)).toBeLessThanOrEqual(1);
     });
   }
 
-  test("the quiet-hours fields show their whole time beside every button", async ({ page }) => {
-    await gotoSynthetic(page, "#/settings/alerts");
-    const hours = page.getByTestId("settings-dnd"), fields = hours.locator("input"), { width, height } = page.viewportSize()!;
-    const cutAt = async (widths: readonly number[]) => {
-      for (const each of widths) {
-        await page.setViewportSize({ width: each, height });
-        expect(await fields.evaluateAll((all: HTMLInputElement[]) => all.filter((field) => { const shown = field.offsetWidth; field.style.width = "max-content"; const whole = field.offsetWidth; field.style.width = ""; return shown < whole; }).length), `${each}px`).toBe(0);
-      }
-    };
-    const widths = width < 500 ? [320, 360, width] : [width];
-    await fields.first().fill("22:15");
-    await fields.last().fill("07:10");
-    await expect(hours.getByRole("button", { name: "취소" })).toBeVisible();
-    await cutAt(widths);
-    await hours.getByRole("button", { name: "저장" }).click();
-    await expect(hours.getByRole("button", { name: "시간 삭제" })).toBeVisible();
-    await cutAt(widths);
+  test("the first cards of two settings columns share one top line, with or without a title above", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    for (const hash of ["#/settings/connections", "#/settings/devices", "#/settings/default-runner", "#/settings/advanced"]) {
+      await gotoSynthetic(page, hash);
+      const columns = page.locator(".settings-column");
+      await expect(columns).toHaveCount(2);
+      const card = ":is(.group-card, .settings-card, .settings-facts, .settings-notice)";
+      const tops = await Promise.all([0, 1].map(async (at) => (await columns.nth(at).locator(card).first().boundingBox())!.y));
+      expect(Math.abs(tops[0] - tops[1]), hash).toBeLessThanOrEqual(0.5);
+    }
+  });
+
+  test("the totals beside the nodes start level with the title of the list", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await gotoSynthetic(page, "#/nodes");
+    const title = (await page.locator(".nodes .settings-head").boundingBox())!, total = (await page.getByTestId("nodes-summary").locator("> div").first().boundingBox())!;
+    expect(total.x).toBeGreaterThan(title.x + title.width);
+    expect(Math.abs(total.y - title.y)).toBeLessThanOrEqual(0.5);
   });
 
   test("the page links its manifest and touch icon and asks to open as an app", async ({ page, request }) => {

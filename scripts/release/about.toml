@@ -2,7 +2,8 @@
 # Cargo.lock in the release workflow. Dev-dependencies never ship.
 ignore-dev-dependencies = true
 ignore-build-dependencies = false
-# This repository's own crates (publish = false) are under LICENSE, which the archive carries.
+# This repository's own crates (publish = false) are under LICENSE and, for the code LICENSES/module-files.txt covers,
+# LICENSES/LINA-Module-1.0.txt. The archive carries all three.
 private = { ignore = true }
 
 # The targets the release builds the core for.

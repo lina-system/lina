@@ -57,8 +57,8 @@ async fn report(db: &support::Database, b: &'static str) {
         tokio::time::advance(Duration::from_secs(605)).await;
         tokio::time::resume();
         f.id=tokio::time::timeout(Duration::from_secs(10),async{loop{
-            lina_core::memory::channel_notices(&store,DateTime::from(SystemTime::now())).await;
-            if let Some(row)=client.query_opt("SELECT notice_id::text,p.failed_code FROM talk.notices n JOIN memory.channel_passes p ON p.channel='mail' AND p.node='core' AND n.at>=p.held_at WHERE n.kind='channel_failing' AND n.data->>'machine'='core' ORDER BY n.at DESC LIMIT 1",&[]).await.unwrap(){println!("CASE held {}",row.get::<_,String>(1));break row.get(0);}
+            lina_core::upkeep::channel_notices(&store,DateTime::from(SystemTime::now())).await;
+            if let Some(row)=client.query_opt("SELECT notice_id::text,p.failed_code FROM talk.notices n JOIN channels.passes p ON p.channel='mail' AND p.node='core' AND n.at>=p.held_at WHERE n.kind='channel_failing' AND n.data->>'machine'='core' ORDER BY n.at DESC LIMIT 1",&[]).await.unwrap(){println!("CASE held {}",row.get::<_,String>(1));break row.get(0);}
             tokio::time::sleep(Duration::from_millis(80)).await;
         }}).await.unwrap();
     };
@@ -73,7 +73,7 @@ async fn report(db: &support::Database, b: &'static str) {
     let root = f.root.clone();
     let owner_talk = async |phase: &str| {
         let base = root.strip_suffix("/api/lina/notices").unwrap();
-        let reply = reqwest::Client::new()
+        let reply = lina_core::http_client::new()
             .get(format!("{base}/api/lina/agents/alpha/talk"))
             .header("x-lina-token", server::TOKEN)
             .header("x-forwarded-for", server::OWNER_ADDRESS)
@@ -104,7 +104,7 @@ async fn report(db: &support::Database, b: &'static str) {
             let advanced=client.execute("UPDATE public.fires SET fired_at=fired_at-interval '16 minutes' WHERE routine_id=$1",&[&id]).await.unwrap();
             assert_eq!(advanced, n as u64 - 1);
         }
-        let res = reqwest::Client::new()
+        let res = lina_core::http_client::new()
             .post(&url)
             .header("x-lina-token", server::TOKEN)
             .header("x-forwarded-for", server::OWNER_ADDRESS)
@@ -155,7 +155,7 @@ async fn report(db: &support::Database, b: &'static str) {
     assert_ne!(prior, f.id);
     let request = async |method, id: &str| {
         send(
-            reqwest::Client::new()
+            lina_core::http_client::new()
                 .request(method, format!("{root}/{id}/mail-recovery"))
                 .header("x-lina-token", server::TOKEN)
                 .header("x-forwarded-for", server::OWNER_ADDRESS),

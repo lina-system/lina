@@ -529,7 +529,7 @@ async fn the_settings_read_names_the_lina_agent_and_the_person() {
     eq! { (&still.body["lina_agent"], still.body.get("front_agent")), (&json!("beta"), None) };
 }
 
-fn conforms_world(op: &str, status: u16, body: &Value) {
+pub(crate) fn conforms_world(op: &str, status: u16, body: &Value) {
     static C: OnceLock<Value> = OnceLock::new();
     let c = C.get_or_init(|| {
         schema(

@@ -1,0 +1,47 @@
+{
+  "room": "Reading room (invented)",
+  "note": "A range that ends before it starts runs past midnight. The room is shut from the closing minute on.",
+  "hours": {
+    "mon": [
+      [
+        "09:00",
+        "17:00"
+      ]
+    ],
+    "tue": [
+      [
+        "09:00",
+        "17:00"
+      ]
+    ],
+    "wed": [
+      [
+        "09:00",
+        "12:30"
+      ],
+      [
+        "13:30",
+        "17:00"
+      ]
+    ],
+    "thu": [
+      [
+        "09:00",
+        "17:00"
+      ]
+    ],
+    "fri": [
+      [
+        "18:00",
+        "02:00"
+      ]
+    ],
+    "sat": [
+      [
+        "10:00",
+        "14:00"
+      ]
+    ],
+    "sun": []
+  }
+}

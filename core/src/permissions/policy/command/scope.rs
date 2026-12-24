@@ -95,6 +95,11 @@ fn collect_shell_effects(text: &str, depth: usize, out: &mut ShellEffects) {
                 continue;
             }
             let (ws, we) = read_word(&cleaned, at);
+            // A redirect may stand after a group, a substitution or a `case` pattern: `(a) >file`.
+            if ws == we && cleaned[ws..].starts_with(['(', ')']) {
+                pos = ws + 1;
+                continue;
+            }
             if ws == we || cleaned[ws..].starts_with('#') {
                 break;
             }
@@ -228,6 +233,54 @@ fn quoted_paths(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Text in which a word at a command's start may be data, or be named again without its path: arrays, substitutions,
+/// `case` patterns, tests, here-documents and what the shell keeps of the command before.
+const UNSURE: &[&str] = &["(", ")", "`", "<<", "[[", "$_", "${_", "BASH_"];
+/// Words with which the text can give a command another meaning, or run it later.
+const UNSURE_WORDS: &[&str] = &["alias", "coproc", "eval", "function", "trap"];
+
+/// `text` with `:` in the place of each program that `leave_out` picks: the first word of a command, or the word right
+/// after a first word `bash` or `python3`. A program behind an option, a variable assignment or a wrapper such as `env`
+/// stays, and so does every other place the same path is written.
+pub fn without_programs(text: &str, leave_out: impl Fn(&str) -> bool) -> String {
+    if UNSURE.iter().any(|mark| text.contains(mark))
+        || text
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|word| UNSURE_WORDS.contains(&word))
+    {
+        return text.to_owned();
+    }
+    let mut spans: Vec<(usize, usize)> = command_starts(text)
+        .into_iter()
+        // `>& file` and `>| file` redirect: the `&` or `|` in them ends no command. A `{` can be a plain argument.
+        .filter(|&start| {
+            let before = text[..start].trim_end();
+            ![">&", "<&", ">|", "{"]
+                .iter()
+                .any(|op| before.ends_with(op))
+        })
+        .map(|start| {
+            let first = read_word(text, start);
+            if ["bash", "python3"].contains(&&text[first.0..first.1]) {
+                read_word(text, first.1)
+            } else {
+                first
+            }
+        })
+        .filter(|&(ws, we)| leave_out(&strip_word_syntax(&text[ws..we])))
+        .collect();
+    spans.sort_unstable();
+    spans.dedup();
+    let (mut out, mut at) = (String::with_capacity(text.len()), 0);
+    for (ws, we) in spans {
+        out.push_str(&text[at..ws]);
+        out.push(':');
+        at = we;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
 /// The paths `text` names, as written. A glob, a variable or braces end the path where they start, so a word names
 /// the folder it reaches into.
 pub fn named(text: &str) -> Vec<String> {
@@ -239,6 +292,14 @@ pub fn named(text: &str) -> Vec<String> {
             .captures_iter(text)
             .filter_map(|c| c.get(1))
             .map(|m| (m.as_str(), text[..m.start()].ends_with(':'))),
+    );
+    // The pattern wants a space or a quote before a path, so a redirect such as `>/tmp/a` is read by the shell's rules.
+    let redirects = shell_effects(text).redirects;
+    let words = words.chain(
+        redirects
+            .iter()
+            .filter(|r| r.starts_with(['/', '~', '$']) || r.contains(".."))
+            .map(|r| (r.as_str(), false)),
     );
     for (word, after_colon) in words {
         if word.starts_with("//") && after_colon {

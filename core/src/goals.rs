@@ -13,6 +13,24 @@ macro_rules! str_enum {
     };
 }
 
+/// Sets a goal's `changed_at`, the reading's `since`, to the start of the transaction, and always past the change an
+/// earlier transaction made. The goal driver and others begin their transaction before they wait on events::LOCK, so
+/// `now()` can be older than a change that was committed in that wait. A second change in a transaction that did not
+/// wait keeps the time, because STUCK_IF_UNCHANGED compares it with the answer that transaction recorded.
+macro_rules! changed_at {
+    () => {
+        changed_at!("now()")
+    };
+    ($at:literal) => {
+        concat!(
+            "changed_at = greatest(",
+            $at,
+            ", changed_at + CASE WHEN changed_at = now() THEN interval '0' ELSE interval '1 microsecond' END)"
+        )
+    };
+}
+
+pub(crate) mod access;
 pub mod activity;
 mod acts;
 pub mod agent_skills;
@@ -20,6 +38,7 @@ mod answers;
 mod artifact;
 pub mod assign;
 pub(crate) mod attempts;
+mod board;
 pub(crate) mod branch;
 pub(crate) mod cards;
 pub mod check;
@@ -33,10 +52,13 @@ pub(crate) mod end;
 mod evidence;
 mod fit;
 pub(crate) mod follow_up;
+mod forge_issue;
+pub mod forge_outside;
 mod goal;
 mod grounds;
 pub(crate) mod guidance;
 pub mod handoff;
+mod import;
 pub mod internal_refs;
 pub mod kit;
 pub mod ledger;
@@ -55,10 +77,12 @@ pub(crate) use pull_request::{
 };
 mod read;
 pub mod recheck;
+pub(crate) mod recorded;
 pub mod recovery;
 pub(crate) mod requests;
 pub mod requeue;
 pub mod resume;
+mod resume_card;
 mod run;
 pub mod run_after;
 pub mod run_result;
@@ -68,6 +92,7 @@ pub(crate) mod session;
 pub mod sizing;
 pub mod spend;
 mod stall;
+pub(crate) mod steps;
 mod todo;
 pub(crate) mod transfer;
 #[cfg(feature = "test-tools")]
@@ -89,7 +114,7 @@ pub async fn test_transfer_finish(
 pub mod verify;
 pub mod worker;
 
-pub(crate) use goal::{goal_link, goal_resume_checked, goal_resume_gate};
+pub(crate) use goal::{goal_link, goal_resume_checked};
 pub(crate) use read::no_node;
 pub(crate) use run::Admission;
 pub(crate) use run::wake;
@@ -186,6 +211,23 @@ pub(crate) async fn work_snapshots(
     Ok(out)
 }
 
+/// Blanks the text of an agent's goals, to-dos and decisions. `memory.search` finds the work records of every agent,
+/// and the voice check must not let one situation find another's. The rows stay, since others refer to them; a space
+/// stands where the store refuses an empty text.
+pub(crate) async fn blank_records(
+    owner: &tokio_postgres::Client,
+    agent: &AgentId,
+) -> Result<(), tokio_postgres::Error> {
+    const BLANK: &str = "WITH goal AS (
+            UPDATE goals.goals SET title = ' ', direction = '', line = '' WHERE agent = $1
+        ), todo AS (
+            UPDATE goals.todos SET what = ' ', why = '', line = '', note = NULL, answer = NULL WHERE keeper = $1
+        )
+        UPDATE goals.decisions SET sentence = ' ', data = NULL WHERE agent = $1";
+    owner.execute(BLANK, &[&agent.as_str()]).await?;
+    Ok(())
+}
+
 use tokio_postgres::Row;
 use tokio_postgres::types::{FromSql, ToSql};
 use uuid::Uuid;
@@ -194,6 +236,7 @@ use crate::events;
 use crate::store::{AgentId, StoreError, Transaction};
 
 pub use crate::wire::worker::ROUND_LIMIT;
+pub use crate::world::read::{Agent, Person, agent_served, agents, person};
 pub use acts::{
     AGAIN, ActEvidence, ActLookup, Begun, DEFAULT_READ_LIMIT, DEFAULT_READ_WINDOW, NewAct, Outcome,
     OutcomeSource, PriorReceipt, Reported, Seen, Standing, Unknown, WAS_DONE, account_ref,
@@ -208,6 +251,7 @@ pub use artifact::{
     artifact_add, artifact_blob_used, artifact_claim_holds, artifact_kept, artifact_lookup,
     artifacts_after, result_keepers,
 };
+pub use board::{Board, board};
 pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
 pub use dated_checks::{
     CheckDirection, CheckOrigin, CheckOutcome, DatedCheck, NewDatedCheck, ParsedCheck,
@@ -221,17 +265,19 @@ pub(crate) use drive::shell_script;
 pub use drive::{acts_settle, acts_settle_with, go_ahead, show_held};
 pub use end::admit as ends;
 pub use evidence::{TodosChecked, todos_check};
+pub use forge_issue::{IssueEdit, forge_issue, task_repo};
 pub use goal::{
     AreaSet, CatchAll, Closed, Content, Decision, GoalFolder, GoalTitle, Marked, Origin,
     PauseStatus, Renamed, StandaloneShellRun, StandaloneShellRunAttempt, Undone, decision_add,
     decision_add_id, goal_area, goal_area_by_person, goal_area_kept, goal_closed, goal_done,
     goal_done_and_verified, goal_done_by_person, goal_done_rechecked, goal_expect, goal_folders,
     goal_follow, goal_known, goal_open, goal_pause, goal_rename, goal_rename_by_person,
-    goal_resume, goal_set_work_plan, goal_stop, goal_stop_at, goal_stop_with_reason,
+    goal_resume, goal_seen, goal_set_work_plan, goal_stop, goal_stop_at, goal_stop_with_reason,
     goal_undo_done, goal_wake, item_has_active_run, line_set, standalone_shell_run, valid_area,
 };
-pub(crate) use goal::{goal_playbook, task_recheck, uncovered};
+pub(crate) use goal::{goal_playbook, task_recheck, uncovered, unfinished};
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
+pub use import::{External, ExternalState, todo_import};
 pub use internal_refs::{
     FoundRef, RefKind, find_internal_refs, format_refusal, unspoken_internal_refs,
 };
@@ -250,9 +296,8 @@ pub use pull_request::{
     merge_ready, merge_record, pull_request, pull_request_link, pull_request_record,
 };
 pub use read::{
-    Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, decision_belongs,
-    goal_belongs, item, items, person, question_todo_in, stand, todo_belongs, todo_keeper,
-    todo_told, todo_went, todos_raised,
+    Filter, Item, Reading, Stand, Told, decision_belongs, goal_belongs, item, items,
+    question_todo_in, stand, todo_belongs, todo_keeper, todo_told, todo_went, todos_raised,
 };
 pub(crate) use read::{has_running_goal, item_for_board, items_with_contacts};
 pub use recheck::{
@@ -260,10 +305,14 @@ pub use recheck::{
     ReadResult as DeliveryReadResult, Target as DeliveryTarget, TaskOutcome as DeliveryTaskOutcome,
     close_with as goal_close_with, recheck_with,
 };
+pub use resume_card::ask as resume_ask;
+pub(crate) use resume_card::{
+    answered as resume_answered, declined as resume_declined, is_card as is_resume_card,
+};
 pub(crate) use run::{
-    Availability, claim_queued, confirm_exit, leave_note, machine_can_take, pin_allows_claim,
-    recover_with_contacts, row_kit_pin, run_check_opt, run_round_limit, runs_recover_revoked,
-    take_with_contacts,
+    Availability, claim_queued, confirm_exit, held_queued, leave_note, machine_can_take,
+    pin_allows_claim, recover_with_contacts, row_kit_pin, run_check_opt, run_round_limit,
+    runs_recover_revoked, take_with_contacts,
 };
 pub use run::{
     Check, Claimed, CleanupOutcome, End, NewRun, Noted, REVIEW_WINDOW, RunNote, StartedBy, Verdict,
@@ -276,18 +325,19 @@ pub use run::{
 };
 pub use session::of_goal_for_share;
 pub use stall::{STALL, Stall, runs_stall};
+pub use steps::{Output, OutputType, PlannedKind, RunWhen, Uses};
 pub use todo::{
-    Answer, Answered, ApprovalCardMeta, AskedIn, EndedBy, Ending, Held, NewTodo, OpenQuestion,
-    OpenedBy, Prepared, QuestionCard, Reopened, Revision, Same, Source, approval_card_meta,
-    goal_busy, open_questions, question_answered_before, question_open, question_wait, todo_answer,
-    todo_answered_before, todo_approval, todo_ask_again, todo_asked_in, todo_assign, todo_close,
-    todo_default, todo_held, todo_line, todo_open, todo_prepare, todo_release, todo_reopen,
-    todo_revise, todo_same, todo_show, todo_wait, todos_default_due, todos_due, todos_idle,
-    went_ahead,
+    Answer, Answered, ApprovalCardMeta, AskedIn, EndedBy, Ending, Held, HoldSet, NewTodo,
+    OpenQuestion, OpenedBy, Prepared, QuestionCard, Reopened, Revision, Same, Source,
+    approval_card_meta, goal_busy, open_questions, question_answered_before, question_open,
+    question_wait, todo_answer, todo_answered_before, todo_approval, todo_ask_again, todo_asked_in,
+    todo_assign, todo_close, todo_default, todo_held, todo_hold, todo_line, todo_open,
+    todo_prepare, todo_release, todo_reopen, todo_revise, todo_same, todo_show, todo_wait,
+    todos_default_due, todos_due, todos_idle, went_ahead,
 };
 pub(crate) use todo::{
     OpenTitle, approved_mcp, judgement_todos, todo_check_off, todo_defer, todo_lock_reply,
-    todos_titled, tomorrow,
+    todos_closed, todos_hidden, todos_titled, tomorrow,
 };
 
 macro_rules! id_types {
@@ -313,7 +363,11 @@ str_enum!(enum Kind [Clone, Copy] {
 type Params<'a> = &'a [&'a (dyn ToSql + Sync)];
 
 const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('goals', $1, $2)";
-const TOUCH: &str = "UPDATE goals.goals SET changed_at = now(), wake_tries = 0 WHERE goal_id = $1";
+const TOUCH: &str = concat!(
+    "UPDATE goals.goals SET ",
+    changed_at!(),
+    ", wake_tries = 0 WHERE goal_id = $1"
+);
 
 pub struct ReportImage<'a> {
     pub media: &'a str,

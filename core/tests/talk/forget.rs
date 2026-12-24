@@ -2491,6 +2491,68 @@ async fn forget_in_alpha_revalidates_inflight_beta_search_before_delivery() {
     .await;
     lacks! { &stored; FACT_GONE };
     has! { &stored; FACT_KEPT };
+    let verdicts = db_col::<String>(
+        &db,
+        "SELECT kind FROM permissions.decisions WHERE evidence ->> 'call' = 'call_search_inflight'",
+    )
+    .await;
+    assert_eq!(verdicts, ["allowed"], "the search run again keeps its verdict");
+}
+
+#[tokio::test]
+async fn a_search_whose_memory_freshness_cannot_be_read_stores_why_it_did_not_run() {
+    let (resume, gate) = std::sync::mpsc::channel();
+    let paused = Reply::PausedCall(
+        "call_unverified".into(),
+        "search".into(),
+        r#"{"query": "jasper"}"#.into(),
+        gate,
+    );
+    let (db, m, core) = start_alpha(
+        "talk_forget_unverified",
+        rs! { paused, says("I could not look it up.") },
+    );
+    // The turn has read the mark for its request, so the next read is the one before the search. Only that one fails.
+    let fail_next_read = async {
+        until_requests(&m, 1).await;
+        db_batch(
+            &db,
+            "ALTER FUNCTION memory.forget_mark() RENAME TO forget_mark_read;
+             CREATE SEQUENCE memory.mark_reads;
+             CREATE FUNCTION memory.forget_mark()
+                 RETURNS TABLE (forget_count bigint, max_forget_id bigint, shared_count bigint, shared_mark bigint)
+                 LANGUAGE plpgsql SECURITY DEFINER AS $$
+             BEGIN
+                 IF nextval('memory.mark_reads') = 1 THEN
+                     RAISE EXCEPTION 'simulated freshness read failure';
+                 END IF;
+                 RETURN QUERY SELECT * FROM memory.forget_mark_read();
+             END $$;
+             GRANT EXECUTE ON FUNCTION memory.forget_mark() TO lina_app;",
+        )
+        .await;
+        resume.send(()).unwrap();
+    };
+    let (frames, ()) = tokio::join!(say(&core, "Search jasper."), fail_next_read);
+    done(&frames);
+    has! { &result(&m, "call_unverified"); "Could not verify memory freshness" };
+    let stored = db_rows(
+        &db,
+        "SELECT evidence ->> 'rule', decision_id FROM permissions.decisions WHERE evidence ->> 'call' = 'call_unverified'",
+    )
+    .await;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].get::<_, String>(0), "policy.block.memory_unverified");
+    assert_eq!(
+        db_cnt(&db, "talk.tool_calls WHERE call_id = 'call_unverified'").await,
+        0
+    );
+    let shown: Vec<Value> = arr(&hist(&core).await["messages"])
+        .iter()
+        .flat_map(|m| m["tools"].as_array().cloned().unwrap_or_default())
+        .collect();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0]["decision"], stored[0].get::<_, i64>(1));
 }
 
 #[tokio::test]
@@ -4209,7 +4271,7 @@ async fn forget_in_alpha_during_beta_digest_lookup_revalidates_before_delivery()
              BEGIN
                  IF current_setting('lina.agent_id', true) = 'beta'
                     AND current_query() LIKE '%content_sha256%'
-                    AND current_query() LIKE '%tool_name IN (''search'', ''open'', ''expand'')%'
+                    AND current_query() LIKE '%tool_name IN (''search'', ''open'', ''expand'', ''ask'')%'
                     AND EXISTS (SELECT 1 FROM talk.tool_calls WHERE call_id = 'call_search_digest_gap' AND state = 'done')
                  THEN
                      PERFORM pg_advisory_xact_lock(177302);
@@ -4713,6 +4775,64 @@ async fn forget_concurrent_summary_propagation_does_not_deadlock() {
 }
 
 #[tokio::test]
+async fn forget_the_line_an_opened_result_quotes_as_today_and_not_the_one_between() {
+    const FIRST: &str = "The delivery is on Monday.";
+    const LAST: &str = "The delivery is on Wednesday.";
+    let db = alpha_db("talk_forget_quoted_today");
+    page(&db, PAGE, "*", "").await;
+    let last = line(&db, PAGE, "agent", LAST).await;
+    let between = line(&db, PAGE, "agent", "The delivery is on Tuesday.").await;
+    let first = line(&db, PAGE, "agent", FIRST).await;
+    for (old, new) in [(first, between), (between, last)] {
+        db_exec(
+            &db,
+            "UPDATE memory.lines SET state = 'replaced', replaced_by = $2 WHERE line_id = $1",
+            &[&old, &new],
+        )
+        .await;
+    }
+    let [first, between, last] = [first, between, last].map(|id| format!("line:{id}"));
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open", open {"ref": &first}), says("Wednesday."),
+            rcall!("call_forget_between", forget {"refs": [&between]}), says("Forgotten."),
+            rcall!("call_forget_last", forget {"refs": [&last]}), says("Forgotten."),
+        },
+    );
+    // The result the engine stored, and the one the next request sends.
+    let kept = async || -> [Value; 2] {
+        let stored: String = q1(
+            &db,
+            "SELECT content FROM talk.messages WHERE role = 'tool' AND tool_call_id = 'call_open'",
+            &[],
+        )
+        .await;
+        let sent = m.requests().last().unwrap().clone();
+        [
+            serde_json::from_str(&stored).unwrap(),
+            res(&sent, "call_open"),
+        ]
+    };
+
+    say_ok(&core, "When is the delivery?").await;
+    say_ok(&core, &format!("Forget {between}.")).await;
+    for opened in kept().await {
+        assert_eq!(
+            (&opened["current"], &opened["now"]),
+            (&json!(last), &json!(LAST))
+        );
+    }
+    say_ok(&core, &format!("Forget {last}.")).await;
+    for opened in kept().await {
+        assert_eq!(
+            (&opened["text"], &opened["now"]),
+            (&json!(FIRST), &json!("This item was forgotten."))
+        );
+    }
+}
+
+#[tokio::test]
 async fn forget_second_line_after_first_redacts_open_msg_mid_fence_slice() {
     const FACT_OLD: &str = "Rowan keeps amber glass in the boathouse.";
     let fact_new = format!(
@@ -4825,4 +4945,501 @@ async fn forget_second_line_after_first_redacts_open_msg_mid_fence_slice() {
     );
     lacks! { s0_after; FACT_OLD };
     has! { s0_after; "This item was forgotten." };
+}
+
+/// The reply of the model call that ask makes, resting on one reference.
+fn answered(text: &str, cited: &str) -> Reply {
+    says(&json!({"answer": text, "citations": [cited], "unknown": null}).to_string())
+}
+
+/// Stores the summary of the one turn whose message holds quoted, and returns its reference.
+async fn summarize_turn_of(db: &Database, quoted: &str, summary: &str) -> String {
+    let own = owner(db).await;
+    own.batch_execute("SELECT set_config('lina.agent_id', 'alpha', false)")
+        .await
+        .unwrap();
+    own.execute(
+        "SELECT memory.store_summary(t.conversation_id, 0, t.seq, t.seq, ARRAY(
+                SELECT revision FROM talk.summary_inputs(t.conversation_id, t.seq, t.seq) ORDER BY seq, message_id
+            ), $2)
+         FROM talk.turns AS t
+         WHERE t.turn_id = (SELECT turn_id FROM talk.messages WHERE strpos(content, $1) > 0 ORDER BY message_id LIMIT 1)",
+        &[&quoted, &summary],
+    )
+    .await
+    .unwrap();
+    let id: i64 = q1(
+        db,
+        "SELECT summary_id FROM memory.summaries WHERE text = $1",
+        &[&summary],
+    )
+    .await;
+    format!("sum:{id}")
+}
+
+/// What still holds text: tool results, saved session lines, and the model request sent next.
+async fn copies_left(db: &Database, text: &str, next: &Request) -> (i64, i64, bool) {
+    let row = qrow(
+        db,
+        "SELECT (SELECT count(*) FROM talk.messages WHERE role = 'tool' AND strpos(content, $1) > 0),
+                (SELECT count(*) FROM talk.session_lines WHERE strpos(line, $1) > 0)",
+        &[&text],
+    )
+    .await;
+    let sent = next.body.to_string().contains(text);
+    (row.get(0), row.get(1), sent)
+}
+
+#[tokio::test]
+async fn forget_line_reaches_an_earlier_ask_result() {
+    const GONE: &str = "Rowan keeps vermilion sextants in the cellar.";
+    const KEPT: &str = "Rowan keeps walnut barometers in the greenhouse.";
+    let db = alpha_db("talk_forget_ask_result");
+    page(&db, PAGE, "*", "").await;
+    let gone_ref = format!("line:{}", line(&db, PAGE, "agent", GONE).await);
+    // The kept reference starts with the forgotten one: line:1 and line:10.
+    db_exec(
+        &db,
+        "ALTER TABLE memory.lines ALTER COLUMN line_id RESTART WITH 10",
+        &[],
+    )
+    .await;
+    let kept_ref = format!("line:{}", line(&db, PAGE, "agent", KEPT).await);
+    assert!(kept_ref.starts_with(&gone_ref));
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_ask_gone", ask {"question": "sextants"}),
+            answered(GONE, &gone_ref),
+            says("Found."),
+            rcall!("call_ask_kept", ask {"question": "barometers"}),
+            answered(KEPT, &kept_ref),
+            says("Found."),
+            rcall!("call_forget_asked", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Where are the sextants?").await;
+    say_ok(&core, "Where are the barometers?").await;
+    let before = m.requests().last().unwrap().clone();
+    let asked = vs(paired_tool_result(&before, "call_ask_gone"), "content");
+    has! { asked; GONE, &gone_ref };
+    let unrelated = vs(paired_tool_result(&before, "call_ask_kept"), "content");
+    has! { unrelated; KEPT, &kept_ref };
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
+    assert_eq!(
+        vs(paired_tool_result(&next, "call_ask_gone"), "content"),
+        "This item was forgotten."
+    );
+    assert_eq!(
+        vs(paired_tool_result(&next, "call_ask_kept"), "content"),
+        unrelated
+    );
+}
+
+#[tokio::test]
+async fn forget_line_reaches_an_earlier_expand_result() {
+    const GONE: &str = "Rowan keeps cobalt theodolites in the loft.";
+    const KEPT: &str = "The ferry leaves at noon on Sundays.";
+    let db = alpha_db("talk_forget_expand_result");
+    page(&db, PAGE, "*", "").await;
+    let gone_ref = format!("line:{}", line(&db, PAGE, "agent", GONE).await);
+    let (_, core) = run(
+        &db,
+        rs! {
+            rcall!("call_search_loft", search {"query": "theodolites"}),
+            says("Found."),
+            says("Noted."),
+        },
+    );
+    say_ok(&core, "Look up the theodolites.").await;
+    say_ok(&core, KEPT).await;
+    drop(core);
+    let sum_gone = summarize_turn_of(&db, GONE, "A lookup of instruments.").await;
+    let sum_kept = summarize_turn_of(&db, KEPT, "A timetable.").await;
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_expand_gone", expand {"ref": &sum_gone}),
+            rcall!("call_expand_kept", expand {"ref": &sum_kept}),
+            says("Read both."),
+            rcall!("call_forget_expanded", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Read the earlier talk again.").await;
+    let before = m.requests().last().unwrap().clone();
+    has! { vs(paired_tool_result(&before, "call_expand_gone"), "content"); GONE };
+    let unrelated = vs(paired_tool_result(&before, "call_expand_kept"), "content");
+    has! { unrelated; KEPT };
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
+    assert_eq!(
+        vs(paired_tool_result(&next, "call_expand_gone"), "content"),
+        "This item was forgotten."
+    );
+    assert_eq!(
+        vs(paired_tool_result(&next, "call_expand_kept"), "content"),
+        unrelated
+    );
+}
+
+#[tokio::test]
+async fn forget_message_reaches_ask_and_expand_results_that_rest_on_it() {
+    const GONE: &str = "The locker code is tangerine-4417.";
+    const KEPT: &str = "The bicycle stands behind the bakery.";
+    let db = alpha_db("talk_forget_message_results");
+    page(&db, PAGE, "*", "").await;
+    let (_, core) = run(&db, rs! { says("Noted."), says("Noted.") });
+    say_ok(&core, GONE).await;
+    say_ok(&core, KEPT).await;
+    drop(core);
+    let by_text = "SELECT message_id, uid FROM talk.messages WHERE role = 'user' AND strpos(content, $1) > 0";
+    let row = qrow(&db, by_text, &[&GONE]).await;
+    let (gone_id, gone_msg): (i64, String) = (row.get(0), format!("msg:{}", row.get::<_, &str>(1)));
+    let row = qrow(&db, by_text, &[&KEPT]).await;
+    let kept_msg = format!("msg:{}", row.get::<_, &str>(1));
+    let drawn = line(&db, PAGE, "agent", GONE).await;
+    db_exec(
+        &db,
+        "INSERT INTO memory.line_sources (line_id, message_id, agent_id) VALUES ($1, $2, '*')",
+        &[&drawn, &gone_id],
+    )
+    .await;
+    let drawn_ref = format!("line:{drawn}");
+    let sum_gone = summarize_turn_of(&db, GONE, "They told the locker code.").await;
+    let sum_kept = summarize_turn_of(&db, KEPT, "They told where the bicycle is.").await;
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_ask_msg", ask {"question": "locker code"}),
+            answered(GONE, &gone_msg),
+            rcall!("call_ask_sum", ask {"question": "told locker code"}),
+            answered(GONE, &sum_gone),
+            rcall!("call_ask_line", ask {"question": "locker code tangerine"}),
+            answered(GONE, &drawn_ref),
+            rcall!("call_expand_msg", expand {"ref": &sum_gone}),
+            rcall!("call_ask_other", ask {"question": "bicycle"}),
+            answered(KEPT, &kept_msg),
+            rcall!("call_expand_other", expand {"ref": &sum_kept}),
+            says("Read all."),
+            rcall!("call_forget_msg", forget {"refs": [&gone_msg]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Go through what I said.").await;
+    let before = m.requests().last().unwrap().clone();
+    let resting = [
+        ("call_ask_msg", &gone_msg),
+        ("call_ask_sum", &sum_gone),
+        ("call_ask_line", &drawn_ref),
+        ("call_expand_msg", &gone_msg),
+    ];
+    for (call, reference) in resting {
+        has! { vs(paired_tool_result(&before, call), "content"); GONE, reference };
+    }
+    for call in ["call_ask_other", "call_expand_other"] {
+        has! { vs(paired_tool_result(&before, call), "content"); KEPT, &kept_msg };
+    }
+
+    say_ok(&core, &format!("Forget {gone_msg}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
+    assert_eq!(db_cnt(&db, "memory.shared_forget_marks").await, 1);
+    for (call, _) in resting {
+        assert_eq!(
+            vs(paired_tool_result(&next, call), "content"),
+            "This item was forgotten.",
+            "{call}"
+        );
+    }
+    for call in ["call_ask_other", "call_expand_other"] {
+        assert_eq!(
+            vs(paired_tool_result(&next, call), "content"),
+            vs(paired_tool_result(&before, call), "content")
+        );
+    }
+}
+
+#[tokio::test]
+async fn forget_in_alpha_rebuilds_running_beta_engine_holding_an_ask_result() {
+    const GONE: &str = "Rowan hides opal tokens in the cistern.";
+    const OTHER: &str = "Rowan keeps birch oars by the dock.";
+    let (db, _, _) = start_agents("talk_forget_running_ask", &["alpha", "beta"], vec![]);
+    db_exec(
+        &db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('page-gone', '*', 'concept', 'Cistern', ''), ('page-other', '*', 'concept', 'Dock', '')",
+        &[],
+    )
+    .await;
+    let gone_id = line(&db, "page-gone", "agent", GONE).await;
+    let other_id = line(&db, "page-other", "agent", OTHER).await;
+    let gone_ref = format!("line:{gone_id}");
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_ask_live", ask {"question": "opal"}),
+            answered(GONE, &gone_ref),
+            rcall!("call_open_live", open {"ref": format!("line:{other_id}")}),
+            says("Checked both."),
+        },
+    );
+
+    // Seed alpha's order after Core startup, which closes turns left running.
+    let conv = uuid::Uuid::new_v4();
+    let turn = uuid::Uuid::new_v4();
+    db_exec(
+        &db,
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'alpha', 'app', 'sys')",
+        &[&conv],
+    )
+    .await;
+    db_exec(
+        &db,
+        "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES ($1, 'alpha', $2, 'running', 'test-model', 'medium')",
+        &[&turn, &conv],
+    )
+    .await;
+    let order: i64 = q1(
+        &db,
+        "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
+         VALUES ('owner:alpha:order', 'agent', 'alpha', $1, $1, $2, 'user', 'owner', 'owner', 'agent', $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), now())
+         RETURNING message_id",
+        &[&conv.to_string(), &turn, &format!("Forget {gone_ref}.")],
+    )
+    .await;
+
+    // Hold the other line, so beta's turn already has its ask result and waits inside open.
+    let blocker = owner(&db).await;
+    blocker.batch_execute("BEGIN").await.unwrap();
+    blocker
+        .query_one(
+            "SELECT line_id FROM memory.lines WHERE line_id = $1 FOR UPDATE",
+            &[&other_id],
+        )
+        .await
+        .unwrap();
+    let watcher = owner(&db).await;
+    let alpha = owner(&db).await;
+    let beta_turn = post(&core, "beta", "Check the opal and the dock.");
+    let alpha_forget = async {
+        until("beta blocked inside open tool call", || async {
+            let waiting: i64 = watcher
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%memory.reads%'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            (waiting >= 1).then_some(())
+        })
+        .await;
+        alpha
+            .batch_execute(
+                "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
+            )
+            .await
+            .unwrap();
+        let outcome: String = alpha
+            .query_one(
+                "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
+                &[&gone_id, &order],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(outcome, "forgotten");
+        alpha.batch_execute("COMMIT").await.unwrap();
+        blocker.batch_execute("COMMIT").await.unwrap();
+    };
+    let (beta_frames, ()) = tokio::join!(beta_turn, alpha_forget);
+    done(&beta_frames);
+
+    let sent = m.requests();
+    has! { &sent[2].body.to_string(); GONE };
+    let last = sent.last().unwrap();
+    assert_eq!(copies_left(&db, GONE, last).await, (0, 0, false));
+    assert_eq!(
+        vs(paired_tool_result(last, "call_ask_live"), "content"),
+        "This item was forgotten."
+    );
+    has! { vs(paired_tool_result(last, "call_open_live"), "content"); OTHER };
+}
+
+/// A page that no briefing shows, so a copy of its text in a request comes from a tool result.
+async fn instruments_page(db: &Database, compiled: &str) {
+    db_exec(
+        db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('instruments', '*', 'concept', 'Instruments', $1)",
+        &[&compiled],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn forget_line_reaches_an_ask_result_without_citations() {
+    const GONE: &str = "Rowan keeps vermilion sextants in the cellar.";
+    let db = alpha_db("talk_forget_ask_uncited");
+    instruments_page(&db, "").await;
+    let gone_ref = format!("line:{}", line(&db, "instruments", "agent", GONE).await);
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_ask_uncited", ask {"question": "sextants"}),
+            says(&json!({"answer": GONE, "citations": [], "unknown": null}).to_string()),
+            says("Found."),
+            rcall!("call_forget_uncited", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Look that up.").await;
+    let asked = res(m.requests().last().unwrap(), "call_ask_uncited");
+    assert_eq!(asked["answer"], GONE);
+    assert_eq!(asked["citations"], json!([]));
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
+}
+
+#[tokio::test]
+async fn forget_line_reaches_an_ask_result_that_cites_only_another_item() {
+    const GONE: &str = "Rowan keeps indigo astrolabes in the attic.";
+    const OTHER: &str = "Rowan keeps silver astrolabes in the study.";
+    let db = alpha_db("talk_forget_ask_other_cited");
+    instruments_page(&db, "").await;
+    let gone_ref = format!("line:{}", line(&db, "instruments", "agent", GONE).await);
+    let other_ref = format!("line:{}", line(&db, "instruments", "agent", OTHER).await);
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_ask_both", ask {"question": "astrolabes"}),
+            answered(GONE, &other_ref),
+            says("Found."),
+            rcall!("call_forget_one", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Look that up.").await;
+    let asked = res(m.requests().last().unwrap(), "call_ask_both");
+    assert_eq!(asked["answer"], GONE);
+    let cited: Vec<&str> = arr(&asked["citations"])
+        .iter()
+        .map(|c| vs(c, "ref"))
+        .collect();
+    assert_eq!(cited, [other_ref.as_str()]);
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
+}
+
+#[tokio::test]
+async fn forget_line_reaches_an_ask_result_that_cites_its_page_beside_a_repeat_note() {
+    const GONE: &str = "Rowan keeps vermilion sextants in the cellar.";
+    let db = alpha_db("talk_forget_ask_page_note");
+    // The question finds the page by a word the line does not hold, so the results name only the page.
+    instruments_page(&db, &format!("Catalogue: {GONE}")).await;
+    let gone_ref = format!("line:{}", line(&db, "instruments", "agent", GONE).await);
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_ask_first", ask {"question": "catalogue"}),
+            answered(GONE, "page:instruments"),
+            rcall!("call_ask_second", ask {"question": "catalogue"}),
+            answered(GONE, "page:instruments"),
+            rcall!("call_ask_third", ask {"question": "catalogue"}),
+            answered(GONE, "page:instruments"),
+            says("Found."),
+            rcall!("call_forget_paged", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Look that up.").await;
+    let before = m.requests().last().unwrap().clone();
+    let third = vs(paired_tool_result(&before, "call_ask_third"), "content");
+    has! { third; GONE, "\"ref\":\"page:instruments\"", "third identical `ask` call" };
+    lacks! { third; &gone_ref };
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
+}
+
+#[tokio::test]
+async fn forget_line_leaves_ask_results_built_from_another_line_of_its_page() {
+    const GONE: &str = "Rowan keeps vermilion sextants in the cellar.";
+    const KEPT: &str = "Rowan keeps walnut barometers in the greenhouse.";
+    let db = alpha_db("talk_forget_ask_unrelated");
+    instruments_page(&db, "").await;
+    let gone_ref = format!("line:{}", line(&db, "instruments", "agent", GONE).await);
+    let kept_ref = format!("line:{}", line(&db, "instruments", "agent", KEPT).await);
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_kept_first", ask {"question": "barometers"}),
+            answered(KEPT, &kept_ref),
+            rcall!("call_kept_second", ask {"question": "barometers"}),
+            answered(KEPT, &kept_ref),
+            rcall!("call_kept_third", ask {"question": "barometers"}),
+            answered(KEPT, &kept_ref),
+            says("Found."),
+            rcall!("call_forget_beside", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Look that up.").await;
+    let before = m.requests().last().unwrap().clone();
+    let third = vs(paired_tool_result(&before, "call_kept_third"), "content");
+    // The page of the forgotten line stands beside the citation, here with a note after the JSON.
+    has! { third; "\"page\":\"page:instruments\"", "third identical `ask` call" };
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    for call in ["call_kept_first", "call_kept_second", "call_kept_third"] {
+        assert_eq!(
+            vs(paired_tool_result(&next, call), "content"),
+            vs(paired_tool_result(&before, call), "content")
+        );
+    }
+    assert_eq!(copies_left(&db, KEPT, &next).await, (3, 3, true));
+}
+
+#[tokio::test]
+async fn forget_line_reaches_a_long_ask_result_without_citations() {
+    const GONE: &str = "Rowan keeps vermilion sextants in the cellar.";
+    let db = alpha_db("talk_forget_ask_long");
+    instruments_page(&db, "").await;
+    let gone_ref = format!("line:{}", line(&db, "instruments", "agent", GONE).await);
+    // Above 24 KiB the runtime keeps 10 KiB of head and of tail.
+    let answer = format!("{GONE} {}", "Nothing else is stored. ".repeat(600));
+    let unknown = "The date is not stored. ".repeat(500);
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_ask_long", ask {"question": "sextants"}),
+            says(&json!({"answer": answer, "citations": [], "unknown": unknown}).to_string()),
+            says("Found."),
+            rcall!("call_forget_long", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Look that up.").await;
+    let before = m.requests().last().unwrap().clone();
+    has! { vs(paired_tool_result(&before, "call_ask_long"), "content"); GONE };
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
 }

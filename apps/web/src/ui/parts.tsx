@@ -8,6 +8,7 @@ import { restatesReason, type CardRow, type ItemLine, type Model } from "../../.
 import type { CardKind } from "../../../client/src/model/kind";
 import { ago, duration } from "../../../client/src/time";
 import { SEP, STATE_WORD, stateLabel, W } from "../../../client/src/words";
+import type { Outgoing } from "../push";
 import { ChevronIcon, CloseIcon, CodeIcon, DeviceKindIcon, DocsIcon, FolderIcon, ResearchIcon } from "./icons";
 import { useLinkClick } from "./side-nav";
 
@@ -78,6 +79,17 @@ export function onBackdrop(dialog: HTMLElement | null, e: MouseEvent): boolean {
 export const Ctx = createContext<AppContext | null>(null);
 export const SeenCtx = createContext<(agent: string) => void>(() => {});
 export const useApp = () => needContext(Ctx, "useApp");
+export const OutgoingCtx = createContext<Outgoing | null>(null);
+
+/**
+ * Drops the waiting notifications of an item this component draws, once per opening; null while nothing is drawn. For
+ * what the core does not drop itself: it does on GET /goals/items/{id}, so the item screens need no call.
+ */
+export function useOutgoingSeen(kind: "todo" | "goal" | "report", id: string | null): void {
+  const outgoing = useContext(OutgoingCtx);
+  useEffect(() => (id === null ? undefined : outgoing?.opened({ item_kind: kind, item_id: id })), [outgoing, kind, id]);
+}
+
 export const agentName = (model: Model, id: string | null | undefined) => (id && model.names.get(id)) || "";
 
 type PictureLoad = { readonly image: Promise<ReportImage>; marks: number };

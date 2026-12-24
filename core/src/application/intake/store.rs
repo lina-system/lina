@@ -7,6 +7,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use super::eval::{CountScore, MIN_LABELLED_ITEMS};
 use super::exchange::Exchange;
 use super::model::OpenGoalCandidate;
 use super::rules::{
@@ -72,6 +73,9 @@ pub(crate) enum PendingCrossAgent {
         quoted_payload: String,
         #[serde(default)]
         target_item: Option<Uuid>,
+        /// False in a delivery stored before this field, whose words then count as from no owner device.
+        #[serde(default)]
+        owner_device: bool,
     },
 }
 
@@ -406,6 +410,15 @@ pub(crate) async fn append_event(
     )
     .await?;
     Ok(())
+}
+
+/// The goal a thread is linked to, ended or not: a correction after its end still belongs to the agent that kept it.
+pub(crate) async fn find_thread_goal(
+    tx: &Transaction<'_>,
+    thread_key: &str,
+) -> Result<Option<Uuid>, StoreError> {
+    let sql = "SELECT goal_id FROM public.intake_thread_links WHERE thread_key = $1";
+    Ok(tx.query_opt(sql, &[&thread_key]).await?.map(|r| r.get(0)))
 }
 
 pub(crate) async fn find_open_thread_goal(
@@ -767,6 +780,7 @@ fn choose_placement_sql() -> &'static str {
             "NULL::text",
             "'{}'::jsonb",
         );
+        let takes = crate::nodes::takes_new_work_sql("m.facts");
         format!(
             "SELECT m.node_id, m.name
              FROM public.nodes m
@@ -774,6 +788,8 @@ fn choose_placement_sql() -> &'static str {
                AND m.token_sha256 IS NOT NULL
                AND m.seen_at IS NOT NULL
                AND m.seen_at > now() - interval '5 minutes'
+               AND {takes}
+               AND {takes_runs}
                AND {fit}
                AND greatest(coalesce((m.facts->>'slots')::bigint, 1) - (
                    SELECT count(*) FROM goals.runs r
@@ -783,7 +799,8 @@ fn choose_placement_sql() -> &'static str {
                    SELECT count(*) FROM goals.runs r
                    WHERE r.node_id = m.node_id AND r.state IN ('queued', 'running')
                ), 0) ASC, m.name ASC
-             LIMIT 1"
+             LIMIT 1",
+            takes_runs = crate::nodes::M_TAKES_RUNS
         )
     });
     SQL.as_str()
@@ -802,6 +819,57 @@ pub(crate) async fn choose_placement(
         return Ok((format!("slot:{name}"), Some(node_id)));
     }
     Ok(("queue:all_devices".to_owned(), None))
+}
+
+/// Replaces the recorded result of one source and candidate with the owner's connection.
+pub(super) async fn record_model_result(
+    tx: &tokio_postgres::Transaction<'_>,
+    source: &str,
+    model: &str,
+    effort: &str,
+    model_score: &CountScore,
+    rules_score: &CountScore,
+) -> Result<(), tokio_postgres::Error> {
+    tx.execute(
+        "INSERT INTO public.intake_model_results
+             (source, model, reasoning_effort, model_correct, rules_correct, total)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (source, model, reasoning_effort) DO UPDATE
+         SET model_correct = EXCLUDED.model_correct, rules_correct = EXCLUDED.rules_correct,
+             total = EXCLUDED.total, recorded_at = now()",
+        &[
+            &source,
+            &model,
+            &effort,
+            &(model_score.correct as i64),
+            &(rules_score.correct as i64),
+            &(model_score.total as i64),
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn model_beat_rules(
+    tx: &Transaction<'_>,
+    source: Source,
+    model: &str,
+    effort: &str,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT FROM public.intake_model_results
+             WHERE source = $1 AND model = $2 AND reasoning_effort = $3
+               AND model_correct > rules_correct AND total >= $4)",
+            &[
+                &source.as_str(),
+                &model,
+                &effort,
+                &(MIN_LABELLED_ITEMS as i64),
+            ],
+        )
+        .await?
+        .get(0))
 }
 
 pub(crate) async fn list_decisions(
@@ -828,4 +896,22 @@ pub(crate) async fn list_decisions(
         }
     };
     Ok(rows.iter().map(decision_from_row).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_delivery_stored_before_the_owner_device_field_counts_as_from_no_owner_device() {
+        let stored = serde_json::json!({
+            "kind": "goal_delivery", "goal_agent": "beta", "conversation_id": Uuid::nil(), "speaker_kind": "owner",
+            "owner_text": "Yes, run it", "quoted_payload": "",
+        });
+        let read: PendingCrossAgent = serde_json::from_value(stored).unwrap();
+        let PendingCrossAgent::GoalDelivery { owner_device, .. } = read else {
+            panic!("{read:?}");
+        };
+        assert!(!owner_device);
+    }
 }

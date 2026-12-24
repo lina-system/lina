@@ -5,7 +5,7 @@ import { EVENTS_PATH, EVENTS_TICKET_PATH, finalItems, routePath, type RouteName 
 import { SyntheticSource } from "../src/data/synthetic-source";
 
 export const APP = "/app/?source=synthetic";
-export const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", finalItems()], ["agents"], ["settingsModels"]];
+export const LIST_ROUTES: readonly (readonly [RouteName, string?])[] = [["items"], ["items", finalItems()], ["agents"], ["settingsModels"], ["quota"]];
 export const phoneViewport = (page: Page) => (page.viewportSize()?.width ?? 0) < 900;
 
 export async function gotoSynthetic(page: Page, hash = "", query = "", line: string | null = ""): Promise<void> {
@@ -102,6 +102,12 @@ export interface ServeCoreOptions {
   onSocket?: (socket: WebSocketRoute) => void;
 }
 
+/** A core whose settings read itself warns of two values. */
+export const settingsWarned: ServeCoreOptions = {
+  routes: [...LIST_ROUTES, ["settings"]],
+  prepare: ({ scene }) => { for (const node of Object.values(scene.settings.revisions.at(-1)!.devices!.nodes!).slice(0, 2)) node.cap = 0; },
+};
+
 export async function serveCore(page: Page, opts: ServeCoreOptions = {}): Promise<void> {
   const source = new SyntheticSource();
   opts.prepare?.(source);
@@ -151,4 +157,13 @@ export async function noCodes(codes: RegExp, ...places: Locator[]): Promise<void
 export async function coreShot(page: Page, info: TestInfo, name: string, fullPage = false): Promise<void> {
   await settledAnimations(page);
   await page.screenshot({ path: process.env.LINA_SHOTS ? `${process.env.LINA_SHOTS}/${name}` : info.outputPath(name), fullPage });
+}
+
+/** Two seconds of 8 kHz mono sound, silent in its second half. */
+export function wav(): Buffer {
+  const rate = 8000, samples = rate * 2, file = Buffer.alloc(44 + samples, 128);
+  file.write("RIFF", 0); file.writeUInt32LE(36 + samples, 4); file.write("WAVEfmt ", 8); file.writeUInt32LE(16, 16); file.writeUInt16LE(1, 20); file.writeUInt16LE(1, 22);
+  file.writeUInt32LE(rate, 24); file.writeUInt32LE(rate, 28); file.writeUInt16LE(1, 32); file.writeUInt16LE(8, 34); file.write("data", 36); file.writeUInt32LE(samples, 40);
+  for (let i = 0; i < rate; i += 1) file[44 + i] = 128 + Math.round(100 * Math.sin((2 * Math.PI * 220 * i) / rate));
+  return file;
 }
