@@ -34,6 +34,7 @@ mod goal_set;
 mod goal_tell;
 mod mcp;
 mod notebook;
+mod notifications_set;
 mod open;
 mod plan;
 mod recorded_failure;
@@ -420,7 +421,7 @@ impl Tools {
                         mcp::register(&mut t, needs);
                         request_parts::register(&mut t, needs);
                     }
-                    reg!(t, needs; agent_skill, cache_breaks, check_review, day_start, goal_tell, notebook, recorded_failure, report, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
+                    reg!(t, needs; agent_skill, cache_breaks, check_review, day_start, goal_tell, notebook, notifications_set, recorded_failure, report, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
                 }
             }
         }
@@ -722,7 +723,7 @@ mod tests {
         let contract: BTreeSet<_> = yaml["components"]["schemas"]["ToolStep"]["enum"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let coded: BTreeSet<_> = Step::ALL.iter().map(|s| s.as_str().to_owned()).collect();
         assert_eq!(contract, coded);
-        let pairs = "agent_skill=other area_page=memory ask=memory cache_breaks=other calculate=other check_review=goal clarify=asking_the_person day_start=other expand=memory forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other monitor_report_reading=other notebook=memory notice=other open=memory plan=goal recorded_failure=other remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
+        let pairs = "agent_skill=other area_page=memory ask=memory cache_breaks=other calculate=other check_review=goal clarify=asking_the_person day_start=other expand=memory forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other monitor_report_reading=other notebook=memory notice=other notifications_set=other open=memory plan=goal recorded_failure=other remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
         assert_eq!(found.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "), pairs);
         assert_eq!(found.keys().filter(|k| found[*k] == "todo_list").collect::<Vec<_>>(), ["todo_close", "todo_open", "todo_prepare"]);
         assert!(found.values().all(|s| contract.contains(s)));

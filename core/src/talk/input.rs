@@ -3,10 +3,11 @@
 //! stored or sent to a model.
 
 use std::fmt::Write;
+use std::time::SystemTime;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -142,6 +143,9 @@ pub(crate) struct DeskSource {
 #[derive(Clone)]
 pub struct Input {
     pub(crate) owner_device: bool,
+    /// When the core received the message, by the database's clock. Its row can be stored much later: a steer waits in
+    /// memory until a turn takes it.
+    pub(crate) received_at: Option<SystemTime>,
     pub(crate) source: Option<DeskSource>,
     /// The whole message, when it is the person's shorthand for a numbered list (lina#7).
     pub(crate) numbered: Option<Numbered>,
@@ -238,6 +242,9 @@ impl Input {
         if self.owner_device {
             native["owner_device"] = json!(true);
         }
+        if let Some(at) = self.received_at {
+            native["received_at"] = json!(DateTime::<Utc>::from(at).to_rfc3339());
+        }
         native
     }
 
@@ -246,6 +253,7 @@ impl Input {
         let words = redact::stored(text);
         Self {
             owner_device: false,
+            received_at: None,
             client,
             parts: vec![json!({"type": "text", "text": words})],
             words,
@@ -320,6 +328,7 @@ impl Input {
         let pin = taken.pin(large_files).await?;
         let input = Self {
             owner_device: false,
+            received_at: None,
             client,
             words: redact::stored(&words),
             images: taken.images,

@@ -824,6 +824,11 @@ export interface components {
             device: string;
             /** @enum {string} */
             kind: "cli" | "app" | "outside" | "rollback";
+            /**
+             * Format: date-time
+             * @description Only on a change ordered in chat: when the core received the order, or saved its last edit. The change itself can be later.
+             */
+            ordered_at?: string;
             principal: string;
         } | null;
         CacheBreak: {

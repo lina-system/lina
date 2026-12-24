@@ -55,6 +55,7 @@ const ALLOWED_APP_TOOLS: &[&str] = &[
     "kind",
     "mcp_connection",
     "notebook",
+    "notifications_set",
     "open",
     "recorded_failure",
     "remember",
