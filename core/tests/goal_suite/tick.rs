@@ -243,6 +243,58 @@ async fn a_refused_set_leaves_no_conversation() {
     );
 }
 
+/// A routine as one saved under croner 5.0, which ignored the `5` in `15W5`.
+async fn saved_with_text_after_w(name: &str) -> (Database, Store, RoutineId) {
+    let (db, s) = store(name).await;
+    let at = instant("2030-01-01T00:00:00Z");
+    let id = set(&s, "midmonth", new("0 0 15W * *", "UTC"), at).await;
+    let old = "UPDATE public.routines SET cron = '0 0 15W5 * *' WHERE routine_id = $1";
+    assert_eq!(exec(&s, old, &[&id.0]).await, 1);
+    (db, s, id)
+}
+
+#[tokio::test]
+async fn a_routine_saved_with_text_after_w_still_runs() {
+    let (_db, s, id) = saved_with_text_after_w("tick_saved_w").await;
+    let due = instant("2030-01-15T00:00:00Z");
+    assert_eq!(tick(&s, due).await.turns.len(), 1);
+    assert_eq!(fires(&s).await, BTreeMap::from([(id.0, vec![(due, 0)])]));
+    // The next one is due on 15 February.
+    assert_eq!(tick(&s, due + TimeDelta::days(30)).await.turns.len(), 0);
+    assert_eq!(tick(&s, due + TimeDelta::days(31)).await.turns.len(), 1);
+}
+
+#[tokio::test]
+async fn a_paused_routine_saved_with_text_after_w_resumes() {
+    use lina_core::scheduler::{Move, routine_move};
+    let (_db, s, id) = saved_with_text_after_w("tick_resume_w").await;
+    let now = instant("2030-01-02T00:00:00Z");
+    for change in [Move::Pause, Move::Resume] {
+        assert!(
+            shared(&s, async |tx| routine_move(tx, &alpha(), id, change, now)
+                .await)
+            .await
+        );
+    }
+    let due = instant("2030-01-15T00:00:00Z");
+    assert_eq!(tick(&s, due).await.turns.len(), 1);
+}
+
+#[tokio::test]
+async fn a_new_schedule_with_text_after_w_is_refused_with_the_reason() {
+    let (_db, s) = store("tick_new_w").await;
+    let at = instant("2030-01-01T00:00:00Z");
+    let refused = cron::set(&s, &alpha(), "midmonth", new("0 0 15W5 * *", "UTC"), at)
+        .await
+        .unwrap()
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("0 0 15W5 * *") && refused.contains("W has to be the last character"),
+        "{refused}"
+    );
+}
+
 #[tokio::test]
 async fn a_due_routine_runs_as_one_turn_in_its_conversation() {
     let (db, s, conv) = due_routine("tick_turn", PROMPT).await;

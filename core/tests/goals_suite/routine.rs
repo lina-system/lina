@@ -47,6 +47,25 @@ fn bad_input_names_its_part() {
     assert!(matches!(err, RoutineError::Zone(..)), "{err}");
 }
 
+/// croner before 5.1 accepted these and ignored what follows the `W`.
+#[test]
+fn a_saved_schedule_with_text_after_w_keeps_its_times() {
+    let after = instant("2026-12-01T00:00:00Z");
+    for (saved, means) in [
+        ("0 0 15W5 * *", "0 0 15W * *"),
+        ("0 0 lw5 * *", "0 0 LW * *"),
+        ("0 0 5,20W1 * *", "0 0 5,20W * *"),
+    ] {
+        let slot = next_slot(saved, "UTC", after).unwrap();
+        assert_eq!(slot, next_slot(means, "UTC", after).unwrap(), "{saved}");
+    }
+    let err = next_slot("0 0 W5 * *", "UTC", after).unwrap_err();
+    assert!(
+        matches!(&err, RoutineError::Cron(cron, _) if cron == "0 0 W5 * *"),
+        "{err}"
+    );
+}
+
 #[test]
 fn process_zone_does_not_move_a_slot() {
     let target = "routine::fixed_cases";
