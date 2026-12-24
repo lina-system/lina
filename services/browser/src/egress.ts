@@ -13,6 +13,12 @@ export interface GatedBrowser extends Browser {
 
 const PROBE_MS = 10_000;
 
+/** The host's environment without the person's display. Chromium connects to a display it finds, also without a window. */
+export function withoutDisplay(): NodeJS.ProcessEnv {
+  const { DISPLAY: _display, WAYLAND_DISPLAY: _wayland, XAUTHORITY: _authority, ...env } = process.env;
+  return env;
+}
+
 export async function launchOptions(gate: string, caFile?: string): Promise<LaunchOptions> {
   const { host, hostname } = new URL(gate);
   const args = [
@@ -27,7 +33,7 @@ export async function launchOptions(gate: string, caFile?: string): Promise<Laun
   const proxy = { server: `socks5://${host}`, bypass: "<-loopback>" };
   // On a signal the daemon closes the contexts first and then the browser. Playwright's own handlers would close the
   // browser under them.
-  return { chromiumSandbox: true, args, proxy, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false };
+  return { chromiumSandbox: true, args, proxy, env: withoutDisplay(), handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false };
 }
 
 const keyHash = (pem: Buffer) =>

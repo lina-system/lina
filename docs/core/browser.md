@@ -225,7 +225,7 @@ A run whose task names a [browser profile](nodes.md#browser-profiles) gets a hos
 - **Denials.** After three answers in a row with 401, 403 or 429, `open`, `goto` and `request` send nothing more in this run, and the result says so. The profile stays as it is, and no other is made.
 - **Pages.** The host prints a line `page <origin and path>` for each page a tab goes to, at most 500 in a run and without the query and fragment, which can hold a token. The node turns each into a `step` and a `source` row of the run's activity. The open step names the page the browser is on.
 - **Window.** Chromium runs headless unless the task asks for a window (`headed`). The window opens on an X display that the host starts for this run (`Xvfb`) and ends with it, never on a person's screen, so it takes no keyboard focus and covers no window. The machine needs `Xvfb`.
-- **End.** When stdin closes, or on SIGTERM, the host closes the browser at once and exits `0`, which says that the profile is saved. A call that is still going on is broken off. The node kills a host that has not ended after 60 seconds, and then the last cookies can be missing.
+- **End.** When stdin closes, or on SIGTERM, the host closes the browser at once and exits `0`, which says that the profile is saved. A call that is still going on is broken off. The node kills a host that has not ended after 60 seconds, and its browser when that hangs too. Then the last cookies can be missing, and the display of a window can be left behind.
 
 **Limits today**
 

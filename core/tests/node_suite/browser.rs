@@ -3,6 +3,7 @@
 //! only after the host has saved. The host is a script here; `services/browser` tests the real one.
 
 use std::fs;
+use std::net::TcpListener;
 
 use lina_core::goals::browser_profiles::{self, Need};
 use lina_core::goals::{RunId, TaskId};
@@ -74,6 +75,89 @@ async fn profile(h: &Harness, node: MachineId) -> Need {
         .await
         .unwrap();
     need
+}
+
+/// Notes what became of three tries before its turn goes on: the host, the debugging port and the port's file.
+const PRYING: &str = r#"try() { out=$("$@" 2>&1) && echo reached || printf '%s\n' "$out" | tail -n 1; }
+dial() { try bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$0"' "$1"; }
+{ dial HOST; dial DEBUGGER; try cat FOLDER/DevToolsActivePort; } > tried
+printf '%s\n' "$open" > open.part"#;
+
+#[tokio::test]
+async fn a_worker_reaches_its_browser_host_but_neither_the_debugger_nor_the_profile() {
+    let h = Harness::with_args("node_browser_confined", &["--lease", "90"]).await;
+    let (host, debugger) = (
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+    );
+    let port = |of: &TcpListener| of.local_addr().unwrap().port().to_string();
+    let (id, token) = h.join("holder").await;
+    let need = profile(&h, id).await;
+    let folder = h
+        .dir("holder")
+        .join("browser-profiles")
+        .join(need.profile.to_string());
+    let file = folder.join("DevToolsActivePort");
+    let prying = PRYING
+        .replace("HOST", &port(&host))
+        .replace("DEBUGGER", &port(&debugger))
+        .replace("FOLDER", folder.to_str().unwrap());
+    h.install(
+        "lina-agent-runtime",
+        &ENGINE.replace("printf '%s\\n' \"$open\" > open.part", &prying),
+    );
+    h.install(
+        "node",
+        &HOST
+            .replace("127.0.0.1:9", &format!("127.0.0.1:{}", port(&host)))
+            .replace(
+                "echo 'run the-run'",
+                &format!(
+                    "echo {} > '{}'\necho 'run the-run'",
+                    port(&debugger),
+                    file.display()
+                ),
+            ),
+    );
+    let program = h.dir("main.ts");
+    fs::write(&program, "").unwrap();
+    fs::write(h.dir("save"), "").unwrap();
+    let (task, _) = needs(&h, "pry", need).await;
+    let mut node = h.runner(
+        "holder",
+        &token,
+        1,
+        &["--browser-host", program.to_str().unwrap()],
+    );
+    assert_eq!(
+        node.logged("tools on PATH").await,
+        "lina-node: tools on PATH: lina-engine",
+        "no other tool is kept from the profiles"
+    );
+    let work = h.task_dir("holder", task).join("work");
+    let tried = eventually("the engine never started", async || {
+        work.join("open.json")
+            .exists()
+            .then(|| fs::read_to_string(work.join("tried")).unwrap())
+    })
+    .await;
+    assert_eq!(
+        fs::read_to_string(&file).unwrap().trim(),
+        port(&debugger),
+        "the file is there"
+    );
+    let tried: Vec<&str> = tried.lines().collect();
+    assert_eq!(tried.len(), 3, "{tried:?}");
+    assert_eq!(tried[0], "reached", "the host answers");
+    assert!(
+        tried[1].ends_with("Permission denied"),
+        "the debugging port: {tried:?}"
+    );
+    assert!(
+        tried[2].ends_with("Permission denied"),
+        "the profile's folder: {tried:?}"
+    );
+    fs::write(work.join("done"), "").unwrap();
 }
 
 #[tokio::test]

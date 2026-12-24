@@ -299,6 +299,16 @@ async fn an_account_has_one_profile_and_only_its_person_sees_it() {
         })
         .await;
     assert!(twice.is_err(), "one account has one profile");
+    let plain =
+        r.s.scoped(&AgentId::new("alpha"), async |tx| {
+            let need = Need {
+                profile: uuid::Uuid::new_v4(),
+                ..work
+            };
+            browser_profiles::make(tx, &need, "plain", "http://shop.example", "plain").await
+        })
+        .await;
+    assert!(plain.is_err(), "a site is reached over https only");
     let of = async |holder: &str| {
         r.s.scoped(&AgentId::new("alpha"), async |tx| {
             tx.query_one("SELECT set_config('lina.holder', $1, true)", &[&holder])

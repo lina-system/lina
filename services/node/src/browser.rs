@@ -7,7 +7,8 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -15,6 +16,7 @@ use std::time::Duration;
 
 use lina_core::goals::contract::browser::{Closing, Lease};
 use lina_core::wire::frame::Browser;
+use rustix::process::{Pid, Signal};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -23,17 +25,21 @@ use tokio::time;
 use url::Url;
 use uuid::Uuid;
 
-use crate::reclaim::capture_process_identity;
+use crate::drive::kill_group;
 
 /// Under the node's folder and outside `tasks`, so no sweep of a run or a task reaches a profile.
 const PROFILES: &str = "browser-profiles";
 const START_LIMIT: Duration = Duration::from_secs(60);
-const SAVE_LIMIT: Duration = Duration::from_secs(60);
+/// How long a host may take to save and end.
+pub const SAVE_LIMIT: Duration = Duration::from_secs(60);
+/// How long a Chromium may take to end once its host is killed.
+const LEAVE_LIMIT: Duration = Duration::from_secs(10);
 /// What the host reads of this node's own environment. No display is among them: a window goes to one of the host's own.
 const PASSED: [&str; 4] = ["PATH", "HOME", "LANG", "PLAYWRIGHT_BROWSERS_PATH"];
 
 pub struct Host {
     child: Child,
+    folder: PathBuf,
     stdin: ChildStdin,
     pub address: Browser,
     pub port: u16,
@@ -65,14 +71,28 @@ fn private(dir: &Path) -> io::Result<()> {
     )))
 }
 
-/// Whether a Chromium still has the folder. `SingletonLock` names it as `<host name>-<pid>`. It is only read: a crash
-/// leaves it behind, and Chromium itself replaces a stale one.
-fn browser_on(folder: &Path) -> bool {
-    fs::read_link(folder.join("SingletonLock"))
-        .ok()
-        .and_then(|link| link.to_str()?.rsplit_once('-')?.1.parse().ok())
-        .and_then(|pid| capture_process_identity(pid).ok())
-        .is_some_and(|p| p.executable.to_ascii_lowercase().contains("chrom"))
+/// The Chromiums that have this folder, by their command line. Chromium's own `SingletonLock` would not do: a crash
+/// leaves it behind, and its pid can then belong to another browser, such as the person's. `/proc` is there on Linux,
+/// the only system where a node keeps profiles.
+fn browsers(folder: &Path) -> Vec<Pid> {
+    let flag = [b"--user-data-dir=", folder.as_os_str().as_bytes()].concat();
+    let on_folder = |process: fs::DirEntry| {
+        let pid = process.file_name().to_str()?.parse().ok()?;
+        let line = fs::read(process.path().join("cmdline")).ok()?;
+        line.split(|byte| *byte == 0)
+            .any(|arg| arg == flag)
+            .then(|| Pid::from_raw(pid))?
+    };
+    fs::read_dir("/proc").map_or_else(
+        |_| Vec::new(),
+        |all| all.flatten().filter_map(on_folder).collect(),
+    )
+}
+
+async fn left(folder: &Path) {
+    while !browsers(folder).is_empty() {
+        time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 impl Profile {
@@ -89,7 +109,7 @@ impl Profile {
         if !crate::try_lock(&log)? {
             return Ok(None);
         }
-        if browser_on(&folder) {
+        if !browsers(&folder).is_empty() {
             log.unlock()?;
             return Ok(None);
         }
@@ -128,7 +148,14 @@ pub fn closed(node: &Path, closing: &Closing) -> io::Result<bool> {
     let Some(profile) = Profile::take(node, closing.profile)? else {
         return Ok(false);
     };
-    fs::write(&profile.closed, closing.profile_generation.to_string())?;
+    // A late ask for an earlier generation opens none of the later ones again.
+    let generation = profile.closed_generation()?.max(closing.profile_generation);
+    // Written aside: a crash halfway would leave a file that no later open or close could read.
+    let part = profile.closed.with_extension("part");
+    let mut file = File::create(&part)?;
+    file.write_all(generation.to_string().as_bytes())?;
+    file.sync_all()?;
+    fs::rename(&part, &profile.closed)?;
     profile.log.unlock()?;
     Ok(true)
 }
@@ -198,6 +225,7 @@ impl Host {
         });
         Ok(Self {
             child,
+            folder: profile.folder,
             stdin,
             address,
             port,
@@ -205,16 +233,26 @@ impl Host {
         })
     }
 
-    /// Ends the browser and waits until its storage is saved.
-    pub async fn close(mut self) {
+    /// Ends the browser and waits until its storage is saved, at most `limit`.
+    pub async fn close(mut self, limit: Duration) {
         drop(self.stdin);
-        match time::timeout(SAVE_LIMIT, self.child.wait()).await {
+        match time::timeout(limit, self.child.wait()).await {
             Ok(Ok(status)) if status.success() => {}
             Ok(ended) => eprintln!("lina-node: a browser host did not end cleanly: {ended:?}"),
             // A host that hangs would keep the account's next run waiting for good.
             Err(_) => {
                 eprintln!("lina-node: a browser host did not end in time; it is killed");
                 let _ = self.child.kill().await;
+                // Chromium leads a process group of its own. Without its host it ends by itself, unless it hangs too.
+                if time::timeout(LEAVE_LIMIT, left(&self.folder))
+                    .await
+                    .is_err()
+                {
+                    for pid in browsers(&self.folder) {
+                        kill_group(Some(pid), Signal::KILL);
+                    }
+                    let _ = time::timeout(LEAVE_LIMIT, left(&self.folder)).await;
+                }
             }
         }
     }
@@ -233,7 +271,10 @@ pub async fn serve_for_test(node: &Path, program: &Path) -> io::Result<()> {
             run_dir: PathBuf,
             gate: std::collections::HashMap<String, String>,
         },
-        Close(Uuid),
+        Close {
+            profile: Uuid,
+            limit: Duration,
+        },
         Closed(Closing),
     }
     let mut hosts = std::collections::HashMap::new();
@@ -252,12 +293,12 @@ pub async fn serve_for_test(node: &Path, program: &Path) -> io::Result<()> {
                 }
                 Err(error) => json!({"error": error.to_string()}),
             },
-            Ask::Close(profile) => {
+            Ask::Close { profile, limit } => {
                 let host = hosts
                     .remove(&profile)
                     .ok_or_else(|| io::Error::other("no host has this profile"))?;
                 tokio::spawn(async move {
-                    host.close().await;
+                    host.close(limit).await;
                     println!("{}", json!({"saved": profile}));
                 });
                 json!({"closing": profile})
@@ -301,6 +342,8 @@ mod tests {
         let (node, person) = (dir.path().join("node"), dir.path().join("person"));
         fs::create_dir_all(&node).unwrap();
         fs::create_dir_all(&person).unwrap();
+        // As private as a real one, so only the link gives it away.
+        fs::set_permissions(&person, fs::Permissions::from_mode(0o700)).unwrap();
         let ours = Uuid::new_v4();
         let folder = Profile::open(&node, &lease(ours, 1)).unwrap().folder;
         assert_eq!(folder, node.join(PROFILES).join(ours.to_string()));
@@ -334,5 +377,69 @@ mod tests {
         assert!(closed(dir.path(), &closing(1)).unwrap());
         assert!(Profile::open(dir.path(), &lease(id, 1)).is_err());
         assert!(Profile::open(dir.path(), &lease(id, 2)).is_ok());
+    }
+
+    #[test]
+    fn a_closed_generation_never_goes_back_and_is_replaced_whole() {
+        let dir = TempDir::new("browser-profile-closed");
+        let id = Uuid::new_v4();
+        let close = |profile_generation| {
+            closed(
+                dir.path(),
+                &Closing {
+                    profile: id,
+                    profile_generation,
+                },
+            )
+            .unwrap()
+        };
+        assert!(close(2));
+        // Another name for the file as it is now shows whether it is written over or replaced.
+        let before = dir.path().join("before");
+        fs::hard_link(
+            dir.path().join(PROFILES).join(format!("{id}.closed")),
+            &before,
+        )
+        .unwrap();
+        assert!(close(3));
+        assert_eq!(fs::read_to_string(&before).unwrap(), "2");
+        assert!(close(1), "a late ask gets its answer");
+        assert!(Profile::open(dir.path(), &lease(id, 3)).is_err());
+        assert!(Profile::open(dir.path(), &lease(id, 4)).is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_browser_on_this_very_folder_keeps_the_profile() {
+        let dir = TempDir::new("browser-profile-other");
+        let id = Uuid::new_v4();
+        let folder = dir.path().join(PROFILES).join(id.to_string());
+        let browser = |on: &Path| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", "read end", "chromium"])
+                .arg(format!("--user-data-dir={}", on.display()))
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let close = |profile_generation| {
+            closed(
+                dir.path(),
+                &Closing {
+                    profile: id,
+                    profile_generation,
+                },
+            )
+            .unwrap()
+        };
+        let mut persons = browser(&dir.path().join("person"));
+        assert!(close(1), "another browser has nothing to do with it");
+        let mut ours = browser(&folder);
+        assert!(!close(2));
+        drop(ours.stdin.take());
+        ours.wait().unwrap();
+        assert!(close(2));
+        drop(persons.stdin.take());
+        persons.wait().unwrap();
     }
 }

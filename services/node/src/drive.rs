@@ -2214,7 +2214,7 @@ pub async fn drive(
         }
     };
     if let Some(host) = browser {
-        host.close().await;
+        host.close(browser::SAVE_LIMIT).await;
     }
     mark_phase(ResourcePhase::Reclaiming);
     let (mut report, updates) = watched?;

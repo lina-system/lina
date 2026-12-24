@@ -1704,8 +1704,8 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
     if container.is_some() && mac_account.is_some() {
         return Err(Error::Usage);
     }
-    // A run in a slot cannot reach a browser host on this machine's loopback. Only the Linux sandbox of a run keeps it
-    // from reading a profile's folder.
+    // A run in a slot cannot reach a browser host on this machine's loopback. Only the engine's sandbox on Linux keeps a
+    // run from reading a profile's folder.
     if let Some(program) = &options.browser_host
         && (container.is_some() || !cfg!(target_os = "linux") || !program.is_file())
     {
@@ -1734,6 +1734,10 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         if !tools.iter().any(|k| k.tool.name == tool.name) {
             tools.push(Kept::new(tool, PathBuf::new()));
         }
+    }
+    // Every other tool may read what this user may read, the saved sessions of the profiles included.
+    if options.browser_host.is_some() {
+        tools.retain(|k| k.tool.name == node_tools::ENGINE);
     }
     let names: Vec<&str> = tools.iter().map(|k| k.tool.name).collect();
     eprintln!("lina-node: tools on PATH: {}", names.join(" "));
@@ -2293,6 +2297,26 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let serving = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         (Core::new(&base, "fixture".into()).unwrap(), serving)
+    }
+
+    #[tokio::test]
+    async fn a_node_with_container_slots_offers_no_browser_host() {
+        let dir = test_support::TempDir::new("browser-host-slots");
+        let program = dir.path().join("main.ts");
+        fs::write(&program, "").unwrap();
+        let state = serde_json::json!({
+            "core": "http://127.0.0.1:9", "token": "t", "room": 1,
+            "container": {"image": "img", "memory_mib": 1024, "cpus": 1.0},
+        });
+        fs::write(dir.path().join("state.json"), state.to_string()).unwrap();
+        let options =
+            parse_run(&["--browser-host".to_owned(), program.display().to_string()]).unwrap();
+        // A node that starts all the same polls without end.
+        let ended = tokio::time::timeout(Duration::from_secs(10), run(dir.path(), options)).await;
+        assert!(
+            matches!(ended, Ok(Err(Error::Usage))),
+            "a run in a slot cannot reach the host"
+        );
     }
 
     #[tokio::test]

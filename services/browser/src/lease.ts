@@ -117,8 +117,7 @@ export async function openProfile(leased: Leased, gate: string, caFile?: string)
   if (!leased.lease.headed) return { context: await egress.openProfile(leased.folder, gate, caFile, { args }), closeDisplay: async () => {} };
   const display = await startDisplay();
   try {
-    const { WAYLAND_DISPLAY: _, ...env } = process.env;
-    const context = await egress.openProfile(leased.folder, gate, caFile, { args, headless: false, env: { ...env, ...display.env } });
+    const context = await egress.openProfile(leased.folder, gate, caFile, { args, headless: false, env: { ...egress.withoutDisplay(), ...display.env } });
     return { context, closeDisplay: display.close };
   } catch (error) {
     await display.close();

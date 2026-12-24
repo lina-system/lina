@@ -210,15 +210,18 @@ describe("a signed-in run", () => {
     const work = await profile();
     const host = await start(leaseOf(work, 1));
     await call(host, { action: "open", url: `${origin}/login/work` });
-    // A page that never answers keeps this call for 30 seconds. Its answer may be cut off with the host.
+    // A page that never answers keeps the first call for 10 seconds, and the text that never shows keeps the second for
+    // 60. Their answers may be cut off with the host.
     const asked = new Promise<void>((resolve) => (hung = resolve));
     const waiting = call(host, { action: "open", url: `${origin}/hang` }).catch(() => null);
     await asked;
+    const queued = call(host, { action: "wait_for_text", text: "never", timeout_ms: 60_000 }).catch(() => null);
+    assert.equal((await post(host, "/v1/release", { id: host.run })).status, 403);
     host.child.kill("SIGTERM");
     assert.equal(await host.exited, 0, host.stderr());
     assert.equal(host.stderr(), "");
     hosts.delete(host);
-    await waiting;
+    await Promise.all([waiting, queued]);
     const next = await start(leaseOf(work, 2));
     assert.equal(await greeting(next), "work", "the profile was saved");
     await stop(next);
@@ -245,6 +248,14 @@ describe("a signed-in run", () => {
     await fs.mkdir("/tmp/.X11-unix", { recursive: true, mode: 0o1777 });
     await new Promise<void>((resolve, reject) => person.once("error", reject).listen("/tmp/.X11-unix/X77", resolve));
     t.after(() => person.close());
+    // Calls are answered in order, so once this one is, every earlier one has been counted.
+    const connected = async () => {
+      const own = net.connect("/tmp/.X11-unix/X77").resume();
+      await new Promise((resolve, reject) => own.once("error", reject).once("close", resolve));
+      const others = connections - 1;
+      connections = 0;
+      return others;
+    };
     const agentOf = async (host: Host) => {
       assert.equal((await call(host, { action: "open", url: `${origin}/agent` })).status, 200);
       return (await call(host, { action: "snapshot" })).body.text!;
@@ -253,6 +264,7 @@ describe("a signed-in run", () => {
     const headless = await start(leaseOf(work, 1), { DISPLAY: ":77" });
     assert.match(await agentOf(headless), /HeadlessChrome/, "no window unless the task asks for one");
     await stop(headless);
+    assert.equal(await connected(), 0, "the headless browser looks at no display");
 
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "host-window-"));
     t.after(() => fs.rm(tmp, { recursive: true, force: true }));
@@ -263,7 +275,7 @@ describe("a signed-in run", () => {
     const displays = async () => (await fs.readdir(tmp)).filter((name) => name.startsWith("lina-desktop-"));
     assert.equal((await displays()).length, 1);
     await stop(host);
-    assert.equal(connections, 0);
+    assert.equal(await connected(), 0, "the window goes to no display but its own");
     assert.deepEqual(await displays(), [], "the display ends with the run");
   });
 
@@ -283,7 +295,8 @@ describe("a signed-in run", () => {
       const child = spawnHost(env);
       let stderr = "";
       child.stderr!.on("data", (chunk) => (stderr += chunk));
-      child.stdin!.write(`${JSON.stringify(leaseOf(work, 1))}\n`);
+      // A host that starts all the same ends with its stdin and exits 0.
+      child.stdin!.end(`${JSON.stringify(leaseOf(work, 1))}\n`);
       assert.equal(await new Promise((resolve) => child.once("close", resolve)), 1);
       return stderr;
     };

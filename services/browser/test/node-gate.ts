@@ -130,6 +130,12 @@ describe("the browser host behind the node gate", () => {
     const tools = new HostTools(url!, run!);
     await assert.rejects(tools.request({ url: `${site}/order`, method: "POST", body: { a: 1 } }), /POST https:\/\/public\.example got no answer: the gate held it back/);
     assert.deepEqual(asked, [{ host: `${site}:443`, size: 7, page: true }]);
+    asked.length = 0;
+    const opened = await fetch(`${url}/v1/runs/${run}/call`, { method: "POST", body: JSON.stringify({ action: "open", url: `${site}/?q=1` }) });
+    assert.equal(opened.status, 422);
+    // The core hears of a page's https request only when Chromium accepted the certificate of the gate.
+    assert.ok(asked.length > 0, "Chromium did not accept the gate's certificate");
+    assert.ok(asked.every((ask) => ask.host === `${site}:443` && ask.page === true), JSON.stringify(asked));
     await assert.rejects(tools.request({ url: `http://${coreAt}/` }), /is not part of it/);
     assert.deepEqual(reached, []);
   });
@@ -182,10 +188,10 @@ class Profiles {
     return this.#ask({ open: { lease, run_dir, gate } });
   }
 
-  /** The run is over: the node asks its host to end. `saved` settles when the host has ended. */
-  async close(profile: string): Promise<{ saved: Promise<void> }> {
+  /** The run is over: the node asks its host to end, and ends it after `secs`. `saved` settles when the host has ended. */
+  async close(profile: string, secs = 60): Promise<{ saved: Promise<void> }> {
     const saved = new Promise<void>((resolve) => this.#saved.set(profile, resolve));
-    await this.#ask({ close: profile });
+    await this.#ask({ close: { profile, limit: { secs, nanos: 0 } } });
     return { saved };
   }
 
@@ -199,6 +205,18 @@ class Profiles {
     this.#node.stdin!.end();
     await exited;
   }
+}
+
+/** The one Chromium that was started on this profile folder. Its own child processes, which name a type, do not count. */
+async function browserOn(folder: string): Promise<number> {
+  const pids: number[] = [];
+  for (const entry of await fs.readdir("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    const args = (await fs.readFile(`/proc/${entry}/cmdline`, "utf8").catch(() => "")).split("\0");
+    if (args.includes(`--user-data-dir=${folder}`) && !args.some((arg) => arg.startsWith("--type="))) pids.push(Number(entry));
+  }
+  assert.equal(pids.length, 1, `the browsers on the folder: ${pids}`);
+  return pids[0]!;
 }
 
 describe("a browser profile the node keeps", () => {
@@ -264,6 +282,22 @@ describe("a browser profile the node keeps", () => {
     assert.equal(await visit(second, "/"), "grace");
     assert.equal((await fs.stat(path.join(node, "browser-profiles", work))).mode & 0o777, 0o700);
     for (const profile of [work, home]) await (await profiles.close(profile)).saved;
+  });
+
+  it("comes free when its host hangs, also when the browser hangs with it", async (t) => {
+    const node = path.join(folder, "node-that-hangs");
+    const profiles = new Profiles(node);
+    t.after(() => profiles.stop());
+    for (const what of ["the host alone", "the host and its browser"]) {
+      const profile = randomUUID();
+      const host = await profiles.open(profile, 1, [origin], path.join(folder, `run-${profile}`), { HTTP_PROXY: gate.url });
+      assert.equal(host.error, undefined);
+      const browser = await browserOn(path.join(node, "browser-profiles", profile));
+      process.kill(host.pid!, "SIGSTOP");
+      if (what !== "the host alone") process.kill(browser, "SIGSTOP");
+      await (await profiles.close(profile, 1)).saved;
+      assert.equal(await profiles.closed(profile, 1), true, `${what} hung`);
+    }
   });
 
   it("gives no address when the gate is not there", async (t) => {
