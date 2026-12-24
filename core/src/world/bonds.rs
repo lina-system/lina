@@ -940,7 +940,8 @@ pub async fn read(
 
     let agent_row = tx
         .query_opt(
-            "SELECT mood_pace, display_reveal, display_covers, display_slip_sentence, display_rule_source
+            "SELECT mood_pace, coalesce(feeling_rule_reveal, display_reveal), display_covers, display_slip_sentence,
+                    CASE WHEN feeling_rule_reveal IS NULL THEN display_rule_source ELSE 'fixed_rule' END
              FROM world.agents
              WHERE agent_id = $1 AND deleted_at IS NULL",
             &[&agent.as_str()],
@@ -1234,6 +1235,21 @@ pub async fn set_display_rule(tx: &Transaction<'_>, rule: &DisplayRule) -> Resul
         .map_err(StoreError::from)?
         .get(0);
     Ok(updated)
+}
+
+/// Sets how much of a feeling the calling agent shows, as the person's fixed rule `rule_id` says (#89). It holds until that
+/// rule is changed, ended or forgotten. The persona's reading, which gives everything else, stays beside it.
+pub(crate) async fn set_feeling_rule(
+    tx: &Transaction<'_>,
+    rule_id: Uuid,
+    reveal: DisplayReveal,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "SELECT world.set_feeling_rule($1, $2)",
+        &[&rule_id, &reveal.as_str()],
+    )
+    .await?;
+    Ok(())
 }
 
 /// Renders bond state, display rule, leak word, and optional plain situational facts with zero

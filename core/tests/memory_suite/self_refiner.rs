@@ -1732,9 +1732,14 @@ async fn a_persona_is_read_once_and_its_own_sentences_and_the_persons_rule_win()
             stated: json!({}),
         },
     ];
-    let agents = ["alpha", "beta", "gamma"];
+    let agents = ["alpha", "beta", "gamma", "delta"];
     let life = Life::on("self_refiner_persona", &agents, model(Vec::new(), personas)).await;
-    for (agent, persona) in [("alpha", quiet), ("beta", open), ("gamma", quiet)] {
+    for (agent, persona) in [
+        ("alpha", quiet),
+        ("beta", open),
+        ("gamma", quiet),
+        ("delta", quiet),
+    ] {
         life.db
             .lina_core(&["agent", "set", agent, "--persona", persona]);
         life.switch(agent, "on");
@@ -1752,6 +1757,15 @@ async fn a_persona_is_read_once_and_its_own_sentences_and_the_persons_rule_win()
     .await
     .unwrap()));
     ok!(set);
+    // What the person says about feelings before the first reading takes the place of that one value.
+    sc!(&life.store, "delta", |tx| {
+        tx.execute(
+            "SELECT world.set_feeling_rule(gen_random_uuid(), 'high')",
+            &[],
+        )
+        .await?;
+        Ok(())
+    });
     life.night().await;
     let rule = async |agent: &str| {
         let id = AgentId::new(agent);
@@ -1780,10 +1794,21 @@ async fn a_persona_is_read_once_and_its_own_sentences_and_the_persons_rule_win()
     );
     eq!(second.slip_sentence, None);
     eq!(rule("gamma").await, fixed);
+    let told = DisplayRule {
+        reveal: DisplayReveal::High,
+        source: DisplayRuleSource::FixedRule,
+        ..first.clone()
+    };
+    eq!(rule("delta").await, told);
+    ex!(
+        life.owner,
+        "UPDATE world.agents SET feeling_rule = NULL, feeling_rule_reveal = NULL"
+    );
+    eq!(rule("delta").await, first);
 
     // Read once: a changed persona moves nothing by itself, and nobody is asked again.
     let asked = life.asked(PERSONA).len();
-    eq!(asked, 2);
+    eq!(asked, 3);
     life.db
         .lina_core(&["agent", "set", "alpha", "--persona", open]);
     life.night().await;

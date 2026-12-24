@@ -1,4 +1,5 @@
 use super::*;
+use lina_core::world::bonds;
 
 const ALL: &str = "All agents, never add explanations to a mockup.";
 const LOCAL: &str = "Always sign as Cedar.";
@@ -250,6 +251,43 @@ async fn outcomes_remove_only_encoded_and_harmful_rules_and_offer_retirement_onc
         );
     }
     assert_eq!(q1::<i64>(&db,"SELECT count(*) FROM memory.standing_rules WHERE outcome=statement AND evidence='check-4'",&[]).await,4);
+}
+
+/// The person's rule on feelings wins over the persona's reading for as long as it stands (lina#96).
+#[tokio::test]
+async fn a_rule_on_feelings_sets_how_much_shows_until_it_is_changed_or_ended() {
+    const QUIET: &str = "From now on, keep your feelings to yourself.";
+    const OPEN: &str = "Always tell me openly how you feel.";
+    let r = rs! {
+        rcall!("call_all", rule {"action":"add","text":QUIET,"scope":"all","feelings":"low"}), says("No."),
+        rcall!("call_quiet", rule {"action":"change","id":ID,"text":QUIET,"feelings":"low"}), says("Changed."),
+        rcall!("call_open", rule {"action":"change","id":ID,"text":OPEN,"feelings":"high"}), says("Changed."),
+        rcall!("call_other", rule {"action":"change","id":ID,"text":LOCAL}), says("Changed."),
+        rcall!("call_again", rule {"action":"change","id":ID,"text":QUIET,"feelings":"low"}), says("Changed."),
+        rcall!("call_end", rule {"action":"end","id":ID}), says("Ended.")
+    };
+    let (db, m, core) = start_agents("rule_feelings", &["alpha", "beta"], r);
+    db_exec(&db,"INSERT INTO memory.standing_rules(rule_id,version,kind,scope,agent_id,statement,source_uid,said_at,recorded_by,status) VALUES ($1::text::uuid,1,'conduct','agent','agent:alpha','Include an appendix.','old','2026-01-01','agent:alpha','active')",&[&ID]).await;
+    db_exec(&db, "UPDATE world.agents SET display_reveal = 'some', display_covers = '{deny}', display_rule_source = 'persona'", &[]).await;
+    let s = store(&db).await;
+    for (says, shows, source) in [
+        (QUIET, "some", "persona"),
+        (QUIET, "low", "fixed_rule"),
+        (OPEN, "high", "fixed_rule"),
+        (LOCAL, "some", "persona"),
+        (QUIET, "low", "fixed_rule"),
+        ("Drop that rule.", "some", "persona"),
+    ] {
+        say_ok(&core, says).await;
+        for (agent, shows, source) in [("alpha", shows, source), ("beta", "some", "persona")] {
+            let id = AgentId::new(agent);
+            let state = s.scoped(&id, async |tx| bonds::read(tx, &id, bonds::OWNER_PERSON_ID, std::time::SystemTime::now().into()).await);
+            let rule = state.await.unwrap().display_rule.unwrap();
+            assert_eq!((rule.reveal.as_str(), rule.source.as_str()), (shows, source), "{agent} after {says}");
+            assert_eq!(rule.covers, [bonds::CoverWay::Deny]);
+        }
+    }
+    assert!(result_of(&m.requests()[1].body, "call_all")["error"].is_string());
 }
 
 #[tokio::test]
