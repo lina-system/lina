@@ -1,5 +1,5 @@
 import type { Settings, SettingsPatch, SettingsRunner } from "../../../../client/src/api/client";
-import { BUILTIN_RUNNER } from "../../../../client/src/model/settings";
+import { BUILTIN_RUNNER, serviceQuotas } from "../../../../client/src/model/settings";
 import { useApp } from "../../ui/parts";
 import { useSettingsEdits } from "../../ui/settings-edits";
 
@@ -9,6 +9,13 @@ export function useSettings() {
   // The core answers without a model when it could not read the gateway, which is a failed read and no empty list.
   const modelsRead = modelsView?.errors.length ? "failed" : app.store.status("settingsModels");
   return { ...app, edits, settings: edits.settings(), models: modelsView?.models ?? [], modelsRead, staleAt: errored ? errored.at : null, locked: !edits.writable };
+}
+
+/** The services of the accounts page and its line on the index. `listRead` says why there is none, and only two good reads say that there is no service. */
+export function useQuotas() {
+  const { store, models, modelsRead } = useSettings(), view = store.get("quota");
+  const quotaRead = view && (view.errors.length || !view.quota) ? "failed" : store.status("quota");
+  return { quotas: serviceQuotas(view, quotaRead === "ok", modelsRead === "ok" ? models : []), listRead: quotaRead === "ok" ? modelsRead : quotaRead };
 }
 
 export function runnerPatch(settings: Settings, name: string, fields: Partial<Record<keyof SettingsRunner, unknown>>): SettingsPatch {

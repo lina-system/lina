@@ -51,9 +51,9 @@ const setGroup = (title, rows) =>
   `<section class="set-group">${title ? `<h3>${title}</h3>` : ''}<div>${rows.join('')}</div></section>`
 const setPill = (text) => `<small class="set-pill">${text}</small>`
 const setValue = (text) => `<small class="set-end">${text}</small>`
-// One line per service. Without a limit there is no number and no bar.
-const setQuota = (service, text, left) =>
-  `<div class="set-row set-quota"><span class="set-lines"><span>${service}</span>${left == null ? '' : `<progress max="100" value="${left}" aria-label="${service} 남은 양"></progress>`}</span>${setValue(text)}</div>`
+// One line per service, and under it one per account that gives nothing. An unknown amount has no number and no bar.
+const setQuota = (service, text, left, accounts = []) =>
+  `<div class="set-row set-quota"><span class="set-lines"><span>${service}</span>${left == null ? '' : `<progress max="100" value="${left}" aria-label="${service} 남은 양"></progress>`}</span>${setValue(text)}${accounts.map(([number, state]) => `<small class="set-account"><span>계정 ${number}</span><span>${state}</span></small>`).join('')}</div>`
 const setLead = (key) => `<span class="set-lead">${icon(key)}</span>`
 const setChoice = (title, detail, on) =>
   `<button type="button" role="radio" class="set-choice" aria-checked="${on}" data-do="flag"><i class="set-radio"></i>${setLines(title, detail)}</button>`
@@ -131,12 +131,19 @@ const settingPages = {
   ],
   accounts: [
     '구독 계정',
-    () => '서비스 가, 서비스 나, 서비스 다',
+    () => '서비스 가, 서비스 나, 서비스 다 외 1개',
     () =>
       setGroup('남은 양', [
-        setQuota('서비스 가', '가장 적은 한도 · 남은 양 40% · 2일 후', 40),
-        setQuota('서비스 나', '다 씀 · 5시간 후', 0),
-        setQuota('서비스 다', '한도 정보 없음'),
+        setQuota('서비스 가', '가장 적은 한도 · 남은 양 40% · 2일 후', 40, [
+          [1, '다 씀 · 3일 후'],
+          [3, '로그인 필요'],
+        ]),
+        setQuota('서비스 나', '다 씀 · 5시간 후', 0, [[1, '다 씀 · 5시간 후']]),
+        setQuota('서비스 다', '확인 못 함'),
+        setQuota('서비스 라', '쓸 수 있는 계정 없음', null, [
+          [1, '일시 중지됨'],
+          [2, '로그인 필요'],
+        ]),
       ]),
   ],
   usage: [

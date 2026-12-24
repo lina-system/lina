@@ -50,7 +50,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
       [W.settingsData, "#/settings/accounts", "#/settings/usage", "#/settings/connections"],
       [W.settingsManage, "#/settings/devices", "#/settings/history", "#/settings/advanced"],
     ]);
-    expect(["accounts", "devices", "history", "advanced"].map((page) => nowOn(view, page))).toEqual(["Claude, ChatGPT", "모래톱, 솔방울, 물레방아 외 2개", "모래톱 동시 작업 2 외 1개", "배정 규칙 2개"]);
+    expect(["accounts", "devices", "history", "advanced"].map((page) => nowOn(view, page))).toEqual(["ChatGPT, Claude", "모래톱, 솔방울, 물레방아 외 2개", "모래톱 동시 작업 2 외 1개", "배정 규칙 2개"]);
     expect([scr.dataset.revision, view.queryByTestId("read-only"), view.container.querySelector(".settings-foot")]).toEqual(["r3", null, null]);
     await go(view, "advanced");
     expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row").map((r) => r.textContent)).toEqual([`${W.defaultRunner}Claude Code`]);
@@ -330,9 +330,10 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     await waitFor(() => expect(vLive.view.getByTestId("screen-settings").dataset.revision).toBe("r5"));
     await go(vLive.view, "accounts");
     const left = () => vLive.view.getAllByTestId("service-quota").map((row) => row.querySelector(".settings-value")?.textContent);
-    expect(left()[1]).toMatch(/^다 씀/);
+    await waitFor(() => expect(left()[0]).toMatch(/^다 씀/));
+    sLive.scene.settings.accounts[1].limits[0].percent = 45;
     elsewhere.modelChangedElsewhere("model-c", { state: "ok", left: 55, resetAt: null });
-    await waitFor(() => expect(left()[1]).toBe("남은 양 55%"));
+    await waitFor(() => expect(left()[0]).toBe("남은 양 55% · 5시간 후"));
     expect(elsewhere.settingsPatchedElsewhere({ devices: { nodes: { "모래톱": { cap: 0 } } } })).toEqual({ ok: false, detail: "devices.nodes.모래톱.cap: must be an integer of 1 or more" });
     vLive.view.unmount();
 

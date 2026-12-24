@@ -1,6 +1,6 @@
 import levels from "../../../../contracts/models/efforts.json" with { type: "json" };
 import type { Effort } from "../api/client";
-import type { MachineTool, NodeInvite, NodesView, RecordNode, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsPatch, SettingsRule, SettingsRunner } from "../api/client";
+import type { MachineTool, NodeInvite, NodesView, RecordNode, Routes, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsPatch, SettingsRule, SettingsRunner } from "../api/client";
 import { ago, dateClock } from "../time";
 import { SETTINGS_WORD as S } from "../settings-words";
 import { serviceName, SEP, W } from "../words";
@@ -148,15 +148,42 @@ export function serviceOf(provider: string): string {
   return SERVICES.find(([, names]) => names.some((name) => lower.includes(name)))?.[0] ?? provider;
 }
 
-export interface ServiceQuota { readonly service: string; readonly name: string; readonly limit: SettingsModel | null; readonly several: boolean; readonly noAccount: boolean; }
-/** One line per service. The core reports a limit per model, and models with the same figures may share one, so only different figures count as several. */
-export function serviceQuotas(models: readonly SettingsModel[]): ServiceQuota[] {
-  const amount = (model: SettingsModel) => (model.state === "out_of_quota" ? 0 : model.left!), reset = (model: SettingsModel) => model.resetAt ?? Infinity;
-  return [...new Set(models.map((model) => model.provider))].map((service) => {
-    const own = models.filter((model) => model.provider === service), limits = own.filter((model) => model.state === "out_of_quota" || (model.state === "ok" && model.left !== null));
-    // Of equal amounts the earliest known reset counts, as in the core's own choice among accounts.
-    const [limit = null] = [...limits].sort((a, b) => amount(a) - amount(b) || Number(reset(a) > reset(b)) - Number(reset(a) < reset(b)));
-    return { service, name: serviceName(service), limit, several: new Set(limits.map((model) => `${amount(model)}/${model.resetAt}`)).size > 1, noAccount: own.every((model) => model.state === "no_account") };
+type QuotaService = NonNullable<Routes["quota"]["quota"]>[number];
+export interface QuotaAmount { readonly left: number; readonly resetAt: number | null; readonly lowest: boolean; }
+/** `none` is a service of which every account is paused or signed out. */
+export type QuotaState = QuotaAmount | "unknown" | "paused" | "reauth" | "none";
+export interface ServiceQuota { readonly service: string; readonly name: string; readonly state: QuotaState; readonly accounts: readonly { readonly number: number; readonly state: QuotaState }[]; }
+
+// Of equal amounts the earliest known reset counts, as in the core's own choice.
+const sooner = (a: { readonly resetAt: number | null }, b: { readonly resetAt: number | null }) => Number((a.resetAt ?? Infinity) > (b.resetAt ?? Infinity)) - Number((a.resetAt ?? Infinity) < (b.resetAt ?? Infinity));
+const isAmount = (state: QuotaState): state is QuotaAmount => typeof state === "object";
+
+function accountState({ state, paused, unavailable, windows }: QuotaService["accounts"][number]): QuotaState {
+  if (state === "reauth") return "reauth";
+  if (paused || state === "paused") return "paused";
+  const [lowest] = windows.filter(({ left }) => Number.isFinite(left)).sort((a, b) => a.left - b.left || sooner(a, b));
+  // A limit without a figure may be the lowest one, unless another is used up already.
+  if (unavailable || !lowest || (lowest.left > 0 && !windows.every(({ left }) => Number.isFinite(left)))) return "unknown";
+  return { left: lowest.left, resetAt: lowest.resetAt, lowest: windows.length > 1 };
+}
+
+function serviceState(states: readonly QuotaState[]): QuotaState {
+  const usable = states.filter((state) => state !== "paused" && state !== "reauth");
+  if (states.length && !usable.length) return "none";
+  const [most] = usable.filter(isAmount).sort((a, b) => b.left - a.left || sooner(a, b));
+  return most && (most.left > 0 || !usable.includes("unknown")) ? most : "unknown";
+}
+
+/** One line per service, from its account with the most left, and one per account that gives nothing. Without a good `read` of `view` it says no amount, and `models` are those of a good read only. */
+export function serviceQuotas(view: Routes["quota"] | undefined, read: boolean, models: readonly SettingsModel[]): ServiceQuota[] {
+  const listed = (service: string) => models.filter(({ provider }) => serviceOf(provider) === service);
+  const missing = (view?.missing ?? []).filter((service) => listed(service).length).map((service) => ({ service, accounts: [] }));
+  return [...(view?.quota ?? []), ...missing].map(({ service, accounts }) => {
+    const all = read ? accounts.map((account) => ({ number: account.number, state: accountState(account) })) : [], own = listed(service);
+    // The core counts a five-hour limit for a model and leaves it out of the accounts, so only the models tell that work is stopped.
+    const stopped = own.length > 0 && own.every(({ state }) => state === "out_of_quota");
+    const state = stopped ? { left: 0, resetAt: [...own].sort(sooner)[0].resetAt, lowest: false } : serviceState(all.map((account) => account.state));
+    return { service, name: serviceName(service), state, accounts: all.filter((account) => (isAmount(account.state) ? account.state.left <= 0 : account.state !== "unknown" || (state !== "unknown" && all.length > 1))) };
   });
 }
 

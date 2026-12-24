@@ -1,34 +1,36 @@
 import type { ComponentChildren } from "preact";
-import { defaultRunner, effortOf, effortWord, parseModel, runnerName, runnerOn, runnerTable, serviceQuotas, type ServiceQuota } from "../../../../client/src/model/settings";
+import { defaultRunner, effortOf, effortWord, parseModel, runnerName, runnerOn, runnerTable, type QuotaState } from "../../../../client/src/model/settings";
 import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { until } from "../../../../client/src/time";
 import { SEP, serviceName, W } from "../../../../client/src/words";
 import { ErrorLine } from "../../ui/parts";
 import { ChoiceRow, Group, Lines, pageHref, SettingRow } from "../settings-parts";
 import { Columns, Facts } from "./parts";
-import { useSettings } from "./state";
+import { useQuotas, useSettings } from "./state";
 
 export const PickerBody = ({ label, cards, error, children }: { label?: string; cards?: boolean; error?: string; children: ComponentChildren }) => <>{label ? <Group title={cards ? label : undefined} label={label} cards={cards}>{children}</Group> : children}<ErrorLine line={error} /></>;
 
 const LOW = 50;
 export function Remaining() {
-  const { models, modelsRead, now } = useSettings(), stale = modelsRead === "failed";
-  const text = ({ limit, several, noAccount }: ServiceQuota) => {
-    if (stale) return W.quotaUnknown;
-    if (!limit) return noAccount ? W.noAccount : S.noLimit;
-    const reset = limit.resetAt === null ? null : until(limit.resetAt - now);
-    return [several && S.lowest, limit.state === "out_of_quota" ? [W.usedUp, reset].filter(Boolean).join(SEP) : W.quotaLeft(limit.left!, reset)].filter(Boolean).join(SEP);
+  const { now } = useSettings(), { quotas, listRead } = useQuotas();
+  const text = (state: QuotaState, own = false) => {
+    if (state === "unknown") return W.quotaUnknown;
+    if (state === "none") return S.noUsableAccount;
+    if (state === "paused" || state === "reauth") return S.accountState[state];
+    const reset = state.resetAt === null ? null : until(state.resetAt - now);
+    return [!own && state.lowest && S.lowest, state.left > 0 ? W.quotaLeft(state.left, reset) : [W.usedUp, reset].filter(Boolean).join(SEP)].filter(Boolean).join(SEP);
   };
+  const tone = (state: QuotaState) => (typeof state === "object" ? (state.left > 0 ? "" : "is-red") : state === "reauth" ? "is-red" : "is-grey");
   return (
     <Group title={S.remaining} testid="settings-remaining">
-      {!models.length && <SettingRow title={modelsRead === "ok" ? W.empty : modelsRead === "pending" ? W.loading : W.readFailed()} />}
-      {serviceQuotas(models).map((quota) => {
-        const { service, name, limit } = quota, left = stale ? null : limit && (limit.left ?? 0), tone = stale || !limit ? "is-grey" : limit.state === "out_of_quota" ? "is-red" : "";
-        return <li key={service} class="row settings-row" data-testid="service-quota"><span class="row-body settings-quota">
-          <Lines title={name} /><span class={`settings-value ${tone}`}>{text(quota)}</span>
-          {left !== null && <progress class={left < LOW ? "is-low" : undefined} max={100} value={left} aria-label={`${name} ${S.remaining}`} />}
-        </span></li>;
-      })}
+      {!quotas.length && <SettingRow title={listRead === "ok" ? W.empty : listRead === "pending" ? W.loading : W.readFailed()} />}
+      {quotas.map(({ service, name, state, accounts }) => (
+        <li key={service} class="row settings-row" data-testid="service-quota"><span class="row-body settings-quota">
+          <Lines title={name} /><span class={`settings-value ${tone(state)}`}>{text(state)}</span>
+          {typeof state === "object" && <progress class={state.left < LOW ? "is-low" : undefined} max={100} value={state.left} aria-label={`${name} ${S.remaining}`} />}
+          {accounts.map((account) => <span key={account.number} class="settings-account" data-testid="quota-account"><span>{S.account(account.number)}</span><span class={`settings-value ${tone(account.state)}`}>{text(account.state, true)}</span></span>)}
+        </span></li>
+      ))}
     </Group>
   );
 }

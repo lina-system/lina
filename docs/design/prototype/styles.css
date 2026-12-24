@@ -575,6 +575,15 @@ aside {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+.set-row.set-quota {
+  flex-wrap: wrap;
+}
+.set-account {
+  display: flex;
+  flex: 1 0 100%;
+  justify-content: space-between;
+  gap: 12px;
+}
 .set-quota progress {
   width: 100%;
   height: 6px;

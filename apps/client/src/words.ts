@@ -174,7 +174,7 @@ export const W = {
   repoWork: "저장소 작업", fastMachine: "빠른 머신",
   quotaLeft: (left: number, reset: string | null) => [`남은 양 ${Math.round(left)}%`, reset].filter(Boolean).join(SEP),
   usedUp: "다 씀", quotaUnknown: "확인 못 함",
-  modelsDown: (time: string) => `모델 상태 읽기 실패 · ${time} 기준`, noAccount: "계정 없음",
+  modelsDown: (time: string) => `모델 상태 읽기 실패 · ${time} 기준`,
   history: "기록", changes: "바꾼 기록",
   byKind: { app: "앱", cli: "CLI", outside: "바깥 편집", rollback: "되돌리기" } as Readonly<Record<string, string>>,
   noChange: "바뀐 것 없음", added: (what: string) => `${what} 추가`, rule: (name: string) => `${name} 규칙`,
@@ -246,7 +246,7 @@ export const REPORT_WORD = {
 export const PUSH_LINE = { ask: "결정 필요", reply: W.reply, blocked: "중단됨 · 승인 필요", question: "중단됨 · 승인 필요" } as const;
 export const PUSH_RECOMMEND = "추천";
 export const KIND_TITLE = { code: "코드 작업", docs: "문서 작업", research: "조사", device: "기기 작업" } as const;
-export const SERVICE_NAME: Readonly<Record<string, string>> = { anthropic: "Claude", openai: "ChatGPT", google: "Gemini", xai: "Grok" };
+export const SERVICE_NAME: Readonly<Record<string, string>> = { anthropic: "Claude", openai: "ChatGPT", OpenAI: "ChatGPT", google: "Gemini", xai: "Grok" };
 export const serviceName = (service: string) => wordIn(SERVICE_NAME, service) ?? service;
 
 export const SOURCE_WORD: Readonly<Record<string, string>> = {

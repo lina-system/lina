@@ -189,7 +189,8 @@
 .settings-quota > progress.is-low::-webkit-progress-value { background: var(--orange-text); }
 .settings-quota > progress.is-low::-moz-progress-bar { background: var(--orange-text); }
 :is(.settings-quota, .usage-use) > progress { height: 6px; appearance: none; border: 0; border-radius: var(--r-pill); overflow: hidden; background: var(--bg-2); }
-.settings-quota > progress { flex: 1 0 100%; }
+.settings-quota > :is(progress, .settings-account) { flex: 1 0 100%; }
+.settings-account { display: flex; justify-content: space-between; gap: var(--gap); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 /* The line holds the amount and its reset, so it takes a row of its own rather than being cut. */
 .settings-quota > .lines { flex: 1 0 auto; }
 .settings-quota > .settings-value { flex: 0 1 auto; max-width: 100%; white-space: normal; }

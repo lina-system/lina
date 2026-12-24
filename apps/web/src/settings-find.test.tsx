@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ReadResult } from "../../client/src/data/source";
-import type { Settings, SettingsChange, SettingsModel, SettingsView } from "../../client/src/api/client";
+import type { Routes, Settings, SettingsChange, SettingsModel, SettingsView } from "../../client/src/api/client";
 import { Store } from "../../client/src/data/store";
 import { changedValues, changesLine, diffFields, mergePatch, parseModel, ruleLabel, runnerName, runnerTable, undoValues } from "../../client/src/model/settings";
 import { findPlaces, settingPlaces } from "../../client/src/model/settings-places";
@@ -9,6 +9,7 @@ import { SETTINGS_WORD as S } from "../../client/src/settings-words";
 import { AUTOMATION, SCENARIO_WORD, W } from "../../client/src/words";
 import { SyntheticSource, type SettingsScript } from "./data/synthetic-source";
 import { currentSettings } from "./data/synthetic-settings";
+import type { SceneAccount } from "./fixtures/synthetic";
 import { App } from "./app";
 import { navigate } from "./router";
 import { openApp, openGate, setWide } from "./test/helpers";
@@ -766,6 +767,7 @@ describe.each([true, false])("warnings on the settings (wide %s)", (wide) => {
     source.scene.settings.models.splice(0, Infinity,
       { provider: "anthropic", id: "spent", state: "out_of_quota", left: 0, resetAt: at + 5 * 3600, accounts: 1 },
       { provider: "openai", id: "bare", state: "no_account", left: null, resetAt: null, accounts: 0 });
+    source.scene.settings.accounts.splice(1);
     const openAt = (hash: string) => openApp(hash, { source: new SyntheticSource({ scene: source.scene }), wide });
     const index = await openAt("#/settings");
     await waitFor(() => expect(index.getByTestId("index-accounts").textContent).toContain("Claude, ChatGPT"));
@@ -780,7 +782,7 @@ describe.each([true, false])("warnings on the settings (wide %s)", (wide) => {
       tool.unmount();
     }
     const accounts = await openAt("#/settings/accounts");
-    expect((await accounts.findAllByTestId("service-quota")).map((row) => [".title", ".settings-value"].map((part) => row.querySelector(part)?.textContent))).toEqual([["Claude", "다 씀 · 5시간 후"], ["ChatGPT", "계정 없음"]]);
+    expect((await accounts.findAllByTestId("service-quota")).map((row) => [".title", ".settings-value"].map((part) => row.querySelector(part)?.textContent))).toEqual([["Claude", "다 씀 · 5시간 후"], ["ChatGPT", "확인 못 함"]]);
   });
 
   test("what the settings read itself warns of is shown, three lines and the number of the rest", async () => {
@@ -837,87 +839,152 @@ test.each([["dsh", true], ["dsh", false], ["lina-engine", true], ["lina-engine",
   expect(saved()).not.toHaveProperty("model");
 });
 
-describe("what is left of each service", () => {
-  const HOUR = 3600, DAY = 24 * HOUR;
-  type Limit = [state: SettingsModel["state"], left: number | null, resetIn?: number | null, provider?: string];
-  const shown = async (limits: readonly Limit[], wide = true) => {
-    const source = makeSrc(), at = Math.floor(Date.now() / 1000);
-    source.scene.settings.models.splice(0, Infinity, ...limits.map(([state, left, resetIn = null, provider = "anthropic"], index) => ({ provider, id: `secret-${index}`, state, left, resetAt: resetIn === null ? null : at + resetIn, accounts: 1 })));
-    const view = await openApp("#/settings/accounts", { source, wide });
-    await view.findAllByTestId("service-quota");
-    const list = view.getByTestId("settings-remaining");
-    expect(list.innerHTML).not.toContain("secret");
-    return within(list).getAllByTestId("service-quota").map((row) => [row.querySelector(".title")?.textContent, row.querySelector(".settings-value")?.textContent, row.querySelector("progress")?.value ?? null]);
+describe.each([true, false])("what is left of each service (wide %s)", (wide) => {
+  const HOUR = 3600, DAY = 24 * HOUR, at = Math.floor(Date.now() / 1000);
+  type Limit = [used: number, resetIn?: number, short?: true];
+  type Account = Limit[] | "paused" | "reauth";
+  type Row = [name: string, line: string, bar: number | null, ...accounts: string[]];
+  type Quota = Routes["quota"];
+  const soon = (resetIn?: number) => (resetIn === undefined ? null : at + resetIn);
+  const scenes = (services: Record<string, Account[]>): SceneAccount[] => Object.entries(services).flatMap(([provider, accounts]) => accounts.map((account, n) => ({
+    provider, id: `secret-id-${n}`, plan: "secret-plan", ...(typeof account === "string" ? { state: account, limits: [] } : { limits: account.map(([percent, resetIn, short], index) => ({ key: `custom:secret-${index}`, percent, resetAt: soon(resetIn), ...(short && { short }) })) }),
+  })));
+  const model = (provider: string, state: SettingsModel["state"], left: number | null = null, resetIn?: number): SettingsModel => ({ provider, id: `secret-${provider}`, state, left, resetAt: soon(resetIn), accounts: 1 });
+  const sourceWith = (services: Record<string, Account[]>, models: SettingsModel[] = [], edit?: (quota: Quota) => void) => {
+    const source = makeSrc();
+    source.scene.settings.accounts.splice(0, Infinity, ...scenes(services));
+    source.scene.settings.models.splice(0, Infinity, ...models);
+    if (edit) {
+      const read = source.read.bind(source);
+      vi.spyOn(source, "read").mockImplementation((async (route: Parameters<typeof read>[0], id?: string) => {
+        const result = await read(route, id);
+        if (route === "quota" && result.kind === "data") edit(result.data as Quota);
+        return result;
+      }) as typeof source.read);
+    }
+    return source;
   };
+  const list = (view: View) => view.getByTestId("settings-remaining");
+  const read = (view: View): Row[] => within(list(view)).queryAllByTestId("service-quota").map((row) => [
+    row.querySelector(".title")!.textContent!, row.querySelector(".settings-value")!.textContent!, row.querySelector("progress")?.value ?? null,
+    ...[...row.querySelectorAll('[data-testid="quota-account"]')].map((line) => [...line.children].map((part) => part.textContent).join(" ")),
+  ]);
+  const openAccounts = async (source: SyntheticSource) => {
+    const view = await openApp("#/settings/accounts", { source, wide });
+    await waitFor(() => expect(view.store.get("quota")).toBeDefined());
+    await waitFor(() => expect(view.store.status("settingsModels")).not.toBe("pending"));
+    return view;
+  };
+  const unknown = W.quotaUnknown, none = S.noUsableAccount;
 
-  test.each<[string, Limit[], string, number | null]>([
-    ["several limits show the lowest with its own reset", [["ok", 72, 3 * HOUR], ["ok", 40, 2 * DAY], ["ok", 55, 5 * HOUR]], "가장 적은 한도 · 남은 양 40% · 2일 후", 40],
-    ["one limit is not called the lowest", [["ok", 72, 3 * HOUR]], "남은 양 72% · 3시간 후", 72],
-    ["one limit without a reset names none", [["ok", 72]], "남은 양 72%", 72],
-    ["models with the same figures count as one limit", [["ok", 72, 3 * HOUR], ["ok", 72, 3 * HOUR]], "남은 양 72% · 3시간 후", 72],
-    ["equal amounts take the earliest reset, as the core does", [["ok", 40, 2 * DAY], ["ok", 40, 5 * HOUR]], "가장 적은 한도 · 남은 양 40% · 5시간 후", 40],
-    ["equal amounts prefer a known reset", [["ok", 40], ["ok", 40, 5 * HOUR]], "가장 적은 한도 · 남은 양 40% · 5시간 후", 40],
-    ["a limit nobody reports is not counted", [["unknown", null], ["ok", 72, 3 * HOUR]], "남은 양 72% · 3시간 후", 72],
-    ["none reported says so", [["unknown", null], ["ok", null]], "한도 정보 없음", null],
-    ["a zero the core does not vouch for is no number", [["unknown", 0, 5 * HOUR]], "한도 정보 없음", null],
-    ["a used-up limit stands before the others", [["ok", 12, 3 * HOUR], ["out_of_quota", 0, 5 * HOUR]], "가장 적은 한도 · 다 씀 · 5시간 후", 0],
-    ["the only limit used up", [["out_of_quota", 0]], "다 씀", 0],
-    ["no account", [["no_account", null], ["no_account", null]], "계정 없음", null],
-  ])("%s", async (_, limits, text, bar) => {
-    expect(await shown(limits)).toEqual([["Claude", text, bar]]);
+  test.each<[string, Record<string, Account[]>, Row[]]>([
+    ["the account with the most left speaks, each by its own lowest limit", { anthropic: [[[20, DAY], [90, 2 * DAY]], [[50, 3 * DAY], [30, DAY]]] }, [["Claude", "가장 적은 한도 · 남은 양 50% · 3일 후", 50]]],
+    ["one limit is not called the lowest", { anthropic: [[[28, 3 * HOUR]]] }, [["Claude", "남은 양 72% · 3시간 후", 72]]],
+    ["a limit without a reset names none", { anthropic: [[[28]]] }, [["Claude", "남은 양 72%", 72]]],
+    ["equal limits of one account take the earliest known reset", { anthropic: [[[60], [60, 2 * DAY], [60, 5 * HOUR]]] }, [["Claude", "가장 적은 한도 · 남은 양 40% · 5시간 후", 40]]],
+    ["equal accounts take the earliest known reset", { anthropic: [[[60]], [[60, 2 * DAY]], [[60, 5 * HOUR]]] }, [["Claude", "남은 양 40% · 5시간 후", 40]]],
+    ["a used-up account stands below the one with room", { anthropic: [[[100, 2 * DAY]], [[28, 3 * HOUR]]] }, [["Claude", "남은 양 72% · 3시간 후", 72, "계정 1 다 씀 · 2일 후"]]],
+    ["every account used up", { anthropic: [[[100, 2 * DAY]], [[100, 5 * HOUR]]] }, [["Claude", "다 씀 · 5시간 후", 0, "계정 1 다 씀 · 2일 후", "계정 2 다 씀 · 5시간 후"]]],
+    ["one of several limits used up", { anthropic: [[[40, DAY], [100, 5 * HOUR]]] }, [["Claude", "가장 적은 한도 · 다 씀 · 5시간 후", 0, "계정 1 다 씀 · 5시간 후"]]],
+    ["a signed-out account", { anthropic: [[[28]], "reauth"] }, [["Claude", "남은 양 72%", 72, "계정 2 로그인 필요"]]],
+    ["a paused account", { anthropic: ["paused", [[28]]] }, [["Claude", "남은 양 72%", 72, "계정 1 일시 중지됨"]]],
+    ["only signed-out and paused accounts", { anthropic: ["reauth", "reauth"], openai: ["paused"] }, [["ChatGPT", none, null, "계정 1 일시 중지됨"], ["Claude", none, null, "계정 1 로그인 필요", "계정 2 로그인 필요"]]],
+    ["an account the core has nothing of", { anthropic: [[]] }, [["Claude", unknown, null]]],
+    ["an account with a five-hour limit only", { anthropic: [[[10, HOUR, true]]] }, [["Claude", unknown, null]]],
+    ["an unknown account beside one with room", { anthropic: [[], [[28]]] }, [["Claude", "남은 양 72%", 72, "계정 1 확인 못 함"]]],
+    ["an unknown account may have room when the others are used up", { anthropic: [[], [[100, 2 * DAY]]] }, [["Claude", unknown, null, "계정 2 다 씀 · 2일 후"]]],
+    ["accounts of one service under several providers, named as elsewhere", { codex: [[[28]]], openai: [[[50]]], "google-antigravity": [[[10]]], google: [[[20]]], xai: [[[30]]], other: [[[40]]] }, [
+      ["ChatGPT", "남은 양 72%", 72], ["Grok", "남은 양 70%", 70], ["Gemini", "남은 양 80%", 80], ["Antigravity", "남은 양 90%", 90], ["other", "남은 양 60%", 60]]],
+  ])("%s", async (_, services, rows) => {
+    const view = await openAccounts(sourceWith(services));
+    expect(read(view)).toEqual(rows);
+    expect(list(view).innerHTML).not.toContain("secret");
   });
 
-  test.each([true, false])("each service has one line of its own (wide %s)", async (wide) => {
-    expect(await shown([["ok", 72, 3 * HOUR], ["out_of_quota", 0, 5 * HOUR, "openai"], ["ok", 40, 2 * DAY], ["unknown", null, null, "google"]], wide)).toEqual([
-      ["Claude", "가장 적은 한도 · 남은 양 40% · 2일 후", 40], ["ChatGPT", "다 씀 · 5시간 후", 0], ["Gemini", "한도 정보 없음", null],
-    ]);
+  test.each<[string, (quota: Quota) => void, Row]>([
+    ["a limit without a figure", (quota) => { Object.assign(quota.quota![0].accounts[0].windows[0], { left: null }); }, ["Claude", unknown, null]],
+    ["unavailable", (quota) => { quota.quota![0].accounts[0].unavailable = true; }, ["Claude", unknown, null]],
+    ["paused by its mark alone", (quota) => { quota.quota![0].accounts[0].paused = true; }, ["Claude", none, null, "계정 1 일시 중지됨"]],
+    ["an answer with an error", (quota) => { quota.errors = [{ source: "magpie", message: "no answer" }]; }, ["Claude", unknown, null]],
+  ])("%s claims no amount", async (_, edit, row) => {
+    expect(read(await openAccounts(sourceWith({ anthropic: [[[28, DAY], [60, DAY]]] }, [], edit)))).toEqual([row]);
   });
 
-  test("a failed read shows no number, with a copy read before and without one", async () => {
-    const source = makeSrc(), view = await open("#/settings/accounts", source), list = () => view.getByTestId("settings-remaining");
-    await waitFor(() => expect(list().querySelector("progress")).not.toBeNull());
-    failReads(source, "settingsModels", { kind: "failed", offline: false, at: 1 });
-    await act(async () => { await view.store.invalidate([["settingsModels"]]); });
-    await waitFor(() => expect([list().querySelector("progress"), list().textContent?.match(/\d+%/), list().textContent?.includes("확인 못 함")]).toEqual([null, null, true]));
+  test("a service is out while every model of it is, whatever its accounts read, and only by a good read", async () => {
+    const services: Record<string, Account[]> = { anthropic: [[[28, 2 * DAY]], [[10, HOUR, true]]], openai: [[[28, 2 * DAY]]] };
+    const models = [model("claude", "out_of_quota", 0, 5 * HOUR), model("anthropic", "out_of_quota", 0, 2 * HOUR), model("openai", "out_of_quota", 0, HOUR), model("codex", "ok", 72)];
+    const view = await openAccounts(sourceWith(services, models));
+    expect(read(view)).toEqual([["ChatGPT", "남은 양 72% · 2일 후", 72], ["Claude", "다 씀 · 2시간 후", 0, "계정 2 확인 못 함"]]);
     view.unmount();
-    const unread = makeSrc();
-    failReads(unread, "settingsModels", { kind: "failed", offline: false, at: 1 });
-    const none = await open("#/settings/accounts", unread);
-    await waitFor(() => expect(none.getByTestId("settings-remaining").textContent).toContain(W.readFailed()));
-    expect(none.getByTestId("settings-remaining").textContent).not.toMatch(/\d/);
+    const source = sourceWith(services, models);
+    failReads(source, "settingsModels", { kind: "failed", offline: false, at: 1 });
+    expect(read(await openAccounts(source))).toEqual([["ChatGPT", "남은 양 72% · 2일 후", 72], ["Claude", "남은 양 72% · 2일 후", 72, "계정 2 확인 못 함"]]);
   });
 
-  test.each([true, false])("a gateway the core could not read is a failed read, not an empty list (wide %s)", async (wide) => {
-    const accounts = await openApp("#/settings/accounts", { source: makeSrc("models-down"), wide });
-    await waitFor(() => expect(accounts.store.status("settingsModels")).toBe("ok"));
-    expect(accounts.getByTestId("settings-remaining").textContent).toBe(`${S.remaining}${W.readFailed()}`);
+  test("a known service without an account is shown, as not known, only when a model of it is listed", async () => {
+    const listed = await openAccounts(sourceWith({ anthropic: [[[28]]] }, [model("xai", "no_account"), model("other", "no_account")]));
+    expect(read(listed)).toEqual([["Claude", "남은 양 72%", 72], ["Grok", unknown, null]]);
+    listed.unmount();
+    expect(read(await openAccounts(sourceWith({ anthropic: [[[28]]] })))).toEqual([["Claude", "남은 양 72%", 72]]);
+  });
+
+  test("no service at all is empty only by two good reads", async () => {
+    const view = await openAccounts(sourceWith({}));
+    await waitFor(() => expect(list(view).textContent).toBe(`${S.remaining}${W.empty}`));
+    view.unmount();
+    const source = sourceWith({});
+    failReads(source, "settingsModels", { kind: "failed", offline: false, at: 1 });
+    const unread = await openAccounts(source);
+    await waitFor(() => expect(list(unread).textContent).toBe(`${S.remaining}${W.readFailed()}`));
+  });
+
+  test("a gateway the core could not read is a failed read, on the page and on its row", async () => {
+    const accounts = await openAccounts(makeSrc("models-down"));
+    expect(list(accounts).textContent).toBe(`${S.remaining}${W.readFailed()}`);
     accounts.unmount();
     const index = await openApp("#/settings", { source: makeSrc("models-down"), wide });
-    await waitFor(() => expect(index.store.status("settingsModels")).toBe("ok"));
+    await waitFor(() => expect(index.store.get("quota")).toBeDefined());
     expect(index.getByTestId("index-accounts").textContent).toBe(`${S.accounts}${W.readFailed()}`);
     index.unmount();
     const refused = makeSrc();
-    failReads(refused, "settingsModels", { kind: "failed", offline: false, at: 1 });
+    failReads(refused, "quota", { kind: "failed", offline: false, at: 1 });
     const unread = await openApp("#/settings", { source: refused, wide });
     await waitFor(() => expect(unread.getByTestId("index-accounts").textContent).toBe(`${S.accounts}${W.readFailed()}`));
   });
 
-  test("a service list without entries says so", async () => {
-    const source = makeSrc();
-    source.scene.settings.models.splice(0);
-    const view = await open("#/settings/accounts", source);
-    await waitFor(() => expect(view.getByTestId("settings-remaining").textContent).toBe(`${S.remaining}${W.empty}`));
+  test("a failed read shows no amount, with a copy read before and without one", async () => {
+    const source = makeSrc(), view = await openAccounts(source);
+    await waitFor(() => expect(read(view)[1][2]).toBe(40));
+    failReads(source, "quota", { kind: "failed", offline: false, at: 1 });
+    await act(async () => { await view.store.invalidate([["quota"]]); });
+    await waitFor(() => expect(read(view)[1]).toEqual(["Claude", unknown, null]));
+    view.unmount();
+    const refused = makeSrc();
+    failReads(refused, "quota", { kind: "failed", offline: false, at: 1 });
+    const unread = await openApp("#/settings/accounts", { source: refused, wide });
+    await waitFor(() => expect(list(unread).textContent).toBe(`${S.remaining}${W.readFailed()}`));
   });
 
-  test.each([true, false])("it has a page of its own, first in its group, and the advanced page no longer holds it (wide %s)", async (wide) => {
-    const view = await open("#/settings", makeSrc(), wide), group = view.getByTestId("index-accounts").closest("section")!;
+  test.each(["quota", "settingsModels"])("the page stands while %s is still being read", async (slow) => {
+    const source = makeSrc(), read1 = source.read.bind(source), gate = openGate();
+    vi.spyOn(source, "read").mockImplementation((async (route: Parameters<typeof read1>[0], id?: string) => { if (route === slow) await gate.promise; return read1(route, id); }) as typeof source.read);
+    const view = await openApp("#/settings/accounts", { source, wide }), other = slow === "quota" ? "settingsModels" : "quota";
+    await waitFor(() => expect(view.store.status(other)).toBe("ok"));
+    await waitFor(() => (slow === "quota" ? expect(list(view).textContent).toBe(`${S.remaining}${W.loading}`) : expect(read(view).map(([name]) => name)).toEqual(["ChatGPT", "Claude"])));
+    await act(async () => { gate.open(); });
+    await waitFor(() => expect(read(view)).toHaveLength(2));
+  });
+
+  test("it has a page of its own, first in its group, and the advanced page no longer holds it", async () => {
+    const view = await openApp("#/settings", { source: makeSrc(), wide }), group = view.getByTestId("index-accounts").closest("section")!;
     expect([...group.querySelectorAll("a")].map((link) => link.getAttribute("href"))[0]).toBe("#/settings/accounts");
+    await waitFor(() => expect(view.getByTestId("index-accounts").textContent).toBe(`${S.accounts}ChatGPT, Claude`));
     fireEvent.click(within(view.getByTestId("index-accounts")).getByRole("link"));
-    expect((await view.findAllByTestId("service-quota")).map((row) => row.querySelector(".title")?.textContent)).toEqual(["Claude", "ChatGPT"]);
+    await waitFor(() => expect(read(view).map(([name]) => name)).toEqual(["ChatGPT", "Claude"]));
     view.unmount();
     const advanced = await openApp("#/settings/advanced", { source: makeSrc(), wide });
     await advanced.findAllByTestId("runner-access");
-    await waitFor(() => expect(advanced.store.status("settingsModels")).toBe("ok"));
+    await waitFor(() => expect(advanced.store.status("quota")).toBe("ok"));
     expect(advanced.queryByTestId("settings-remaining")).toBeNull();
   });
 });
