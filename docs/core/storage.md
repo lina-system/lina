@@ -351,7 +351,8 @@ The restored server keeps the backup schedule, but writes into the folder of the
 
 A tool server you took off an agent's list after the backup is off it in the restored store, unless you had put it back on
 later. The definitions and keys in `mcp.json` are files of the backup: an entry you deleted since is there again, and an agent
-that still lists the name can use it, so delete it again.
+that still lists the name can use it, so delete it again. A connection you had approved that was not saved yet at the backup is
+not made: ask for it again.
 
 A node you removed after the backup is removed in the restored store. A node whose token you replaced after the backup is
 still listed but not joined, also when it had joined again with the new token, because the backup does not know that token.
@@ -370,7 +371,8 @@ this list of settings to look at again:
   you switched on is off again, and one whose account or vault item you changed is switched off, so that the earlier account
   is not read. LINA Helper on a Mac follows its own settings.
 - **Outside messages and agents.** If you set an accept mode back from `auto`, it stays back, if `withdrawals.json` knows it.
-  One you raised is as low as before.
+  One you raised is as low as before. A message from another agent that was already waiting for its turn at the backup still
+  runs.
 - **Routines and goals.** A routine you switched off or removed is on again, and a goal you stopped goes on.
 - **Notices.** Those you switched off, or a browser you unsubscribed, are back.
 - **World and each agent's self refiner.** One you switched off is on again. With World on, agents can form new World events,
@@ -389,6 +391,9 @@ A passkey you removed stays removed, and one you added after the backup is not i
 is on and none is left, no approval can be given: the restore says so, and `lina-core passkey off` turns the check off.
 
 The restored server is not held: routines and notices that came due since the backup can run again when it starts (#587).
+So can what was waiting for its turn in a chat at the backup, also if it ran or you stopped it since: a message from another
+agent, the report of an ended goal, a question that went ahead on its recommendation, a due dated check, the result of
+background work, and a message of yours that waited for a model limit to reset.
 
 ## `lina-core storage check`
 

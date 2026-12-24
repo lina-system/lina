@@ -580,6 +580,58 @@ async fn due_check_enters_agent_session_once_with_fake_clock() {
     assert!(done_rows[0].entered && done_rows[0].entered_turn_id.is_some());
 }
 
+/// The check of an ended goal opens its turn in the chat. It counts as entered, so only the restart can run it.
+#[tokio::test]
+async fn a_due_check_whose_turn_had_not_begun_runs_after_a_restart() {
+    let (db, s) = store("dated_check_restart").await;
+    let (goal, _, _) = open_goal(&s, "alpha", "Ship onboarding", "Finish flow.", &[]).await;
+    assert!(
+        shared(&s, async |tx| goals::goal_done(tx, goal, None, &[], &[])
+            .await)
+        .await
+    );
+    // The end is told in a turn of its own, queued before the check.
+    assert_eq!(goals::ends(&s, false).await.len(), 1);
+    let check = scoped(&s, "alpha", async |tx| {
+        dated_check_add(
+            tx,
+            NewDatedCheck {
+                goal,
+                decision: None,
+                what: "Activation",
+                direction: CheckDirection::Above,
+                threshold: "40",
+                unit: "%",
+                due_date: day(2027, 1, 15),
+                origin: CheckOrigin::Agent,
+                source_message_id: None,
+                source_expected: None,
+                on_person_ground: false,
+            },
+        )
+        .await
+    })
+    .await;
+    assert_eq!(dated_checks_due(&s, day(2027, 1, 15)).await.len(), 1);
+    assert_eq!(app_turns(&s).await, ["queued", "queued"]);
+
+    let m = keyed(vec![
+        ("app", text("Onboarding is shipped.")),
+        ("app", text("Activation is reviewed.")),
+    ]);
+    let _core = driver(&db, &m);
+    let due = format!("Dated check {check} is due");
+    until("the due check did not run after the restart", async || {
+        asked(&m, "app").iter().any(|r| joined(r).contains(&due))
+    })
+    .await;
+    until("both turns did not complete", async || {
+        app_turns(&s).await == ["complete", "complete"]
+    })
+    .await;
+    assert_eq!(asked(&m, "app").len(), 2);
+}
+
 #[tokio::test]
 async fn dated_check_review_rejects_early_evidence_and_records_outcome_once() {
     let (db, s) = store_agents("dated_check_review", &["alpha", "beta"]).await;

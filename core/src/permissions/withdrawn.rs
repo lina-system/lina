@@ -163,6 +163,14 @@ pub(crate) async fn writes_kept(
     Ok(values(tx.query(WRITES_KEPT, &[&Json(earlier)]).await?))
 }
 
+/// Closes the approved connections that were not saved yet at the backup. The first start would save them, also one the
+/// person removed since, and no list says which.
+pub async fn close_mcp_installs(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let sql = "UPDATE permissions.mcp_installs SET pending = false WHERE pending";
+    tx.execute(sql, &[]).await?;
+    Ok(())
+}
+
 /// Answers how many were still in force.
 pub(crate) async fn revoke_again(
     tx: &Transaction<'_>,

@@ -469,3 +469,14 @@ macro_rules! allowed_mcp_agent {
     () => { "SELECT agent_id FROM world.agents WHERE agent_id=$1 AND deleted_at IS NULL AND $2=ANY(mcp_servers)" };
 }
 pub(crate) use allowed_mcp_agent;
+
+pub(crate) async fn lists_mcp_server(
+    tx: &Transaction<'_>,
+    agent: &str,
+    route: &str,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_opt(allowed_mcp_agent!(), &[&agent, &route])
+        .await?
+        .is_some())
+}
