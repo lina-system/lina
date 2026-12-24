@@ -5134,8 +5134,9 @@ async fn forget_message_scrubs_earlier_search_and_open_results() {
         ("call_span", PASSAGE),
         ("call_search", SUM_GONE),
         ("call_ferry", SUM_KEPT),
-        ("call_sum", SUM_GONE),
-        ("call_sum_kept", SUM_KEPT),
+        // Such a summary opens to the messages it was made from.
+        ("call_sum", GONE),
+        ("call_sum_kept", OTHER),
     ] {
         let result = paired_tool_result(&before, call).to_string();
         assert!(result.contains(quoted), "{call}: {result}");
@@ -5166,9 +5167,9 @@ async fn forget_message_scrubs_earlier_search_and_open_results() {
     assert_eq!(left, Vec::new());
     let search = paired_tool_result(&next, "call_search").to_string();
     assert!(search.contains(KEPT), "{search}");
-    for call in ["call_ferry", "call_sum_kept"] {
+    for (call, kept) in [("call_ferry", SUM_KEPT), ("call_sum_kept", OTHER)] {
         let result = paired_tool_result(&next, call).to_string();
-        assert!(result.contains(SUM_KEPT), "{call}: {result}");
+        assert!(result.contains(kept), "{call}: {result}");
     }
 }
 
