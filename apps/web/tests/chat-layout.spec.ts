@@ -101,7 +101,12 @@ async function openLayout(page: Page, panel: boolean): Promise<void> {
   if (panel) await expect(page.getByTestId("side-head")).toBeVisible();
   await settledAnimations(page);
   const scroller = page.locator((page.viewportSize()?.width ?? 0) < 900 ? ".phone-main" : ".agent-talk-turns");
-  await expect.poll(() => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThanOrEqual(1);
+  // The approval card makes the controls taller before the browser reports that size and the app makes room for it. Until
+  // then the thread can stand at its end with its last lines under the card, so the end counts only with that room made.
+  await expect.poll(() => scroller.evaluate((el) => {
+    const controls = document.querySelector<HTMLElement>(".talk-controls"), room = document.documentElement.style.getPropertyValue("--chat-controls-height");
+    return controls && room === `${controls.offsetHeight}px` ? Math.round(el.scrollHeight - el.scrollTop - el.clientHeight) : Infinity;
+  })).toBeLessThanOrEqual(1);
 }
 
 type JumpWindow = typeof window & { jumpTrace: ReturnType<typeof traceJump> };
@@ -1156,8 +1161,10 @@ test.describe("agent parts (lina#668)", () => {
         await expect(many.locator(".step.is-failed")).toHaveCount(1);
         // Plain lines with grey marks: a failed step says so in words, on its row and on the summary row.
         await expect(many.locator(".step.is-failed")).toHaveText("명령 실행 · restic snapshots --host mail실패 · 1.3초");
-        await expect(many.getByRole("button")).toContainText("실패");
-        expect(await many.locator(".step").evaluateAll((rows) => rows.map((row) => [row.getBoundingClientRect().height, getComputedStyle(row).borderTopWidth, getComputedStyle(row.querySelector(".step-icon")!).color === getComputedStyle(row.querySelector(".steps-time")!).color]))).toEqual([[22, "0px", true], [22, "0px", true], [22, "0px", true]]);
+        await expect(many.locator(":scope > button.steps-row")).toContainText("실패");
+        // The second step has a decision to open: on a phone its row keeps the full touch height.
+        const opens = size.viewport.width < 900 ? 44 : 22;
+        expect(await many.locator(".step").evaluateAll((rows) => rows.map((row) => [row.getBoundingClientRect().height, getComputedStyle(row).borderTopWidth, getComputedStyle(row.querySelector(".step-icon")!).color === getComputedStyle(row.querySelector(".steps-time")!).color]))).toEqual([[22, "0px", true], [opens, "0px", true], [22, "0px", true]]);
         // The code block: its language, numbered lines, and the numbers are not part of the text.
         const code = labelled.getByTestId("code-block");
         await expect(code.locator(".code-lang")).not.toBeEmpty();
