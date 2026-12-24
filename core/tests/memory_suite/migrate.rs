@@ -707,7 +707,7 @@ async fn a_dump_restored_into_a_fresh_cluster_gives_lina_app_rights_on_every_sch
 
 /// ARCHITECTURE.md (core domain rules): event streams, the model usage ledger, install settings, push notifications,
 /// the scheduler and the node registry are the shared core platform, not a domain.
-const PLATFORM_TABLES: [&str; 11] = [
+const PLATFORM_TABLES: [&str; 12] = [
     "events",
     "fires",
     "machine_roster",
