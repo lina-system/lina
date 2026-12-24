@@ -23,7 +23,7 @@ async fn stored(h: &Harness, id: MachineId) -> (String, Value, i64) {
     .await
 }
 
-async fn send(node: &ScriptedRunner, body: &Value) -> StatusCode {
+pub(super) async fn send(node: &ScriptedRunner, body: &Value) -> StatusCode {
     node.client
         .post(format!("{}/poll", node.base))
         .bearer_auth(&node.token)

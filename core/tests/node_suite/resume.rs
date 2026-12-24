@@ -1,5 +1,4 @@
 use super::*;
-use lina_core::goals::requeue;
 use lina_core::nodes::MachineId;
 
 fn command(id: &str, cmd: &str) -> Step {
@@ -180,20 +179,49 @@ async fn a_private_pair_is_restored_on_an_empty_node_and_mismatches_stop_before_
     }
 }
 
-/// Evicts the run while its model request is open, waits until its engine is gone, and lets the same node take it again.
-async fn evict(h: &Harness, db: &Client, node: MachineId, run: RunId, open: Sender<()>) {
-    // Pressure picks only runs with a reservation, which a fixed room never makes. A drain moves the run the same way.
-    let moved = h
-        .shared(async |tx| requeue::newest(tx, node, requeue::Reason::Drain).await)
-        .await;
-    assert_eq!(moved.map(|m| m.run), Some(run.0));
+/// Has the node report heavy pressure while the run's model request is open, waits until the evicted engine is gone, and
+/// lets the same node take the run again.
+async fn evict(
+    h: &Harness,
+    db: &Client,
+    (node, key): (MachineId, &str),
+    run: RunId,
+    open: Sender<()>,
+) {
+    // Pressure moves only a run with a reservation, which a node with a fixed room never gets.
+    let size = json!({"memory_mib": 128, "parallelism": 1.0, "limit_mib": 4096, "disk_mib": 16384});
+    let claim: Uuid = db
+        .query_one(
+            "UPDATE goals.runs SET reservation=$2 WHERE run_id=$1 RETURNING claim",
+            &[&run.0, &size],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let mut poll = crate::live::capacity(0);
+    poll["live"]["pressure"] = json!("drain");
+    poll["claims"] = json!([{"run": run.0, "claim": claim}]);
+    assert_eq!(
+        crate::live::send(&h.scripted(key), &poll).await,
+        StatusCode::OK
+    );
+    let moved = db
+        .query_one(
+            "SELECT state,requeue_reason,requeue_from FROM goals.runs WHERE run_id=$1",
+            &[&run.0],
+        )
+        .await
+        .unwrap();
+    assert_eq!(moved.get::<_, &str>(0), "queued");
+    assert_eq!(moved.get::<_, Option<&str>>(1), Some("pressure"));
+    assert_eq!(moved.get::<_, Option<Uuid>>(2), Some(node.0));
     wait("the evicted engine is still there", async || {
         engine_groups(&h.dir("machine")).is_empty().then_some(())
     })
     .await;
     open.send(()).unwrap();
-    // The test node offers a fixed room, which never takes back a run it lost. Live placement does when no other node
-    // fits, so name another former node.
+    // A node with a fixed room never takes back a run it lost. Live placement does when no other node fits, so name
+    // another former node.
     db.execute(
         "UPDATE goals.runs SET not_before=now(),requeue_from=gen_random_uuid() WHERE run_id=$1",
         &[&run.0],
@@ -275,6 +303,15 @@ async fn ended_after_eviction(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_evicted_code_run_starts_again_on_the_same_node_and_keeps_its_work() {
+    starts_again("evicted_fresh", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_evicted_code_run_starts_again_in_a_container_slot_of_the_same_node() {
+    starts_again("evicted_slot", true).await;
+}
+
+async fn starts_again(name: &str, container: bool) {
     let (broken_off, open) = held(Reply::Stream(vec!["Late.".into()], Some(usage(1, 1))));
     let steps = vec![
         command("one", "echo one-output; printf 1 >> items"),
@@ -283,16 +320,29 @@ async fn an_evicted_code_run_starts_again_on_the_same_node_and_keeps_its_work() 
         command("report", WRITE_REPORT),
         at_once(Reply::Stream(vec!["Done.".into()], Some(usage(180, 3)))),
     ];
-    let (h, _gate) = start("evicted_fresh", steps).await;
+    let (h, _gate) = start(name, steps).await;
     let (task, run) = queue_code(&h, "Finish both. evicted-brief").await;
     let (node, key) = h.join("machine").await;
-    let _node = h.runner("machine", &key, 1, &[]);
+    let slots = h.dir("slots");
+    fs::create_dir(&slots).unwrap();
+    let runtime = crate::container_slot::fake_container_runtime(
+        &slots,
+        &slots.join("state"),
+        &slots.join("log"),
+    );
+    let flags = [
+        "--container-image",
+        "lina-slot:test",
+        "--container-runtime",
+        runtime.to_str().unwrap(),
+    ];
+    let _node = h.runner("machine", &key, 1, if container { &flags } else { &[] });
     let db = owner(&h).await;
     wait("the second request did not come", async || {
         (asks(&h).len() == 2).then_some(())
     })
     .await;
-    evict(&h, &db, node, run, open).await;
+    evict(&h, &db, (node, &key), run, open).await;
 
     let left = ended_after_eviction(&h, &db, task, run, 2).await;
     let requests = asks(&h);
@@ -339,7 +389,7 @@ async fn a_resumed_run_evicted_on_the_same_node_goes_back_to_its_saved_revision(
         (asks(&h).len() == 4).then_some(())
     })
     .await;
-    evict(&h, &db, node, run, open).await;
+    evict(&h, &db, (node, &key), run, open).await;
 
     let left = ended_after_eviction(&h, &db, task, run, 3).await;
     let requests = asks(&h);

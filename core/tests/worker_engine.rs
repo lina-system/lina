@@ -398,3 +398,47 @@ async fn the_engine_resumes_after_a_failed_request_without_repeating_a_completed
     assert_eq!(replay.matches("Save a receipt.").count(), 1);
     assert_eq!(replay.matches("receipt number seven").count(), 1);
 }
+
+#[tokio::test]
+async fn probe_2092_first_start_twice() {
+    let task = Task::new();
+    let program = task.script("read _; sleep 60");
+    let spec = open();
+    let dir = task.0.join(&spec.session);
+    for contained in [true, false] {
+        let _ = fs::remove_dir_all(&dir);
+        let go = |spec: Open| {
+            if contained {
+                Worker::start_contained(
+                    &program,
+                    vec!["lina".into()],
+                    "b".into(),
+                    &task.0,
+                    spec,
+                    Start::First("x"),
+                )
+            } else {
+                Worker::start(&program, &task.0, spec, Start::First("x"))
+            }
+        };
+        drop(go(spec.clone()).unwrap());
+        eprintln!(
+            "PROBE contained={contained} after first: {:?}",
+            fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect::<Vec<_>>()
+        );
+        eprintln!(
+            "PROBE contained={contained} second: {:?}",
+            go(spec.clone()).err()
+        );
+        if contained {
+            fs::remove_file(dir.join("session.jsonl")).unwrap();
+            eprintln!(
+                "PROBE contained={contained} second without session.jsonl: {:?}",
+                go(spec.clone()).err()
+            );
+        }
+    }
+}
