@@ -31,6 +31,8 @@ export function useGoalNavigation() {
   });
   const owner = homeAgent();
   const [solo, setSolo] = useState<string | null>(null), [fold, setFold] = useState(false);
+  // Goals whose name is being changed, with the text typed so far. It outlives the list, which another screen draws anew.
+  const [renaming, setRenaming] = useState<Readonly<Record<string, string | null>>>({});
   // Folding swaps the list for its strip, so the button that did it is redrawn there and takes the focus back.
   const top = useRef(0), refocus = useRef(false);
   // A side panel squeezes the list to its strip in a narrow window. The person can still unfold it until the panel closes.
@@ -48,7 +50,7 @@ export function useGoalNavigation() {
   };
   // In a squeeze the button decides only until the panel closes, so the kept choice stays.
   const setOpen = (open: boolean) => { refocus.current = true; if (squeezed.current) setHeld(open); else save({ open }); };
-  return { prefs, save, open: prefs.open, setOpen, refocus, held, setHeld, squeezed, owner, filter, solo, setSolo, fold, setFold, top };
+  return { prefs, save, open: prefs.open, setOpen, refocus, held, setHeld, squeezed, owner, filter, solo, setSolo, fold, setFold, top, renaming, setRenaming };
 }
 export const GoalNavigation = createContext<ReturnType<typeof useGoalNavigation> | null>(null);
 export const useGoals = () => useContext(GoalNavigation)!;
@@ -64,6 +66,8 @@ export function goalProgress(item: GoalLine["item"]) {
   if ((item.state === "waiting" || item.state === "running") && checked && total && waits.every(({ kind }) => kind === "checks") && total - (done ?? 0) <= checked) return T.checkLeft;
   return [STATE_WORD[readingOf(item).state], total ? `${done ?? 0}/${total}` : null].filter(Boolean).join(SEP);
 }
+
+const rowLink = (list: Element | null | undefined, id: string) => [...(list?.querySelectorAll<HTMLElement>("[data-goal]") ?? [])].find(each => each.dataset.goal === id)?.querySelector("a");
 
 type Held = { readonly id: string; readonly low: boolean };
 const heldAt = (id: string, row: Element): Held => ({ id, low: row.getBoundingClientRect().top > window.innerHeight / 2 });
@@ -119,7 +123,7 @@ function Row({ goal, decision, active, related, menu, preview, openMenu }: { goa
 /** A goal's name field in its row: Enter saves, Escape cancels, and leaving it saves a changed name. `typed` outlives the row, which a fold or a filter takes away. */
 function RenameRow({ goal: { id, title, item }, typed, onText, onClose }: { goal: GoalLine; typed: string | null; onText: (text: string) => void; onClose: (refocus: boolean) => void }) {
   const actions = useActions(), key = `title:${id}`, from = storedTitle(item.title) ?? title, text = typed ?? from;
-  const [holdFocus, setHoldFocus] = useState(true), done = useRef(false);
+  const [holdFocus, setHoldFocus] = useState(typed === null), done = useRef(false);
   const close = (refocus: boolean) => { done.current = true; actions.dismiss(key); onClose(refocus); };
   const save = async (fromEnter: boolean) => {
     if (done.current || actions.busy(key)) return;
@@ -179,12 +183,11 @@ function GoalMenu({ goal, onClose, onRename }: { goal: GoalLine; onClose: () => 
   const menu = useRef<HTMLDivElement>(null), close = useRef(onClose);
   close.current = onClose;
   const list = () => menu.current!.closest(".goal-list")!;
-  const row = () => [...list().querySelectorAll<HTMLElement>("[data-goal]")].find(each => each.dataset.goal === id);
-  const toRow = () => { row()?.querySelector("a")?.focus({ preventScroll: true }); onClose(); };
+  const toRow = () => { rowLink(list(), id)?.focus({ preventScroll: true }); close.current(); };
   useLayoutEffect(() => {
-    const el = menu.current!, body = list().querySelector(".goals-body")!, at = row()?.getBoundingClientRect().top ?? 0;
+    const el = menu.current!, body = list().querySelector(".goals-body")!, at = rowLink(list(), id)?.closest("[data-goal]")?.getBoundingClientRect().top ?? 0;
     el.style.top = `${Math.max(PANEL_INSET_PX, Math.min(at + MENU_DROP_PX, window.innerHeight - el.offsetHeight - PANEL_INSET_PX))}px`;
-    const dismiss = () => close.current();
+    const dismiss = () => { if (el.contains(document.activeElement)) toRow(); else close.current(); };
     window.addEventListener("blur", dismiss);
     window.addEventListener("resize", dismiss);
     body.addEventListener("scroll", dismiss);
@@ -225,7 +228,7 @@ function useBesideRow(id: string) {
   const place = () => {
     const el = panel.current, body = list();
     if (!el || !body) return;
-    const row = [...body.querySelectorAll<HTMLElement>("[data-goal]")].find(each => each.dataset.goal === id)?.getBoundingClientRect();
+    const row = rowLink(body, id)?.closest("[data-goal]")?.getBoundingClientRect();
     const view = body.getBoundingClientRect(), at = row && row.top + row.height / 2;
     el.toggleAttribute("data-loose", at === undefined || at < view.top || at > view.bottom);
     if (at === undefined) return;
@@ -234,6 +237,8 @@ function useBesideRow(id: string) {
     el.style.top = `${top}px`;
     el.style.setProperty("--tail", `${Math.min(at - top, el.offsetHeight - PANEL_FOOT_PX)}px`);
   };
+  // New goals can change the order of rows of one height.
+  useLayoutEffect(place);
   // A fold or a longer row above moves the row without a scroll.
   useResize(() => [panel.current, list(), ...(list()?.querySelectorAll(".goal-group") ?? [])], place, [id]);
   useLayoutEffect(() => {
@@ -245,12 +250,12 @@ function useBesideRow(id: string) {
 }
 
 /** Related work on a wide window: the goal's progress, its open questions, its plan and the goals it is linked with. */
-function RelatedPopover({ goal, temporary, covered }: { goal: GoalLine; temporary: boolean; covered: boolean }) {
-  const { model, store, now } = useApp(), { setSolo } = useGoals(), { id, title, item } = goal;
+function RelatedPopover({ goal, temporary, covered, onClose }: { goal: GoalLine; temporary: boolean; covered: boolean; onClose: () => void }) {
+  const { model, store, now } = useApp(), { id, title, item } = goal;
   const { records, steps, unread } = useGoalSteps(item), panel = useBesideRow(id);
   const questions = openTodos(records).filter(todo => todo.goal_id === id);
   const linked = linkedGoals(item).flatMap(([other, word]) => { const found = model.items.get(other); return found ? [{ found, word }] : []; });
-  return <section ref={panel} class="goal-related" data-testid={covered ? undefined : "goal-solo"} data-preview={temporary || undefined} aria-hidden={covered || undefined}>
+  return <section ref={panel} class="goal-related" aria-label={[title, T.related].join(SEP)} data-testid={covered ? undefined : "goal-solo"} data-preview={temporary || undefined} aria-hidden={covered || undefined}>
     <div class="related-body">
       <b class="related-title"><span>{title}</span><span>{SEP}{T.related}</span></b>
       <a class="related-row related-progress" href={href({ name: "goal", id })} onClick={linkClick}><ChartIcon /><span>{T.results}</span><ChevronIcon /></a>
@@ -275,7 +280,7 @@ function RelatedPopover({ goal, temporary, covered }: { goal: GoalLine; temporar
         {linked.map(({ found, word }) => <a key={found.id} class="related-row" href={href({ name: "goal", id: found.id })} onClick={linkClick}><AgentMark id={found.agent} /><span>{found.title}</span><small>{word}</small></a>)}
       </section>}
     </div>
-    {!temporary && <button type="button" aria-label={T.unsolo} title={T.unsolo} onClick={() => setSolo(null)}><CloseIcon /></button>}
+    {!temporary && <button type="button" aria-label={T.unsolo} title={T.unsolo} onClick={onClose}><CloseIcon /></button>}
   </section>;
 }
 
@@ -284,12 +289,12 @@ export function GoalList({ route }: { route: Route }) {
   const side = useSideNav();
   // A held row temporarily overrides the solo button without changing its saved selection.
   const [preview, setPreview] = useState<Held | null>(null);
-  const [menu, setMenu] = useState<string | null>(null), [renaming, setRenaming] = useState<Readonly<Record<string, string | null>>>({}), renamed = useRef<string | null>(null);
+  const { renaming, setRenaming } = nav, [menu, setMenu] = useState<string | null>(null), renamed = useRef<string | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   // One name field per goal: a slow or refused save of one leaves the others alone. A field gives its row back, and the focus with it unless that has moved on.
   useLayoutEffect(() => {
     if (!renamed.current) return;
-    if (document.activeElement === document.body) [...scroll.current!.querySelectorAll<HTMLElement>("[data-goal]")].find(each => each.dataset.goal === renamed.current)?.querySelector("a")?.focus({ preventScroll: true });
+    if (document.activeElement === document.body) rowLink(scroll.current, renamed.current)?.focus({ preventScroll: true });
     renamed.current = null;
   }, [renaming]);
   useLayoutEffect(() => { if (wide && scroll.current) scroll.current.scrollTop = nav.top.current; }, [wide, owner]);
@@ -308,19 +313,24 @@ export function GoalList({ route }: { route: Route }) {
     const conversation = selected.item.conversation_id;
     store.ensure([...(wide ? [] : [["reports", selected.id] as const]), ...(conversation ? [["items", conversationItems(conversation)] as const] : [])]);
   }, [selected?.id, selected?.item.conversation_id, store, wide]);
+  // The panel takes its focused link or button along, so the row gets the focus.
+  const closeRelated = () => {
+    if (solo && document.activeElement?.closest(".goal-related, .goal-solo")) rowLink(scroll.current, solo)?.focus({ preventScroll: true });
+    nav.setSolo(null);
+  };
   useLayoutEffect(() => {
     if (!solo && !preview) return;
     const release = () => setPreview(null);
-    const close = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) { if (preview) release(); else nav.setSolo(null); } };
+    const close = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) { if (preview) release(); else closeRelated(); } };
     window.addEventListener("keydown", close);
     window.addEventListener("blur", release);
     return () => { window.removeEventListener("keydown", close); window.removeEventListener("blur", release); };
   }, [solo, preview]);
   const panel = (goal: GoalLine, temporary: boolean) => {
     const covered = !temporary && !!held, key = temporary ? "preview" : "solo";
-    if (wide) return <RelatedPopover key={key} goal={goal} temporary={temporary} covered={covered} />;
+    if (wide) return <RelatedPopover key={key} goal={goal} temporary={temporary} covered={covered} onClose={closeRelated} />;
     return <section key={key} class="goal-solo" data-testid={covered ? undefined : "goal-solo"} data-preview={temporary || undefined} data-top={(temporary && preview?.low) || undefined} aria-hidden={covered || undefined}>
-      {!temporary && <button type="button" aria-label={T.unsolo} title={T.unsolo} onClick={() => nav.setSolo(null)}><CloseIcon /></button>}<b>{goal.title}</b>
+      {!temporary && <button type="button" aria-label={T.unsolo} title={T.unsolo} onClick={closeRelated}><CloseIcon /></button>}<b>{goal.title}</b>
       <a href={href({ name: "goal", id: goal.id })} onClick={linkClick}>{T.results}</a>
       {[...related(goal)].map(link => link !== goal.id && model.items.has(link) && <a key={link} href={href({ name: "goal", id: link })} onClick={linkClick}>{model.items.get(link)?.title}</a>)}
       <GoalPlan item={goal.item} />

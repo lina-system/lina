@@ -333,4 +333,17 @@ for (const width of [320, 390]) test(width + ": every phone tab and the round bu
     expect(over, scale + "x").toBeLessThanOrEqual(0);
     expect(lines, scale + "x").toBe(1);
   }
+  // Doubled text and its icon stay inside the tab, also in the bar a scrolled page shrinks.
+  for (const shrunk of [false, true]) {
+    await page.getByTestId("sidebar").evaluate((nav, on) => nav.toggleAttribute("data-shrunk", on), shrunk);
+    await settledAnimations(page);
+    const outside = await page.getByTestId("tab-bar").locator("button").evaluateAll(tabs => tabs.map(tab => {
+      const box = tab.getBoundingClientRect(), label = tab.querySelector(":scope > span:last-of-type")!.getBoundingClientRect(), icon = tab.firstElementChild!.getBoundingClientRect();
+      return Math.max(box.top - icon.top, label.bottom - box.bottom);
+    }));
+    expect(Math.max(...outside), shrunk ? "shrunk" : "at rest").toBeLessThanOrEqual(0.5);
+  }
+  await page.emulateMedia({ forcedColors: "active" });
+  await expect(page.getByTestId("nav-home")).toHaveCSS("outline-style", "solid");
+  await expect(page.getByTestId("nav-desk")).toHaveCSS("outline-style", "none");
 });

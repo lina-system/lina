@@ -760,6 +760,32 @@ test("a refused rename keeps its field, the typed name and the reason in the row
   await list(page).locator(".goal-everyone").click();
   await expect(name).toHaveValue("접어 둔 이름");
   await expect(error).toHaveText("이 기기에서는 바꿀 수 없음");
+  // A goal opened from the list draws the list anew. The field stays, and leaves the cursor to the goal's chat.
+  await goal(page, "G2").click();
+  await expect(page).toHaveURL(/#\/threads\/ag-2\/G2$/);
+  await expect(name).toHaveValue("접어 둔 이름");
+  await expect(error).toHaveText("이 기기에서는 바꿀 수 없음");
+  await expect(name).not.toBeFocused();
+});
+
+test("the row takes the focus when the window leaves its open menu or its related work closes from inside", async ({ page }) => {
+  test.skip(phoneViewport(page), "wide layout only");
+  await page.goto(`${APP}#/talk/ag-1`);
+  await chatReady(page);
+  const row = goal(page, "G1"), menu = page.getByTestId("goal-menu"), panel = list(page).getByRole("region", { name: "릴리스 노트 정리 · 관련 작업" });
+  await openMenu(page, "G1");
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(menu).toHaveCount(0);
+  await expect(row).toBeFocused();
+  for (const close of ["button", "Escape"]) {
+    await openMenu(page, "G1");
+    await page.keyboard.press("Enter");
+    await expect(panel).toBeVisible();
+    if (close === "button") { await panel.getByRole("button").focus(); await page.keyboard.press("Enter"); }
+    else { await panel.getByRole("link").first().focus(); await page.keyboard.press("Escape"); }
+    await expect(panel).toHaveCount(0);
+    await expect(row).toBeFocused();
+  }
 });
 
 test("quoting a goal from its row drops a saved page attached to the draft", async ({ page }) => {

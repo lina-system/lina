@@ -12,7 +12,7 @@ Below 600 px the floating bar stays put while scrolling. It hides in conversatio
 
 ## Sub-features
 
-Home filters and Feed views replace the current address. Each tab has its own six-level path. In-screen links push, selecting a sibling replaces, and revisiting a screen rewinds. Re-tapping a tab shows its first screen. Back from another tab’s first screen goes Home. Reload restores the path in this session.
+Home filters and Feed views replace the current address. Each tab has its own six-level path, except that Home and the phone's to-dos share one: pressing one of the two opens it at its first screen. In-screen links push, selecting a sibling replaces, and revisiting a screen rewinds. Re-tapping a tab shows its first screen. Back from another tab’s first screen goes Home. Reload restores the path in this session.
 
 ## How to get to it (user POV)
 
