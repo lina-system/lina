@@ -493,6 +493,31 @@ final class ScreenActionTests: XCTestCase {
         XCTAssertEqual(Browser.isPrivate(bundleID: "com.google.Chrome", title: read, address: nil, opensWebLinks: true), true)
     }
 
+    func testAnExcludedAppInFrontIsNeitherReadNorNamed() throws {
+        let f = ScreenFixture()
+        _ = try f.next()
+        f.windowID = 8; f.frontError = HelperError(.notAllowed, "excluded")
+        let facts = try f.next()
+        XCTAssertEqual(facts["settle"], .string("window"))
+        XCTAssertEqual(facts["app"], .null)
+        XCTAssertEqual(facts["window"], .null)
+        XCTAssertEqual(facts["locked"], .bool(false))
+        XCTAssertEqual(try f.next()["settle"], .null, "the settle counts as reported")
+        assertHelperError(.notAllowed) { _ = try f.outline() }
+        assertHelperError(.notAllowed) { _ = try f.text() }
+        XCTAssertEqual(f.pictures, [])
+    }
+
+    func testTheAppInFrontIsCheckedBeforeItsWindowIsRead() async {
+        for bundleID in ["com.1password.1password", nil] as [String?] {
+            let apps = AppLookup(bundleID: { _ in bundleID }, windowOwner: { _ in nil }, frontmost: { 601 })
+            let system = ScreenDependencies.system(apps: apps, probe: { [:] })
+            // Off the main thread, as in the helper: the lookup waits for the main queue.
+            let result = await Task.detached { Result { _ = try system.front(testContext()) } }.value
+            assertHelperError(.notAllowed) { try result.get() }
+        }
+    }
+
     func testScreenActionsNeedAnExplicitGrant() {
         let names = ["screen.next", "screen.outline", "screen.values", "screen.text"]
         let granted = parsePolicy(#"{"actions":{"screen.next":{},"screen.outline":{},"screen.values":{},"screen.text":{}}}"#)

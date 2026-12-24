@@ -61,6 +61,10 @@ extension ScreenDependencies {
             },
             front: { context in
                 let app = try SystemAccessibilityElement.running("frontmost", apps: apps, context: context)
+                // Before the title is read. One code for both, so that `screen.next` can tell them from an app that went away.
+                guard let id = app.bundleID, !ExcludedApps.contains(id) else {
+                    throw HelperError(.notAllowed, "the app in front is excluded from screen control or cannot be identified")
+                }
                 return (app, try window(of: app, context: context))
             },
             recognize: { id, context in
