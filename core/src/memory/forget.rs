@@ -413,8 +413,9 @@ async fn run_tx(
         &[],
     )
     .await?;
-    // An appraisal locks the messages it read, then the agent's bond. The first forgotten message locks that bond too,
-    // so several messages of one order are all locked before one is changed (lina#179).
+    // A line or page target locks its page. The promotion holds its messages when it asks for a page, so take every
+    // message first. An appraisal locks the messages it read and then the agent's bond, which the first forgotten message
+    // locks too (lina#179).
     let messages: Vec<&str> = refs
         .iter()
         .filter_map(|target| match target {
@@ -422,9 +423,7 @@ async fn run_tx(
             _ => None,
         })
         .collect();
-    if messages.len() > 1 {
-        records::lock_for_forget(tx, &messages).await?;
-    }
+    records::lock_to_forget(tx, &messages).await?;
 
     // Record each explicit child before deleting a parent can cascade through it.
     let mut plan: Vec<_> = refs.iter().enumerate().collect();

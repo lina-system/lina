@@ -28,6 +28,7 @@ use crate::talk::frames::Frame;
 use crate::talk::queued_edit::{self, DispatchState};
 use crate::talk::steer::{Candidate, Stops};
 use crate::talk::{self, Admission, Opener, Said, Turn};
+use crate::upkeep::backfill;
 
 /// Room for the `input::MAX_CHARS` characters of the text, names and targets of a message with every character escaped
 /// as a surrogate pair, 12 bytes each; the route adds `input::MAX_BYTES` for the images and files.
@@ -182,25 +183,36 @@ async fn run_check(app: Arc<App>, check: scheduler::Check) {
     }
 }
 
+/// Stores what the collector wrote, then brings earlier messages of connected accounts into their rooms.
 fn keep(app: &Arc<App>) {
-    let Some(spool) = app.spool.clone() else {
-        return;
-    };
     let app = Arc::clone(app);
     tokio::spawn(async move {
-        let ended = match std::env::current_exe() {
-            Ok(core) => Command::new(core).arg("keep").arg(&spool).output().await,
-            Err(error) => Err(error),
-        };
-        match ended {
-            Ok(output) => {
-                eprint!("{}", String::from_utf8_lossy(&output.stdout));
-                eprint!("{}", String::from_utf8_lossy(&output.stderr));
-                if !output.status.success() {
-                    eprintln!("lina-core: the keep job ended with {}", output.status);
+        if let Some(spool) = &app.spool {
+            let ended = match std::env::current_exe() {
+                Ok(core) => Command::new(core).arg("keep").arg(spool).output().await,
+                Err(error) => Err(error),
+            };
+            match ended {
+                Ok(output) => {
+                    eprint!("{}", String::from_utf8_lossy(&output.stdout));
+                    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+                    if !output.status.success() {
+                        eprintln!("lina-core: the keep job ended with {}", output.status);
+                    }
                 }
+                Err(error) => eprintln!("lina-core: the keep job did not start: {error}"),
             }
-            Err(error) => eprintln!("lina-core: the keep job did not start: {error}"),
+        }
+        // An import can outlast the time to the next job, which then leaves it alone.
+        if let Ok(_one) = app.importing.try_lock() {
+            match backfill::import(&app.owner_store).await {
+                Ok(done) if done.wrote > 0 || done.refused > 0 => eprintln!("lina-core: {done}"),
+                Ok(_) => (),
+                Err(error) => eprintln!(
+                    "lina-core: the import of earlier messages failed: {}",
+                    error.cause()
+                ),
+            }
         }
         app.services.refine.notify_one();
     });
@@ -303,6 +315,7 @@ pub(super) async fn goals(app: Arc<App>) {
             .await;
         }
         let driving = app.driving.lock().await;
+        crate::upkeep::channel_notices(store, SystemTime::now().into()).await;
         let (turns, says) = drive::pass(&app.services, &mut cursor, last).await;
         if !turns.is_empty() {
             let mut waiting = app.waiting.lock().await;

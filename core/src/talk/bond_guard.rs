@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Pre-send `bond_reply` guard wiring `world::bonds` into the #1953 delivery boundary (lina#179).
 //!
 //! Because `Point::BondReply` carries a fixed default of `"ok"`, this guard requires

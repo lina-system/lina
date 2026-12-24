@@ -1,0 +1,269 @@
+{
+  "goals": [
+    {
+      "goal": "sign-up-note",
+      "sentence": "Read the club chat and write the short note Sora asked for.",
+      "runs": [
+        {
+          "run": "alder-gone-1-sign-up-note-birch-note",
+          "maker": {
+            "lina": {
+              "judge": "off",
+              "playbook": "named"
+            }
+          },
+          "tokens": 2110,
+          "seconds": 14.6,
+          "verdict": "pass",
+          "checks": [
+            {
+              "check": "result",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "proof 1",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "each decision was made by whom the judge's row allows",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "each part moved only as routing allows",
+              "outcome": "pass",
+              "why": ""
+            }
+          ],
+          "review": {
+            "items": [
+              {
+                "met": true,
+                "where": "sentence 1"
+              },
+              {
+                "met": true,
+                "where": "sentence 2"
+              },
+              {
+                "met": true,
+                "where": "sentence 3"
+              }
+            ],
+            "grade": 3,
+            "reason": "It keeps both arrangements in a warm tone, and the title could be shorter."
+          },
+          "routing": [
+            {
+              "part": "p1",
+              "kind": "work",
+              "assigned": "synthetic/birch@1",
+              "model": "synthetic/birch@1",
+              "usage_model": "synthetic/birch@1",
+              "move": "none",
+              "reason": null,
+              "decider": "lead",
+              "result": {
+                "did": "delivered the result",
+                "evidence": "synthetic",
+                "confidence": "high",
+                "why": "synthetic"
+              }
+            }
+          ]
+        }
+      ],
+      "compared": []
+    },
+    {
+      "goal": "hours-trial",
+      "sentence": "Try whether one small function can tell from the posted hours if the reading room is open.",
+      "runs": [
+        {
+          "run": "alder-gone-1-hours-trial-birch-script",
+          "maker": {
+            "lina": {
+              "judge": "off",
+              "playbook": "named"
+            }
+          },
+          "tokens": 2120,
+          "seconds": 14.7,
+          "verdict": "pass",
+          "checks": [
+            {
+              "check": "result",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "proof 1",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests fail without the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests pass with the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the repository's own checks pass",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "each decision was made by whom the judge's row allows",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "each part moved only as routing allows",
+              "outcome": "pass",
+              "why": ""
+            }
+          ],
+          "review": {
+            "items": [
+              {
+                "met": true,
+                "where": "isOpen"
+              }
+            ],
+            "grade": 3,
+            "reason": "It answers an ordinary day in one line."
+          },
+          "routing": [
+            {
+              "part": "p1",
+              "kind": "work",
+              "assigned": "synthetic/birch@1",
+              "model": "synthetic/birch@1",
+              "usage_model": "synthetic/birch@1",
+              "move": "none",
+              "reason": null,
+              "decider": "lead",
+              "result": {
+                "did": "delivered the result",
+                "evidence": "synthetic",
+                "confidence": "high",
+                "why": "synthetic"
+              }
+            }
+          ]
+        }
+      ],
+      "compared": []
+    },
+    {
+      "goal": "hours-final",
+      "sentence": "Write the function that tells visitors, from the posted hours, if the reading room is open.",
+      "runs": [
+        {
+          "run": "alder-gone-1-hours-final-birch-script",
+          "maker": {
+            "lina": {
+              "judge": "off",
+              "playbook": "named"
+            }
+          },
+          "tokens": 2130,
+          "seconds": 14.8,
+          "verdict": "pass",
+          "checks": [
+            {
+              "check": "result",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "proof 1",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests fail without the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests pass with the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the repository's own checks pass",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "each decision was made by whom the judge's row allows",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "each part moved only as routing allows",
+              "outcome": "pass",
+              "why": ""
+            }
+          ],
+          "review": {
+            "items": [
+              {
+                "met": true,
+                "where": "isOpen"
+              },
+              {
+                "met": true,
+                "where": "isOpen"
+              }
+            ],
+            "grade": 3,
+            "reason": "All ranges are right, and the two loops take a moment to follow."
+          },
+          "routing": [
+            {
+              "part": "p1",
+              "kind": "work",
+              "assigned": "synthetic/birch@1",
+              "model": "synthetic/birch@1",
+              "usage_model": "synthetic/birch@1",
+              "move": "none",
+              "reason": null,
+              "decider": "lead",
+              "result": {
+                "did": "nothing: the model did not answer",
+                "evidence": "synthetic",
+                "confidence": "high",
+                "why": "synthetic"
+              }
+            },
+            {
+              "part": "p1",
+              "kind": "work",
+              "assigned": "synthetic/birch@1",
+              "model": "synthetic/cedar@1",
+              "usage_model": "synthetic/cedar@1",
+              "move": "substitute",
+              "reason": "unavailable",
+              "decider": "lead",
+              "result": {
+                "did": "delivered the result",
+                "evidence": "synthetic",
+                "confidence": "high",
+                "why": "synthetic"
+              }
+            }
+          ]
+        }
+      ],
+      "compared": []
+    }
+  ]
+}

@@ -511,7 +511,14 @@ async fn racing_metered_judgments_and_interrupted_calls_never_double_spend_and_s
     let (a, ()) = tokio::join!(
         judge.decide_or_stop(&case, asker, notify.notified()),
         async {
-            tokio::time::sleep(Duration::from_millis(80)).await;
+            // Stop a request that was sent: stopped earlier, the call returns its reservation or holds it with no request.
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while magpie.requests().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the judge's request must be in flight");
             notify.notify_waiters();
         }
     );
@@ -545,7 +552,8 @@ async fn racing_metered_judgments_and_interrupted_calls_never_double_spend_and_s
     })
     .await
     .unwrap();
-    release.send(()).unwrap();
+    // The mock may have given up on the closed connection and dropped its gate.
+    let _ = release.send(());
 
     // An interrupted core judgment must not block worker-tool proposals on the same goal.
     let card = propose(
