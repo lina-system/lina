@@ -310,7 +310,8 @@ async fn the_assigned_and_prepared_migration_keeps_an_open_to_do_and_reads_it_as
     batch! { c, &format!("INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
         INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, shown_at)
         VALUES ('{OPEN_TODO}', 'alpha', 'Review the draft', 'It waits on it.', 'agent', now())") };
-    let row = "SELECT to_jsonb(w) - 'assigned_agent' - 'prepared' FROM goals.todos w";
+    let row = "SELECT to_jsonb(w) - 'assigned_agent' - 'prepared' - 'external_ref' - 'external_state' - 'external_revision'
+        - 'milestone' - 'labels' - 'import_key' - 'import_due' FROM goals.todos w";
     let before: Value = q1! { c, row };
     old.migrate("lina");
     let after: Value = q1! { c, row };
@@ -341,6 +342,30 @@ async fn the_assigned_and_prepared_migration_keeps_an_open_to_do_and_reads_it_as
     })
     .await;
     eq! { item_read(&migrated, OPEN_TODO).await, item_read(&fresh, todo.unwrap().0).await };
+}
+
+#[tokio::test]
+async fn the_external_items_migration_keeps_to_dos_and_numbers_tasks_by_their_first_pull_request() {
+    let (store, c) = store_below(&number_of("_goal_external_items.sql")).await;
+    batch! { c, &format!("INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO goals.todos (todo_id, keeper, what, once_key, opened_by, shown_at) VALUES ('{OPEN_TODO}', 'alpha', 'Review the draft', 'stuck:a', 'agent', now());
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'goal', 'You drive one goal.');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES ('00000000-0000-0000-0000-0000000000a1', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'Yard', 'd');
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief)
+            SELECT ('00000000-0000-0000-0000-000000000b0' || n)::uuid, '00000000-0000-0000-0000-0000000000a1', n, 'Task ' || n, 'w', 'other', 'b' FROM generate_series(1, 4) n;
+        INSERT INTO goals.pull_requests (pull_request_id, task_id, repo, branch, base, head, opened_at)
+            SELECT gen_random_uuid(), ('00000000-0000-0000-0000-000000000b0' || n)::uuid, repo, branch, 'main', 'h', at::timestamptz
+            FROM (VALUES (1, 'album', 'late', '2026-01-03'), (2, 'album', 'early', '2026-01-01'), (1, 'album', 'later', '2026-01-04'),
+                         (3, 'site', 'only', '2026-01-02')) AS p (n, repo, branch, at)") };
+    let row = "SELECT to_jsonb(w) FROM goals.todos w";
+    let before: Value = q1! { c, row };
+    store.migrate("lina");
+    let after: Value = q1! { c, row };
+    for (field, value) in before.as_object().unwrap() {
+        eq! { &after[field], value, "{field}" };
+    }
+    let numbers: Vec<(String, i32, i32)> = rows! { c, "SELECT i.repo, i.number, t.n FROM goals.forge_issues i JOIN goals.tasks t USING (task_id) ORDER BY 1, 2" => |r| (r.get(0), r.get(1), r.get(2)) };
+    eq! { numbers, [("album".to_owned(), 1, 2), ("album".to_owned(), 2, 1), ("site".to_owned(), 1, 3)] };
 }
 
 #[tokio::test]
