@@ -187,8 +187,9 @@ struct Sulking;
 struct PutOff(Store);
 
 impl Boundary for PutOff {
+    /// Only while World is on, as `bond_reply` does: the run with World off is what the others are compared with.
     fn needs_check<'a>(&'a self, _turn: &'a TurnContext) -> NeedsCheck<'a> {
-        Box::pin(async { true })
+        Box::pin(async { self.0.shared(friendships::is_enabled).await.unwrap() })
     }
 
     fn check<'a>(
@@ -196,14 +197,7 @@ impl Boundary for PutOff {
         _turn: &'a TurnContext,
         _draft: &'a DraftReply,
     ) -> Pin<Box<dyn Future<Output = CheckOutcome> + Send + 'a>> {
-        async {
-            if self.0.shared(friendships::is_enabled).await.unwrap() {
-                CheckOutcome::SafePath(SafePath::Replace("Not now.".to_owned()))
-            } else {
-                CheckOutcome::Pass
-            }
-        }
-        .boxed()
+        async { CheckOutcome::SafePath(SafePath::Replace("Not now.".to_owned())) }.boxed()
     }
 }
 

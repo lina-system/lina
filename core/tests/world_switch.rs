@@ -411,7 +411,7 @@ async fn work_behind_unchecked_words_stands_and_is_done_once_and_the_words_reach
                 "stopped" => {
                     let _here = meeting.arrived().await;
                     stop.send(()).unwrap();
-                    return std::future::pending().await;
+                    std::future::pending().await
                 }
                 _ => {}
             }
