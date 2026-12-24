@@ -15,8 +15,10 @@ export type StoredTalks = Readonly<Partial<Record<TalkAddress, StoredTalk>>>;
 export interface StoredCopy {
   load(): StoredSnapshot | null; save(snapshot: StoredSnapshot): void;
   loadTalks(): StoredTalks; saveTalks(talks: StoredTalks): void;
-  /** Drops the lists and the conversations. */
+  /** Drops the lists and the conversations, and changes the mark. */
   clear(): void;
+  /** Shared by the tabs of this browser: an answer asked for under another mark is not kept. */
+  mark(): string | null;
 }
 export const STORED_FORMAT = 1;
 export const STORED_MAX_CHARS = 2_000_000, STORED_TALKS_MAX_CHARS = 1_000_000, STORED_TALK_MESSAGES = 200;
@@ -42,9 +44,8 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
   const key = storedKey(options.origin ?? window.location.origin, workOnly), app = options.app ?? APP_BUILD;
   const talksKey = storedTalksKey(options.origin ?? window.location.origin, workOnly);
   const clearTalks = () => { writeStorage(talksKey, null, store()); };
-  const clear = () => { writeStorage(key, null, store()); clearTalks(); };
-  // Another tab may have forgotten this device since the read began.
-  const signedIn = () => source.token() !== null;
+  const markKey = `${key}:mark`;
+  const clear = () => { writeStorage(key, null, store()); clearTalks(); writeStorage(markKey, `${Date.now()}:${Math.random()}`, store()); };
   return {
     load() {
       let kept: Partial<Kept> | null;
@@ -55,7 +56,6 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
       return { cursor: kept.cursor, owner: typeof kept.owner === "string" ? kept.owner : null, routes: kept.routes };
     },
     save(snapshot) {
-      if (!signedIn()) return clear();
       const text = JSON.stringify({ format: STORED_FORMAT, app, mode, ...snapshot } satisfies Kept);
       if (text.length <= STORED_MAX_CHARS) {
         if (writeStorage(key, text, store())) return;
@@ -75,7 +75,6 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
       return {};
     },
     saveTalks(talks) {
-      if (!signedIn()) return clear();
       const fits: [string, StoredTalk][] = [];
       let room = STORED_TALKS_MAX_CHARS;
       for (const [address, talk] of Object.entries(talks).sort((a, b) => b[1]!.at - a[1]!.at)) {
@@ -86,5 +85,6 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
       if (!fits.length || !writeStorage(talksKey, JSON.stringify({ format: STORED_FORMAT, app, talks: Object.fromEntries(fits) } satisfies KeptTalks), store())) clearTalks();
     },
     clear,
+    mark: () => readStorage(markKey, store()),
   };
 }

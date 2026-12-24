@@ -50,9 +50,11 @@ export class Store {
   private refusedAt = 0;
   /** Counts the news that kept conversations may be out of date, for all of them and for one agent's. A read that began before the news keeps nothing. */
   private talkNews = 0; private allTalksNews = 0; private readonly agentTalksNews = new Map<string, number>();
-  /** Conversations to read again, those being read, and those kept since the last news about them. */
-  private readonly talksDue = new Set<TalkAddress>(); private readonly talksReading = new Map<TalkAddress, number>(); private readonly talksKept = new Set<TalkAddress>();
+  /** Conversations to read again, with the news that asks for it, those being read, with the news their newest read has seen, and those kept since the last news. */
+  private readonly talksDue = new Map<TalkAddress, number>(); private readonly talksReading = new Map<TalkAddress, number>(); private readonly talksKept = new Set<TalkAddress>();
   private readingTalks = false;
+  /** The storage's mark when the lists were last asked for with success. Another tab's sign-out changes the mark. */
+  private listsMark: string | null = null;
   private readonly talks = new Map<string, number>();
   private readonly runListeners = new Set<(ids?: ReadonlySet<string>) => void>();
   private readonly viewListeners = new Set<(urgent: boolean) => void>();
@@ -64,6 +66,7 @@ export class Store {
   constructor(readonly source: Source, options: StoreOptions = {}) {
     this.afterPaint = options.afterPaint ?? (() => Promise.resolve());
     this.stored = options.stored ?? null;
+    this.listsMark = this.stored?.mark() ?? null;
     const kept = this.stored?.load() ?? null;
     this.restored = kept?.cursor ?? null;
     if (kept) this.restore(kept);
@@ -81,7 +84,7 @@ export class Store {
   }
 
   private keep(): void {
-    if (!this.stored || this.refused || this.denied || this.cursor === null) return;
+    if (!this.stored || this.refused || this.denied || this.cursor === null || this.listsMark !== this.stored.mark()) return;
     if (this.keptAt?.cursor === this.cursor && this.keptAt.version === this.version) return;
     for (const entry of this.entries.values()) if (entry.status === "failed" && entry.data !== undefined) return;
     for (const [name, id] of this.lists()) if (this.entries.get(this.key(name, id))?.data === undefined) return;
@@ -103,31 +106,31 @@ export class Store {
   talkCopy = (address: TalkAddress): StoredTalk | undefined => this.stored?.loadTalks()[address];
 
   async readTalk(address: TalkAddress): Promise<ReadResult<AgentTalkHistory>> {
-    const begun = this.talkNews, id = address.slice(address.indexOf(":") + 1);
-    this.talksReading.set(address, (this.talksReading.get(address) ?? 0) + 1);
+    const begun = this.talkNews, mark = this.stored?.mark(), id = address.slice(address.indexOf(":") + 1);
+    this.talksReading.set(address, begun);
     const result = await (address.startsWith("goal:") ? this.source.itemTalkHistory(id) : this.source.agentTalkHistory(id));
-    const others = this.talksReading.get(address)! - 1;
-    if (others) this.talksReading.set(address, others); else this.talksReading.delete(address);
+    if (this.talksReading.get(address) === begun) this.talksReading.delete(address);
     if (result.kind === "failed" && result.denied) this.forget();
     // Without an answer a conversation that is due stays due until the core is reached again.
-    else if (this.stored && !(result.kind === "failed" && result.offline)) this.keepTalk(address, result, begun);
+    else if (this.stored && !(result.kind === "failed" && result.offline)) this.keepTalk(this.stored, address, result, begun, mark === this.stored.mark());
     return result;
   }
 
-  private keepTalk(address: TalkAddress, result: ReadResult<AgentTalkHistory>, begun: number): void {
+  private keepTalk(stored: StoredCopy, address: TalkAddress, result: ReadResult<AgentTalkHistory>, begun: number, signedIn: boolean): void {
     const agent = result.kind === "data" ? result.data.agent : "", news = Math.max(this.allTalksNews, this.agentTalksNews.get(agent) ?? 0);
-    if (news > begun) {
-      if (this.refused || this.talksKept.has(address)) return;
-      this.talksDue.delete(address);
-      return this.talksAgain([address]);
+    // A copy can also have been dropped for room.
+    const kept = this.talksKept.has(address) && this.talkCopy(address) !== undefined;
+    if (news > begun || !signedIn) {
+      if (!this.refused && !kept) this.talksAgain([address]);
+      return;
     }
     this.talksDue.delete(address);
     // A running reply is read many times a second, and its end is news.
-    if (result.kind === "data" && this.talksKept.has(address) && result.data.messages.some((m) => m.state === "running")) return;
-    const { [address]: _before, ...talks } = this.stored!.loadTalks();
+    if (result.kind === "data" && kept && result.data.messages.some((m) => m.state === "running")) return;
+    const { [address]: _before, ...talks } = stored.loadTalks();
     const keeps = result.kind === "data" && result.data.messages.length > 0;
     if (keeps) this.talksKept.add(address); else this.talksKept.delete(address);
-    this.stored!.saveTalks(keeps ? { ...talks, [address]: storedTalk(result.data, result.at) } : talks);
+    stored.saveTalks(keeps ? { ...talks, [address]: storedTalk(result.data, result.at) } : talks);
   }
 
   /**
@@ -146,18 +149,19 @@ export class Store {
   }
 
   private talksAgain(addresses: readonly TalkAddress[]): void {
-    for (const address of addresses) this.talksDue.add(address);
+    for (const address of addresses) this.talksDue.set(address, this.talkNews);
     if (this.talksDue.size && !this.readingTalks) void this.readTalksAgain();
   }
 
   private async readTalksAgain(): Promise<void> {
     this.readingTalks = true;
     await this.afterPaint();
-    for (const address of this.talksDue) {
-      // An open conversation reads itself on the same news, and its answer settles this one.
-      if (this.talksReading.has(address)) continue;
-      const result = await this.readTalk(address);
-      if (result.kind === "failed" && result.offline) break;
+    // An open conversation reads itself on the same news, and its answer settles this one.
+    const next = () => [...this.talksDue].find(([address, news]) => (this.talksReading.get(address) ?? -1) < news)?.[0];
+    for (let address = next(); address !== undefined; address = next()) {
+      const begun = this.talkNews, result = await this.readTalk(address);
+      // News since means that the core was reached again, and only the old connection failed.
+      if (result.kind === "failed" && result.offline && begun === this.talkNews) break;
     }
     this.readingTalks = false;
   }
@@ -173,8 +177,8 @@ export class Store {
 
   private async load(name: RouteName, id?: string): Promise<boolean> {
     if (WORK_ONLY && AGENT_OPS_ROUTES.has(name)) return false;
-    const key = this.key(name, id), asked = ++this.asked, result = await this.source.read(name, id), before = this.entries.get(key);
-    if (result.kind === "data" || result.kind === "unchanged") { if (asked > this.refusedAt) { this.refused = false; this.setDenied(false); } }
+    const key = this.key(name, id), asked = ++this.asked, mark = this.stored?.mark() ?? null, result = await this.source.read(name, id), before = this.entries.get(key);
+    if (result.kind === "data" || result.kind === "unchanged") { this.listsMark = mark; if (asked > this.refusedAt) { this.refused = false; this.setDenied(false); } }
     else if (result.kind === "failed" && result.denied) this.credentialRefused();
     if (name === "items" && id === undefined) {
       this.offline = result.kind === "failed" && result.offline; this.boardFailed = result.kind === "failed";

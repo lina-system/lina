@@ -171,7 +171,7 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
 
   test("the kept copy holds no core version, also when a screen shows it", async () => {
     let saved: StoredSnapshot | null = null;
-    const store = new Store(new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), { stored: { load: () => null, save: (snapshot) => { saved = snapshot; }, loadTalks: () => ({}), saveTalks() {}, clear: () => {} } });
+    const store = new Store(new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), { stored: { load: () => null, save: (snapshot) => { saved = snapshot; }, loadTalks: () => ({}), saveTalks() {}, mark: () => null, clear: () => {} } });
     store.want([["status"], ["devices"]]);
     await waitFor(() => expect([store.status("status"), store.status("devices")]).toEqual(["ok", "ok"]));
     await store.refresh();

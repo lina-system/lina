@@ -11,7 +11,7 @@ import { W } from "../../client/src/words";
 import { App } from "./app";
 import { SyntheticSource } from "./data/synthetic-source";
 import { keptLines } from "./screens/talk";
-import { openGate, setWide } from "./test/helpers";
+import { openGate, sendTalk, setWide } from "./test/helpers";
 
 const ORIGIN = "https://hub.test", TALKS = storedTalksKey(ORIGIN, false), LISTS = storedKey(ORIGIN, false);
 const SAID = "변경 목록을 모으는 중이에요", NOW = Math.floor(Date.now() / 1000);
@@ -156,6 +156,10 @@ test("without the core a goal's conversation keeps its copy, also when the goal 
   await waitFor(() => expect(view.getByTestId("talk-copy").textContent).toContain(W.talkCopyOnly));
   await waitFor(() => expect(view.store.status("item", "G1")).toBe("failed"));
   expect(view.container.textContent).toContain(said);
+  vi.mocked(away.read).mockImplementation(read as typeof away.read);
+  away.fails = null;
+  await act(async () => view.store.talkChanged(["ag-1"]));
+  await waitFor(() => expect(view.getByTestId("talk-target")).toBeTruthy());
 });
 
 test("a copy shown without the core goes when the core then answers with a failure in the same window", async () => {
@@ -203,16 +207,73 @@ test("while a reply runs its conversation is written once, not at every read", a
   expect(set.mock.calls.filter(([key]) => key === TALKS)).toHaveLength(2);
 });
 
-test("an answer that lands after another tab forgot this device is not kept", async () => {
-  let token: string | null = "token-a";
-  const { scene } = await keptByOneVisit(), source = new HeldCore({ scene }), gate = openGate();
-  const store = new Store(source, { stored: copyOf(new HttpSource("web", { token: () => token })) });
-  source.gate = gate.promise;
-  const late = store.readTalk("agent:ag-1");
-  token = null; localStorage.clear();
+test("a reread that fails with the old connection starts again when the core has been reached since", async () => {
+  const { scene } = await keptByOneVisit(), source = new HeldCore({ scene }), store = new Store(source, { stored: copyOf() }), gate = openGate();
+  source.gate = gate.promise; source.fails = "offline";
+  store.talksDoubted();
+  await waitFor(() => expect(source.asked).toHaveLength(1));
+  source.gate = null; source.fails = null;
+  store.talksDoubted();
   gate.open();
-  await late;
-  expect(kept()).toBe("");
+  await waitFor(() => expect(kept()).toContain(SAID));
+  expect(source.asked).toHaveLength(2);
+});
+
+test("a screen's read settles a due conversation only when it began after the news", async () => {
+  const { scene } = await keptByOneVisit(), source = new HeldCore({ scene }), store = new Store(source, { stored: copyOf() }), hung = openGate();
+  source.gate = hung.promise;
+  const before = store.readTalk("agent:ag-1");
+  source.gate = null;
+  store.talksDoubted();
+  await waitFor(() => expect(kept()).toContain(SAID));
+  expect(source.asked).toHaveLength(2);
+  store.talksDoubted();
+  await store.readTalk("agent:ag-1");
+  expect(kept()).toContain(SAID);
+  expect(source.asked).toHaveLength(3);
+  hung.open();
+  await before;
+});
+
+test("a copy dropped for room is kept again while its reply runs", async () => {
+  const source = new HeldCore({ now: NOW }), store = new Store(source, { stored: copyOf() });
+  source.running = true;
+  await store.readTalk("agent:ag-1");
+  localStorage.removeItem(TALKS);
+  await store.readTalk("agent:ag-1");
+  expect(kept()).toContain(SAID);
+});
+
+test.each(["signOut", "credentialRefused"] as const)("after another tab's %s, answers to earlier reads are not kept", async (leave) => {
+  let access = true;
+  const { scene } = await keptByOneVisit(), source = new HeldCore({ scene }), store = new Store(source, { stored: copyOf() }), gate = openGate();
+  await store.refresh(); await store.caughtUp("s.1");
+  source.gate = gate.promise;
+  const read = source.read.bind(source);
+  vi.spyOn(source, "read").mockImplementation((async (name: Parameters<typeof read>[0], id?: string) => { const had = access; await gate.promise; return had ? read(name, id) : { kind: "failed", offline: false, denied: true, at: NOW }; }) as typeof source.read);
+  const talk = store.readTalk("agent:ag-1"), lists = store.refresh();
+  await waitFor(() => expect(source.read).toHaveBeenCalledWith("agents", undefined));
+  new Store(new HeldCore({ scene }), { stored: copyOf() })[leave]();
+  access = false; source.fails = "denied";
+  const saved = vi.spyOn(Storage.prototype, "setItem");
+  gate.open();
+  await Promise.all([talk, lists]);
+  await waitFor(() => expect(source.asked).toHaveLength(2));
+  expect(saved.mock.calls.filter(([key]) => key === TALKS || key === LISTS)).toEqual([]);
+  expect([kept(), localStorage.getItem(LISTS)]).toEqual(["", null]);
+});
+
+test("a message to a goal, sent while the copy shows, stands after the copy's last message", async () => {
+  const options = { now: NOW, todoList: true }, { scene } = await keptByOneVisit("#/talk/ag-1", SAID, options), source = new HeldCore({ scene, todoList: true });
+  source.gate = openGate().promise;
+  vi.spyOn(source, "talk").mockReturnValue(new Promise(() => undefined));
+  const view = open(source, "#/talk/ag-1");
+  fireEvent.click(await view.findByRole("button", { name: "릴리스 노트 정리 인용" }));
+  sendTalk(view.getByTestId("agent-talk"), "맨 위에 올려 주세요");
+  await waitFor(() => expect(source.talk).toHaveBeenCalled());
+  expect(view.getByTestId("talk-copy")).toBeTruthy();
+  const text = view.getByTestId("agent-talk").textContent!;
+  expect(text.indexOf("맨 위에 올려 주세요")).toBeGreaterThan(text.indexOf(SAID));
 });
 
 test("a conversation refused for its token clears everything this device kept", async () => {

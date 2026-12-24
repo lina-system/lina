@@ -51,7 +51,7 @@ export class HttpSource implements Source {
   readonly deskVersions;
   private readonly etags = new Map<string, string>();
   private readonly fetchImpl: typeof fetch;
-  readonly token: () => string | null;
+  private readonly token: () => string | null;
   private readonly webSocket: (url: string) => WebSocket;
   private readonly href: () => string;
 

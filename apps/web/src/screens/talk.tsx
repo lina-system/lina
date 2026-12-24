@@ -340,8 +340,9 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
     if (!lines.length) return;
     const reading = !before.lines.length && !mark && !message ? box?.reading : undefined;
     const row = reading && list.current && [...list.current.children].find((el) => el.getAttribute("data-thread-key") === reading.key);
-    // A reading place above what a copy keeps waits for the full history.
-    if (reading && (historyPending || (partial && !row))) return;
+    if (reading && historyPending) return;
+    // A reading place above what a copy keeps waits at the end for the full history.
+    if (reading && partial && !row) { if (list.current) pin(scrollerOf(list.current)); return; }
     seen.current = { lines, lastMine };
     if (reading && row) {
       const scroller = scrollerOf(row);
