@@ -599,6 +599,16 @@ async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Result<Option<
 /// nothing, and the run is rejected. Only a try that hangs is given up, not the wait for the core.
 async fn last_push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Option<Leak> {
     loop {
+        // A push asks origin first, and clones it for a run with secrets. While the core is away both are in vain, and a
+        // node without a network would take origin's silence for the end of the push.
+        let head = checkout.pushed();
+        if let Err(e) = gate.core.may_push(gate.held, head.as_deref(), None).await
+            && e.away()
+        {
+            note(log, format_args!("the last push waits for the core: {e}"));
+            time::sleep(PAUSE).await;
+            continue;
+        }
         match time::timeout(PUSH_LIMIT, push(gate, checkout, log)).await {
             Ok(Ok(leak)) => return leak,
             Ok(Err(_)) => time::sleep(PAUSE).await,
