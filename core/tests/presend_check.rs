@@ -9,7 +9,7 @@ mod support;
 use std::fs;
 use std::future::Future;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -47,8 +47,10 @@ struct ScriptedEngine {
 
 impl ScriptedEngine {
     fn new(name: &str, plan: Value) -> Self {
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("presend-{name}"));
-        let _ = fs::remove_dir_all(&dir);
+        // Cargo's target directory can be inside a checkout, widening a snapshot's scope to that repository.
+        let dir = fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("lina-presend-{name}-{}", Uuid::new_v4()));
         fs::create_dir_all(dir.join("home")).unwrap();
         fs::write(dir.join("plan.json"), plan.to_string()).unwrap();
         let script = dir.join("engine.py");
@@ -190,6 +192,12 @@ for step in steps:
             assert!(Instant::now() < deadline, "timed out waiting for {name}");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+}
+
+impl Drop for ScriptedEngine {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -1850,6 +1858,31 @@ async fn held_mutation_stays_staged_until_commit_and_recovers_if_discarded() {
             mid_state, "staged",
             "{case}: held mutation must stay staged until Held::commit_in_tx commits"
         );
+        // Without Landlock the core keeps a snapshot before it allows the command: of the work folder and nothing else.
+        let kept = own
+            .query(
+                "SELECT undo->'roots' FROM permissions.decisions WHERE kind = 'kept'",
+                &[],
+            )
+            .await
+            .unwrap();
+        if cfg!(target_os = "macos") {
+            assert_eq!(kept.len(), 1, "{case}: the command keeps one snapshot");
+        }
+        let work = eng
+            .dir
+            .join("home/work")
+            .join(turn.conversation.to_string());
+        for row in kept {
+            let roots: Value = row.get(0);
+            let paths: Vec<_> = roots
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| &r["path"])
+                .collect();
+            assert_eq!(paths, [&json!(work)], "{case}: wrong snapshot scope");
+        }
 
         eng.touch("release");
         task.await.unwrap();
