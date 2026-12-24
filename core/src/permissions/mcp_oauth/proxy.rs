@@ -758,6 +758,10 @@ async fn handle_proxy_request(
                     renew = false;
                 }
                 Err(RefreshError::Temporary(err)) => {
+                    // A sign-in or sign-out ended this session meanwhile, so trying again does not help.
+                    if authorize().await.is_none() {
+                        return changed();
+                    }
                     let msg = format!(
                         "MCP OAuth access for account '{}' could not be renewed right now; try again later ({err})",
                         record.key.account

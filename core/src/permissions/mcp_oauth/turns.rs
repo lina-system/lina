@@ -2,7 +2,14 @@
 
 use super::*;
 use axum::extract::State;
-use std::{path::PathBuf, sync::Mutex, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{TcpListener, TcpStream},
@@ -25,6 +32,8 @@ struct Provider {
     reached: Notify,
     /// A test that locks this holds back the answer to a token request.
     held: tokio::sync::Mutex<()>,
+    /// The token endpoint answers 503.
+    down: AtomicBool,
     /// The `Authorization` of each MCP request.
     used: Mutex<Vec<String>>,
 }
@@ -49,12 +58,16 @@ fn grant_type(body: &str) -> &'static str {
     }
 }
 
-async fn token(State(p): State<Arc<Provider>>, body: String) -> Json<Value> {
+async fn token(State(p): State<Arc<Provider>>, body: String) -> axum::response::Response {
     let by = grant_type(&body);
     p.asked.lock().unwrap().push(body);
     p.reached.notify_one();
     let _answering = p.held.lock().await;
+    if p.down.load(SeqCst) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     Json(json!({"access_token":format!("{by}-access"), "refresh_token":format!("{by}-token")}))
+        .into_response()
 }
 
 async fn mcp(State(p): State<Arc<Provider>>, headers: HeaderMap) -> axum::response::Response {
@@ -397,6 +410,30 @@ async fn a_refresh_is_not_sent_while_its_grant_cannot_be_stored() {
     assert_eq!(a.provider.asked(), ["refresh"]);
     assert_eq!(a.stored().tokens.access_token, "refresh-access");
     a.end();
+}
+
+#[tokio::test]
+async fn a_request_that_waits_during_an_outage_shares_it_unless_a_sign_out_ended_its_session() {
+    for (signed_out, code) in [(false, -32002), (true, -32001)] {
+        let a = Account::start().await;
+        a.provider.down.store(true, SeqCst);
+        let route = a.route().await.unwrap();
+        let answering = a.provider.held.lock().await;
+        let first = ask(&route);
+        soon(a.provider.reached.notified()).await;
+        let waiting = ask(&route);
+        soon(a.rt.proxy.queued.notified()).await;
+        if signed_out {
+            assert!(a.rt.proxy.revoke_grant(a.record.grant_id).await.unwrap());
+        }
+        drop(answering);
+        for asking in [first, waiting] {
+            let reply = soon(asking).await.unwrap();
+            assert_eq!(reply["error"]["code"], code, "{signed_out}: {reply}");
+        }
+        assert_eq!(a.provider.asked(), ["refresh"], "{signed_out}");
+        a.end();
+    }
 }
 
 #[tokio::test]
