@@ -218,12 +218,15 @@ test("an answer that lands before the returned editor has settled still closes i
   await act(async () => cleanup());
   // Drawn without act, which would run the late effects at once.
   const root = document.body.appendChild(document.createElement("div"));
-  draw(h(VersionPanel, props), root);
-  expect(within(root).getByRole("textbox")).toBeTruthy();
-  answer();
-  await waitFor(() => expect(within(root).queryByRole("textbox")).toBeNull());
-  draw(null, root);
-  root.remove();
+  try {
+    draw(h(VersionPanel, props), root);
+    expect(within(root).getByRole("textbox")).toBeTruthy();
+    answer();
+    await waitFor(() => expect(within(root).queryByRole("textbox")).toBeNull());
+  } finally {
+    draw(null, root);
+    root.remove();
+  }
 });
 
 test("a conflict found by the panel that was left shows in the one that is open", async () => {
