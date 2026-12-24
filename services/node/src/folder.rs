@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use lina_core::artifacts;
 use lina_core::goals::contract::node_tools::{SHELL, Tool};
+use lina_core::goals::contract::repository;
 use lina_core::goals::contract::run_after::{self, AfterFile};
 use rustix::fs::{self as at, AtFlags, CWD, Mode, OFlags};
 use rustix::io::Errno;
@@ -322,6 +323,8 @@ pub enum SetUp {
     NotHanded { branch: String, at: String },
     #[error("the core did not give the branch back: the run's claim answers nothing any more")]
     NotGiven,
+    #[error("{}", repository::SIGN_IN_REFUSED)]
+    SignIn,
 }
 
 pub struct Folder {
@@ -663,6 +666,14 @@ impl Folder {
     }
 
     pub async fn checkout(&self, given: &Given) -> Result<(bool, Option<Checkout>), SetUp> {
+        // The core refuses such an address in a new plan, but a task stored before may still have one.
+        if given
+            .repo
+            .as_deref()
+            .is_some_and(repository::carries_sign_in)
+        {
+            return Err(SetUp::SignIn);
+        }
         if self.work.is_symlink() {
             note(
                 &self.log,

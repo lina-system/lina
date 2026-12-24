@@ -165,6 +165,8 @@ pub(crate) async fn disk_refused(
 
 pub(crate) const KIT_CHANGED: &str =
     "skills: the skills folder changed while the run waited at a usage limit";
+/// Ends a run whose checkout its node could not make. One that started before may find its repository again on a later
+/// try, so its node gives it back instead; but no try mends an address the node refuses.
 pub(crate) async fn checkout_failed(
     tx: &Transaction<'_>,
     run: Uuid,
@@ -172,23 +174,21 @@ pub(crate) async fn checkout_failed(
     machine: Uuid,
 ) -> Result<(), StoreError> {
     lock(tx).await?;
-    let sql = "SELECT 1 FROM goals.runs r JOIN goals.tasks t USING(task_id)
+    let sql = "SELECT t.repo, r.started_runtime IS NULL FROM goals.runs r JOIN goals.tasks t USING(task_id)
         WHERE r.run_id=$1 AND r.claim=$2 AND r.node_id=$3 AND r.state='running'
-          AND r.lease_until>clock_timestamp() AND r.started_runtime IS NULL
+          AND r.lease_until>clock_timestamp()
           AND r.runtime_offer IS NOT NULL AND t.repo IS NOT NULL FOR UPDATE OF r";
-    if tx
-        .query_opt(sql, &[&run, &claim, &machine])
-        .await?
-        .is_some()
-    {
-        super::run_unstarted(
-            tx,
-            RunId(run),
-            super::Claim(claim),
-            "repository checkout failed",
-        )
-        .await?;
-    }
+    let Some(row) = tx.query_opt(sql, &[&run, &claim, &machine]).await? else {
+        return Ok(());
+    };
+    let cause = if super::branch::carries_sign_in(row.get(0)) {
+        super::branch::SIGN_IN_REFUSED
+    } else if row.get(1) {
+        "repository checkout failed"
+    } else {
+        return Ok(());
+    };
+    super::run_unstarted(tx, RunId(run), super::Claim(claim), cause).await?;
     Ok(())
 }
 

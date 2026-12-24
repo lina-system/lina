@@ -1907,6 +1907,7 @@ fn given_back(
     }
     match error {
         Some(SetUp::NotHanded { .. }) => Release::NotHanded,
+        Some(SetUp::SignIn) => Release::CheckoutFailed,
         Some(SetUp::Git(_) | SetUp::NotPushed(_)) if given.pinned.is_none() => {
             Release::CheckoutFailed
         }
@@ -3118,6 +3119,21 @@ esac
         assert!(child.status.success(), "set-up: {}", String::from_utf8_lossy(&child.stdout));
         assert!(root.path().join("work/own").exists(), "set-up: the run cannot write its own folder");
         assert!(!root.path().join("other/reached").exists(), "a run wrote where the link leads");
+    }
+
+    #[test]
+    fn a_refused_address_ends_the_run_also_when_it_started_before() {
+        let mut given: Given = serde_json::from_value(json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(),
+        }))
+        .unwrap();
+        let no_room = Mutex::new(None);
+        assert!(matches!(given_back(Some(&SetUp::SignIn), &given, &no_room), Release::CheckoutFailed));
+        given.pinned = Some(lina_core::goals::contract::runtime::Runtime {
+            node: lina_core::VERSION.into(), engine: None, kit: None, protocol: None, setup: "s".into(),
+            checkout: None, image: None, tool_version: None,
+        });
+        assert!(matches!(given_back(Some(&SetUp::SignIn), &given, &no_room), Release::CheckoutFailed), "the run is offered again");
     }
 
     #[test]
