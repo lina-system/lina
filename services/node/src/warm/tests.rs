@@ -191,17 +191,28 @@ async fn sources_and_recipe_come_from_exactly_the_queued_commit() {
 
 #[tokio::test]
 async fn without_exactly_the_queued_commit_nothing_is_built_or_published() {
-    // One name leads to nothing, the other to the base commit but is not its own.
+    // One name leads to nothing, one to the base commit but is not its own, and one commit lacks the object of a file.
     for (name, error) in [
         ("absent", "base checkout failed"),
         ("tag", "the checkout is not at the base commit"),
+        ("file", "a file of the base commit is missing"),
     ] {
         let (_temp, store, cfg, mut job) = fixture();
-        job.base.commit = if name == "tag" {
-            git(&job.source, &["tag", "-am", "one", "one"]);
-            git(&job.source, &["rev-parse", "one"])
-        } else {
-            "1".repeat(40)
+        job.base.commit = match name {
+            "tag" => {
+                git(&job.source, &["tag", "-am", "one", "one"]);
+                git(&job.source, &["rev-parse", "one"])
+            }
+            "file" => {
+                write(&job.source.join("file"), "kept");
+                git(&job.source, &["add", "file"]);
+                git(&job.source, &["commit", "-qm", "file"]);
+                let blob = git(&job.source, &["rev-parse", "HEAD:file"]);
+                let object = format!(".git/objects/{}/{}", &blob[..2], &blob[2..]);
+                fs::remove_file(job.source.join(object)).unwrap();
+                git(&job.source, &["rev-parse", "HEAD"])
+            }
+            _ => "1".repeat(40),
         };
         let run = Uuid::new_v4();
         let built = store.build(job, cfg, core(), run).await;
