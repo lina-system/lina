@@ -637,8 +637,12 @@ async fn answer(
                 r => return Ok(Err(refused(r))),
             };
             goals::todos_answered_from(tx, &todos, device.is_some()).await?;
-            if spend && todos.contains(&todo) {
-                goals::spend::answered(tx, todo).await?;
+            if (spend || resume) && todos.contains(&todo) {
+                if spend {
+                    goals::spend::answered(tx, todo).await?;
+                } else {
+                    goals::resume_answered(tx, todo).await?;
+                }
                 if let (Some(keeper), Answer::Option(choice @ (APPROVE | REJECT))) =
                     (&keeper, given.kept)
                 {
@@ -648,9 +652,6 @@ async fn answer(
                     })
                     .await?;
                 }
-            }
-            if resume && todos.contains(&todo) {
-                goals::resume_answered(tx, todo).await?;
             }
             Ok(Ok(load_items(tx, &todos, app.hold).await?))
         })

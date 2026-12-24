@@ -256,7 +256,7 @@ async fn set(
                         tx, agent, goal.id.0, conv, turn, declined,
                     )
                     .await?,
-                    "the person chose to leave this goal stopped; ask again only after they write about it"
+                    "the person chose to leave this goal stopped; ask again only after they write about it from an owner device"
                 );
             }
             let intake_cfg = crate::intake::load_config(tx).await?;

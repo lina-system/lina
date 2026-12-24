@@ -1031,6 +1031,7 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
     let path = format!("/goals/items/{}/answer", todo.0);
     let (status, said) = post_json(&core, &path, Some(&json!({"text": "Go on."})), true).await;
     assert_eq!(status, 200, "{said}");
+    assert!(from_owner_device(&s, todo).await);
 
     wait_asked(&m, "goal", 2).await;
     assert_eq!(goal_state(&s, goal).await, "stopped");
@@ -1058,19 +1059,15 @@ async fn an_answer_from_no_owner_device_leaves_a_goal_stopped() {
         ..new_todo(Some(goal), "Find chair vendors stopped")
     };
     let todo = open_todo(&s, "alpha", nt).await;
-    let m = keyed(vec![
-        ("goal", call("goal_set", json!({"state": "open"}))),
-        ("goal", text("It waits for the owner's device.")),
-    ]);
+    let m = keyed(asking(2));
     let core = owner_core(&db, &m, "goal-answer-no-device", true);
     reads(&s, goal, Reading::Stopped, &[why]).await;
+    // The no wakes the session, and so does the answer to the other to-do, which is no new word about the goal.
+    decline(&s, goal).await;
+    assert_may_not_ask(&m, &s, goal, conv, 1).await;
     answer_item(&core, todo.0, "Go on.").await;
-
-    wait_asked(&m, "goal", 2).await;
-    let refusal = content(messages(&asked(&m, "goal")[1]).last().unwrap());
-    assert!(refusal.contains("from an owner device"), "{refusal}");
-    wait_settled(&s, conv).await;
-    assert_eq!(goal_state(&s, goal).await, "stopped");
+    assert!(!from_owner_device(&s, todo).await);
+    assert_may_not_ask(&m, &s, goal, conv, 2).await;
 }
 
 #[tokio::test]
@@ -1842,7 +1839,7 @@ async fn goal_set_asks_on_one_card_and_no_words_resume_the_goal() {
         tx.execute(
             "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, speaker, scope, content, content_sha256, ts, native)
              VALUES ('post-stop-owner', 'app', 'alpha', $1, $1, 'user', 'owner', 'agent', 'Please resume now.', 'sha', now(), $2)",
-            &[&conv_id.to_string(), &json!({"ref": {"id": goal.0.to_string()}})],
+            &[&conv_id.to_string(), &json!({"ref": {"id": goal.0.to_string()}, "owner_device": true})],
         )
         .await?;
         Ok(())
@@ -1859,8 +1856,8 @@ async fn goal_set_asks_on_one_card_and_no_words_resume_the_goal() {
     assert_eq!(goal_state(&s, goal).await, "open");
 }
 
-/// The script of a session that tries to resume its goal on each of `turns` turns.
-fn resuming(turns: usize) -> Vec<(&'static str, Reply)> {
+/// The script of a session that asks to resume its goal on each of `turns` turns.
+fn asking(turns: usize) -> Vec<(&'static str, Reply)> {
     let turn = |_| {
         [
             ("goal", call("goal_set", json!({"state": "open"}))),
@@ -1869,47 +1866,68 @@ fn resuming(turns: usize) -> Vec<(&'static str, Reply)> {
     };
     (0..turns).flat_map(turn).collect()
 }
-/// The goal's turn number `turn` was told that only an owner device resumes the goal, which stays stopped.
-async fn assert_not_resumed(m: &Magpie, s: &Store, goal: GoalId, conv: Uuid, turn: usize) {
+/// The person is asked whether the stopped goal goes on, and leaves it stopped.
+async fn decline(s: &Store, goal: GoalId) {
+    let card = shared(s, async |tx| goals::resume_ask(tx, goal).await)
+        .await
+        .expect("the goal is stopped");
+    let ended = shared(s, async |tx| {
+        goals::todo_answer(tx, card, Answer::Option("reject")).await
+    })
+    .await;
+    assert_eq!(ended, goals::Answered::Ended(vec![card]));
+}
+/// The goal's turn number `turn` was told not to ask again after the person's no.
+pub async fn assert_may_not_ask(m: &Magpie, s: &Store, goal: GoalId, conv: Uuid, turn: usize) {
     wait_asked(m, "goal", turn * 2).await;
     let request = &asked(m, "goal")[turn * 2 - 1];
     let refusal = content(messages(request).last().unwrap());
-    assert!(refusal.contains("from an owner device"), "{refusal}");
+    assert!(
+        refusal.contains("chose to leave this goal stopped"),
+        "{refusal}"
+    );
     wait_settled(s, conv).await;
+    assert!(resume_cards(s, goal).await.is_empty());
     assert_eq!(goal_state(s, goal).await, "stopped");
 }
-async fn wait_resumed(s: &Store, goal: GoalId) {
-    until("the goal did not resume", async || {
-        goal_state(s, goal).await == "open"
-    })
-    .await;
+/// The goal's turn number `turn` asked the person on one card, and the goal stays stopped.
+async fn assert_asked(m: &Magpie, s: &Store, goal: GoalId, turn: usize) {
+    wait_asked(m, "goal", turn * 2).await;
+    assert_eq!(resume_cards(s, goal).await.len(), 1);
+    assert_eq!(goal_state(s, goal).await, "stopped");
+}
+async fn from_owner_device(s: &Store, todo: TodoId) -> bool {
+    let sql = "SELECT owner_device FROM goals.todos WHERE todo_id = $1 AND state = 'done'";
+    q1(s, sql, &[&todo.0]).await
 }
 
 #[tokio::test]
-async fn a_chat_message_that_names_a_stopped_goal_resumes_it_only_from_an_owner_device() {
+async fn a_message_that_names_a_stopped_goal_lets_it_ask_again_only_from_an_owner_device() {
     // The goal is alpha's: the message reaches it from alpha's own chat, and handed over from beta's.
     for chat in ["alpha", "beta"] {
         let name = format!("goal_named_in_{chat}");
         let (db, s) = store_agents(&name, &["alpha", "beta"]).await;
         let (goal, conv) = stopped_goal(&s).await;
-        let m = keyed(resuming(2));
+        decline(&s, goal).await;
+        let m = keyed(asking(2));
         let core = owner_core(&db, &m, &name, false);
         let words = format!("Resume goal {}", goal.0);
 
         talk_agent(&core, chat, &words).await;
-        assert_not_resumed(&m, &s, goal, conv, 1).await;
+        assert_may_not_ask(&m, &s, goal, conv, 1).await;
 
         owner_talk(&core, chat, &words).await;
-        wait_resumed(&s, goal).await;
+        assert_asked(&m, &s, goal, 2).await;
     }
 }
 
 #[tokio::test]
-async fn a_card_answered_in_the_goals_conversation_resumes_it_only_from_an_owner_device() {
+async fn a_card_in_a_stopped_goals_conversation_lets_it_ask_again_only_from_an_owner_device() {
     let (db, s, goal, conv) = stopped_setup("goal_card_resume").await;
-    let m = keyed(resuming(2));
+    decline(&s, goal).await;
+    let m = keyed(asking(2));
     let core = owner_core(&db, &m, "goal-card-resume", false);
-    let ask = async |version: &str| {
+    let question = async |version: &str| {
         let key = format!("question:{conv}:clarify:{version}");
         let new = NewTodo {
             once_key: Some(&key),
@@ -1918,20 +1936,20 @@ async fn a_card_answered_in_the_goals_conversation_resumes_it_only_from_an_owner
         open_todo(&s, "alpha", new).await
     };
 
-    answer_item(&core, ask("ab12").await.0, "Go on.").await;
-    assert_not_resumed(&m, &s, goal, conv, 1).await;
+    answer_item(&core, question("ab12").await.0, "Go on.").await;
+    assert_may_not_ask(&m, &s, goal, conv, 1).await;
 
-    let path = format!("/goals/items/{}/answer", ask("cd34").await.0);
+    let path = format!("/goals/items/{}/answer", question("cd34").await.0);
     let (status, said) = post_json(&core, &path, Some(&json!({"text": "Go on."})), true).await;
     assert_eq!(status, 200, "{said}");
-    wait_resumed(&s, goal).await;
+    assert_asked(&m, &s, goal, 2).await;
 }
 
 const REPORT: &str = "File the expense report";
 
 /// A stopped goal with a to-do that a stored mail settles, so the person can check it off.
-async fn settled_todo(name: &str) -> (Database, Store, GoalId, Uuid, TodoId) {
-    let (db, s, goal, conv) = stopped_setup(name).await;
+async fn settled_todo(name: &str) -> (Database, Store, GoalId, TodoId) {
+    let (db, s, goal, _) = stopped_setup(name).await;
     let todo = open_todo(&s, "alpha", new_todo(Some(goal), REPORT)).await;
     let export = temp_dir(name).join("mails.jsonl");
     let mail = json!({
@@ -1954,7 +1972,7 @@ async fn settled_todo(name: &str) -> (Database, Store, GoalId, Uuid, TodoId) {
         .await
         .unwrap();
     assert_eq!(attached, 1);
-    (db, s, goal, conv, todo)
+    (db, s, goal, todo)
 }
 async fn check_off(core: &Core, todo: TodoId, owner: bool) {
     let body = json!({"items": [todo.0.to_string()]});
@@ -1963,13 +1981,15 @@ async fn check_off(core: &Core, todo: TodoId, owner: bool) {
 }
 
 #[tokio::test]
-async fn a_to_do_checked_off_on_an_owner_device_lets_a_stopped_goal_resume() {
-    let (db, s, goal, _, todo) = settled_todo("goal_checked_off").await;
-    let m = keyed(resuming(1));
-    let core = owner_core(&db, &m, "goal-checked-off", false);
+async fn a_to_do_checked_off_on_an_owner_device_names_it_and_leaves_its_goal_stopped() {
+    let (db, s, goal, todo) = settled_todo("goal_checked_off").await;
+    let mut replies = asking(1);
+    replies.push(("app", text("The goal is stopped.")));
+    let m = keyed(replies);
+    let core = owner_core(&db, &m, "goal-checked-off", true);
     check_off(&core, todo, true).await;
-    talk_item(&core, goal.0, "What is next?").await;
-    assert_eq!(goal_state(&s, goal).await, "open");
+    assert!(from_owner_device(&s, todo).await);
+    assert_asked(&m, &s, goal, 1).await;
 }
 
 #[tokio::test]
@@ -1977,13 +1997,14 @@ async fn a_to_do_ended_again_from_elsewhere_keeps_nothing_of_the_owner_devices_a
     // The second end is a check from another client, or one that says nothing of where it came from.
     for checked in [true, false] {
         let name = format!("goal_ended_again_{checked}");
-        let (db, s, goal, conv, todo) = settled_todo(&name).await;
-        let m = keyed(resuming(1));
+        let (db, s, goal, todo) = settled_todo(&name).await;
+        let m = keyed(vec![]);
         let core = owner_core(&db, &m, &format!("{name}_core"), false);
         let path = format!("/goals/items/{}", todo.0);
         let answer = format!("{path}/answer");
         let (status, said) = post_json(&core, &answer, Some(&json!({"text": ""})), true).await;
         assert_eq!(status, 200, "{said}");
+        assert!(from_owner_device(&s, todo).await);
         let (status, said) = post_json(&core, &format!("{path}/reopen"), None, false).await;
         assert_eq!(status, 200, "{said}");
         if checked {
@@ -1995,25 +2016,26 @@ async fn a_to_do_ended_again_from_elsewhere_keeps_nothing_of_the_owner_devices_a
             .await;
             assert_eq!(ended, goals::Answered::Ended(vec![todo]));
         }
-        talk_item(&core, goal.0, "What is next?").await;
-        assert_not_resumed(&m, &s, goal, conv, 1).await;
+        assert!(!from_owner_device(&s, todo).await);
+        assert_eq!(goal_state(&s, goal).await, "stopped");
     }
 }
 
 #[tokio::test]
-async fn a_to_do_ended_by_a_numbered_reply_lets_a_stopped_goal_resume() {
+async fn a_to_do_ended_by_a_numbered_reply_names_its_device_and_leaves_its_goal_stopped() {
     let (db, s, goal, _) = stopped_setup("goal_numbered_reply").await;
     let todo = open_todo(&s, "alpha", new_todo(Some(goal), REPORT)).await;
     let mut replies = vec![
+        ("app", text("The goal is stopped.")),
         ("app", text(&format!("Today:\n1. {REPORT}"))),
         ("app", text("list Today: done.")),
     ];
-    replies.extend(resuming(1));
+    replies.extend(asking(1));
     let m = keyed(replies);
-    let core = owner_core(&db, &m, "goal-numbered-reply", false);
+    let core = owner_core(&db, &m, "goal-numbered-reply", true);
+    wait_app_complete(&s).await;
     owner_talk(&core, "alpha", "What is open?").await;
     owner_talk(&core, "alpha", "1 done").await;
-    assert_eq!(todo_state(&s, todo.0).await, "done");
-    talk_item(&core, goal.0, "What is next?").await;
-    assert_eq!(goal_state(&s, goal).await, "open");
+    assert!(from_owner_device(&s, todo).await);
+    assert_asked(&m, &s, goal, 1).await;
 }
