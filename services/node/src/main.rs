@@ -2525,7 +2525,8 @@ mod tests {
         let idle = Duration::from_secs(30);
         assert_eq!(drain_poll(&mut runner).await.0, idle, "the host still has it");
         assert_eq!(drain_poll(&mut runner).await.0, idle);
-        drop(host);
+        // An unlock frees every copy: a process that another test starts holds one from its fork to its exec.
+        host.unlock().unwrap();
         assert_eq!(drain_poll(&mut runner).await.0, Duration::ZERO);
         assert_eq!(drain_poll(&mut runner).await.0, idle);
         let said: Vec<_> = polls
