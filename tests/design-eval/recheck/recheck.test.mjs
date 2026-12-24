@@ -428,6 +428,15 @@ test('an earlier failure on the same versions is shown as a failure', () => {
   const candidate = run(recheck, 1, 'hours-final', 'birch-script').graded.run;
   assert.deepEqual(sinceEarlier(decisions, recheck.results, [readResults(root, 'base', recheck.data)]).find((one) => one.run === candidate),
     { run: candidate, earlier: 'base-1-hours-final-birch-script', verdict: 'product_failure', changed: [] });
+
+  // A pass after it does not hide it, and a failure on other versions says nothing about these.
+  const [base, later, other] = [0, 1, 2].map(() => readResults(root, 'base', recheck.data));
+  const first = (results) => run({ results }, 1, 'hours-final', 'birch-script').graded;
+  Object.assign(first(later), { run: 'later', verdict: 'pass' });
+  first(other).run = 'other';
+  first(other).routing.at(-1).usage_model = 'synthetic/birch@0';
+  assert.deepEqual(sinceEarlier(decisions, recheck.results, [other, base, later]).filter((one) => one.run === candidate).map(({ earlier, verdict }) => [earlier, verdict]),
+    [['base-1-hours-final-birch-script', 'product_failure'], ['later', 'pass']]);
 });
 
 test('a proposal keeps the earlier evidence and the replaced choice, and leaves the choices it was given alone', () => {
@@ -469,6 +478,11 @@ test('records that contradict themselves are refused', (t) => {
   refused('results/artifacts/hours-no-break.mjs', (text) => `${text}\n`, /is not the file/);
   refused('set/materials/opening-hours.json', (text) => text.replace('12:30', '12:00'), /raise its version/);
   refused('set/checks/hours.mjs', (text) => text.replace("['wed', '12:45', false], ", ''), /raise its version/);
+});
+
+test('a change may repeat a field that stays the same beside one that changes', (t) => {
+  const copy = spoiled(t, 'results/birch-2/change.json', edited(({ items }) => { items['synthetic/birch'].capabilities = ['text']; }));
+  assert.doesNotThrow(() => readChange(copy, 'birch-2', readData(copy)));
 });
 
 test('a dismissed approach may run its small trial without being a choice for it', (t) => {

@@ -192,12 +192,16 @@ function countedRuns(decisions, results) {
 export const resources = (decisions, results) => countedRuns(decisions, results)
   .map(({ graded: { run, tokens, seconds }, side: { setup } }) => ({ run, setup, tokens, seconds }));
 
-/** For each counted run that has an earlier run of the same setup and case, how that one ended and what is different now. */
+/**
+ * For each counted run, how the last earlier run of the same setup and case ended and what is different now.
+ * Every other earlier failure on exactly the same versions is listed too.
+ */
 export function sinceEarlier(decisions, results, earlier) {
   const before = earlier.flatMap((batch) => batch.passes.flat());
   return countedRuns(decisions, results).flatMap((run) => {
-    const old = before.findLast((one) => one.graded_case === run.graded_case && one.side.setup === run.side.setup);
-    return old ? [{ run: run.graded.run, earlier: old.graded.run, verdict: old.graded.verdict, changed: differences(old, run) }] : [];
+    return before.filter((one) => one.graded_case === run.graded_case && one.side.setup === run.side.setup)
+      .map((old) => ({ run: run.graded.run, earlier: old.graded.run, verdict: old.graded.verdict, changed: differences(old, run) }))
+      .filter(({ verdict, changed }, i, all) => i === all.length - 1 || (verdict === 'product_failure' && !changed.length));
   });
 }
 

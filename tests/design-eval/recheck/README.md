@@ -101,5 +101,8 @@ These follow from the synthetic cases above. Check them against real runs before
   runs. `plan` does not say when no setup uses the item that changed.
 - Only the runs of the named batch are weighed. A failure of the candidate in an earlier batch does not change the outcome,
   even on the same versions. `since` shows how the earlier run ended (`verdict`) and what differs now (`changed`).
-- `since` compares with the last earlier run in the order in which `choices.json` names the batches, not by date.
+- `since` compares with the last earlier run in the order in which `choices.json` names the batches, not by date. It also
+  lists every other earlier failure on exactly the same versions. Older runs on other versions are not listed.
+- A setup with recorded runs has to stay listed for its case, as an alternative or as dismissed. Otherwise its batches are refused.
+- A change that only reorders or repeats capabilities is accepted, and `plan` then names no case.
 - The blindness check finds only the names of setups, models and kits in a review.
