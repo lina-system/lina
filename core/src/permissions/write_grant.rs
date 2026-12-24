@@ -62,11 +62,15 @@ pub struct Write {
     pub target: String,
 }
 
-/// The target as the node will hold it: an absolute path below the root, with no `.` or `..` part.
+/// The target as the node will hold it: an absolute path below the root on one line, with no `.` or `..` part. A run's
+/// prompt names it, so it may not bring a line of its own there.
 pub fn target(raw: &str) -> Option<String> {
-    let path = Path::new(raw.trim());
+    let raw = raw.trim();
+    let path = Path::new(raw);
     let mut parts = path.components();
-    if parts.next() != Some(Component::RootDir) || raw.contains('\0') {
+    if parts.next() != Some(Component::RootDir)
+        || raw.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
         return None;
     }
     let names: Vec<&str> = parts
@@ -174,7 +178,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_target_is_an_absolute_path_below_the_root_with_no_climbing() {
+    fn a_target_is_an_absolute_path_below_the_root_with_no_climbing_and_no_second_line() {
         for (raw, want) in [
             ("/srv/site/index.html", Some("/srv/site/index.html")),
             (" /srv/site/ ", Some("/srv/site")),
@@ -185,6 +189,8 @@ mod tests {
             ("~/site", None),
             ("/srv/../etc", None),
             ("/srv/\0x", None),
+            ("/srv/a\nb", None),
+            ("/srv/a\u{2028}b", None),
             ("", None),
         ] {
             assert_eq!(target(raw).as_deref(), want, "{raw:?}");

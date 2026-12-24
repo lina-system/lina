@@ -38,13 +38,19 @@ pub enum AnswerGate {
     Approval,
     Connection,
     Spending,
+    /// Whether a stopped goal goes on.
+    Resume,
+    /// A question that names an act. It gates only its reopening: every device answers it.
+    Act,
 }
 
 impl AnswerGate {
     /// `is_approval` is the store's own rule for what only an approval's options end; `approval` is what the card holds.
-    pub fn of(spending: bool, is_approval: bool, approval: Option<&Value>) -> Self {
+    pub fn of(spending: bool, resume: bool, is_approval: bool, approval: Option<&Value>) -> Self {
         if spending {
             Self::Spending
+        } else if resume {
+            Self::Resume
         } else if approval.is_some_and(|a| a["code"] == "mcp_connect") {
             Self::Connection
         } else if is_approval {

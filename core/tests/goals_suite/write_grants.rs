@@ -267,6 +267,29 @@ async fn a_write_card_reads_the_answers_the_route_takes_from_the_device_that_ask
 }
 
 #[tokio::test]
+async fn only_an_owner_device_takes_an_approval_back() {
+    let r = Rec::new("write_grant_taken_back").await;
+    let (task, node) = (r.task("publish").await, r.node("web").await);
+    let card = r.card(task, "web", TARGET).await.unwrap();
+    r.answer(card, "approve").await;
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&r.db, &magpie, "write-grant-taken-back");
+    let path = format!("/goals/items/{}/reopen", card.0);
+    for from in [None, Some(OTHER_ADDRESS)] {
+        let (status, said) = api_json(&core, Method::POST, &path, from, None).await;
+        assert_eq!(status, 403, "{said}");
+        assert_eq!(said["error"]["code"], "not_owner_device", "{said}");
+    }
+    assert_eq!(r.state(card).await, "done");
+
+    let (status, said) = api_json(&core, Method::POST, &path, Some(OWNER_ADDRESS), None).await;
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(r.state(card).await, "open");
+    let (_, write) = r.next_run(task, node).await;
+    assert_eq!(write, None, "the approval was taken back");
+}
+
+#[tokio::test]
 async fn a_rejected_write_card_is_not_reopened_beside_another_pending_write_of_its_task() {
     let r = Rec::new("write_grant_reopen_held").await;
     let (task, node) = (r.task("publish").await, r.node("web").await);

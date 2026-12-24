@@ -27,15 +27,18 @@ use super::{
 };
 use crate::{
     goals::{
-        self, Answer, Answered, AreaSet, Filter, GoalId, GoalTitle, Item, Marked, Moved, Needs,
-        NewTask, NewTodo, OpenedBy, Renamed, Reopened, RunId, StandaloneShellRun, TaskId, TaskKind,
-        TaskNeeds, TodoId, TodosChecked, Undone, drive,
+        self, Answer, Answered, AreaSet, External, ExternalState, Filter, GoalId, GoalTitle, Item,
+        Marked, Moved, Needs, NewTask, NewTodo, OpenedBy, Renamed, Reopened, RunId,
+        StandaloneShellRun, TaskId, TaskKind, TaskNeeds, TodoId, TodosChecked, Undone, drive,
         handoff::{self, Handed},
         node_tools,
     },
-    permissions::ask::{
-        grant,
-        todo::{APPROVE, AnswerGate, KEEP, Key, Kind, REJECT, Setting},
+    permissions::{
+        ask::{
+            grant,
+            todo::{APPROVE, AnswerGate, KEEP, Key, Kind, REJECT, Setting},
+        },
+        redact,
     },
     store::{AgentId, StoreError, Transaction},
     talk::{
@@ -125,7 +128,11 @@ fn refused(answered: Answered) -> Refusal {
     }
 }
 
-async fn load_item(tx: &Transaction<'_>, id: Uuid, hold: Duration) -> Result<Item, StoreError> {
+pub(super) async fn load_item(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    hold: Duration,
+) -> Result<Item, StoreError> {
     Ok(goals::item(tx, id, hold)
         .await?
         .expect("an updated goal or to-do is an item"))
@@ -189,20 +196,44 @@ async fn for_the_person(app: &App, items: &mut [Item]) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// Marks the questions that name an act, which each agent's own scope alone can read. [`accepts`] needs it.
+async fn mark_acts(app: &App, items: &mut [Item]) -> Result<(), Refusal> {
+    let mut by_agent: BTreeMap<String, Vec<(&mut Item, Key)>> = BTreeMap::new();
+    for item in items {
+        let key = item.question().and_then(Key::parse);
+        if let (Some(key), Some(keeper)) = (key, item.agent()) {
+            let keeper = keeper.as_str().to_owned();
+            by_agent.entry(keeper).or_default().push((item, key));
+        }
+    }
+    for (keeper, questions) in by_agent {
+        app.scoped(&AgentId::new(keeper), async |tx| {
+            for (item, key) in questions {
+                if chat::tool_calls::named_act(tx, Some(&key)).await?.is_some() {
+                    item.set_names_act();
+                }
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
 /// Says on each to-do which answers the device that asks may give, and whether it may open the to-do again (lina#1770).
 fn accepts(asking: &Lookup, items: &mut [Item]) {
     for item in items {
         let Some(card) = item.card() else { continue };
-        let device = refusal(card.gate, asking).and(asking.reason());
+        let refused = |gate| refusal(gate, asking).and(asking.reason());
         item.set_accepts(if !card.open {
             Some(NOT_OPEN)
         } else if !card.answerable {
             Some(NO_ANSWER)
         } else {
-            device
+            refused(card.gate)
         });
         item.set_reopen(if card.reopenable {
-            device
+            refused(card.reopen_gate())
         } else {
             Some(NOT_REOPENABLE)
         });
@@ -210,9 +241,11 @@ fn accepts(asking: &Lookup, items: &mut [Item]) {
 }
 
 /// [`accepts`] for a request that has not named its device yet: whois runs once, and only when a card needs it.
-async fn accepts_from(app: &App, asker: &Asker, items: &mut [Item]) {
+async fn accepts_from(app: &App, asker: &Asker, items: &mut [Item]) -> Result<(), Refusal> {
+    mark_acts(app, items).await?;
     let gated = items.iter().filter_map(Item::card).any(|card| {
-        card.gate != AnswerGate::Anyone && (card.open && card.answerable || card.reopenable)
+        (card.open && card.answerable && card.gate != AnswerGate::Anyone)
+            || (card.reopenable && card.reopen_gate() != AnswerGate::Anyone)
     });
     let asking = if gated {
         asker.device(&app.owner).await
@@ -220,22 +253,44 @@ async fn accepts_from(app: &App, asker: &Asker, items: &mut [Item]) {
         Lookup::Unknown
     };
     accepts(&asking, items);
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Deciding {
+    Answer,
+    /// Takes every recommendation of the agent, so it can end other questions too.
+    Rest,
+    Reopen,
 }
 
 /// The item as it stands and the device that asks, when that device may decide on its card: answer it, or take an answer
-/// back. whois runs only for a card behind a gate.
-async fn decided_by(app: &App, asker: &Asker, id: Uuid) -> Result<(Option<Item>, Lookup), Refusal> {
-    let found = app
+/// back. whois runs only when the device matters: for a card behind a gate, and for a question that names an act, which
+/// every device answers but whose yes lets the act run only from an owner device.
+async fn decided_by(
+    app: &App,
+    asker: &Asker,
+    id: Uuid,
+    deciding: Deciding,
+) -> Result<(Option<Item>, Lookup), Refusal> {
+    let mut found = app
         .shared(async |tx| goals::item(tx, id, app.hold).await)
         .await?;
-    let gate = found
+    mark_acts(app, found.as_mut_slice()).await?;
+    let (answer, reopen) = found
         .as_ref()
         .and_then(Item::card)
-        .map_or(AnswerGate::Anyone, |card| card.gate);
-    let asking = if gate == AnswerGate::Anyone {
+        .map_or((AnswerGate::Anyone, AnswerGate::Anyone), |card| {
+            (card.gate, card.reopen_gate())
+        });
+    let asking = if reopen == AnswerGate::Anyone && deciding != Deciding::Rest {
         Lookup::Unknown
     } else {
         asker.device(&app.owner).await
+    };
+    let gate = match deciding {
+        Deciding::Answer | Deciding::Rest => answer,
+        Deciding::Reopen => reopen,
     };
     match refusal(gate, &asking) {
         Some(refusal) => Err(refusal),
@@ -281,7 +336,7 @@ async fn list(State(app): AppState, asker: Asker, uri: Uri, headers: HeaderMap) 
         .shared(async |tx| goals::items_with_contacts(tx, &filter, Some(&contacts)).await)
         .await?;
     for_the_person(&app, &mut items).await?;
-    accepts_from(&app, &asker, &mut items).await;
+    accepts_from(&app, &asker, &mut items).await?;
     super::receipt::attach(&app.services.store, &mut items)
         .await
         .map_err(Refusal::store)?;
@@ -316,7 +371,7 @@ async fn one(
         .await?
         .ok_or_else(unknown_item)?;
     for_the_person(&app, std::slice::from_mut(&mut item)).await?;
-    accepts_from(&app, &asker, std::slice::from_mut(&mut item)).await;
+    accepts_from(&app, &asker, std::slice::from_mut(&mut item)).await?;
     super::receipt::attach(&app.services.store, std::slice::from_mut(&mut item))
         .await
         .map_err(Refusal::store)?;
@@ -328,6 +383,47 @@ struct NewItem {
     agent: Option<String>,
     text: Option<String>,
     due: Option<String>,
+    once_key: Option<String>,
+    external_ref: Option<String>,
+    external_state: Option<ExternalState>,
+    external_revision: Option<i64>,
+    milestone: Option<String>,
+    labels: Option<Vec<String>>,
+}
+
+fn invalid_external(message: &str) -> Refusal {
+    Refusal::bad_request("invalid_external", message)
+}
+
+/// A tracker's text as the core keeps it: trimmed, with secrets masked as in the person's own text.
+pub(super) fn external_text(text: &str, most: usize) -> Result<String, Refusal> {
+    if text.chars().count() > most {
+        return Err(invalid_external(
+            "external_ref takes 2,048 characters, a milestone and a label 256",
+        ));
+    }
+    Ok(redact::stored(text.trim()))
+}
+
+pub(super) fn external_ref(text: &str) -> Result<String, Refusal> {
+    external_text(text, 2048)
+}
+
+pub(super) fn milestone(text: &str) -> Result<String, Refusal> {
+    external_text(text, 256)
+}
+
+pub(super) fn labels(labels: &[String]) -> Result<Vec<String>, Refusal> {
+    let labels: Vec<String> = labels
+        .iter()
+        .map(|label| external_text(label, 256))
+        .collect::<Result<_, _>>()?;
+    if labels.len() > 100 || labels.iter().any(String::is_empty) {
+        return Err(invalid_external(
+            "labels takes at most 100, none of them empty",
+        ));
+    }
+    Ok(labels)
 }
 
 #[derive(Deserialize)]
@@ -406,7 +502,37 @@ struct Given<'a> {
 }
 
 async fn add(State(app): AppState, asker: Asker, client: Client, body: Bytes) -> Res {
-    let Json(new) = Json::<NewItem>::from_bytes(&body).unwrap_or_default();
+    let new: NewItem = serde_json::from_slice(&body).map_err(|_| {
+        Refusal::bad_request(
+            "invalid_item",
+            "a field of the item has a value it cannot take",
+        )
+    })?;
+    if new
+        .once_key
+        .as_deref()
+        .is_some_and(|key| key.trim().is_empty() || key.chars().count() > 512 || key.contains('\0'))
+    {
+        return Err(invalid_external(
+            "once_key takes 1 to 512 characters, not all spaces",
+        ));
+    }
+    if new.external_revision.is_some() && new.once_key.is_none() {
+        return Err(invalid_external(
+            "external_revision needs the once_key of the item it is a revision of",
+        ));
+    }
+    let external_ref = new.external_ref.as_deref().map(external_ref).transpose()?;
+    let milestone = new.milestone.as_deref().map(milestone).transpose()?;
+    let labels = labels(&new.labels.unwrap_or_default())?;
+    let external = External {
+        once_key: new.once_key.as_deref(),
+        revision: new.external_revision,
+        reference: external_ref.as_deref().filter(|r| !r.is_empty()),
+        state: new.external_state,
+        milestone: milestone.as_deref().filter(|m| !m.is_empty()),
+        labels: &labels,
+    };
     let text = new.text.unwrap_or_default();
     let text = text.trim();
     if text.is_empty() {
@@ -419,7 +545,7 @@ async fn add(State(app): AppState, asker: Asker, client: Client, body: Bytes) ->
         .transpose()
         .map_err(|_| Refusal::bad_request("invalid_due", "due must be a date as YYYY-MM-DD"))?;
     let named = new.agent;
-    let mut item = app
+    let (mut item, opened) = app
         .shared(async |tx| {
             let agent = match named {
                 Some(id) => AgentId::new(id),
@@ -450,16 +576,20 @@ async fn add(State(app): AppState, asker: Asker, client: Client, body: Bytes) ->
                 held: false,
                 opened_by: OpenedBy::Person,
             };
-            let todo = goals::todo_open(tx, &agent, new)
-                .await?
-                .expect("a to-do with no once_key always opens");
+            let (todo, opened) = goals::todo_import(tx, &agent, new, external).await?;
             Ok(goals::item(tx, todo.0, app.hold)
                 .await?
+                .map(|item| (item, opened))
                 .ok_or_else(|| Refusal::unknown_agent(&agent)))
         })
         .await??;
-    accepts_from(&app, &asker, std::slice::from_mut(&mut item)).await;
-    Ok((StatusCode::CREATED, Json(item)).into_response())
+    accepts_from(&app, &asker, std::slice::from_mut(&mut item)).await?;
+    let status = if opened {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(item)).into_response())
 }
 
 async fn add_shell_run(State(app): AppState, _device: Device, body: Bytes) -> Res {
@@ -666,10 +796,15 @@ async fn answer(
         ),
     };
     let todo = TodoId(id);
-    let (found, asking) = decided_by(&app, &asker, id).await?;
+    let deciding = match given.kept {
+        Answer::Rest => Deciding::Rest,
+        Answer::Option(_) | Answer::Text(_) => Deciding::Answer,
+    };
+    let (found, asking) = decided_by(&app, &asker, id, deciding).await?;
     let card = found.as_ref().and_then(Item::card);
     let spend = card.is_some_and(|c| c.gate == AnswerGate::Spending);
-    let keeper = found.filter(|_| card.is_some() && !spend);
+    let resume = card.is_some_and(|c| c.gate == AnswerGate::Resume);
+    let keeper = found.filter(|_| card.is_some() && !spend && !resume);
     if let Some(keeper) = keeper.and_then(|item| item.agent()) {
         return answer_todo(&app, todo, given, expected, &keeper, client, asking).await;
     }
@@ -687,6 +822,9 @@ async fn answer(
             };
             if spend && todos.contains(&todo) {
                 goals::spend::answered(tx, todo).await?;
+            }
+            if resume && todos.contains(&todo) {
+                goals::resume_answered(tx, todo).await?;
             }
             Ok(Ok(load_items(tx, &todos, app.hold).await?))
         })
@@ -729,17 +867,37 @@ async fn check(State(app): AppState, asker: Asker, body: Bytes) -> JsonRes {
             })
         })
         .await??;
-    accepts_from(&app, &asker, &mut items).await;
+    accepts_from(&app, &asker, &mut items).await?;
     Ok(Json(json!({"items": items})))
 }
 
 async fn reopen(State(app): AppState, asker: Asker, Path(id): Path<String>) -> JsonRes<Item> {
     let id = parse_uuid(&id, || unknown("to-do"))?;
-    let (_, asking) = decided_by(&app, &asker, id).await?;
+    let (_, asking) = decided_by(&app, &asker, id, Deciding::Reopen).await?;
     let mut item = app
         .shared(async |tx| {
+            // Reopening takes the answer back, and with it an approval that was not used yet.
+            let told = goals::todo_went(tx, TodoId(id)).await?;
+            let act = match &told {
+                Some(told) => {
+                    let key = told.once_key.as_deref().and_then(Key::parse);
+                    crate::store::within(tx, &told.keeper, async || {
+                        chat::tool_calls::named_act(tx, key.as_ref()).await
+                    })
+                    .await?
+                }
+                None => None,
+            };
             Ok(match goals::todo_reopen(tx, TodoId(id)).await? {
-                Reopened::Open => Ok(load_item(tx, id, app.hold).await?),
+                Reopened::Open => {
+                    if let (Some(told), Some((conversation, act))) = (&told, &act) {
+                        crate::store::within(tx, &told.keeper, async || {
+                            grant::revoke_act(tx, *conversation, act).await
+                        })
+                        .await?;
+                    }
+                    Ok(load_item(tx, id, app.hold).await?)
+                }
                 Reopened::Unknown if goals::goal_known(tx, GoalId(id)).await? => {
                     Err(Refusal::conflict(
                         "goal_not_reopenable",
@@ -755,6 +913,7 @@ async fn reopen(State(app): AppState, asker: Asker, Path(id): Path<String>) -> J
         })
         .await??;
     for_the_person(&app, std::slice::from_mut(&mut item)).await?;
+    mark_acts(&app, std::slice::from_mut(&mut item)).await?;
     accepts(&asking, std::slice::from_mut(&mut item));
     Ok(Json(item))
 }
@@ -1246,18 +1405,8 @@ async fn answer_todo(
                     }
                 }
                 let native = Some(reply);
-                let act = match &key {
-                    Some(Key::Question {
-                        kind: crate::permissions::ask::todo::Kind::Clarify,
-                        conversation,
-                        content_version,
-                        secret: None,
-                    }) => chat::tool_calls::act_json(tx, *conversation, content_version)
-                        .await?
-                        .and_then(|v| serde_json::from_value(v).ok()),
-                    _ => None,
-                };
-                grant::grant_act(tx, keeper, key.as_ref(), &told.answer, act).await?;
+                let act = chat::tool_calls::named_act(tx, key.as_ref()).await?;
+                grant::grant_act(tx, keeper, &told.answer, act, asking.device().is_some()).await?;
                 let Some(row) = &row else { continue };
                 let conversation = match &key {
                     Some(Key::Question { conversation, .. }) => *conversation,
@@ -1352,6 +1501,7 @@ async fn answer_todo(
         talk::push_quiet(app, &mut waiting, turn);
     }
     installed?;
+    mark_acts(app, &mut items).await?;
     accepts(&asking, &mut items);
     Ok(Json(json!({"items": items})))
 }

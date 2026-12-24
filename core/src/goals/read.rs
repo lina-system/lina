@@ -165,6 +165,16 @@ macro_rules! item_select {
                             'last_observed_at', t.needs #> '{delivery_check,last_observed_at}',
                             'attempted_at', t.needs #> '{delivery_check,attempted_at}',
                             'reason', t.needs #> '{delivery_check,reason}') END,
+                    'forge_issue', (SELECT json_build_object('repo', f.repo, 'number', f.number,
+                            'state', CASE t.state WHEN 'planned' THEN 'open' ELSE 'closed' END,
+                            'external_ref', f.external_ref, 'milestone', f.milestone, 'labels', f.labels,
+                            'relationships', coalesce((SELECT json_agg(json_build_object(
+                                        'kind', CASE WHEN o.n::text = t.needs->>'replaces' THEN 'replaces' ELSE 'after' END,
+                                        'task', o.task_id, 'repo', other.repo, 'number', other.number) ORDER BY o.n)
+                                FROM goals.tasks o JOIN goals.forge_issues other USING (task_id)
+                                WHERE o.goal_id = t.goal_id
+                                    AND (o.n = ANY(t.after) OR o.n::text = t.needs->>'replaces')), '[]'))
+                        FROM goals.forge_issues f WHERE f.task_id = t.task_id),
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'mid_state', MID_STATE, 'cause', r.cause, 'line', RUN_LINE,
                                 'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name, 'started_runtime', r.started_runtime,
@@ -242,9 +252,15 @@ macro_rules! item_select {
                           || jsonb_build_object('gate', jsonb_build_object(
                               'approval', ", super::todo::approval!("w."), ",
                               'spending', EXISTS (SELECT FROM goals.spend_cards c WHERE c.todo_id = w.todo_id),
+                              'resume', starts_with(coalesce(w.once_key, ''), 'resume:'),
+                              'question', CASE WHEN starts_with(w.once_key, 'question:') THEN w.once_key END,
                               'open', w.state = 'open' OR ", super::todo::defaulted!("w."), ",
                               'answerable', NOT (", super::todo::approval!("w."), " AND cardinality(w.options) = 0),
                               'reopenable', ", super::todo::reopenable!("w."), "))
+                          || jsonb_strip_nulls(jsonb_build_object('once_key', w.import_key,
+                                 'external_ref', w.external_ref, 'external_state', w.external_state,
+                                 'external_revision', w.external_revision, 'milestone', w.milestone,
+                                 'labels', nullif(w.labels, '{}')))
                           || coalesce((SELECT jsonb_build_object('evidence',
                                            jsonb_build_object('kind', e.kind, 'line', e.line))
                                        FROM goals.todo_evidence_shown(w.todo_id) e), '{}'::jsonb))::json
@@ -370,6 +386,9 @@ pub struct Item {
     due_by: Option<NaiveDate>,
     #[serde(skip)]
     card: Option<Card>,
+    /// The once key of a question; it is not shown.
+    #[serde(skip)]
+    question: Option<String>,
 }
 
 /// What decides whether a to-do takes an answer now; it is not shown. An agent's scope hides that a card is a spending
@@ -382,6 +401,18 @@ pub(crate) struct Card {
     pub answerable: bool,
     /// The person ended it and may take that back.
     pub reopenable: bool,
+    /// A question whose yes lets one act run.
+    names_act: bool,
+}
+
+impl Card {
+    /// Whose answer may be taken back: reopening a question that names an act also withdraws the yes to it.
+    pub(crate) fn reopen_gate(self) -> AnswerGate {
+        match self.gate {
+            AnswerGate::Anyone if self.names_act => AnswerGate::Act,
+            gate => gate,
+        }
+    }
 }
 
 impl Item {
@@ -421,6 +452,16 @@ impl Item {
     /// None for a goal or a task.
     pub(crate) fn card(&self) -> Option<Card> {
         self.card
+    }
+
+    pub(crate) fn question(&self) -> Option<&str> {
+        self.question.as_deref()
+    }
+
+    pub(crate) fn set_names_act(&mut self) {
+        if let Some(card) = &mut self.card {
+            card.names_act = true;
+        }
     }
 
     /// Says which of the to-do's options the device that asks may answer with: all, or none for `refused`.
@@ -529,20 +570,24 @@ impl Item {
             }
             .into();
         }
+        let mut question = None;
         let card = row
             .get_mut("todo")
             .and_then(Value::as_object_mut)
             .and_then(|todo| {
                 let gate = todo.remove("gate")?;
+                question = gate["question"].as_str().map(str::to_owned);
                 Some(Card {
                     gate: AnswerGate::of(
                         gate["spending"] == true,
+                        gate["resume"] == true,
                         gate["approval"] == true,
                         todo.get("approval"),
                     ),
                     open: gate["open"] == true,
                     answerable: gate["answerable"] == true,
                     reopenable: gate["reopenable"] == true,
+                    names_act: false,
                 })
             });
         // An approval to-do carries its words, so every client shows the same line (lina#323).
@@ -556,6 +601,7 @@ impl Item {
             worker_runs,
             due_by,
             card,
+            question,
         }
     }
 

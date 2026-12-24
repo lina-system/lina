@@ -107,9 +107,11 @@ impl Lookup {
 pub(super) fn refusal(gate: AnswerGate, asking: &Lookup) -> Option<Refusal> {
     let request = match gate {
         AnswerGate::Anyone => return None,
-        AnswerGate::Approval => "an approval",
-        AnswerGate::Connection => "a connection",
-        AnswerGate::Spending => "a spending",
+        AnswerGate::Approval => "answer or reopen an approval request",
+        AnswerGate::Connection => "answer or reopen a connection request",
+        AnswerGate::Spending => "answer or reopen a spending request",
+        AnswerGate::Resume => "answer whether a stopped goal goes on",
+        AnswerGate::Act => "reopen a question that lets an act run",
     };
     let but = match asking {
         Lookup::Owner(_) => return None,
@@ -122,7 +124,7 @@ pub(super) fn refusal(gate: AnswerGate, asking: &Lookup) -> Option<Refusal> {
     Some(Refusal::new(
         StatusCode::FORBIDDEN,
         NOT_OWNER_DEVICE,
-        format!("Only an owner device can answer or reopen {request} request{but}"),
+        format!("Only an owner device can {request}{but}"),
     ))
 }
 

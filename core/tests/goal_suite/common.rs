@@ -560,6 +560,46 @@ pub async fn answer_item(core: &Core, id: Uuid, words: &str) {
     let r = send(req_api(reqwest::Method::POST, url).json(&json!({"text": words}))).await;
     assert_eq!(r.status(), StatusCode::OK);
 }
+/// Taps `option` on a card, from the device whose address is `from`.
+pub async fn tap(core: &Core, card: TodoId, option: &str, from: Option<&str>) -> (u16, Value) {
+    let url = format!("{}/goals/items/{}/answer", api(core), card.0);
+    let mut q = req_api(reqwest::Method::POST, url).json(&json!({"option": option}));
+    if let Some(from) = from {
+        q = q.header("x-forwarded-for", from);
+    }
+    let r = send(q).await;
+    (r.status().as_u16(), r.json().await.unwrap())
+}
+/// A request to the routes of one item, from this address.
+pub async fn item_from(
+    core: &Core,
+    id: Uuid,
+    route: &str,
+    body: Option<Value>,
+    from: Option<&str>,
+) -> (u16, Value) {
+    let url = format!("{}/goals/items/{id}{route}", api(core));
+    let method = if route.is_empty() {
+        reqwest::Method::GET
+    } else {
+        reqwest::Method::POST
+    };
+    let mut q = req_api(method, url);
+    if let Some(from) = from {
+        q = q.header("x-forwarded-for", from);
+    }
+    if let Some(body) = body {
+        q = q.json(&body);
+    }
+    let r = send(q).await;
+    (r.status().as_u16(), r.json().await.unwrap())
+}
+/// The open cards that ask whether the stopped goal goes on.
+pub async fn resume_cards(s: &Store, goal: GoalId) -> Vec<TodoId> {
+    let sql = "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND state = 'open' AND starts_with(once_key, 'resume:')";
+    let ids: Vec<Uuid> = col1(s, sql, &[&goal.0]).await;
+    ids.into_iter().map(TodoId).collect()
+}
 pub async fn talk_agent(core: &Core, agent: &str, msg: &str) -> Vec<(String, Value)> {
     talk_parts(core, agent, json!([{"type": "text", "text": msg}])).await
 }
@@ -583,6 +623,20 @@ pub async fn talk_to(url: String, parts: Value) -> Vec<(String, Value)> {
         ))
     };
     body.split("\n\n").filter_map(ev).collect()
+}
+/// Writes in `agent`'s chat, from the device whose address is `from`, a message that intake routes to a goal. Its stream
+/// ends once the goal's session has the message, without a turn of its own.
+pub async fn talk_routed(core: &Core, agent: &str, msg: &str, from: Option<&str>) {
+    let url = format!("{}/{agent}/talk", core.agents);
+    let mut q = req_api(reqwest::Method::POST, url)
+        .json(&json!({"parts": [{"type": "text", "text": msg}]}));
+    if let Some(from) = from {
+        q = q.header("x-forwarded-for", from);
+    }
+    let r = send(q).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = r.text().await.unwrap();
+    assert!(body.contains(r#""delivery":"routed""#), "{body}");
 }
 pub async fn talk(core: &Core, msg: &str) -> Vec<(String, Value)> {
     talk_agent(core, "alpha", msg).await
