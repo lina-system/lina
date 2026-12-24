@@ -154,18 +154,38 @@ fn folder(task: Uuid, n: i32) -> String {
     }
 }
 
+/// Why the plan and the node refuse an address that [`carries_sign_in`]. It goes to the goal session, the run's end
+/// and the node's log, so it names no part of the address.
+pub const SIGN_IN_REFUSED: &str = "a repository address may hold no sign-in (a user, a password, a query or a fragment), because the task passes it on to its tool: leave the sign-in out of the address and sign the node in to Git instead";
+
+/// The scheme of a URL, and its host with any user and password before it.
+fn authority(repo: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = repo.split_once("://")?;
+    Some((scheme, rest.split_once('/').map_or(rest, |(host, _)| host)))
+}
+
+/// Whether a task may not have this address (lina#2733): a URL with a password, a user, a query or a fragment. SSH signs
+/// in with a key, so the user of an `ssh://` URL is only a name; so is the one of `git@host:path`, which is no URL.
+pub fn carries_sign_in(repo: &str) -> bool {
+    authority(repo).is_some_and(|(scheme, host)| {
+        let user = host.rsplit_once('@').map(|(user, _)| user);
+        // Git decodes the user, so an escaped colon splits off a password as well.
+        let only_a_name = |user: &str| {
+            scheme == "ssh" && !user.contains(':') && !user.to_ascii_lowercase().contains("%3a")
+        };
+        repo.contains(['?', '#']) || user.is_some_and(|user| !only_a_name(user))
+    })
+}
+
 /// The repository as the client may show it, or `None` when its text could carry a sign-in or is not one line: a
-/// URL with a user or password, a query or a fragment, whitespace or a control character.
+/// URL with a user or password, a query or a fragment, whitespace or a control character. It hides more than
+/// [`carries_sign_in`] refuses: also the user of an `ssh://` URL, and a path with `?` or `#`.
 fn shown_repository(repo: &str) -> Option<&str> {
     let plain = !repo.is_empty()
         && !repo.contains(['?', '#'])
         && !repo.chars().any(|c| c.is_whitespace() || c.is_control());
-    let signed_in = repo.split_once("://").is_some_and(|(_, rest)| {
-        rest.split('/')
-            .next()
-            .is_some_and(|authority| authority.contains('@'))
-    });
-    (plain && !signed_in).then_some(repo)
+    let user = authority(repo).is_some_and(|(_, host)| host.contains('@'));
+    (plain && !user).then_some(repo)
 }
 
 /// A commit id as the public contract names one: 40 or 64 lowercase hex digits, as git prints it.
@@ -263,6 +283,42 @@ mod tests {
                 !branch.to_string().contains("secret") && !held.to_string().contains("secret"),
                 "{branch} {held}"
             );
+        }
+    }
+
+    /// Every sign-in here is made up.
+    #[test]
+    fn an_address_with_a_sign_in_is_refused_and_is_never_one_the_client_shows() {
+        for repo in [
+            "https://someone:secret@example.com/owner/name.git",
+            "https://secret@example.com/owner/name.git",
+            "https://:secret@example.com/owner/name.git",
+            "https://some@one:secret@example.com/owner/name.git",
+            "https://secret@example.com",
+            "https://example.com/owner/name.git?token=secret",
+            "https://example.com/owner/name.git#secret",
+            "https://example.com?token=secret",
+            "file:///srv/git/name.git?token=secret",
+            "ssh://git:secret@example.com/owner/name.git",
+            "ssh://git%3Asecret@example.com/owner/name.git",
+            "ssh://git@example.com/owner/name.git?token=secret",
+            "other::https://someone:secret@example.com/owner/name.git",
+        ] {
+            assert!(carries_sign_in(repo), "{repo}");
+            assert_eq!(shown_repository(repo), None, "{repo}");
+        }
+        for (repo, shown) in [
+            ("https://example.com/owner/name.git", true),
+            ("https://example.com:8443/@owner/name.git", true),
+            ("ssh://example.com/owner/name.git", true),
+            ("git@example.com:owner/name.git", true),
+            ("/srv/git/name.git", true),
+            ("file:///srv/git/name.git", true),
+            ("ssh://git@example.com:22/owner/name.git", false),
+            ("/srv/git/what?/name#1.git", false),
+        ] {
+            assert!(!carries_sign_in(repo), "{repo}");
+            assert_eq!(shown_repository(repo).is_some(), shown, "{repo}");
         }
     }
 

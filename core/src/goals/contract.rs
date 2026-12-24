@@ -47,6 +47,10 @@ pub mod recovery {
     pub use crate::goals::recovery::{Cause, REPEATED_READ, ReportCause, classify};
 }
 
+pub mod repository {
+    pub use crate::goals::branch::{SIGN_IN_REFUSED, carries_sign_in};
+}
+
 pub mod resume {
     pub use crate::goals::resume::{
         Assignment, Failure, MAX_UNENCODED_BYTES, Pair, REPORT_LIMIT, Restored, Save, SavedFile,
