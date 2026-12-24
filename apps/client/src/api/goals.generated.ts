@@ -1289,7 +1289,7 @@ export interface components {
             needs?: components["schemas"]["ShellRunNeeds"];
             script: string;
         };
-        /** @description An incident has one goal over its whole life. It stays open after the goal ends, until a check is ok. */
+        /** @description An incident has one goal over its whole life. It stays open after the goal ends, until a check of its target is ok. */
         DutyIncident: {
             /** Format: uuid */
             goal_id: string;
