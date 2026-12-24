@@ -4,7 +4,7 @@ import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { ago, until } from "../../../../client/src/time";
 import { SEP, serviceName, W } from "../../../../client/src/words";
 import { ErrorLine } from "../../ui/parts";
-import { ChoiceRow, Group, Lines, pageHref, SettingRow } from "../settings-parts";
+import { ChoiceRow, Group, Lines, pageHref, Parts, SettingRow } from "../settings-parts";
 import { Columns, Facts } from "./parts";
 import { useQuotas, useSettings } from "./state";
 
@@ -28,9 +28,9 @@ export function Remaining() {
       {!quotas.length && <SettingRow title={listRead === "ok" ? W.empty : listRead === "pending" ? W.loading : W.readFailed()} />}
       {quotas.map(({ service, name, state, accounts }) => (
         <li key={service} class="row settings-row" data-testid="service-quota"><span class="row-body settings-quota">
-          <Lines title={name} /><span class={`settings-value ${tone(state)}`}>{text(state)}</span>
+          <Lines title={name} /><span class={`settings-value ${tone(state)}`}><Parts parts={text(state).split(SEP)} /></span>
           {isAmount(state) && <progress class={state.left < LOW ? "is-low" : undefined} max={100} value={state.left} aria-label={`${name} ${S.remaining}`} />}
-          {accounts.map((account) => <span key={account.number} class="settings-account" data-testid="quota-account"><span>{S.account(account.number)}</span><span class={`settings-value ${tone(account.state)}`}>{text(account.state, true)}</span></span>)}
+          {accounts.map((account) => <span key={account.number} class="settings-account" data-testid="quota-account"><span>{S.account(account.number)}</span><span class={`settings-value ${tone(account.state)}`}><Parts parts={text(account.state, true).split(SEP)} /></span></span>)}
         </span></li>
       ))}
     </Group>

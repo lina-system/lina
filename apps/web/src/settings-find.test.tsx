@@ -1064,6 +1064,23 @@ describe.each([true, false])("what is left of each service (wide %s)", (wide) =>
     expect(read(await openAccounts(source))).toEqual([["ChatGPT", "남은 양 72% · 2일 후", 72], ["Claude", "남은 양 72% · 2일 후", 72, "계정 2 확인 못 함"]]);
   });
 
+  const before = "확인 못 함 · 7시간 전 측정 · 다 씀", fiveHour: Account = [[28, 2 * DAY], [100, HOUR, true]];
+  type Service = NonNullable<Quota["quota"]>[number];
+  const unknownNow = ({ accounts }: Service, n = 0) => { accounts[n].state = "unknown"; accounts[n].windows[0].readAt = at - 7 * HOUR; };
+  test.each<[string, Account[], (service: Service) => void, Row]>([
+    ["an unknown account used up at its last reading", [[[100, 2 * DAY]]], (service) => unknownNow(service), ["Claude", before, null]],
+    ["two of them", [[[100, 2 * DAY]], [[100, 2 * DAY]]], (service) => { unknownNow(service, 0); unknownNow(service, 1); }, ["Claude", unknown, null, `계정 1 ${before}`, `계정 2 ${before}`]],
+    ["an unknown account whose reset has passed", [[[100, 2 * DAY]]], (service) => { unknownNow(service); service.accounts[0].windows[0].resetAt = at - 60; }, ["Claude", unknown, null]],
+    ["an account in order whose reset has passed", [[[100, 2 * DAY]]], ({ accounts }) => { accounts[0].windows[0].resetAt = at - 60; }, ["Claude", unknown, null]],
+    ["a five-hour limit whose reset has passed", [fiveHour], ({ accounts }) => { accounts[0].shortWindows[0].resetAt = at - 60; }, ["Claude", unknown, null]],
+    ["an unknown account beside a five-hour limit in force", [[[100, 2 * DAY]], fiveHour], (service) => unknownNow(service), ["Claude", unknown, null, `계정 1 ${before}`]],
+    ["a five-hour limit in force beside a paused account", ["paused", fiveHour], () => {}, ["Claude", "다 씀", null, "계정 1 일시 중지됨"]],
+  ])("models out of quota tell nothing newer than the reading they come from: %s", async (_, accounts, edit, row) => {
+    const view = await openAccounts(sourceWith({ anthropic: accounts }, [model("anthropic", "out_of_quota", 0, 2 * DAY)], (quota) => edit(quota.quota![0])));
+    expect(read(view)).toEqual([row]);
+    expect(list(view).querySelector(".settings-value")!.classList.contains("is-red")).toBe(row[1] === "다 씀");
+  });
+
   test("models read before a failed read claim nothing", async () => {
     const source = sourceWith({ anthropic: [[[28, 2 * DAY]]] }, [model("anthropic", "out_of_quota", 0, 5 * HOUR)]), view = await openAccounts(source);
     expect(read(view)).toEqual([["Claude", "다 씀", null]]);
