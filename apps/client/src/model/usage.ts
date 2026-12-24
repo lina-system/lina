@@ -13,7 +13,7 @@ const USE_OF: Readonly<Record<Purpose, UsageUse>> = {
   summary: "summary",
   extraction: "memory", promotion: "memory", consolidation: "memory", person: "memory",
   index: "embedding", search: "embedding", probe: "embedding",
-  sentence: "other",
+  sentence: "other", ask: "other", intake: "other", learning_review: "other", self: "other",
 };
 
 export interface UseRow { readonly use: UsageUse; readonly tokens: number; readonly unmeasured: number; readonly failed: number; readonly share: number | null; }
