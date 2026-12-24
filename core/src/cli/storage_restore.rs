@@ -51,8 +51,8 @@ const LOOK_AGAIN: &str = "Settings are those of the day of the backup: what you 
 - spending allowances and limits: one you raised is as low as before. What was spent after the backup is not counted, and a call you approved before it can run once more
 - nodes with --os-only: one you restricted takes other work again
 - tool servers in mcp.json: an entry you deleted is there again with its keys
-- messenger, mail and calendar reading: one you switched off is read again
-- outside messages: one you no longer let start work by itself (accept mode auto) does so again
+- messenger, mail and calendar reading: one you switched on is off again, and so is one whose account or vault item you changed
+- outside messages and agents that may start work by themselves (accept mode auto): if you allowed it, it is off again
 - routines and goals: one you switched off, removed or stopped goes on
 - notices: a kind or a browser you switched off gets them again
 - World and each agent's self refiner: one you switched off is on again";

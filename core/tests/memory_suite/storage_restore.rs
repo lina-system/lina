@@ -1196,6 +1196,9 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     }
     approve_spending(&r.c, Some("images"), 3, None).await;
     ok! { listed().await.contains("\"images\"") };
+    let reads = serde_json::json!({"channels": {"parrot": true}});
+    set_settings(&r.c, &reads).await;
+    ok! { listed().await.contains("\"parrot\"") };
     let again = join(&s, "gone", "third-token").await;
     ok! { again != ids[0] };
     listed().await;
@@ -1731,6 +1734,95 @@ async fn first_spending_limits_set_after_the_backup_hold_and_an_older_allowance_
     cli_ok(&r.restore());
     let c = r.restored().await;
     eq! { spending(&c).await, ["caps 0 20000000 600000000 50", "images 8"] };
+}
+
+async fn set_settings(c: &Client, settings: &serde_json::Value) {
+    ex! { c, "INSERT INTO public.settings (rev, at, by, base, settings)
+    SELECT coalesce(max(rev), 0) + 1, clock_timestamp(), '{\"kind\": \"test\"}', coalesce(max(rev), 0), $1::text::jsonb FROM public.settings", settings.to_string() };
+}
+
+/// What is read and the accept modes, as the newest revision has them.
+async fn intake_switches(c: &Client) -> (Vec<String>, serde_json::Value) {
+    let newest: serde_json::Value = q1!(
+        c,
+        "SELECT settings FROM public.settings ORDER BY rev DESC LIMIT 1"
+    );
+    let mut read: Vec<String> = newest["channels"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, on)| **on == true)
+        .map(|(name, _)| name.clone())
+        .collect();
+    read.sort();
+    (read, newest["intake"]["accept_mode"].clone())
+}
+
+#[tokio::test]
+async fn reading_and_accept_modes_switched_off_after_the_backup_are_off_in_the_restored_store() {
+    let r = Rig::new("restore_readers").await;
+    let settings = |mail: bool, room: bool, calendar: bool, account: &str, accept: [&str; 2]| {
+        serde_json::json!({
+            "channels": {"mail": mail, "kakao": room, "discord": true, "slack": true, "calendar": calendar},
+            "channel_readers": {
+                "mail": {"item": "Mail"},
+                "discord": {"item": "Discord", "account": "1"},
+                "slack": {"item": "Slack", "account": account},
+                "calendar": {"item": "Calendar", "account": "team@example.invalid"},
+            },
+            "intake": {"accept_mode": {"outside": accept[0], "agent": accept[1]}},
+        })
+    };
+    set_settings(
+        &r.c,
+        &settings(true, true, false, "old", ["auto", "observe"]),
+    )
+    .await;
+    cli_ok(&r.backup());
+    // Mail and the messenger room are off, Slack reads another account, and the calendar and the agents may do more.
+    set_settings(
+        &r.c,
+        &settings(false, false, true, "new", ["observe", "auto"]),
+    )
+    .await;
+    let folder = r.backups();
+    let write = || cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    write();
+    // A store restored by hand has the settings of before: only the folder knows the later ones.
+    ex! { r.c, "DELETE FROM public.settings WHERE rev = 2" };
+    write();
+
+    cli_ok(&r.restore());
+    let (read, accept) = intake_switches(&r.restored().await).await;
+    eq! { read, ["discord"] };
+    eq! { accept, serde_json::json!({"outside": "observe", "agent": "observe"}) };
+}
+
+#[tokio::test]
+async fn reading_switched_on_again_before_the_backup_survives_an_older_list() {
+    let r = Rig::new("restore_reader_again").await;
+    let folder = r.backups();
+    fs::create_dir(&folder).unwrap();
+    let list = folder.join("withdrawals.json");
+    let settings = |mail: bool, outside: &str| {
+        serde_json::json!({"channels": {"mail": mail}, "channel_readers": {"mail": {"item": "Mail"}},
+            "intake": {"accept_mode": {"outside": outside}}})
+    };
+    set_settings(&r.c, &settings(false, "observe")).await;
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    let older = read_json(&list)["switches"].clone();
+    ok! { older.is_object(), "{older}" };
+    set_settings(&r.c, &settings(true, "auto")).await;
+    cli_ok(&r.backup());
+    // As if the list had last seen the settings before the person switched both on.
+    let mut json = read_json(&list);
+    json["switches"] = older;
+    fs::write(&list, json.to_string()).unwrap();
+
+    cli_ok(&r.restore());
+    let (read, accept) = intake_switches(&r.restored().await).await;
+    eq! { read, ["mail"] };
+    eq! { accept, serde_json::json!({"outside": "auto"}) };
 }
 
 #[tokio::test]

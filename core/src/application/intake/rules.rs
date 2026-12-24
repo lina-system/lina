@@ -122,7 +122,10 @@ impl Route {
 }
 
 /// Per-source intake acceptance mode. Defaults to `Observe` for non-owner sources.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// In order of what it allows.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum AcceptMode {
     Off,
