@@ -50,7 +50,7 @@ fn sender(client: Option<&str>) -> reqwest::Client {
     if let Some(client) = client {
         headers.insert("x-lina-client", client.parse().unwrap());
     }
-    reqwest::Client::builder()
+    lina_core::http_client::builder()
         .no_proxy()
         .default_headers(headers)
         .build()
@@ -1055,7 +1055,7 @@ fn film() -> (Vec<u8>, Value) {
 }
 
 async fn put_signed(answer: &Value, body: &[u8]) -> u16 {
-    let mut put = reqwest::Client::new()
+    let mut put = lina_core::http_client::new()
         .put(answer["url"].as_str().unwrap())
         .body(body.to_vec());
     for (name, value) in answer["headers"].as_object().unwrap() {
@@ -1269,7 +1269,7 @@ async fn a_core_with_no_store_named_takes_a_talk_file_through_its_own_signed_pat
     assert!(st == 202 && url.starts_with(&signed), "{upload}");
     let origin = api(&core);
     let origin = origin.strip_suffix("/api/lina").unwrap();
-    let put = reqwest::Client::new()
+    let put = lina_core::http_client::new()
         .put(format!("{origin}{url}"))
         .body(bytes);
     assert_eq!(put.send().await.unwrap().status(), 204);

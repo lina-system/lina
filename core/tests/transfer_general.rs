@@ -157,10 +157,7 @@ const OUTSIDE: [&str; 3] = [
 ];
 fn sha(text: &str) -> String {
     use sha2::Digest;
-    sha2::Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    base16ct::lower::encode_string(&sha2::Sha256::digest(text.as_bytes()))
 }
 async fn claim_task(s: &Store, goal: Uuid, title: &str, machine: &str) -> Active {
     let (machine, _) = common::join_machine(s, machine, &["claude"], &[]).await;

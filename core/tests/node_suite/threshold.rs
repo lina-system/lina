@@ -13,7 +13,7 @@ use super::lina_node::{self, Runner, Scratch, git};
 use super::magpie::Magpie;
 use super::server::{self, Core, TOKEN, owner_args};
 use super::support::Database;
-use super::support::s3::{Fake, KEY_ID, SECRET, hex};
+use super::support::s3::{Fake, KEY_ID, SECRET};
 use super::{
     ScriptedRunner, TaskOpts, env, eventually, join_machine, queue_one, run_state, shared,
 };
@@ -24,7 +24,7 @@ const HIGHEST: u64 = 14 * 1024 * 1024;
 
 fn film(len: u64) -> (Vec<u8>, String) {
     let bytes: Vec<u8> = (0..len).map(|at| (at % 251) as u8).collect();
-    let sha256 = hex(&Sha256::digest(&bytes));
+    let sha256 = base16ct::lower::encode_string(&Sha256::digest(&bytes));
     (bytes, sha256)
 }
 
@@ -67,7 +67,7 @@ fn whole(core: &Core, url: &str) -> String {
 async fn put_signed(core: &Core, asked: reqwest::Response, bytes: &[u8]) {
     assert_eq!(asked.status(), StatusCode::ACCEPTED);
     let upload: Value = asked.json().await.unwrap();
-    let mut put = reqwest::Client::new()
+    let mut put = lina_core::http_client::new()
         .put(whole(core, upload["url"].as_str().unwrap()))
         .body(bytes.to_vec());
     for (name, value) in upload["headers"].as_object().unwrap() {
@@ -96,7 +96,7 @@ async fn read(core: &Core, path: &str) -> (bool, Vec<u8>) {
     }
     let answer: Value = answer.json().await.unwrap();
     let url = whole(core, answer["url"].as_str().unwrap());
-    let file = reqwest::get(url).await.unwrap();
+    let file = lina_core::http_client::new().get(url).send().await.unwrap();
     assert_eq!(file.status(), StatusCode::OK);
     (true, file.bytes().await.unwrap().to_vec())
 }

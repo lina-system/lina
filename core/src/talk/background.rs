@@ -21,6 +21,7 @@ use super::{Kind, Opener, Said, Turn, queue, subagent};
 use crate::events;
 use crate::host::Host;
 use crate::model::{self, Embedding, Magpie, Purpose};
+use crate::panics;
 use crate::permissions::mcp_oauth::McpOAuthRuntime;
 use crate::permissions::redact;
 use crate::permissions::secrets::Vault;
@@ -480,6 +481,7 @@ pub async fn replace_session(
 /// - `observed`/`queued` jobs whose `session_epoch` no longer matches or whose origin message was
 ///   forgotten become `stale`;
 /// - remaining `observed` jobs promote to `queued`;
+/// - `queued` jobs whose turn completed become `delivered`, and the others may wake once more;
 ///
 /// Returns conversations with eligible `queued` notifications to wake once.
 pub async fn recover(store: &Store) -> Result<Vec<(AgentId, Uuid)>, StoreError> {
@@ -517,6 +519,21 @@ pub async fn recover(store: &Store) -> Result<Vec<(AgentId, Uuid)>, StoreError> 
                     &[&agent.as_str()],
                 )
                 .await?;
+                tx.execute(
+                    "UPDATE talk.background_jobs j
+                     SET state = 'delivered', delivered_at = GREATEST(j.queued_at, clock_timestamp())
+                     FROM talk.turns t
+                     WHERE t.turn_id = j.delivery_turn_id AND t.state = 'complete'
+                       AND j.agent_id = $1 AND j.state = 'queued'",
+                    &[&agent.as_str()],
+                )
+                .await?;
+                tx.execute(
+                    "UPDATE talk.background_jobs SET delivery_turn_id = NULL
+                     WHERE agent_id = $1 AND state = 'queued' AND delivery_turn_id IS NOT NULL",
+                    &[&agent.as_str()],
+                )
+                .await?;
                 let sql = format!(
                     "SELECT DISTINCT j.conversation_id
                      FROM talk.background_jobs j
@@ -536,7 +553,8 @@ pub async fn recover(store: &Store) -> Result<Vec<(AgentId, Uuid)>, StoreError> 
     Ok(ready)
 }
 
-/// Lists all `(agent_id, conversation_id)` pairs that currently hold eligible queued notifications.
+/// Lists all `(agent_id, conversation_id)` pairs with an eligible queued notification that no turn has
+/// carried yet.
 pub async fn pending_conversations(store: &Store) -> Result<Vec<(AgentId, Uuid)>, StoreError> {
     let agents = agent_ids(store).await?;
     let mut ready = Vec::new();
@@ -548,7 +566,8 @@ pub async fn pending_conversations(store: &Store) -> Result<Vec<(AgentId, Uuid)>
                      FROM talk.background_jobs j
                      JOIN talk.conversations c
                        ON c.conversation_id = j.conversation_id AND c.agent_id = j.agent_id
-                     WHERE j.agent_id = $1 AND j.state = 'queued' AND {ELIGIBLE_PREDICATE}"
+                     WHERE j.agent_id = $1 AND j.state = 'queued'
+                       AND j.delivery_turn_id IS NULL AND {ELIGIBLE_PREDICATE}"
                 );
                 let rows = tx.query(&sql, &[&agent.as_str()]).await?;
                 Ok(rows
@@ -562,7 +581,7 @@ pub async fn pending_conversations(store: &Store) -> Result<Vec<(AgentId, Uuid)>
     Ok(ready)
 }
 
-/// Loads eligible queued notifications for one conversation in enqueue order.
+/// Loads the eligible queued notifications of one conversation that no turn has carried yet, in enqueue order.
 pub async fn pending_for_conversation(
     store: &Store,
     agent: &AgentId,
@@ -576,7 +595,7 @@ pub async fn pending_for_conversation(
                  JOIN talk.conversations c
                    ON c.conversation_id = j.conversation_id AND c.agent_id = j.agent_id
                  WHERE j.conversation_id = $1 AND j.agent_id = $2
-                   AND j.state = 'queued' AND {ELIGIBLE_PREDICATE}
+                   AND j.state = 'queued' AND j.delivery_turn_id IS NULL AND {ELIGIBLE_PREDICATE}
                  ORDER BY j.queued_at, j.created_at, j.job_id"
             );
             let rows = tx.query(&sql, &[&conversation_id, &agent.as_str()]).await?;
@@ -647,6 +666,81 @@ pub async fn mark_delivered(
         .await
 }
 
+const CARRY: &str = "UPDATE talk.background_jobs SET delivery_turn_id = $1 WHERE job_id = ANY($2) AND state = 'queued'";
+
+/// Records the running turn that was given these findings. If it fails or is stopped they do not wake the agent by
+/// themselves; if it completes, a restart before [`mark_delivered`] still counts them as delivered.
+pub(super) async fn mark_carried(
+    store: &Store,
+    agent: &AgentId,
+    turn_id: Uuid,
+    ids: &[Uuid],
+) -> Result<(), StoreError> {
+    store
+        .scoped(agent, async |tx| {
+            tx.execute(CARRY, &[&turn_id, &ids]).await?;
+            Ok(())
+        })
+        .await
+}
+
+const RELEASE: &str = "UPDATE talk.background_jobs AS j SET delivery_turn_id = NULL
+    WHERE j.conversation_id = $1 AND (j.delivery_turn_id <> $2 OR j.job_id = ANY($3)) AND j.state = 'queued'
+        AND NOT EXISTS (
+            SELECT 1 FROM talk.messages AS m JOIN talk.turns AS t ON t.turn_id = m.turn_id
+            WHERE t.conversation_id = j.conversation_id AND m.native -> 'background_ids' ? j.job_id::text)
+    RETURNING j.job_id";
+
+/// Gives back the findings that earlier turns carried without completing, when the session is rebuilt before `turn_id`
+/// or during it; `adopted` are those the turn has already taken over (see [`adopt_carried`]). Returns what it gave back.
+/// The rebuilt session comes from the messages, so a finding given during a turn is gone from it. One that opened a wake
+/// is in that wake's message. It is not given back: failing wakes could otherwise release each other's without end.
+pub(super) async fn release_carried(
+    tx: &Transaction<'_>,
+    conversation_id: Uuid,
+    turn_id: Uuid,
+    adopted: &[Uuid],
+) -> Result<Vec<Uuid>, StoreError> {
+    let rows = tx
+        .query(RELEASE, &[&conversation_id, &turn_id, &adopted])
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
+/// Takes over the findings that an earlier turn carried without completing. Its lines, also those of a wake whose
+/// engine never started, are in the session `turn_id` reads unless it was rebuilt (see [`release_carried`]), so they
+/// are not sent again and count once it completes.
+pub(super) async fn adopt_carried(
+    store: &Store,
+    agent: &AgentId,
+    conversation_id: Uuid,
+    turn_id: Uuid,
+) -> Result<Vec<Uuid>, StoreError> {
+    store
+        .scoped(agent, async |tx| {
+            // An update locks the table against others even when it changes nothing, and most turns take over nothing.
+            let carried =
+                "SELECT 1 FROM talk.background_jobs WHERE conversation_id = $1 AND agent_id = $2
+                AND state = 'queued' AND delivery_turn_id <> $3 LIMIT 1";
+            let params: [&(dyn tokio_postgres::types::ToSql + Sync); 3] =
+                [&conversation_id, &agent.as_str(), &turn_id];
+            if tx.query_opt(carried, &params).await?.is_none() {
+                return Ok(Vec::new());
+            }
+            let sql = format!(
+                "UPDATE talk.background_jobs j SET delivery_turn_id = $3
+                 FROM talk.conversations c
+                 WHERE j.conversation_id = c.conversation_id AND j.agent_id = c.agent_id
+                   AND j.conversation_id = $1 AND j.agent_id = $2 AND j.state = 'queued'
+                   AND j.delivery_turn_id <> $3 AND {ELIGIBLE_PREDICATE}
+                 RETURNING j.job_id"
+            );
+            let rows = tx.query(&sql, &params).await?;
+            Ok(rows.iter().map(|row| row.get(0)).collect())
+        })
+        .await
+}
+
 /// Reads one stored job record for inspection and tests.
 pub async fn job(
     store: &Store,
@@ -696,7 +790,8 @@ fn format_wake_text(items: &[BackgroundItem]) -> String {
 }
 
 /// Queues a single quiet wake turn coalescing all eligible queued notifications for an idle
-/// conversation. Returns `None` if a turn is already queued/running or nothing is eligible.
+/// conversation. Returns `None` if a turn is already queued/running or nothing is eligible. A notification that an
+/// earlier turn carried wakes nothing: what failed would most likely fail again, and the next turn adopts it.
 pub(crate) async fn wake_turn(
     services: &Services,
     agent: &AgentId,
@@ -726,7 +821,7 @@ pub(crate) async fn wake_turn(
                  JOIN talk.conversations c
                    ON c.conversation_id = j.conversation_id AND c.agent_id = j.agent_id
                  WHERE j.conversation_id = $1 AND j.agent_id = $2
-                   AND j.state = 'queued' AND {ELIGIBLE_PREDICATE}
+                   AND j.state = 'queued' AND j.delivery_turn_id IS NULL AND {ELIGIBLE_PREDICATE}
                  ORDER BY j.queued_at, j.created_at, j.job_id"
             );
             let rows = tx.query(&sql, &[&conversation_id, &agent.as_str()]).await?;
@@ -753,7 +848,7 @@ pub(crate) async fn wake_turn(
                     }
                 })
                 .collect();
-            let ids: Vec<String> = items.iter().map(|i| i.id.to_string()).collect();
+            let ids: Vec<Uuid> = items.iter().map(|i| i.id).collect();
             let text = format_wake_text(&items);
             let native = json!({
                 "note": {},
@@ -769,6 +864,7 @@ pub(crate) async fn wake_turn(
                 Some(native),
             )
             .await?;
+            tx.execute(CARRY, &[&turn.id, &ids]).await?;
             Ok(Some(turn))
         })
         .await
@@ -905,7 +1001,7 @@ pub(super) fn spawn_detached(host_env: DetachedHost, env: DetachedEnv) {
     let mut cancel_rx = host_env
         .background
         .register(env.job_id, env.conversation_id);
-    tokio::spawn(async move {
+    panics::spawn("detached subagent", async move {
         // A cancel stored before the job was registered had nobody to signal, so the row is read after it.
         let outcome = match job(&host_env.store, &env.agent, env.job_id).await {
             Ok(Some(row)) if row.state == "running" => {

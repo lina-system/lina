@@ -60,7 +60,7 @@ impl Fake {
         self.put_at(bucket, key, bytes, unix_now());
     }
     pub fn put_ago(&self, bucket: &str, bytes: &[u8], days: i64) -> String {
-        let key = hex(&Sha256::digest(bytes));
+        let key = base16ct::lower::encode_string(&Sha256::digest(bytes));
         self.put_at(bucket, &key, bytes, unix_now() - days * DAY);
         key
     }
@@ -68,9 +68,6 @@ impl Fake {
 
 pub fn base64_sha256(bytes: &[u8]) -> String {
     STANDARD.encode(Sha256::digest(bytes))
-}
-pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 pub fn unix_now() -> i64 {
     SystemTime::now()

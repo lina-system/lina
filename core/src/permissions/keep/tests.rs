@@ -1349,3 +1349,33 @@ async fn a_finish_waits_for_another_conversations_snapshot_on_the_same_node() {
     };
     tokio::select! { biased; _ = worker => panic!("node stopped"), _ = conversations => {} }
 }
+
+/// A copy kept before the digests moved to one encoder (lina#1995). Its print, its file hash and the digest of the
+/// whole copy were computed outside this crate, and each of the first two starts with a zero digit.
+#[test]
+fn a_copy_stored_before_still_matches_its_digests_and_packs_to_the_same_bytes() {
+    const ID: Uuid = Uuid::from_u128(0x4000_8000_0000_0000_1995);
+    const FILE: &str = "088731927ffa81af20c17bc926b4c87c2ff9dc2b96bf0610f1d5e84d85c26ffc";
+    const PRINT: &str = "02667436eefb55d674f4284390a85a045d0b730d19a7aeb1117927c89e1a5e6e";
+    const DIGEST: &str = "62a71eea9d80279e9913080fc3951d74d3eabadb24cfd7f4c5a161107a521874";
+    const STORED: &str = concat!(
+        r#"{"handle":{"id":"00000000-0000-4000-8000-000000001995","roots":[{"path":"/srv/synthetic","git":false}],"#,
+        r#""after":["02667436eefb55d674f4284390a85a045d0b730d19a7aeb1117927c89e1a5e6e"]},"#,
+        r#""snapshot":{"id":"00000000-0000-4000-8000-000000001995","scopes":[{"root":"/srv/synthetic","git":false,"#,
+        r#""files":[{"path":"note.txt","kind":"file","mode":420,"size":14,"changed":1766000000123456789,"#,
+        r#""modified":1766000000123456789,"#,
+        r#""hash":"088731927ffa81af20c17bc926b4c87c2ff9dc2b96bf0610f1d5e84d85c26ffc","inode":7,"tracked":false}]}]},"#,
+        r#""after":[{"files":[{"path":"note.txt","kind":"file","mode":420,"size":14,"changed":1766000000123456789,"#,
+        r#""modified":1766000000123456789,"inode":7,"tracked":false}]}]}"#,
+        "\nkept before 4\n",
+    );
+    let room = Room::new();
+    let handle = archive::unpack(&room.kept, ID, DIGEST, STORED.as_bytes()).unwrap();
+    assert_eq!(handle.after, Some(vec![Some(PRINT.to_owned())]));
+
+    let kept = object(&room.kept, FILE);
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "kept before 4\n");
+    assert_eq!(put(&room.kept, &kept).unwrap(), FILE);
+    let packed = archive::pack(&room.kept, &handle).unwrap();
+    assert_eq!(String::from_utf8(packed).unwrap(), STORED);
+}

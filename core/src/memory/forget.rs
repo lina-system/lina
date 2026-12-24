@@ -12,6 +12,8 @@ use crate::memory::pages;
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::records;
 
+mod korean;
+
 const ORDER_CTX: &str =
     "SELECT message_id, uid, conversation_id, turn_seq, turn_state, speaker, person_ref,
         content, has_own_text, prev_msg_uid, prev_msg_count
@@ -20,6 +22,8 @@ const CANDIDATE_LINES: &str = "SELECT l.line_id, l.text
     FROM memory.lines AS l
     WHERE l.agent_id IN ('*', public.lina_current_agent()) AND l.state IN ('current', 'contested')";
 
+const PAGE_NAMED: &str = "SELECT EXISTS (SELECT FROM memory.pages WHERE slug = $1)
+    OR EXISTS (SELECT FROM memory.forgotten WHERE kind LIKE 'page%' AND target_key = $1)";
 const FORGET_LINE: &str = "SELECT outcome, page_slug, page_path, in_file, page_id, line_text FROM memory.forget_line($1, $2, $3, $4)";
 const FORGET_SOURCE: &str = "SELECT outcome, affected_pages FROM memory.forget_source($1, $2, $3)";
 const FORGET_SPAN: &str = "SELECT outcome, affected_pages FROM memory.forget_span($1, $2, $3)";
@@ -602,6 +606,20 @@ fn validate_order(order: &Order, refs: &[TargetRef], scope: Scope) -> Result<(),
             false,
         ));
     }
+    let lower = order
+        .content
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .to_ascii_lowercase();
+    if korean::object(&lower).is_some()
+        && !explicit_refs(&order.content).is_empty()
+        && !korean::names_only_references(&lower)
+    {
+        return Err(ForgetError::refuse(
+            "Ask which item the person wants to forget.",
+            true,
+        ));
+    }
     if scope == Scope::Item && asks_history(&order.content) {
         return Err(ForgetError::refuse(
             "the requested scope does not match",
@@ -641,6 +659,22 @@ async fn authorize_target(
     }
 
     if !explicit.is_empty() {
+        // `page:나는` names the page `나는` when there is or was one, and otherwise `나` with a particle.
+        for whole in order.content.split_whitespace().filter_map(as_written) {
+            if let (TargetRef::Page(name), TargetRef::Page(slug)) = (&whole, target)
+                && name.starts_with(slug.as_str())
+                && !explicit.contains(&whole)
+                && tx.query_one(PAGE_NAMED, &[name]).await?.get(0)
+            {
+                if name == slug {
+                    return Ok(None);
+                }
+                return Err(ForgetError::refuse(
+                    "Ask which item the person wants to forget.",
+                    true,
+                ));
+            }
+        }
         if !explicit.contains(target) {
             return Err(ForgetError::refuse(
                 format!(
@@ -658,6 +692,21 @@ async fn authorize_target(
         .trim()
         .trim_end_matches(['.', '!'])
         .to_ascii_lowercase();
+    if let Some(object) = korean::object(&lower) {
+        return match target {
+            TargetRef::Message(uid)
+                if korean::is_previous_message(object)
+                    && order.prev_msg_count == 1
+                    && order.prev_msg_uid.as_ref() == Some(uid) =>
+            {
+                Ok(None)
+            }
+            _ => Err(ForgetError::refuse(
+                "Ask which item the person wants to forget.",
+                true,
+            )),
+        };
+    }
     let terms = significant_terms(&lower);
     if is_deictic(&lower) {
         if let TargetRef::Message(uid) = target
@@ -711,12 +760,25 @@ async fn authorize_target(
     ))
 }
 
+fn unwrapped(raw: &str) -> &str {
+    raw.trim_start_matches(['(', '[', '{', '"', '\'', '`'])
+        .trim_end_matches([',', '.', ';', '!', '?', ')', ']', '}', '"', '\'', '`'])
+}
+
+fn as_written(raw: &str) -> Option<TargetRef> {
+    TargetRef::parse(unwrapped(raw)).ok()
+}
+
 fn explicit_refs(text: &str) -> BTreeSet<TargetRef> {
+    let in_korean = korean::object(text.trim().trim_end_matches(['.', '!'])).is_some();
     let mut found = BTreeSet::new();
     for raw in text.split_whitespace() {
-        let token = raw
-            .trim_start_matches(['(', '[', '{', '"', '\'', '`'])
-            .trim_end_matches([',', '.', ';', '!', '?', ')', ']', '}', '"', '\'', '`']);
+        let token = unwrapped(raw);
+        let token = if in_korean {
+            korean::designated(token)
+        } else {
+            token
+        };
         if let Ok(parsed) = TargetRef::parse(token) {
             found.insert(parsed);
         }
@@ -739,6 +801,9 @@ fn has_forget_intent(text: &str) -> bool {
         })
     {
         return false;
+    }
+    if korean::object(lower).is_some() {
+        return true;
     }
     let negated = [
         "do not forget",
@@ -806,6 +871,10 @@ fn has_forget_intent(text: &str) -> bool {
 
 fn asks_history(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
+    let lower = lower.trim().trim_end_matches(['.', '!']);
+    if let Some(object) = korean::object(lower) {
+        return korean::asks_history(object);
+    }
     [
         " and its history",
         " and all its history",
@@ -813,7 +882,7 @@ fn asks_history(text: &str) -> bool {
         " and all versions",
     ]
     .iter()
-    .any(|p| lower.trim().trim_end_matches(['.', '!']).ends_with(p))
+    .any(|p| lower.ends_with(p))
 }
 
 fn asks_source(lower: &str) -> bool {
@@ -909,6 +978,23 @@ mod tests {
         assert!(!has_forget_intent("What did I say about bees?"));
         assert!(!has_forget_intent("Do not forget my dentist appointment."));
         assert!(!has_forget_intent("Keep line:12 in memory."));
+    }
+
+    #[test]
+    fn a_page_name_that_ends_like_a_particle_stays_whole() {
+        for (text, page) in [
+            ("Forget page:김정은", "김정은"),
+            ("page:김정은 지워줘", "김정은"),
+            ("page:김정은을 지워줘", "김정은"),
+            ("`page:notes`를 지워줘", "notes"),
+        ] {
+            assert_eq!(
+                explicit_refs(text),
+                BTreeSet::from([TargetRef::Page(page.into())]),
+                "{text}"
+            );
+            assert!(has_forget_intent(text), "{text}");
+        }
     }
 
     #[test]
