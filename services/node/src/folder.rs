@@ -726,13 +726,28 @@ impl Folder {
         };
         Ok((continued, checkout))
     }
-    pub async fn tracked(&self, revision: &str) -> Result<Vec<String>, SetUp> {
+    /// What `git ls-tree` says of every file of `revision`, ended by NUL each. A few small trees can name files without
+    /// end, so more than `most` bytes are an error.
+    pub async fn tracked(&self, revision: &str, most: u64) -> io::Result<Vec<u8>> {
         let seal = Seal::of(&self.work)?;
-        let args = ["ls-tree", "-r", "-z", "--name-only", revision];
-        let names = read_git(&seal, &args)
-            .await
-            .ok_or_else(|| SetUp::Git("ls-tree".into()))?;
-        Ok(names.split_terminator('\0').map(str::to_owned).collect())
+        let mut child = command(&seal)
+            .args(["ls-tree", "-r", "-z", revision])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut group = Group::of(&child);
+        let mut listing = Vec::new();
+        let listed = child.stdout.take().expect("ls-tree's stdout is piped");
+        listed.take(most + 1).read_to_end(&mut listing).await?;
+        if listing.len() as u64 > most {
+            return Err(io::Error::other("the commit names too many files"));
+        }
+        let status = child.wait().await?;
+        group.ended();
+        if !status.success() {
+            return Err(io::Error::other("git ls-tree failed"));
+        }
+        Ok(listing)
     }
     pub fn revision(&self) -> Result<String, SetUp> {
         seal::sha(&self.work.join(".git"), "HEAD").ok_or_else(|| SetUp::Git("reading HEAD".into()))

@@ -3,6 +3,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::time::Duration;
 
 use lina_core::goals::contract::resume::{
     Assignment, Failure, MAX_UNENCODED_BYTES, Pair, Restored, Save, SavedFile, allowed, hash,
@@ -17,6 +18,11 @@ use crate::disk;
 use crate::folder::{Checkout, Dir, Folder, SetUp, holder, note, written};
 use crate::protocol::{Core, Given, Held};
 use crate::secrets::Search;
+
+/// Provisional: how long a claim whose start the core has accepted waits for a clone of its repository.
+pub(super) const CLONE_LIMIT: Duration = Duration::from_secs(15 * 60);
+/// The longest pause between two clones in that time.
+const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 
 fn inventory(root: &Path, rel: &Path, paths: &mut BTreeSet<String>) -> Result<(), Failure> {
     for item in fs::read_dir(root.join(rel)).map_err(|_| Failure::Workspace)? {
@@ -276,9 +282,20 @@ pub(super) async fn snapshot(
     let mut known = before.clone();
     let workspace_head = if given.repo.is_some() {
         let head = folder.revision().map_err(|_| Failure::Snapshot)?;
-        // A clone of this commit holds these, also the ones that were gone before this claim took its inventory.
-        let tracked = folder.tracked(&head).await.map_err(|_| Failure::Snapshot)?;
-        known.extend(tracked.into_iter().filter(|name| allowed(name)));
+        // A clone of this commit holds these, also the ones that were gone before this claim took its inventory. One
+        // that `inventory` refuses would stop every restore, so there is nothing to save then.
+        let most = MAX_UNENCODED_BYTES as u64;
+        let tracked = folder.tracked(&head, most).await;
+        let tracked = tracked.map_err(|_| Failure::Snapshot)?;
+        for entry in tracked.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+            let entry = str::from_utf8(entry).ok().and_then(|e| e.split_once('\t'));
+            let (kind, name) = entry.ok_or(Failure::Snapshot)?;
+            let link = kind.starts_with("120000") && !name.starts_with("large/");
+            if link || !allowed(name) {
+                return Err(Failure::Snapshot);
+            }
+            known.insert(name.to_owned());
+        }
         Some(head)
     } else {
         None
@@ -390,6 +407,7 @@ pub(super) async fn take_over(
     folder: &Folder,
     given: &mut Given,
     workspace: (bool, Option<Checkout>),
+    clone_limit: Duration,
 ) -> Result<(bool, Option<Checkout>), SetUp> {
     let dir = folder.root.join(given.run.to_string());
     let saved = given.checkpoint.as_ref().and_then(|c| c.restore.as_ref());
@@ -443,17 +461,26 @@ pub(super) async fn take_over(
         return Ok(workspace);
     };
     given.workspace_head = head;
-    loop {
-        match folder.checkout(given).await {
-            // The core has accepted the start, so giving up here would end a run whose saved revision is fine. The wall
-            // time and a stop end the wait.
-            Err(SetUp::Git(step)) if step == "clone" => {
-                note(&folder.log, "the clone failed; trying it again");
-                tokio::time::sleep(crate::PAUSE).await;
+    // The core has accepted the start, so giving up at once would end a run whose saved revision is fine.
+    let clone = async {
+        let mut pause = crate::PAUSE;
+        loop {
+            match folder.checkout(given).await {
+                Err(SetUp::Git(step)) if step == "clone" => {
+                    note(&folder.log, "the clone failed; trying it again");
+                    tokio::time::sleep(pause).await;
+                    pause = (pause * 2).min(LONGEST_PAUSE);
+                }
+                made => return made,
             }
-            made => return made,
         }
-    }
+    };
+    tokio::time::timeout(clone_limit, clone)
+        .await
+        .unwrap_or_else(|_| {
+            note(&folder.log, "no clone was made in time; giving up");
+            Err(SetUp::Restore(Failure::Repository))
+        })
 }
 
 pub(super) async fn prepare(
@@ -551,9 +578,8 @@ pub(super) async fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{TempDir, git};
+    use crate::test_support::{TempDir, git, script};
     use serde_json::{Value, json};
-    use std::time::Duration;
     use uuid::Uuid;
 
     /// A code run and its origin, claimed again and again on one node. A claim is stopped by not going on with it.
@@ -606,8 +632,19 @@ mod tests {
             folder: &Folder,
             given: &mut Given,
         ) -> Result<(bool, Option<Checkout>), SetUp> {
+            self.take_within(folder, given, Duration::from_secs(3600))
+                .await
+        }
+
+        /// As `take`, with the time after which no other clone is started.
+        async fn take_within(
+            &self,
+            folder: &Folder,
+            given: &mut Given,
+            limit: Duration,
+        ) -> Result<(bool, Option<Checkout>), SetUp> {
             let workspace = folder.checkout(given).await?;
-            take_over(&self.core, folder, given, workspace).await
+            take_over(&self.core, folder, given, workspace, limit).await
         }
 
         /// What the engine session of the run writes first.
@@ -619,6 +656,10 @@ mod tests {
 
         /// Claim `generation` works on and ends at a usage limit.
         async fn saved(&self, folder: &Folder, generation: i64) -> Value {
+            serde_json::to_value(self.save(folder, generation).await.unwrap()).unwrap()
+        }
+
+        async fn save(&self, folder: &Folder, generation: i64) -> Result<Save, Failure> {
             let mut given = self.given(generation, None);
             let (continued, _) = self.take(folder, &mut given).await.unwrap();
             let mut before = BTreeSet::new();
@@ -626,8 +667,7 @@ mod tests {
                 .await
                 .unwrap();
             self.session(folder);
-            let save = snapshot(folder, &given, None, &before).await.unwrap();
-            serde_json::to_value(save).unwrap()
+            snapshot(folder, &given, None, &before).await
         }
 
         async fn restored(&self, folder: &Folder, generation: i64, saved: &Value) {
@@ -645,6 +685,140 @@ mod tests {
             .await;
             assert!(matches!(end, Err(Failure::Confirmation)), "{end:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_save_runs_no_command_of_the_workers_git_settings() {
+        for missing in ["HEAD^{tree}", "HEAD"] {
+            let claims = Claims::new("save_settings");
+            let node = claims.node("node");
+            let mut given = claims.given(1, None);
+            claims.take(&node, &mut given).await.unwrap();
+            claims.session(&node);
+            let ran = claims.temp.path().join("ran");
+            let body = format!("#!/bin/sh\n: > '{}'\nexit 1\n", ran.display());
+            script(claims.temp.path(), "program", &body);
+            let program = claims.temp.path().join("program");
+            let id = git(&node.work, &["rev-parse", missing]);
+            git(&node.work, &["config", "remote.origin.promisor", "true"]);
+            let named = [
+                "config",
+                "remote.origin.uploadpack",
+                program.to_str().unwrap(),
+            ];
+            git(&node.work, &named);
+            let object = node.work.join(".git/objects").join(&id[..2]).join(&id[2..]);
+            fs::remove_file(object).unwrap();
+            let end = snapshot(&node, &given, None, &BTreeSet::new()).await;
+            assert!(
+                !ran.exists(),
+                "{missing}: a command of the worker ran outside its sandbox"
+            );
+            assert!(matches!(end, Err(Failure::Snapshot)), "{missing}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_save_stops_listing_a_commit_that_names_too_many_files() {
+        let claims = Claims::new("save_endless");
+        let node = claims.node("node");
+        let mut given = claims.given(1, None);
+        claims.take(&node, &mut given).await.unwrap();
+        claims.session(&node);
+        let make = |tree: &str| {
+            let entry = |side: &str| format!("040000 tree {tree}\t{}\n", side.repeat(40));
+            let list = claims.temp.path().join("list");
+            fs::write(&list, entry("a") + &entry("b")).unwrap();
+            let out = std::process::Command::new("git")
+                .current_dir(&node.work)
+                .arg("mktree")
+                .stdin(File::open(&list).unwrap())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        // Each tree holds the one before it twice, so a few small objects name 65,536 files.
+        let mut tree = git(&node.work, &["rev-parse", "HEAD^{tree}"]);
+        for _ in 0..16 {
+            tree = make(&tree);
+        }
+        let commit = git(
+            &node.work,
+            &["commit-tree", "-p", "HEAD", "-m", "two", &tree],
+        );
+        git(&node.work, &["update-ref", "HEAD", &commit]);
+        let end = snapshot(&node, &given, None, &BTreeSet::new()).await;
+        assert!(
+            matches!(end, Err(Failure::Snapshot)),
+            "saved: {}",
+            end.is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_save_that_no_new_clone_could_take_is_refused() {
+        for name in [".env", "link", " first"] {
+            let claims = Claims::new("save_names");
+            let node = claims.node("node");
+            let mut evicted = claims.given(1, None);
+            claims.take(&node, &mut evicted).await.unwrap();
+            let path = node.work.join(name);
+            if name == "link" {
+                std::os::unix::fs::symlink("tracked", &path).unwrap();
+            } else {
+                fs::write(&path, "own").unwrap();
+            }
+            git(&node.work, &["add", "--", name]);
+            git(&node.work, &["commit", "-qm", "two"]);
+            claims.session(&node);
+            fs::remove_file(&path).unwrap();
+            let end = claims.save(&node, 2).await;
+            if name == " first" {
+                assert_eq!(end.unwrap().pair.deleted, [name]);
+            } else {
+                assert!(
+                    matches!(end, Err(Failure::Snapshot)),
+                    "{name}: saved {}",
+                    end.is_ok()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reclaim_gives_up_an_origin_that_stays_away_and_names_the_clone() {
+        let claims = Claims::new("origin_gone");
+        let node = claims.node("node");
+        let saved = claims.saved(&node, 1).await;
+        let mut evicted = claims.given(2, Some(&saved));
+        claims.take(&node, &mut evicted).await.unwrap();
+        let away = claims.temp.path().join("away");
+        fs::rename(&claims.origin, &away).unwrap();
+        let mut next = claims.given(3, Some(&saved));
+        let mut taking = std::pin::pin!(claims.take_within(&node, &mut next, Duration::ZERO));
+        let again = async {
+            let log = node.root.join(crate::folder::LOG);
+            while fs::read_to_string(&log)
+                .unwrap()
+                .matches("the clone failed")
+                .count()
+                < 2
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let end = tokio::select! {
+            biased;
+            taken = &mut taking => taken.err(),
+            waited = tokio::time::timeout(Duration::from_secs(60), again) => {
+                waited.unwrap();
+                panic!("the clone was tried again after its limit")
+            }
+        };
+        assert_eq!(format!("{end:?}"), "Some(Restore(Repository))");
+        fs::rename(&away, &claims.origin).unwrap();
+        claims.restored(&node, 4, &saved).await;
     }
 
     #[tokio::test]

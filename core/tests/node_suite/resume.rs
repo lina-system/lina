@@ -524,6 +524,59 @@ async fn a_run_evicted_after_its_clone_and_before_its_start_is_restored_by_the_s
     assert_eq!(settled_calls(&db, run).await, 4);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_that_could_not_clone_ends_the_run_with_that_cause_and_keeps_its_revision() {
+    let steps = vec![committed("one", "1"), at_once(Reply::Limited(600))];
+    let (h, _gate) = start("clone_gave_up", steps).await;
+    let (_, run) = queue_code(&h, "Finish it.").await;
+    let (_, key) = h.join("machine").await;
+    let saving = h.runner("machine", &key, 1, &[]);
+    let db = owner(&h).await;
+    pass_limit(&db, run).await;
+    drop(saving);
+    let node = h.scripted(&key);
+    let post = async |path: String, body: Value| {
+        let url = format!("{}/{path}", node.base);
+        let sent = node.client.post(url).bearer_auth(&node.token).json(&body);
+        let answer = sent.send().await.unwrap();
+        (answer.status(), answer.text().await.unwrap())
+    };
+    let poll = json!({"build": lina_core::VERSION, "room": 1, "tools": ["lina-engine"],
+        "claims": [], "facts": super::super::facts()});
+    let (_, offer) = post("poll".into(), poll).await;
+    let offer: Value = serde_json::from_str(&offer).unwrap();
+    let p = &offer["prepare"];
+    assert_eq!(p["run"], json!(run.0), "{offer}");
+    let start = json!({"start": {"run": run.0, "claim": p["claim"], "observed": p["pinned"]}});
+    let (_, given) = post("poll".into(), start).await;
+    let given: Value = serde_json::from_str(&given).unwrap();
+    assert_eq!(given["run"]["run"], json!(run.0), "{given}");
+    let end = json!({"claim": p["claim"], "checks": false, "cause": "exit", "exit_code": null,
+        "result": null, "head": null, "resume_error": "repository"});
+    let (status, body) = post(format!("runs/{}/end", run.0), end).await;
+    assert!(
+        status.is_success(),
+        "the core refused the end: {status} {body}"
+    );
+    let row = db
+        .query_one(
+            "SELECT r.state,r.cause,p.state FROM goals.runs r JOIN goals.resume_points p
+             ON p.run_id=r.run_id AND p.revision=r.resume_revision WHERE r.run_id=$1",
+            &[&run.0],
+        )
+        .await
+        .unwrap();
+    let row: [String; 3] = [0, 1, 2].map(|i| row.get(i));
+    assert_eq!(
+        row,
+        [
+            "unverified",
+            "resume: could not clone the repository",
+            "committed"
+        ]
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn upstream_is_read_only_before_the_engine_resumes() {

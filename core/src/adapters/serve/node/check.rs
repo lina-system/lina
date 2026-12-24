@@ -53,7 +53,9 @@ async fn record_end(
     {
         let stopped = if matches!(
             error,
-            goals::resume::Failure::Snapshot | goals::resume::Failure::Confirmation
+            goals::resume::Failure::Snapshot
+                | goals::resume::Failure::Confirmation
+                | goals::resume::Failure::Repository
         ) {
             goals::run_unstarted(tx, run, claim, error.cause()).await?
         } else {

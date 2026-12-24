@@ -1190,7 +1190,7 @@ async fn start(
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
     let workspace = if tool.name == ENGINE {
-        resume::take_over(core, folder, given, workspace).await?
+        resume::take_over(core, folder, given, workspace, resume::CLONE_LIMIT).await?
     } else {
         workspace
     };
@@ -1715,6 +1715,22 @@ async fn ended(
         }
     }
     Some(report)
+}
+
+/// Saves the run, which goes by what the worker left and so could take any time: a stop (none) and the wall time end it.
+async fn in_time<T>(
+    stop: &mut oneshot::Receiver<()>,
+    wall: Instant,
+    save: impl Future<Output = Result<T, lina_core::goals::contract::resume::Failure>>,
+) -> Option<Result<T, lina_core::goals::contract::resume::Failure>> {
+    tokio::select! {
+        biased;
+        _ = stop => None,
+        saved = save => Some(saved),
+        () = time::sleep_until(wall) => {
+            Some(Err(lina_core::goals::contract::resume::Failure::Snapshot))
+        }
+    }
 }
 
 async fn watch(
@@ -2276,11 +2292,13 @@ pub async fn drive(
             let account_tmp = mac_account
                 .filter(|_| container.is_none())
                 .map(|_| run_temp.tmp.as_path());
-            let snapshot = match &updates.before {
-                Some(before) => resume::snapshot(&folder, &given, account_tmp, before).await,
-                None => Err(lina_core::goals::contract::resume::Failure::Snapshot),
+            let save = async {
+                match &updates.before {
+                    Some(before) => resume::snapshot(&folder, &given, account_tmp, before).await,
+                    None => Err(lina_core::goals::contract::resume::Failure::Snapshot),
+                }
             };
-            match snapshot {
+            match in_time(stop, wall, save).await? {
                 Ok(save) => report.checkpoint = Some(save),
                 Err(error) => {
                     use lina_core::goals::contract::resume::Failure;
@@ -2791,6 +2809,23 @@ esac
         fs::remove_file(root.join(&a)).unwrap();
         assert!(pin_image(&mut config(), Some(&a)).await.is_err());
         eprintln!("TAG652 moved=true old_bytes=true original_commit=true missing_refused=true");
+    }
+
+    #[tokio::test]
+    async fn a_save_without_an_end_is_ended_by_a_stop_and_by_the_wall_time() {
+        use lina_core::goals::contract::resume::Failure as Restore;
+        let endless = future::pending::<Result<(), Restore>>;
+        let within = async |stop: &mut oneshot::Receiver<()>, wall, save| {
+            let save = in_time(stop, wall, save);
+            let ended = time::timeout(Duration::from_secs(60), save).await;
+            ended.expect("the save holds the run")
+        };
+        let (send, mut stop) = oneshot::channel();
+        let ended = within(&mut stop, Instant::now(), endless()).await;
+        assert!(matches!(ended, Some(Err(Restore::Snapshot))));
+        send.send(()).unwrap();
+        let far = Instant::now() + Duration::from_secs(3600);
+        assert!(within(&mut stop, far, endless()).await.is_none());
     }
 
     #[test]
