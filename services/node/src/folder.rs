@@ -2393,6 +2393,31 @@ exec "$REAL_GIT" "$@"
     }
 
     #[tokio::test]
+    async fn a_push_that_cannot_be_searched_is_not_made() {
+        let temp = TempDir::new("scan-no-clone");
+        let (origin, mut given) = origin_and_run(&temp);
+        // Over this address git reads every object for a clone, but none to say where its branches are.
+        given.repo = Some(format!("file://{}", origin.display()));
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let lost = git_at(&origin, &["rev-parse", "HEAD:a.md"]);
+        let lost = lost.trim();
+        fs::remove_file(origin.join(".git/objects").join(&lost[..2]).join(&lost[2..])).unwrap();
+        write(&folder.work.join("b.md"), "work\n");
+        git_at(&folder.work, &["add", "b.md"]);
+        git_at(&folder.work, &["commit", "-qm", "work"]);
+        let handed = [Handed { item: "mail".into(), env: "MAIL".into(), file: false, value: "a-synthetic-value".into() }];
+        let mut asked = false;
+        let leak = checkout.push(&folder.log, &handed, async |_: &str| { asked = true; true }).await;
+        assert!(leak.is_none());
+        let there = seal::sha(&origin.join(".git"), &format!("refs/heads/{}", checkout.branch));
+        assert_eq!(there, None, "a commit that was not searched reached origin");
+        assert!(!asked, "the core was asked about a commit that was not searched");
+        let log = fs::read_to_string(folder.root.join(LOG)).unwrap();
+        assert!(log.contains("could not check secrets: git clone failed"), "set-up: the clone did not fail: {log}");
+    }
+
+    #[tokio::test]
     async fn a_checkout_whose_index_cannot_be_read_is_not_clean() {
         let temp = TempDir::new("index-unreadable");
         let origin = temp.path().join("origin");
