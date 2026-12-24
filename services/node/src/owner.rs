@@ -2442,18 +2442,26 @@ pub(crate) mod tests {
         };
         let ledger = Ledger::in_folder(Path::new(&folder));
         let owner = test_owner();
-        let mut recorded = 0;
-        while ledger.record(ObjectKind::Volume, "scratch", &owner).is_ok() {
-            recorded += 1;
-        }
-        assert!(recorded > 0);
+        let recorded: Vec<_> = (0..3)
+            .map(|_| ledger.record(ObjectKind::Volume, "scratch", &owner))
+            .collect::<Result<_, _>>()
+            .expect("entries below the limit");
+        // Each refused write is larger than the limit by itself: macOS measures a write from the position of the open
+        // file, which is 0 after every open, so small appends never reach the limit there.
+        let large = "x".repeat(16 * 1024);
+        let refused = ledger.record(ObjectKind::Volume, large.as_str(), &owner);
+        assert!(
+            matches!(&refused, Err(OwnerError::Ledger(e)) if e.kind() == io::ErrorKind::FileTooLarge),
+            "the append was not refused by the limit"
+        );
         let before = ledger.read_all().expect("ledger after a refused append");
-        assert_eq!(before.len(), recorded);
+        assert_eq!(before, recorded);
         let grow = |entry: &mut LedgerEntry| {
-            entry.cleanup_error = Some("no space left on device".repeat(4));
+            entry.cleanup_error = Some(large.clone());
             true
         };
-        ledger.mutate_entries(grow).unwrap_err();
+        let refused = ledger.mutate_entries(grow).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::FileTooLarge);
         let after = ledger.read_all().expect("ledger after a refused rewrite");
         assert_eq!(after, before);
     }
