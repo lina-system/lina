@@ -189,9 +189,11 @@ async fn a_resumed_run_starts_no_program_named_in_the_checkouts_git_settings() {
 }
 
 const NOT_CLEAN: &str = "could not verify a clean task folder at the pushed commit";
+const REVIEW: &str = "exit: the pushed branch needs review";
 
-/// The core's row of a run that pushed a submodule whose git settings name a program, and then did `last`.
-async fn pushed_submodule(test: &str, last: &str) -> String {
+/// State and cause the core recorded of a run that pushed a submodule whose git settings name a program, and then did
+/// `last`.
+async fn pushed_submodule(test: &str, last: &str) -> (String, String) {
     let outside = Outside::new(test);
     let leave = format!(
         "{} git init -q part; (cd part; {COMMIT} part); git add part; {COMMIT} work; {} \
@@ -217,27 +219,25 @@ async fn pushed_submodule(test: &str, last: &str) -> String {
         !outside.ran(),
         "the node started a program that a submodule's git settings name"
     );
-    owner(&h)
-        .await
-        .query_one(
-            "SELECT to_jsonb(r)::text FROM goals.runs r WHERE run_id = $1",
-            &[&run.0],
-        )
-        .await
-        .unwrap()
-        .get(0)
+    let (state, cause, exit_code, _, head) = run_info(&h.store, run).await;
+    assert_eq!((exit_code, head), (Some(0), Some(pushed)));
+    (state, cause)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_push_starts_no_program_named_in_a_submodules_git_settings() {
-    let row = pushed_submodule("left_submodule", "true").await;
-    assert!(!row.contains(NOT_CLEAN), "a clean submodule: {row}");
+    let (state, cause) = pushed_submodule("left_submodule", "true").await;
+    assert_eq!((state.as_str(), cause.as_str()), ("unverified", REVIEW));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unsaved_work_in_a_submodule_does_not_count_as_a_clean_folder() {
-    let row = pushed_submodule("left_unsaved", "echo new > part/new.md").await;
-    assert!(row.contains(NOT_CLEAN), "the unsaved file is lost: {row}");
+    let (state, cause) = pushed_submodule("left_unsaved", "echo new > part/new.md").await;
+    assert_eq!(
+        (state.as_str(), cause.as_str()),
+        ("rejected", NOT_CLEAN),
+        "the unsaved file is lost"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

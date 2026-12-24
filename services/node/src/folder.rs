@@ -628,7 +628,7 @@ impl Folder {
                     );
                     fs::remove_dir_all(&self.work)?;
                     continued = false;
-                } else if continued && !checkout.on_branch() {
+                } else if continued && !checkout.on_branch()? {
                     note(
                         &self.log,
                         "the folder holds another branch of the task, the one before the person took it over; the run starts from a new clone",
@@ -738,8 +738,10 @@ impl Folder {
 }
 
 impl Checkout {
-    fn on_branch(&self) -> bool {
-        seal::branch(&self.work.join(".git")).as_deref() == Some(self.branch.as_str())
+    /// An error when it cannot be told, so that no caller takes that for another branch and removes the folder.
+    fn on_branch(&self) -> Result<bool, SetUp> {
+        seal::on_branch(&self.work.join(".git"), &self.branch)
+            .ok_or_else(|| SetUp::Git("reading the branch of the checkout".into()))
     }
 
     async fn make(&self, into: &Seal, given: &Given, log: &File) -> Result<(), SetUp> {
@@ -1147,6 +1149,49 @@ mod tests {
         fs::remove_file(folder.work.join(".git/objects").join(&base[..2]).join(&base[2..])).unwrap();
         assert!(folder.checkout(&given).await.is_err());
         assert!(!ran.exists(), "a program of the worker ran outside its sandbox");
+    }
+
+    #[tokio::test]
+    async fn a_resumed_checkout_keeps_unpublished_work_unless_it_is_on_another_branch() {
+        let temp = TempDir::new("resumed-branch");
+        let origin = temp.path().join("origin");
+        fs::create_dir_all(&origin).unwrap();
+        git_at(&origin, &["init", "-q", "-b", "main"]);
+        git_at(&origin, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let task = Uuid::new_v4();
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": task, "repo": origin, "base": "main",
+        }))
+        .unwrap();
+        let folder = Folder::open(&temp.path().join("node"), task).unwrap();
+        folder.checkout(&given).await.unwrap();
+        git_at(&folder.work, &["commit", "-q", "--allow-empty", "-m", "unpublished"]);
+        let unsaved = folder.work.join("unsaved.md");
+        write(&unsaved, "unsaved\n");
+        let subject = || git_at(&folder.work, &["log", "-1", "--format=%s"]);
+
+        let branch = format!("refs/heads/lina/{task}");
+        git_at(&folder.work, &["symbolic-ref", "refs/heads/alias", &branch]);
+        git_at(&folder.work, &["symbolic-ref", "HEAD", "refs/heads/alias"]);
+        let continued = folder.checkout(&given).await.unwrap().0;
+        assert!(continued && unsaved.exists(), "unpublished work on the task's branch was thrown away");
+        assert_eq!(subject().trim(), "unpublished");
+
+        let head = folder.work.join(".git/HEAD");
+        for unreadable in ["nothing\n", "ref: refs/heads/none\n"] {
+            write(&head, unreadable);
+            assert!(folder.checkout(&given).await.is_err(), "{unreadable:?}");
+            assert!(unsaved.exists(), "unpublished work was thrown away for {unreadable:?}");
+        }
+        write(&head, format!("ref: {branch}\n"));
+        assert!(folder.checkout(&given).await.unwrap().0);
+        assert_eq!(subject().trim(), "unpublished");
+
+        git_at(&folder.work, &["symbolic-ref", "-d", "refs/heads/alias"]);
+        git_at(&folder.work, &["checkout", "-q", "-b", "other"]);
+        git_at(&folder.work, &["pack-refs", "--all"]);
+        assert!(!folder.checkout(&given).await.unwrap().0, "a folder on another branch starts from a new clone");
+        assert!(!unsaved.exists());
     }
 
     #[test]

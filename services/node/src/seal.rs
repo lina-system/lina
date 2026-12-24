@@ -143,6 +143,9 @@ impl Seal {
 /// Most bytes read of a file that holds one ref.
 pub const REF_MAX: u64 = 4096;
 
+/// How many refs in a row git reads when one names the next.
+const REF_DEPTH: usize = 5;
+
 /// The git folder of the checkout `work`, or `None` when anything else, such as a link, is there.
 fn checkout_git(work: &Path) -> io::Result<Option<Dir>> {
     Dir::open(work, "")?.folder(".git")
@@ -161,10 +164,21 @@ pub fn sha(git_dir: &Path, name: &str) -> Option<String> {
     resolve(&open_git(git_dir)?, name)
 }
 
-/// The branch the git folder is on, read without git.
-pub fn branch(git_dir: &Path) -> Option<String> {
-    let head = loose(&open_git(git_dir)?, "HEAD")?;
-    Some(head.strip_prefix("ref: refs/heads/")?.trim().to_owned())
+/// Whether the git folder is on `branch`, read without git, or `None` when that cannot be told.
+pub fn on_branch(git_dir: &Path, branch: &str) -> Option<bool> {
+    let git = open_git(git_dir)?;
+    let wanted = format!("refs/heads/{branch}");
+    let mut name = "HEAD".to_owned();
+    for _ in 0..REF_DEPTH {
+        let Some(text) = loose(&git, &name).or_else(|| packed(&git, &name)) else {
+            return (name == wanted).then_some(true);
+        };
+        match text.strip_prefix("ref: ") {
+            Some(next) => name = next.trim().to_owned(),
+            None => return is_sha(&text).then(|| name == wanted),
+        }
+    }
+    None
 }
 
 fn open_git(git_dir: &Path) -> Option<Dir> {
@@ -176,7 +190,7 @@ fn open_git(git_dir: &Path) -> Option<Dir> {
 
 fn resolve(git: &Dir, name: &str) -> Option<String> {
     let mut name = name.to_owned();
-    for _ in 0..5 {
+    for _ in 0..REF_DEPTH {
         let text = loose(git, &name).or_else(|| packed(git, &name))?;
         if let Some(next) = text.strip_prefix("ref: ") {
             name = next.trim().to_owned();
@@ -220,14 +234,15 @@ fn loose(git: &Dir, name: &str) -> Option<String> {
 }
 
 fn packed(git: &Dir, name: &str) -> Option<String> {
-    let text = String::from_utf8(read(git, "packed-refs").ok()??).ok()?;
-    text.lines()
-        .filter(|l| !l.is_empty() && !l.starts_with(['#', '^']))
-        .find_map(|l| {
-            l.split_once(' ')
-                .filter(|(sha, f)| *f == name && is_sha(sha))
-                .map(|(sha, _)| sha.to_owned())
-        })
+    // A ref name can hold any bytes, so a line is compared as bytes.
+    let refs = read(git, "packed-refs").ok()??;
+    refs.split(|byte| *byte == b'\n').find_map(|line| {
+        let sha = line.strip_suffix(name.as_bytes())?.strip_suffix(b" ")?;
+        str::from_utf8(sha)
+            .ok()
+            .filter(|sha| is_sha(sha))
+            .map(str::to_owned)
+    })
 }
 
 pub fn is_sha(text: &str) -> bool {
@@ -269,8 +284,8 @@ fn copy_refs(from: &Dir, to: &Dir) -> io::Result<()> {
             }
         }
     }
-    if let Some(packed) = read(from, "packed-refs")?.and_then(|b| String::from_utf8(b).ok()) {
-        to.write("packed-refs", without_replace(&packed).as_bytes())?;
+    if let Some(packed) = read(from, "packed-refs")? {
+        to.write("packed-refs", &without_replace(&packed))?;
     }
     copy_worktree_state(from, to)
 }
@@ -290,22 +305,16 @@ fn copy_shared_indexes(from: &Dir, to: &Dir) -> io::Result<()> {
     Ok(())
 }
 
-fn without_replace(packed: &str) -> String {
-    let (mut out, mut skip_peel) = (String::new(), false);
-    for line in packed.lines() {
-        if line.starts_with('^') {
-            if !skip_peel {
-                out.extend([line, "\n"]);
-            }
-            continue;
+fn without_replace(packed: &[u8]) -> Vec<u8> {
+    let (mut out, mut skip) = (Vec::new(), false);
+    for line in packed.split_inclusive(|byte| *byte == b'\n') {
+        // A line with `^` belongs to the ref above it.
+        if !line.starts_with(b"^") {
+            let name = line.iter().position(|byte| *byte == b' ');
+            skip = name.is_some_and(|at| line[at + 1..].starts_with(b"refs/replace/"));
         }
-        skip_peel = !line.is_empty()
-            && !line.starts_with('#')
-            && line
-                .split_once(' ')
-                .is_some_and(|(_, n)| n.starts_with("refs/replace/"));
-        if !skip_peel {
-            out.extend([line, "\n"]);
+        if !skip {
+            out.extend_from_slice(line);
         }
     }
     out
@@ -405,6 +414,20 @@ mod tests {
         File::options().write(true).open(&packed).unwrap().set_len(FILE_MAX + 1).unwrap();
         assert_eq!(sha_of(&work), None, "an oversized packed-refs was read");
         assert!(take().is_err(), "a seal took an oversized packed-refs");
+    }
+
+    #[test]
+    fn a_packed_ref_is_found_beside_a_name_that_is_no_text() {
+        let temp = TempDir::new("seal-odd-name");
+        let (work, commit) = (temp.path().join("work"), "a".repeat(40));
+        let line = |name: &[u8]| [commit.as_bytes(), b" ", name, b"\n"].concat();
+        let kept = [line(b"refs/heads/\xff"), line(b"refs/heads/packed"), format!("^{commit}\n").into()].concat();
+        let replaced = [line(b"refs/replace/b"), format!("^{commit}\n").into()].concat();
+        write(&work.join(".git/packed-refs"), [&kept[..], &replaced].concat());
+        assert_eq!(sha_of(&work), Some(commit), "another ref hides the branch");
+        let seal = Seal::create(&work).unwrap();
+        seal.take(&checkout_git(&work).unwrap().unwrap()).unwrap();
+        assert_eq!(fs::read(seal.git_dir().join("packed-refs")).unwrap(), kept);
     }
 
     fn sha_of(work: &Path) -> Option<String> {
