@@ -3258,13 +3258,13 @@ esac
         let dirs = RunDirs {
             volume: None, samples: None, wall: Instant::now() + Duration::from_secs(90), disk: 1 << 30, node_root: root,
             folder: &folder, temp: &run_temp, ledger: &ledger, fetch: None, outbound: &outbound, owner: &owner,
-            container: None, mac_account: None, build_cache: None,
+            container: None, mac_account: None, build_cache: None, browser: None,
         };
         let (accepted, led, (_notes, noted)) = (OnceLock::new(), OnceLock::new(), mpsc::unbounded_channel());
         let no_room = Mutex::new(None);
         let ties = Ties {
             no_room: &no_room, warm: None, accepted: &accepted, led: &led, notes: noted, gpu: None, container: None,
-            mac_account: None, build_cache: None,
+            mac_account: None, build_cache: None, browser_host: None,
         };
         let chosen = Some((tool, root.join("codex"), Mode::Confined));
         let started = start(&core, workspace, dirs, &mut given, chosen, ties, None).await;
