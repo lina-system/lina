@@ -134,7 +134,7 @@ export function cardOf(item: Item, context: CardContext): Card {
   const asked = goalAsk(item), { judgement } = item.todo, recommend = judgement ? undefined : item.todo.recommend;
   const options = choices(item).map((value): CardOption => ({ value, ...optionOf(answerLabel(item, value)), recommended: value === recommend }));
   // Gone ahead, the card says what was taken and that it was taken by default; another option is the person's correction.
-  const taken = wentAhead ? optionOf(answerLabel(item, item.todo.answer ?? recommend ?? "")).label.replace(/\s+/g, " ").trim() : "";
+  const taken = wentAhead ? optionOf(answerLabel(item, item.todo.answer ?? item.todo.recommend ?? "")).label.replace(/\s+/g, " ").trim() : "";
   const canTakeRest = (row: Item) => row.kind === "todo" && row.goal_id !== null && row.goal_id === item.goal_id
     && !closed(row) && (row.on_person || row.todo.went_ahead) && !row.todo.approval && !row.todo.judgement
     && row.todo.options.length > 0 && !!row.todo.recommend;
