@@ -44,6 +44,9 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
   card. An ordinary question is accepted from every device. An approval
   without options is accepted from none. `todo.reopen` says in the same way whether this device may open an answered
   to-do again, by the rule of the reopen route.
+  An answer that is not accepted stays in its place, dimmed, and does nothing when pressed. It stays in the tab order,
+  and its description gives a screen reader the reason. The screen shows no sentence about it. The glasses show the
+  question as text and offer no answer.
 - **Push design.** Use the approval line as the title for an approval and the question as the title for a question. Only an ordinary question with a recommendation shows it below the title (`추천 · 90일`).
 - **Uncertain delivery.** The current [outcome question](../core/goals.md#outward-acts-goalsacts) offers `it was done` and `do it again` with neither recommended. [Issue 177](https://github.com/lina-system/lina/issues/177) calls for actions that establish what happened. A retry request alone does not establish delivery or authorize another send.
 - **Deterministic completion rules:**
