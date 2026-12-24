@@ -9,6 +9,7 @@
     "start": "node src/main.ts",
     "suite": "node scripts/suite.ts",
     "test": "node --test --test-concurrency=1 \"test/*.test.ts\"",
+    "test:gate": "node --test --test-timeout=60000 test/node-gate.ts",
     "check": "tsc --noEmit -p ."
   },
   "dependencies": {

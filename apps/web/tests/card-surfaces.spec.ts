@@ -22,7 +22,7 @@ test("raised lists share a tinted pane and a centered column with room inside ea
     else expect.soft(layout.left, route).toBe(layout.gutter);
     expect.soft(layout.width, route).toBe(Math.min(route === "scenarios" ? 552 : layout.widest, layout.available) - 2 * layout.gutter);
     expect.soft(layout.inset, route).toBe(route === "scenarios" ? "32px" : layout.gutter === 24 ? "20px" : "16px");
-    expect.soft(layout.ground, route).toMatch(layout.gutter === 24 ? /^rgb\((239, 244, 241|32, 37, 42)\)$/ : /^rgb\((243, 246, 244|26, 31, 35)\)$/);
+    expect.soft(layout.ground, route).toMatch(layout.gutter === 24 ? /^rgb\((238, 241, 250|30, 32, 41)\)$/ : /^rgb\((244, 246, 252|26, 28, 36)\)$/);
   }
 });
 

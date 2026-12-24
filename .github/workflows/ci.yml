@@ -126,6 +126,9 @@ jobs:
       - name: Store migrations remove no data
         run: python3 scripts/ci/check_migration_data.py --base HEAD^1
 
+      - name: Official scenario IDs and versions keep their meaning
+        run: python3 scripts/ci/check_scenarios.py --base HEAD^1
+
       - name: Core domains cross only along the architecture's arrows
         run: python3 scripts/ci/check_domain_boundaries.py
 
@@ -256,13 +259,7 @@ jobs:
         if: strategy.job-index == 1
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Install the test partitioner
-        run: &nextest |
-          name=cargo-nextest-0.9.154
-          url="https://github.com/nextest-rs/nextest/releases/download/$name/$name-x86_64-unknown-linux-gnu.tar.gz"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/nextest.tar.gz" "$url"
-          echo "4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31  $RUNNER_TEMP/nextest.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$RUNNER_TEMP" cargo-nextest
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+        uses: ./.github/actions/test-partitioner
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
       - name: Get the core tests' Postgres image
@@ -423,7 +420,7 @@ jobs:
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
       - name: Install the test partitioner
-        run: *nextest
+        uses: ./.github/actions/test-partitioner
       - name: Run the goal, voice, to-do and API contract tests
         env:
           TEST_PARTITION: ${{ matrix.partition }}
@@ -683,14 +680,14 @@ jobs:
       - name: Self-tests
         run: npm test
 
-  rust-macos:
-    # Required check: the core's Rust tests on macOS. Runs every night on the trunk and on a manual run,
+  rust_macos_build:
+    # Builds the Rust tests once for the macOS parts. Runs every night on the trunk and on a manual run,
     # on repair pull requests and on queue entries when the macos lane is on or detect failed.
-    name: Rust tests (macOS)
+    name: macOS workspace build
     needs: detect
     if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -705,6 +702,46 @@ jobs:
           shared-key: rust-macos
           # A push to the trunk runs no macOS job (lina#2003): its nightly run saves this cache instead.
           save-if: ${{ github.event_name == 'push' || github.event_name == 'schedule' }}
+
+      - name: Install the test partitioner
+        uses: ./.github/actions/test-partitioner
+
+      - name: Build the workspace and run the doc tests
+        run: |
+          # One call, so the node and bridge the tests start share lina-core with the tests: their own build compiles it again.
+          cargo build --locked --workspace --bins --tests --features lina-node/test-tools
+          python3 scripts/ci/cargo_test_parallel.py --jobs 2 --write-archive "$RUNNER_TEMP/macos-tests.tar.zst" --workspace --features lina-node/test-tools
+
+      - name: Hand the build to the test jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-tests
+          path: ${{ runner.temp }}/macos-tests.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+
+  rust_macos_shard:
+    # The core's Rust tests on macOS, on the build of rust_macos_build and whenever that ran.
+    name: macOS workspace (${{ matrix.partition }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each part takes one of the few macOS runners.
+        partition: ["hash:1/2", "hash:2/2"]
+    needs: [detect, rust_macos_build]
+    if: ${{ !cancelled() && needs.rust_macos_build.result == 'success' && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
+      - name: Install the test partitioner
+        uses: ./.github/actions/test-partitioner
 
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
@@ -726,13 +763,33 @@ jobs:
             exit 1
           }
 
+      - name: Fetch the build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-tests
+          path: ${{ runner.temp }}
+
       - name: Run the core's Rust tests
         # No locale, as a background service has none. The helper sets its own (#1508).
         timeout-minutes: 35
+        env:
+          TEST_PARTITION: ${{ matrix.partition }}
         run: |
-          cargo build --locked --bin lina-node --features lina-node/test-tools --bin lina-telegram
           env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE -u LC_NUMERIC -u LC_TIME -u LC_MONETARY -u LC_MESSAGES \
-            python3 scripts/ci/cargo_test_parallel.py --jobs 2 --workspace --features lina-node/test-tools
+            python3 scripts/ci/cargo_test_parallel.py --jobs 2 --from-archive "$RUNNER_TEMP/macos-tests.tar.zst"
+
+  rust-macos:
+    name: Rust tests (macOS)
+    needs: [detect, rust_macos_shard]
+    if: ${{ always() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require all macOS partitions
+        if: always()
+        env:
+          RESULT: ${{ needs.rust_macos_shard.result }}
+        run: test "$RESULT" = success
 
   helper-macos:
     # Required check. LINA Helper (services/helper/macos): Swift tests, the unlock package's native checks
@@ -819,11 +876,40 @@ jobs:
       - name: Prepare the pinned Rust toolchain for browser tests
         run: cargo --version
 
-      - name: Get the core tests' Postgres image
-        uses: ./.github/actions/test-image
+      # Chromium drops a page load (ERR_NETWORK_CHANGED) when a container's network interface comes or goes, so the
+      # core behind the owner-core specs must not start its Postgres in a container (lina#2320).
+      - name: Build pgvector for the runner's Postgres
+        uses: ./.github/actions/runner-postgres
 
       - name: Capture at 1280 and 390, chat layout at 1440, 1280 and 390, chat in WebKit at 1280 and 390
-        run: npx playwright test -c web/playwright.config.ts
+        # The log lists every container event and interface change during the specs, so a page load that failed for one
+        # of them can be told from another failure.
+        run: |
+          docker events --filter type=container --filter type=network > "$RUNNER_TEMP/docker-events.log" 2>&1 &
+          ip -o -ts monitor link > "$RUNNER_TEMP/link-changes.log" 2>&1 &
+          # A network made and removed on purpose must show up in both lists, or an empty list proves nothing.
+          probe() {
+            for _ in 1 2 3 4 5; do
+              docker network create -o com.docker.network.bridge.name="$1" "$1" > /dev/null
+              docker network rm "$1" > /dev/null
+              sleep 1
+              if grep -q "network destroy.*$1" "$RUNNER_TEMP/docker-events.log" && grep -q "Deleted.*$1" "$RUNNER_TEMP/link-changes.log"; then
+                echo "$1 is in both lists"
+                return 0
+              fi
+            done
+            echo "::warning::$1 is missing from a list, so the lists below prove nothing."
+          }
+          probe lina-probe-0 || true
+          status=0
+          npx playwright test -c web/playwright.config.ts || status=$?
+          probe lina-probe-1 || true
+          kill %1 %2 || true
+          for list in docker-events link-changes; do
+            echo "$list during the browser specs: $(grep -vc lina-probe "$RUNNER_TEMP/$list.log") lines"
+            grep -v lina-probe "$RUNNER_TEMP/$list.log" || true
+          done
+          exit "$status"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -887,23 +973,9 @@ jobs:
         with:
           shared-key: engine-contract
           save-if: ${{ github.event_name == 'push' }}
-      # scripts/mock-core.sh starts its own throwaway Postgres from the runner's server. The store needs the pgvector
-      # of storage/postgres/compose.yaml (the distribution's package is older), built from its release tarball.
+      # scripts/mock-core.sh starts its own throwaway Postgres from the runner's server.
       - name: Build pgvector for the runner's Postgres
-        env:
-          PGVECTOR_VERSION: 0.8.7
-          PGVECTOR_SHA256: cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y postgresql-server-dev-16
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/pgvector.tar.gz" "https://github.com/pgvector/pgvector/archive/refs/tags/v${PGVECTOR_VERSION}.tar.gz"
-          echo "${PGVECTOR_SHA256}  $RUNNER_TEMP/pgvector.tar.gz" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/pgvector"
-          tar -xzf "$RUNNER_TEMP/pgvector.tar.gz" -C "$RUNNER_TEMP/pgvector" --strip-components=1
-          # No LLVM bitcode (the runner has no matching clang), and no -march=native.
-          make -C "$RUNNER_TEMP/pgvector" with_llvm=no OPTFLAGS=""
-          sudo make -C "$RUNNER_TEMP/pgvector" with_llvm=no OPTFLAGS="" install
+        uses: ./.github/actions/runner-postgres
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"

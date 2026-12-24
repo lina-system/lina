@@ -13,7 +13,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Check a specific authenticated approval answer against the current action, target, revision, and optional standing decision. When consume is true, marks the grant used once and records an allowed decision row atomically (lina#2213). */
+        /** @description Check a specific authenticated approval answer against the current action, target, revision, and optional standing decision. When consume is true, marks the grant used once and records an allowed decision row atomically (lina#2213), which only an owner device may do. Code not_owner_device (403). */
         post: operations["checkApproval"];
         delete?: never;
         options?: never;

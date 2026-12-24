@@ -7,7 +7,7 @@ use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN};
 use lina_core::goals::spend::{
     self, Call, Caps, Charge, Manifest, Outcome, Proposal, Receipt, ResultLink,
 };
-use lina_core::goals::{EndedBy, GoalId, Source, TodoId};
+use lina_core::goals::{self, EndedBy, GoalId, Source, TodoId};
 use lina_core::settings;
 use lina_core::store::Store;
 use reqwest::Method;
@@ -801,4 +801,39 @@ async fn a_late_charge_updates_the_open_review_once() {
     );
     assert_eq!(execute(&s, &c, &late).await, Outcome::AlreadyStarted);
     assert_eq!(item(&core, g.0).await["goal"]["spend"]["used"], "3");
+}
+
+#[tokio::test]
+async fn an_approved_review_resumes_its_goal_and_closes_the_card_that_asks_to() {
+    let db = db_init("spend_resume", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, _) = start_gated(&db, &m, "spend_resume");
+    let s = store(&db, 3).await;
+    let g = open_goal(&s, "alpha", "Album", None).await;
+    let budget = Proposal::Goal {
+        budget: 10 * UNIT,
+        estimate: UNIT,
+    };
+    answer(&core, propose(&s, g, budget).await, "approve").await;
+    let fake = Fake {
+        extra: UNIT,
+        ..Fake::default()
+    };
+    let Outcome::Paused(review) = execute(&s, &call(g, "image", 1), &fake).await else {
+        panic!("expected a review")
+    };
+    let card = shared(&s, async |tx| goals::resume_ask(tx, g).await)
+        .await
+        .unwrap();
+
+    answer(&core, review, "approve").await;
+    assert_eq!(item(&core, card.0).await["state"], "done");
+    let state: String = shared(&s, async |tx| {
+        Ok(tx
+            .query_one("SELECT state FROM goals.goals WHERE goal_id=$1", &[&g.0])
+            .await?
+            .get(0))
+    })
+    .await;
+    assert_eq!(state, "open");
 }

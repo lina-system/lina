@@ -128,7 +128,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Owner-device intake for LINA Helper channel passes. Stores new messages idempotently and records good (including 0-message) or failed passes in memory.channel_passes. */
+        /** @description Owner-device intake for LINA Helper channel passes. Stores new messages idempotently and records good (including 0-message) or failed passes in channels.passes. */
         post: operations["ingestChannelPass"];
         delete?: never;
         options?: never;
@@ -162,6 +162,23 @@ export interface paths {
         };
         /** @description List recent intake decisions and their one-line timeline records. */
         get: operations["listIntakeDecisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/large-files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The large-file threshold this core was installed with (docs/core/storage.md). Read it before each upload, since a restarted core can have another one. A core from before this route answers 404 and takes 8388608. */
+        get: operations["getLargeFileThreshold"];
         put?: never;
         post?: never;
         delete?: never;
@@ -459,6 +476,40 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getQuota"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/scenarios": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The official scenarios of the running release, in order of ID. They change with the release alone, so no operation writes one. Reading one starts nothing. */
+        get: operations["listScenarios"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/scenarios/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description One official scenario, the same object the list holds. An ID the release retired answers 410 retired_scenario, and an ID no release had answers 404 unknown_scenario. */
+        get: operations["getScenario"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1161,6 +1212,13 @@ export interface components {
                 keywords: string[];
             }[];
         };
+        LargeFileThreshold: {
+            /**
+             * Format: int64
+             * @description Bytes. A file of this size or less is sent to the core as it is, and a larger one goes to the large-file store.
+             */
+            pointer_threshold: number;
+        };
         MailCountDeclaration: {
             account: string;
             /** Format: int64 */
@@ -1187,6 +1245,10 @@ export interface components {
         MailReader: {
             field?: string;
             item: string;
+            /**
+             * @deprecated
+             * @description Accepted for settings saved by earlier releases. It has no effect.
+             */
             shared_mailboxes?: string[];
         };
         Model: {
@@ -1298,6 +1360,64 @@ export interface components {
             os_only?: boolean;
         } | {
             os_only: boolean;
+        };
+        OfficialScenario: {
+            availability: {
+                reason?: components["schemas"]["ScenarioWords"];
+                /** @enum {string} */
+                status: "runnable" | "example_only";
+            };
+            /** @enum {string} */
+            category: "travel" | "daily_life" | "shopping" | "work";
+            /** @description The services a person must have connected. */
+            connections: ("calendar" | "discord" | "mail" | "slack")[];
+            /** @description What a run may do. An approval is still asked for each act that needs one. */
+            effects: {
+                /** @description Whether what the person handed over is changed. */
+                changes_source: boolean;
+                /** @description Whether a paid call may be made. */
+                charges: boolean;
+                /** @description Whether anything may be sent outside. */
+                delivers: boolean;
+                reads: ("given_documents" | "public_web")[];
+                writes: ("git_push" | "pull_request" | "merge" | "upload" | "mail_send" | "message_send" | "order_place")[];
+            };
+            /** @description Where the person takes over. */
+            handoff: {
+                text: components["schemas"]["ScenarioWords"];
+                /** @description The official page to go on with. */
+                url?: string;
+            };
+            /** @description Stays the same when the name changes. A retired ID is never used again. */
+            id: string;
+            inputs: components["schemas"]["ScenarioInput"][];
+            /** @description The work kits a run may use. Empty when the conversation finishes the work itself. */
+            kits: string[];
+            modes: ("once" | "recurring" | "conditional")[];
+            name: components["schemas"]["ScenarioWords"];
+            /** @description The method and the target whose playbook the conversation uses. */
+            playbook: {
+                how: string;
+                what?: string;
+            };
+            /** @description An invented example of the result. */
+            result: {
+                /** @enum {boolean} */
+                synthetic: true;
+                text: components["schemas"]["ScenarioWords"];
+            };
+            search_words: {
+                en: string[];
+                ko: string[];
+            };
+            steps: {
+                /** @enum {string} */
+                by: "lina" | "person";
+                text: components["schemas"]["ScenarioWords"];
+            }[];
+            summary: components["schemas"]["ScenarioWords"];
+            /** @description Goes up with every change of the definition. */
+            version: number;
         };
         OperationsKitConfig: {
             machines: string[];
@@ -1523,6 +1643,43 @@ export interface components {
             model_args?: string[];
             on?: boolean;
             type?: string;
+        };
+        ScenarioCatalog: {
+            digest: components["schemas"]["ScenarioDigest"];
+            release: components["schemas"]["ScenarioRelease"];
+            scenarios: components["schemas"]["OfficialScenario"][];
+        };
+        ScenarioDetail: {
+            digest: components["schemas"]["ScenarioDigest"];
+            release: components["schemas"]["ScenarioRelease"];
+            scenario: components["schemas"]["OfficialScenario"];
+        };
+        /** @description SHA-256 of the whole catalog, its retired IDs included. Answers with the same digest come from the same definitions. */
+        ScenarioDigest: string;
+        /** @description One value a run asks for. A text has max_length, a number has unit, min and max, a document has accepts, and a date and a time_window have no constraint of their own. */
+        ScenarioInput: {
+            accepts?: ("pasted_text" | "text_file")[];
+            /** @description The key of another input whose value must not be the same. */
+            differs_from?: string;
+            key: string;
+            label: components["schemas"]["ScenarioWords"];
+            /** @description Included. */
+            max?: number;
+            /** @description In characters. */
+            max_length?: number;
+            /** @description Included. */
+            min?: number;
+            required: boolean;
+            /** @enum {string} */
+            type: "text" | "number" | "date" | "time_window" | "document";
+            /** @enum {string} */
+            unit?: "krw" | "pieces";
+        };
+        /** @description The version of the core that answers. */
+        ScenarioRelease: string;
+        ScenarioWords: {
+            en: string;
+            ko: string;
         };
         SeenRequest: {
             item_id: string;
@@ -2162,6 +2319,26 @@ export interface operations {
             500: components["responses"]["StoreError"];
         };
     };
+    getLargeFileThreshold: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LargeFileThreshold"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+        };
+    };
     getModelsState: {
         parameters: {
             query?: never;
@@ -2726,6 +2903,50 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["ErrorResponse"];
+        };
+    };
+    listScenarios: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScenarioCatalog"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+        };
+    };
+    getScenario: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScenarioDetail"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            410: components["responses"]["ErrorResponse"];
         };
     };
     getWorkSettings: {
