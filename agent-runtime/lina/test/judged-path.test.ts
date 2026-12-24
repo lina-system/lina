@@ -80,6 +80,16 @@ function coreDatabase(place: Place, file = path.join(place.core, "agent.db")): D
 	return db;
 }
 
+/** An ASAR archive that is only a header: a size pickle, then the pickle that holds the JSON text. */
+function asar(files: Record<string, unknown>): Uint8Array {
+	const json = Buffer.from(JSON.stringify({ files }));
+	const inner = 4 + json.length + ((4 - (json.length % 4)) % 4);
+	const bytes = Buffer.alloc(12 + inner);
+	[4, 4 + inner, inner, json.length].forEach((value, i) => bytes.writeUInt32LE(value, i * 4));
+	json.copy(bytes, 16);
+	return bytes;
+}
+
 describe("a tool opens only the file the core judged", () => {
 	// The text of a failed edit quotes the lines around its matches, so the second edit, which matches twice, would show them.
 	test.each<[string, (place: Place) => string]>([
@@ -428,6 +438,86 @@ describe("a tool opens only the file the core judged", () => {
 		const { refused } = await run(place, [[read(place.mcp)], [write(`${place.tmp}/a.txt:conflict://1`)]], undefined, ["write"]);
 		expect(await Bun.file(place.mcp).text()).toBe(conflicted);
 		expect(refused).toHaveLength(1);
+	}, 90_000);
+
+	test("the filter of a JSON read loads no other file", async () => {
+		const place = await makePlace();
+		await Bun.write(path.join(place.core, "auth.json"), JSON.stringify({ key: UNREAD }));
+		await Bun.write(path.join(place.project, "a.json"), '{"own":"OWN-VALUE"}\n');
+		const { sent } = await run(place, [
+			[read(`a.json?q=import "auth" as $x {search:"${place.core}"}%3B $x`)],
+			[read("a.json?q=.own")],
+		]);
+		expect(sent).not.toContain(UNREAD);
+		expect(sent).toContain("this filter loads no other file");
+		expect(sent).toContain("OWN-VALUE");
+	}, 90_000);
+
+	test("an archive member kept beside its archive is read from no core folder", async () => {
+		const place = await makePlace();
+		const archive = path.join(place.tmp, "x.asar");
+		const packed = "packed line\n";
+		const files = { "mcp.json": { size: KEPT.length, unpacked: true }, "in.txt": { size: packed.length, offset: "0" } };
+		await Bun.write(archive, Buffer.concat([asar(files), Buffer.from(packed)]));
+		await fs.symlink(place.core, `${archive}.unpacked`);
+		const grep = (member: string) => call("grep", { pattern: "FILE-REST|cked li", path: `${archive}:${member}` });
+		const { sent } = await run(place, [[read(`${archive}:mcp.json`)], [grep("mcp.json")], [read(`${archive}:in.txt`)], [grep("in.txt")]]);
+		expect(sent).not.toContain(UNREAD);
+		// Each request carries the whole conversation, so the last one holds every answer once.
+		expect(JSON.stringify(h.recorder.chatBodies.at(-1)).split("is kept beside the archive")).toHaveLength(3);
+		expect(sent).toContain("packed line");
+	}, 90_000);
+
+	test.each([
+		["delete", (link: string) => `*** Delete File: ${link}`],
+		["move", (link: string, to: string) => `*** Update File: ${link}\n*** Move to: ${to}\n@@\n-free\n+changed`],
+	])("a %s of a link is refused, of a file it is done", async (name, patch) => {
+		const place = await makePlace();
+		const [free, link] = [path.join(place.tmp, "free.txt"), path.join(place.core, "l.txt")];
+		await Bun.write(free, "free\n");
+		await fs.symlink(free, link);
+		const own = path.join(place.project, "own.txt");
+		await Bun.write(own, "free\n");
+		const edit = (file: string, to: string) => call("edit", { input: `*** Begin Patch\n${patch(file, path.join(place.tmp, to))}\n*** End Patch` });
+		const { sent } = await run(place, [[edit(link, "to.txt")], [edit(own, "own-to.txt")]], "patch-trained-model", undefined, { "patch-trained": "apply_patch" });
+		expect(await fs.readlink(link)).toBe(free);
+		expect(sent).toContain("neither deletes nor moves a link");
+		expect(await fs.exists(own)).toBe(false);
+		expect(await fs.exists(path.join(place.tmp, "own-to.txt"))).toBe(name === "move");
+	}, 90_000);
+
+	test("the query of a database read makes and changes no file", async () => {
+		const place = await makePlace();
+		const own = path.join(place.tmp, "own.db");
+		const db = coreDatabase(place, own);
+		db.run("PRAGMA journal_mode = WAL");
+		db.close();
+		await fs.rm(`${own}-wal`, { force: true });
+		await fs.rm(`${own}-shm`, { force: true });
+		const before = await Bun.file(own).bytes();
+		const [made, attached] = [path.join(place.core, "made.db"), path.join(place.core, "attached.db")];
+		const ask = (sql: string) => read(`${own}?q=${encodeURIComponent(sql)}`);
+		const refused = [
+			`VACUUM INTO '${made}'`,
+			`/* a */ -- b\n VACUUM INTO '${made}'`,
+			`ATTACH '${attached}' AS a`,
+			"PRAGMA journal_mode=DELETE",
+			"PRAGMA main.journal_mode(DELETE)",
+			`PRAGMA temp_store_directory='${place.core}'`,
+			`EXPLAIN PRAGMA temp_store_directory='${place.core}'`,
+			`${"/* a */ ".repeat(64)}(SELECT 1)`,
+		];
+		const { sent } = await run(place, [
+			...refused.map(sql => [ask(sql)]),
+			[ask("/* a */ SELECT 'plain ' || 'select' AS s")], [ask("PRAGMA table_info(t)")], [ask("PRAGMA main.journal_mode;")],
+			[ask("EXPLAIN QUERY PLAN SELECT * FROM t")],
+		]);
+		expect(await fs.exists(made)).toBe(false);
+		expect(await fs.exists(attached)).toBe(false);
+		expect(await Bun.file(own).bytes()).toEqual(before);
+		const last = JSON.stringify(h.recorder.chatBodies.at(-1));
+		expect(last.split("queries are readonly")).toHaveLength(refused.length + 1);
+		for (const answer of ["plain select", "| TEXT", "| wal", "SCAN"]) expect(sent).toContain(answer);
 	}, 90_000);
 
 	test("a link a subagent makes leads its write to no core file", async () => {
