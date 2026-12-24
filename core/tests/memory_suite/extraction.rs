@@ -540,13 +540,13 @@ async fn deferred_retry_and_expired_claim_wake_an_idle_refiner() {
     );
     ex!(
         o,
-        "UPDATE memory.extraction_jobs SET failures=1, claim=NULL, due_at=now()+interval '1600 milliseconds'
+        "UPDATE memory.extraction_jobs SET failures=1, claim=NULL, due_at=now()+interval '1 hour'
         WHERE kind='source' AND item=$1",
         deferred
     );
     ex!(
         o,
-        "UPDATE memory.extraction_jobs SET claim=gen_random_uuid(), due_at=now()+interval '2000 milliseconds'
+        "UPDATE memory.extraction_jobs SET claim=gen_random_uuid(), due_at=now()+interval '1 hour'
         WHERE kind='source' AND item=$1",
         claimed
     );
@@ -559,20 +559,17 @@ async fn deferred_retry_and_expired_claim_wake_an_idle_refiner() {
     ex!(
         o,
         "INSERT INTO memory.extraction_jobs(kind,item,agent_id,failures,due_at)
-        VALUES('kept',$1,'*',1,now()+interval '1200 milliseconds')",
+        VALUES('kept',$1,'*',1,now()+interval '1 hour')",
         kept
     );
-    let source_reply = |fact: &str, quote: &str| {
-        Reply::Stream(
-            vec![
-                serde_json::json!({"facts":[{
-                    "kind":"company","name":"Acme","date":"2026-01-01","fact":fact,"quote":quote
-                }]})
-                .to_string(),
-            ],
-            None,
-        )
+    let source_facts = |fact: &str, quote: &str| {
+        serde_json::json!({"facts":[{
+            "kind":"company","name":"Acme","date":"2026-01-01","fact":fact,"quote":quote
+        }]})
+        .to_string()
     };
+    let source_reply =
+        |fact: &str, quote: &str| Reply::Stream(vec![source_facts(fact, quote)], None);
     let kept_reply = Reply::Stream(
         vec![
             serde_json::json!({
@@ -582,24 +579,79 @@ async fn deferred_retry_and_expired_claim_wake_an_idle_refiner() {
         ],
         None,
     );
-    let model = Magpie::start(vec![
-        source_reply("Acme opened depot zero", "Acme opened depot zero."),
-        kept_reply,
-        source_reply("Acme opened depot one", "Acme opened depot one."),
-        source_reply("Acme opened depot two", "Acme opened depot two."),
-    ]);
+    let (release, held) = std::sync::mpsc::channel();
+    let model = Magpie::keyed(
+        |request| {
+            let body = request.body.to_string();
+            [
+                "Acme opened depot zero.",
+                "The depot opens at eight.",
+                "Acme opened depot one.",
+                "Acme opened depot two.",
+            ]
+            .into_iter()
+            .find(|passage| body.contains(passage))
+            .unwrap_or("none")
+        },
+        vec![
+            (
+                "Acme opened depot zero.",
+                Reply::Gated(
+                    vec![source_facts(
+                        "Acme opened depot zero",
+                        "Acme opened depot zero.",
+                    )],
+                    held,
+                ),
+            ),
+            ("The depot opens at eight.", kept_reply),
+            (
+                "Acme opened depot one.",
+                source_reply("Acme opened depot one", "Acme opened depot one."),
+            ),
+            (
+                "Acme opened depot two.",
+                source_reply("Acme opened depot two", "Acme opened depot two."),
+            ),
+        ],
+    );
     let _core = Core::start(&db, &model);
+    // Only the sentinel is due, however long the core takes to start. While its reply is held the refiner is in a pass, so
+    // it reads the new due times when it works out how long to sleep. Nothing would wake it for a change made later.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while model.requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the refiner did not start on the sentinel");
+    let first = model.requests()[0].body.to_string();
+    assert!(first.contains("Acme opened depot zero."), "{first}");
+    let done: i64 = q1!(
+        o,
+        "SELECT count(*) FROM memory.extraction_jobs WHERE outcome IS NOT NULL"
+    );
+    assert_eq!(done, 0);
+    let changed = ex!(
+        o,
+        "UPDATE memory.extraction_jobs SET due_at=now()+CASE
+            WHEN kind='kept' AND item=$1 THEN interval '1200 milliseconds'
+            WHEN item=$2 THEN interval '1600 milliseconds'
+            ELSE interval '2000 milliseconds' END
+        WHERE outcome IS NULL AND (kind='kept' AND item=$1 OR kind='source' AND item IN ($2,$3))",
+        kept,
+        deferred,
+        claimed
+    );
+    assert_eq!(changed, 3);
+    release.send(()).unwrap();
     wait_for(
         &o,
-        "SELECT count(*)=1 FROM memory.extraction_jobs WHERE outcome='done'",
+        &format!(
+            "SELECT coalesce(outcome='done', false) FROM memory.extraction_jobs WHERE kind='source' AND item={sentinel}"
+        ),
     )
     .await;
-    let sentinel_done: bool = q1!(
-        o,
-        "SELECT outcome='done' FROM memory.extraction_jobs WHERE kind='source' AND item=$1",
-        sentinel
-    );
-    assert!(sentinel_done);
     tokio::time::timeout(Duration::from_secs(10), async {
         while !o
             .query_one(

@@ -1,62 +1,89 @@
 //! Isolated git directory for commands on a tool-writable checkout so checkout config, hooks,
 //! grafts, and replace refs are never read or run.
 
+use std::cell::OnceCell;
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, DirBuilder, File};
 use std::io::{self, Write as _};
+use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
 
 use uuid::Uuid;
 
-use crate::disk::present;
+use crate::disk::{UnlockOnDrop, present};
 use crate::folder::{Dir, FILE, FILE_MAX, whole};
+
+/// The folder of the seals in the node's own folder. It lies beside `tasks`, `files` and `runs`: no run gets it, and
+/// only the node's user can open it.
+pub const SEALS: &str = "seals";
 
 pub struct Seal {
     dir: PathBuf,
+    /// Locked as long as the seal is in use, so that [`sweep`] leaves it alone. A crash gives the lock back.
+    _in_use: File,
 }
 
 impl Drop for Seal {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
+        // A git that was killed just now can still finish a write, and a folder that is not empty stays.
+        for _ in 0..20 {
+            if fs::remove_dir_all(&self.dir).is_ok() || !self.dir.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
 impl Seal {
-    /// Creates an empty seal beside `work` on the same filesystem so objects can be hard-linked.
-    pub fn create(work: &Path) -> io::Result<Self> {
-        let err = || io::Error::other("the checkout has no parent to hold the runner's git");
-        let dir = work
-            .parent()
-            .ok_or_else(err)?
-            .join(format!("seal-{}", Uuid::new_v4()));
-        Self::at(dir)
+    /// Creates an empty seal in the folder `node` of the node.
+    pub fn create(node: &Path) -> io::Result<Self> {
+        Self::named(node, Uuid::new_v4().to_string())
     }
 
-    /// Creates an empty seal at `dir` in the place of what an earlier start left there.
+    /// An empty seal to clone `task` in. Its name lets the disk checks count it for the task ([`crate::disk::clones`]).
+    pub fn for_clone(node: &Path, task: Uuid) -> io::Result<Self> {
+        Self::named(node, format!("{task}.{}", Uuid::new_v4()))
+    }
+
+    fn named(node: &Path, name: String) -> io::Result<Self> {
+        let (seals, _gate) = open_seals(node)?;
+        Self::at(seals.join(name))
+    }
+
+    /// Creates an empty seal at `dir` in the place of what an earlier start left there. No run may be able to write
+    /// `dir` or a folder above it.
     pub fn at(dir: PathBuf) -> io::Result<Self> {
         let _ = present(fs::remove_dir_all(&dir))?;
         fs::create_dir(&dir)?;
-        Ok(Self { dir })
+        let in_use = File::open(&dir)?;
+        in_use.lock()?;
+        Ok(Self {
+            dir,
+            _in_use: in_use,
+        })
     }
 
     /// A seal with the git state of the checkout `work`.
-    pub fn of(work: &Path) -> io::Result<Self> {
-        Self::of_git(work, checkout_git(work)?.as_ref())
+    pub fn of(node: &Path, work: &Path) -> io::Result<Self> {
+        Self::of_git(node, checkout_git(work)?.as_ref())
     }
 
-    /// A seal beside `work` with the state of the git folder `from`.
-    pub fn of_git(work: &Path, from: Option<&Dir>) -> io::Result<Self> {
-        let seal = Self::init(work, from)?;
+    /// A seal with the state of the git folder `from`.
+    pub fn of_git(node: &Path, from: Option<&Dir>) -> io::Result<Self> {
+        let seal = Self::init(node, from)?;
         if let Some(from) = from {
             seal.take(from)?;
         }
         Ok(seal)
     }
 
-    fn init(work: &Path, from: Option<&Dir>) -> io::Result<Self> {
-        let seal = Self::create(work)?;
+    fn init(node: &Path, from: Option<&Dir>) -> io::Result<Self> {
+        let seal = Self::create(node)?;
         let format = from.map_or("sha1", object_format);
         let out = seal
             .git()
@@ -70,7 +97,35 @@ impl Seal {
 
     /// Makes the folder a worker's at `to`. Git cannot be started in it from here on.
     pub fn hand_over(self, to: &Path) -> io::Result<()> {
-        fs::rename(&self.dir, to)
+        match fs::rename(&self.dir, to) {
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => self.copy_out(to),
+            done => done,
+        }
+    }
+
+    /// Copies the folder to another file system. `to` appears only once it is whole, and a copy that fails leaves nothing.
+    fn copy_out(&self, to: &Path) -> io::Result<()> {
+        let (Some(parent), Some(name)) = (to.parent(), to.file_name()) else {
+            return Err(io::Error::other(format!("{} is no folder", to.display())));
+        };
+        let parent = Dir::open(parent, "")?;
+        let mut partial = name.to_owned();
+        partial.push(".partial");
+        parent.remove(&partial)?;
+        let copied = parent
+            .sub(&partial)
+            .and_then(|to| Dir::open(&self.dir, "")?.copy_into(&to))
+            .and_then(|()| parent.rename(&partial, name));
+        // The disk may be full, and other runs need the room.
+        if copied.is_err()
+            && let Err(error) = parent.remove(&partial)
+        {
+            eprintln!(
+                "lina-node: could not remove the part of a copy beside {}: {error}",
+                to.display()
+            );
+        }
+        copied
     }
 
     /// The one place that starts git: isolated from prompts, hooks, replace objects, grafts and background gc, and from
@@ -116,13 +171,13 @@ impl Seal {
         copy_refs(from, &to)
     }
 
-    pub fn land_fetch(&self, work: &Path) -> io::Result<()> {
-        let (from, to) = (Dir::open(&self.dir, ".git")?, Dir::open(work, ".git")?);
+    pub fn land_fetch(&self, work: &Dir) -> io::Result<()> {
+        let (from, to) = (Dir::open(&self.dir, ".git")?, work.at(".git")?);
         link_objects(&from, &to)?;
         replace(&from.sub("refs")?, &to.sub("refs")?, "remotes")
     }
 
-    pub fn land_ref(&self, work: &Path, name: &str) -> io::Result<()> {
+    pub fn land_ref(&self, work: &Dir, name: &str) -> io::Result<()> {
         let Some(sha) = sha(&self.git_dir(), name) else {
             return Ok(());
         };
@@ -130,14 +185,51 @@ impl Seal {
         let (Some(folder), Some(file)) = (dest.parent(), dest.file_name()) else {
             return Err(io::Error::other(format!("{name} is no ref name")));
         };
-        Dir::open(work, folder)?.write(file, format!("{sha}\n").as_bytes())
+        work.at(folder)?.write(file, format!("{sha}\n").as_bytes())
     }
 
-    pub fn land_branch(&self, work: &Path) -> io::Result<()> {
-        let (from, to) = (Dir::open(&self.dir, ".git")?, Dir::open(work, ".git")?);
+    pub fn land_branch(&self, work: &Dir) -> io::Result<()> {
+        let (from, to) = (Dir::open(&self.dir, ".git")?, work.at(".git")?);
         replace(&from.sub("refs")?, &to.sub("refs")?, "heads")?;
         copy_worktree_state(&from, &to)
     }
+}
+
+/// The folder of the seals, and the lock that keeps a sweep from a seal that is not locked yet.
+fn open_seals(node: &Path) -> io::Result<(PathBuf, UnlockOnDrop)> {
+    let seals = node.join(SEALS);
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&seals)?;
+    let gate = File::open(&seals)?;
+    gate.lock()?;
+    Ok((seals, UnlockOnDrop(gate)))
+}
+
+/// Removes the seals a crash left in the folder `node` of the node. One that a live process uses stays. A node that never
+/// made a seal has no folder of them, and gets none here.
+pub fn sweep(node: &Path) -> io::Result<()> {
+    if !node.join(SEALS).try_exists()? {
+        return Ok(());
+    }
+    let remove = |dir: &Path| -> io::Result<()> {
+        // A live seal can go at any time.
+        if let Some(in_use) = present(File::open(dir))?
+            && crate::try_lock(&in_use)?
+        {
+            present(fs::remove_dir_all(dir))?;
+        }
+        Ok(())
+    };
+    let (seals, _gate) = open_seals(node)?;
+    for seal in fs::read_dir(&seals)? {
+        let dir = seal?.path();
+        if let Err(error) = remove(&dir) {
+            eprintln!("lina-node: could not remove {}: {error}", dir.display());
+        }
+    }
+    Ok(())
 }
 
 /// Most bytes read of a file that holds one ref.
@@ -181,6 +273,12 @@ pub fn on_branch(git_dir: &Path, branch: &str) -> Option<bool> {
     None
 }
 
+/// The branch HEAD names, read without git, or `None` when it names none, as during a rebase.
+pub fn head_branch(git_dir: &Path) -> Option<String> {
+    let head = loose(&open_git(git_dir)?, "HEAD")?;
+    Some(head.strip_prefix("ref: refs/heads/")?.trim().to_owned())
+}
+
 fn open_git(git_dir: &Path) -> Option<Dir> {
     Dir::open(git_dir.parent()?, "")
         .ok()?
@@ -188,7 +286,8 @@ fn open_git(git_dir: &Path) -> Option<Dir> {
         .ok()?
 }
 
-fn resolve(git: &Dir, name: &str) -> Option<String> {
+/// As [`sha`], from an opened git folder.
+pub fn resolve(git: &Dir, name: &str) -> Option<String> {
     let mut name = name.to_owned();
     for _ in 0..REF_DEPTH {
         let text = loose(git, &name).or_else(|| packed(git, &name))?;
@@ -201,30 +300,57 @@ fn resolve(git: &Dir, name: &str) -> Option<String> {
     None
 }
 
-/// Checks `git ls-files` in a seal so `core.fsmonitor` in the checkout never runs.
-pub fn tracks(work: &Path, path: &Path) -> io::Result<bool> {
-    let from = checkout_git(work)?;
-    let seal = Seal::init(work, from.as_ref())?;
-    if let Some(from) = from {
-        let to = Dir::open(seal.dir(), ".git")?;
-        copy_index(&from, &to, "index")?;
-        copy_shared_indexes(&from, &to)?;
+/// Answers which paths a checkout's commit or its index holds. All questions share one seal, made at the first.
+pub struct Held<'a> {
+    node: &'a Path,
+    work: &'a Dir,
+    seal: OnceCell<Option<Seal>>,
+}
+
+impl<'a> Held<'a> {
+    pub fn new(node: &'a Path, work: &'a Dir) -> Self {
+        Self {
+            node,
+            work,
+            seal: OnceCell::new(),
+        }
     }
-    let work_abs = fs::canonicalize(work).unwrap_or_else(|_| work.to_path_buf());
-    let out = seal
-        .git()
-        .arg("--work-tree")
-        .arg(work_abs)
-        .args(["ls-files", "-z", "--"])
-        .arg(path)
-        .output()?;
-    if !out.status.success() {
-        return Err(io::Error::other(format!(
-            "git ls-files failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
+
+    /// Whether the commit or the index holds `path`. A worker can take any path off its index, so the index alone cannot
+    /// say that a folder is not the repository's. What cannot be read counts as held, so no caller removes the folder or
+    /// writes in its place. Git runs in a seal, so nothing the checkout's config names is started.
+    pub fn holds(&self, path: &Path) -> io::Result<bool> {
+        let seal = match self.seal.get() {
+            Some(seal) => seal,
+            None => {
+                let seal = self.take()?;
+                self.seal.get_or_init(|| seal)
+            }
+        };
+        let Some(seal) = seal else {
+            return Ok(true);
+        };
+        for list in [
+            &["ls-tree", "-z", "--full-tree", "HEAD"][..],
+            &["ls-files", "-z", "--"],
+        ] {
+            let out = seal.git().args(list).arg(path).output()?;
+            if !out.status.success() || !out.stdout.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
-    Ok(!out.stdout.is_empty())
+
+    fn take(&self) -> io::Result<Option<Seal>> {
+        let Some(from) = self.work.folder(".git")? else {
+            return Ok(None);
+        };
+        if from.regular("index")?.is_none() {
+            return Ok(None);
+        }
+        Seal::of_git(self.node, Some(&from)).map(Some)
+    }
 }
 
 /// `name` may come from the worker's HEAD and lead anywhere.
@@ -298,7 +424,7 @@ fn copy_worktree_state(from: &Dir, to: &Dir) -> io::Result<()> {
 
 /// The copy keeps the time of the index file it was read from. Git reads a file again when its time is not before the
 /// index's, and may compare whole seconds only. In a copy with a new time, a change of equal size within the second in
-/// which git recorded the file is missed, and unsaved work counts as clean.
+/// which git recorded the file is missed by a command that compares files through the copy, such as a merge.
 fn copy_index(from: &Dir, to: &Dir, name: impl AsRef<OsStr>) -> io::Result<()> {
     let name = name.as_ref();
     let Some(index) = from.regular(name)? else {
@@ -375,14 +501,12 @@ fn read(from: &Dir, name: impl AsRef<OsStr>) -> io::Result<Option<Vec<u8>>> {
 #[cfg(test)]
 #[rustfmt::skip]
 mod tests {
-    use std::fs::File;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::thread;
 
     use super::*;
-    use crate::test_support::{TempDir, write};
+    use crate::test_support::{TempDir, git, git_init, write};
 
     fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         let mut found = Vec::new();
@@ -409,7 +533,7 @@ mod tests {
             let at = work.join(linked);
             fs::create_dir_all(at.parent().unwrap()).unwrap();
             symlink(other.join(linked.strip_prefix(".git").unwrap().trim_start_matches('/')), &at).unwrap();
-            let seal = Seal::create(&work).unwrap();
+            let seal = Seal::create(temp.path()).unwrap();
             if let Some(from) = checkout_git(&work).unwrap() { seal.take(&from).unwrap(); }
             // Nothing is taken when `.git` itself is the link, so the seal has no git folder then.
             let nothing = linked == ".git" && !seal.git_dir().exists() || files(&seal.git_dir()).is_empty();
@@ -424,7 +548,7 @@ mod tests {
         let (work, commit) = (temp.path().join("work"), "a".repeat(40));
         let packed = work.join(".git/packed-refs");
         write(&packed, format!("{commit} refs/heads/packed\n"));
-        let take = || Seal::create(&work).unwrap().take(&checkout_git(&work).unwrap().unwrap());
+        let take = || Seal::create(temp.path()).unwrap().take(&checkout_git(&work).unwrap().unwrap());
         take().unwrap();
         assert_eq!(sha_of(&work), Some(commit));
         File::options().write(true).open(&packed).unwrap().set_len(FILE_MAX + 1).unwrap();
@@ -441,7 +565,7 @@ mod tests {
         let replaced = [line(b"refs/replace/b"), format!("^{commit}\n").into()].concat();
         write(&work.join(".git/packed-refs"), [&kept[..], &replaced].concat());
         assert_eq!(sha_of(&work), Some(commit), "another ref hides the branch");
-        let seal = Seal::create(&work).unwrap();
+        let seal = Seal::create(temp.path()).unwrap();
         seal.take(&checkout_git(&work).unwrap().unwrap()).unwrap();
         assert_eq!(fs::read(seal.git_dir().join("packed-refs")).unwrap(), kept);
     }
@@ -456,12 +580,100 @@ mod tests {
             write(&work.join(".git").join(name), "entries");
             File::options().write(true).open(work.join(".git").join(name)).unwrap().set_modified(then).unwrap();
         }
-        let seal = Seal::create(&work).unwrap();
+        let seal = Seal::create(temp.path()).unwrap();
         seal.take(&checkout_git(&work).unwrap().unwrap()).unwrap();
         for name in names {
             let copied = fs::metadata(seal.git_dir().join(name)).unwrap().modified().unwrap();
             assert_eq!(copied, then, "{name} has a new time");
         }
+    }
+
+    #[test]
+    fn a_seal_a_crash_left_goes_at_the_next_sweep_and_one_in_use_stays() {
+        const CHILD: &str = "LINA_TEST_SEAL_CRASH";
+        if let Some(node) = std::env::var_os(CHILD) {
+            let _seal = Seal::create(Path::new(&node)).unwrap();
+            std::process::abort();
+        }
+        let temp = TempDir::new("seal-crash");
+        let live = Seal::create(temp.path()).unwrap();
+        let crashed = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "seal::tests::a_seal_a_crash_left_goes_at_the_next_sweep_and_one_in_use_stays"])
+            .env(CHILD, temp.path())
+            .output()
+            .unwrap();
+        assert!(!crashed.status.success());
+        let seals = temp.path().join(SEALS);
+        let held = || fs::read_dir(&seals).unwrap().map(|seal| seal.unwrap().path()).collect::<Vec<_>>();
+        assert_eq!(held().len(), 2, "set-up: the crash left no seal");
+        sweep(temp.path()).unwrap();
+        assert_eq!(held(), [live.dir().to_owned()]);
+        assert_eq!(fs::metadata(&seals).unwrap().permissions().mode() & 0o777, 0o700);
+        drop(live);
+        assert!(held().is_empty());
+    }
+
+    #[test]
+    fn a_sweep_goes_on_past_what_it_cannot_remove() {
+        let temp = TempDir::new("seal-odd");
+        let seals = temp.path().join(SEALS);
+        sweep(temp.path()).unwrap();
+        assert!(!seals.exists(), "a sweep with nothing to remove made the folder");
+        for left in 0..20 { fs::create_dir_all(seals.join(left.to_string())).unwrap(); }
+        write(&seals.join("file"), "no seal");
+        sweep(temp.path()).unwrap();
+        let left: Vec<_> = fs::read_dir(&seals).unwrap().map(|seal| seal.unwrap().file_name()).collect();
+        assert_eq!(left, ["file"]);
+    }
+
+    #[test]
+    fn a_checkout_copied_to_another_file_system_is_the_same() {
+        let temp = TempDir::new("seal-copy");
+        let seal = Seal::create(temp.path()).unwrap();
+        git_init(seal.dir());
+        write(&seal.dir().join("folder/program"), "#!/bin/sh\n");
+        fs::set_permissions(seal.dir().join("folder/program"), fs::Permissions::from_mode(0o755)).unwrap();
+        symlink("folder/program", seal.dir().join("link")).unwrap();
+        symlink("nowhere", seal.dir().join("dangling")).unwrap();
+        git(seal.dir(), &["add", "."]);
+        git(seal.dir(), &["commit", "-qm", "one"]);
+        let work = temp.path().join("task/work");
+        write(&temp.path().join("task/work.partial/left"), "by an earlier copy");
+        let then = std::time::SystemTime::now() - Duration::from_secs(3600);
+        File::options().write(true).open(seal.git_dir().join("index")).unwrap().set_modified(then).unwrap();
+        seal.copy_out(&work).unwrap();
+        let copied = fs::metadata(work.join(".git/index")).unwrap().modified().unwrap();
+        assert_eq!(copied, then, "the index has a new time");
+        assert_eq!(git(&work, &["status", "--porcelain"]), "");
+        assert_eq!(git(&work, &["rev-parse", "HEAD"]), git(seal.dir(), &["rev-parse", "HEAD"]));
+        assert_eq!(fs::read_link(work.join("dangling")).unwrap(), Path::new("nowhere"));
+        assert!(!temp.path().join("task/work.partial").exists());
+    }
+
+    #[test]
+    fn a_copy_to_another_file_system_that_fails_leaves_nothing_there() {
+        let temp = TempDir::new("seal-copy-fails");
+        let seal = Seal::create(temp.path()).unwrap();
+        write(&seal.dir().join("folder/file"), "whole");
+        // Stands for any failure on the way, such as a full disk: no copy can be made of a named pipe.
+        assert!(Command::new("mkfifo").arg(seal.dir().join("pipe")).status().unwrap().success());
+        let task = temp.path().join("task");
+        fs::create_dir(&task).unwrap();
+        assert!(seal.copy_out(&task.join("work")).is_err(), "set-up: the copy did not fail");
+        let left: Vec<_> = fs::read_dir(&task).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(left.is_empty(), "a failed copy left its half: {left:?}");
+    }
+
+    #[test]
+    fn an_index_that_lands_in_the_checkout_keeps_its_time() {
+        let temp = TempDir::new("seal-land-time");
+        let (seal, work) = (Seal::create(temp.path()).unwrap(), temp.path().join("work"));
+        fs::create_dir_all(work.join(".git")).unwrap();
+        let then = std::time::SystemTime::now() - Duration::from_secs(3600);
+        write(&seal.git_dir().join("index"), "entries");
+        File::options().write(true).open(seal.git_dir().join("index")).unwrap().set_modified(then).unwrap();
+        seal.land_branch(&Dir::open(&work, "").unwrap()).unwrap();
+        assert_eq!(fs::metadata(work.join(".git/index")).unwrap().modified().unwrap(), then, "the landed index has a new time");
     }
 
     fn sha_of(work: &Path) -> Option<String> {
@@ -475,8 +687,8 @@ mod tests {
         for path in ["remotes/origin/keep", "heads/keep", "HEAD"] { write(&outside.join(path), "mine"); }
         let before = files(&outside);
         let sha = "a".repeat(40);
-        let sealed = |work: &Path| {
-            let seal = Seal::create(work).unwrap();
+        let sealed = || {
+            let seal = Seal::create(temp.path()).unwrap();
             for n in ["refs/remotes/origin/b", "refs/heads/b"] { write(&seal.git_dir().join(n), format!("{sha}\n")); }
             write(&seal.git_dir().join("HEAD"), "ref: refs/heads/b\n");
             seal
@@ -484,14 +696,15 @@ mod tests {
         let w1 = temp.path().join("refs-linked/work");
         fs::create_dir_all(w1.join(".git")).unwrap();
         symlink(&outside, w1.join(".git/refs")).unwrap();
-        let s1 = sealed(&w1);
-        assert!(s1.land_ref(&w1, "refs/remotes/origin/b").is_err());
-        assert!(s1.land_fetch(&w1).is_err() && s1.land_branch(&w1).is_err());
+        let s1 = sealed();
+        let open = |work: &Path| Dir::open(work, "").unwrap();
+        assert!(s1.land_ref(&open(&w1), "refs/remotes/origin/b").is_err());
+        assert!(s1.land_fetch(&open(&w1)).is_err() && s1.land_branch(&open(&w1)).is_err());
 
         let w2 = temp.path().join("head-linked/work");
         fs::create_dir_all(w2.join(".git/refs")).unwrap();
         symlink(outside.join("HEAD"), w2.join(".git/HEAD")).unwrap();
-        sealed(&w2).land_branch(&w2).unwrap();
+        sealed().land_branch(&open(&w2)).unwrap();
         assert_eq!(fs::read_to_string(w2.join(".git/HEAD")).unwrap(), "ref: refs/heads/b\n");
         assert_eq!(files(&outside), before);
 

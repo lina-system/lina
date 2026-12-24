@@ -74,7 +74,7 @@ public enum CLI {
         do {
             let options = try CLIOptions.parse(arguments, environment: environment)
             id = options.request.id
-            let response = try Transport.exchange(options.request, path: Configuration(environment: environment).socketPath)
+            let response = try Transport.exchange(options.request, path: try Configuration(environment: environment).socketPath)
             let json = try options.responseLine(response)
             // A byte stream uses stdout; its accompanying JSON goes to stderr.
             let jsonHandle = options.output == "-" ? FileHandle.standardError : FileHandle.standardOutput

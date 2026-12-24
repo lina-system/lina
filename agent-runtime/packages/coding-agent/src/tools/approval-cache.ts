@@ -116,6 +116,37 @@ export function approvalCacheKeyForPath(target: string): string {
 	return caseFold(resolveEquivalentPath(target, { throughMissing: true }));
 }
 
+/** The absolute `file` with each `..` folded as the kernel does it, after the links before it are followed. */
+export function foldParents(file: string): string {
+	if (!file.split(path.sep).includes("..")) return file;
+	const { root } = path.parse(file);
+	let folded = root;
+	for (const part of file.slice(root.length).split(path.sep)) {
+		if (part !== "..") {
+			folded = path.join(folded, part);
+			continue;
+		}
+		try {
+			// Only the link that is stepped back over: a followed link before it would change how the file is named.
+			if (fs.lstatSync(folded).isSymbolicLink()) folded = fs.realpathSync(folded);
+		} catch {
+			// Nothing there to follow: folded as written.
+		}
+		folded = path.dirname(folded);
+	}
+	return folded;
+}
+
+/**
+ * Keys of every file the absolute path `target` can open: two when a `..` in it crosses a link, since the kernel
+ * folds it after following the link and the native editor and `path.resolve` before.
+ */
+export function approvalCacheKeysForPath(target: string): string[] {
+	const key = approvalCacheKeyForPath(target);
+	if (!target.split(path.sep).includes("..")) return [key];
+	return [...new Set([approvalCacheKeyForPath(foldParents(target)), key])];
+}
+
 /** Cache key for a directory grant: {@link approvalCacheKeyForPath} plus a trailing separator. */
 export function approvalDirectoryKey(directory: string): string {
 	const key = approvalCacheKeyForPath(directory);
