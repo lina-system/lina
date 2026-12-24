@@ -109,7 +109,7 @@ function wantsFor(route: Route, store: Store): Want {
   if (route.name === "desk" || route.name === "file" || route.name === "view") return [["desk"]];
   if (route.name === "nodes") return [["settings"], ["devices"]];
   if (route.name === "settings" || route.name === "setting") {
-    const want: Want = [["settings"], ["settingsModels"], ["agentUsage"], ["connections"], ["devices"], ["status"], ["settingsHistory", SETTINGS_HISTORY.recent]];
+    const want: Want = [["settings"], ["settingsModels"], ["quota"], ["agentUsage"], ["connections"], ["devices"], ["status"], ["settingsHistory", SETTINGS_HISTORY.recent]];
     return route.name === "setting" && route.page === "history" ? [...want, ["settingsHistory", SETTINGS_HISTORY.all]] : want;
   }
   return [];

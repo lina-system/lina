@@ -217,6 +217,7 @@ const actions = {
   },
   quiet: () => (quiet = !quiet),
   undo: (step) => (undoing = step === 'ask'),
+  period: (at) => (usagePeriod = +at),
   rule: () => {},
   flag: () => {},
   add: () => {},

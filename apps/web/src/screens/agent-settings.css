@@ -15,16 +15,13 @@
 .settings .agent-settings > fieldset { padding: var(--group-inset); }
 .agent-settings > .settings-form { grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); }
 .stack .agent-settings > .settings-form { grid-template-columns: minmax(0, 1fr); }
-.agent-settings > .settings-form > label:last-child { grid-column: 1 / -1; }
 .agent-settings:not(.is-page) dl { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .agent-settings:not(.is-page) dt { color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); }
 .agent-settings:not(.is-page) dt:not(:first-child) { margin-top: var(--gap); padding-top: var(--gap); border-top: var(--line) solid var(--separator); }
 .agent-settings:not(.is-page) dd { color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); }
 .split .agent-settings:not(.is-page) :is(.settings-form > label, .agent-faces > legend) { color: var(--label); font-weight: var(--w-strong); }
 .settings-body .agent-settings { padding: 0; gap: 16px; }
-.settings-body .agent-settings > .settings-form { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 18px 12px; padding: 24px; }
-.settings-body .agent-settings > .settings-form > label { grid-column: span 2; }
-.settings-body .agent-settings > .settings-form > label:is(:first-child, :nth-child(2)) { grid-column: span 3; }
+.settings-body .agent-settings > .settings-form { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 12px; padding: 24px; }
 .agent-settings-actions { display: flex; align-items: center; gap: var(--control-gap); }
 .agent-faces { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .agent-faces > legend { padding: 0 0 6px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-regular); }

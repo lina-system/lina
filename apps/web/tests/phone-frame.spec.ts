@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { gotoSynthetic, serveCore, settledAnimations } from "./helpers";
+import { gotoSynthetic, serveCore, settingsWarned, settledAnimations } from "./helpers";
 import { SYNTHETIC_OWNER } from "../src/fixtures/synthetic";
 
 test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
@@ -10,7 +10,7 @@ test("page headers follow the content column and share a surface", async ({ page
     let surface: string | undefined;
     for (const [route, content] of [
       ["desk", ".desk-search input"], ["feed", ".feed-post"], ["me", ".me-controls"],
-      ["settings", ".settings-warnings"], ["settings/agents", ".settings-page .rows"],
+      ["settings", ".settings-groups"], ["settings/agents", ".settings-page .rows"],
       ["nodes", ".nodes .group-card"], ["scenarios", ".scenario-catalog .empty"], ["scenarios/one", ".scenario-detail .empty"],
       ["todos", ".quick-add-form"], ["talk/ag-1", ".agent-talk"], ["threads/ag-1/G1", ".thread-head"],
       ["desk/inbox/quote.pdf", width >= 900 ? ".desk-search input" : ".file-path"],
@@ -564,28 +564,29 @@ for (const width of [390, 768, 1024, 1440]) {
     }
     await open("settings");
     if (phone) await gap(head, ".settings-search", "control-gap");
-    await gap(phone ? ".settings-search" : head, ".settings-warnings", phone ? "control-gap" : 20);
-    await gap(".settings-warning", ".settings-warning + .settings-warning", phone ? "control-gap" : 8);
-    await expect(page.locator(".settings-warnings")).toHaveCSS("padding-block", phone ? "12px" : "14px");
-    await gap(".settings-warnings", "@.settings-head span", phone ? "heading-before" : 16);
+    await gap(phone ? ".settings-search" : head, "@.settings-head span", phone ? "heading-before" : 20);
     for (const index of [1, 2, 3]) {
       const group = `.settings-group:nth-child(${index})`;
       await gap(`@${group} .settings-head span`, `${group} .rows`, "heading-after");
       if (index > 1) await gap(`.settings-group:nth-child(${index - 1}) .rows`, `@${group} .settings-head span`, phone ? "heading-before" : 16);
     }
+    await gotoSynthetic(page, "#/settings", "&settings=models-down", null);
+    await expect(page.locator(".settings-note")).toBeVisible();
+    await gap(".settings-note", "@.settings-head span", "heading-before");
+    await serveCore(page, settingsWarned);
+    await page.goto("/app/#/settings");
+    await expect(page.locator(".settings-warning")).toHaveCount(2);
+    await page.evaluate(() => document.fonts.ready);
+    await gap(phone ? ".settings-search" : head, ".settings-warnings", phone ? "control-gap" : 20);
+    await gap(".settings-warning", ".settings-warning + .settings-warning", phone ? "control-gap" : 8);
+    await expect(page.locator(".settings-warnings")).toHaveCSS("padding-block", phone ? "12px" : "14px");
+    await gap(".settings-warnings", "@.settings-head span", phone ? "heading-before" : 16);
     await open("nodes");
     if (phone) {
       await gap(head, ".node-bar button", "control-gap");
-      await gap(".node-bar button", ".nodes .rows", "list-start");
-    } else await gap(head, ".nodes .rows", 20);
-    const inset = await page.locator(".node-head").evaluate(el => {
-      const range = document.createRange();
-      range.selectNodeContents(el.firstElementChild!);
-      return range.getBoundingClientRect().top - el.getBoundingClientRect().top;
-    });
-    expect(Math.abs(inset - roles["control-gap"])).toBeLessThanOrEqual(1);
-    await gap("@.node-head span", ".nodes .row", phone ? "heading-after" : "control-gap");
-    if (width === 390) await gap(".nodes .row", "@.nodes .row + .row .node-cells .sub", "heading-after");
+      await gap(".node-bar button", "@.nodes .settings-head span", "heading-before");
+    } else await gap(head, "@.nodes .settings-head span", 20);
+    await gap("@.nodes .settings-head span", ".nodes .rows", "heading-after");
     await open("scenarios");
     await expect(page.locator(".scenario-catalog .empty")).toBeVisible();
     await gap(head, ".scenario-catalog .empty", phone ? "list-start" : "heading-before");

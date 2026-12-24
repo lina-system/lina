@@ -147,13 +147,13 @@ export const W = {
   tastes: "취향", relationship: "요즘 사이", byTalking: "대화로 바꾸기", agentDenied: "설정 접근 권한 없음", agentLoadFailed: "설정을 읽지 못함",
   dnd: "방해 금지", dndOn: "켜짐", dndOff: "꺼짐", dndStart: "시작", dndEnd: "종료", dndClear: "시간 삭제", dndTime: (time: string) => `${time}까지`,
   profile: "프로필", unread: (count: number) => `읽지 않음 ${count}`, theme: "화면 모드", themeLight: "라이트", themeDark: "다크",
-  settings: "설정", settingsUse: "사용 환경", settingsData: "모델과 데이터", settingsManage: "기기와 관리", advanced: "고급", dndNoHours: "방해 금지 시간 없음",
+  settings: "설정", settingsUse: "사용 환경", settingsData: "사용량과 연결", settingsManage: "기기와 관리", advanced: "고급", dndNoHours: "방해 금지 시간 없음",
   settingsReadOnly: "이 기기에서는 보기만 가능", settingsStale: "다른 곳에서 먼저 바뀜 · 새로 읽음",
-  more: (n: number) => `외 ${n}개`, defaults: "기본값", defaultValue: "기본값", ownModel: "자체 모델",
-  defaultRunner: "기본 모델", fallbackModel: "대체 모델", followDefault: "기본값 따름",
+  more: (n: number) => `외 ${n}개`, defaults: "기본값", defaultValue: "기본값",
+  defaultRunner: "기본 실행 도구", fallbackModel: "대체 모델",
   toolState: { passing: "정상", failing: "실패" } as Readonly<Record<string, string>>,
   failureWord: { no_start: "시작 안 됨", version: "버전 안 맞음", timeout: "시간 초과", no_token: "로그인 필요", sandbox: "샌드박스 오류", unknown: "알 수 없는 오류" } as Readonly<Record<string, string>>,
-  toolFailing: (name: string) => `${name} 실패`, signIn: "로그인", workModels: "작업 모델",
+  toolFailing: (name: string) => `${name} 실패`, signIn: "로그인", runner: "실행 도구",
   turnOn: "켜기", switchOn: "켜짐", switchOff: "꺼짐", turnedOn: "켬", turnedOff: "끔",
   model: "모델", effort: "생각 깊이",
   effortWord: { none: "없음", minimal: "최소", low: "낮음", medium: "보통", high: "높음", xhigh: "매우 높음", max: "최대" } satisfies Record<Effort, string>,
@@ -162,7 +162,7 @@ export const W = {
   edit: "편집", ruleAdd: "규칙 추가", ruleLabel: "라벨", ruleSize: "크기", anySize: "모두", add: "추가", up: "위로", delete: "삭제",
   remove: (what: string) => `${what} 삭제`, moveUp: (what: string) => `${what} 위로`,
   machine: "기기", workMachines: "일하는 컴퓨터", fileMachines: "파일 보관", myDevices: "내 기기",
-  assignment: "작업 배정", takesWork: "새 작업 받기", tools: "도구", nodeLoad: "작업 / 한도", nodeAssigned: "배정", nodeState: "상태",
+  assignment: "작업 배정", takesWork: "새 작업 받기", tools: "도구", nodeLoad: "작업 / 한도", nodeAssigned: "배정",
   nodePressure: { ok: "사용 가능", backpressure: "배정 대기", drain: "배정 중단" }, nodeDisk: "디스크 공간 확인 필요",
   nodes: "노드", nodeJoin: "노드 추가", nodeName: "노드 이름", nodeInvite: "코드 받기", nodeWaiting: "참여 대기", nodeJoined: "참여함",
   nodeValid: (time: string) => `${time} 동안 유효`, toolFailed: (tool: string, why: string) => `${tool} ${why}`,
@@ -171,10 +171,10 @@ export const W = {
   nodesEmpty: "노드 없음", nodeKeeper: "맡은 에이전트", nodeToken: "토큰", renew: "교체", takeOut: "제거", nodeRenew: "토큰 교체", nodeRemove: "노드 제거", errNameTaken: "이미 있는 이름", errNoAgent: "없는 에이전트",
   connected: "연결됨", statusOnly: "상태만 보기", concurrency: "동시 작업",
   fewer: (what: string) => `${what} 줄이기`, moreOf: (what: string) => `${what} 늘리기`,
-  repoWork: "저장소 작업", fastMachine: "빠른 머신", models: "모델",
-  quotaLeft: (left: number, reset: string | null) => [`남은 양 ${Math.round(left)}%`, reset].filter(Boolean).join(SEP),
+  repoWork: "저장소 작업", fastMachine: "빠른 머신",
+  quotaLeft: (left: number, reset: string | null) => [`남은 양 ${Math.max(1, Math.round(left))}%`, reset].filter(Boolean).join(SEP),
   usedUp: "다 씀", quotaUnknown: "확인 못 함",
-  modelsDown: (time: string) => `모델 상태 읽기 실패 · ${time} 기준`, asOf: (time: string) => `${time} 기준`, noAccount: "계정 없음",
+  modelsDown: (time: string) => `모델 상태 읽기 실패 · ${time} 기준`,
   history: "기록", changes: "바꾼 기록",
   byKind: { app: "앱", cli: "CLI", outside: "바깥 편집", rollback: "되돌리기" } as Readonly<Record<string, string>>,
   noChange: "바뀐 것 없음", added: (what: string) => `${what} 추가`, rule: (name: string) => `${name} 규칙`,
@@ -246,7 +246,7 @@ export const REPORT_WORD = {
 export const PUSH_LINE = { ask: "결정 필요", reply: W.reply, blocked: "중단됨 · 승인 필요", question: "중단됨 · 승인 필요" } as const;
 export const PUSH_RECOMMEND = "추천";
 export const KIND_TITLE = { code: "코드 작업", docs: "문서 작업", research: "조사", device: "기기 작업" } as const;
-export const SERVICE_NAME: Readonly<Record<string, string>> = { anthropic: "Claude", openai: "ChatGPT", google: "Gemini", xai: "Grok" };
+export const SERVICE_NAME: Readonly<Record<string, string>> = { anthropic: "Claude", openai: "ChatGPT", OpenAI: "ChatGPT", google: "Gemini", xai: "Grok" };
 export const serviceName = (service: string) => wordIn(SERVICE_NAME, service) ?? service;
 
 export const SOURCE_WORD: Readonly<Record<string, string>> = {

@@ -11,8 +11,8 @@ interface Entry { data?: unknown; receivedAt?: number; status: Status; asked?: n
 export type Want = readonly (readonly [RouteName, string?])[];
 export type LiveState = "connecting" | "open" | "down";
 export const LIST_ROUTES: Want = [["items"], ["items", finalItems()], ["agents"]];
-export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "status", "dnd", "modelUses", "agentUsage", "connections", "settings", "settingsHistory", "settingsModels", "report", "reports", "desk", "automations"]);
-export const SLOW_ROUTES: Want = WORK_ONLY ? [] : [["settingsModels"]];
+export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "status", "dnd", "agentUsage", "connections", "settings", "settingsHistory", "settingsModels", "quota", "report", "reports", "desk", "automations"]);
+export const SLOW_ROUTES: Want = WORK_ONLY ? [] : [["settingsModels"], ["quota"]];
 export const SLOW_REFRESH_S = 60;
 export interface StoreOptions { readonly afterPaint?: () => Promise<void>; readonly stored?: StoredCopy | null; }
 
@@ -79,9 +79,9 @@ export class Store {
     for (const entry of this.entries.values()) if (entry.status === "failed" && entry.data !== undefined) return;
     for (const [name, id] of this.lists()) if (this.entries.get(this.key(name, id))?.data === undefined) return;
     const routes: Record<string, StoredRoute> = {};
-    for (const [name, id] of [...this.lists(), ["notices"] as const, ...SLOW_ROUTES, ...this.wanted]) {
-      // A kept `status` would name the version of a core that may have been updated since.
-      if (name === "status" || name === "settings" || name === "settingsHistory" || name === "modelUses" || name === "agentUsage" || name === "connections") continue;
+    for (const [name, id] of [...this.lists(), ["notices"] as const, ...this.wanted]) {
+      // A kept `status` would name the version of a core that may have been updated since, a kept `quota` an account's id and plan, and kept `settingsModels` would say that a service is used up which has reset since.
+      if (name === "status" || name === "settings" || name === "settingsHistory" || name === "settingsModels" || name === "agentUsage" || name === "connections" || name === "quota") continue;
       const key = this.key(name, id), entry = this.entries.get(key);
       if (entry?.data !== undefined) routes[key] = { data: entry.data, receivedAt: entry.receivedAt };
     }

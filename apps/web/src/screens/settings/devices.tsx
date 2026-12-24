@@ -4,8 +4,8 @@ import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { SEP, W } from "../../../../client/src/words";
 import { DriveIcon, FileIcon, LaptopIcon, NodeIcon, RetryIcon, ServerIcon } from "../../ui/icons";
 import { ErrorLine, Link, useApp } from "../../ui/parts";
-import { NodeActions, roomLine, roomPill, shortage, useFreshNodes } from "../nodes";
-import { Group, Lines, pageHref, Pill, type PillState, SettingRow, SwitchRow } from "../settings-parts";
+import { NodeActions, nodeCap, roomParts, roomPill, shortage, useFreshNodes } from "../nodes";
+import { Group, Lines, pageHref, Parts, Pill, type PillState, SettingRow, SwitchRow } from "../settings-parts";
 import { MachineToolRow } from "./machine-tools";
 import { Columns, Facts, Notice } from "./parts";
 import { useSettings } from "./state";
@@ -59,12 +59,6 @@ export const ThisDeviceGroup = () => {
 
 type NodeProps = { row: DeviceRow | undefined; node: RecordNode };
 
-function nodePill({ row, node: { live } }: NodeProps): PillState {
-  if (!row || row.connected === null) return { text: W.nodeWaiting, tone: "neutral" };
-  if (!row.connected) return { text: W.offline, tone: "failed" };
-  return live ? roomPill(live) : { text: W.connected, tone: "done" };
-}
-
 function Room({ row, node }: NodeProps) {
   const { now } = useSettings();
   return (
@@ -72,10 +66,10 @@ function Room({ row, node }: NodeProps) {
       <span class="settings-room-icon"><ServerIcon /></span>
       <span class="lines">
         <span class="title wrap-line">{node.name}</span>
-        <span class="sub wrap-line" data-testid="node-status">{nodeStatus(row, node, now)}</span>
-        <span class="sub wrap-line">{node.live ? roomLine(node.live) : `${S.room} ${S.notMeasured}`}</span>
+        <span class="sub wrap-line" data-testid="node-status"><Parts parts={nodeStatus(row, node, now)} /></span>
+        <span class="sub wrap-line">{node.live ? <Parts parts={roomParts(node.live)} /> : `${S.room} ${S.notMeasured}`}</span>
       </span>
-      <Pill {...nodePill({ row, node })} />
+      {row?.connected ? <Pill {...(node.live ? roomPill(node.live) : { text: W.connected, tone: "done" })} /> : null}
     </section>
   );
 }
@@ -106,7 +100,7 @@ function NodePermissions({ row, node }: NodeProps) {
     <Group title={S.permissions} testid="node-permissions">
       {/* GET /nodes returns none of these: the core holds the two screen grants, and nothing measures the browser. */}
       {[S.screenRecording, S.screenControl, S.browser].map((name) => <SettingRow key={name} title={name} value={S.notChecked} />)}
-      <SettingRow title={S.toolAccess} sub={measured ? [toolAccess(node), lastValue(row, node, now)].filter(Boolean).join(SEP) : undefined} value={measured ? undefined : S.notChecked} />
+      <SettingRow title={S.toolAccess} sub={measured ? [...toolAccess(node), lastValue(row, node, now)].filter((part) => part !== null) : undefined} value={measured ? undefined : S.notChecked} />
     </Group>
   );
 }
@@ -134,7 +128,7 @@ export function DevicePage({ name }: { name: string }) {
   const room = node && <Room row={row} node={node} />;
   return <>{wide ? null : <>{offline}{room}</>}<Columns
     main={<>
-      {row ? <MachineSettings row={row} lastValue={node && lastValue(row, node, now)} /> : <Group label={name}><SettingRow title={name} sub={W.nodeWaiting} /></Group>}
+      {row ? <MachineSettings row={row} live={node?.live} lastValue={node && lastValue(row, node, now)} /> : <Group label={name}><SettingRow title={name} sub={W.nodeWaiting} /></Group>}
       {node ? <NodePermissions row={row} node={node} /> : null}
     </>}
     aside={<>
@@ -146,7 +140,7 @@ export function DevicePage({ name }: { name: string }) {
   /></>;
 }
 
-function MachineSettings({ row, lastValue }: { row: DeviceRow; lastValue?: string | null }) {
+function MachineSettings({ row, live, lastValue }: { row: DeviceRow; live: RecordNode["live"]; lastValue?: string | null }) {
   const { edits, locked } = useSettings(), name = row.name;
   const key = (f: string) => `device:${name}:${f}`, save = (f: string, fields: SettingsPatch) => edits.change(key(f), { devices: { nodes: { [name]: fields } } }), device = row.device;
   const flag = (f: "off" | "no_repo" | "fast", title: string, on: boolean, patch: (next: boolean) => SettingsPatch) => <SwitchRow title={title} on={on} disabled={locked} onChange={(next) => save(f, patch(next))} error={edits.error(key(f))} />;
@@ -155,6 +149,7 @@ function MachineSettings({ row, lastValue }: { row: DeviceRow; lastValue?: strin
     <>
       <Group title={W.assignment}>
         {flag("off", W.takesWork, device.off !== true, (on) => ({ off: on ? null : true }))}
+        {row.role === "work" && <SettingRow title={W.nodeLoad} value={`${row.running} / ${nodeCap(row, live)}`} testid="node-load" />}
         <li class="row settings-row has-control" data-testid="row">
           <span class="row-body"><span class="lines"><span class="title">{W.concurrency}</span></span></span>
           <span class="settings-controls settings-stepper" role="group" aria-label={W.concurrency}><button type="button" class="text-button" aria-label={W.fewer(W.concurrency)} disabled={locked || cap <= CAP_MIN} onClick={() => save(capK, { [capK]: cap - 1 })}>−</button><span class="settings-stepper-value"><strong data-testid="stepper-value">{cap}</strong><span class="sub">{S.unit.work}</span></span><button type="button" class="text-button" aria-label={W.moreOf(W.concurrency)} disabled={locked || cap >= CAP_MAX} onClick={() => save(capK, { [capK]: cap + 1 })}>+</button></span>
