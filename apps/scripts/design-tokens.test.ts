@@ -17,12 +17,12 @@ describe("tokens.css follows docs/design/tokens.json (lina#888)", () => {
   test("changing one value in the JSON fails the comparison until the stylesheet is regenerated", () => {
     const changed = structuredClone(tokens);
     changed.light.accent = "#1f4f9f";
-    expect(drift(changed, css)).toEqual(["--accent: tokens.css has #0c6856, light.accent is #1f4f9f"]);
+    expect(drift(changed, css)).toEqual([`--accent: tokens.css has ${tokens.light.accent}, light.accent is #1f4f9f`]);
     expect(drift(changed, render(changed, css))).toEqual([]);
   });
 
   test("a hand edit inside the generated block fails the comparison", () => {
-    expect(drift(tokens, css.replace("--ring: #237162;", "--ring: #2f8a78;"))).toEqual(["--ring: tokens.css has #2f8a78, light.ring is #237162"]);
+    expect(drift(tokens, css.replace(`--ring: ${tokens.light.ring};`, "--ring: #2f8a78;"))).toEqual([`--ring: tokens.css has #2f8a78, light.ring is ${tokens.light.ring}`]);
   });
 });
 
@@ -133,12 +133,12 @@ describe("contrast of the token pairs in light and dark", () => {
   });
 
   test("lightening the placeholder or the field edge fails the check", () => {
-    const lighter = css.replace("--placeholder: #566460;", "--placeholder: #7f8b87;").replace("--field-line: #81847c;", "--field-line: #d1dad6;");
+    const lighter = css.replace(`--placeholder: ${tokens.light.placeholder};`, "--placeholder: #7f8b87;").replace(`--field-line: ${tokens.light["field-line"]};`, "--field-line: #d1dad6;");
     expect(failing(lighter)).toEqual([
-      "light --placeholder on --bg: 3.49:1, needs 4.5:1",
+      "light --placeholder on --bg: 3.47:1, needs 4.5:1",
       "light --placeholder on --raised: 3.53:1, needs 4.5:1",
-      "light --field-line on --bg: 1.41:1, needs 3:1",
-      "light --field-line on --bg-2: 1.28:1, needs 3:1",
+      "light --field-line on --bg: 1.40:1, needs 3:1",
+      "light --field-line on --bg-2: 1.26:1, needs 3:1",
     ]);
   });
 });
