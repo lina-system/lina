@@ -320,6 +320,9 @@ impl Window {
     }
 }
 
+/// How many seconds the gateway's clock may be ahead of the core's for its last reading to count as fresh.
+const CLOCKS_APART: f64 = 600.0;
+
 struct Account {
     provider: String,
     id: String,
@@ -347,7 +350,9 @@ impl Account {
         if self.sign_in_ends.is_some_and(|end| end <= now) {
             return "reauth";
         }
-        let fresh = |at: f64| now - at <= quota::FIVE_HOURS.as_secs_f64();
+        // A reading dated further ahead could be of any age.
+        let fresh =
+            |at: f64| (-CLOCKS_APART..=quota::FIVE_HOURS.as_secs_f64()).contains(&(now - at));
         match on {
             Some(false) => "paused",
             Some(true) if !self.failed && self.read_at.is_some_and(fresh) => "ok",

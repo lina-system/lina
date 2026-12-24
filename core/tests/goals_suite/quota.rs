@@ -503,6 +503,7 @@ fn states() -> Vec<(&'static str, Value, Option<bool>, &'static str, bool)> {
     let now = DateTime::<Utc>::from(SystemTime::now());
     let time = |hours: i64| (now + TimeDelta::hours(hours)).to_rfc3339();
     let read = time(-1);
+    let ahead = |minutes: i64| (now + TimeDelta::minutes(minutes)).to_rfc3339();
     vec![
         ("on", json!({"readAt": time(-4)}), Some(true), "ok", false),
         (
@@ -599,6 +600,20 @@ fn states() -> Vec<(&'static str, Value, Option<bool>, &'static str, bool)> {
             false,
         ),
         ("no reading time", json!({}), Some(true), "unknown", false),
+        (
+            "clock a little ahead",
+            json!({"readAt": ahead(5)}),
+            Some(true),
+            "ok",
+            false,
+        ),
+        (
+            "clock far ahead",
+            json!({"readAt": ahead(20)}),
+            Some(true),
+            "unknown",
+            false,
+        ),
         // Two cards of one id.
         (
             "twin on",
@@ -645,7 +660,10 @@ async fn state_accounts(core: &Core, cards: &Value) -> Vec<Value> {
         let read = card["readAt"]
             .as_str()
             .or(card["asOf"].as_str())
-            .map(|at| DateTime::parse_from_rfc3339(at).unwrap().timestamp() as f64);
+            .map(|at| DateTime::parse_from_rfc3339(at).unwrap())
+            // A time still to come is served as none.
+            .filter(|at| *at <= DateTime::<Utc>::from(SystemTime::now()))
+            .map(|at| at.timestamp() as f64);
         let week = &account["windows"][0];
         assert_eq!(
             (week["percent"].as_f64(), week["readAt"].as_f64()),
