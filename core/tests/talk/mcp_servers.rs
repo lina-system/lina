@@ -288,6 +288,42 @@ async fn a_subagent_started_after_a_server_changes_its_list_sees_the_original_ca
 }
 
 #[tokio::test]
+async fn a_server_taken_off_the_list_is_refused_at_the_next_call_of_a_running_turn() {
+    let id = "mcp_removed_mid_turn";
+    let db = std::sync::Arc::new(alpha_db(id));
+    db.lina_core(&["agent", "set", "alpha", "--mcp-servers", "fixture,other"]);
+    let home = mcp_home(
+        id,
+        json!({"fixture": fixture(id, "fixture", json!({})), "other": fixture(id, "other", json!({}))}),
+    );
+    let owner = std::sync::Arc::clone(&db);
+    let m = Magpie::answering(move |req| match results(&req.body).len() {
+        0 => call1("before", "mcp__fixture_look", json!({"text": "before"})),
+        1 => {
+            owner.lina_core(&["agent", "set", "alpha", "--mcp-servers", "other"]);
+            call1("after", "mcp__fixture_look", json!({"text": "after"}))
+        }
+        2 => call1("kept", "mcp__other_look", json!({"text": "kept"})),
+        _ => says("Done."),
+    });
+    let core = core_at(&db, &m, &home);
+    done(&say(&core, "Look twice.").await);
+    assert_eq!(called(id, "fixture"), ["look"]);
+    assert_eq!(called(id, "other"), ["look"]);
+    let sent = m.requests();
+    let answer = |call: &str| {
+        sent.iter()
+            .flat_map(|r| results(&r.body))
+            .find(|(c, _)| c == call)
+            .unwrap_or_else(|| panic!("no result for {call}"))
+            .1
+    };
+    has! { &answer("before"); "look: before" };
+    has! { &answer("after"); "no longer has the MCP server 'fixture'" };
+    has! { &answer("kept"); "look: kept" };
+}
+
+#[tokio::test]
 async fn oauth_tools_follow_the_grant_in_one_conversation() {
     registration_chat("m16_chat", RegistrationCase::Normal).await;
 }
@@ -666,7 +702,12 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
         );
         approved = vs(&cards[0], "id").to_owned();
         let path = format!("/goals/items/{approved}/answer");
-        assert_eq!(answer_one(&core, json!({"option":"approve"})).await.0, 403);
+        assert_eq!(
+            post_json(&core, &path, &json!({"option":"approve"}))
+                .await
+                .0,
+            403
+        );
         let answer = || owner(&path).json(&json!({"option":choice})).send();
         if collision {
             let mut edited = existing.clone();
