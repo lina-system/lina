@@ -361,6 +361,7 @@ describe("a node's state and measured facts", () => {
     expect(rowsOf(view, "node-facts")).toMatchObject({ 운영체제: "리눅스", "여유 공간": "40 GB" });
     expect(view.getByTestId("node-permissions").querySelector(".settings-head")?.textContent).toBe("앱 권한마지막 값 3시간 전");
     expect(rowsOf(view, "node-permissions")["도구 접근"]).toBe("글결 시간 초과 · 탐색 정상");
+    expect(Array.from(view.getByTestId("device-page").querySelectorAll(".settings-head"), (head) => head.textContent)).toContain(`${W.tools}마지막 값 3시간 전`);
     expect(view.getByTestId("device-page").textContent).not.toContain("사용 가능");
   });
 
@@ -373,6 +374,19 @@ describe("a node's state and measured facts", () => {
     expect(heads(view)).toEqual(["측정값마지막 값 4분 전", "앱 권한마지막 값 4분 전"]);
     expect(rowsOf(view, "node-facts")["여유 공간"]).toBe("40 GB");
     expect(view.getByTestId("device-page").textContent).not.toMatch(/사용 가능|방금/);
+  });
+
+  test.each([["behind", 3 * 3600], ["ahead of", -3 * 3600]])("on a device whose clock is %s the core's, a silent node's times are the core's", async (_, ahead) => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), read = source.read.bind(source);
+    source.read = (async (name: "devices", id?: string) => {
+      const result = await read(name, id);
+      if (name !== "devices" || result.kind !== "data") return result;
+      const { at, nodes, ...rest } = result.data;
+      return { ...result, data: { ...rest, at: at + ahead, nodes: nodes.map((node) => ({ ...node, seenAt: node.seenAt && node.seenAt + ahead, ...(node.lastReport ? { lastReport: { ...node.lastReport, at: node.lastReport.at + ahead } } : {}) })) } };
+    }) as typeof source.read;
+    const { view } = await openNode("물레방아", source);
+    expect(view.getByTestId("node-status").textContent).toBe("연결 끊김 · 글결 시간 초과 · 마지막 확인 3시간 전");
+    expect(heads(view)).toEqual(["측정값마지막 값 3시간 전", "앱 권한마지막 값 3시간 전"]);
   });
 
   test("a node that went silent reads its last report, not the present one", async () => {

@@ -59,8 +59,14 @@ export const ThisDeviceGroup = () => {
 
 type NodeProps = { row: DeviceRow | undefined; node: RecordNode };
 
+/** The time by the core's clock, which gives a node's times. This device's own clock may be wrong. */
+function useCoreNow() {
+  const { now, store } = useSettings(), at = store.get("devices")?.at, readAt = store.receivedAt("devices");
+  return at === undefined || readAt === undefined ? now : at + Math.max(0, now - readAt);
+}
+
 function Room({ row, node }: NodeProps) {
-  const { now } = useSettings(), live = reportOf(row, node);
+  const now = useCoreNow(), live = reportOf(row, node);
   return (
     <section class="settings-group settings-card settings-room" aria-label={S.health} data-testid="device-room">
       <span class="settings-room-icon"><ServerIcon /></span>
@@ -82,7 +88,7 @@ function FreeSpace({ row, node }: NodeProps) {
 }
 
 function NodeFacts({ row, node }: NodeProps) {
-  const { now } = useSettings(), os = node.os && W.osWord[node.os];
+  const now = useCoreNow(), os = node.os && W.osWord[node.os];
   return (
     <Group title={S.measured} aside={lastValue(row, node, now)} testid="node-facts">
       <SettingRow title={S.os} value={os ?? S.notChecked} />
@@ -95,7 +101,7 @@ function NodeFacts({ row, node }: NodeProps) {
 }
 
 function NodePermissions({ row, node }: NodeProps) {
-  const { now } = useSettings(), measured = hasFacts(node);
+  const now = useCoreNow(), measured = hasFacts(node);
   return (
     <Group title={S.permissions} aside={lastValue(row, node, now)} testid="node-permissions">
       <SettingRow title={S.screenRecording} value={grantWord(node.grants?.screenRecording)} />
@@ -107,7 +113,7 @@ function NodePermissions({ row, node }: NodeProps) {
 }
 
 export function DevicePage({ name }: { name: string }) {
-  const { settings, store, locked, now, wide } = useSettings(), devices = store.get("devices"), row = devicesOf(settings, devices).find((e) => e.name === name), node = devices?.nodes.find((e) => e.name === name);
+  const { settings, store, locked, wide } = useSettings(), now = useCoreNow(), devices = store.get("devices"), row = devicesOf(settings, devices).find((e) => e.name === name), node = devices?.nodes.find((e) => e.name === name);
   useFreshNodes(store);
   if (row?.role === "person") return <Group label={name}><SettingRow title={name} sub={W.statusOnly} /></Group>;
   if (!row && !node) {
