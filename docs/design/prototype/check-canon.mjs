@@ -53,7 +53,7 @@ for (const phone of [false, true]) {
     ),
   )
   const paths = run(
-    `['menu','todo','search','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...machines.map((_,i)=>'nodes/'+i),'account','scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...monitors.map(m=>'talk/'+m.a+'/monitor'),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
+    `['menu','todo','search','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...machines.map((_,i)=>'nodes/'+i),'account','scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign','talk/'+i+'/state','talk/'+i+'/routines']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...monitors.map(m=>'talk/'+m.a+'/monitor'),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
   )
   function check(path, html) {
     checked++
@@ -192,6 +192,31 @@ for (const phone of [false, true]) {
   // Reply is a small word directly after the time.
   assert.match(run(`current=parse('talk/0');screen(current)`), /<small>16:20<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)
   assert.match(run(`current=parse('goal/1');screen(current)`), /<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)
+  // The right panel holds one agent's state: beside the chat on a desktop, a page of its own on a phone.
+  const state = (a, sub = 'state') => run(`current=parse('talk/${a}/${sub}');screen(current)`)
+  const sections = (html) =>
+    Object.fromEntries([...html.matchAll(/<section class="state-group"><h3>(.*?)<\/h3>([^]*?)<\/section>/g)].map((m) => [m[1], m[2]]))
+  const full = state(0),
+    shown = sections(full)
+  assert.deepEqual(Object.keys(shown), ['오늘 World에서', '요즘 우리', '취향', '목표', '기록과 설정'])
+  assert.match(full, /class="person-card">[^]*진행 중 · /)
+  assert.equal(full.includes('id="send"'), !phone, 'the chat stays beside the panel on a desktop only')
+  assert.equal((full.match(/data-do="back"/g) || []).length, 1, 'the panel has one way out')
+  assert.deepEqual(up('talk/0/state'), [...(phone ? ['home'] : []), 'talk/0'])
+  for (const a of run('names.map((_,i)=>i)'))
+    for (const title of ['오늘 World에서', '요즘 우리', '취향'])
+      assert(!/\d|%|<(?:meter|progress)/.test((sections(state(a))[title] ?? '').replace(/<svg[^]*?<\/svg>|data-do="[^"]*"/g, '')), title + ' holds a number')
+  // Nothing is drawn for what an agent has no data for.
+  assert.deepEqual(Object.keys(sections(state(3))), ['목표', '기록과 설정'])
+  assert.match(state(3), /쉬는 중/)
+  // The routines are a page above the state. A pause there is the state its row on the first page shows.
+  assert.deepEqual(up('talk/0/routines'), [...(phone ? ['home'] : []), 'talk/0', 'talk/0/state'])
+  assert.match(state(0, 'routines'), /정기 실행[^]*만든 이 김서연[^]*모니터[^]*만든 이 리나/)
+  assert.match(shown['기록과 설정'], /사용 중 2/)
+  run('actions.pauseRoutine(0)')
+  assert.match(state(0, 'routines'), /aria-checked="false"[^]*aria-checked="true"/)
+  assert.match(state(0), /사용 중 1/)
+  run('actions.pauseRoutine(0)')
   for (const id of run('goals.map(g=>g.id)')) {
     const html = run(`current=parse('goal/${id}');screen(current)`)
     check('goal/' + id, html)
