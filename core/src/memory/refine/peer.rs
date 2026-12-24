@@ -21,7 +21,8 @@ const HELD: &str = "SELECT l.text FROM memory.lines AS l
         AND EXISTS (SELECT 1 FROM memory.line_sources AS s WHERE s.line_id = l.line_id AND s.message_id = $1)
     ORDER BY l.line_id";
 const LINE: &str =
-    "SELECT memory.add_line(memory.page_of($1, true), NULL, $2::text::date, $3, ARRAY[$4::bigint])";
+    "SELECT memory.add_line(memory.page_of($1, true), NULL, $2::text::date, $3, ARRAY[$4::bigint])
+    WHERE NOT memory.message_withdrawn($4) AND NOT memory.page_withdrawn($1, true, ARRAY[$4])";
 
 const EXTRACT: &str = "You read the outcome that told an agent how a part it handed to another agent ended, \
 and write down concrete facts about how that other agent handled the part so the handing agent recalls them next time.

@@ -14,7 +14,7 @@ use lina_core::channels::intake::{self, ChannelMessage};
 use lina_core::forge::{Author, BRAIN, Change, Forge as _, Git};
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::pages;
-use lina_core::memory::{Extract, Refiner as _};
+use lina_core::memory::{Extract, Person, Refiner};
 use lina_core::nodes::{self, INVITE_LIFE, NodeChange};
 use lina_core::permissions::mcp_oauth::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
 use lina_core::permissions::write_grant::{self, Write};
@@ -851,6 +851,120 @@ async fn what_was_forgotten_is_not_learned_again_from_a_message_that_is_read_aga
     ok! { !has(again), "a forgotten line is learned again from what repeated it: {texts:?}" };
     ok! { !has(figs), "a forgotten line is learned again from a kept message: {texts:?}" };
     ok! { new.into_iter().all(has), "what was sent after the forget is not learned: {texts:?}" };
+}
+
+/// Lets `job` read all it has not read. The model answers from what it is shown.
+async fn read_all<J: Refiner>(
+    s: &Store,
+    job: J,
+    mut answer: impl FnMut(&str) -> Value + Send + 'static,
+) {
+    let mock = Magpie::answering(move |request| {
+        let shown = request.body["messages"][1]["content"].as_str().unwrap();
+        Reply::Stream(vec![answer(shown).to_string()], None)
+    });
+    let model = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    while let Some(batch) = sc!(s, "alpha", |tx| job.next(tx).await) {
+        let output = job.refine(&model, &AgentId::new("alpha"), &batch).await;
+        let output = output.unwrap();
+        sc!(s, "alpha", |tx| job.store(tx, batch, output).await);
+    }
+}
+
+/// What the model draws from the conversation: `(words of a message, fact, whom it is about)`.
+async fn converse(s: &Store, facts: [(&'static str, &'static str, &'static str); 3]) {
+    let answer = move |shown: &str| {
+        if let Some((_, drawn)) = shown.split_once("Conclusions:") {
+            let all: Vec<_> = (1..=drawn.trim().lines().count()).collect();
+            return serde_json::json!({"supported": all});
+        }
+        let said: Vec<_> = shown.split("<message ").skip(1).collect();
+        let fact = |(words, fact, about): (&str, &str, &str)| {
+            let n = said.iter().position(|one| one.contains(words))? + 1;
+            Some(serde_json::json!({"text": fact, "messages": [n], "about": about}))
+        };
+        let facts: Vec<_> = facts.into_iter().filter_map(fact).collect();
+        serde_json::json!({"conclusions": facts})
+    };
+    read_all(s, Person::NIGHT, answer).await;
+}
+
+/// What the model draws from the tool results: `(name, exact words of the result, fact)`.
+async fn read_results(s: &Store, facts: [(&'static str, &'static str, &'static str); 2]) {
+    let answer = move |shown: &str| {
+        let (name, quote, fact) = facts.into_iter().find(|f| shown.contains(f.1)).unwrap();
+        let fact = serde_json::json!({"kind": "company", "name": name, "date": "2026-01-01", "fact": fact, "quote": quote});
+        serde_json::json!({"facts": [fact]})
+    };
+    read_all(s, Extract::Remaining, answer).await;
+}
+
+#[tokio::test]
+async fn what_was_forgotten_is_not_learned_again_from_what_was_unread_at_the_backup() {
+    let r = Rig::new("restore_unread").await;
+    let s = store(&r.db, 2).await;
+    let brain = Git::new(&r.forge(), &r.dir);
+    for (uid, said) in [
+        ("alpha:ivy", "My friend Ivy moved to Oslo."),
+        ("alpha:figs", "I grow figs at home."),
+        ("alpha:korean", "Let us speak Korean here."),
+    ] {
+        let by = Some("person:owner");
+        insert_turn_msg(&r.c, r.conversation, "alpha", "complete", uid, by, said).await;
+    }
+    for (uid, body) in [
+        ("alpha:acme", "Acme delivered 42 units."),
+        ("alpha:birch", "Birch opened a mill."),
+    ] {
+        let turn = Uuid::new_v4();
+        ex! { r.c, "INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state, model, reasoning_effort) VALUES ($1, $2, 'alpha', 'running', 'test-model', 'medium')", turn, r.conversation };
+        ex! { r.c, "INSERT INTO talk.messages (uid, source, agent_id, role, content, content_sha256, turn_id) VALUES ($1, 'agent', 'alpha', 'tool', 'read', 'x', $2)", uid, turn };
+        ex! { r.c, "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+        SELECT 'alpha', turn_id, message_id, 'file', uid, encode(sha256(convert_to($2::text, 'UTF8')), 'hex'), octet_length($2::text), $2 FROM talk.messages WHERE uid = $1", uid, body };
+        ex! { r.c, "UPDATE talk.turns SET state = 'complete', ended_at = now() WHERE turn_id = $1", turn };
+    }
+    cli_ok(&r.backup());
+
+    let figs = ("grow figs", "The person grows figs.", "person");
+    let birch = ("Birch", "Birch opened a mill", "Birch runs a mill.");
+    let ivy = ("moved to Oslo", "Ivy moved to Oslo.", "person");
+    let korean = ("speak Korean", "We speak Korean.", "us");
+    converse(&s, [ivy, figs, korean]).await;
+    let acme = ("Acme", "Acme delivered 42 units", "Acme shipped 42 units.");
+    read_results(&s, [acme, birch]).await;
+    for what in [ivy.1, acme.2] {
+        let line: i64 = q1!(
+            r.c,
+            "SELECT line_id FROM memory.lines WHERE text = $1",
+            what
+        );
+        let order = format!("Forget line:{line}.");
+        r.forget(&s, &brain, TargetRef::Line(line), Scope::Item, &order)
+            .await;
+    }
+    let (own, order) = ("person:owner@alpha", "Delete page:person:owner@alpha.");
+    r.forget(&s, &brain, TargetRef::Page(own.into()), Scope::Item, order)
+        .await;
+    let folder = r.backups();
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    let list = fs::read_to_string(folder.join("withdrawals.json")).unwrap();
+    ok! { ["Oslo", "Korean", "42 units", "alpha:acme"].iter().all(|word| !list.contains(word)), "{list}" };
+
+    cli_ok(&r.restore());
+    let copy = Store::connect(&r.target.app_dsn("lina"), 2).await.unwrap();
+    // The model finds other words this time.
+    let ivy = (ivy.0, "Ivy lives in Norway now.", ivy.2);
+    let korean = (korean.0, "Korean is our language.", korean.2);
+    converse(&copy, [ivy, figs, korean]).await;
+    let acme = (acme.0, acme.1, "42 units left Acme.");
+    read_results(&copy, [acme, birch]).await;
+    let c = r.restored().await;
+    let texts: Vec<String> = rows! { c, "SELECT text FROM memory.lines ORDER BY line_id" };
+    let has = |what: &str| texts.iter().any(|text| text == what);
+    ok! { !has(ivy.1), "a forgotten line is learned again from the person's words: {texts:?}" };
+    ok! { !has(acme.2), "a forgotten line is learned again from a tool result: {texts:?}" };
+    ok! { !has(korean.1), "a forgotten page is learned again from the person's words: {texts:?}" };
+    ok! { has(figs.1) && has(birch.2), "what nobody forgot is not learned: {texts:?}" };
 }
 
 #[tokio::test]

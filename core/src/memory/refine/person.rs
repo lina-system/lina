@@ -23,7 +23,8 @@ const CONTEXT: i32 = 2_000;
 const TOO_LONG: &str = "too long for the model";
 
 const PAST: &str = "t.seq > coalesce((SELECT mark.mark::bigint FROM memory.refine_marks AS mark
-    WHERE mark.refiner = 'person' AND mark.subject = t.conversation_id::text), 0)";
+    WHERE mark.refiner = 'person' AND mark.subject = t.conversation_id::text), 0)
+    AND NOT memory.message_withdrawn(t.message_id)";
 
 fn heard_sql() -> String {
     format!(
@@ -59,7 +60,8 @@ fn wait_sql() -> String {
     )
 }
 
-const LINE: &str = "SELECT memory.add_line(memory.page_of($1, $2), NULL, $3::text::date, $4, $5, subject_key => $6)";
+const LINE: &str = "SELECT memory.add_line(memory.page_of($1, $2), NULL, $3::text::date, $4, $5, subject_key => $6)
+    WHERE NOT memory.page_withdrawn($1, $2, $5)";
 const HELD: &str = "SELECT l.text FROM memory.lines AS l
     WHERE l.state IN ('current', 'contested')
         AND EXISTS (SELECT 1 FROM memory.line_sources AS s WHERE s.line_id = l.line_id AND s.message_id = ANY($1))

@@ -493,3 +493,49 @@ async fn multitask_korean_digest_keeps_only_english_peer_outcome_as_evidence_and
     );
     assert_eq!(saved[0].get::<_, i64>(2), msg_id);
 }
+
+#[tokio::test]
+async fn a_line_whose_forget_a_restore_replayed_is_not_drawn_from_its_end_row_again() {
+    let db = db_init("peer_replayed", &["a", "b"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 1).await;
+    let part = Seed {
+        n: 1,
+        title: "Find vendors",
+        brief: "Check five chair suppliers.",
+        done_when: "vendors.md lists five vendors",
+        task_state: "planned",
+        task_line: "",
+        linked_state: "stopped",
+        linked_why: "No vendor ships here.",
+    };
+    let f = seed_handed_part(&o, part).await;
+    let row = "[LINA goal] 2026-12-21 12:02 UTC\n\nTasks:\n1. Find vendors [not_started] done when: vendors.md lists five vendors; handed to b, whose goal stopped: No vendor ships here.";
+    insert_digest_row(&o, f.parent_conv, row).await;
+    let learn = async |text: &str| {
+        let batch = sc!(&s, "a", |tx| Peer.next(tx).await).expect("batch");
+        let drawn = json!({"conclusions": [{"text": text}]}).to_string();
+        let mock = Magpie::start(vec![
+            Reply::Stream(vec![drawn], None),
+            Reply::Stream(vec![json!({"supported": [1]}).to_string()], None),
+        ]);
+        let gateway =
+            lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+        let agent = AgentId::new("a");
+        let outcome = Peer.refine(&gateway, &agent, &batch).await.unwrap();
+        sc!(&s, "a", |tx| Peer.store(tx, batch, outcome).await);
+    };
+    learn("Beta stopped: no vendor ships here.").await;
+
+    // As a restore leaves it: the forget is replayed without an order, and the row is unread.
+    batch!(o, "SET lina.agent_id = 'a'");
+    let outcome: String = q1!(
+        o,
+        "SELECT f.outcome FROM memory.lines AS l, memory.forget_line(l.line_id, NULL, 'person:owner', NULL) AS f"
+    );
+    assert_eq!(outcome, "forgotten");
+    batch!(o, "DELETE FROM memory.refine_marks WHERE refiner = 'peer'");
+    learn("Beta found nobody who delivers.").await;
+    assert_eq!(cnt!(o, "memory.lines"), 0, "a forgotten line is back");
+    assert!(sc!(&s, "a", |tx| Peer.next(tx).await).is_none());
+}

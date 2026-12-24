@@ -3,6 +3,7 @@
 --     recreate memory.forget_check_order(bigint, text) as in 0321_forget_source.sql;
 --     recreate memory.extraction_page(text, text, text, bigint) as in 0384_channel_records.sql;
 --     DROP TRIGGER forgotten_keep_source_keys ON memory.forgotten;
+--     DROP FUNCTION memory.message_withdrawn(bigint), memory.page_withdrawn(text, boolean, bigint[]);
 --     DROP FUNCTION memory.forgotten_keep_source_keys(), memory.extraction_input(text, bigint),
 --         talk.message_identity(bigint), channels.message_identity(bigint);
 --     ALTER TABLE memory.forgotten DROP COLUMN source_keys;
@@ -84,16 +85,21 @@ END;
 CREATE FUNCTION talk.message_identity(target bigint) RETURNS TABLE (key bytea, sent timestamptz)
     LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
 BEGIN ATOMIC
-    SELECT sha256(convert_to(m.uid, 'UTF8')), m.ts FROM talk.messages AS m WHERE m.message_id = target;
+    SELECT sha256(convert_to(m.uid, 'UTF8')), coalesce(m.ts, m.observed_at) FROM talk.messages AS m
+    WHERE m.message_id = target;
 END;
 
--- What memory.extraction_page reads, by the kind of its job.
+-- What memory.extraction_page reads, by the kind of its job. A tool result is named by what makes a later reading of it
+-- the same one to the refiner.
 CREATE FUNCTION memory.extraction_input(intake text, input_id bigint) RETURNS TABLE (key bytea, sent timestamptz)
     LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
 BEGIN ATOMIC
     SELECT i.key, i.sent FROM channels.message_identity(input_id) AS i WHERE intake = 'channel'
     UNION ALL
-    SELECT i.key, i.sent FROM talk.message_identity(input_id) AS i WHERE intake = 'kept';
+    SELECT i.key, i.sent FROM talk.message_identity(input_id) AS i WHERE intake = 'kept'
+    UNION ALL
+    SELECT sha256(convert_to(jsonb_build_array(s.kind, s.origin, s.sha256)::text, 'UTF8')), s.read_at
+    FROM memory.sources AS s WHERE intake = 'source' AND s.source_id = input_id;
 END;
 REVOKE ALL ON FUNCTION channels.message_identity(bigint), talk.message_identity(bigint),
     memory.extraction_input(text, bigint) FROM PUBLIC;
@@ -102,7 +108,7 @@ GRANT EXECUTE ON FUNCTION channels.message_identity(bigint), talk.message_identi
 
 ALTER TABLE memory.forgotten ADD COLUMN source_keys bytea[];
 COMMENT ON COLUMN memory.forgotten.source_keys IS
-    'For a line: the keys memory.extraction_input gives the messages it was drawn from.';
+    'For a line: the keys memory.extraction_input gives the messages and tool results it was drawn from.';
 
 -- The line's sources go with the line, so they are read when its row is written, just before.
 CREATE FUNCTION memory.forgotten_keep_source_keys() RETURNS trigger
@@ -118,6 +124,9 @@ BEGIN
               WHERE e.line_id = substr(NEW.target_key, 6)::bigint AND e.kind = 'repeated'
               UNION ALL
               SELECT 'kept', k.message_id FROM memory.line_sources AS k
+              WHERE k.line_id = substr(NEW.target_key, 6)::bigint
+              UNION ALL
+              SELECT 'source', p.source_id FROM memory.line_sources AS k JOIN memory.spans AS p USING (span_id)
               WHERE k.line_id = substr(NEW.target_key, 6)::bigint) AS s,
             memory.extraction_input(s.intake, s.message_id) AS i);
     RETURN NEW;
@@ -150,3 +159,23 @@ BEGIN
     END IF;
     RETURN NEXT memory.page_for(subject_type, subject_name, '{}', false, intake = 'source');
 END $$;
+
+-- Whether a restore replayed the forget of a line drawn from this stored message. The refiners that read a conversation
+-- ask it: what was unread at the backup is read again.
+CREATE FUNCTION memory.message_withdrawn(message bigint) RETURNS boolean
+    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
+BEGIN ATOMIC
+    SELECT EXISTS (SELECT FROM memory.forgotten AS f, memory.extraction_input('kept', message) AS i
+        WHERE f.kind = 'line' AND f.order_message_id IS NULL AND i.key = ANY (f.source_keys));
+END;
+
+-- Whether a restore replayed the forget of the page memory.page_of gives, and one of these messages was sent before it.
+CREATE FUNCTION memory.page_withdrawn(subject text, own boolean, messages bigint[]) RETURNS boolean
+    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
+BEGIN ATOMIC
+    SELECT EXISTS (SELECT FROM memory.forgotten AS f, unnest(messages) AS m(id), memory.extraction_input('kept', m.id) AS i
+        WHERE f.kind IN ('page', 'page_history') AND f.order_message_id IS NULL AND i.sent <= f.forgotten_at
+            AND f.page_slug = subject || CASE WHEN own THEN '@' || public.lina_current_agent() ELSE '' END);
+END;
+REVOKE ALL ON FUNCTION memory.message_withdrawn(bigint), memory.page_withdrawn(text, boolean, bigint[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.message_withdrawn(bigint), memory.page_withdrawn(text, boolean, bigint[]) TO lina_app;
