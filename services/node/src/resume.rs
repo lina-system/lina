@@ -10,42 +10,47 @@ use lina_core::goals::contract::resume::{
 };
 use lina_core::large_files::{LARGEST, Pointer};
 use lina_core::permissions::redact;
-use rustix::fs::Mode;
+use rustix::fs::{FileType, Mode};
 
-use crate::folder::{Dir, Folder, written};
+use crate::folder::{Dir, Folder};
 use crate::protocol::{Core, Given, Held};
 use crate::secrets::Search;
 
-fn inventory(root: &Path, rel: &Path, paths: &mut BTreeSet<String>) -> Result<(), Failure> {
-    for item in fs::read_dir(root.join(rel)).map_err(|_| Failure::Workspace)? {
-        let item = item.map_err(|_| Failure::Workspace)?;
-        if item.file_name() == ".git" && rel.as_os_str().is_empty() {
+/// Adds the files in `dir`, which lies at `rel` in the work folder. It goes on only from opened folders, never by a path.
+fn inventory(dir: &Dir, rel: &Path, paths: &mut BTreeSet<String>) -> Result<(), Failure> {
+    for item in dir.names().map_err(|_| Failure::Workspace)? {
+        if item == ".git" && rel.as_os_str().is_empty() {
             continue;
         }
-        let path = rel.join(item.file_name());
+        let path = rel.join(&item);
         let name = path
             .to_str()
             .filter(|n| allowed(n))
             .ok_or(Failure::Workspace)?;
-        let kind = item.file_type().map_err(|_| Failure::Workspace)?;
-        if kind.is_dir() {
-            inventory(root, &path, paths)?
-        } else if kind.is_file() || kind.is_symlink() && name.starts_with("large/") {
-            paths.insert(name.to_owned());
-        } else {
-            return Err(Failure::Workspace);
+        match dir.kind(&item).map_err(|_| Failure::Workspace)? {
+            Some(FileType::Directory) => {
+                let sub = dir.folder(&item).map_err(|_| Failure::Workspace)?;
+                inventory(&sub.ok_or(Failure::Workspace)?, &path, paths)?
+            }
+            Some(FileType::RegularFile) => {
+                paths.insert(name.to_owned());
+            }
+            Some(FileType::Symlink) if name.starts_with("large/") => {
+                paths.insert(name.to_owned());
+            }
+            _ => return Err(Failure::Workspace),
         }
     }
     Ok(())
 }
 
 fn read(
-    folder: &Path,
+    work: &Dir,
     name: &str,
     budget: &mut usize,
     given: &Given,
 ) -> Result<(Vec<u8>, bool), Failure> {
-    let file = written(folder, name).ok().flatten();
+    let file = work.written(name).ok().flatten();
     read_file(file.ok_or(Failure::Workspace)?, budget, given)
 }
 
@@ -65,15 +70,10 @@ fn read_file(f: File, budget: &mut usize, given: &Given) -> Result<(Vec<u8>, boo
     Ok((data, m.mode() & 0o111 != 0))
 }
 
-fn checked_pointer(
-    folder: &Folder,
-    work: &Path,
-    name: &str,
-    given: &Given,
-) -> Result<String, Failure> {
+/// The pointer of a large file, from where the link in its place leads.
+fn checked_pointer(folder: &Folder, target: &Path, given: &Given) -> Result<String, Failure> {
     use sha2::{Digest, Sha256};
     let bad = Failure::LargeFileMismatch;
-    let target = fs::read_link(work.join(name)).map_err(|_| bad)?;
     let digest = target.file_name().and_then(|s| s.to_str()).ok_or(bad)?;
     let sha256 = digest
         .parse::<lina_core::large_files::Sha256>()
@@ -124,13 +124,7 @@ async fn restore_large(
         let pointer = Pointer::parse(text.as_bytes()).ok_or(bad)?;
         let path = Path::new(name);
         let target = cache.join(pointer.sha256.to_string());
-        if continued
-            && work
-                .path()
-                .and_then(|at| fs::read_link(at.join(path)))
-                .map_err(|_| bad)?
-                != target
-        {
+        if continued && work.target(path).map_err(|_| bad)?.as_ref() != Some(&target) {
             return Err(bad);
         }
         crate::fetch::restore_cache(cache.parent().ok_or(bad)?, pointer, disk)
@@ -156,19 +150,20 @@ fn files(
     large: &mut BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, SavedFile>, Failure> {
     let work = folder.opened_work().map_err(|_| Failure::Workspace)?;
-    let at = work.path().map_err(|_| Failure::Workspace)?;
     let mut names = BTreeSet::new();
-    inventory(&at, Path::new(""), &mut names)?;
+    inventory(&work, Path::new(""), &mut names)?;
     for name in &names {
-        if name.starts_with("large/") && at.join(name).is_symlink() {
-            large.insert(name.clone(), checked_pointer(folder, &at, name, given)?);
+        if name.starts_with("large/")
+            && let Some(target) = work.target(name).map_err(|_| Failure::LargeFileMismatch)?
+        {
+            large.insert(name.clone(), checked_pointer(folder, &target, given)?);
         }
     }
     names
         .into_iter()
         .filter(|name| !large.contains_key(name))
         .map(|name| {
-            let (bytes, executable) = read(&at, &name, budget, given)?;
+            let (bytes, executable) = read(&work, &name, budget, given)?;
             if let Ok(s) = std::str::from_utf8(&bytes)
                 && redact::stored(s) != s
             {
@@ -411,11 +406,7 @@ pub(super) async fn prepare(
         };
     };
     let work = folder.opened_work().map_err(|_| Failure::Workspace)?;
-    inventory(
-        &work.path().map_err(|_| Failure::Workspace)?,
-        Path::new(""),
-        before,
-    )?;
+    inventory(&work, Path::new(""), before)?;
     let Some(save) = restore else { return Ok(()) };
     let revision = revision.ok_or(Failure::Confirmation)?;
     save.check(given.run).map_err(|_| Failure::Snapshot)?;
@@ -583,7 +574,15 @@ mod tests {
         // The worker can put a link in the place of a folder after the inventory.
         std::os::unix::fs::symlink(&home, folder.work.join("swapped")).unwrap();
         fs::write(home.join("private"), "private").unwrap();
-        assert!(read(&folder.work, "swapped/private", &mut 100, &given).is_err());
+        assert!(
+            read(
+                &folder.opened_work().unwrap(),
+                "swapped/private",
+                &mut 100,
+                &given
+            )
+            .is_err()
+        );
         fs::remove_file(folder.work.join("swapped")).unwrap();
         fs::remove_file(home.join("private")).unwrap();
         let capture = async || snapshot(&folder, &given, None, &BTreeSet::new()).await;
@@ -614,6 +613,34 @@ mod tests {
             .set_len((MAX_UNENCODED_BYTES - saved.pair.journal_size - 3) as u64)
             .unwrap();
         assert!(matches!(capture().await, Err(Failure::SessionFiles)));
+    }
+
+    #[test]
+    fn a_save_lists_and_reads_in_the_folder_it_opened_when_another_takes_its_place() {
+        let temp = TempDir::new("checkpoint_moved");
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":Uuid::new_v4(),"brief":""
+        }))
+        .unwrap();
+        let folder = Folder::open(temp.path(), given.task).unwrap();
+        let other = temp.path().join("other");
+        for (root, whose) in [(&folder.work, "own"), (&other, "other")] {
+            fs::create_dir_all(root.join("sub")).unwrap();
+            fs::write(root.join("sub/notes.md"), whose).unwrap();
+        }
+        let work = folder.opened_work().unwrap();
+        let mut names = BTreeSet::new();
+        inventory(&work, Path::new(""), &mut names).unwrap();
+        fs::rename(&folder.work, temp.path().join("aside")).unwrap();
+        fs::rename(&other, &folder.work).unwrap();
+        let mut again = BTreeSet::new();
+        inventory(&work, Path::new(""), &mut again).unwrap();
+        assert_eq!((names.len(), &names), (1, &again));
+        let (bytes, _) = read(&work, "sub/notes.md", &mut 100, &given).unwrap();
+        assert_eq!(
+            bytes, b"own",
+            "the save read the folder that took its place"
+        );
     }
 
     #[tokio::test]
@@ -697,7 +724,7 @@ mod tests {
             journal_digest: hash(b""),
         };
         let mut existing = BTreeSet::new();
-        inventory(&folder.work, Path::new(""), &mut existing).unwrap();
+        inventory(&folder.opened_work().unwrap(), Path::new(""), &mut existing).unwrap();
         (folder, pair, existing)
     }
 

@@ -52,13 +52,6 @@ pub const FILE: Mode = Mode::from_raw_mode(0o666);
 pub const READ_ONLY: Mode = Mode::from_raw_mode(0o444);
 pub const EXECUTABLE: Mode = Mode::from_raw_mode(0o777);
 
-/// Opens the regular file a worker left at `path` in its work folder, or gives `None` when anything else is there. No
-/// part of the path may be a link: the node may read what the worker may not. The caller reads the file it gets and
-/// never opens the path again, because the worker can change it at any time.
-pub fn written(work: &Path, path: impl AsRef<Path>) -> io::Result<Option<File>> {
-    Dir::open(work, "")?.written(path)
-}
-
 /// Most bytes the node takes into memory from one file a worker may have made. A longer one is an error.
 pub const FILE_MAX: u64 = 256 << 20;
 
@@ -131,7 +124,9 @@ impl Dir {
         Ok(Some(dir))
     }
 
-    /// See [`written`].
+    /// Opens the regular file a worker left at `path` in this work folder, or gives `None` when anything else is there.
+    /// No part of the path may be a link: the node may read what the worker may not. The caller reads the file it gets
+    /// and never opens the path again, because the worker can change it at any time.
     pub fn written(&self, path: impl AsRef<Path>) -> io::Result<Option<File>> {
         let path = path.as_ref();
         let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
@@ -139,6 +134,22 @@ impl Dir {
         };
         self.below(folder)?
             .map_or(Ok(None), |folder| folder.regular(name))
+    }
+
+    /// Where the link at `path` leads, or `None` when no link is there. No part of the path before it may be a link.
+    pub fn target(&self, path: impl AsRef<Path>) -> io::Result<Option<PathBuf>> {
+        let path = path.as_ref();
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return Ok(None);
+        };
+        let Some(folder) = self.below(folder)? else {
+            return Ok(None);
+        };
+        match at::readlinkat(&folder.0, name, Vec::new()) {
+            Ok(target) => Ok(Some(OsStr::from_bytes(target.as_bytes()).into())),
+            Err(Errno::INVAL | Errno::NOENT) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// The regular file `name`, or `None` when anything else, such as a link, is there. A FIFO does not block.
@@ -2366,7 +2377,7 @@ exec "$REAL_GIT" "$@"
         symlink("out", work.join("inside")).unwrap();
         assert!(std::process::Command::new("mkfifo").arg(work.join("pipe")).status().unwrap().success());
         let text = |path: &str| {
-            written(&work, path).unwrap().map(|file| io::read_to_string(file).unwrap())
+            Dir::open(&work, "").unwrap().written(path).unwrap().map(|file| io::read_to_string(file).unwrap())
         };
         assert_eq!(text("out/own.md").as_deref(), Some("own"));
         assert_eq!(text("./out/own.md").as_deref(), Some("own"));
@@ -2374,7 +2385,7 @@ exec "$REAL_GIT" "$@"
             assert_eq!(text(path), None, "{path:?} is no file of the worker's own");
         }
         assert!(Dir::open(&work, "").unwrap().read("pipe").is_err(), "a pipe is no file to read");
-        let own = || written(&work, "out/own.md").unwrap().unwrap();
+        let own = || Dir::open(&work, "").unwrap().written("out/own.md").unwrap().unwrap();
         assert_eq!(whole(own(), 3).unwrap(), b"own");
         assert!(whole(own(), 2).is_err(), "a file over the limit is not cut without a word");
     }
