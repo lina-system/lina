@@ -1342,7 +1342,7 @@ export interface components {
                 waits: {
                     doer?: string;
                     /**
-                     * @description `held` is a task the plan keeps from starting, a removed one that never runs, a task whose last run failed for want of a sign-in, a permission or a program, or a task that needs the same access. `skipped` is a task whose condition, or that of a task it depends on, is false.
+                     * @description `held` is a task the plan keeps from starting, a removed one that never runs, a task whose last run failed for want of a sign-in, a permission or a program, a task that needs the same access, or a task whose queued run waits for the person's answer to a to-do or their words on a vault item. `skipped` is a task whose condition, or that of a task it depends on, is false.
                      * @enum {string}
                      */
                     kind: "running" | "queued" | "checks" | "to_start" | "held" | "skipped" | "handed" | "owner" | "todo";
