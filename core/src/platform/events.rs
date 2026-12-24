@@ -74,6 +74,22 @@ pub async fn append(tx: &Transaction<'_>, agent: &AgentId) -> Result<(), StoreEr
     Ok(())
 }
 
+/// Appends the event of a person's message that was just stored, in a transaction of its own. Nothing waits for it: the
+/// append can wait for LOCK or fail, and neither may hold up or fail the message's turn, whose end appends another.
+/// One at a time, so that those that wait for LOCK never use up the store's connections.
+pub(crate) fn announce(store: &Store, agent: &AgentId) {
+    let (store, agent) = (store.clone(), agent.clone());
+    tokio::spawn(async move {
+        let _alone = store.announcing.lock().await;
+        if let Err(error) = store
+            .scoped(&agent, async |tx| append(tx, &agent).await)
+            .await
+        {
+            store::report(&error);
+        }
+    });
+}
+
 pub async fn stream(
     mut socket: WebSocket,
     store: &Store,

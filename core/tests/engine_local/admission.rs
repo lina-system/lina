@@ -4,6 +4,7 @@ use lina_core::scheduler::{RoutineChange, cron};
 use std::sync::Arc;
 use std::time::SystemTime;
 use tokio::sync::Barrier;
+use uuid::Uuid;
 
 const GROUP: usize = 10;
 const RECALL_RECORDS: usize = 6;
@@ -482,4 +483,318 @@ async fn one_conversation_serializes_and_cancel_or_failed_start_return_places() 
     verify_tool_result_for(&dir, "plot0003");
     verify_turn_row(&store, "alpha", "complete", true).await;
     counts(&core, 0, 0).await;
+}
+
+async fn say(core: &Core, path: &str, message: &Value) -> reqwest::Response {
+    client()
+        .post(format!("{}{path}", api(core)))
+        .header("x-lina-token", TOKEN)
+        .json(message)
+        .send()
+        .await
+        .unwrap()
+}
+
+fn message(text: &str) -> Value {
+    json!({"id": Uuid::new_v4(), "parts": [{"type": "text", "text": text}]})
+}
+
+async fn announced(owner: &Client) -> i64 {
+    let talk = "SELECT count(*) FROM public.events WHERE source = 'talk' AND kind = 'message' AND id = 'alpha'";
+    scalar(owner, talk, &[]).await
+}
+
+async fn announced_times(owner: &Client, times: i64) {
+    wait_until(&format!("not announced {times} times"), async || {
+        (announced(owner).await == times).then_some(())
+    })
+    .await;
+}
+
+async fn all_turns_ended(owner: &Client) {
+    const PENDING: &str = "SELECT count(*) FROM talk.turns WHERE state IN ('queued', 'running')";
+    wait_until("a turn never ended", async || {
+        (scalar::<i64>(owner, PENDING, &[]).await == 0).then_some(())
+    })
+    .await;
+}
+
+/// The talk paths of alpha's own conversation and of an open goal's.
+async fn both_talks(db: &Database, owner: &Client) -> [String; 2] {
+    alpha(db);
+    let conversation: Uuid = scalar(
+        owner,
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+         VALUES (gen_random_uuid(), 'alpha', 'goal', 'You drive one goal of alpha.') RETURNING conversation_id",
+        &[],
+    )
+    .await;
+    let goal = Store::connect(&db.app_dsn(), 1)
+        .await
+        .unwrap()
+        .shared(async |tx| {
+            let agent = AgentId::new("alpha");
+            let (title, done_when) = ("Find chair vendors", "Five vendors.");
+            lina_core::goals::goal_open(tx, &agent, conversation, title, done_when, None, None)
+                .await
+        })
+        .await
+        .unwrap();
+    [
+        "/agents/alpha/talk".to_owned(),
+        format!("/goals/items/{}/talk", goal.0),
+    ]
+}
+
+#[tokio::test]
+async fn a_message_is_announced_once_while_its_turn_runs() {
+    let db = support::database("admission_announced");
+    let owner = owner_client(&db).await;
+    let [chat, goal] = both_talks(&db, &owner).await;
+    let id = goal.split('/').nth(3).unwrap();
+    let through_intake = format!("Please update goal:{id} with the new draft");
+    let stand = StandIn::new("admission", "announced");
+    let magpie = Magpie::start(vec![]);
+    let core = stand.core(&db, &magpie, &[]);
+
+    let mut seen = announced(&owner).await;
+    for (n, (path, text)) in [
+        (&chat, "What is left to do?"),
+        (&goal, "What is left to do?"),
+        (&chat, through_intake.as_str()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let gate = stand.home.join(format!("gate-{n}"));
+        stand.next(&[
+            json!({"type": "wait", "file": gate}),
+            answer_frame(&format!("a{n}"), Some(1), "Done."),
+        ]);
+        let message = message(text);
+        let first = say(&core, path, &message).await;
+        assert_eq!(first.status(), 200, "{path}: {text}");
+        wait_until("the engine never heard the message", async || {
+            (stand.of("say").len() == n + 1).then_some(())
+        })
+        .await;
+        announced_times(&owner, seen + 1).await;
+        let running = "SELECT count(*) FROM talk.turns WHERE state = 'running'";
+        assert_eq!(scalar::<i64>(&owner, running, &[]).await, 1, "{text}");
+
+        let again = say(&core, path, &message).await.text().await.unwrap();
+        assert!(again.contains(r#""delivery":"duplicate""#), "{again}");
+        fs::write(&gate, "").unwrap();
+        all_turns_ended(&owner).await;
+        announced_times(&owner, seen + 2).await;
+        seen += 2;
+    }
+}
+
+#[tokio::test]
+async fn a_refused_message_and_an_agents_note_are_not_announced() {
+    let db = support::database("admission_refused");
+    let owner = owner_client(&db).await;
+    let paths = both_talks(&db, &owner).await;
+    owner
+        .batch_execute(
+            "CREATE FUNCTION memory.refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'refused by the test'; END $$;
+             CREATE TRIGGER refuse BEFORE INSERT ON talk.messages FOR EACH ROW
+                WHEN (NEW.speaker = 'owner') EXECUTE FUNCTION memory.refuse();",
+        )
+        .await
+        .unwrap();
+    let stand = StandIn::new("admission", "refused");
+    stand.every(&[answer_frame("a1", Some(1), "Done.")]);
+    let magpie = Magpie::start(vec![]);
+    let core = stand.core(&db, &magpie, &[]);
+    for path in &paths {
+        let refused = say(&core, path, &message("What is left to do?")).await;
+        assert!(refused.status().is_server_error(), "{path}");
+    }
+
+    owner
+        .batch_execute("DROP TRIGGER refuse ON talk.messages")
+        .await
+        .unwrap();
+    let mut retry = message("What is left to do?");
+    retry["retry_of"] = json!(Uuid::new_v4());
+    let unknown = say(&core, &paths[0], &retry).await;
+    assert!(unknown.status().is_client_error(), "{}", unknown.status());
+
+    let note = json!({"request_key": "note", "source": "agent", "agent": "alpha", "sender": "beta",
+        "text": "Which date does the menu specify?"});
+    let noted = say(&core, "/intake", &note).await;
+    assert_eq!(noted.status(), 200);
+    wait_until("the note's turn never ended", async || {
+        let ended = "SELECT count(*) FROM talk.turns WHERE state = 'complete'";
+        (scalar::<i64>(&owner, ended, &[]).await == 1).then_some(())
+    })
+    .await;
+
+    // Announcements keep their order, so any wrong one is there before the next message's two events.
+    // An answer of its own id: one that repeats an id is not kept, and the core opens another turn for the reply.
+    stand.every(&[answer_frame("a2", Some(1), "Done.")]);
+    let taken = say(&core, &paths[0], &message("What is left to do?")).await;
+    let body = taken.text().await.unwrap();
+    assert!(has_event(&body, "run.completed"), "{body}");
+    // The end of the note's turn, the message, and the end of its turn.
+    announced_times(&owner, 3).await;
+}
+
+#[tokio::test]
+async fn announcements_that_wait_leave_the_store_its_connections() {
+    // More than the 17 connections of a core with the default engine limit.
+    const MESSAGES: i64 = 20;
+    let db = support::database("admission_connections");
+    let owner = owner_client(&db).await;
+    let [chat, _] = both_talks(&db, &owner).await;
+    let stand = StandIn::new("admission", "connections");
+    let gate = stand.home.join("gate");
+    stand.every(&[
+        json!({"type": "wait", "file": gate}),
+        answer_frame("a1", Some(1), "Done."),
+    ]);
+    let magpie = Magpie::start(vec![]);
+    let core = stand.core(&db, &magpie, &[]);
+
+    owner
+        .batch_execute("SELECT pg_advisory_lock(hashtextextended('public.events', 0))")
+        .await
+        .unwrap();
+    let mut answers = Vec::new();
+    for n in 0..MESSAGES {
+        // Forwarded text goes past intake, whose own decision event waits for the same lock.
+        let forwarding = json!({"after_this": true, "parts": [{"type": "text", "text": "Does this fit?"},
+            {"type": "forwarded", "from": "Neighbour", "date": "2026-01-02T03:04:05Z", "text": "Tuesday at ten."}]});
+        let answer = tokio::time::timeout(WAIT, say(&core, &chat, &forwarding))
+            .await
+            .unwrap_or_else(|_| panic!("message {n} got no connection"));
+        assert_eq!(answer.status(), 200, "message {n}");
+        answers.push(answer);
+    }
+    owner
+        .batch_execute("SELECT pg_advisory_unlock(hashtextextended('public.events', 0))")
+        .await
+        .unwrap();
+
+    // A turn's end commits its state and its event together, so the events beyond the ended turns are the announcements,
+    // however many turns the core opens itself.
+    let early = async || {
+        let sql =
+            "SELECT (SELECT count(*) FROM public.events WHERE source = 'talk' AND kind = 'message')
+            - (SELECT count(*) FROM talk.turns WHERE state NOT IN ('queued', 'running'))";
+        scalar::<i64>(&owner, sql, &[]).await
+    };
+    wait_until("not every message was announced", async || {
+        (early().await >= MESSAGES).then_some(())
+    })
+    .await;
+    let ended = "SELECT count(*) FROM talk.turns WHERE state NOT IN ('queued', 'running')";
+    assert_eq!(scalar::<i64>(&owner, ended, &[]).await, 0);
+    fs::write(&gate, "").unwrap();
+    all_turns_ended(&owner).await;
+    assert_eq!(early().await, MESSAGES);
+}
+
+#[tokio::test]
+async fn a_message_whose_announcement_fails_still_gets_its_turn() {
+    let db = support::database("admission_unannounced");
+    let owner = owner_client(&db).await;
+    let paths = both_talks(&db, &owner).await;
+    // A sequence keeps the count of refusals that the refused transactions roll back.
+    owner
+        .batch_execute(
+            "CREATE SEQUENCE memory.refusals;
+             CREATE FUNCTION memory.refuse() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+                BEGIN PERFORM nextval('memory.refusals'); RAISE EXCEPTION 'refused by the test'; END $$;",
+        )
+        .await
+        .unwrap();
+    let stand = StandIn::new("admission", "unannounced");
+    let magpie = Magpie::start(vec![]);
+    let core = stand.core(&db, &magpie, &[]);
+
+    for (n, path) in paths.iter().enumerate() {
+        owner
+            .batch_execute(
+                "ALTER SEQUENCE memory.refusals RESTART;
+                 CREATE TRIGGER refuse BEFORE INSERT ON public.events FOR EACH ROW
+                    WHEN (NEW.source = 'talk') EXECUTE FUNCTION memory.refuse();",
+            )
+            .await
+            .unwrap();
+        let gate = stand.home.join(format!("gate-{n}"));
+        stand.next(&[
+            json!({"type": "wait", "file": gate}),
+            answer_frame(&format!("a{n}"), Some(1), "Done."),
+        ]);
+        let answer = say(&core, path, &message("What is left to do?")).await;
+        assert_eq!(answer.status(), 200, "{path}");
+        wait_until("the announcement was never tried", async || {
+            let tried = "SELECT is_called FROM memory.refusals";
+            scalar::<bool>(&owner, tried, &[]).await.then_some(())
+        })
+        .await;
+        owner
+            .batch_execute("DROP TRIGGER refuse ON public.events")
+            .await
+            .unwrap();
+        fs::write(&gate, "").unwrap();
+        let body = answer.text().await.unwrap();
+        assert!(has_event(&body, "run.completed"), "{path}: {body}");
+        announced_times(&owner, i64::try_from(n).unwrap() + 1).await;
+    }
+}
+
+#[tokio::test]
+async fn an_announcement_that_waits_does_not_hold_up_the_turn() {
+    let db = support::database("admission_waits");
+    let owner = owner_client(&db).await;
+    let paths = both_talks(&db, &owner).await;
+    // Only the event's insert waits: a goal's admission takes the events' lock itself before it stores the message.
+    owner
+        .batch_execute(
+            "CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM pg_advisory_xact_lock(1089); RETURN NEW; END $$;
+             CREATE TRIGGER hold BEFORE INSERT ON public.events FOR EACH ROW
+                WHEN (NEW.source = 'talk') EXECUTE FUNCTION memory.hold();",
+        )
+        .await
+        .unwrap();
+    let stand = StandIn::new("admission", "waits");
+    let magpie = Magpie::start(vec![]);
+    let core = stand.core(&db, &magpie, &[]);
+
+    for (n, path) in paths.iter().enumerate() {
+        owner
+            .batch_execute("SELECT pg_advisory_lock(1089)")
+            .await
+            .unwrap();
+        stand.every(&[answer_frame(&format!("a{n}"), Some(1), "Done.")]);
+        // Forwarded text goes past intake, whose own decision event waits for the same lock.
+        let forwarding = json!({"parts": [{"type": "text", "text": "Does this fit?"},
+            {"type": "forwarded", "from": "Neighbour", "date": "2026-01-02T03:04:05Z", "text": "Tuesday at ten."}]});
+        let answer = tokio::time::timeout(WAIT, say(&core, path, &forwarding))
+            .await
+            .unwrap_or_else(|_| panic!("{path}: the answer waited for the announcement"));
+        wait_until("the announcement never waited", async || {
+            let waits = "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+                AND locktype = 'advisory' AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+            scalar::<bool>(&owner, waits, &[]).await.then_some(())
+        })
+        .await;
+        wait_until("the turn waited for the announcement", async || {
+            (stand.of("say").len() == n + 1).then_some(())
+        })
+        .await;
+        owner
+            .batch_execute("SELECT pg_advisory_unlock(1089)")
+            .await
+            .unwrap();
+        let body = answer.text().await.unwrap();
+        assert!(has_event(&body, "run.completed"), "{path}: {body}");
+        announced_times(&owner, 2 * (i64::try_from(n).unwrap() + 1)).await;
+    }
 }

@@ -88,7 +88,7 @@ impl PushService {
     }
 }
 
-async fn until(what: &str, mut check: impl AsyncFnMut() -> bool) {
+pub(crate) async fn until(what: &str, mut check: impl AsyncFnMut() -> bool) {
     let deadline = Instant::now() + WAIT;
     while !check().await {
         ok! { Instant::now() < deadline, "not in time: {what}" };
