@@ -115,7 +115,7 @@ pub mod verify;
 pub mod worker;
 
 pub(crate) use goal::{goal_link, goal_resume_checked};
-pub(crate) use read::no_node;
+pub(crate) use read::{listed_items, no_node, stands};
 pub(crate) use run::Admission;
 pub(crate) use run::wake;
 

@@ -65,8 +65,39 @@ macro_rules! decision_data {
     };
 }
 
+/// `goals.goal_stand`, worked out once whatever plan PostgreSQL picks. A plain join lets it work the view out again for
+/// each goal, because it expects about one goal behind the row policy.
+macro_rules! stands {
+    ($where:expr) => {
+        concat!(
+            "(WITH once AS MATERIALIZED (SELECT * FROM goals.goal_stand ",
+            $where,
+            ") SELECT * FROM once)"
+        )
+    };
+}
+pub(crate) use stands;
+
+/// The rows of `goals.items`, for reading many of them: its goals through [`stands`], everything else from the view.
+/// `$where` narrows the goals whose standing is worked out.
+macro_rules! listed_items {
+    ($where:expr) => {
+        concat!(
+            "(SELECT g.goal_id AS item_id, 'goal'::text AS kind, g.title, s.reading AS state,
+                CASE WHEN s.reading = 'stuck' THEN '{}' ELSE s.detail END AS detail, s.since, g.line,
+                g.agent, NULL::text AS doer, false AS on_person, NULL::uuid AS goal_id, NULL::uuid AS task_id,
+                g.conversation_id, g.due, g.created_at AS born, 0 AS n, s.waits
+            FROM goals.goals g JOIN ",
+            $crate::goals::stands!($where),
+            " s USING (goal_id)
+            UNION ALL SELECT * FROM goals.items WHERE kind <> 'goal')"
+        )
+    };
+}
+pub(crate) use listed_items;
+
 macro_rules! item_select {
-    ($hold:literal, $desk:literal, $contacts:literal) => {
+    ($hold:literal, $desk:literal, $contacts:literal, $goals:expr) => {
         concat!(
             "SELECT json_build_object(
             'id', i.item_id, 'kind', i.kind, 'title', i.title, 'state', i.state, 'detail', i.detail,
@@ -264,7 +295,9 @@ macro_rules! item_select {
                       LEFT JOIN goals.goals g ON g.goal_id = w.goal_id
                       WHERE w.todo_id = i.item_id)
             END)
-        FROM goals.items i"
+        FROM ",
+            listed_items!($goals),
+            " i"
         )
     };
 }
@@ -341,7 +374,7 @@ fn filled(sql: &str) -> String {
 
 static ITEMS: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$5", "$6", "$7"),
+        item_select!("$5", "$6", "$7", "WHERE $2::text IS NULL OR agent = $2"),
         item_filter!(),
         " AND ($3::uuid IS NOT NULL OR i.state NOT IN ('done', 'dropped'))
     ORDER BY NOT i.on_person, coalesce(i.doer, i.agent), i.due NULLS LAST, i.born, i.n, i.item_id"
@@ -349,14 +382,14 @@ static ITEMS: LazyLock<String> = LazyLock::new(|| {
 });
 static FINISHED: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$5", "$6", "$8"),
+        item_select!("$5", "$6", "$8", "WHERE $2::text IS NULL OR agent = $2"),
         item_filter!(),
         " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $7"
     ))
 });
 static BY_ID: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$2", "$3", "$4"),
+        item_select!("$2", "$3", "$4", "WHERE goal_id = ANY($1)"),
         " WHERE i.item_id = ANY($1)"
     ))
 });

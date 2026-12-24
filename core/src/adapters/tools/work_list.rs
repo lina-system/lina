@@ -33,9 +33,12 @@ const TODOS: &str = "SELECT i.item_id::text, i.title, w.options,
              i.item_id
     LIMIT 20";
 
-const GOALS: &str = "SELECT i.item_id, i.title, i.state, i.detail, i.line,
+const GOALS: &str = concat!(
+    "SELECT i.item_id, i.title, i.state, i.detail, i.line,
         coalesce(a.name, i.agent), count(*) OVER ()
-    FROM goals.items i
+    FROM ",
+    crate::goals::listed_items!("WHERE $2::bool OR agent = $1"),
+    " i
     LEFT JOIN world.agent_list a ON a.id = i.agent
     WHERE i.kind = 'goal' AND ($2::bool OR i.agent = $1)
       AND (i.state <> 'done'
@@ -45,7 +48,8 @@ const GOALS: &str = "SELECT i.item_id, i.title, i.state, i.detail, i.line,
              CASE WHEN i.state = 'done' THEN -extract(epoch FROM i.since)
                   ELSE extract(epoch FROM i.born) END,
              i.item_id
-    LIMIT 20";
+    LIMIT 20"
+);
 
 #[derive(Deserialize)]
 struct Arguments {
