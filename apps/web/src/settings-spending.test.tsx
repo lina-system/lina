@@ -8,6 +8,7 @@ import { W } from "../../client/src/words";
 import { App } from "./app";
 import { currentSettings, settingsView, writeRevision } from "./data/synthetic-settings";
 import { SyntheticSource, type SettingsScript } from "./data/synthetic-source";
+import { reloadKeepingDrafts } from "./kept-drafts";
 import { openApp, openGate } from "./test/helpers";
 
 const DAY = "하루 지출 상한", MONTH = "월 지출 상한", MARGIN = "지출 초과 허용 (%)";
@@ -241,4 +242,14 @@ test.each([true, false])("the keyboard reaches the fields and the save in order,
   expect((controls[0] as HTMLInputElement).form?.querySelector("[type=submit]")).toBe(saveButton(view));
   fireEvent.submit((controls[0] as HTMLInputElement).form!);
   await waitFor(() => expect(currentSettings(view.source.scene.settings).spending?.day).toBe(200_000_000));
+});
+
+test("a limit in force does not hold the reload to a new build, and typed text does", async () => {
+  const view = await open();
+  expect(typed(view)).toEqual(["120", "600", "50"]);
+  // This page has no database for drafts, so a reload that no text holds stops there and is reported.
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  expect(await reloadKeepingDrafts(view.store, null)).not.toBe("unsaved");
+  enter(view, DAY, "200");
+  expect(await reloadKeepingDrafts(view.store, null)).toBe("unsaved");
 });

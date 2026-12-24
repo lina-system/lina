@@ -39,7 +39,7 @@ export function SpendingGroup() {
         return (
           <div key={field}>
             <label>{field === "margin_percent" ? `${S.spending[field]} (%)` : S.spending[field]}
-              <input type="text" inputMode={SPENDING[field].decimals ? "decimal" : "numeric"} name={field} autoComplete="off" value={draft[field] ?? inForce} aria-invalid={wrong} aria-describedby={notes} onInput={(event) => onInput(event.currentTarget.value)} />
+              <input type="text" inputMode={SPENDING[field].decimals ? "decimal" : "numeric"} name={field} autoComplete="off" value={draft[field] ?? inForce} data-saved={inForce} aria-invalid={wrong} aria-describedby={notes} onInput={(event) => onInput(event.currentTarget.value)} />
             </label>
             <div id={notes}>
               {value !== limits[field] ? <p class="sub">{S.spending.inForce(S.spending.value(field, inForce))}</p> : null}
