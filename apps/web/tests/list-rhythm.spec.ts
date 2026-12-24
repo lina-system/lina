@@ -107,15 +107,15 @@ test("agent work opens with a raised row one heading gap below its label", async
   expect(await section.evaluate(el => getComputedStyle(el).boxShadow)).not.toBe("none");
 });
 
-test("Home reserves a preview line and centers unread marks on the branch", async ({ page }) => {
+test("Home centers unread marks on the branch and starts every branch at one distance", async ({ page }) => {
   for (const width of [390, 768, 1024, 1440]) {
     await open(page, "", width);
     await expect(page.locator(".goal-agent .talk-preview")).toHaveCount(2);
     const groups = await page.locator(".goal-group").evaluateAll(all => all.map(el => {
-      const title = el.querySelector(".goal-agent-title")!.getBoundingClientRect();
-      const branch = el.querySelector(".goal-branch")!.getBoundingClientRect();
+      const agent = el.querySelector(".goal-agent")!.getBoundingClientRect(), first = el.querySelector(".goal-row")!.getBoundingClientRect();
+      const arrow = el.querySelector(".goal-fold > .icon")!.getBoundingClientRect(), branch = arrow.left + arrow.width / 2;
       const dot = el.querySelector(".talk-unseen")?.getBoundingClientRect();
-      return { gap: branch.top - title.bottom, offset: dot && dot.left + dot.width / 2 - branch.left };
+      return { gap: first.top - agent.bottom, offset: dot && dot.left + dot.width / 2 - branch };
     }));
     expect.soft(groups.some(row => row.offset !== undefined)).toBe(true);
     for (const { offset } of groups) if (offset !== undefined) expect.soft(Math.abs(offset)).toBeLessThanOrEqual(1);
@@ -125,18 +125,18 @@ test("Home reserves a preview line and centers unread marks on the branch", asyn
   }
 });
 
-test("Home filter faces share a diameter and the selected row clears the tree", async ({ page }) => {
+test("Home filter faces share a diameter and the selected row meets the tree", async ({ page }) => {
   for (const width of [390, 1024]) {
     await open(page, "", width);
-    const faces = await page.locator(".goal-filters button > :first-child").evaluateAll(all => all.map(el => {
+    const faces = await page.locator(".goal-filters .mark").evaluateAll(all => all.map(el => {
       const box = el.getBoundingClientRect();
       return [box.width, box.height];
     }));
-    expect.soft(faces).toEqual(Array(4).fill(faces[1]));
+    expect.soft(faces).toEqual(Array(3).fill(faces[1]));
     if (width === 1024) {
       const gap = await page.locator(".goal-agent:has([aria-current])").evaluate(el =>
-        el.nextElementSibling!.getBoundingClientRect().top - el.getBoundingClientRect().bottom);
-      expect(gap).toBe(8);
+        el.nextElementSibling!.querySelector(".goal-row")!.getBoundingClientRect().top - el.getBoundingClientRect().bottom);
+      expect(gap).toBe(2);
     }
   }
 });

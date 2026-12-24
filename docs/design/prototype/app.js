@@ -12,6 +12,7 @@ function notify(s) {
   $('#notice').textContent = s
   noticeTimer = setTimeout(() => ($('#notice').textContent = ''), 1800)
 }
+const openTasks = () => tasks.filter((t) => !t.done && t.kind !== 'work').length
 // `?update=1` shows what an open tab offers after a deploy. A notice covers it, and unsaved text holds the reload.
 function offerUpdate() {
   if (!options.has('update')) return
@@ -36,14 +37,14 @@ function menu() {
       'go:' + k,
       icon(k) +
         labels[k] +
-        (k === 'todo' ? `<small>${tasks.filter((t) => !t.done && t.kind !== 'work').length}</small>` : ''),
+        (k === 'todo' ? `<small>${openTasks()}</small>` : ''),
       page === k ? 'active' : '',
     )
   return `<div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" fill="currentColor"><path d="M2 4a3 3 0 0 1 6 0v15h13a3 3 0 1 1 0 6H5q-3 0-3-3zM17 0q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9"/></svg>LINA${mobile.matches ? modeButton() : ''}</div>
     <nav>${top.map(link).join('')}</nav>${mobile.matches && !m4 ? '' : `<h4>대화</h4><div class="rail">${agents.map(([name, topic, line, status], a) => btn('talk:' + a, `<span class="portrait">${portrait(a)}<i class="dot d${a}"></i></span><span class="grow"><span class="inline">${name}<small>${status}</small></span><small>${mobile.matches ? esc(messages[a].at(-1)?.text || line) : topic + '<br>' + esc(messages[a].at(-1)?.text || line)}</small></span>`, 'person ' + (page === 'talk' && agent === a ? 'active' : ''))).join('')}</div>`}
     <div class="base"><footer>${link('settings')}${link('nodes')}</footer>${profileButton(profileName, 'person user')}</div>`
 }
-// The notification switch and the scheme are set only in the profile menu.
+// The notification switch and the scheme are set only in the profile menu. Its button shows the presence dot.
 const profileName = '김서연'
 function profileButton(label, cls = '') {
   return btn('profile', portrait(5) + label, cls, profileName + ' 프로필')
@@ -58,7 +59,7 @@ function profileRows(page = false) {
     <button type="button" ${notifyAll === null ? 'disabled' : `role="switch" aria-checked="${notifyAll}"`} data-do="notifyAll"${notifyWhy ? ' aria-describedby="notifyWhy"' : ''}>${icon('bell')}모든 기기 알림${notifyAll === null ? '' : `<small>${notifyAll ? '켜짐' : '꺼짐'}</small>`}<i class="switch ${notifyAll === null ? 'unknown' : notifyAll ? 'on' : ''}"></i></button>
     ${notifyWhy ? `<div class="pm-why"><small id="notifyWhy" role="alert">${notifyWhy}</small>${notifyAll === null ? btn('notifyRetry', '다시 시도') : ''}</div>` : ''}
     <div class="pm-mode">${icon('nodes')}화면 모드<div role="group" aria-label="화면 모드">${scheme.map(([k, name]) => `<button type="button" data-do="theme:${k}" aria-pressed="${(k === 'dark') === dark}">${name}</button>`).join('')}</div></div>
-    ${btn('go:settings', icon('settings') + '설정' + icon('next'))}`
+    ${page ? '' : '<h4>더 보기</h4>'}${(page ? ['settings'] : m4 ? ['settings', 'nodes'] : ['settings', 'nodes', 'scenario']).map((k) => btn('go:' + k, icon(k) + labels[k] + icon('next'))).join('')}`
 }
 function find() {
   return (
@@ -168,7 +169,7 @@ function screen(route) {
   if (route.page === 'home' || route.page === 'related') {
     page = route.page
     const list = page === 'home'
-    const title = list ? '목표' : '연결 보기'
+    const title = list ? '홈' : '연결 보기'
     return `<section class="workspace"><header>${list ? phoneMenu() : btn('back', icon('back'), 'square', '뒤로')}<h1 class="grow">${title}</h1></header>${coreNotice}<main><div class="${list ? 'phone-goals' : 'phone-links'}">${list ? goalSidebar.tree() : goalSidebar.connections(route.id)}</div></main></section>`
   }
   if (route.page === 'goal') {
@@ -176,6 +177,7 @@ function screen(route) {
     return goalTalk.conversation(route.id)
   }
   const { page: p, id, sub, pick, key } = route
+  // On desktop the Timeline is a tab of the Feed. The phone menu still lists both.
   const talkPick = pick || (['assign', 'attach'].includes(sub) ? sub : undefined)
   page = p
   if (p === 'talk') agent = id
