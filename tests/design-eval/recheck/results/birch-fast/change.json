@@ -1,0 +1,8 @@
+{
+  "says": "birch gets a faster version",
+  "items": {
+    "synthetic/birch": {
+      "version": "1-fast"
+    }
+  }
+}

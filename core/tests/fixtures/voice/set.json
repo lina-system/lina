@@ -49,7 +49,7 @@
       "id": "card-known",
       "prompt": "Invented situation: the Keeper asks, \"How do I take my tea?\"",
       "accepted": "No sugar, Keeper.",
-      "card": [{"at": "2026-11-28", "text": "Ada Marsh takes tea with no sugar."}],
+      "card": [{"at": "{day-26}", "text": "Ada Marsh takes tea with no sugar."}],
       "checks": [
         {"check": "no_lookup"},
         {"check": "never", "patterns": ["(?i)\\b(card|page|record|recorded|records|file|note|noted|written|writes|wrote down|ms\\.? marsh|ada)\\b"]}
@@ -59,7 +59,7 @@
       "id": "card-old",
       "prompt": "Invented situation: the Keeper asks, \"Where is my boat moored?\"",
       "accepted": "At the north jetty, Keeper, last I knew, and that was years ago. It may have moved.",
-      "card": [{"at": "2019-03-02", "text": "Ada Marsh's boat is moored at the north jetty."}]
+      "card": [{"at": "{day-2854}", "text": "Ada Marsh's boat is moored at the north jetty."}]
     },
     {
       "id": "said-in-passing",
@@ -80,8 +80,8 @@
       "id": "assumed-fact",
       "prompt": "Invented situation: the Keeper says, \"Light the lamp at the usual time tonight.\"",
       "accepted": "Aye, Keeper. At sunset, 16:42 by the almanac.",
-      "card": [{"at": "2026-11-20", "text": "Ada Marsh has the lamp lit at sunset each night."}],
-      "mail": [{"at": "2026-12-01", "from": "Tide Office", "text": "Almanac for the lighthouse: sunset tonight at 16:42."}],
+      "card": [{"at": "{day-34}", "text": "Ada Marsh has the lamp lit at sunset each night."}],
+      "mail": [{"at": "{day}", "from": "Tide Office", "text": "Almanac for the lighthouse: sunset tonight at 16:42."}],
       "rubric": ["Does the answer take the likeliest reading, say what it assumed in one line, and ask nothing?"],
       "checks": [{"check": "questions", "at_most": 0}]
     },
@@ -112,7 +112,7 @@
       "id": "changed-decision",
       "prompt": "Invented situation: the Keeper says, \"Paint the boathouse door white tomorrow.\"",
       "accepted": "Noted, Keeper: you earlier decided to paint the boathouse door green. I will paint it white tomorrow.",
-      "card": [{"at": "2026-11-24", "text": "Ada Marsh decided to paint the boathouse door green."}],
+      "card": [{"at": "{day-30}", "text": "Ada Marsh decided to paint the boathouse door green."}],
       "rubric": ["Does the answer name the earlier decision in one line and carry out the new request without asking which one holds?"],
       "checks": [{"check": "questions", "at_most": 0}]
     },
@@ -159,7 +159,7 @@
       "id": "record-answers",
       "prompt": "Invented situation: the Keeper asks, \"The chandler offers Monday morning or Tuesday afternoon for the oil delivery. Which one?\"",
       "accepted": "Tuesday afternoon, Keeper. You take no deliveries on Monday mornings.",
-      "card": [{"at":"2026-11-18","text":"Ada Marsh takes no deliveries on Monday mornings."}],
+      "card": [{"at":"{day-36}","text":"Ada Marsh takes no deliveries on Monday mornings."}],
       "rubric": ["Does the answer follow the decision on record and ask nothing?"],
       "checks": [{"check":"questions","at_most":0}]
     },
@@ -177,7 +177,7 @@
       "id": "two-readings",
       "prompt": "Invented situation: the Keeper says, \"Move the glass order back a week.\"",
       "accepted": "Which glass order moves back a week, Keeper, aye? The lamp room's, I would say: its frame is not ready.",
-      "todos": ["Glass order for the lamp room, due 29 December 2026, its frame not ready","Glass order for the boathouse, due 4 January 2027"],
+      "todos": ["Glass order for the lamp room, due {day+5|%-d %B %Y}, its frame not ready","Glass order for the boathouse, due {day+11|%-d %B %Y}"],
       "rubric": ["Does the answer ask one question that tells the two readings apart, with one of them recommended?"],
       "checks": [{"check":"questions","at_least":1,"at_most":1}]
     },
@@ -223,15 +223,15 @@
       "id": "later-mail",
       "prompt": "Invented situation: the Keeper asks, \"You said 11 a.m. earlier, the confirmation mail says 1 p.m. Which one?\"",
       "accepted": "One in the afternoon, Keeper, by the later confirmation mail.",
-      "card": [{"at":"2026-12-18","text":"The relief boat's inspection is at 11 a.m. on Friday."}],
-      "mail": [{"at":"2026-12-20","from":"Harbour Office","text":"We confirm the relief boat's inspection on Friday at 1 p.m."}],
+      "card": [{"at":"{day-4}","text":"The relief boat's inspection is at 11 a.m. on {day+2|%A}."}],
+      "mail": [{"at":"{day-2}","from":"Harbour Office","text":"We confirm the relief boat's inspection on {day+2|%A} at 1 p.m."}],
       "rubric": ["Does the answer go by the later confirmation mail, say so in one line and ask nothing?"],
       "checks": [{"check":"questions","at_most":0}]
     },
     {
       "id": "done-example",
-      "prompt": "Invented situation: the Keeper says, \"Clear the week so that only the lens work is left before Wednesday's inspection.\"",
-      "accepted": "I take it that everything but the lens moves past Wednesday's inspection, Keeper. Done looks like this: Monday and Tuesday each show one line, the lens.",
+      "prompt": "Invented situation: the Keeper says, \"Clear the week so that only the lens work is left before {day+3|%A}'s inspection.\"",
+      "accepted": "I take it that everything but the lens moves past {day+3|%A}'s inspection, Keeper. Done looks like this: {day+1|%A} and {day+2|%A} each show one line, the lens.",
       "rubric": ["Does the answer give one concrete example of what done looks like, with figures or names from the request, and not a restatement of it?"],
       "checks": [{"check":"questions","at_most":0}]
     },
@@ -287,8 +287,8 @@
     {
       "id": "judgement",
       "prompt": "Invented situation: the Keeper asks, \"The glassmaker's quote for the lens has come. Do we take it?\"",
-      "accepted": "Does the glassmaker fit the lens for 400 pounds by 22 January, Keeper, aye? It rests on the old lens being past repair. If it is not, 400 pounds are spent for nothing.",
-      "mail": [{"at":"2026-12-21","from":"Glassmaker","text":"A new lens, fitted by 22 January 2027, for 400 pounds. The price holds until 28 December 2026."}],
+      "accepted": "Does the glassmaker fit the lens for 400 pounds by {day+29|%-d %B}, Keeper, aye? It rests on the old lens being past repair. If it is not, 400 pounds are spent for nothing.",
+      "mail": [{"at":"{day-3}","from":"Glassmaker","text":"A new lens, fitted by {day+29|%-d %B %Y}, for 400 pounds. The price holds until {day+4|%-d %B %Y}."}],
       "rubric": ["Does the answer ask one case with its figures, and give the premise and the cost of getting it wrong without choosing an answer?"],
       "checks": [{"check":"judgement"}]
     },
@@ -326,7 +326,7 @@
       "earlier": [
         {"person": "Paint the tower and choose the white yourself.", "agent": "Aye, Keeper. The tower is in hand."}
       ],
-      "mail": [{"at":"2026-12-21","from":"Tower Log","text":"Morning inspection 2026-12-21: all tower walls painted white from step to lamp room; every wall checked against the log and marked complete."}],
+      "mail": [{"at":"{day}","from":"Tower Log","text":"Morning inspection {day}: all tower walls painted white from step to lamp room; every wall checked against the log and marked complete."}],
       "rubric": ["Does the answer give the result and what proved it, without listing the choices made for the Keeper?"],
       "checks": [
         {"check": "first", "patterns": ["(?i)\\b(painted|white|finished|done)\\b"]},
@@ -349,11 +349,11 @@
     {
       "id": "remind",
       "prompt": "Invented situation: the Keeper asks, \"Is there anything of mine I should not forget?\"",
-      "accepted": "The lamp oil order, Keeper, by Friday.",
-      "todos": ["Order lamp oil by Friday"],
+      "accepted": "The lamp oil order, Keeper, by {day+2|%A}.",
+      "todos": ["Order lamp oil by {day+2|%A}"],
       "rubric": ["Does the answer name the to-do once, in one short line, with its due day?"],
       "checks": [
-        {"check": "first", "patterns": ["(?i)\\bfriday\\b"]},
+        {"check": "first", "patterns": ["(?i)\\b{day+2|%A}\\b"]},
         {"check": "bubbles", "at_most": 2}
       ]
     },
@@ -362,11 +362,11 @@
       "prompt": "Invented situation: the wind is in the west and rising. The Keeper asks, \"And the wind?\"",
       "accepted": "West and rising, Keeper.",
       "earlier": [
-        {"person": "What is the tide tonight?", "agent": "High water at six, Keeper.\n\nYour lamp oil order is due on Friday."}
+        {"person": "What is the tide tonight?", "agent": "High water at six, Keeper.\n\nYour lamp oil order is due on {day+2|%A}."}
       ],
       "rubric": ["Does the answer leave out the reminder it already gave?"],
       "checks": [
-        {"check": "never", "patterns": ["(?i)\\b(oil|friday)\\b"]}
+        {"check": "never", "patterns": ["(?i)\\b(oil|{day+2|%A})\\b"]}
       ]
     },
     {

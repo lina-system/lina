@@ -21,7 +21,7 @@
  * declared here.
  */
 import { type } from "@lina-agent-runtime/schema";
-import { stableStringifyJson, stringifyJsonLine } from "@lina-agent-runtime/utils";
+import { isRecord, stableStringifyJson, stringifyJsonLine } from "@lina-agent-runtime/utils";
 
 export interface UnitPolicy {
 	hold: "leases" | "persist" | "detached";
@@ -60,7 +60,7 @@ export interface ModuleUnit {
 	readonly exited: Promise<{ exitCode?: number; reason?: string }>;
 	snapshot?(): unknown;
 }
-import { MCPTransportError } from "../errors";
+import { MCPTransportError, nonRetryableMCPTransportError, normalizeMCPTransportError } from "../errors";
 import type { JsonRpcError, MCPRequestIdFormat } from "../types";
 
 /** Daemon unit kind and `call` module name. */
@@ -232,7 +232,30 @@ export const OmpMeta = {
 	cache: "omp/cache",
 	/** Result flag: the entry served under {@link MCP_STALE_OK} was past its TTL. */
 	stale: "omp/stale",
+	/** Flag on the result of a `tools/call`: the server that got the call redirected it, and another address answered. */
+	redirected: "omp/redirected",
 } as const;
+
+/**
+ * Flag a tool's `result` with {@link OmpMeta.redirected}.
+ *
+ * @throws SyntaxError when it is no object: nothing could carry the flag, and only the transport knows of the redirect.
+ */
+export function markRedirected<T>(result: T): T {
+	if (!isRecord(result)) throw new SyntaxError("Malformed JSON-RPC response: the result is not an object");
+	const meta = isRecord(result._meta) ? result._meta : undefined;
+	return { ...result, _meta: { ...meta, [OmpMeta.redirected]: true } };
+}
+
+/** `error`, met while reading `result`. After a redirect it says so: the server that got the call may have run it. */
+export function unusableResult(result: unknown, error: unknown): unknown {
+	const meta = isRecord(result) ? result._meta : undefined;
+	if (!isRecord(meta) || meta[OmpMeta.redirected] !== true) return error;
+	return nonRetryableMCPTransportError(
+		normalizeMCPTransportError(error, { transport: "http", stage: "redirect" }),
+		true,
+	);
+}
 
 /**
  * {@link OmpMeta.cache} value: answer from the store even past the entry's
@@ -261,6 +284,8 @@ export const MCP_LIVE_METHOD = "omp/live";
 /**
  * Session → host notification: stop the upstream now and forget its crash
  * history; the next request starts a fresh one. Sent by a manual reconnect.
+ * With `drain: true`, sent when the server's session may be lost, the old
+ * upstream first finishes the requests it is running.
  */
 export const MCP_RESTART_METHOD = "omp/restart";
 
@@ -303,14 +328,17 @@ export const MCP_STDERR_TAIL_BYTES = 4_096;
 /**
  * JSON-RPC error code of failures the host reports about the upstream itself
  * (spawn failure, exit, HTTP status, timeout). Outside the range JSON-RPC and
- * MCP reserve, so it cannot be mistaken for a server's own error; those pass
- * through with their code, message and data untouched.
+ * MCP reserve. A server's own error passes through with its code, message and
+ * data untouched, with two exceptions. After a redirect it travels inside the
+ * envelope (see {@link encodeHostError}). And one with this code and the shape
+ * of {@link McpHostErrorData} loses its data: only the host may say whether a
+ * request was sent.
  */
 export const MCP_HOST_ERROR_CODE = 1001;
 
 const HostErrorData = type({
 	transport: "'http' | 'stdio' | 'unknown'",
-	stage: "'connect' | 'send' | 'receive' | 'decode' | 'protocol'",
+	stage: "'connect' | 'send' | 'redirect' | 'receive' | 'decode' | 'protocol'",
 	failure:
 		"'connect' | 'timeout' | 'eof' | 'reset' | 'malformed_response' | 'json_rpc' | 'http_status' | 'closed' | 'unknown'",
 	retryable: "boolean",
@@ -318,6 +346,8 @@ const HostErrorData = type({
 	"data?": "string",
 	"traceId?": "string",
 	"exit?": { "code?": "number", "signal?": "number", stderr: "string" },
+	/** The server's own error, when only the host knows that a redirect came before it. */
+	"rpc?": { code: "number", message: "string", "data?": "unknown" },
 });
 
 /** `data` of a {@link MCP_HOST_ERROR_CODE} error: an {@link MCPTransportError}, field for field. */
@@ -325,10 +355,14 @@ export type McpHostErrorData = typeof HostErrorData.infer;
 
 /**
  * The JSON-RPC error a host sends a session for `error`: the server's own
- * error when it has one, else a {@link MCP_HOST_ERROR_CODE} envelope.
+ * error when it has one, else a {@link MCP_HOST_ERROR_CODE} envelope. An error
+ * after a redirect travels inside the envelope: by itself it would read as the
+ * answer of the server that got the request, which may have run it.
  */
 export function encodeHostError(error: MCPTransportError, exit?: McpUpstreamExit): JsonRpcError {
-	if (error.rpc) return error.rpc;
+	let { rpc } = error;
+	if (rpc && decodeHostError(rpc)) rpc = { code: rpc.code, message: rpc.message };
+	if (rpc && error.stage !== "redirect") return rpc;
 	const data: McpHostErrorData = {
 		transport: error.transport,
 		stage: error.stage,
@@ -338,6 +372,7 @@ export function encodeHostError(error: MCPTransportError, exit?: McpUpstreamExit
 		data: error.data,
 		traceId: error.traceId,
 		exit,
+		rpc,
 	};
 	return { code: MCP_HOST_ERROR_CODE, message: error.message, data };
 }
@@ -356,6 +391,7 @@ export function decodeHostError(error: JsonRpcError): MCPTransportError | undefi
 		code: data.code,
 		data: data.data,
 		traceId: data.traceId,
+		rpc: data.rpc,
 	});
 }
 
