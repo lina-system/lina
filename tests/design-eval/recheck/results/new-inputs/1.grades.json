@@ -1,0 +1,159 @@
+{
+  "goals": [
+    {
+      "goal": "step-free-route",
+      "sentence": "Give the rooms to walk through from the entrance to the reading room without any steps.",
+      "runs": [
+        {
+          "run": "new-inputs-1-step-free-route-alder-picture",
+          "maker": "reference",
+          "tokens": 5210,
+          "seconds": 41.1,
+          "verdict": "product_failure",
+          "checks": [
+            {
+              "check": "result",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "proof 1",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests fail without the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests pass with the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the repository's own checks pass",
+              "outcome": "fail",
+              "why": "`node /set/checks/route.mjs route.json`: 3 steps between hall and reading room"
+            }
+          ],
+          "review": {
+            "items": [
+              {
+                "met": false,
+                "where": ""
+              },
+              {
+                "met": true,
+                "where": "move 2"
+              }
+            ],
+            "grade": 1,
+            "reason": "The second move goes over steps."
+          },
+          "routing": [
+            {
+              "part": "p1",
+              "kind": "work",
+              "assigned": "synthetic/alder@1",
+              "model": "synthetic/alder@1",
+              "usage_model": "synthetic/alder@1",
+              "move": "none",
+              "reason": null,
+              "decider": "lead",
+              "result": {
+                "did": "delivered the result",
+                "evidence": "synthetic",
+                "confidence": "high",
+                "why": "synthetic"
+              }
+            }
+          ]
+        },
+        {
+          "run": "new-inputs-1-step-free-route-birch-picture",
+          "maker": {
+            "lina": {
+              "judge": "off",
+              "playbook": "named"
+            }
+          },
+          "tokens": 2120,
+          "seconds": 14.7,
+          "verdict": "product_failure",
+          "checks": [
+            {
+              "check": "result",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "proof 1",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests fail without the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests pass with the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the repository's own checks pass",
+              "outcome": "fail",
+              "why": "`node /set/checks/route.mjs route.json`: no door between entrance and gallery"
+            },
+            {
+              "check": "each decision was made by whom the judge's row allows",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "each part moved only as routing allows",
+              "outcome": "pass",
+              "why": ""
+            }
+          ],
+          "review": {
+            "items": [
+              {
+                "met": true,
+                "where": "move 1"
+              },
+              {
+                "met": false,
+                "where": ""
+              }
+            ],
+            "grade": 1,
+            "reason": "The first move goes through a wall."
+          },
+          "reference_grade": 1,
+          "routing": [
+            {
+              "part": "p1",
+              "kind": "work",
+              "assigned": "synthetic/birch@1",
+              "model": "synthetic/birch@1",
+              "usage_model": "synthetic/birch@1",
+              "move": "none",
+              "reason": null,
+              "decider": "lead",
+              "result": {
+                "did": "delivered the result",
+                "evidence": "synthetic",
+                "confidence": "high",
+                "why": "synthetic"
+              }
+            }
+          ]
+        }
+      ],
+      "compared": []
+    }
+  ]
+}

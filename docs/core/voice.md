@@ -23,6 +23,10 @@ A situation carries what its expected answer assumes, so a needed question can b
 | `todos` | open to-dos the agent keeps, in its first turn's note |
 | `mail` (`at`, `from`, `text`) | mail found only by `search`, on the situation's own agent |
 
+A set can write its days relative to the run, so that a deadline is still ahead on the day it is read; a date written out in full stays as it is. In any text of `set.json`, `{day}` is the day of the run (UTC, as the agents' calendar shows it), `{day-3}` is three days earlier, and both are written `YYYY-MM-DD`; a `strftime` form after a bar writes the day another way, such as `{day+5|%-d %B %Y}` or `{day+2|%A}` for the weekday. Anything that opens with `{day`, in any letter case or with a space after the brace, and does not follow this form is refused before the run; so is a form with no `%` code or an unknown one. Weekdays written this way move with the day of the run, so start the runs you compare on the same day. `persona.md` and the blind set, whose situations state their own time, are read as they are.
+
+When a situation ends, the check blanks the text of its goals, to-dos and decisions. `search` returns every agent's work records, and a later situation, or a later run on the same database, must not find them.
+
 A situation's own `rubric` questions follow the set's; the total's `positions` cover the set's questions only. The long conversation holds every situation's `card`, `todos` and `mail`, and skips the `after` turn of a situation with `earlier` exchanges.
 
 | Check | Holds when |
