@@ -21,7 +21,7 @@ use super::{
     ScriptedRunner, TaskOpts, env, eventually, join_machine, queue_one, run_state, shared,
 };
 
-use super::support::s3::{DAY, Fake, KEY_ID, SECRET, base64_sha256, hex, unix_now};
+use super::support::s3::{DAY, Fake, KEY_ID, SECRET, base64_sha256, unix_now};
 pub(super) const BIG_SIZE: u64 = 8 * 1024 * 1024 + 100;
 
 pub(super) async fn queued_task(store: &Store, brief: &str) -> (GoalId, TaskId, RunId) {
@@ -85,7 +85,10 @@ impl ScriptedRunner {
             .put(format!("{}/runs/{run}/artifacts/{name}", self.base))
             .bearer_auth(&self.token)
             .header("x-lina-claim", claim)
-            .header("x-lina-sha256", hex(&Sha256::digest(&body)))
+            .header(
+                "x-lina-sha256",
+                base16ct::lower::encode_string(&Sha256::digest(&body)),
+            )
             .body(body)
             .send()
             .await
@@ -126,7 +129,7 @@ pub(super) fn sizes(folder: &Path) -> Vec<u64> {
 
 /// A Desk write that makes a new file.
 pub(super) fn desk_write(core: &Core, method: Method, path: &str) -> reqwest::RequestBuilder {
-    reqwest::Client::new()
+    lina_core::http_client::new()
         .request(method, format!("{}/api/lina{path}", lina_node::base(core)))
         .header("x-lina-token", TOKEN)
         .header("x-forwarded-for", OWNER_ADDRESS)
@@ -134,7 +137,7 @@ pub(super) fn desk_write(core: &Core, method: Method, path: &str) -> reqwest::Re
 }
 
 pub(super) async fn desk_read(core: &Core, path: &str) -> reqwest::Response {
-    let r = reqwest::Client::new()
+    let r = lina_core::http_client::new()
         .get(format!("{}/api/lina{path}", lina_node::base(core)))
         .header("x-lina-token", TOKEN)
         .send()
@@ -145,7 +148,7 @@ pub(super) async fn desk_read(core: &Core, path: &str) -> reqwest::Response {
 }
 
 async fn put_signed(answer: &Value, body: &[u8]) -> StatusCode {
-    let mut req = reqwest::Client::new()
+    let mut req = lina_core::http_client::new()
         .put(answer["url"].as_str().unwrap())
         .body(body.to_vec());
     for (h, v) in answer["headers"].as_object().unwrap() {
@@ -186,7 +189,7 @@ async fn assert_large_read(
     if let Some(prefix) = url_prefix {
         assert!(url.starts_with(prefix), "{answer}");
     }
-    let fetched = reqwest::get(url).await.unwrap();
+    let fetched = lina_core::http_client::new().get(url).send().await.unwrap();
     assert_eq!(fetched.status(), StatusCode::OK);
     assert_eq!(fetched.bytes().await.unwrap().as_ref(), expected);
 }
@@ -224,7 +227,7 @@ async fn a_runs_file_over_8_mib_goes_to_the_store_and_the_forge_holds_its_pointe
         fs::read(work.join("notes.md")).unwrap(),
     );
     assert_eq!(big.len() as u64, BIG_SIZE);
-    let big_hex = hex(&Sha256::digest(&big));
+    let big_hex = base16ct::lower::encode_string(&Sha256::digest(&big));
     assert_eq!(fake.keys("files"), std::slice::from_ref(&big_hex));
     assert!(!sizes(&core.home.join("artifacts")).contains(&BIG_SIZE));
     let row = async |name: &str| {
@@ -260,7 +263,7 @@ async fn a_runs_file_over_8_mib_goes_to_the_store_and_the_forge_holds_its_pointe
     );
     assert_eq!(shown("notes.md"), small);
 
-    let resp = reqwest::Client::new()
+    let resp = lina_core::http_client::new()
         .get(format!(
             "{}/api/lina/runs/{}/artifacts/big.mp4",
             lina_node::base(&core),
@@ -278,7 +281,7 @@ async fn a_large_file_is_fetched_once_for_the_machine_and_linked_read_only_into_
     let (db, store, magpie) = env("large_files_fetch").await;
     let scratch = Scratch::new("large-files-fetch");
     let film: Vec<u8> = (0..300_000_u32).map(|at| (at % 251) as u8).collect();
-    let sha256 = hex(&Sha256::digest(&film));
+    let sha256 = base16ct::lower::encode_string(&Sha256::digest(&film));
     let fake = Fake::start().await;
     fake.put("files", &sha256, &film);
     let runner_bin = crate::support::sibling_bin("lina-node");
@@ -347,7 +350,7 @@ async fn the_core_refuses_what_is_not_a_large_file_and_records_one_only_once_the
     let (run, claim) = m.take().await;
     let bytes: Vec<u8> = (0..=BIG_SIZE).map(|at| (at % 251) as u8).collect();
     let size = bytes.len() as u64;
-    let sha256 = hex(&Sha256::digest(&bytes));
+    let sha256 = base16ct::lower::encode_string(&Sha256::digest(&bytes));
     let name = "film.mp4";
 
     refused(
@@ -462,7 +465,7 @@ async fn a_desk_file_over_8_mib_goes_to_the_store_and_the_forge_holds_its_pointe
 
     let bytes: Vec<u8> = (0..9 * 1024 * 1024).map(|at| (at % 251) as u8).collect();
     let size = bytes.len() as u64;
-    let sha256 = hex(&Sha256::digest(&bytes));
+    let sha256 = base16ct::lower::encode_string(&Sha256::digest(&bytes));
     let path = "media/talk.mp4";
     let ask = async |repo: &str, size: u64| {
         desk_write(
@@ -568,7 +571,10 @@ async fn a_brain_pointer_is_refused_on_a_runners_download_path() {
     let core = with_store(&db, &magpie, &fake, &[]);
     let m = ScriptedRunner::of(&core, token);
     let (brain, film) = (b"a page of the brain", b"a film");
-    let (brain_hex, film_hex) = (hex(&Sha256::digest(brain)), hex(&Sha256::digest(film)));
+    let (brain_hex, film_hex) = (
+        base16ct::lower::encode_string(&Sha256::digest(brain)),
+        base16ct::lower::encode_string(&Sha256::digest(film)),
+    );
     fake.put("files-brain", &brain_hex, brain);
     fake.put("files", &film_hex, film);
 
@@ -584,7 +590,7 @@ async fn a_brain_pointer_is_refused_on_a_runners_download_path() {
             format!("/files/{sha256}")
         );
         assert!(!url.contains("files-brain"), "{url}");
-        reqwest::get(url).await.unwrap()
+        lina_core::http_client::new().get(url).send().await.unwrap()
     };
     assert_eq!(fetch(&brain_hex).await.status(), StatusCode::NOT_FOUND);
     let fetched = fetch(&film_hex).await;
@@ -616,7 +622,7 @@ async fn the_core_lists_a_bucket_across_its_pages_and_deletes_an_object() {
             bytes.len() as u64,
             "application/octet-stream",
         );
-        let mut req = reqwest::Client::new().put(up.url).body(bytes);
+        let mut req = lina_core::http_client::new().put(up.url).body(bytes);
         for (h, v) in up.headers {
             req = req.header(h, v);
         }
@@ -709,7 +715,7 @@ fn init_repo(forge: &Path, name: &str, pointer_bytes: Option<&[u8]>) {
 fn pointer(bytes: &[u8]) -> Vec<u8> {
     format!(
         "lina-large-file 1\nsha256 {}\nsize {}\n",
-        hex(&Sha256::digest(bytes)),
+        base16ct::lower::encode_string(&Sha256::digest(bytes)),
         bytes.len()
     )
     .into_bytes()
@@ -780,7 +786,7 @@ async fn message_naming(db: &Database, uid: &str, bytes: &[u8]) {
     let native = json!({"input": {"client": "web", "parts": [
         {"type": "text"},
         {"type": "file", "name": "film.mp4", "media_type": "video/mp4", "size": bytes.len(),
-         "sha256": hex(&Sha256::digest(bytes))},
+         "sha256": base16ct::lower::encode_string(&Sha256::digest(bytes))},
     ]}});
     let q = "INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts, native) VALUES ($1, 'agent', 'alpha', 'user', 'agent', 'see the film', 'x', now(), $2::text::jsonb)";
     owner
@@ -921,7 +927,7 @@ async fn a_real_stores_cors_answer_lets_the_app_upload_and_download() {
         bytes.len() as u64,
         "text/plain",
     );
-    let client = reqwest::Client::new();
+    let client = lina_core::http_client::new();
     let allowed = |resp: &reqwest::Response| {
         assert!(resp.status().is_success(), "{}", resp.status());
         let allow = resp

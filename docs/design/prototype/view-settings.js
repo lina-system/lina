@@ -17,10 +17,11 @@ const depths = ['낮음', '보통', '높음']
 const accessWords = ['읽기만', '작업 폴더 쓰기', '전체']
 const settingChanges = [
   ['리나 기본 모델 모델 나', '12월 17일 09:12 · 앱'],
-  ['방해 금지 22:15~07:10', '12월 16일 21:40 · 앱'],
+  ['모든 기기 알림 켜짐', '12월 16일 21:40 · 앱'],
   ['편집실 동시 작업 2', '12월 15일 18:05 · CLI'],
 ]
-let undoing = false
+let undoing = false,
+  pushOn = true
 
 const setLines = (title, sub) =>
   `<span class="set-lines"><span>${title}</span>${sub ? `<small>${sub}</small>` : ''}</span>`
@@ -38,9 +39,11 @@ const setPage = (parent, word, title, body) =>
 const settingPages = {
   alerts: [
     '알림',
-    () => `방해 금지 ${quietHours.join('~')}`,
+    () => `알림 받기 ${pushOn ? '켜짐' : '꺼짐'}`,
     () =>
-      `<section class="set-group"><h3>방해 금지</h3><div class="set-form hours"><label>시작<input type="time" value="${quietHours[0]}"></label><label>종료<input type="time" value="${quietHours[1]}"></label>${btn('saveHours', '저장', 'set-save')}</div></section>`,
+      setGroup('', [
+        `<button type="button" class="set-row" data-do="devicePush" role="switch" aria-checked="${pushOn}">${setLines('알림 받기')}<i class="switch${pushOn ? ' on' : ''}"></i></button>`,
+      ]),
   ],
   agents: [
     '에이전트',

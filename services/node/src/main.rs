@@ -646,8 +646,9 @@ impl Runner {
             })
             .collect();
         let (folder, core, probe) = (self.folder.clone(), Arc::clone(&self.core), given.probe);
+        let host_checks = self.container.is_none();
         tokio::spawn(async move {
-            let report = probe::run(&folder, probe, &pinned).await;
+            let report = probe::run(&folder, probe, &pinned, host_checks).await;
             for attempt in 1..=PROBE_ATTEMPTS {
                 match core.probe_end(probe, &report).await {
                     Ok(()) => return,
@@ -856,18 +857,32 @@ impl Runner {
             };
             // Deliver in a detached task so a slow core does not block the task's next run.
             tokio::spawn(async move {
+                let mut stale = false;
                 loop {
                     tokio::select! {
                         _ = &mut stopped => break,
                         res = pending.deliver(&core) => match res {
-                            Ok(_) => break,
-                            Err(e) => eprintln!("lina-node: run {}: {e}", held.run),
+                            Ok(_) => {
+                                stale = false;
+                                break;
+                            }
+                            Err(e) => {
+                                stale = matches!(e, CallError::StaleEnd);
+                                eprintln!("lina-node: run {}: {e}", held.run);
+                            }
                         },
                     }
                     tokio::select! {
                         _ = &mut stopped => break,
                         () = tokio::time::sleep(PAUSE) => {}
                     }
+                }
+                // Refused and then stopped: the run is another's or over, so its report is of no use.
+                if stale && let Err(e) = outbox::clear(pending.file.as_deref()) {
+                    eprintln!(
+                        "lina-node: run {}: could not remove its end report: {e}",
+                        held.run
+                    );
                 }
                 let _ = reported.send(held);
             });
@@ -1699,6 +1714,12 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
     }
     let names: Vec<&str> = tools.iter().map(|k| k.tool.name).collect();
     eprintln!("lina-node: tools on PATH: {}", names.join(" "));
+    // A container node runs its checks in containers, which bring their own network.
+    if container.is_none()
+        && let Err(why) = check::network_ready().await
+    {
+        eprintln!("lina-node: result checks cannot get their private network: {why}");
+    }
     let folder_path = folder.canonicalize()?;
     let exits = {
         let root = folder_path.clone();
