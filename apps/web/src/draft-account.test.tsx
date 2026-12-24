@@ -139,6 +139,15 @@ test("a draft is gone after signing out, also for the same token", async () => {
   expect(restart).not.toHaveBeenCalled();
 });
 
+test("signing out drops the words this window kept, before anyone signs in again", async () => {
+  await open();
+  sessionStorage.setItem(STEERS, JSON.stringify([{ id: "m1", message: "steer of the first account", at: 1 }]));
+  await act(async () => navigate({ name: "setting", page: "devices" }));
+  fireEvent.click(await screen.findByTestId("forget-device"));
+  await screen.findByTestId("token-entry");
+  expect(sessionStorage.getItem(STEERS)).toBeNull();
+});
+
 class SilentSocket { close() {} addEventListener() {} removeEventListener() {} }
 const TITLE = "to-do of the first account";
 const silent = () => new HttpSource("web", { fetch: () => new Promise(() => {}), webSocket: SilentSocket as unknown as new (url: string) => WebSocket });
