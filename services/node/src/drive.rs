@@ -2880,7 +2880,10 @@ esac
 
     /// The end of a run whose tool may have left its work folder as a link to the work folder of another task, in the
     /// order of [`drive`]: the last push, the result, the look at the checkout, then the artifacts. Gives the result, the
-    /// names handed on, the bytes the core got and the number of the node's notes in the log. The tool changes only its own task folder, as one in a container can.
+    /// names handed on, the bytes the core got and the number of the node's notes in the log.
+    ///
+    /// The swap by the tool changes only its own task folder, as one in a container can. The swap after the result
+    /// stands for another process on the host.
     async fn end_of_run(repository: bool, linked: Linked) -> (Option<String>, Vec<String>, Vec<String>, usize) {
         use crate::test_support::{git, git_init};
         let temp = TempDir::new("end-link");
