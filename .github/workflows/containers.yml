@@ -1,0 +1,68 @@
+name: Containers
+
+# Builds the container definitions of the core and its nodes on linux/amd64 and linux/arm64, each on a runner of that
+# architecture, so a standby machine of either can run them (docs/core/machines.md#a-standby-without-the-local-models).
+# The core itself runs as a service from the release archive, which release.yml builds and installs on both. Its store is
+# the container here. The slot image builds and starts this commit's core and node.
+# Not a required check: it runs when a definition or a version it pins changes, and on demand.
+
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - .github/workflows/containers.yml
+      # The slot image reads its Bun, Node and ripgrep versions from these two.
+      - .github/workflows/ci.yml
+      - .github/actions/pinned-ripgrep/**
+      - deploy/slot/**
+      - rust-toolchain.toml
+      - agent-runtime/rust-toolchain.toml
+      - services/browser/Dockerfile
+      - services/browser/package.json
+      - services/browser/package-lock.json
+      - storage/postgres/compose.yaml
+      - storage/postgres/initdb/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: containers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Containers (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux/amd64, os: ubuntu-24.04 }
+          - { platform: linux/arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the slot image
+        run: |
+          docker build --platform "$PLATFORM" -f deploy/slot/Dockerfile \
+            --build-arg LINA_SOURCE="deploy/slot/Dockerfile@$GITHUB_SHA" -t lina-slot-build .
+      - name: Build the browser host image
+        run: docker build --platform "$PLATFORM" -t lina-browser-host services/browser
+      - name: Start the store
+        env:
+          DOCKER_DEFAULT_PLATFORM: ${{ matrix.platform }}
+          LINA_STORE_PASSWORD: synthetic-owner
+          LINA_APP_PASSWORD: synthetic-app
+        run: |
+          docker compose -f storage/postgres/compose.yaml up --detach --wait
+          docker compose -f storage/postgres/compose.yaml down --volumes
+      - name: Build and start the core and the node in the slot image
+        run: |
+          docker run --rm --init --platform "$PLATFORM" --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" lina-slot-build \
+            sh -c 'cargo build --locked --bin lina-core --bin lina-node && target/debug/lina-core --version && target/debug/lina-node --version'

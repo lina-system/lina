@@ -975,6 +975,16 @@ export interface components {
             tokens: components["schemas"]["UsageTokens"];
             version: number;
         };
+        /** @description A capability pinned to a local model that does not answer now. Its requests fail or do without it, never with another model, and the entry goes when the model answers again. */
+        DegradedCapability: {
+            /** @enum {string} */
+            capability: "embedding";
+            model: string;
+            /** @enum {string} */
+            reason: "unreachable" | "unknown_model" | "other_model" | "wrong_width";
+            /** @description When its first failed request ended, Unix seconds. */
+            since: number;
+        };
         Device: {
             auto?: boolean;
             cap?: number;
@@ -1682,6 +1692,7 @@ export interface components {
             at: number;
             checks: components["schemas"]["StatusCheck"][];
             core_version: string;
+            degraded: components["schemas"]["DegradedCapability"][];
             engines: {
                 running: number;
                 waiting: number;

@@ -92,6 +92,8 @@ struct Shared {
     embedder: Arc<Mutex<Option<Embedder>>>,
     /// The `usage` object every vector reply carries; none when unset.
     embedding_usage: Arc<Mutex<Option<Value>>>,
+    /// The model every vector reply names; none when unset.
+    embedding_model: Arc<Mutex<Option<String>>>,
     embedding_requests: Arc<Mutex<Vec<Request>>>,
     background: Option<fn(&Request) -> Option<Reply>>,
     requests: Arc<Mutex<Vec<Request>>>,
@@ -211,6 +213,9 @@ impl Magpie {
     pub fn embedding_usage(&self, usage: Value) {
         *self.shared.embedding_usage.lock().unwrap() = Some(usage);
     }
+    pub fn embedding_model(&self, model: &str) {
+        *self.shared.embedding_model.lock().unwrap() = Some(model.to_owned());
+    }
     /// Every `/embeddings` request, answered or failed, in the order it came.
     pub fn embedding_requests(&self) -> Vec<Request> {
         self.shared.embedding_requests.lock().unwrap().clone()
@@ -238,7 +243,8 @@ fn handle_conn(
     if req.path.ends_with("/embeddings") {
         state.embedding_requests.lock().unwrap().push(req.clone());
         let usage = state.embedding_usage.lock().unwrap().clone();
-        let _ = write_reply(socket, embedded(&state.embedder, usage, &req));
+        let model = state.embedding_model.lock().unwrap().clone();
+        let _ = write_reply(socket, embedded(&state.embedder, usage, model, &req));
         return;
     }
     if let Some(reply) = models_reply(&req.path, &state.catalog, later) {
@@ -306,21 +312,27 @@ fn models_reply(
     (!ok).then(|| err_reply(404, "models unread"))
 }
 
-fn embedded(embedder: &Mutex<Option<Embedder>>, usage: Option<Value>, request: &Request) -> Reply {
+fn embedded(
+    embedder: &Mutex<Option<Embedder>>,
+    usage: Option<Value>,
+    model: Option<String>,
+    request: &Request,
+) -> Reply {
     let concurrent = {
         let guard = embedder.lock().unwrap();
         match guard.as_ref() {
             None => return err_reply(404, "no embeddings"),
-            Some(Embedder::Serial(f)) => return answer_embed(f.as_ref(), usage, request),
+            Some(Embedder::Serial(f)) => return answer_embed(f.as_ref(), usage, model, request),
             Some(Embedder::Concurrent(f)) => Arc::clone(f),
         }
     };
-    answer_embed(concurrent.as_ref(), usage, request)
+    answer_embed(concurrent.as_ref(), usage, model, request)
 }
 
 fn answer_embed(
     embedder: &(impl Fn(&Value, &str) -> Embed + ?Sized),
     usage: Option<Value>,
+    model: Option<String>,
     request: &Request,
 ) -> Reply {
     let mut data = Vec::new();
@@ -343,6 +355,9 @@ fn answer_embed(
     let mut body = json!({"data": data});
     if let Some(usage) = usage {
         body["usage"] = usage;
+    }
+    if let Some(model) = model {
+        body["model"] = model.into();
     }
     Reply::Status(200, body.to_string())
 }

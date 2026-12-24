@@ -87,7 +87,6 @@ pub async fn serving(owner: &Client, configured: Magpie) -> Result<Magpie, tokio
     initialize(owner, target).await?;
     let Some(mut serving) = owner.query_opt(ACTIVE, &[]).await?.map(|row| index(&row)) else {
         // A new store and no model named: nothing is embedded, and search finds rows by their words.
-        configured.embedding().stop();
         eprintln!(
             "lina-core: LINA_EMBEDDING_MODEL is not set; embedding is off and search uses words alone. Set it to the model the gateway answers at 2,048 dimensions"
         );
@@ -252,6 +251,7 @@ pub async fn run(owner: &mut Client, store: &Store, embedding: &Embedding) -> Re
             .map_err(|error| match error {
                 ModelError::TooLong { .. } => Error::Gateway("input too long"),
                 ModelError::Width { answered, asked } => Error::Width { answered, asked },
+                ModelError::OtherModel { .. } => Error::Gateway("another model answered"),
                 error => Error::Gateway(error.into_failure().cause.name()),
             })?;
         store

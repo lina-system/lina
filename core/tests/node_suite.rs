@@ -28,6 +28,8 @@ mod built_in_store;
 mod button;
 #[path = "node_suite/container_slot.rs"]
 mod container_slot;
+#[path = "node_suite/degraded.rs"]
+mod degraded;
 #[path = "node_suite/end_saving.rs"]
 mod end_saving;
 #[cfg(target_os = "linux")]

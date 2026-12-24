@@ -18,6 +18,10 @@ use crate::store::{AgentId, Store};
 const DEFAULT_LIMIT: i32 = 10;
 const MAX_LIMIT: i32 = 50;
 
+/// Ends the reason a search has no vector leg while the embedding index is out.
+const DEGRADED: &str =
+    ". Embedding is degraded: these results match words alone, not meaning, until it answers again";
+
 const TERM_MATCH: &str = "EXISTS (SELECT FROM unnest($1::text[]) AS word
                   WHERE memory.term(word) <> '' AND strpos(memory.fold(hit.text), memory.term(word)) > 0)";
 
@@ -374,7 +378,14 @@ async fn retrieve_rows(
             .await
         {
             Ok(vectors) => (Some(model::vector_text(&vectors[0])), None),
-            Err(error) => (None, Some(error.into_message())),
+            Err(error) => {
+                let degraded = embedding.is_out();
+                let mut why = error.into_message();
+                if degraded {
+                    why.push_str(DEGRADED);
+                }
+                (None, Some(why))
+            }
         };
         let model = vector.is_some().then(|| embedding.model());
         let found = store

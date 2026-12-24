@@ -8,4 +8,5 @@
 | Upgrade an existing server | [Upgrade](install.md#upgrade). For `v0.0.1-alpha.1`, also read the [one-time domain name changes](upgrade-domain-names.md). |
 | Check the data before or after an upgrade | [Storage backup](../core/storage.md#lina-core-storage-backup), [consistency check](../core/storage.md#lina-core-storage-check), and [database integrity](../store.md#backups-and-integrity-checks) |
 | Switch databases or roll back | [Database cutover](../core/engine.md#cut-over-a-database) and [rollback](../core/engine.md#the-way-back) |
+| See what a server without its local models cannot do | [Degraded mode](../core/machines.md#a-standby-without-the-local-models) |
 | Connect a work machine | [Machine roles](../core/machines.md#roles), [node setup](../core/nodes.md#joining-and-polling), and [node checks](../core/nodes.md#proving-a-node) |

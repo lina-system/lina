@@ -10,9 +10,11 @@ use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderValue, 
 use reqwest::{Body, Client, Response, Url};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use super::outage::{Degraded, Outages};
 use super::{
     CacheRow, Completion, Embed, EmbedFor, Index, MAX_TEXT, ModelError, Purpose, Request, RunKey,
     Width, stream,
@@ -121,7 +123,7 @@ pub struct Magpie {
     key: String,
     authorization: HeaderValue,
     index: Index,
-    embed_stopped: Arc<Mutex<HashSet<Index>>>,
+    outages: Outages,
     /// Models that refused image parts in this process; later requests carry only text summaries.
     refused: Arc<Mutex<HashSet<String>>>,
     store: Option<Store>,
@@ -313,7 +315,7 @@ impl Magpie {
                 model: String::new(),
                 width: Width::Current,
             },
-            embed_stopped: Arc::default(),
+            outages: Outages::default(),
             refused: Arc::default(),
             store: None,
             require_recording: false,
@@ -453,66 +455,103 @@ impl Magpie {
             key: self.key.clone(),
             authorization: self.authorization.clone(),
             index: self.index.clone(),
-            stopped: Arc::clone(&self.embed_stopped),
+            outages: self.outages.clone(),
             store: self.store.clone(),
         }
     }
 
-    /// Probes the embedding model at startup; stops the refiner only on unknown model or a wrong width. The request
-    /// leaves its row in `store`, a failed one or one with no answer in time too.
+    /// Probes the embedding model at startup and says what is wrong with it. The core starts either way.
     pub async fn probe_embedding(&self, store: &Store) {
         if self.index.model.is_empty() {
             return;
         }
-        let embedding = self.embedding();
+        let model = &self.index.model;
+        match self.probe(store, &self.index).await {
+            Ok(()) => {}
+            Err(ModelError::Width { answered, asked }) => eprintln!(
+                "lina-core: the embedding model {model} answered a vector of {answered} values, not the {asked} asked for; embedding is off. Set LINA_EMBEDDING_MODEL to a model that answers {asked}. The name and the width key every stored vector"
+            ),
+            Err(ModelError::OtherModel { message }) => {
+                eprintln!("lina-core: {message}; embedding is off until {model} answers");
+            }
+            Err(error) if crate::memory::refine::embed::unknown_model(&error) => {
+                crate::memory::refine::embed::report_unknown(model, error);
+            }
+            Err(error) => eprintln!(
+                "lina-core: the embedding model {model} was not checked at start: {}",
+                error.into_message()
+            ),
+        }
+    }
+
+    /// Asks `index` for one vector. The request leaves its row in `store`, a failed one or one with no answer in time
+    /// too.
+    async fn probe(&self, store: &Store, index: &Index) -> Result<(), ModelError> {
+        let embedding = self.embedding().for_index(index.clone());
         let texts = [PROBE_TEXT.to_owned()];
         let (started, began) = (SystemTime::now(), Instant::now());
-        let answer =
-            tokio::time::timeout(READ_TIMEOUT, embedding.fetch(&texts, Input::Document)).await;
-        let (usage, failed) = match &answer {
-            Ok((answered, usage)) => (usage.clone(), answered.is_err()),
-            Err(_) => (None, true),
-        };
+        let (vectors, usage) =
+            tokio::time::timeout(READ_TIMEOUT, embedding.fetch(&texts, Input::Document))
+                .await
+                .unwrap_or_else(|_| {
+                    let late = format!("no answer within {} s", READ_TIMEOUT.as_secs());
+                    (Err(final_err(Cause::Unreachable, late)), None)
+                });
+        self.outages.note(index, &vectors);
         let course = Course {
             started,
             duration: began.elapsed(),
             first_token: None,
             usage,
-            failed,
+            failed: vectors.is_err(),
             texts: Some(1),
         };
         write(
             store,
-            &Row::of(Purpose::Probe, &self.index.model),
+            &Row::of(Purpose::Probe, &index.model),
             &course,
             false,
         )
         .await;
-        match answer.map(|(answered, _)| answered) {
-            Ok(Ok(vectors)) => {
-                let width = self.index.width;
-                if let Some(answered) = vectors.iter().map(Vec::len).find(|n| !width.takes(*n)) {
-                    embedding.stop();
-                    eprintln!(
-                        "lina-core: the embedding model {} answered a vector of {answered} values, not the {asked} asked for; embedding is off. Set LINA_EMBEDDING_MODEL to a model that answers {asked}. The name and the width key every stored vector",
-                        self.index.model,
-                        asked = width.values()
-                    );
+        vectors.map(drop)
+    }
+
+    /// Ends an embedding outage without a restart, for as long as the core runs. While there is one, it probes the
+    /// served index each time `recheck` resolves. When the index answers, whoever asked it, `refine` is notified, so
+    /// the rows left without a vector get theirs. A healthy index is never probed.
+    pub async fn restore_embedding<F>(
+        &self,
+        store: &Store,
+        refine: &Notify,
+        recheck: impl Fn() -> F + Send + Sync,
+    ) where
+        F: Future<Output = ()> + Send,
+    {
+        loop {
+            self.outages.until(true).await;
+            loop {
+                tokio::select! {
+                    biased;
+                    () = self.outages.until(false) => break,
+                    () = recheck() => {}
+                }
+                // `lina-core reembed` can have changed the served index since.
+                match store
+                    .shared(async |tx| crate::memory::reembed::active(tx, &self.index).await)
+                    .await
+                {
+                    Ok(served) => {
+                        self.outages.serving(&served);
+                        if !self.outages.degraded().is_empty() {
+                            // A probe that fails leaves the outage as it is, already reported.
+                            let _ = self.probe(store, &served).await;
+                        }
+                    }
+                    Err(error) => crate::store::report(&error),
                 }
             }
-            Ok(Err(error)) if crate::memory::refine::embed::unknown_model(&error) => {
-                crate::memory::refine::embed::report_unknown(&embedding, error)
-            }
-            Ok(Err(error)) => eprintln!(
-                "lina-core: the embedding model {} was not checked at start: {}",
-                self.index.model,
-                error.into_message()
-            ),
-            Err(_) => eprintln!(
-                "lina-core: the embedding model {} was not checked at start: no answer within {} s",
-                self.index.model,
-                READ_TIMEOUT.as_secs()
-            ),
+            eprintln!("lina-core: embedding answers again; indexing and vector search resume");
+            refine.notify_one();
         }
     }
 
@@ -849,7 +888,7 @@ pub struct Embedding {
     key: String,
     authorization: HeaderValue,
     index: Index,
-    stopped: Arc<Mutex<HashSet<Index>>>,
+    outages: Outages,
     /// Where each request's row goes; none for a client that records nothing.
     store: Option<Store>,
 }
@@ -866,16 +905,19 @@ impl Embedding {
         }
     }
 
-    fn stopped_indexes(&self) -> MutexGuard<'_, HashSet<Index>> {
-        self.stopped.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
+    /// Whether stored text is not sent to `index`: no model is named, or the gateway does not answer with its vectors.
     pub(crate) fn is_stopped(&self, index: &Index) -> bool {
-        self.stopped_indexes().contains(index)
+        index.model.is_empty() || self.outages.stops(index)
     }
 
-    pub(crate) fn stop(&self) {
-        self.stopped_indexes().insert(self.index.clone());
+    /// Whether this index had no usable answer when last asked.
+    pub(crate) fn is_out(&self) -> bool {
+        self.outages.holds(&self.index)
+    }
+
+    /// The local capabilities that cannot be used now.
+    pub fn degraded(&self) -> Vec<Degraded> {
+        self.outages.degraded()
     }
 
     /// One vector per text. The previous index sends each text's first [`MAX_TEXT`] characters in one request, as the
@@ -959,13 +1001,8 @@ impl Embedding {
             EmbedFor::Index { .. } => Input::Document,
             EmbedFor::Search { .. } => Input::Query,
         };
-        let (answered, usage) = self.fetch(texts, input).await;
-        let vectors = answered.and_then(|vectors| {
-            vectors
-                .into_iter()
-                .map(|v| matryoshka(v, self.index.width))
-                .collect()
-        });
+        let (vectors, usage) = self.fetch(texts, input).await;
+        self.outages.note(&self.index, &vectors);
         if let Some(store) = &self.store {
             let course = Course {
                 started,
@@ -986,7 +1023,7 @@ impl Embedding {
         vectors
     }
 
-    /// The vectors, or why there are none, and the `usage` object the reply carried.
+    /// The vectors at the index's width, or why there are none, and the `usage` object the reply carried.
     async fn fetch(
         &self,
         texts: &[String],
@@ -994,6 +1031,12 @@ impl Embedding {
     ) -> (Result<Vec<Vec<f32>>, ModelError>, Option<Value>) {
         let mut usage = None;
         let vectors = self.ask(texts, kind, &mut usage).await;
+        let vectors = vectors.and_then(|vectors| {
+            vectors
+                .into_iter()
+                .map(|v| matryoshka(v, self.index.width))
+                .collect()
+        });
         (vectors, usage)
     }
 
@@ -1040,6 +1083,15 @@ impl Embedding {
             .await
             .map_err(|error| fail(transport(&error, &self.key)))?;
         *usage = answer.usage.filter(Value::is_object);
+        if let Some(answered) = answer.model.filter(|m| !same_model(&self.index.model, m)) {
+            let context = format!(
+                "magpie answered with another embedding model than {}",
+                self.index.model
+            );
+            return Err(ModelError::OtherModel {
+                message: failure(&context, &answered, &self.key),
+            });
+        }
         answer.data.sort_by_key(|vector| vector.index);
         if answer.data.len() != texts.len() {
             return Err(fail(format!(
@@ -1059,6 +1111,7 @@ impl Embedding {
 #[derive(Deserialize)]
 struct Embedded {
     data: Vec<Vector>,
+    model: Option<String>,
     usage: Option<Value>,
 }
 
@@ -1091,6 +1144,16 @@ impl Embed for Embedding {
     fn model(&self) -> &str {
         &self.index.model
     }
+}
+
+/// Whether the model a reply names is the one asked for. A gateway leaves its routing prefix out of the reply
+/// (docs/research/2190-model-selection-by-role.md), so either name may end the other after a `/`.
+fn same_model(asked: &str, answered: &str) -> bool {
+    let ends = |long: &str, short: &str| {
+        long.strip_suffix(short)
+            .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('/'))
+    };
+    answered.is_empty() || ends(asked, answered) || ends(answered, asked)
 }
 
 /// What a text of a request is to the model: stored text, or a search for it.
