@@ -46,6 +46,7 @@ pub(super) async fn test_core(home: PathBuf, model: &str, app: &str, owner: &str
         stall: lina_core::goals::STALL,
         store: Store::connect(app, 8).await.unwrap(),
         preview_life: Duration::from_secs(1800),
+        public_url: None,
         screen_summaries: None,
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),

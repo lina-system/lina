@@ -1,6 +1,7 @@
 //! Owner-browser OAuth callback relay for remote sign-in (docs/core/mcp.md, lina#676).
-//! The owner opens the `https:` authorize URL in their own browser; the client captures the
-//! loopback or deep-link callback (or manual URL paste) and forwards ONLY the query string to core.
+//! The owner opens the `https:` authorize URL in their own browser. The provider sends that browser back to the
+//! core's own callback page, or the client captures the loopback or deep-link callback (or manual URL paste).
+//! Either way ONLY the query string reaches the relay.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -22,10 +23,13 @@ use super::store::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
 
 const DEFAULT_FLOW_TTL_SECS: u64 = 600;
 const DEEP_LINK_CALLBACK: &str = "lina://oauth/callback";
+/// The core's own callback page, below its public origin.
+pub const SERVER_CALLBACK: &str = "/oauth/callback";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RedirectMode {
+    Server,
     LoopbackIp,
     LoopbackLocalhost,
     DeepLink,
@@ -187,12 +191,22 @@ pub struct OAuthRelay {
     proxy: Arc<McpOAuthProxy>,
     flows: Mutex<HashMap<Uuid, StoredFlow>>,
     resolver: Arc<dyn DnsResolver>,
+    public_origin: Option<String>,
     last_diagnostic: Mutex<Option<String>>,
 }
 
 impl OAuthRelay {
-    pub fn new(store: Arc<GrantStore>, proxy: Arc<McpOAuthProxy>) -> Self {
-        Self::with_resolver(store, proxy, Arc::new(SystemDnsResolver))
+    /// `public_origin` is the `https` origin owner browsers open this core at; unset, no flow is offered the callback
+    /// page as its address.
+    pub fn new(
+        store: Arc<GrantStore>,
+        proxy: Arc<McpOAuthProxy>,
+        public_origin: Option<String>,
+    ) -> Self {
+        Self {
+            public_origin,
+            ..Self::with_resolver(store, proxy, Arc::new(SystemDnsResolver))
+        }
     }
 
     pub fn with_resolver(
@@ -205,6 +219,7 @@ impl OAuthRelay {
             proxy,
             flows: Mutex::new(HashMap::new()),
             resolver,
+            public_origin: None,
             last_diagnostic: Mutex::new(None),
         }
     }
@@ -313,27 +328,67 @@ impl OAuthRelay {
         }
         let state = random_state();
         let port = 43123;
-        let redirect_candidates = vec![
-            format!("http://127.0.0.1:{port}/callback"),
-            format!("http://localhost:{port}/callback"),
-            DEEP_LINK_CALLBACK.to_owned(),
-        ];
-        let redirect_mode = req.redirect_mode.unwrap_or(RedirectMode::LoopbackIp);
+        let server = self
+            .public_origin
+            .as_ref()
+            .map(|origin| format!("{origin}{SERVER_CALLBACK}"));
+        let loopback_ip = format!("http://127.0.0.1:{port}/callback");
+        let loopback_localhost = format!("http://localhost:{port}/callback");
+        let redirect_candidates = server
+            .iter()
+            .chain([&loopback_ip, &loopback_localhost])
+            .cloned()
+            .chain([DEEP_LINK_CALLBACK.to_owned()])
+            .collect();
+        let registers = provider["client_id"].as_str().is_none();
+        // A client registered by hand knows only the addresses its owner gave the provider.
+        let redirect_mode = req
+            .redirect_mode
+            .unwrap_or(if server.is_some() && registers {
+                RedirectMode::Server
+            } else {
+                RedirectMode::LoopbackIp
+            });
         let redirect_uri = match redirect_mode {
-            RedirectMode::LoopbackIp => redirect_candidates[0].clone(),
-            RedirectMode::LoopbackLocalhost => redirect_candidates[1].clone(),
-            RedirectMode::DeepLink => redirect_candidates[2].clone(),
-            RedirectMode::ManualPaste => redirect_candidates[0].clone(),
+            RedirectMode::Server => server.ok_or_else(|| {
+                RelayError::bad_request("no_public_url", "This core has no public address.")
+            })?,
+            RedirectMode::LoopbackIp | RedirectMode::ManualPaste => loopback_ip,
+            RedirectMode::LoopbackLocalhost => loopback_localhost,
+            RedirectMode::DeepLink => DEEP_LINK_CALLBACK.to_owned(),
         };
 
-        if provider["client_id"].as_str().is_none() {
+        if registers {
             let endpoint = provider["registration_endpoint"]
                 .as_str()
                 .ok_or_else(invalid)?;
             let validated = check_oauth_endpoint(&upstream_url, endpoint, self.resolver.as_ref())
                 .await
                 .map_err(|_| invalid())?;
-            let registration=pinned_client(&validated).map_err(|_|invalid())?.post(validated.url).json(&serde_json::json!({"redirect_uris":[redirect_uri],"token_endpoint_auth_method":"none"})).send().await.and_then(|r|r.error_for_status()).map_err(|_|invalid())?.json::<Value>().await.map_err(|_|invalid())?;
+            let reply = pinned_client(&validated)
+                .map_err(|_| invalid())?
+                .post(validated.url)
+                .json(&serde_json::json!({"redirect_uris":[redirect_uri],"token_endpoint_auth_method":"none"}))
+                .send()
+                .await
+                .map_err(|_| invalid())?;
+            // The provider answered and took no client for this address; another address may still work.
+            if reply.status().is_client_error() {
+                return Err(RelayError::bad_request(
+                    "registration_refused",
+                    if redirect_mode == RedirectMode::Server {
+                        "The provider refused this core's sign-in address. Sign in again to use another address."
+                    } else {
+                        "The provider refused this sign-in address. Check the OAuth server settings."
+                    },
+                ));
+            }
+            let registration = reply
+                .error_for_status()
+                .map_err(|_| invalid())?
+                .json::<Value>()
+                .await
+                .map_err(|_| invalid())?;
             provider["client_id"] = registration["client_id"].clone();
         }
         let client_id = provider["client_id"]
@@ -361,10 +416,10 @@ impl OAuthRelay {
         })?;
 
         let previous = self
-            .store
-            .get_by_key(&key)
-            .map_err(|_| invalid())?
-            .map_or(0, |r| r.generation);
+            .proxy
+            .generation(grant_id, &key)
+            .await
+            .map_err(|_| invalid())?;
         let ttl_secs = DEFAULT_FLOW_TTL_SECS;
         let deadline = Instant::now() + Duration::from_secs(ttl_secs);
         let expires_at = now_epoch_secs().saturating_add(i64::try_from(ttl_secs).unwrap_or(600));
@@ -474,6 +529,29 @@ impl OAuthRelay {
         })
     }
 
+    /// Completes the flow whose state the provider sent back with the owner's browser. [`Self::complete`] makes every
+    /// other check.
+    pub async fn complete_by_state(
+        &self,
+        owner_identity: &str,
+        query: &str,
+    ) -> Result<CompleteFlowResponse, RelayError> {
+        let state = url::form_urlencoded::parse(query.as_bytes())
+            .find_map(|(name, value)| (name == "state").then_some(value))
+            .unwrap_or_default();
+        let flow_id = self
+            .flows
+            .lock()
+            .expect("flows lock")
+            .values()
+            .find(|flow| bool::from(state.as_bytes().ct_eq(flow.state.as_bytes())))
+            .map(|flow| flow.flow_id)
+            .ok_or_else(|| RelayError::not_found("unknown_flow", "OAuth flow not found"))?;
+        let query = query.to_owned();
+        self.complete(owner_identity, flow_id, CompleteFlowRequest { query })
+            .await
+    }
+
     /// Completes a pending flow using ONLY the callback query params forwarded by the owner client.
     pub async fn complete(
         &self,
@@ -483,7 +561,9 @@ impl OAuthRelay {
     ) -> Result<CompleteFlowResponse, RelayError> {
         let raw_query = req.query.trim();
         let query_str = raw_query.strip_prefix('?').unwrap_or(raw_query);
-        if query_str.contains("://") || query_str.starts_with('/') {
+        // Only the first name: a provider may send a URL as a value, such as `iss`, without encoding it.
+        let first = query_str.split('=').next().unwrap_or_default();
+        if first.contains("://") || first.starts_with('/') {
             return Err(RelayError::bad_request(
                 "invalid_callback_query",
                 "complete accepts only query parameters, never a URL, host, or path",
@@ -593,19 +673,17 @@ impl OAuthRelay {
         }
         masker.register_opt(exchange.client_secret.as_deref());
         masker.register_opt(exchange.code_verifier.as_deref());
-        match self.store.get_by_key(&exchange.key) {
-            Ok(Some(existing))
-                if existing.grant_id == exchange.grant_id
-                    && existing.generation == exchange.previous =>
-            {
-                masker.register(&existing.tokens.access_token);
-                masker.register_opt(existing.tokens.refresh_token.as_deref());
-            }
-            Ok(None) if exchange.previous == 0 => {}
-            _ => {
-                self.mark_failed(flow_id, "Account changed.");
-                return Err(RelayError::conflict("account_conflict", "Account changed."));
-            }
+        let Ok((_turn, existing, replaced)) = self
+            .proxy
+            .begin_sign_in(exchange.grant_id, &exchange.key, exchange.previous)
+            .await
+        else {
+            self.mark_failed(flow_id, "Account changed.");
+            return Err(RelayError::conflict("account_conflict", "Account changed."));
+        };
+        if let Some(existing) = &existing {
+            masker.register(&existing.tokens.access_token);
+            masker.register_opt(existing.tokens.refresh_token.as_deref());
         }
         let validated = check_oauth_endpoint(
             &exchange.upstream_url,
@@ -699,7 +777,7 @@ impl OAuthRelay {
         masker.register(&access_token);
         masker.register_opt(refresh_token.as_deref());
 
-        let next_gen = exchange.previous + 1;
+        let next_gen = replaced + 1;
         let record = GrantRecord {
             grant_id: exchange.grant_id,
             key: exchange.key,
@@ -716,7 +794,7 @@ impl OAuthRelay {
             active: true,
         };
 
-        if let Err(err) = self.proxy.publish(record, exchange.previous).await {
+        if let Err(err) = self.proxy.publish(record, replaced).await {
             let msg =
                 self.record_diagnostic(&masker, &format!("failed to commit OAuth grant: {err}"));
             self.mark_failed(flow_id, &msg);
