@@ -54,7 +54,7 @@ test("the message field keeps the focus and its words when the history comes bef
   expect((view.getByRole("button", { name: W.send }) as HTMLButtonElement).disabled).toBe(false);
 });
 
-test.each([["at its end follows it", 1373, true], ["that only just overflows follows it", 505, true], ["read further up stays there", 1373, false]] as const)("a chat %s when the waiting line comes in after the history", async (_name, height, end) => {
+test.each([["at its end follows it", 1373, true, false], ["whose window the browser lowers first follows it", 1373, true, true], ["that only just overflows follows it", 505, true, true], ["read further up stays there", 1373, false, false]] as const)("a chat %s when the waiting line comes in after the history", async (_name, height, end, lowers) => {
   const resized = new Set<() => void>();
   vi.stubGlobal("ResizeObserver", class {
     constructor(private readonly resize: () => void) {}
@@ -69,10 +69,10 @@ test.each([["at its end follows it", 1373, true], ["that only just overflows fol
   await waitFor(() => expect(chat.getAllByTestId("talk-mine").length).toBeGreaterThan(0));
   expect(chat.queryByTestId("talk-waiting")).toBeNull();
   const pane = view.getByTestId("agent-talk").querySelector<HTMLElement>(".agent-talk-turns")!;
-  // As a browser does it: the line takes the space above the thread first, which lowers the window by itself, and only then
-  // makes the window shorter. Nobody scrolled.
+  // The line shortens the thread and its window. A browser leaves the window at its old end, or lowers it in between: a
+  // forced order, not one seen in a browser. Nobody scrolled.
   let top = height - 490, lowered = false;
-  const drawn = () => { const line = chat.queryByTestId("talk-waiting") !== null; if (line && !lowered) { lowered = true; top = Math.min(top, Math.max(0, height - 22 - 490)); } return line; };
+  const drawn = () => { const line = chat.queryByTestId("talk-waiting") !== null; if (line && lowers && !lowered) { lowered = true; top = Math.min(top, Math.max(0, height - 22 - 490)); } return line; };
   pane.style.overflowY = "auto";
   Object.defineProperty(pane, "scrollHeight", { configurable: true, get: () => (drawn() ? height - 22 : height) });
   Object.defineProperty(pane, "clientHeight", { configurable: true, get: () => (drawn() ? 381 : 490) });
@@ -87,6 +87,25 @@ test.each([["at its end follows it", 1373, true], ["that only just overflows fol
   await act(async () => { fireEvent.scroll(pane); for (const resize of [...resized]) resize(); });
   expect(pane.scrollTop).toBe(end ? height - 22 - 381 : 300);
   expect(chat.queryAllByTestId("talk-jump")).toHaveLength(end ? 0 : 1);
+});
+
+test("scrolling up from the end in small steps leaves the end", async () => {
+  // Set before the chat is drawn, so that everything that listens to scrolling listens to the thread's own window.
+  const style = document.head.appendChild(document.createElement("style"));
+  style.textContent = ".agent-talk-turns { overflow-y: auto; }";
+  try {
+    const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ layout: true }) }), chat = view.getByTestId("agent-talk");
+    await within(chat).findByTestId("talk-dock");
+    const box = scrollBox(chat.querySelector<HTMLElement>(".agent-talk-turns")!, 1351, 381);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => { box.to(970); vi.advanceTimersByTime(20); });
+    for (let step = 1; step <= 10; step += 1) {
+      await act(async () => { box.to(box.top - 10); });
+      await act(async () => { vi.advanceTimersByTime(20); });
+      expect(box.top).toBe(970 - 10 * step);
+    }
+    expect(within(chat).queryByTestId("talk-jump")).toBeTruthy();
+  } finally { vi.useRealTimers(); style.remove(); }
 });
 
 test("the open chat of an agent that was removed says that it is gone", async () => {

@@ -366,10 +366,12 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     // A card that takes the typing bubble's place keeps its key and has no words: its ref is what changed (lina-app#474).
   }, [historyPending, lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine, mark, message]);
   // A redraw can change the sizes around the thread. The word of that comes with a later frame, on a busy machine seconds
-  // later, so a window that stood at its end is put there at once.
+  // later, so a window that stood at its end is put there at once. With the same sizes it is left alone: the owner may
+  // have begun to scroll up, in steps too small to count as leaving the end.
   useLayoutEffect(() => {
-    const scroller = list.current && scrollerOf(list.current);
-    if (!scroller || !seen.current.lines.length || !atEnd.current) return;
+    if (!list.current || !seen.current.lines.length || !atEnd.current) return;
+    const scroller = scrollerOf(list.current), was = sized.current;
+    if (was && was.height === scroller.scrollHeight && was.view === scroller.clientHeight) return;
     if (scroller.scrollTop < lastTop.current) moved(scroller);
     if (atEnd.current && !springing.current) pin(scroller);
   });
