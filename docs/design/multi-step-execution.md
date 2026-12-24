@@ -1,0 +1,57 @@
+# Multi-step goals
+
+> Architecture: [Core domains](../ARCHITECTURE.md#core)
+
+[Design notes](README.md) · [Goals](../core/goals.md#when-a-step-starts-and-what-a-retry-uses) · [Issue #675](https://github.com/lina-system/lina/issues/675)
+
+A goal is the multi-step run, a task is a step, and a run is one attempt at a step. There is no second workflow model. This note follows [Authority and recovery](../ARCHITECTURE.md#authority-and-recovery): PostgreSQL holds what is needed to go on, one core at a time holds the [exclusive core lock](../core/README.md#shared-core-platform), and a restart alone never repeats a send or a change.
+
+## Invariant
+
+1. **A run names its plan.** Each plan change that adds or drops a step saves the whole step graph as a new row of `goals.plan_versions`, in the same transaction. The application can add versions and cannot change them. A run records the version it was queued under. A plan change never edits a saved step: a changed step is a new task that names the old one in `replaces`. Dropping a step cancels its queued or running attempt.
+2. **One rule starts a step.** `goals.step_ready` decides whether a step starts, and `goals.step_blocks` says what in the plan holds it. The driver, the to-do hold rule and the goal's card ask them. Every path that queues a run asks `goals.step_blocks`, and `goals.run_blocks` is asked again before a queued run is given to a node.
+3. **A restart repeats nothing uncertain.** The driver works on one goal at a time under the event lock, at startup, on events and on a timer. It reads the ready steps from the store, so a new core goes on where a killed one stopped. An outward act whose outcome is unknown is not sent again. The steps after it wait until a receiver check or the person settles it, and after "do it again" until a later attempt has done it.
+4. **A retry uses the current plan.** It runs the newest task in the step's replacement chain. A removed step, or one whose kind changed after work had started, does not run. The goal's card names it with the reason, and the steps that do not depend on it go on.
+5. **A step keeps the input it was given.** When an earlier step finishes, `goals.step_inputs` records which run's files the waiting step takes. A retry that the goal session or the person asks for moves to the current one, and an automatic retry does not. `goals.run_inputs` keeps the files of each attempt with their SHA-256. The application can add these rows and cannot change them.
+6. **An output is checked, not believed.** A step can declare typed fields, which the core reads from `outputs.json`. A later step can start on a condition over one of them, evaluated in the store with no model call. A step that names an earlier result in `uses` must repeat the value, or the SHA-256 of the file, that its run was given. The order of the steps and the word of the worker are no proof.
+
+### Open owner choices
+
+The owner has not decided these three rules. The code holds a working default for each, in one place. The first two are worked out at each read and store nothing.
+
+| Question | Default in the code | Alternatives | Place |
+| --- | --- | --- | --- |
+| What does a step skipped by a false condition mean? | It counts as finished for the goal, and the steps that depend on it are skipped too. | The steps after it run anyway, or the goal stays open until someone drops it. | `goals.step_skipped`, replaced by one later migration |
+| What stops after a failed sign-in, a missing permission or a missing program? | Only the steps that need the lost access wait. After a failed sign-in that includes every step on the same tool. | The rule of lina#2000: a goal linked to an owner request stops as a whole, and any other goal holds nothing. | `core/src/goals/access.rs`, in a commit of its own |
+| What may a part handed to another agent do? | It only makes later steps wait. A step that uses its result needs a checking step between them, with a typed verdict. | Handed parts record typed outputs too. | `core/src/goals/steps.rs` |
+
+### Limits
+
+- The core knows a use only when the plan declares it. A repeated value or hash shows which version the step had, not that the result made from it is right.
+- A checking step sees the closing line of the other agent's goal, not its files. The core trusts the verdict its worker writes.
+- Runs from before the migration name version 1 when their step was still in the plan, and otherwise no version. Steps planned before `uses` existed run as before and are not compared.
+- `goal.waits[].why` carries the reason a step is held or skipped. No screen shows it yet (lina#1668).
+
+## Forcing failure
+
+[Issue #675](https://github.com/lina-system/lina/issues/675) asked for steps that neither stall in silence nor go on from a stale copy. Before it, the start rule compared only the task numbers in `after` with the finished tasks:
+
+- **Silent stall.** A step after a dropped task never started, even when another task had replaced that one. The goal's card did not list the waiting step or say why.
+- **Stale input.** When a correction replaced a finished step, the steps after it still started, on the files of the old one. No row said which files an attempt was given, or which plan it came from.
+- **Uncertain write.** The rule did not look at outward acts, so a step could start after one whose write nobody had confirmed.
+- **Unchecked use.** Nothing compared a result with the earlier one it was meant to use.
+
+## Proof
+
+The tests start their own PostgreSQL container. Set `LINA_AGENT_RUNTIME` to a [built `lina-agent-runtime`](../core/engine.md), and build the node first:
+
+```sh
+cargo build --locked --bin lina-node --features lina-node/test-tools --bin lina-telegram
+cargo test --locked -p lina-core --features engine --test goals_suite -- multi_step::
+cargo test --locked -p lina-core --features engine --test goal_suite -- multi_step::
+cargo test --locked -p lina-core --features engine --test node_suite -- a_write_whose_reply_was_lost
+cargo test --locked -p lina-core --features engine --test todo_suite -- a_removed_step_whose a_queued_run_whose
+cargo test --locked -p lina-core --features engine --test memory_suite -- the_multi_step_migration
+```
+
+`goal_suite` kills a real core between steps and checks that each ready step starts once. `node_suite` loses the reply to an accepted write and checks that the receiver records one write while the next step waits. `todo_suite` removes a step and withdraws its vault item. `memory_suite` upgrades a store that holds a queued run.
