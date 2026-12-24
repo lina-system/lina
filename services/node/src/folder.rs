@@ -1023,7 +1023,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
-    use crate::test_support::{TempDir, git as git_at, git_init, write};
+    use crate::test_support::{TempDir, git as git_at, git_init, handed, write};
 
     fn after_file(task: i32, name: &str) -> AfterFile {
         AfterFile { task, name: name.to_owned(), content: b"notes\n".to_vec() }
@@ -1348,6 +1348,61 @@ mod tests {
         assert!(checkout.clean_at_push(&folder.log).await.unwrap());
         change_in_the_second_of_the_index(&folder.work.join(changed), "a.md");
         assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "unsaved work in {changed:?} is taken for clean");
+    }
+
+    const MADE_UP: &str = "made-up-secret-value-0001";
+
+    /// One push of a task's checkout, which holds another commit too, under `refs/<beside>/` if given. Returns the commit
+    /// the push asked about, the one origin has then, and the one the checkout names as pushed.
+    async fn pushed_once(format: &str, secrets: &[Handed], beside: Option<&str>) -> [Option<String>; 3] {
+        let temp = TempDir::new("push-commit");
+        let origin = temp.path().join("origin");
+        fs::create_dir_all(&origin).unwrap();
+        git_at(&origin, &["init", "-q", "-b", "main", &format!("--object-format={format}")]);
+        git_at(&origin, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "repo": origin, "base": "main",
+        }))
+        .unwrap();
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let (work, branch) = (&folder.work, format!("lina/{}", given.task));
+        git_at(work, &["checkout", "-q", "--detach"]);
+        write(&work.join("other.md"), MADE_UP);
+        git_at(work, &["add", "other.md"]);
+        git_at(work, &["commit", "-qm", "other"]);
+        let other = git_at(work, &["rev-parse", "HEAD"]);
+        git_at(work, &["checkout", "-q", &branch]);
+        git_at(work, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        let commit = git_at(work, &["rev-parse", "HEAD"]);
+        if let Some(kind) = beside {
+            git_at(work, &["update-ref", &format!("refs/{kind}/{commit}"), &other]);
+        }
+        let mut asked = None;
+        let leak = checkout.push(&folder.log, secrets, async |commit: &str| { asked = Some(commit.to_owned()); true }).await;
+        assert!(leak.is_none(), "set-up: the pushed commit holds no secret");
+        assert_eq!(asked.as_ref(), Some(&commit), "set-up: the push asked about another commit");
+        let there = git_at(&origin, &["for-each-ref", "--format=%(objectname)", &format!("refs/heads/{branch}")]);
+        [asked, Some(there).filter(|id| !id.is_empty()), checkout.pushed()]
+    }
+
+    async fn origin_gets_the_commit_asked_about(secrets: &[Handed]) {
+        for format in ["sha1", "sha256"] {
+            for kind in ["heads", "tags", "remotes"] {
+                let [asked, origin, _] = pushed_once(format, secrets, Some(kind)).await;
+                assert_eq!(origin, asked, "origin does not have exactly the commit asked about: {format}, {kind}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_push_sends_exactly_the_commit_it_asked_about() {
+        origin_gets_the_commit_asked_about(&[]).await;
+    }
+
+    #[tokio::test]
+    async fn a_push_with_secrets_sends_exactly_the_commit_that_was_searched() {
+        origin_gets_the_commit_asked_about(&[handed("API", MADE_UP.as_bytes())]).await;
     }
 
     #[tokio::test]
