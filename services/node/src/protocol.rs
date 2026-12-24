@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -19,7 +18,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256 as Hasher};
 use tokio::fs::File;
-use tokio::io::AsyncReadExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 use uuid::Uuid;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -818,19 +817,19 @@ impl Core {
         &self,
         held: Held,
         name: &str,
-        path: &Path,
+        file: &File,
     ) -> Result<Large, LargeError> {
-        if tokio::fs::metadata(path).await?.len() <= POINTER_LIMIT {
+        if file.metadata().await?.len() <= POINTER_LIMIT {
             return Ok(Large::ByCore);
         }
-        let (sha256, size) = hash_file(path).await?;
+        let (sha256, size) = hash_file(from_start(file).await?).await?;
         let ask = json!({"sha256": sha256.to_string(), "size": size});
         let upload = match self.ask_large(held, name, &ask).await? {
             Asked::Recorded => return Ok(Large::Stored),
             Asked::Upload(upload) => upload,
         };
         let to = transfer_address(&self.api, &upload.url).map_err(CallError::from)?;
-        put_large(to, &upload.headers, path, size).await?;
+        put_large(to, &upload.headers, from_start(file).await?, size).await?;
         match self.ask_large(held, name, &ask).await? {
             Asked::Recorded => Ok(Large::Stored),
             Asked::Upload(_) => Err(CallError::Status(StatusCode::ACCEPTED).into()),
@@ -838,8 +837,14 @@ impl Core {
     }
 }
 
-async fn hash_file(path: &Path) -> io::Result<(Sha256, u64)> {
-    let mut file = File::open(path).await?;
+/// The same open file, read from its start. Its path is never opened again: a worker may have put a link there.
+pub async fn from_start(file: &File) -> io::Result<File> {
+    let mut file = file.try_clone().await?;
+    file.rewind().await?;
+    Ok(file)
+}
+
+async fn hash_file(mut file: File) -> io::Result<(Sha256, u64)> {
     let (mut hasher, mut chunk, mut size) = (Hasher::new(), vec![0; CHUNK], 0);
     loop {
         let read = file.read(&mut chunk).await?;
@@ -854,10 +859,9 @@ async fn hash_file(path: &Path) -> io::Result<(Sha256, u64)> {
 async fn put_large(
     to: Url,
     headers: &BTreeMap<String, String>,
-    path: &Path,
+    file: File,
     size: u64,
 ) -> Result<(), LargeError> {
-    let file = File::open(path).await?;
     let chunks = stream::try_unfold(file, |mut file| async move {
         let mut chunk = vec![0; CHUNK];
         let read = file.read(&mut chunk).await?;

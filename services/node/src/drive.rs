@@ -12,6 +12,7 @@ use std::fmt::Display;
 use std::fs::{self, File};
 use std::future;
 use std::io::{self, BufRead, BufReader, PipeReader, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
@@ -27,7 +28,7 @@ use lina_core::permissions::redact::Exact;
 use regex::{Captures, Regex};
 use rustix::process::{self, Pid, Signal};
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -37,7 +38,7 @@ use uuid::Uuid;
 use crate::answers::{self, Answers};
 use crate::build_cache::{BuildCacheConfig, PreparedBuildCache};
 use crate::fetch::FetchServer;
-use crate::folder::{Checkout, Folder, LOG, SetUp, note};
+use crate::folder::{Checkout, Folder, LOG, SetUp, note, written};
 use crate::mac_slot::{AccountSpec, MacAccountConfig, MacAccountSlot, append_git_safe_directories};
 use crate::measure::Samples;
 use crate::outbound::{self, AUDIT_LOG_FILE, OutboundGate};
@@ -45,6 +46,7 @@ use crate::owner::{Ledger, LedgerServer, Owner, RunTemp, node_id_for_folder, pre
 use crate::preview;
 use crate::protocol::{
     CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Release, Report,
+    from_start,
 };
 use crate::reclaim::{ResourcePhase, capture_process_identity};
 use crate::secrets::{self, Search};
@@ -55,8 +57,10 @@ use crate::{PAUSE, check};
 const GRACE: Duration = Duration::from_secs(5);
 const PIPE: usize = 64 * 1024;
 const RESULT_MAX: usize = 64 * 1024;
+/// Most bytes the node reads of a RESULT.md.
+const RESULT_READ: u64 = 8 << 20;
 const LOG_TAIL: u64 = 16 * 1024;
-const PUSH_LIMIT: Duration = Duration::from_secs(600);
+pub const PUSH_LIMIT: Duration = Duration::from_secs(600);
 const LIMIT_WAIT_SECS: i64 = 3600;
 
 #[derive(Clone, Copy)]
@@ -548,9 +552,18 @@ fn leak(handed: &Handed, file: &str) -> Leak {
 }
 
 fn run_result(folder: &Folder, secrets: &[Handed]) -> Result<Option<String>, Leak> {
-    let Ok(bytes) = fs::read(folder.work.join("RESULT.md")) else {
+    let Ok(Some(file)) = written(&folder.work, "RESULT.md") else {
+        if fs::symlink_metadata(folder.work.join("RESULT.md")).is_ok() {
+            note(&folder.log, "RESULT.md is no regular file; it was not read");
+        }
         return Ok(None);
     };
+    let mut bytes = Vec::new();
+    // The report carries less than this, so a secret past it cannot leave with the report.
+    if let Err(error) = file.take(RESULT_READ).read_to_end(&mut bytes) {
+        note(&folder.log, format_args!("RESULT.md was not read: {error}"));
+        return Ok(None);
+    }
     let mut result = String::from_utf8_lossy(&bytes).replace('\0', "");
     if let Some(handed) = Search::new(secrets).feed(result.as_bytes()) {
         return Err(leak(handed, "RESULT.md"));
@@ -592,11 +605,17 @@ where
     }
 }
 
-async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path) -> bool {
+async fn send(
+    core: &Core,
+    held: Held,
+    folder: &Folder,
+    name: &str,
+    file: &tokio::fs::File,
+) -> bool {
     let Some(large) = retry_note(
         &folder.log,
         name,
-        || core.upload_large(held, name, path),
+        || core.upload_large(held, name, file),
         // A 4xx that arrives is final. A store that refuses before it reads the whole body can break the connection first,
         // which loses its answer: that is reported as `Unreachable`, like a dropped transfer, and tried again.
         // A local read that fails during the send is also reported as `Unreachable`. The next try hashes the file first,
@@ -615,12 +634,12 @@ async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path)
     if matches!(large, Large::Stored) {
         return true;
     }
-    let Ok(bytes) = tokio::fs::read(path)
-        .await
-        .inspect_err(|e| note(&folder.log, format_args!("could not upload {name}: {e}")))
-    else {
+    let mut bytes = Vec::new();
+    let read = async { from_start(file).await?.read_to_end(&mut bytes).await };
+    if let Err(e) = read.await {
+        note(&folder.log, format_args!("could not upload {name}: {e}"));
         return false;
-    };
+    }
     retry_note(
         &folder.log,
         name,
@@ -640,44 +659,45 @@ async fn upload_artifacts(
     uploaded: &mut Vec<String>,
 ) -> Option<Leak> {
     let parsed = RunResult::parse(text)?;
-    let (work_c, res_c) = (
-        folder.work.canonicalize().ok(),
-        folder.work.join("RESULT.md").canonicalize().ok(),
-    );
+    let same = |file: &File| file.metadata().ok().map(|m| (m.dev(), m.ino()));
+    let result = written(&folder.work, "RESULT.md").ok().flatten();
+    let result = result.as_ref().and_then(same);
     for name in &parsed.artifacts {
-        let Some(path) = folder
-            .work
-            .join(name)
-            .canonicalize()
-            .ok()
-            .filter(|p| work_c.as_ref().is_some_and(|w| p.starts_with(w)) && p.is_file())
-        else {
+        let path = Path::new(name);
+        let path = path.strip_prefix(&folder.work).unwrap_or(path);
+        let Some(file) = written(&folder.work, path).ok().flatten() else {
             note(
                 &folder.log,
                 format_args!("{name} is not a file of work/; not uploaded"),
             );
             continue;
         };
-        if res_c.as_ref().is_some_and(|r| *r == path) {
+        if same(&file) == result {
             note(
                 &folder.log,
                 format_args!("{name} is the run's result, not an artifact; not uploaded"),
             );
             continue;
         }
+        let file = tokio::fs::File::from_std(file);
         if secrets.is_empty() {
-            if send(core, held, folder, name, &path).await {
+            if send(core, held, folder, name, &file).await {
                 uploaded.push(name.clone());
             }
             continue;
         }
         // Snapshot beside work/ and scan as copied so lingering processes cannot alter sent bytes.
         let copy = folder.root.join("upload");
-        let found = secrets::snapshot(&path, &copy, secrets).await;
-        if let Ok(None) = found
-            && send(core, held, folder, name, &copy).await
-        {
-            uploaded.push(name.clone());
+        let found = secrets::snapshot(file, &copy, secrets).await;
+        if let Ok(None) = found {
+            match tokio::fs::File::open(&copy).await {
+                Ok(copy) => {
+                    if send(core, held, folder, name, &copy).await {
+                        uploaded.push(name.clone());
+                    }
+                }
+                Err(e) => note(&folder.log, format_args!("could not upload {name}: {e}")),
+            }
         }
         let _ = fs::remove_file(&copy);
         match found {
@@ -1016,7 +1036,7 @@ async fn observed(
         Some(
             match given.pinned.as_ref().and_then(|pin| pin.checkout.as_ref()) {
                 Some(start) => start.clone(),
-                None => folder.revision().await?,
+                None => folder.revision()?,
             },
         )
     } else {
@@ -2504,7 +2524,7 @@ esac
         .unwrap();
         let first = Folder::open(root, task).unwrap();
         first.checkout(&given).await.unwrap();
-        let commit = first.revision().await.unwrap();
+        let commit = first.revision().unwrap();
         assert_eq!(commit, git(&["rev-parse", "HEAD"]));
         given.pinned = Some(lina_core::goals::contract::runtime::Runtime {
             node: lina_core::VERSION.into(),
@@ -2520,7 +2540,7 @@ esac
         let empty = TempDir::new("runtime652_empty");
         let resumed = Folder::open(empty.path(), task).unwrap();
         resumed.checkout(&given).await.unwrap();
-        assert_eq!(resumed.revision().await.unwrap(), commit);
+        assert_eq!(resumed.revision().unwrap(), commit);
         assert_eq!(
             fs::read_to_string(resumed.work.join("input")).unwrap(),
             "before"
@@ -2544,6 +2564,71 @@ esac
         fs::remove_file(root.join(&a)).unwrap();
         assert!(pin_image(&mut config(), Some(&a)).await.is_err());
         eprintln!("TAG652 moved=true old_bytes=true original_commit=true missing_refused=true");
+    }
+
+    #[test]
+    fn a_result_that_links_out_of_the_work_folder_is_not_read() {
+        let temp = TempDir::new("result-link");
+        let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        fs::create_dir_all(&folder.work).unwrap();
+        let outside = temp.path().join("session");
+        fs::write(&outside, "signed in").unwrap();
+        let result = folder.work.join("RESULT.md");
+        std::os::unix::fs::symlink(&outside, &result).unwrap();
+        assert_eq!(run_result(&folder, &[]).ok(), Some(None));
+        fs::remove_file(&result).unwrap();
+        fs::write(&result, "done").unwrap();
+        assert_eq!(run_result(&folder, &[]).ok(), Some(Some("done".to_owned())));
+    }
+
+    #[tokio::test]
+    async fn an_artifact_swapped_for_a_link_during_its_upload_is_sent_as_it_was() {
+        use axum::extract::DefaultBodyLimit;
+        use axum::http::StatusCode;
+        use axum::routing::{post, put};
+
+        const SIZE: usize = lina_core::large_files::POINTER_LIMIT as usize + 1;
+        let temp = TempDir::new("upload-swap");
+        let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        fs::create_dir_all(&folder.work).unwrap();
+        let (own, outside) = (folder.work.join("own.bin"), temp.path().join("outside"));
+        fs::write(&own, vec![b'w'; SIZE]).unwrap();
+        fs::write(&outside, vec![b'p'; SIZE]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (store, swapped) = (format!("{base}/store"), own.clone());
+        let (send, mut stored) = mpsc::unbounded_channel();
+        // The core answers the first question only after the worker has swapped the file, and the second with "stored".
+        let router = axum::Router::new()
+            .route(
+                "/api/lina/node/runs/{run}/large-artifacts/{name}",
+                post(async move || {
+                    if swapped.is_symlink() {
+                        return (StatusCode::NO_CONTENT, axum::Json(Value::Null));
+                    }
+                    fs::remove_file(&swapped).unwrap();
+                    std::os::unix::fs::symlink(&outside, &swapped).unwrap();
+                    (StatusCode::ACCEPTED, axum::Json(json!({"url": store, "headers": {}})))
+                }),
+            )
+            .route(
+                "/store",
+                put(async move |body: axum::body::Bytes| {
+                    send.send(body).unwrap();
+                }),
+            )
+            .layer(DefaultBodyLimit::disable());
+        let serving = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let core = Core::new(&base, "fixture".into()).unwrap();
+        let held = Held { run: Uuid::new_v4(), claim: Uuid::new_v4() };
+        let mut uploaded = Vec::new();
+        let text = "result: done\nstands: ok\nnext: none\nartifacts: own.bin\n";
+        let leak = upload_artifacts(&core, held, &folder, text, &[], &mut uploaded).await;
+        assert!(leak.is_none());
+        let body = stored.try_recv().unwrap();
+        assert!(body.iter().all(|b| *b == b'w'), "the file outside was sent");
+        assert_eq!((body.len(), uploaded), (SIZE, vec!["own.bin".to_owned()]));
+        serving.abort();
     }
 
     #[test]
