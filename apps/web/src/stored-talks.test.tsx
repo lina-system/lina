@@ -266,6 +266,7 @@ test.each(["signOut", "credentialRefused"] as const)("after another tab's %s, an
 test("after another tab's sign-out, lists asked for before it are not kept, and lists asked for after it are", async () => {
   const { scene } = await keptByOneVisit(), source = new HeldCore({ scene }), store = new Store(source, { stored: copyOf() }), gate = openGate();
   await store.refresh(); await store.caughtUp("s.1");
+  await source.answer("T2", { text: "다른 기기에서" });
   const read = source.read.bind(source);
   vi.spyOn(source, "read").mockImplementation((async (name: Parameters<typeof read>[0], id?: string) => { await gate.promise; return read(name, id); }) as typeof source.read);
   const lists = store.refresh();
@@ -274,6 +275,10 @@ test("after another tab's sign-out, lists asked for before it are not kept, and 
   gate.open();
   await lists;
   expect(localStorage.getItem(LISTS)).toBeNull();
+  await store.refresh();
+  expect(localStorage.getItem(LISTS)).not.toBeNull();
+  // The same lists are written again once another tab has emptied the storage.
+  new Store(new HeldCore({ scene }), { stored: copyOf() }).signOut();
   await store.refresh();
   expect(localStorage.getItem(LISTS)).not.toBeNull();
 });

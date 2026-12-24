@@ -44,7 +44,7 @@ export class Store {
   readonly restored: string | null;
   private readonly stored: StoredCopy | null;
   private cursor: string | null = null;
-  private keptAt: { readonly cursor: string; readonly version: number } | null = null;
+  private keptAt: { readonly cursor: string; readonly version: number; readonly mark: string | null } | null = null;
   private refused = false;
   /** The last read asked before the token was refused or given up: an answer to it or an older one proves nothing about the next token. */
   private refusedAt = 0;
@@ -85,7 +85,7 @@ export class Store {
 
   private keep(): void {
     if (!this.stored || this.refused || this.denied || this.cursor === null || this.listsMark !== this.stored.mark()) return;
-    if (this.keptAt?.cursor === this.cursor && this.keptAt.version === this.version) return;
+    if (this.keptAt?.cursor === this.cursor && this.keptAt.version === this.version && this.keptAt.mark === this.listsMark) return;
     for (const entry of this.entries.values()) if (entry.status === "failed" && entry.data !== undefined) return;
     for (const [name, id] of this.lists()) if (this.entries.get(this.key(name, id))?.data === undefined) return;
     const routes: Record<string, StoredRoute> = {};
@@ -96,7 +96,7 @@ export class Store {
       if (entry?.data !== undefined) routes[key] = { data: entry.data, receivedAt: entry.receivedAt };
     }
     this.stored.save({ cursor: this.cursor, owner: null, routes });
-    this.keptAt = { cursor: this.cursor, version: this.version };
+    this.keptAt = { cursor: this.cursor, version: this.version, mark: this.listsMark };
   }
 
   private forget(): void { this.stored?.clear(); this.keptAt = null; this.refused = true; this.refusedAt = this.asked; this.allTalksNews = ++this.talkNews; this.talksDue.clear(); this.talksKept.clear(); }
