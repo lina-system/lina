@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use super::{Desk, OWNER_ADDRESS, TOKEN, api_req, furl, new_task, ok_json, open_goal, queue};
 use crate::model_free::Hostile;
+use crate::push::until;
 use crate::{api_json, new_todo, open_todo};
 
 const PATH: &str = "private/sample-note.txt";
@@ -429,6 +430,67 @@ async fn a_worker_without_a_grant_or_a_revoked_goal_gets_no_source() {
         let words = links(&d, d.goal, Some(id)).await;
         assert_eq!(words[0].get("text").is_some(), worker == "beta");
     }
+}
+
+#[tokio::test]
+async fn a_message_with_a_source_is_announced_once_while_its_turn_runs() {
+    let mut d = Desk::open("goal_source_announced", &["inbox"], None).await;
+    d.s1("inbox", PATH, FIRST.as_bytes(), "Saved source");
+    let source = selection(&d).await;
+    grant(&d, "alpha", &source).await;
+    d.core.terminate();
+    let root = d.forge.parent().unwrap().to_owned();
+    let (script, gate) = (root.join("engine"), root.join("gate"));
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nexec '{}' '{r}/env' '{r}/pids' hello '{r}/record'\n",
+            env!("CARGO_BIN_EXE_engine-stand-in"),
+            r = root.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let line = json!({"type":"message", "id":"a1", "message":{"role":"assistant", "content":[{"type":"text", "text":"Done."}]}});
+    let frames = json!([{"type":"wait", "file":gate}, {"type":"line", "line":line.to_string()}]);
+    fs::write(root.join("record.next"), frames.to_string()).unwrap();
+    let mut args = vec![
+        "--forge".into(),
+        format!("file://{}/{{repo}}.git", d.forge.display()),
+        "--engine".into(),
+        script.display().to_string(),
+    ];
+    args.extend(super::owner_args(&root));
+    let refs: Vec<_> = args.iter().map(String::as_str).collect();
+    d.core = super::Core::launch(&d._db, &d.m, &[], &refs);
+
+    let cursor: i64 = q1! { &d.s, "SELECT coalesce(max(seq), 0) FROM public.events" };
+    let announced = async || {
+        let events = crate::events_after(&d.s, cursor).await;
+        events
+            .iter()
+            .filter(|(source, ..)| source == "talk")
+            .count()
+    };
+    let state = async || -> String {
+        sc! { &d.s, "alpha", |tx| Ok(tx.query_one("SELECT coalesce(max(state), '') FROM talk.turns", &[]).await?.get(0)) }
+    };
+    let id = Uuid::new_v4();
+    assert_eq!(send(&d, d.goal, id, &source).await, StatusCode::OK);
+    until("the turn never ran", async || state().await == "running").await;
+    until("the message was not announced", async || {
+        announced().await == 1
+    })
+    .await;
+    assert_eq!(state().await, "running");
+    assert_eq!(send(&d, d.goal, id, &source).await, StatusCode::OK);
+    fs::write(&gate, "").unwrap();
+    until("the turn never ended", async || state().await == "complete").await;
+    until("the turn's end was not announced", async || {
+        announced().await >= 2
+    })
+    .await;
+    assert_eq!(announced().await, 2);
 }
 
 #[tokio::test]
