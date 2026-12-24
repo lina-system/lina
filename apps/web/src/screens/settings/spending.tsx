@@ -35,7 +35,7 @@ export function SpendingGroup() {
     <form class="settings-form settings-spending-form" aria-label={S.spending.title} onSubmit={save}>
       {SPENDING_FIELDS.map((field) => {
         const inForce = spendingText(field, limits[field]), value = typed(field), wrong = checked && value === null, notes = `spending-${field}`;
-        const onInput = (text: string) => setDraft(({ [field]: _, ...others }) => (text === inForce ? others : { ...others, [field]: text }));
+        const onInput = (text: string) => setDraft(({ [field]: _, ...others }) => (text === inForce && !edits.saving ? others : { ...others, [field]: text }));
         return (
           <div key={field}>
             <label>{field === "margin_percent" ? `${S.spending[field]} (%)` : S.spending[field]}

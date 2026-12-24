@@ -6,10 +6,11 @@ import { Store } from "../../client/src/data/store";
 import { findPlaces, settingPlaces } from "../../client/src/model/settings-places";
 import { W } from "../../client/src/words";
 import { App } from "./app";
-import { currentSettings, settingsView, writeRevision } from "./data/synthetic-settings";
+import { currentSettings, revisionOf, settingsView, writeRevision } from "./data/synthetic-settings";
 import { SyntheticSource, type SettingsScript } from "./data/synthetic-source";
 import { reloadKeepingDrafts } from "./kept-drafts";
 import { openApp, openGate } from "./test/helpers";
+import { SettingsEdits } from "./ui/settings-edits";
 
 const DAY = "하루 지출 상한", MONTH = "월 지출 상한", MARGIN = "지출 초과 허용 (%)";
 const makeSrc = (settings: string | null = null) => new SyntheticSource({ now: Math.floor(Date.now() / 1000), settings: settings as SettingsScript | null });
@@ -252,4 +253,33 @@ test("a limit in force does not hold the reload to a new build, and typed text d
   expect(await reloadKeepingDrafts(view.store, null)).not.toBe("unsaved");
   enter(view, DAY, "200");
   expect(await reloadKeepingDrafts(view.store, null)).toBe("unsaved");
+});
+
+test("a limit typed back to the old value while a save runs stays typed over the limit just saved", async () => {
+  const view = await open(), gate = openGate(), patch = view.source.patchSettings.bind(view.source);
+  vi.spyOn(view.source, "patchSettings").mockImplementation(async (...args) => { await gate.promise; return patch(...args); });
+  enter(view, DAY, "2000");
+  await save(view);
+  await waitFor(() => expect(view.source.patchSettings).toHaveBeenCalledTimes(1));
+  enter(view, DAY, "120");
+  await act(async () => { gate.open(); });
+  await waitFor(() => expect(notes(view, DAY)).toBe("적용 중 2000"));
+  expect(field(view, DAY)!.value).toBe("120");
+  await waitFor(() => expect(saveButton(view).disabled).toBe(false));
+});
+
+test("limits that lose to another save leave the lost choice of another setting on offer", async () => {
+  const source = makeSrc(), store = new Store(source);
+  await store.refresh();
+  const edits = new SettingsEdits(store, { note() {} }, () => {});
+  const elsewhere = (runner: string) => source.patchSettings({ worker: { default_runner: runner } }, revisionOf(source.scene.settings).id);
+  await elsewhere("codex");
+  edits.change("bell", { notifications: { enabled: false } });
+  await edits["sending"];
+  expect(edits.held?.mine).toHaveLength(1);
+  await elsewhere("dsh");
+  edits.change("spending", { spending: limits(1, 1, 1) }, { form: true });
+  await edits["sending"];
+  expect(edits.error("spending")).toBe(W.settingsStale);
+  expect(edits.held?.mine).toHaveLength(1);
 });
