@@ -1026,9 +1026,16 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
         Verdict::Read => None,
         Verdict::Listed => Some(Outcome::Listed),
         Verdict::Act(kind) => {
-            act = dispatch::prepare(client, &mut req, &origin, &path, size, kind).await?;
-            if act.is_none() {
-                return dispatch::unsupported(client, from_page, state, &origin_text, size).await;
+            match dispatch::prepare(client, &mut req, &origin, &path, size, kind).await? {
+                dispatch::Prepared::Act(held) => act = Some(held),
+                dispatch::Prepared::Unsupported => {
+                    return dispatch::unsupported(client, from_page, state, &origin_text, size)
+                        .await;
+                }
+                dispatch::Prepared::Unclear(reason) => {
+                    return dispatch::refused(client, from_page, state, &origin_text, size, reason)
+                        .await;
+                }
             }
             None
         }
@@ -1807,6 +1814,16 @@ mod tests {
                 kind
             );
         }
+        // An attachment given by reference asks the person nothing: the approval could not cover the file.
+        let asked = core_asked.lock().unwrap().len();
+        let response = client
+            .post("https://rental.example/messages")
+            .body(r#"{"to":"sales","attachments":[{"name":"guide.pdf","url":"https://files.example/guide.pdf"}]}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(core_asked.lock().unwrap().len(), asked);
         let response = client
             .delete("https://rental.example/upload")
             .send()
