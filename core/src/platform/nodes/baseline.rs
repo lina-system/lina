@@ -71,7 +71,9 @@ pub enum Probe {
     PrivateNetwork {},
     NodePolling {},
     /// Every port open to other machines belongs to something the machine's list names. Ports that programs shipped with the
-    /// operating system open do not count.
+    /// operating system open do not count. On a user computer, ports of the person's own apps do not fail it either: the
+    /// report lists program and port without a verdict. An undeclared port that LINA or an add-on opened fails there too,
+    /// and a process whose program cannot be named is reported as unknown.
     InboundPortsDeclared {},
     /// The floor is the node's own (`--disk-floor`).
     FreeDiskAboveFloor {},
