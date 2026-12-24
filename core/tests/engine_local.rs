@@ -191,6 +191,54 @@ async fn wait_until<T>(msg: &str, mut probe: impl AsyncFnMut() -> Option<T>) -> 
     }
 }
 
+const EVENTS_LOCK: &str = "SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))";
+/// The sessions of this database that wait for `EVENTS_LOCK`.
+const EVENTS_WAITERS: &str =
+    "SELECT pid FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+    WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted
+        AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('public.events', 0)";
+
+/// A store with one connection, and the session it runs on.
+async fn one_session(db: &Database) -> (Store, i32) {
+    let store = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let pid = store
+        .shared(async |tx| Ok(tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0)))
+        .await
+        .unwrap();
+    (store, pid)
+}
+
+async fn waits_for_events(owner: &Client, pid: i32) {
+    wait_until("a side never waited for the events' lock", async || {
+        let waiting: Vec<i32> = col(owner, EVENTS_WAITERS, &[]).await;
+        waiting.contains(&pid).then_some(())
+    })
+    .await;
+}
+
+/// Lets both sides queue for the events' lock, `first` ahead of `second`, before either gets it. Each side names the
+/// session it runs on. Two orders of the same locks end one of the two as a deadlock.
+async fn meet<A: Send + 'static, B: Send + 'static>(
+    owner: &Client,
+    (first_pid, first): (i32, impl Future<Output = A> + Send + 'static),
+    (second_pid, second): (i32, impl Future<Output = B> + Send + 'static),
+) -> (A, B) {
+    owner
+        .batch_execute(&format!("BEGIN; {EVENTS_LOCK}"))
+        .await
+        .unwrap();
+    let first = tokio::spawn(first);
+    waits_for_events(owner, first_pid).await;
+    let second = tokio::spawn(second);
+    waits_for_events(owner, second_pid).await;
+    owner.batch_execute("COMMIT").await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        (first.await.unwrap(), second.await.unwrap())
+    })
+    .await
+    .expect("a side never ended")
+}
+
 fn calculation_args() -> Value {
     json!({"operation": "sum", "inputs": [
         {"value": "2", "unit": "USD", "period": "2024", "link": "message:current"},

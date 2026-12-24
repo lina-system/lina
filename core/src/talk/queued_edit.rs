@@ -3,7 +3,7 @@
 //! A hold pauses dispatch of the queued turn in the database (`talk.queued_edits`)
 //! until the owner saves a replacement or cancels using the matching `edit_id`.
 //! `hold`, `save`, `cancel`, and `talk::begin` serialize in `edit_id` -> `talk.turns` (ascending `seq`)
-//! -> `talk.messages` -> `events::LOCK` order.
+//! -> `talk.messages` -> `events::LOCK` order. A hold then locks the conversation's row by its foreign key.
 
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -338,6 +338,8 @@ pub(crate) async fn hold(
                 }
                 return Ok(Err(EditError::EditHeld));
             }
+            // Lock order: events::LOCK, then the conversation's row, which the insert locks.
+            tx.execute(events::LOCK, &[]).await?;
             tx.execute(
                 INSERT_HOLD,
                 &[

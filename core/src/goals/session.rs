@@ -403,6 +403,7 @@ pub(crate) async fn final_record(tx: &Transaction<'_>, turn: &Turn) -> Result<bo
 }
 
 pub(crate) async fn rounds_spent(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
+    goals::lock(tx).await?;
     let sql = "UPDATE goals.goals SET limit_reason = 'rounds'
         WHERE conversation_id = $1 AND state = 'open' AND limit_reason IS NULL";
     tx.execute(sql, &[&turn.conversation]).await?;
@@ -864,6 +865,16 @@ pub async fn admit_note(
     )
     .await?;
     Ok(turn)
+}
+
+/// Lock order: events::LOCK, then the conversation's row. `note` checks for drift under events::LOCK when the agent
+/// watches, so its turn takes the lock before the setup writes the conversation's prompt.
+pub(crate) async fn lock_drift(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let watches = concat!("SELECT ", crate::world::current_agent_watches!());
+    if tx.query_one(watches, &[]).await?.get(0) {
+        tx.execute(crate::events::LOCK, &[]).await?;
+    }
+    Ok(())
 }
 
 pub async fn note(

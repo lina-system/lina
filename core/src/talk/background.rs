@@ -270,6 +270,8 @@ pub async fn observe_and_queue(
     };
     let queued = store
         .scoped(agent, async |tx| {
+            // Lock order: events::LOCK, then the conversation's row, as intake takes them.
+            tx.execute(events::LOCK, &[]).await?;
             let Some(row) = tx
                 .query_opt(
                     "SELECT j.conversation_id, j.session_epoch, j.origin_message_uid, j.state, j.cancelled_at, c.session_epoch AS current_epoch

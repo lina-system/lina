@@ -2,7 +2,7 @@
 
 > Architecture: [Shared contracts](../ARCHITECTURE.md#shared-contracts)
 
-See also [Shared core platform](README.md#shared-core-platform). Committed state changes append to `public.events` under the transaction advisory lock `public.events` with monotonically increasing `seq` values (`core/src/platform/events.rs`), and stream to clients over the `/api/lina/events` WebSocket using the `ChangeMessage` contract in [platform.yaml](../../contracts/openapi/platform.yaml).
+See also [Shared core platform](README.md#shared-core-platform). Committed state changes append to `public.events` under the transaction advisory lock `public.events` with monotonically increasing `seq` values (`core/src/platform/events.rs`), and stream to clients over the `/api/lina/events` WebSocket using the `ChangeMessage` contract in [platform.yaml](../../contracts/openapi/platform.yaml). A transaction that needs both this lock and a row of `talk.conversations` takes the lock first, then the row. One path does not yet: when a turn fails with a dispatched call that has no stored result, `talk.settle_turn_calls` can add a session line, which locks the row, before the turn's event takes this lock. A forget of messages takes `talk.forget_quoted_results`, those messages in ascending `message_id`, this lock, then the rest. Any other transaction that needs `talk.forget_quoted_results` takes it before this lock too.
 
 ## Sync cursor and resync
 

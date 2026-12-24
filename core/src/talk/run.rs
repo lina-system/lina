@@ -1950,7 +1950,10 @@ async fn setup(
         Mode::App => (super::kind(tx, turn).await?, None),
     };
     match kind {
-        Kind::App => super::keep_prompt_with(tx, turn, services.briefing).await?,
+        Kind::App => {
+            session::lock_drift(tx).await?;
+            super::keep_prompt_with(tx, turn, services.briefing).await?;
+        }
         Kind::Goal => session::keep_rules(tx, turn).await?,
     }
     let opening = tx.query(OPENING, &[&turn.id]).await?;
@@ -2326,7 +2329,7 @@ async fn scrub_racy_tool_result(
 ) -> Result<(), Failure> {
     turn.scoped(store, async |tx| {
         // A forget holds this lock from before its first message row to its end, so neither ever waits for the other
-        // half way. The events lock would not do: a forget locks the rows of a pass before it takes that one.
+        // half way. The events lock would not do: only a forget of messages takes that one before the rows of a pass.
         tx.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
             &[],
@@ -4390,6 +4393,8 @@ async fn completed(
                     .await?
                     .is_some();
                 if running {
+                    // Lock order: events::LOCK, then the conversation's row, which each stored line locks.
+                    tx.execute(events::LOCK, &[]).await?;
                     tx.execute("SAVEPOINT presend_commit", &[]).await?;
                     if let Some(text) = &commit.replacement {
                         store_replacement(tx, &session, commit.rows, &commit.model, text).await?;
