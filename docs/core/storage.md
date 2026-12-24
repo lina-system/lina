@@ -370,6 +370,8 @@ this list of settings to look at again:
 - **Routines and goals.** A routine you switched off or removed is on again, and a goal you stopped goes on.
 - **Notices.** Those you switched off, or a browser you unsubscribed, are back. If a backup you ran yourself had failed and the set
   is from the good one after it, the alert of that failure is open again: run one by hand under the same `--record` name.
+  An alert of a [refused sign-in](channels.md#refused-sign-ins) that was open at the backup is open again too. If the restore
+  leaves that reader off, no good pass closes the alert: read its notice, or switch the reader on again and lift its hold.
 - **World and each agent's self refiner.** One you switched off is on again. With World on, agents can form new World events,
   moods and first messages until you switch it off, and a first message that was waiting at the backup can still go out.
 
