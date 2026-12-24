@@ -677,6 +677,10 @@ async fn a_withheld_turn_ends_the_limit_wait_and_still_owes_the_message() {
     assert_eq!(stored(&db).await.0, ["failed", "interrupted"]);
 
     assert!(hist(&core).await.get("awaiting_reset").is_none());
+    // History looks at the newest message alone, so the mark on the older one is read from the store.
+    let ended = "SELECT native ? 'reset_passed' AND NOT native ?| array['await_reset','carried'] FROM talk.messages
+        WHERE speaker = 'owner' ORDER BY message_id LIMIT 1";
+    assert!(db_row(&db, ended).await.get::<_, bool>(0));
     let first = db_row(&db, "SELECT resets_at FROM talk.turns ORDER BY seq LIMIT 1").await;
     let reset: std::time::SystemTime = first.get(0);
     let woken = lina_core::scheduler::tick::tick(&store(&db).await, reset.into()).await;

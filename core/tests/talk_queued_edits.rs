@@ -1577,7 +1577,7 @@ async fn saving_an_edit_without_its_pasted_block_waits_for_a_forget() {
     let body =
         json!({"edit_id": hold["edit_id"], "parts": [{"type": "text", "text": "Never mind."}]});
 
-    // A forget that has reached the bond and not yet the events.
+    // Stands for a forget that is still running: it holds its own lock and the bond.
     forget
         .batch_execute(
             "BEGIN;
