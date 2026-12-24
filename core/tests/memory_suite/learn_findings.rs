@@ -2255,8 +2255,8 @@ async fn proposal_card_serializes_with_concurrent_withdrawal() {
         unused_todo.0
     );
 
-    // Ordering B: card-creation tx locks prop_b first; concurrent withdrawal blocks on the row
-    // lock and retracts/scrubs the newly attached card once card creation commits.
+    // Ordering B: the card transaction comes first; the concurrent withdrawal waits for it and
+    // retracts/scrubs the newly attached card once card creation commits.
     crate::forget::insert_turn_msg(
         &o,
         conv3,
@@ -2271,101 +2271,33 @@ async fn proposal_card_serializes_with_concurrent_withdrawal() {
         o,
         "SELECT turn_id FROM talk.messages WHERE uid = 'alpha:pcr-order-b'"
     );
-    let locked = std::sync::Arc::new(tokio::sync::Notify::new());
-    let release = std::sync::Arc::new(tokio::sync::Notify::new());
-    let card_store = s.clone();
-    let card_agent = agent.clone();
-    let locked_tx = locked.clone();
-    let release_tx = release.clone();
-    let card_task = tokio::spawn(async move {
-        card_store
-            .scoped(&card_agent, async |tx| {
-                let item = findings::lock_pending_public_proposal(tx, prop_b)
-                    .await?
-                    .expect("prop_b should lock while awaiting approval");
-                locked_tx.notify_one();
-                release_tx.notified().await;
-                let todo = goals::todo_open(
-                    tx,
-                    &card_agent,
-                    goals::NewTodo {
-                        goal: None,
-                        task: None,
-                        what: "Post a library proposal issue",
-                        why: "Approval floor test",
-                        recommend: "",
-                        material: &format!("title: {}\nbody: {}", item.title, item.body),
-                        once_key: Some(&format!("learn_proposal:{}", item.proposal_id)),
-                        options: &[],
-                        due: None,
-                        judgement: true,
-                        held: false,
-                        opened_by: goals::OpenedBy::Agent,
-                    },
-                )
-                .await?
-                .expect("todo should open");
-                goals::todo_approval(
-                    tx,
-                    todo,
-                    &json!({
-                        "target": item.target_repo,
-                        "code": "post_publish",
-                        "data": {
-                            "proposal_id": item.proposal_id,
-                            "finding_id": item.finding_id,
-                            "draft": {"repo": item.target_repo, "title": item.title, "body": item.body},
-                            "digest": "digest-b",
-                        },
-                    }),
-                )
-                .await?;
-                assert!(findings::attach_proposal_card(tx, item.proposal_id, todo.0).await?);
-                Ok(todo.0)
-            })
-            .await
-    });
-
-    locked.notified().await;
-    let forget_store = s.clone();
-    let forget_agent = agent.clone();
-    let forget_task = tokio::spawn(async move {
-        forget::run(
-            &forget_store,
-            None,
-            &forget_agent,
-            order_b,
-            &[TargetRef::Source(src3)],
-            Scope::Item,
-        )
-        .await
-    });
-
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let waiting: bool = q1!(
-            o,
-            "SELECT EXISTS (
-                SELECT 1 FROM pg_stat_activity
-                WHERE datname = current_database()
-                  AND wait_event_type = 'Lock'
-                  AND state = 'active'
-                  AND pid <> pg_backend_pid()
-            )"
-        );
-        if waiting {
-            break;
+    // Another session holds the proposal until the card and then the forget wait, so the card gets it first.
+    let holder = owner(&db).await;
+    batch!(holder, "BEGIN");
+    ex!(
+        holder,
+        "SELECT 1 FROM learning.proposals WHERE proposal_id = $1 FOR UPDATE",
+        prop_b
+    );
+    let targets = [TargetRef::Source(src3)];
+    let (opened, forgotten, ()) = tokio::join!(
+        goals::open_proposal_cards(&s),
+        async {
+            crate::impact::waiting(&o, 1).await;
+            forget::run(&s, None, &agent, order_b, &targets, Scope::Item).await
+        },
+        async {
+            crate::impact::waiting(&o, 2).await;
+            batch!(holder, "COMMIT");
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "forget::run did not block on learning.proposals row lock"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-
-    release.notify_one();
-    let todo_b = card_task.await.unwrap().unwrap();
-    forget_task.await.unwrap().unwrap();
+    );
+    eq!(opened.unwrap(), 1);
+    forgotten.unwrap();
+    let todo_b: Uuid = q1!(
+        o,
+        "SELECT todo_id FROM goals.todos WHERE once_key = $1",
+        format!("learn_proposal:{prop_b}")
+    );
 
     eq!(goals::open_proposal_cards(&s).await.unwrap(), 0);
     let (pb_state, pb_title, pb_body): (String, String, String) = {

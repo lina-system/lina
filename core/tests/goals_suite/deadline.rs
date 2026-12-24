@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{db_init, new_task, open_goal, owner, store};
 
-fn instant(text: &str) -> DateTime<Utc> {
+pub(super) fn instant(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text).unwrap().to_utc()
 }
 
@@ -20,7 +20,7 @@ fn date(text: &str) -> NaiveDate {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
 }
 
-fn time(text: &str) -> NaiveTime {
+pub(super) fn time(text: &str) -> NaiveTime {
     NaiveTime::parse_from_str(text, "%H:%M:%S").unwrap()
 }
 
@@ -79,7 +79,7 @@ async fn set_agent_zone(db: &crate::support::Database, agent: &str, zone: &str) 
     .unwrap();
 }
 
-async fn seed_milestone(
+pub(super) async fn seed_milestone(
     db: &crate::support::Database,
     s: &Store,
     deliverable: &str,
@@ -161,7 +161,11 @@ async fn seed_milestone(
     .unwrap()
 }
 
-async fn plan_bound_tasks(s: &Store, goal: GoalId, specs: &[(&str, DeadlineSpec)]) -> Vec<TaskId> {
+pub(super) async fn plan_bound_tasks(
+    s: &Store,
+    goal: GoalId,
+    specs: &[(&str, DeadlineSpec)],
+) -> Vec<TaskId> {
     let tasks: Vec<_> = specs
         .iter()
         .map(|(title, _)| new_task(title, &[]))

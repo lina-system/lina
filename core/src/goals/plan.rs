@@ -10,6 +10,7 @@ use super::{
 };
 use crate::goals::handoff::{Outward, Proof};
 use crate::goals::node_tools;
+use crate::memory::impact;
 use crate::nodes::{GpuVendor, Grant, Os};
 use crate::permissions::secrets;
 use crate::store::{AgentId, StoreError, Transaction};
@@ -288,6 +289,12 @@ pub async fn plan_change_in(
             expected: add.len(),
             got: deadlines.len(),
         });
+    }
+    let milestones: Vec<_> = deadlines.iter().flatten().map(|d| d.milestone).collect();
+    if !milestones.is_empty() {
+        // Before the goal's row: an index has the graph lock alone when it reaches that row.
+        lock(transaction).await?;
+        impact::lock_bindings(transaction, &[], &milestones).await?;
     }
     let added = apply_plan_change(transaction, goal, add, drop, turn).await?;
     for (id, spec) in added.iter().zip(deadlines) {

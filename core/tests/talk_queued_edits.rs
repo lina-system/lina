@@ -1537,3 +1537,201 @@ async fn holding_a_queued_message_and_a_new_message_to_its_chat_both_go_through(
         assert_eq!(stored, 1, "{name}");
     }
 }
+
+/// Waits until `n` backends of this database wait for a lock.
+async fn waiting(db: &tokio_postgres::Client, n: i64) {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            db.execute("SELECT pg_stat_clear_snapshot()", &[])
+                .await
+                .unwrap();
+            let waits: i64 = db
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity
+                     WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if waits >= n {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the backends must wait for a lock");
+}
+
+#[tokio::test]
+async fn removing_pasted_text_never_deadlocks_with_a_correction_and_captures_its_claims() {
+    let (db, store, _magpie, core) = setup("talk_queued_edit_pasted").await;
+    let conv = seed_app_conversation(&store, "alpha").await;
+    let (turn, _, uid) = seed_turn_message(
+        &store,
+        "alpha",
+        conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 10:00 UTC]\n\nSee below",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "See below"}]}}),
+    )
+    .await;
+    let connect = async || {
+        let (client, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        client
+    };
+    let (owner, writer) = (connect().await, connect().await);
+    owner
+        .batch_execute(&format!(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker,
+                 scope, content, content_sha256, ts, native)
+             VALUES ('pasted', 'agent', 'alpha', '{conv}', '{conv}', '{turn}', 'user', 'outside',
+                 'agent', 'Dates', 'sha', now(), '{{\"pasted\": [{{\"text\": \"Dates\"}}]}}');
+             INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+                 VALUES ('album', '*', 'project', 'Album', '');
+             INSERT INTO memory.lines (agent_id, at, grade, text, who)
+                 SELECT '*', '2026-12-01', 'owner', 'Delivery ' || n, 'person:owner' FROM generate_series(1, 2) n;
+             INSERT INTO memory.line_sources (line_id, message_id, agent_id)
+                 SELECT line_id, message_id, '*' FROM memory.lines, talk.messages WHERE uid = 'pasted' ORDER BY line_id"
+        ))
+        .await
+        .unwrap();
+    let mut held: Vec<(Uuid, i64)> = Vec::new();
+    for (n, name) in ["Original", "Remix"].into_iter().enumerate() {
+        let row = owner
+            .query_one(
+                "SELECT memory.milestone_for((SELECT page_id FROM memory.pages WHERE slug = 'album'), $1, 'demo', 1, true),
+                     (SELECT line_id FROM memory.lines ORDER BY line_id OFFSET $2 LIMIT 1)",
+                &[&name, &(n as i64)],
+            )
+            .await
+            .unwrap();
+        held.push((row.get(0), row.get(1)));
+    }
+    let correct = "SELECT seq FROM memory.correct_milestone($1, NULL, '2026-12-23', NULL, $2, 'original', $3)";
+    owner
+        .query_one(correct, &[&held[0].0, &held[0].1, &"start"])
+        .await
+        .unwrap();
+    let work = Uuid::new_v4();
+    owner
+        .execute(
+            "SELECT memory.depend('task', $1, 'milestone', $2, NULL)",
+            &[&work, &held[0].0],
+        )
+        .await
+        .unwrap();
+
+    let hold: Value = post_edit(&core, "alpha", &uid, "hold", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    // The save reaches the first line's claim, and the correction the second line, before either gets the scope.
+    owner
+        .batch_execute("BEGIN; SELECT FROM memory.graph_scopes FOR UPDATE")
+        .await
+        .unwrap();
+    let body =
+        json!({"edit_id": hold["edit_id"], "parts": [{"type": "text", "text": "Never mind"}]});
+    let (saved, corrected, ()) = tokio::join!(
+        post_edit(&core, "alpha", &uid, "save", body),
+        async {
+            waiting(&owner, 1).await;
+            writer
+                .query_one(correct, &[&held[1].0, &held[1].1, &"moved"])
+                .await
+        },
+        async {
+            waiting(&owner, 2).await;
+            owner.batch_execute("COMMIT").await.unwrap();
+        }
+    );
+    assert_eq!(saved.status(), 200);
+    assert_eq!(
+        corrected.unwrap_err().code(),
+        Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+    );
+    let left: (i64, i64, i64) = owner
+        .query_one(
+            "SELECT (SELECT count(*) FROM talk.messages WHERE uid = 'pasted'), (SELECT count(*) FROM memory.claims),
+                 (SELECT count(*) FROM memory.impact_captures WHERE consumer_id = $1 AND settled_at IS NULL)",
+            &[&work],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .unwrap();
+    assert_eq!(left, (0, 0, 1));
+}
+
+/// Without that wait, changing or removing the part can deadlock with a forget or with `remember`.
+#[tokio::test]
+async fn only_an_edit_of_a_message_with_pasted_text_waits_for_a_forget() {
+    let (db, store, _magpie, core) = setup("talk_queued_edit_waits").await;
+    let conv = seed_app_conversation(&store, "alpha").await;
+    let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let text = json!({"type": "text", "text": "Never mind"});
+    let pasted = json!({"type": "pasted", "text": "New dates"});
+    for (name, had_part, parts) in [
+        ("plain", false, json!([text])),
+        ("removed", true, json!([text])),
+        ("replaced", true, json!([text, pasted])),
+    ] {
+        let (turn, _, uid) = seed_turn_message(
+            &store,
+            "alpha",
+            conv,
+            "queued",
+            "user",
+            "[LINA app 2026-12-21 10:00 UTC]\n\nSee below",
+            json!({"input": {"client": "web", "parts": [{"type": "text", "text": "See below"}]}}),
+        )
+        .await;
+        if had_part {
+            owner
+                .execute(
+                    "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role,
+                         speaker, scope, content, content_sha256, ts, native)
+                     VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'outside', 'agent', 'Dates', 'sha', now(),
+                         '{\"pasted\": [{\"text\": \"Dates\"}]}')",
+                    &[&name, &conv.to_string(), &turn],
+                )
+                .await
+                .unwrap();
+        }
+        let hold: Value = post_edit(&core, "alpha", &uid, "hold", json!({}))
+            .await
+            .json()
+            .await
+            .unwrap();
+        let body = json!({"edit_id": hold["edit_id"], "parts": parts});
+        // What a running forget holds.
+        owner
+            .batch_execute(
+                "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
+            )
+            .await
+            .unwrap();
+        let save = post_edit(&core, "alpha", &uid, "save", body);
+        let saved = if had_part {
+            let (saved, ()) = tokio::join!(save, async {
+                waiting(&owner, 1).await;
+                owner.batch_execute("COMMIT").await.unwrap();
+            });
+            saved
+        } else {
+            let saved = timeout(Duration::from_secs(10), save).await.expect(name);
+            owner.batch_execute("COMMIT").await.unwrap();
+            saved
+        };
+        assert_eq!(saved.status(), 200, "{name}");
+    }
+}

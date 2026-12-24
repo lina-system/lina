@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use tokio_postgres::{Client, GenericClient, Statement, Transaction};
 
 use super::IntakeError;
+use crate::memory::impact::LOCK_GRAPH;
 use crate::permissions::redact;
 
 /// Serializes intake and roster ops so extract marks cannot skip lower ids committed after higher ones.
@@ -217,6 +218,7 @@ pub async fn leave_out(
 ) -> Result<(), IntakeError> {
     let [channel, account, room] = [channel, account, room].map(redact::stored);
     let tx = client.transaction().await?;
+    tx.execute(LOCK_GRAPH, &[]).await?;
     let Some(left) = tx
         .query_opt(LEAVE_OUT, &[&channel, &account, &room])
         .await?

@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::{db_init, git_cfg, open_conv, owner, store, tmp_dir};
 
-fn repository(root: &std::path::Path) -> Git {
+pub(super) fn repository(root: &std::path::Path) -> Git {
     git_cfg(
         root,
         &[],

@@ -2,7 +2,7 @@ use super::{MAKE, WRITE, db_init, line, owner, project, store};
 use lina_core::memory::milestones::{self, ClaimId, Correction, Due, Milestone};
 use uuid::Uuid;
 
-async fn wait_for_lock(c: &impl tokio_postgres::GenericClient, pid: i32) {
+pub(crate) async fn wait_for_lock(c: &impl tokio_postgres::GenericClient, pid: i32) {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while !c
             .query_one("SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))", &[&pid])

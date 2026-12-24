@@ -7,12 +7,20 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::events;
 use crate::forge::Git;
-use crate::memory::pages;
+use crate::memory::{impact, pages};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::records;
 
 mod korean;
+
+/// Every forget holds this from before its first row lock until it commits.
+pub(crate) const LOCK: &str =
+    "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))";
+
+const LOCK_SHARED: &str =
+    "SELECT pg_advisory_xact_lock_shared(hashtextextended('talk.forget_quoted_results', 0))";
 
 const ORDER_CTX: &str =
     "SELECT message_id, uid, conversation_id, turn_seq, turn_state, speaker, person_ref,
@@ -305,6 +313,12 @@ struct RepoWork {
     sync_refinements: bool,
 }
 
+/// Keeps forgets out until `tx` ends. Call it before locking any row.
+pub(crate) async fn hold_off(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute(LOCK_SHARED, &[]).await?;
+    Ok(())
+}
+
 /// Snapshot of visible forget-ledger writes and shared invalidations so in-flight search/open results revalidate before delivery.
 pub async fn mark(tx: &Transaction<'_>) -> Result<(i64, i64, i64, i64), StoreError> {
     let row = tx.query_one(MARK, &[]).await?;
@@ -412,28 +426,22 @@ async fn run_tx(
 
     // Serialize mutations before any target row or page lock so concurrent batch
     // forgets cannot deadlock against talk.forget_quoted_results' advisory lock.
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
-        &[],
-    )
-    .await?;
-
-    // A line or page target locks its page. The promotion holds its messages when it asks for a page, so take every
-    // message first.
-    let messages: Vec<&str> = refs
+    tx.execute(LOCK, &[]).await?;
+    // A binding takes the events lock and then the graph, and a saved edit its message and then the events lock. A line or
+    // page target locks its page. So every message comes first, and the opening of a proposal's card takes the events lock
+    // before the proposal's row.
+    let uids: Vec<&str> = refs
         .iter()
         .filter_map(|target| match target {
             TargetRef::Message(uid) => Some(uid.as_str()),
             _ => None,
         })
         .collect();
-    records::lock_to_forget(tx, &messages).await?;
-    if !messages.is_empty() {
-        // Lock order: the forget lock (as a turn that ends does), the messages (as a queued edit does), events::LOCK,
-        // then the rest. The store marks a message's conversation stale before it announces the change. Another target
-        // reaches a proposal's row first, as the opening of its card does (goals/proposals.rs).
-        tx.execute(crate::events::LOCK, &[]).await?;
+    if let Some(uid) = records::lock_to_forget(tx, &uids).await? {
+        return Err(not_permitted(&TargetRef::Message(uid)));
     }
+    tx.execute(events::LOCK, &[]).await?;
+    tx.execute(impact::LOCK_GRAPH, &[]).await?;
 
     // Record each explicit child before deleting a parent can cascade through it.
     let mut plan: Vec<_> = refs.iter().enumerate().collect();
@@ -474,13 +482,7 @@ async fn run_tx(
                 ));
             }
             _ => {
-                return Err(ForgetError::refuse(
-                    format!(
-                        "Cannot forget {}. Check the reference and your permissions.",
-                        target.display()
-                    ),
-                    true,
-                ));
+                return Err(not_permitted(target));
             }
         }
         match target {
@@ -641,6 +643,16 @@ fn validate_order(order: &Order, refs: &[TargetRef], scope: Scope) -> Result<(),
         }
     }
     Ok(())
+}
+
+fn not_permitted(target: &TargetRef) -> ForgetError {
+    ForgetError::refuse(
+        format!(
+            "Cannot forget {}. Check the reference and your permissions.",
+            target.display()
+        ),
+        true,
+    )
 }
 
 async fn authorize_target(

@@ -470,6 +470,28 @@ impl Tools {
         self.entries.insert(name.into(), entry);
     }
 
+    /// Runs a tool of an app turn as the engine calls it.
+    #[cfg(feature = "test-tools")]
+    pub async fn test_run(
+        services: &crate::talk::TestServices,
+        turn: &Turn,
+        name: &str,
+        arguments: &Value,
+    ) -> Value {
+        let (frames, _heard) = tokio::sync::mpsc::unbounded_channel();
+        let tools = Self::host(&Needs {
+            agent: &turn.agent,
+            conversation: turn.conversation,
+            frames: &frames,
+            kind: Kind::App,
+            role: "",
+            services: &services.0,
+            turn,
+            held_outputs: None,
+        });
+        tools.run(name, arguments, "call").await
+    }
+
     #[cfg(feature = "test-tools")]
     pub fn test_register(&mut self, name: &str, mutating: bool, body: Body) {
         let mut entry = Entry::plain(

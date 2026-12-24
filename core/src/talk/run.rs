@@ -1945,6 +1945,14 @@ fn words(row: &Row) -> Words {
     }
 }
 
+#[cfg(feature = "test-tools")]
+pub(super) async fn test_setup(services: &Services, turn: &Turn) -> Result<(), StoreError> {
+    turn.scoped(&services.store, async |tx| {
+        setup(tx, services, turn).await.map(drop)
+    })
+    .await
+}
+
 async fn setup(
     tx: &Transaction<'_>,
     services: &Services,
@@ -2323,7 +2331,7 @@ async fn scrub_racy_tool_result_in_tx(
     Ok(())
 }
 
-async fn scrub_racy_tool_result(
+pub(super) async fn scrub_racy_tool_result(
     store: &crate::store::Store,
     turn: &Turn,
     uid: &str,
@@ -2333,12 +2341,8 @@ async fn scrub_racy_tool_result(
 ) -> Result<(), Failure> {
     turn.scoped(store, async |tx| {
         // A forget holds this lock from before its first message row to its end, so neither ever waits for the other
-        // half way. The events lock would not do: only a forget of messages takes that one before the rows of a pass.
-        tx.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
-            &[],
-        )
-        .await?;
+        // half way. The events lock would not do: a forget locks the messages it names before it takes that one.
+        tx.execute(crate::memory::forget::LOCK, &[]).await?;
         scrub_racy_tool_result_in_tx(
             tx,
             turn.agent.as_str(),
@@ -4383,11 +4387,7 @@ async fn completed(
                     // Hold the forget scrub lock across commit_in_tx and mark() so a concurrent
                     // forget either commits before mark() or waits until held tool rows are visible
                     // to talk.forget_quoted_results.
-                    tx.execute(
-                        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
-                        &[],
-                    )
-                    .await?;
+                    tx.execute(crate::memory::forget::LOCK, &[]).await?;
                 }
                 let running = tx
                     .query_opt(
