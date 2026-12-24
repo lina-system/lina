@@ -565,7 +565,8 @@ pub(crate) async fn machine_report(
     let last: Option<SystemTime> = tx.query_one(CONTACT, &[&machine.0]).await?.get(0);
     let returned = heard_again(tx, machine, last).await?;
     // Routine live reports stay in memory. The first one of a registration or a core is kept, or a node that falls
-    // silent before the core restarts would have no contact to count from.
+    // silent before the core restarts would have no contact to count from. One that changes the node's version limit
+    // is news too and is kept with it.
     let keep = legacy || news || returned;
     tx.execute(SEEN, &[&machine.0, &tools, &keep]).await?;
     // A renewed machine can report identical facts, and so can one that gets no new work after an upgrade. Clients
