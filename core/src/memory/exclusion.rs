@@ -46,12 +46,22 @@ static LEAD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:(?:.*(?:,|\s))?(?:and|but)\s+|(?:from\s+now\s+on|in\s+(?:the\s+)?future|going\s+forward),?\s+)?$")
         .unwrap()
 });
-/// A statement of the person's own before a comma: "My room number is 3, don't keep it". After "is", "don't" can only be
-/// an order; after "are" it can go on about others, "My parents are old, don't remember names", as "never" can after both.
-static OWN_STATEMENT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:my|our)\s.*\b(?:is|was)\s+[^\s,].*,\s+$").unwrap());
+/// "My room number is 3, don't keep it": a request right after a comma, behind a statement of the person's own. It says no
+/// more than that, because "don't" may also stand for "I don't" or go on about somebody's rule: "My code is 3, don't
+/// remember why", "My landlord's rule is simple, don't store the code".
+static AFTER_COMMA: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?x)^(?:my|our)\s.*\b(?:is|was)\s+[^\s,].*,\s+(?:please\s+)?
+            (?:do\s+not|don['’]?t)\s+(?:ever\s+)?(?:keep|save|store|record|retain|memorize)\s+(?:it|that|this)
+            (?:,?\s+(?:please|thanks|thank\s+you))?$",
+    )
+    .unwrap()
+});
 static REPORTS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(?:say|tell|ask|think|insist|warn|want|beg)(?:s|ing)?\b").unwrap()
+    Regex::new(
+        r"\b(?:(?:say|tell|ask|think|insist|warn|want)(?:s|ed|ing)?|thought|beg(?:s|ged|ging)?)\b",
+    )
+    .unwrap()
 });
 static RELEASED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -473,11 +483,8 @@ fn asked(text: &str) -> Option<Asked> {
     sentences(text).find_map(|sentence| {
         let own = match NOT_KEPT.captures(&sentence) {
             Some(found) => {
-                let lead = &found["lead"];
-                LEAD.is_match(lead)
-                    || !found["verb"].starts_with("never")
-                        && OWN_STATEMENT.is_match(lead)
-                        && !REPORTS.is_match(lead)
+                LEAD.is_match(&found["lead"])
+                    || AFTER_COMMA.is_match(&sentence) && !REPORTS.is_match(&sentence)
             }
             None => korean::is_not_kept(&sentence),
         };
@@ -808,11 +815,19 @@ mod tests {
             "\"앞으로 방 번호는 기억하지 마\"",
             "앞으로 방 번호는 기억하지 말라고 했어",
             "She said, don't keep my room number.",
-            "My wife is telling me, don't keep my room number.",
-            "My rule is, don't keep my room number.",
-            "My parents are old, don't remember my room number.",
-            "My brother is kind, never keeps my room number.",
-            "My brother is odd, never remember my room number.",
+            "My wife is telling me, don't keep it.",
+            "My wife was firm when she warned me, don't keep it.",
+            "My rule is, don't keep it.",
+            "My parents are old, don't keep it.",
+            "My brother is odd, never keep it.",
+            "My old room number is long, don't remember it.",
+            "My locker code is 4471, don't remember why I chose it.",
+            "My landlord's rule is simple, don't store the door code 4471.",
+            "My wife was adamant, don't keep the code 4471.",
+            "My room number is 3, don't keep it when guests are here.",
+            "My room number is 3, don't keep it do you.",
+            "My memory is terrible, don't remember my old address anymore.",
+            "My flight is at 3, don't keep me waiting.",
             "If my room number is 3, don't keep it.",
             "My room number is 3, why don't you keep it?",
             "Why don't you keep my room number?",
