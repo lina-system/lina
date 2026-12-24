@@ -474,6 +474,26 @@ mod tests {
     }
 
     #[test]
+    fn a_link_in_place_of_a_holders_record_is_not_followed() {
+        let temp = TempDir::new("lock-holder-link");
+        let (root, other) = (temp.path(), temp.path().join("other"));
+        write(&other, "words of another file");
+        let used = UnlockOnDrop(File::open(&other).unwrap());
+        used.0.lock().unwrap();
+        for (lock, name) in [(Lock::Gate, "disk gate"), (Lock::Downloads, "downloads lock")] {
+            let busy = || lock.try_hold(root, "contender").unwrap().err().unwrap().to_string();
+            let held = lock.hold(root, "first").unwrap();
+            fs::remove_file(lock.record(root)).unwrap();
+            symlink(&other, lock.record(root)).unwrap();
+            assert_eq!(busy(), format!("lock contention: the {name} is held by an unrecorded holder"), "the link was followed");
+            drop(held);
+            let _held = lock.hold(root, "second").unwrap();
+            assert_eq!(busy(), format!("lock contention: the {name} is held by second (pid {})", process::id()));
+        }
+        assert_eq!(fs::read_to_string(&other).unwrap(), "words of another file", "a record was written where the link leads");
+    }
+
+    #[test]
     fn managed_budget_cannot_grant_more_than_the_volume_has() {
         let temp = TempDir::new("volume");
         let root = temp.path();
