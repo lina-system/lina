@@ -109,7 +109,7 @@ test("desktop keeps the goal list through agent switches; its own button folds i
   await expect(page).toHaveURL(origin + "#goal/1");
 });
 
-test("desktop rail holds five destinations; the Timeline is a Feed tab, Nodes and Scenarios open from the person's menu", async ({ page }) => {
+test("desktop rail holds five destinations; the Timeline is a Feed tab, Nodes and Scenarios open from Me", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop navigation");
   await page.goto(origin + "#desk");
   const rail = page.locator("#goal-board .g-mini"), names = ["홈", "피드", "데스크", "검색", "설정"];
@@ -122,10 +122,13 @@ test("desktop rail holds five destinations; the Timeline is a Feed tab, Nodes an
   await expect(rail.locator("nav button.active")).toHaveAccessibleName("피드");
   await button(page, "아티클").click();
   await expect(page).toHaveURL(origin + "#feed");
-  for (const [name, hash] of [["노드", "#nodes"], ["시나리오", "#scenario"]]) {
-    await rail.locator('[data-do="profile"]').click();
-    await page.locator("#profile-menu").getByRole("button", { name, exact: true }).click();
-    await expect(page).toHaveURL(origin + hash);
+  for (const [name, route] of [["노드", "nodes"], ["시나리오", "scenario"]]) {
+    await rail.locator('[data-do="go:me"]').click();
+    await expect(page).toHaveURL(origin + "#me");
+    const row = page.locator(`#app main [data-do="go:${route}"]`);
+    await expect(row).toContainText(name);
+    await row.click();
+    await expect(page).toHaveURL(`${origin}#${route}`);
   }
 });
 
