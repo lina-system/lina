@@ -14,6 +14,7 @@ use std::time::SystemTime;
 use deadpool_postgres::ClientWrapper;
 use lina_core::backup::REPLACED;
 use lina_core::forge::{self, Git};
+use lina_core::goals::browser_profiles;
 use lina_core::large_files::Address;
 use lina_core::memory::pages;
 use lina_core::store::{CoreLock, Store};
@@ -561,6 +562,9 @@ impl Restore<'_> {
         let sql = "UPDATE public.installation SET copy_id = gen_random_uuid()";
         client.execute(sql, &[]).await?;
         let Some(withdrawals) = &self.withdrawals else {
+            let tx = client.transaction().await?;
+            browser_profiles::renumber(&tx).await?;
+            tx.commit().await?;
             return Ok(());
         };
         if self.manifest.installation.is_none() {

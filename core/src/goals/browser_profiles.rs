@@ -270,7 +270,7 @@ pub async fn flushing(tx: &Transaction<'_>, node: MachineId) -> Result<Vec<Closi
 
 /// For a store put back from a backup. A node never opens a generation it has closed, nor an earlier one, and it can have
 /// closed later ones than the backup knows. The seconds since the epoch are ahead of any count of runs.
-pub(crate) async fn renumber(tx: &Transaction<'_>) -> Result<(), StoreError> {
+pub async fn renumber(tx: &Transaction<'_>) -> Result<(), StoreError> {
     let sql = "UPDATE goals.browser_profiles
         SET generation = greatest(generation, extract(epoch FROM clock_timestamp())::bigint)";
     tx.execute(sql, &[]).await?;

@@ -290,6 +290,9 @@ runs in Docker also needs `--store-container <name>` among the flags of `lina-co
 sign-ins in its `LINA_HOME`. It needs both set, and says so when one
 is not. Run it before you give up a store that still answers and has no schedule.
 
+A backup by a newer `lina-core` of a store that is not migrated yet does not update the list. In a folder without a list,
+that set cannot be restored until you migrate the store and run this command.
+
 ## `lina-core storage reapply`
 
 `lina-core storage reapply <folder>` applies `withdrawals.json` to the database `LINA_STORE_OWNER_DSN` names, all of it or
