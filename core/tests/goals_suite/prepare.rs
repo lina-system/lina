@@ -264,6 +264,8 @@ async fn the_daily_ceiling_leaves_an_item_without_a_goal_or_task_until_the_next_
     let desk = Desk::new("prepare_ceiling").await.per_day(1);
     let first = desk.receive(from_partner("one", LOOKUP)).await;
     desk.task(&first).await;
+    // The day may turn while this test runs: an hour ahead, the first goal still belongs to the day of the next ones.
+    ex! { &desk.s, "UPDATE goals.goals SET created_at = created_at + interval '1 hour'" };
 
     // One item stays with the agent that received it, and one goes to another agent.
     for (key, what) in [
@@ -282,7 +284,7 @@ async fn the_daily_ceiling_leaves_an_item_without_a_goal_or_task_until_the_next_
     eq! { desk.count("goals.tasks").await, 1 };
     eq! { desk.count("goals.goals").await, 1 };
 
-    ex! { &desk.s, "UPDATE goals.goals SET created_at = created_at - interval '1 day'" };
+    ex! { &desk.s, "UPDATE goals.goals SET created_at = created_at - interval '2 days'" };
     let next_day = desk
         .receive(from_partner("four", "Look up the tram times"))
         .await;
