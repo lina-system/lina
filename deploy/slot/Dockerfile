@@ -37,7 +37,7 @@ RUN apt-get update \
         "postgresql-${PG_MAJOR}" "postgresql-${PG_MAJOR}-pgvector=${PGVECTOR_VERSION}" \
     && rm -rf /var/lib/apt/lists/*
 
-# Each toolchain file installs what it names (channel, components, targets), so a run never downloads a toolchain.
+# Each toolchain file installs what it names (`channel`, `components`, `targets`), so a run never downloads a toolchain.
 # The rustup home stays writable: a checkout that pins a newer toolchain installs it into the running slot instead
 # of failing.
 COPY rust-toolchain.toml /opt/toolchains/root/

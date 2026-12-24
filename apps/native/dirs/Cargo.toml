@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+[package]
+name = "dirs"
+description = "Stands in for the crate of this name. The workspace manifest says why."
+# The version zed-font-kit asks for. The patch applies only while this matches.
+version = "6.0.0"
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(all(unix, not(target_os = "ios")))'.dependencies]
+libc = "0.2"

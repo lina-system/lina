@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Database adapters for trust ranking of contested memory lines (lina#152).
 //! The deterministic ranking rules live in `lina_cognition::trust`.
 
@@ -9,7 +10,36 @@ use crate::store::{StoreError, Transaction};
 
 const EVIDENCE: &str =
     "SELECT line_id, grade, at::text, standing, published_on::text, independent_sources
-    FROM memory.line_trust_evidence($1)";
+    FROM memory.line_trust_evidence($1)
+    WHERE memory.line_readable(line_id)";
+
+/// Whether the reading agent may read `line`, and so be told its number.
+pub(crate) async fn readable(tx: &Transaction<'_>, line: i64) -> Result<bool, StoreError> {
+    let row = tx
+        .query_one("SELECT memory.line_readable($1)", &[&line])
+        .await?;
+    Ok(row.get(0))
+}
+
+/// Joins to a contested line `l` the `rival` it is shown against: the line it points to, or else another line of its
+/// page with the same subject and date. Only a line the reading agent may read is a rival, as in `ask`. The row's own
+/// `contested_with` can name another agent's private line, so no reader may show it. The `CASE` keeps both lookups from
+/// running for a line that is not contested: the second reads every line of the page with the same date. A `WHERE`
+/// would only drop their result.
+pub(crate) const RIVAL: &str = "LEFT JOIN LATERAL (
+        SELECT CASE WHEN l.state = 'contested' THEN coalesce(
+            (SELECT o.line_id FROM memory.lines AS o
+             WHERE o.line_id = l.contested_with AND memory.line_readable(o.line_id)),
+            (SELECT o.line_id FROM memory.lines AS o
+             WHERE o.page_slug = l.page_slug AND o.subject_key IS NOT NULL
+                 AND memory.fold(o.subject_key) = memory.fold(l.subject_key) AND o.at = l.at
+                 AND o.state = 'contested' AND o.line_id <> l.line_id AND memory.line_readable(o.line_id)
+             ORDER BY o.line_id LIMIT 1)) END AS line_id
+    ) AS rival ON true";
+
+/// The state of `l` beside its [`RIVAL`]: with none to show, the line reads as `current`.
+pub(crate) const SHOWN_STATE: &str =
+    "CASE WHEN l.state = 'contested' AND rival.line_id IS NULL THEN 'current' ELSE l.state END";
 
 const PEERS: &str = "WITH seed AS (
         SELECT line_id, page_slug, memory.fold(subject_key) AS skey, at
