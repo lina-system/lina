@@ -1387,6 +1387,8 @@ async fn a_worker_whose_request_the_provider_refuses_as_too_long_compacts_and_se
     ledgered_once(&seen, &rows, &notes);
 }
 
+#[path = "browser_kit.rs"]
+mod browser_kit;
 #[path = "code_kit.rs"]
 mod code_kit;
 #[path = "operations_kit.rs"]

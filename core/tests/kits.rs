@@ -1,3 +1,5 @@
+#[path = "kits/browser.rs"]
+mod browser;
 #[path = "kits/evidence.rs"]
 mod evidence;
 #[path = "kits/operations.rs"]

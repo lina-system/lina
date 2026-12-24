@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::rerun::{Check, Verdict};
+use super::rerun::{Check, Verdict, reasons};
 use super::{Kit, assemble, manifest};
 use crate::goals::run_skills::{Folder, GatherError};
 use crate::kits::{self, Name};
@@ -165,7 +165,7 @@ fn check() -> Check {
     Check {
         kit: kit(),
         driver: None,
-        failed: unhealthy,
+        failed: reasons,
     }
 }
 
@@ -196,17 +196,4 @@ pub fn listed(health_file: &[u8]) -> (usize, usize) {
     let checks = file["checks"].as_array().map_or(&[][..], Vec::as_slice);
     let services: BTreeSet<String> = checks.iter().map(|c| c["service"].to_string()).collect();
     (services.len(), checks.len())
-}
-
-fn unhealthy(out: &Value) -> Vec<String> {
-    out["reasons"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|reason| {
-            reason
-                .as_str()
-                .map_or_else(|| reason.to_string(), str::to_owned)
-        })
-        .collect()
 }
