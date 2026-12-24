@@ -95,7 +95,37 @@ async fn reply(
         .unwrap();
 }
 
-/// A turn that no message of the person opened: its opening message carries `mark`, and the agent wrote `text`.
+/// A turn that no message of the person opened: its opening message carries `mark`.
+async fn unprompted_turn(
+    owner: &Client,
+    conversation: Uuid,
+    uid: &str,
+    mark: &Value,
+    at: DateTime<Utc>,
+) -> Uuid {
+    let turn = Uuid::new_v4();
+    let sent: std::time::SystemTime = at.into();
+    owner
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ($1, 'alpha', $2, 'complete', 'cheap-world', 'low')",
+            &[&turn, &conversation],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, holder, session_id, conversation_id, turn_id,
+                 role, speaker, scope, content, content_sha256, ts, native)
+             VALUES ($1, 'agent', 'alpha', 'owner', $2, $2, $3, 'user', 'gateway', 'agent', '', 'x', $4, $5)",
+            &[&format!("{uid}-open"), &conversation.to_string(), &turn, &sent, mark],
+        )
+        .await
+        .unwrap();
+    turn
+}
+
+/// Such a turn, in which the agent wrote `text`.
 async fn unprompted(
     owner: &Client,
     conversation: Uuid,
@@ -104,29 +134,8 @@ async fn unprompted(
     mark: Value,
     at: DateTime<Utc>,
 ) {
-    let (_, _, turn) = seed_turn_and_msg(
-        owner,
-        "alpha",
-        "owner",
-        conversation,
-        uid,
-        "complete",
-        "agent",
-        text,
-        json!({}),
-        at,
-    )
-    .await;
-    let sent: std::time::SystemTime = at.into();
-    owner
-        .execute(
-            "INSERT INTO talk.messages (uid, source, agent_id, holder, session_id, conversation_id, turn_id,
-                 role, speaker, scope, content, content_sha256, ts, native)
-             VALUES ($1, 'agent', 'alpha', 'owner', $2, $2, $3, 'user', 'gateway', 'agent', '', 'x', $4, $5)",
-            &[&format!("{uid}-open"), &conversation.to_string(), &turn, &sent, &mark],
-        )
-        .await
-        .unwrap();
+    let turn = unprompted_turn(owner, conversation, uid, &mark, at).await;
+    reply(owner, conversation, turn, uid, text, at).await;
 }
 
 /// A goal of the agent in `state` since `at`.
@@ -791,6 +800,109 @@ async fn a_first_message_after_a_long_absence_adds_no_second_count_to_the_silenc
             "{name}: one silence is one event"
         );
     }
+}
+
+/// Three days into the silence it counts. Then the agent's first message is forgotten, and the seventh day comes.
+#[tokio::test]
+async fn a_silence_that_counted_does_not_count_again_once_its_first_message_is_forgotten() {
+    let (db, owner) = open_owner("inner_events_first_forgotten").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let gateway = Gateway::new("http://127.0.0.1:9", "unused").unwrap();
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    set_minds(&store, &alpha, true).await;
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    let (last, _) = say(&owner, conversation, "last", "Good night.", t0).await;
+    let first = t0 + TimeDelta::hours(1);
+    let mark = json!({"awaiting": {}, "chance": {"slot": "synthetic"}});
+    let text = "The shelf is up.";
+    unprompted(&owner, conversation, "first", text, mark, first).await;
+    let pass = async |now| {
+        inner_events::pass(&store, &gateway, &alpha, now, CONFIG())
+            .await
+            .unwrap()
+    };
+    pass(first + TimeDelta::days(3)).await;
+    let forgotten = owner
+        .execute(
+            "UPDATE talk.messages SET content = '', forgotten_at = now() WHERE uid = 'first'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(forgotten, 1);
+    pass(t0 + TimeDelta::days(7)).await;
+    let want = [
+        ("first_message_unanswered", "silence_after"),
+        ("absence_after_first_message", "absence"),
+    ];
+    assert_eq!(
+        kinds(&owner).await,
+        want.map(|(kind, key)| (kind.to_owned(), format!("{key}:{last}"))),
+        "a forgotten first message makes the silence count twice"
+    );
+}
+
+/// The person writes while the agent is already writing of its own accord, and gets an answer.
+#[tokio::test]
+async fn a_first_message_begun_before_the_person_wrote_is_no_unanswered_one() {
+    let (db, owner) = open_owner("inner_events_crossed").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let gateway = Gateway::new("http://127.0.0.1:9", "unused").unwrap();
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    say(&owner, conversation, "earlier", "Morning.", t0).await;
+    let at = t0 + TimeDelta::hours(1);
+    let mark = json!({"awaiting": {}, "chance": {"slot": "synthetic"}});
+    let begun = unprompted_turn(&owner, conversation, "first", &mark, at).await;
+    let (_, turn) = say(&owner, conversation, "crossed", "Are you there?", at).await;
+    reply(&owner, conversation, begun, "first", "The shelf is up.", at).await;
+    reply(&owner, conversation, turn, "answer", "I am here.", at).await;
+    let next = inner_events::pass(&store, &gateway, &alpha, at, CONFIG())
+        .await
+        .unwrap();
+    assert_eq!(
+        next,
+        Some(at + TimeDelta::days(7)),
+        "an exchange counts as an unanswered first message"
+    );
+}
+
+#[tokio::test]
+async fn a_chance_the_agent_lets_pass_leaves_its_question_open() {
+    let (db, owner) = open_owner("inner_events_quiet_chance").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let gateway = Gateway::new("http://127.0.0.1:9", "unused").unwrap();
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    let (_, turn) = say(&owner, conversation, "opening", "Morning.", t0).await;
+    let text = "Tea or coffee?";
+    reply(&owner, conversation, turn, "question", text, t0).await;
+    let due = t0 + TimeDelta::minutes(90);
+    let pass = async |now| {
+        inner_events::pass(&store, &gateway, &alpha, now, CONFIG())
+            .await
+            .unwrap()
+    };
+    assert_eq!(pass(t0).await, Some(due));
+    let quiet = t0 + TimeDelta::minutes(30);
+    let mark = json!({"awaiting": {}, "chance": {"slot": "synthetic"}});
+    unprompted_turn(&owner, conversation, "quiet", &mark, quiet).await;
+    assert_eq!(
+        pass(quiet).await,
+        Some(due),
+        "a chance left unused closes the question"
+    );
+    pass(due).await;
+    assert_eq!(kinds(&owner).await[0].0, "no_answer");
 }
 
 #[tokio::test]

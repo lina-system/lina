@@ -337,7 +337,8 @@ pub(crate) async fn last_message_before(
 }
 
 /// When the agent first wrote of its own accord after the person's message `last_from_person`, outside work. The turn
-/// says so itself, by the `chance` mark on its opening message; a report or a routine carries none.
+/// says so itself, by the `chance` mark on its opening message; a report or a routine carries none. A turn that began
+/// before the person wrote is no first message after it.
 pub(crate) async fn first_message_after(
     tx: &Transaction<'_>,
     last_from_person: i64,
@@ -354,7 +355,7 @@ pub(crate) async fn first_message_after(
                AND m.message_id > $1
                AND EXISTS (
                    SELECT FROM talk.messages AS o
-                   WHERE o.turn_id = m.turn_id AND o.role = 'user' AND o.speaker = 'gateway'
+                   WHERE o.turn_id = m.turn_id AND o.role = 'user' AND o.speaker = 'gateway' AND o.message_id > $1
                      AND o.native ? 'chance')
              ORDER BY m.message_id LIMIT 1",
             &[&last_from_person],
@@ -364,7 +365,8 @@ pub(crate) async fn first_message_after(
 }
 
 /// The agent's question that ends its conversation with the person and has no answer yet. The question comes from a
-/// finished turn that may be appraised. Any later message of the person answers it, whatever its own turn is.
+/// finished turn that may be appraised. A chance to speak that the agent let pass does not end it. Any later message of
+/// the person answers it, whatever its own turn is.
 pub(crate) async fn open_question(
     tx: &Transaction<'_>,
 ) -> Result<Option<(i64, String, DateTime<Utc>)>, StoreError> {
@@ -378,6 +380,7 @@ pub(crate) async fn open_question(
                  JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
                  WHERE c.kind = 'app' AND t.state = 'complete' AND m.forgotten_at IS NULL
                    AND m.role IN ('user', 'assistant') AND NOT talk.routine_turn(t.turn_id)
+                   AND NOT (m.speaker = 'gateway' AND coalesce(m.native, '{}'::jsonb) ? 'chance')
                    AND m.agent_id = public.lina_current_agent() AND m.holder = public.lina_current_person()
                    AND NOT EXISTS (
                        SELECT FROM talk.messages AS s

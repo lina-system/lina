@@ -840,7 +840,7 @@ impl BondEventInput {
             person_id: state.person_id.clone(),
             ..Self::record_fact(
                 kind,
-                format!("silence_after:{last_from_person}"),
+                silence_key(last_from_person),
                 observed_on,
                 occurred_at,
             )
@@ -1118,6 +1118,11 @@ pub async fn has_shared_history(
         )
         .await?;
     Ok(row.get(0))
+}
+
+/// The key of a silence that holds a message the agent sent first: the person's last message before it.
+pub fn silence_key(last_from_person: i64) -> String {
+    format!("silence_after:{last_from_person}")
 }
 
 /// Whether the event `episode_key` of this kind is stored for `(agent, person)`.
