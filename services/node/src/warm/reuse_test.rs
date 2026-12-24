@@ -430,7 +430,7 @@ async fn cold_after_a_restored_source(locked: bool) -> String {
     let closed = folder.work.join("target/tmp/closed");
     fs::create_dir_all(&closed).unwrap();
     if locked {
-        fs::set_permissions(&closed, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
     }
     let dated = node.date(&folder, &checkout, true).await;
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
