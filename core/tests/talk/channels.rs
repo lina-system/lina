@@ -18,6 +18,7 @@ use chrono::{DateTime, Utc};
 use reqwest::StatusCode;
 use sha2::{Digest, Sha256};
 
+use crate::act_grant::{guarded, replies};
 use crate::server::{OWNER_ADDRESS, owner_args};
 use crate::support::s3::{Fake, KEY_ID, SECRET};
 
@@ -1844,6 +1845,13 @@ async fn telegram_stop_is_tried_again_after_the_core_fails_on_it() {
     assert_eq!(bot.lock().unwrap().sent, [(CHAT, cut.into())]);
 }
 
+/// What the acts that ran wrote to the log in the conversation's scratch folder.
+fn ran(core: &Core) -> String {
+    in_scratch(&core.home, "log")
+        .filter(|log| log.exists())
+        .map_or_else(String::new, |log| fs::read_to_string(log).unwrap())
+}
+
 /// Lets the notice of the card `id` out now, as the dispatcher does when its time comes.
 async fn release_card(db: &Database, id: &str) {
     db_exec(
@@ -2104,24 +2112,178 @@ async fn telegram_no_message_answers_an_approval_card() {
     confirmed(&bot, 0, 3).await;
     deliver_reply(&bot, 4, at, "approve", json!({}));
     confirmed(&bot, 0, 4).await;
-    let runs = || {
-        in_scratch(&core.home, "log")
-            .filter(|p| p.exists())
-            .map_or(0, |p| runs(&p))
-    };
     let open = on_person(&core).await;
     assert!(
         open.len() == 1 && open[0]["id"] == card["id"] && open[0]["todo"]["answer"].is_null(),
         "{open:?}"
     );
-    assert_eq!(runs(), 0);
+    assert_eq!(ran(&core), "");
     let sent = bot.lock().unwrap().sent.clone();
     let after: Vec<&str> = sent[at..].iter().map(|(_, text)| text.as_str()).collect();
     assert_eq!(after, ["Noted.", "Noted.", "Noted.", &place]);
 
     ans_ok(&core, &id, json!({"option": "approve"})).await;
     settled(&db, &m, 7).await;
-    assert_eq!(runs(), 1, "the card itself still approves");
+    assert_eq!(ran(&core), "run\n", "the card itself still approves");
+}
+
+const MAY_I: &str = "May I run it?";
+const YES: &str = "Yes, run it";
+
+/// A command that asks first and writes `mark` to the log when it runs.
+fn marked(mark: &str) -> String {
+    format!(r#"chmod 777 no-such-file; echo {mark} >> "$TMPDIR/log""#)
+}
+
+/// A question that names `command` as its act and recommends the yes.
+fn asks_act(id: &str, question: &str, command: &str) -> Reply {
+    call1(
+        id,
+        "clarify",
+        json!({
+            "question": question, "choices": [YES, "No"], "recommend": YES, "yes": YES,
+            "reason": "The task needs this command.", "act": {"command": command},
+        }),
+    )
+}
+
+#[tokio::test]
+async fn telegram_a_yes_of_someone_else_grants_no_act() {
+    let act = marked("run");
+    let (db, m, core) = start_alpha(
+        "telegram_act_others",
+        rs! { asks_act("call_may", MAY_I, &act), says("I asked."), bash("call_act", &act), says("Waiting.") },
+    );
+    let (url, bot) = start_bot().await;
+    let _cl = start_tg(&url, &core, &scratch("telegram_act_others"));
+    polling(&bot).await;
+    say_ok(&core, "Do it.").await;
+    let card = on_person(&core).await.remove(0);
+    release_card(&db, vs(&card, "id")).await;
+    let (at, _) = notice_of(&bot, MAY_I).await;
+
+    let stranger = json!({"id": STRANGER, "is_bot": false, "first_name": "Someone"});
+    deliver(&bot, 2, STRANGER, YES);
+    deliver_reply(&bot, 3, at, YES, json!({"from": stranger}));
+    confirmed(&bot, 0, 3).await;
+    assert_eq!(answer_of(&db, MAY_I).await, (None, None));
+    assert_eq!(m.requests().len(), 2, "a stranger's yes starts no turn");
+
+    // The owner forwards someone's yes. The question goes ahead on its recommendation, the same yes, and the agent tries.
+    let origin = json!({"type": "hidden_user", "date": ORIGIN_DATE, "sender_user_name": "Mira"});
+    deliver_fields(
+        &bot,
+        4,
+        OWNER,
+        json!({"text": YES, "forward_origin": origin}),
+    );
+    confirmed(&bot, 0, 4).await;
+    let default = (Some(YES.to_owned()), Some("core".to_owned()));
+    assert_eq!(answer_of(&db, MAY_I).await, default);
+    assert_eq!(m.requests().len(), 4, "the agent tried the act");
+    assert_eq!(ran(&core), "");
+    assert_eq!(db_cnt(&db, "permissions.call_grants").await, 0);
+    let open = on_person(&core).await;
+    assert!(
+        open.len() == 1 && open[0]["id"] != card["id"],
+        "the act asks on its own card: {open:?}"
+    );
+}
+
+#[tokio::test]
+async fn telegram_a_repeated_or_late_yes_grants_its_act_once_and_no_other() {
+    let other = "May I run the other one?";
+    let (act, second) = (marked("run"), marked("second"));
+    let (db, m, core) = start_alpha(
+        "telegram_act_once",
+        rs! {
+            asks_act("call_may", MAY_I, &act), says("I asked."), bash("call_act", &act), says("Done."),
+            asks_act("call_other", other, &second), says("I asked again."),
+            bash("call_repeat", &act), bash("call_second", &second), says("Waiting.")
+        },
+    );
+    let dir = scratch("telegram_act_once");
+    let (url, bot) = start_bot().await;
+    let (lossy, hop) = Hop::start(&core, Gap::AfterTheAnswer).await;
+    let named = ["--agent", "alpha"];
+    let token = [("TELEGRAM_BOT_TOKEN", BOT_TOKEN)];
+    let cl = start_bridge(&url, &lossy, &dir, &named, &token);
+    polling(&bot).await;
+    say_ok(&core, "Do it.").await;
+    let card = on_person(&core).await.remove(0);
+    release_card(&db, vs(&card, "id")).await;
+    let (at, _) = notice_of(&bot, MAY_I).await;
+
+    // The core takes the yes, and the bridge stops before it hears so and sends it again.
+    deliver_reply(&bot, 2, at, YES, json!({}));
+    until("the yes on its way", || async {
+        (hop.count(&Method::POST) == 1).then_some(())
+    })
+    .await;
+    drop(cl);
+    let polls = bot.lock().unwrap().offsets.len();
+    let _cl = start_tg(&url, &core, &dir);
+    confirmed(&bot, polls, 2).await;
+    let by = |who: &str| (Some(YES.to_owned()), Some(who.to_owned()));
+    assert_eq!(answer_of(&db, MAY_I).await, by("person"));
+    assert_eq!(ran(&core), "run\n");
+    assert_eq!(db_cnt(&db, "permissions.call_grants").await, 1);
+
+    // A late yes to the first question, while another one with the same yes is open.
+    say_ok(&core, "And the other one?").await;
+    deliver_reply(&bot, 3, at, YES, json!({}));
+    confirmed(&bot, polls, 3).await;
+    assert_eq!(answer_of(&db, other).await, (None, None));
+    assert_eq!(db_cnt(&db, "permissions.call_grants").await, 1);
+
+    // A yes to a message the bridge does not know. The agent then tries both acts.
+    deliver_reply(&bot, 4, 900, YES, json!({}));
+    confirmed(&bot, polls, 4).await;
+    assert_eq!(answer_of(&db, other).await, by("core"));
+    assert_eq!(m.requests().len(), 9, "the agent tried both acts");
+    assert_eq!(ran(&core), "run\n", "neither act ran");
+    assert_eq!(db_cnt(&db, "permissions.call_grants").await, 1);
+}
+
+#[tokio::test]
+async fn telegram_a_yes_to_an_act_on_the_approval_floor_only_opens_its_card() {
+    let mail = "printf 'done' | mail -s report ops@example.com";
+    let mut script = replies(mail, "true");
+    script.push(says("Noted."));
+    let (db, m, core, fakes) = guarded("telegram_act_floor", script).await;
+    let (url, bot) = start_bot().await;
+    let _cl = start_bridge(
+        &url,
+        &api(&core),
+        &scratch("telegram_act_floor"),
+        &["--agent", "alpha", "--app", "https://lina.example/app/"],
+        &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
+    );
+    polling(&bot).await;
+    let asked = on_person(&core).await.remove(0);
+    release_card(&db, vs(&asked, "id")).await;
+    let (at, _) = notice_of(&bot, MAY_I).await;
+    deliver_reply(&bot, 2, at, YES, json!({}));
+    confirmed(&bot, 0, 2).await;
+    let answer = (Some(YES.to_owned()), Some("person".to_owned()));
+    assert_eq!(answer_of(&db, MAY_I).await, answer);
+    assert_eq!(result(&m, "call_act"), CARD_FULL);
+    assert_eq!(fakes.calls(&core), "", "the yes let the mail go out");
+
+    let card = on_person(&core).await.remove(0);
+    let id = vs(&card, "id");
+    assert_eq!(card["title"], "send mail");
+    release_card(&db, id).await;
+    let (at, text) = notice_of(&bot, "send mail").await;
+    let place = format!(
+        "Only its card in the app can answer this: https://lina.example/app/#/talk/alpha?card={id}"
+    );
+    assert!(text.ends_with(&place), "{text}");
+    deliver_reply(&bot, 3, at, YES, json!({}));
+    confirmed(&bot, 0, 3).await;
+    let open = on_person(&core).await;
+    assert!(open.len() == 1 && open[0]["id"] == card["id"], "{open:?}");
+    assert_eq!(fakes.calls(&core), "", "a reply let the mail go out");
 }
 
 #[tokio::test]
