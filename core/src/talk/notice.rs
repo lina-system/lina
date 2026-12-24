@@ -332,8 +332,8 @@ pub async fn notice_over(tx: &Transaction<'_>, notice: NoticeId) -> Result<(), S
     Ok(())
 }
 
-/// Alerts to an account that refused a sign-in where one had worked. The last good pass names the failure, so a hold
-/// that is lifted and refused again alerts no second time.
+/// Alerts to an account that refused a sign-in where one had worked. The first failed pass since then names the
+/// failure, so a hold that is lifted and refused again alerts no second time.
 async fn refusal_alert(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -342,14 +342,14 @@ async fn refusal_alert(
 ) -> Result<(), StoreError> {
     let (channel, node) = (&data["channel"], &data["machine"]);
     let sources = failed_sources(tx).await?;
-    let source = sources
+    let Some(source) = sources
         .iter()
-        .find(|source| *channel == source.channel && *node == source.node);
-    let Some((source, good_at)) = source.and_then(|s| Some((s, s.good_at?))) else {
+        .find(|source| *channel == source.channel && *node == source.node && source.worked)
+    else {
         return Ok(());
     };
     let earlier = refusals_alerting(tx).await?;
-    let at = DateTime::<Utc>::from(good_at).timestamp_micros();
+    let at = DateTime::<Utc>::from(source.failing_since).timestamp_micros();
     let key = format!("account_refused:{}:{}:{at}", source.channel, source.node);
     if notice_alert(tx, agent, notice, &key, &failing_sentence(data, "")).await? {
         // The account worked between the two failures, though nothing looked at that time.

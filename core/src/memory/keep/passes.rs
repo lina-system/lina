@@ -26,10 +26,14 @@ const GOOD: &str = "INSERT INTO memory.channel_passes (channel, node, good_at, g
          lifted = CASE WHEN EXCLUDED.good_at > coalesce(channel_passes.failed_at, '-infinity'::timestamptz) THEN false ELSE channel_passes.lifted END
      WHERE channel_passes.held_at IS NULL AND EXCLUDED.good_at > coalesce(channel_passes.good_at, '-infinity')";
 
-const FAILED: &str = "INSERT INTO memory.channel_passes (channel, node, failed_at, failed_code, held_at)
-     VALUES ($1, $2, $3::text::timestamptz, $4, CASE WHEN $5::boolean THEN $3::text::timestamptz END)
+/// `failing_since` moves only when a good pass came after the last failed one: a good pass reported late, from before
+/// the failure, starts no new one.
+const FAILED: &str = "INSERT INTO memory.channel_passes (channel, node, failed_at, failed_code, held_at, failing_since)
+     VALUES ($1, $2, $3::text::timestamptz, $4, CASE WHEN $5::boolean THEN $3::text::timestamptz END, $3::text::timestamptz)
      ON CONFLICT (channel, node) DO UPDATE SET failed_at = EXCLUDED.failed_at,
          failed_code = EXCLUDED.failed_code,
+         failing_since = CASE WHEN channel_passes.good_at > channel_passes.failed_at THEN EXCLUDED.failed_at
+             ELSE coalesce(channel_passes.failing_since, EXCLUDED.failed_at) END,
          told = CASE WHEN channel_passes.lifted OR ($5::boolean AND EXCLUDED.failed_at > coalesce(channel_passes.good_at, '-infinity'))
              THEN false ELSE channel_passes.told END,
          lifted = false,

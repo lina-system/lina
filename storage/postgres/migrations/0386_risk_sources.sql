@@ -1,15 +1,20 @@
 -- What the core reads and keeps to tell the person of a confirmed failure once (lina#1589).
 -- Rollback: DROP TABLE public.storage_results; DROP FUNCTION memory.channel_refusals();
+--           ALTER TABLE memory.channel_passes DROP COLUMN failing_since;
 
--- Each channel source that ever failed. lina_app reads no row of memory.channel_passes itself. `good_at` is its last
--- good pass, null if it never worked: every refusal since then is one failure. `recovered`: a good pass came after the
--- last failed one. Lifting a hold alone is no recovery.
+-- The first failed pass after the source last worked: it names the failure, so it stays while the failures repeat and
+-- when a good pass from before them is reported late. Of a source that failed before this column, the last one counts.
+ALTER TABLE memory.channel_passes ADD COLUMN failing_since timestamptz;
+UPDATE memory.channel_passes SET failing_since = failed_at WHERE failed_at IS NOT NULL;
+
+-- Each channel source that ever failed. lina_app reads no row of memory.channel_passes itself. `worked`: it had a good
+-- pass at some time. `recovered`: a good pass came after the last failed one. Lifting a hold alone is no recovery.
 CREATE FUNCTION memory.channel_refusals()
-    RETURNS TABLE (channel text, node text, good_at timestamptz, recovered boolean)
+    RETURNS TABLE (channel text, node text, failing_since timestamptz, worked boolean, recovered boolean)
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT p.channel, p.node, p.good_at,
+    SELECT p.channel, p.node, p.failing_since, p.good_at IS NOT NULL,
         p.held_at IS NULL AND p.good_at IS NOT NULL AND p.good_at > p.failed_at
-    FROM memory.channel_passes AS p WHERE p.failed_at IS NOT NULL
+    FROM memory.channel_passes AS p WHERE p.failing_since IS NOT NULL
 $$;
 REVOKE ALL ON FUNCTION memory.channel_refusals() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.channel_refusals() TO lina_app;

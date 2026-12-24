@@ -16,7 +16,8 @@ pub(crate) const ASKING: &str = "Write one sentence for the person in the langua
     Reply with that sentence alone. Say that reading stops until the person lifts the hold when a line says so.";
 
 const DUE: &str = "SELECT kind, data FROM memory.channel_notices_due($1::text::timestamptz)";
-const FAILED: &str = "SELECT channel, node, good_at, recovered FROM memory.channel_refusals()";
+const FAILED: &str =
+    "SELECT channel, node, failing_since, worked, recovered FROM memory.channel_refusals()";
 /// The refusals that say an account's sign-in stopped working. A grant, a challenge and a limit say something else.
 const SIGN_IN: &[&str] = &["sign_in_refused", "signed_out"];
 
@@ -52,8 +53,10 @@ async fn write(store: &Store, now: DateTime<Utc>) -> Result<(), store::StoreErro
 pub(crate) struct FailedSource {
     pub channel: String,
     pub node: String,
-    /// Its last good pass, `None` if it never worked.
-    pub good_at: Option<SystemTime>,
+    /// The first failed pass after it last worked. It names the failure.
+    pub failing_since: SystemTime,
+    /// It had a good pass at some time.
+    pub worked: bool,
     /// A good pass came after the last failed one.
     pub recovered: bool,
 }
@@ -65,8 +68,9 @@ pub(crate) async fn failed_sources(tx: &Transaction<'_>) -> Result<Vec<FailedSou
         .map(|row| FailedSource {
             channel: row.get(0),
             node: row.get(1),
-            good_at: row.get(2),
-            recovered: row.get(3),
+            failing_since: row.get(2),
+            worked: row.get(3),
+            recovered: row.get(4),
         })
         .collect())
 }

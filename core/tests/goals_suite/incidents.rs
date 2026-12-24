@@ -357,6 +357,25 @@ async fn removing_or_renewing_a_silent_node_closes_its_incident_and_a_new_token_
     eq!(w.alerts().await.len(), 3);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_good_pass_reported_late_neither_ends_a_refusal_nor_makes_the_next_one_new() {
+    let (source, w) = (Source::Account, World::new("incident_late_pass").await);
+    source.set_up(&w).await;
+    let before = now_utc().to_rfc3339();
+    source.fails(&w, 0).await;
+    eq!(w.sent().await, 1);
+
+    source.lift(&w, 0).await;
+    passes::record_good(&w.owner, source.name(0), "core", &before, 0)
+        .await
+        .unwrap();
+    source.look(&w).await;
+    source.fails(&w, 0).await;
+    eq!(w.sent().await, 0);
+    let open: Vec<bool> = w.alerts().await.iter().map(|a| a.open).collect();
+    eq!(open, [true]);
+}
+
 #[tokio::test]
 async fn a_check_that_did_not_finish_neither_opens_nor_closes_an_incident() {
     let (source, w) = (Source::Check, World::new("incident_check_unfinished").await);

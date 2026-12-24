@@ -22,7 +22,7 @@ Imports external message spool files idempotently into memory (`lina-core serve 
 
 ## Refused sign-ins
 
-When an account refuses the sign-in (`sign_in_refused`, `signed_out`) and the channel had a good pass on that node before, its notice also gets one [`risk` alert](goals.md#outgoing-notifications-and-pacing), written with it. The last good pass names the failure: lifting the hold and being refused again adds a notice and no second alert. The alert closes at the next good pass after the failure. Lifting the hold alone does not close it.
+When an account refuses the sign-in (`sign_in_refused`, `signed_out`) and the channel had a good pass on that node before, its notice also gets one [`risk` alert](goals.md#outgoing-notifications-and-pacing), written with it. The first failed pass after the account last worked names the failure (`failing_since` in `memory.channel_passes`): lifting the hold and being refused again adds a notice and no second alert, also when a good pass from before the failure is reported late. The alert closes at the next good pass after the failure. Lifting the hold alone does not close it.
 
 The core's readers record `credential_missing` when secrets are off, or the vault item or its field is missing or unusable. No account refused anything then, so the channel is held and there is no alert. The other refusal codes stay ordinary notices too.
 
