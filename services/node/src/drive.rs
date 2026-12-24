@@ -2891,6 +2891,21 @@ esac
     }
 
     #[test]
+    fn the_end_of_a_run_reads_its_own_task_folder_when_a_link_stands_in_its_place() {
+        let temp = TempDir::new("result-swapped-task");
+        let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        let other = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        for (work, whose) in [(&folder.work, "own"), (&other.work, "another task's")] {
+            fs::create_dir_all(work).unwrap();
+            fs::write(work.join("RESULT.md"), whose).unwrap();
+        }
+        fs::rename(&folder.root, temp.path().join("aside")).unwrap();
+        std::os::unix::fs::symlink(&other.root, &folder.root).unwrap();
+        let read = run_result(&folder, &[]).ok().flatten();
+        assert_eq!(read.as_deref(), Some("own"), "the node read the result where the link leads");
+    }
+
+    #[test]
     fn a_result_that_links_out_of_the_work_folder_is_not_read() {
         let temp = TempDir::new("result-link");
         let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
