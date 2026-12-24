@@ -3066,7 +3066,8 @@ esac
         .unwrap();
         let folder = Folder::open(root, task).unwrap();
         let (outside, brief, shut) = (root.join("outside"), folder.root.join("brief.md"), folder.root.clone());
-        fs::write(&outside, "private\n").unwrap();
+        // A text that no path holds: every temporary folder on macOS lies below `/private`.
+        fs::write(&outside, "words of another file\n").unwrap();
         // The node asks the core this question after it wrote the brief and before it starts the tool.
         let router = Router::new().fallback(async move || {
             fs::remove_file(&brief).unwrap();
@@ -3114,7 +3115,7 @@ esac
         assert!(process.child.wait().await.unwrap().success());
         assert!(folder.root.join("brief.md").is_symlink(), "set-up: nothing swapped the brief");
         let read = fs::read_to_string(folder.root.join(LOG)).unwrap();
-        assert!(!read.contains("private"), "the tool read a file outside: {read}");
+        assert!(!read.contains("words of another file"), "the tool read a file outside: {read}");
         assert!(read.contains("the node's brief"), "{read}");
         serving.abort();
     }
