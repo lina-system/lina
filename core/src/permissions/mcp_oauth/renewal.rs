@@ -51,13 +51,17 @@ async fn list(
 
 impl Provider {
     async fn start() -> Self {
+        Self::with_token_endpoint(post(refresh)).await
+    }
+
+    async fn with_token_endpoint(token: axum::routing::MethodRouter<Arc<Calls>>) -> Self {
         let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir_all(&home).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let calls = Arc::new(Calls::default());
         let mock = Router::new()
-            .route("/token", post(refresh))
+            .route("/token", token)
             .route("/mcp", post(list))
             .with_state(calls.clone());
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
@@ -149,12 +153,207 @@ async fn renew_before_reading_and_preserve_the_provider_outcome() {
             .unwrap();
         assert_eq!(refused["error"]["code"], -32001);
         assert!(refused.get("result").is_none());
+        // The refusal ended the sign-in, so the next request asks nobody.
+        let ended = read(&replacement, 1).send().await.unwrap();
+        assert_eq!(ended.status(), StatusCode::FORBIDDEN);
         assert_eq!(p.calls.calls.load(SeqCst), 4);
         let saved = p.rt.store.get_by_key(&p.record.key).unwrap().unwrap();
         assert_eq!(saved.generation, generation);
         assert!(saved.tokens == p.record.tokens);
     }
     assert_eq!(p.calls.refresh.load(SeqCst), 3);
+    fs::remove_dir_all(p.home).unwrap();
+}
+
+/// The token endpoint fails once with `answer`, or never answers, and works again after that.
+async fn outage(answer: Option<StatusCode>, expires_in: i64) {
+    let token = post(move |State(c): State<Arc<Calls>>| async move {
+        if c.refresh.fetch_add(1, SeqCst) > 0 {
+            return Json(json!({"access_token":"renewed-value","expires_in":3600})).into_response();
+        }
+        c.started.notify_one();
+        match answer {
+            Some(status) => status.into_response(),
+            None => std::future::pending().await,
+        }
+    });
+    let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).timestamp();
+    let mut p = Provider::with_token_endpoint(token).await;
+    p.record.tokens.expires_at = Some(now + expires_in);
+    p.rt.store.commit(&p.record).unwrap();
+    let route = p.route().await;
+
+    let first = tokio::spawn(read(&route, 1).timeout(Duration::from_secs(60)).send());
+    tokio::time::timeout(Duration::from_secs(5), p.calls.started.notified())
+        .await
+        .unwrap();
+    if answer.is_none() {
+        // Past the token client's own time limit, but not past the caller's.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(30)).await;
+        tokio::time::resume();
+    }
+    let first = first.await.unwrap().unwrap();
+    let asked = p.calls.calls.load(SeqCst);
+
+    let second = read(&route, 1).send().await.unwrap();
+    assert_eq!(second.status(), StatusCode::OK, "the later request");
+    assert_eq!(
+        second.json::<Value>().await.unwrap()["result"]["nextCursor"],
+        "new-position"
+    );
+    assert_eq!(p.calls.refresh.load(SeqCst), 2);
+    if expires_in > 0 {
+        // The server's own answer to the token that has not expired yet.
+        assert_eq!(first.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(asked, 1);
+    } else {
+        let reply = first.json::<Value>().await.unwrap();
+        assert_eq!(reply["error"]["code"], -32002);
+        assert_eq!(asked, 0);
+    }
+    fs::remove_dir_all(p.home).unwrap();
+}
+
+#[tokio::test]
+async fn a_refresh_answered_503_keeps_the_sign_in() {
+    outage(Some(StatusCode::SERVICE_UNAVAILABLE), 0).await;
+}
+
+#[tokio::test]
+async fn a_refresh_answered_502_keeps_the_sign_in() {
+    outage(Some(StatusCode::BAD_GATEWAY), 0).await;
+}
+
+#[tokio::test]
+async fn a_refresh_answered_429_keeps_the_sign_in() {
+    outage(Some(StatusCode::TOO_MANY_REQUESTS), 0).await;
+}
+
+#[tokio::test]
+async fn a_refresh_answered_408_keeps_the_sign_in() {
+    outage(Some(StatusCode::REQUEST_TIMEOUT), 0).await;
+}
+
+#[tokio::test]
+async fn a_refresh_that_times_out_keeps_the_sign_in() {
+    outage(None, 0).await;
+}
+
+#[tokio::test]
+async fn a_failed_refresh_ahead_of_the_expiry_keeps_the_sign_in() {
+    outage(Some(StatusCode::SERVICE_UNAVAILABLE), 30).await;
+}
+
+#[tokio::test]
+async fn an_invalid_grant_ends_the_sign_in() {
+    for status in [StatusCode::BAD_REQUEST, StatusCode::SERVICE_UNAVAILABLE] {
+        let token = post(move |State(c): State<Arc<Calls>>| async move {
+            c.refresh.fetch_add(1, SeqCst);
+            (status, Json(json!({"error":"invalid_grant"})))
+        });
+        let mut p = Provider::with_token_endpoint(token).await;
+        p.record.tokens.expires_at = Some(0);
+        p.rt.store.commit(&p.record).unwrap();
+        let route = p.route().await;
+
+        let refused = read(&route, 1).send().await.unwrap();
+        assert_eq!(
+            refused.json::<Value>().await.unwrap()["error"]["code"],
+            -32001
+        );
+        let ended = read(&route, 1).send().await.unwrap();
+        assert_eq!(ended.status(), StatusCode::FORBIDDEN);
+        assert_eq!(p.calls.refresh.load(SeqCst), 1);
+        assert_eq!(p.calls.calls.load(SeqCst), 0);
+        fs::remove_dir_all(p.home).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_cut_short_ends_the_sign_in() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut p = Provider::start().await;
+    p.record.token_endpoint = Some(format!("http://{}/token", listener.local_addr().unwrap()));
+    p.record.tokens.expires_at = Some(0);
+    p.rt.store.commit(&p.record).unwrap();
+    let route = p.route().await;
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut [0; 4096]).await;
+            let refusal =
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: 99\r\nConnection: close\r\n\r\n{";
+            let _ = socket.write_all(refusal.as_bytes()).await;
+            let _ = socket.shutdown().await;
+            // Closing with unread input would reset the connection and could take the answer with it.
+            let _ = socket.read_to_end(&mut Vec::new()).await;
+        }
+    });
+
+    let refused = read(&route, 1).send().await.unwrap();
+    assert_eq!(
+        refused.json::<Value>().await.unwrap()["error"]["code"],
+        -32001
+    );
+    let ended = read(&route, 1).send().await.unwrap();
+    assert_eq!(ended.status(), StatusCode::FORBIDDEN);
+    assert_eq!(p.calls.calls.load(SeqCst), 0);
+    fs::remove_dir_all(p.home).unwrap();
+}
+
+#[tokio::test]
+async fn a_caller_that_leaves_during_a_refresh_does_not_lose_the_new_tokens() {
+    async fn replaces_its_token(State(c): State<Arc<Calls>>) -> axum::response::Response {
+        // The refresh token works once, whether or not its answer arrives.
+        if c.refresh.fetch_add(1, SeqCst) > 0 {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"invalid_grant"})),
+            )
+                .into_response();
+        }
+        c.started.notify_one();
+        c.release.notified().await;
+        Json(json!({
+            "access_token":"renewed-value","refresh_token":"next-renewal-value","expires_in":3600
+        }))
+        .into_response()
+    }
+    let mut p = Provider::with_token_endpoint(post(replaces_its_token)).await;
+    p.record.tokens.expires_at = Some(0);
+    p.rt.store.commit(&p.record).unwrap();
+    let route = p.route().await;
+
+    let stopped = tokio::spawn(read(&route, 1).send());
+    tokio::time::timeout(Duration::from_secs(5), p.calls.started.notified())
+        .await
+        .unwrap();
+    stopped.abort();
+    assert!(stopped.await.unwrap_err().is_cancelled());
+    // One more round trip, so the proxy has seen the first connection close.
+    let unknown = proxy::ProxyRouteGrant {
+        proxy_url: route.proxy_url.clone(),
+        bearer: "unknown".into(),
+        masks: Arc::clone(&route.masks),
+    };
+    let turned_away = read(&unknown, 1).send().await.unwrap();
+    assert_eq!(turned_away.status(), StatusCode::FORBIDDEN);
+    p.calls.release.notify_one();
+
+    let next = read(&route, 1).send().await.unwrap();
+    assert_eq!(
+        next.json::<Value>().await.unwrap()["result"]["nextCursor"],
+        "new-position"
+    );
+    assert_eq!(p.calls.refresh.load(SeqCst), 1);
+    let saved = p.rt.store.get_by_key(&p.record.key).unwrap().unwrap();
+    assert_eq!(saved.generation, 2);
+    assert_eq!(
+        saved.tokens.refresh_token.as_deref(),
+        Some("next-renewal-value")
+    );
     fs::remove_dir_all(p.home).unwrap();
 }
 
