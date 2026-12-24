@@ -5,7 +5,7 @@
 -- Rollback: DROP TRIGGER bonds_remove_quotes_on_message_forget ON talk.messages;
 --     DROP TRIGGER bonds_remove_quotes_on_message_delete ON talk.messages;
 --     DROP FUNCTION talk.bonds_on_message_gone(), world.bond_remove_quotes(text, text),
---         world.bond_without_quotes(text, text);
+--         world.bond_without_quotes(text, text), world.bond_persons(text), memory.inner_note_persons(text);
 --     then run the statements of 0358 and 0376 that made the dropped objects. Events kept in the meantime stay active,
 --     and quotes removed in the meantime do not come back.
 
@@ -107,40 +107,55 @@ END $$;
 REVOKE ALL ON FUNCTION world.bond_without_quotes(text, text) FROM PUBLIC, lina_app;
 
 -- Looks at every phrase the agent holds, not only one that rests on this message: a phrase may quote an earlier message
--- of the conversation.
+-- of the conversation. The caller holds the lock of world.bond_apply_event for each person of the agent.
 CREATE FUNCTION world.bond_remove_quotes(p_agent_id text, p_source text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    -- The new revision makes an appraisal that has read the old phrase start again.
+    UPDATE world.bonds
+    SET mood_about = world.bond_without_quotes(mood_about, p_source),
+        mood_expected = world.bond_without_quotes(mood_expected, p_source),
+        revision = revision + 1,
+        updated_at = now()
+    WHERE agent_id = p_agent_id
+      AND (
+          world.bond_without_quotes(mood_about, p_source) IS DISTINCT FROM mood_about
+          OR world.bond_without_quotes(mood_expected, p_source) IS DISTINCT FROM mood_expected
+      );
+END $$;
+REVOKE ALL ON FUNCTION world.bond_remove_quotes(text, text) FROM PUBLIC, lina_app;
+
+CREATE FUNCTION world.bond_persons(p_agent_id text) RETURNS SETOF text
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT person_id FROM world.bonds WHERE agent_id = p_agent_id;
+$$;
+REVOKE ALL ON FUNCTION world.bond_persons(text) FROM PUBLIC, lina_app;
+
+CREATE FUNCTION memory.inner_note_persons(p_agent_id text) RETURNS SETOF text
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT DISTINCT person_id FROM memory.inner_notes WHERE agent_id = p_agent_id;
+$$;
+REVOKE ALL ON FUNCTION memory.inner_note_persons(text) FROM PUBLIC, lina_app;
+
+-- An appraisal that has read a phrase or an inner note takes the lock of world.bond_apply_event, compares the revisions it
+-- read and stores new words. So a message that goes takes that lock for every person the agent has either of, with or
+-- without a phrase: the appraisal then waits and finds the new revision, or has ended before the words are looked for.
+-- Triggers of one event fire by name, so bonds_* take the lock before inner_notes_* change the notes, on a forget and on a
+-- delete. The lock comes after the message rows as in an appraisal: a forget of several messages locks them all before it
+-- changes the first (core/src/memory/forget.rs).
+CREATE FUNCTION talk.bonds_on_message_gone() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_person text;
 BEGIN
     FOR v_person IN
-        SELECT person_id
-        FROM world.bonds
-        WHERE agent_id = p_agent_id AND num_nonnulls(mood_about, mood_expected) > 0
+        SELECT p.person_id FROM world.bond_persons(OLD.agent_id) AS p (person_id)
+        UNION
+        SELECT p.person_id FROM memory.inner_note_persons(OLD.agent_id) AS p (person_id)
         ORDER BY person_id
     LOOP
-        -- The lock of world.bond_apply_event, taken after the message rows as there: a forget of several messages locks them
-        -- all before it changes the first (core/src/memory/forget.rs).
-        PERFORM pg_advisory_xact_lock(hashtextextended(p_agent_id || E'\x1f' || v_person, 179));
-        -- The new revision makes an appraisal that has read the old phrase start again.
-        UPDATE world.bonds
-        SET mood_about = world.bond_without_quotes(mood_about, p_source),
-            mood_expected = world.bond_without_quotes(mood_expected, p_source),
-            revision = revision + 1,
-            updated_at = now()
-        WHERE agent_id = p_agent_id
-          AND person_id = v_person
-          AND (
-              world.bond_without_quotes(mood_about, p_source) IS DISTINCT FROM mood_about
-              OR world.bond_without_quotes(mood_expected, p_source) IS DISTINCT FROM mood_expected
-          );
+        PERFORM pg_advisory_xact_lock(hashtextextended(OLD.agent_id || E'\x1f' || v_person, 179));
     END LOOP;
-END $$;
-REVOKE ALL ON FUNCTION world.bond_remove_quotes(text, text) FROM PUBLIC, lina_app;
-
-CREATE FUNCTION talk.bonds_on_message_gone() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-BEGIN
     PERFORM world.bond_remove_quotes(OLD.agent_id, OLD.content);
     RETURN NULL;
 END $$;
