@@ -105,7 +105,8 @@ pub fn command(database: &Database, magpie: &Magpie) -> Command {
         .env("LINA_EMBEDDING_MODEL", EMBEDDING);
     // A core does not start without an engine. A target built with the `engine` feature runs every turn of its cores
     // on the real engine. A target built without it builds no real one, so its cores get the stand-in, which is
-    // enough for a test that runs no turn. A later `--engine` among a test's own arguments wins.
+    // enough for a test that runs no turn. A later `--engine` among a test's own arguments wins, so a test that
+    // scripts the stand-in names [`stand_in`] itself and runs on it in both builds.
     #[cfg(feature = "engine")]
     command.arg("--engine").arg(engine());
     #[cfg(not(feature = "engine"))]
@@ -128,10 +129,14 @@ pub fn engine() -> PathBuf {
 /// The stand-in engine (tests/fixtures/engine_stand_in.rs) as `--engine` names it: a script that starts it with the
 /// arguments it reads, whatever the core passes. Without the `engine` feature every test core is served on it
 /// ([`command`]).
-#[cfg(not(feature = "engine"))]
-fn stand_in() -> PathBuf {
+#[allow(
+    dead_code,
+    reason = "with the `engine` feature only the tests that script it name it"
+)]
+pub fn stand_in() -> PathBuf {
     let dir = home();
-    let script = dir.join("engine");
+    // Not `engine`: with the `engine` feature that is the folder of the shared natives ([`share_natives`]).
+    let script = dir.join("engine-stand-in");
     fs::write(
         &script,
         format!(
