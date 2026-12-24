@@ -90,6 +90,7 @@ async fn a_resume_card_reads_what_its_routes_do_with_an_answer() {
     }
     let (status, said) = tap(&core, card, "reject", Some(OWNER_ADDRESS)).await;
     assert_eq!(status, 200, "{said}");
+    assert_eq!(todo_state(&s, card.0).await, "done");
     let (_, read) = item_from(&core, card.0, "", None, Some(OWNER_ADDRESS)).await;
     let never = json!({"allowed": false, "reason": "not_reopenable"});
     assert_eq!(read["todo"]["reopen"], never);

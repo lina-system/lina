@@ -38,7 +38,8 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
   A request without this field has no countdown. A shared link's `expires_in` governs the link.
 - **Answers this device can give.** `todo.accepts` lists the options the core takes from the device that asks and, when it
   takes none, the reason as a code (lina#1770). The answer route enforces the same rule, and so does reopening a
-  card. No client works it out from the kind of card. An ordinary question is accepted from every device. An approval
+  card, but a question that names an act is reopened only from an owner device. No client works it out from the kind of
+  card. An ordinary question is accepted from every device. An approval
   without options is accepted from none. `todo.reopen` says in the same way whether this device may open an answered
   to-do again, by the rule of the reopen route.
 - **Push design.** Use the approval line as the title for an approval and the question as the title for a question. Only an ordinary question with a recommendation shows it below the title (`추천 · 90일`).
