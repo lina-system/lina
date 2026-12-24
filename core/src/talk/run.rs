@@ -4835,9 +4835,9 @@ fn clear_held_state(
 #[cfg(test)]
 mod tests {
     use super::{
-        Answer, Label, STOPPED, Stream, changed_scoped_term, clear_held_state, frame, kept_at_stop,
-        opener_missing, rewrite_goal_tool_lines, should_defer_world_reopen, tool_digests_stale,
-        tool_result_digest,
+        Allowed, Answer, Label, STOPPED, Stream, changed_scoped_term, clear_held_state, frame,
+        kept_at_stop, opener_missing, rewrite_goal_tool_lines, should_defer_world_reopen,
+        tool_digests_stale, tool_result_digest,
     };
     use crate::store::AgentId;
     use crate::talk::Turn;

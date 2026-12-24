@@ -515,10 +515,11 @@ pub async fn of_turns(
         .await?
     {
         let of_call = verdicts.entry((row.get(0), row.get(1))).or_default();
-        if let Some(replaced) = row.get::<_, Option<i64>>(3) {
-            of_call.retain(|id| *id != replaced);
+        let replaced = row.get::<_, Option<i64>>(3);
+        match of_call.iter_mut().find(|id| Some(**id) == replaced) {
+            Some(earlier) => *earlier = row.get(2),
+            None => of_call.push_back(row.get(2)),
         }
-        of_call.push_back(row.get(2));
     }
     Ok(verdicts)
 }
