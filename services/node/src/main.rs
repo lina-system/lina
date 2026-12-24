@@ -2380,7 +2380,11 @@ mod tests {
         let serving = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
         let (mut runner, mut stopped) = holding(dir.path(), core, run, claim);
         runner.held.get_mut(&run).unwrap().accepted.get_or_init(|| ());
-        runner.policy = Some(capacity::Policy::default());
+        // Without a floor for free disk, which alone would report no CPUs on a small temp folder.
+        runner.policy = Some(capacity::Policy {
+            floor_mib: 0,
+            ..Default::default()
+        });
         // No such helper: the sweep ends at once when it gets the gate, and touches nothing of this machine.
         runner.mac_account = Some(mac_slot::MacAccountConfig {
             helper: Some(dir.path().join("none")),

@@ -45,7 +45,7 @@ use crate::outbound::{self, AUDIT_LOG_FILE, OutboundGate};
 use crate::owner::{Ledger, LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
 use crate::preview;
 use crate::protocol::{
-    Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Release, Report,
+    CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Release, Report,
 };
 use crate::reclaim::{ResourcePhase, capture_process_identity};
 use crate::secrets::{self, Search};
@@ -1900,7 +1900,8 @@ pub async fn drive(
         }
     };
     // Cover preparation, start, watch, final push, and post-run checking so the node's own
-    // sweep does not kill a live short-wall run or reclaim its warm volume/temp dir early.
+    // sweep does not kill a live short-wall run or reclaim its warm volume/temp dir early. The final push counts with one
+    // `PUSH_LIMIT`: a core that is away for longer can outlast this time.
     let owner_ttl = limits
         .wall
         .saturating_mul(3)
