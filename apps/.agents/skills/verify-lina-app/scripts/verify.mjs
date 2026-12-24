@@ -1089,6 +1089,20 @@ const drivers = {
       await side().getByTestId("side-back").click();
       return `G1 before G4, opened G4, ran the paused routine once (${count} to ${count + 1} runs), resumed, saw ${history.join(", ")}`;
     });
+    await step("a monitor's card shows its name and value and opens the monitor above the agent's recurring work", async () => {
+      await openChat();
+      const monitor = page.getByRole("button", { name: "Paper stock Restock the shelf: Paper is 8 units (below 10 units)", exact: true });
+      await monitor.click();
+      await waitFor(() => /^#\/talk\/ag-1\/automations\/.+/.test(location.hash));
+      const opened = hash();
+      await side().getByTestId("automation-detail").getByText("Paper stock", { exact: true }).waitFor();
+      check((await text(side().getByTestId("side-title"))) === "반복 작업", "the head reads " + (await text(side().getByTestId("side-title"))));
+      await side().getByTestId("side-back").click();
+      await side().getByRole("list", { name: "반복 작업" }).waitFor();
+      await side().getByTestId("side-back").click();
+      await side().getByTestId("side-agent").waitFor();
+      return opened + " -> recurring work -> the agent's page";
+    });
     await step("the status line opens the activity; a goal stacks on top and back returns to the activity", async () => {
       await openChat();
       await page.getByTestId("doing-line").click();
@@ -1366,6 +1380,16 @@ const drivers = {
       await settled(page);
       return "없음 → 최대, model-a";
     });
+    await step("name the side to update for a core of another release, and nothing for the app's own or an unknown one", async () => {
+      const release = packageVersion(), notice = page.getByTestId("version-notice");
+      for (const [core, line] of [["0.0.1-alpha.1.1", "코어 업데이트 필요"], ["0.99.0", "앱 업데이트 필요"], [release + ".nightly.20261220", null], ["unknown", null]]) {
+        await openApp(page, "#/settings/advanced", "&core=" + encodeURIComponent(core));
+        await page.getByTestId("version-core").getByText(core, { exact: true }).waitFor();
+        if (line) await notice.getByText(line, { exact: true }).waitFor();
+        else check(!await notice.count(), "a core at " + core + " shows " + (await notice.allInnerTexts()).join());
+      }
+      return "코어 업데이트 필요, 앱 업데이트 필요, none, none";
+    });
   },
 
   async nodes(page, step) {
@@ -1638,6 +1662,38 @@ const drivers = {
       check(rows.length === 1 && rows[0] === "todo waiting", "the record holds " + JSON.stringify(rows));
       return "row 영수증 정리, record " + rows[0];
     });
+  },
+
+  async scenarios(page, step) {
+    const catalog = page.getByTestId("screen-scenarios"), hash = () => new URL(page.url()).hash;
+    await step("the row in 나 opens the catalog, which says 없음 without a row or a search field", async () => {
+      await openApp(page, "#/me");
+      await page.getByTestId("nav-scenarios").getByRole("link").click();
+      const empty = catalog.locator(".empty");
+      check((await text(empty)) === "없음", "the catalog reads " + (await catalog.innerText()));
+      check(hash() === "#/scenarios", "the address is " + hash());
+      check((await catalog.locator("a, input").count()) === 0, "the catalog has a row or a search field");
+      const box = await empty.boundingBox();
+      check(box.width === (page.viewportSize().width > 900 ? 520 : 358), "the empty state measures " + JSON.stringify(box));
+      return hash() + " " + (await catalog.innerText()).trim();
+    });
+    await step("a scenario's address says 없음 and its start button is off", async () => {
+      await openApp(page, "#/scenarios/one");
+      const detail = page.getByTestId("screen-scenario");
+      check((await text(detail.locator(".empty"))) === "없음", "the scenario reads " + (await detail.innerText()));
+      check(await detail.getByRole("button", { name: "대화로 시작" }).isDisabled(), "the start button is on");
+      return (await detail.innerText()).replace(/\s+/g, " ");
+    });
+    await step("Back opens the catalog and then 나", async () => {
+      await page.getByTestId("back").click();
+      await catalog.waitFor();
+      check(hash() === "#/scenarios", "the address is " + hash());
+      await page.getByTestId("back").click();
+      await page.getByTestId("screen-me").waitFor();
+      return hash();
+    });
+    await page.goto(APP_PATH + "#/scenarios");
+    await catalog.locator(".empty").waitFor();
   },
 
   async "phone-nav"(page, step) {
@@ -2252,7 +2308,8 @@ const drivers = {
           return { id: node.dataset.item ?? node.className, aligned: box.left === column.left && box.right === column.right, backgroundColor, boxShadow, borderWidth, borderRadius };
         }));
         const background = colorScheme === "light" ? "rgb(255, 255, 255)" : "rgb(36, 42, 47)";
-        for (const card of cards) check(card.aligned && card.borderWidth === "0px" && card.borderRadius === "16px" && card.backgroundColor === background && card.boxShadow !== "none" && (colorScheme === "light" || card.boxShadow.includes("inset")), `${colorScheme} card: ${JSON.stringify(card)}`);
+        check(cards.filter((card) => card.id.includes("monitor-card")).length === 1, "the chat shows one monitor card");
+        for (const card of cards) check(card.aligned && card.borderWidth === (card.id.includes("monitor-card") ? "1px" : "0px") && card.borderRadius === "16px" && card.backgroundColor === background && card.boxShadow !== "none" && (colorScheme === "light" || card.boxShadow.includes("inset")), `${colorScheme} card: ${JSON.stringify(card)}`);
       }
       await page.emulateMedia({ colorScheme: "light" });
       const look = await card("c-todo").evaluate((element) => {
@@ -2273,7 +2330,7 @@ const drivers = {
       check(look.padding === "8px 16px" && look.tall >= 48 && look.gap === "12px" && look.start === (phone ? 48 : 47) && look.title === `${labelSize} ${phone ? 400 : 600}` && look.status === (phone ? "13px" : "12px") && look.under && look.oneLine && look.faces === 0, "the card reads " + JSON.stringify(look));
       return JSON.stringify(look);
     });
-    await step("read the marks: checkbox, rings, done check, none on a question; no chevron, count or time on a face", async () => {
+    await step("read the marks: checkbox, rings, done check, none on a question; no count or time on a face, a chevron on the monitor's card only", async () => {
       const marks = await page.evaluate((phone) => {
         const of = (id) => document.querySelector(`[data-testid=item-card][data-item="${id}"]`);
         const box = (node) => node.getBoundingClientRect();
@@ -2294,7 +2351,7 @@ const drivers = {
           G8status: of("G8").querySelector(".item-card-status > .one-line").innerText.trim(),
           G9: { check: of("G9").querySelector(".item-card-mark").classList.contains("is-done"), size: Math.round(box(of("G9").querySelector(".item-card-mark")).width), struck: style(of("G9").querySelector(".item-card-title")).textDecorationLine, file: of("G9").querySelector(".item-card-file")?.innerText.trim(), fileEdge: `${style(of("G9").querySelector(".item-card-file")).borderLeftWidth} ${style(of("G9").querySelector(".item-card-file")).borderLeftStyle} ${style(of("G9").querySelector(".item-card-file")).borderTopLeftRadius}`, fileTall: Math.round(box(of("G9").querySelector(".item-card-file")).height) },
           goalFaces: ["G6", "G7", "G8", "G9"].map((id) => of(id).innerText.replace(of(id).querySelector(".item-card-spend")?.innerText ?? "", "").replace(/\s+/g, " ").trim()),
-          chevrons: document.querySelectorAll("[data-testid=agent-talk] .talk-card .disclosure, [data-testid=agent-talk] .talk-card svg.chevron").length,
+          chevrons: [...document.querySelectorAll("[data-testid=agent-talk] .talk-card .disclosure, [data-testid=agent-talk] .talk-card svg.chevron")].map((node) => node.closest("[data-testid]").dataset.testid),
           timed: faces.filter((face) => /\d+\s*(초|분|시간|일)\s*전|방금|업데이트|소요/.test(face)),
         };
       }, phone);
@@ -2311,7 +2368,7 @@ const drivers = {
       check(await result.getAttribute("href") === "https://example.org/album", "wrong result address");
       await result.click({ trial: true });
       check(marks.goalFaces.every((face) => !/\d/.test(face.replace(/\.pdf$/, ""))), "a goal's card shows a number: " + JSON.stringify(marks.goalFaces));
-      check(marks.chevrons === 0 && marks.timed.length === 0, `chevrons ${marks.chevrons}; faces with a time: ${JSON.stringify(marks.timed)}`);
+      check(JSON.stringify(marks.chevrons) === JSON.stringify(["monitor-card"]) && marks.timed.length === 0, `chevrons on ${JSON.stringify(marks.chevrons)}; faces with a time: ${JSON.stringify(marks.timed)}`);
       return JSON.stringify(marks);
     });
     await step("read the questions: the kind line, round chips in a row, the recommended one first, filled and starred, pictures two in a row over the same chips, the rest control", async () => {

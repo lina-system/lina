@@ -401,6 +401,21 @@ async fn a_chain_that_ends_in_no_standing_value_revives_none_and_quotes_none() {
         );
     }
 
+    // A last line disputed only by a line of another agent reads as current, and that line is not named.
+    let before_shown = shared("The bus is late.").await;
+    let shown = shared("The bus is on time.").await;
+    let unseen = line("The bus is UNSEEN.", "beta-notes", "agent").await;
+    replace(before_shown, shown).await;
+    let contest =
+        "UPDATE memory.lines SET state = 'contested', contested_with = $2 WHERE line_id = $1";
+    c.owner.execute(contest, &[&shown, &unseen]).await.unwrap();
+    let opened = open("unseen-rival", before_shown).await;
+    assert_eq!(
+        (&opened["current"], &opened["now"]),
+        (&json!(refer(shown)), &json!("The bus is on time."))
+    );
+    assert!(!opened.to_string().contains(&refer(unseen)), "{opened}");
+
     // Outside material is named and never quoted as the person's own fact.
     let opened = open("notice", before_notice).await;
     assert_eq!(opened["current"], refer(notice));

@@ -35,15 +35,17 @@ const PAGE: &str = "WITH entries AS (
         SELECT l.line_id, l.at,
             '[line:' || l.line_id || '] ' || l.at || ' ' || l.grade
                 || CASE l.state
-                       WHEN 'replaced' THEN ' replaced' || coalesce(' by line:' || l.replaced_by, '')
+                       WHEN 'replaced' THEN ' replaced' || coalesce(' by line:' || successor.line_id, '')
                        WHEN 'ended' THEN ' ended ' || to_char(l.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
                                          || ' ' || l.end_reason
-                       ELSE CASE WHEN l.state = 'contested' THEN ' contested with line:' || l.contested_with
+                       ELSE CASE WHEN rival.line_id IS NOT NULL THEN ' contested with line:' || rival.line_id
                                  ELSE '' END
                             || CASE WHEN l.grade = 'external' THEN '' ELSE ' ' || l.text END
                    END AS entry
         FROM memory.pages AS p
         JOIN memory.lines AS l ON l.page_slug = p.slug
+        LEFT JOIN memory.lines AS successor ON successor.line_id = l.replaced_by
+        {rival}
         WHERE p.slug = $1
     ), spanned AS (
         SELECT e.line_id,
@@ -330,7 +332,7 @@ pub(super) async fn open(
             }
             Target::Line(id) => crate::memory::lines::open(tx, id, at, PAGE_CHARS).await?,
             Target::Span(id) => tx.query_opt(SPAN, &[&id, &at, &PAGE_CHARS]).await?,
-            Target::Page(slug) => tx.query_opt(PAGE, &[&slug, &at, &PAGE_CHARS]).await?,
+            Target::Page(slug) => tx.query_opt(&PAGE.replace("{rival}", trust::RIVAL), &[&slug, &at, &PAGE_CHARS]).await?,
             Target::Goal(id) => tx.query_opt(GOAL, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Todo(id) => tx.query_opt(TODO, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Decision(id) => tx.query_opt(DECISION, &[&id, &at, &PAGE_CHARS]).await?,
