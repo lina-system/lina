@@ -3,6 +3,7 @@ use super::{
     MachineId, StoreError, TaskNeeds, Transaction, gpu_candidates_sql, machine_can_take,
     pin_allows_claim, write_grant,
 };
+use crate::goals::browser_profiles;
 use crate::goals::sizing::{
     self,
     capacity::{Live, Offer, Pressure, Reservation, WORKSPACE_MIB, host_share},
@@ -59,6 +60,7 @@ static ELIGIBLE: LazyLock<String> = LazyLock::new(|| {
     );
     let pin = pin_allows_claim("q", "t", "f.node_id");
     let write = write_grant::allows_claim_sql("t.task_id", "f.node_id", "q");
+    let browser = browser_profiles::allows_claim_sql("t", "f.node_id", "f.facts");
     let gpu = gpu_candidates_sql(
         "f",
         "t.needs->'joined'",
@@ -74,7 +76,7 @@ static ELIGIBLE: LazyLock<String> = LazyLock::new(|| {
           (prior.task_id=t.task_id OR (prior.repo=t.repo AND prior.base IS NOT DISTINCT FROM t.base
            AND old.state_at > now()-interval '24 hours'))) AS warm
         FROM goals.runs q JOIN goals.tasks t USING(task_id), {ACTIVE_OFFERS} f
-        WHERE q.run_id=ANY($1) AND $2::jsonb ? f.node_id::text AND {fit} AND {pin} AND {write}"
+        WHERE q.run_id=ANY($1) AND $2::jsonb ? f.node_id::text AND {fit} AND {pin} AND {write} AND {browser}"
     )
 });
 

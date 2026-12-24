@@ -67,6 +67,7 @@ async fn warm_worker_can_journal_the_answers_path_and_build_output() {
         container: Some(&cfg),
         mac_account: None,
         build_cache: None,
+        browser: None,
     };
     let line = json!({"brief":prepared.brief,"output":"Built in /lina-cache/target"}).to_string();
     let event = json!({"type":"line","line":line});

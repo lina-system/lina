@@ -704,6 +704,7 @@ async fn a_follow_up_waits_for_the_answer_to_its_tasks_to_do() {
             .contains(&format!("{what} -> {ans}"))
     );
     reads(&g.store, g.goal, Reading::Waiting, &[QUEUED_VENDORS]).await;
+    wait_asked(&g.magpie, "goal", 1).await;
     let ans_line = format!("-> {ans} (person)");
     assert_contains_all(
         &wake_msg(&g.magpie, 0),

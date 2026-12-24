@@ -143,6 +143,9 @@ pub struct Facts {
     /// When true, the node runs on the machine that hosts the LINA server and watches the person's activity there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub beside_server: bool,
+    /// The node has a browser host and can hold signed-in browser profiles (lina#168).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser: bool,
 }
 
 fn one_slot() -> u32 {
@@ -1299,6 +1302,27 @@ pub(crate) async fn takes_runs(
     let sql = format!("SELECT EXISTS (SELECT FROM {REGISTRY_FACTS} able WHERE node_id = $1)");
     Ok(tx.query_one(&sql, &[&machine.0]).await?.get(0))
 }
+
+/// Registry projection for placing a signed-in browser profile: the joined nodes that have a browser host and may take
+/// the runs that use it. A node kept for tasks that name its OS refuses most of them. Never a user computer: a profile
+/// does not live on the person's own device, and only the helper controls the screen there.
+pub(crate) const BROWSER_HOSTS: &str = concat!(
+    "(SELECT node_id, name, seen_at, facts FROM public.nodes n
+    WHERE removed_at IS NULL AND token_sha256 IS NOT NULL AND (facts->>'browser')::boolean
+        AND NOT os_only AND NOT coalesce((facts->>'os_only')::boolean, false) AND ",
+    takes_runs!("n"),
+    " AND NOT ",
+    in_roster!("n", "entry->'roles' ? 'user_computer'"),
+    ")"
+);
+
+/// Registry projection for telling what went with a removed node.
+macro_rules! removed_nodes {
+    () => {
+        "(SELECT node_id FROM public.nodes WHERE removed_at IS NOT NULL)"
+    };
+}
+pub(crate) use removed_nodes;
 
 /// Registry projection for naming any node, including removed ones.
 pub(crate) const NODE_NAMES: &str = "(SELECT node_id, name FROM public.nodes)";

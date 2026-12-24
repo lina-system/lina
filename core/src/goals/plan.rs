@@ -197,6 +197,9 @@ pub struct TaskNeeds {
     /// The condition on an earlier step's outputs this task starts on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_when: Option<RunWhen>,
+    /// The signed-in browser profile the task's run gets (lina#168).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<super::browser_profiles::Need>,
 }
 
 impl TaskNeeds {
@@ -237,6 +240,7 @@ impl TaskNeeds {
         self.uses = previous.uses.clone();
         self.order_only = previous.order_only.clone();
         self.run_when = previous.run_when.clone();
+        self.browser = previous.browser;
         self
     }
 }
