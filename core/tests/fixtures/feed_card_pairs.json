@@ -536,6 +536,382 @@
         "change": "cancelled",
         "event_on": "2027-03-05"
       }
+    },
+    {
+      "id": "postponed-formally",
+      "one_card": false,
+      "why": "A postponement, whatever the agent calls it.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "passage": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "address": "https://other.example.org/a",
+        "page": "2027년 3월 5일 오후 7시 Harbor Festival 공연을 연기합니다.",
+        "passage": "2027년 3월 5일 오후 7시 Harbor Festival 공연을 연기합니다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "postponed-passively",
+      "one_card": false,
+      "why": "A postponement, whatever the agent calls it.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "passage": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "address": "https://other.example.org/a",
+        "page": "2027년 3월 5일 오후 7시 Harbor Festival 공연이 연기됩니다.",
+        "passage": "2027년 3월 5일 오후 7시 Harbor Festival 공연이 연기됩니다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "postponed-as-planned",
+      "one_card": false,
+      "why": "A postponement, whatever the agent calls it.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "passage": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "address": "https://other.example.org/a",
+        "page": "2027년 3월 5일 오후 7시 Harbor Festival 공연을 연기할 예정이다.",
+        "passage": "2027년 3월 5일 오후 7시 Harbor Festival 공연을 연기할 예정이다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "postponed-by-plan",
+      "one_card": false,
+      "why": "A postponement, whatever the agent calls it.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "passage": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "address": "https://other.example.org/a",
+        "page": "2027년 3월 5일 오후 7시 Harbor Festival 공연이 연기될 예정이다.",
+        "passage": "2027년 3월 5일 오후 7시 Harbor Festival 공연이 연기될 예정이다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "postponed-as-a-noun",
+      "one_card": false,
+      "why": "A postponement, whatever the agent calls it.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "passage": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "address": "https://other.example.org/a",
+        "page": "2027년 3월 5일 오후 7시 Harbor Festival 잠정 연기.",
+        "passage": "2027년 3월 5일 오후 7시 Harbor Festival 잠정 연기.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "postponed-without-end",
+      "one_card": false,
+      "why": "A postponement, whatever the agent calls it.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "passage": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "address": "https://other.example.org/a",
+        "page": "2027년 3월 5일 오후 7시 Harbor Festival 무기한 연기.",
+        "passage": "2027년 3월 5일 오후 7시 Harbor Festival 무기한 연기.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "fallen-through",
+      "one_card": false,
+      "why": "A cancellation, whatever the agent calls it.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "passage": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "address": "https://other.example.org/a",
+        "page": "2027년 3월 5일 오후 7시 Harbor Festival 공연이 무산됐다.",
+        "passage": "2027년 3월 5일 오후 7시 Harbor Festival 공연이 무산됐다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "cancelled-after-a-denial",
+      "one_card": false,
+      "why": "The first says that it is not cancelled.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival of 5 March 2027 at 19:00 is not cancelled.",
+        "passage": "Harbor Festival of 5 March 2027 at 19:00 is not cancelled.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "address": "https://other.example.org/a",
+        "page": "Harbor Festival of 5 March 2027 at 19:00 is cancelled.",
+        "passage": "Harbor Festival of 5 March 2027 at 19:00 is cancelled.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "cancelled-after-it-had-not-been",
+      "one_card": false,
+      "why": "The first says that it is not cancelled.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival of 5 March 2027 at 19:00 has not been cancelled.",
+        "passage": "Harbor Festival of 5 March 2027 at 19:00 has not been cancelled.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "address": "https://other.example.org/a",
+        "page": "Harbor Festival of 5 March 2027 at 19:00 has been cancelled.",
+        "passage": "Harbor Festival of 5 March 2027 at 19:00 has been cancelled.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "cancelled-after-a-korean-denial",
+      "one_card": false,
+      "why": "The first says that it is not cancelled.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "2027년 3월 5일 오후 7시 Harbor Festival 공연은 취소되지 않았다.",
+        "passage": "2027년 3월 5일 오후 7시 Harbor Festival 공연은 취소되지 않았다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "address": "https://other.example.org/a",
+        "page": "2027년 3월 5일 오후 7시 Harbor Festival 공연이 취소됐다.",
+        "passage": "2027년 3월 5일 오후 7시 Harbor Festival 공연이 취소됐다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "not-called-off-by-the-hall",
+      "one_card": false,
+      "why": "The first says that nobody cancels it.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "2027년 3월 5일 오후 7시 Harbor Festival 공연을 취소하지 않는다.",
+        "passage": "2027년 3월 5일 오후 7시 Harbor Festival 공연을 취소하지 않는다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "address": "https://other.example.org/a",
+        "page": "2027년 3월 5일 오후 7시 Harbor Festival 공연을 취소한다.",
+        "passage": "2027년 3월 5일 오후 7시 Harbor Festival 공연을 취소한다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "free-beside-a-free-name",
+      "one_card": false,
+      "why": "The event is called Free, and the entry is free only now.",
+      "event": "Free Jazz Festival",
+      "a": {
+        "page": "Free Jazz Festival opens on 5 March 2027 at 19:00. Tickets cost 55,000 won.",
+        "passage": "Free Jazz Festival opens on 5 March 2027 at 19:00. Tickets cost 55,000 won.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "address": "https://other.example.org/a",
+        "page": "The Free Jazz Festival starts on March 5, 2027 at 7 pm, and entry is now free.",
+        "passage": "The Free Jazz Festival starts on March 5, 2027 at 7 pm, and entry is now free.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "time-the-page-had",
+      "one_card": true,
+      "shown_again": true,
+      "why": "The first page has the time, in other words.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Tickets for the Harbor Festival on 5 March 2027 go on sale on 20 January. Sales open at 10 a.m. sharp.",
+        "passage": "Tickets for the Harbor Festival on 5 March 2027 go on sale on 20 January.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "page": "From 20 January at 10:00 there are tickets for the Harbor Festival on 5 March 2027.",
+        "passage": "From 20 January at 10:00 there are tickets for the Harbor Festival on 5 March 2027.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "time-the-page-had-not",
+      "one_card": false,
+      "why": "The first page has no time for the sale.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Tickets for the Harbor Festival on 5 March 2027 go on sale on 20 January. Room 10 sells them.",
+        "passage": "Tickets for the Harbor Festival on 5 March 2027 go on sale on 20 January.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "page": "From 20 January at 10:00 there are tickets for the Harbor Festival on 5 March 2027.",
+        "passage": "From 20 January at 10:00 there are tickets for the Harbor Festival on 5 March 2027.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "postponement-notice",
+      "one_card": false,
+      "why": "A postponement, whatever the agent calls it.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "passage": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "address": "https://other.example.org/a",
+        "page": "2027년 3월 5일 오후 7시 Harbor Festival 공연 연기 안내.",
+        "passage": "2027년 3월 5일 오후 7시 Harbor Festival 공연 연기 안내.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "postponement-announced",
+      "one_card": false,
+      "why": "A postponement, whatever the agent calls it.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "passage": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "address": "https://other.example.org/a",
+        "page": "2027년 3월 5일 오후 7시 Harbor Festival 공연 연기 공지.",
+        "passage": "2027년 3월 5일 오후 7시 Harbor Festival 공연 연기 공지.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "postponement-decided",
+      "one_card": false,
+      "why": "A postponement, whatever the agent calls it.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "passage": "Harbor Festival 2027년 3월 5일 오후 7시 개막합니다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "address": "https://other.example.org/a",
+        "page": "2027년 3월 5일 오후 7시 Harbor Festival 공연 연기를 결정했다.",
+        "passage": "2027년 3월 5일 오후 7시 Harbor Festival 공연 연기를 결정했다.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "hall-with-the-number-of-the-hour",
+      "one_card": false,
+      "why": "The page has 19 only as a part of 19:00.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival opens on 5 March 2027 at 19:00.",
+        "passage": "Harbor Festival opens on 5 March 2027 at 19:00.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "page": "Harbor Festival opens on 5 March 2027 at 19:00 in hall 19.",
+        "passage": "Harbor Festival opens on 5 March 2027 at 19:00 in hall 19.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "hall-with-the-number-of-pm",
+      "one_card": false,
+      "why": "The page has 7 only as a part of 7 pm.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "Harbor Festival opens on 5 March 2027 at 7 pm.",
+        "passage": "Harbor Festival opens on 5 March 2027 at 7 pm.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "page": "Harbor Festival opens on 5 March 2027 at 7 pm in hall 7.",
+        "passage": "Harbor Festival opens on 5 March 2027 at 7 pm in hall 7.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
+    },
+    {
+      "id": "hall-with-the-korean-hour",
+      "one_card": false,
+      "why": "The page has 7 and 30 only as parts of 오후 7시 30분.",
+      "event": "Harbor Festival",
+      "a": {
+        "page": "2027년 3월 5일 Harbor Festival 오후 7시 30분 개막.",
+        "passage": "2027년 3월 5일 Harbor Festival 오후 7시 30분 개막.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      },
+      "b": {
+        "page": "2027년 3월 5일 Harbor Festival 오후 7시 30분 개막, 30번 홀.",
+        "passage": "2027년 3월 5일 Harbor Festival 오후 7시 30분 개막, 30번 홀.",
+        "change": "announced",
+        "event_on": "2027-03-05"
+      }
     }
   ]
 }

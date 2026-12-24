@@ -654,10 +654,12 @@ async fn a_card_shows_each_reader_only_what_they_may_read() {
         "SELECT memory.feed_same_quote(NULL, NULL)";
         "SELECT memory.feed_same_report(NULL, NULL)";
         "SELECT * FROM memory.feed_quote(NULL)";
-        "SELECT memory.feed_on_page(ARRAY['1'], 'a')";
-        "SELECT memory.feed_news(NULL, ARRAY[1]::bigint[])";
+        "SELECT memory.feed_on_page(ARRAY['1'], NULL)";
+        "SELECT memory.feed_figures_of_page('a')";
+        "SELECT * FROM memory.feed_page_figures";
+        "SELECT memory.feed_news(NULL, ARRAY[1]::bigint[], NULL)";
         "SELECT memory.feed_cover_card(1, 'owner', 'a')";
-        "SELECT memory.feed_states('a')";
+        "SELECT memory.feed_states('a', 'b')";
         "SELECT memory.feed_prices('a')";
         "SELECT * FROM memory.feed_signal_parts";
         "SELECT * FROM memory.feed_card_corrections";
@@ -1506,8 +1508,26 @@ impl World {
                 published: None,
             })
             .await;
-        self.added(&report.agent, turn, source, &report.proposal())
+        self.taken(&report, turn, source).await
+    }
+
+    /// Of a report that its agent made before, the first one.
+    async fn taken(&self, report: &Report, turn: Uuid, source: i64) -> i64 {
+        let p = report.proposal();
+        match self
+            .propose_for(&report.agent, "owner", turn, source, &p)
             .await
+        {
+            Ok(Contributed::Added(id) | Contributed::Repeated(id)) => id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn hide_all(&self) {
+        for card in self.cards("owner", false).await {
+            self.say(Signal::Hide, Target::Item, &card.id).await;
+        }
+        assert_eq!(self.shown().await, BTreeSet::new());
     }
 }
 
@@ -1840,4 +1860,269 @@ async fn another_sites_copy_of_the_old_words_does_not_hide_that_the_page_changed
         BTreeSet::from([first, copy])
     );
     assert_eq!(w.shown().await, BTreeSet::from([priced]));
+}
+
+const MAIN: &str = "Harbor Festival opens on 5 March 2027 at 19:00 in the main hall.";
+const EAST: &str = "Harbor Festival opens on 5 March 2027 at 19:00 in the east hall.";
+
+#[tokio::test]
+async fn a_page_that_returns_to_its_first_words_is_shown_again_once() {
+    let w = World::new("feed_cards_back").await;
+    let dear = "Harbor Festival opens on 5 March 2027 at 19:00. Tickets cost 60,000 won.";
+    let cheap = "Harbor Festival opens on 5 March 2027 at 19:00. Tickets cost 55,000 won.";
+    let mut wrong = Vec::new();
+    for (n, (first, then)) in [(MAIN, EAST), (cheap, dear)].into_iter().enumerate() {
+        for (m, back) in ["alpha", "beta"].into_iter().enumerate() {
+            let read = async |agent: &str, passage: &str| {
+                let (mut report, page) = venue(agent, passage, passage);
+                report.page = format!("https://harbor{n}{m}.example.com/");
+                report.event = "Harbor Festival".to_owned();
+                w.reported_from((report, page)).await
+            };
+            read("alpha", first).await;
+            w.hide_all().await;
+            read("alpha", then).await;
+            w.hide_all().await;
+            let again = read(back, first).await;
+            let shown = w.shown().await;
+            if !shown.contains(&again) {
+                wrong.push(format!("{first} by {back}: {shown:?}"));
+            }
+            // It shows the words the page has now, unread.
+            let card = w.card_of(again).await;
+            if card.reports[0].passage != first || card.state.read {
+                wrong.push(format!("{first} by {back}: {:?}", card.reports[0].passage));
+            }
+            w.hide_all().await;
+            for agent in ["alpha", "beta", "alpha"] {
+                read(agent, first).await;
+            }
+            let shown = w.shown().await;
+            if !shown.is_empty() {
+                wrong.push(format!("{first} unchanged after {back}: {shown:?}"));
+            }
+            w.hide_all().await;
+            // Nobody would meet the next page's reports beside these.
+            run(&w.o, "UPDATE memory.feed_contributions SET withdrawn_at = now(), withdrawn_by = 'person' WHERE withdrawn_at IS NULL", &[]).await;
+            run(&w.o, "DELETE FROM memory.feed_signal_parts", &[]).await;
+            run(&w.o, "DELETE FROM memory.feed_feedback", &[]).await;
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_page_that_now_says_what_another_site_said_first_is_shown_again() {
+    let w = World::new("feed_cards_said_first").await;
+    let first = w.reported_from(venue("alpha", MAIN, MAIN)).await;
+    w.say(Signal::Read, Target::Item, &w.card_of(first).await.id)
+        .await;
+    w.hide_all().await;
+    let site = w.harbor("beta", "paper", EAST).await;
+    assert_eq!(w.shown().await, BTreeSet::new());
+    let page = w.reported_from(venue("alpha", EAST, EAST)).await;
+    assert_eq!(w.shown().await, BTreeSet::from([first, site, page]));
+    assert!(!w.card_of(page).await.state.read);
+}
+
+#[tokio::test]
+async fn every_quote_of_a_changed_page_is_news_also_the_second() {
+    let w = World::new("feed_cards_two_quotes").await;
+    let first = w.reported_from(venue("alpha", MAIN, MAIN)).await;
+    w.hide_all().await;
+    // One read of the new page brings two reports, and only the second belongs on the hidden card.
+    let lost = "The Harbor Festival on 5 March 2027 at 19:00 has lost its headliner.";
+    let page = format!("{lost}\n{EAST}");
+    let (mut changed, page) = venue("alpha", lost, &page);
+    changed.change = Change::Changed;
+    let turn = w.turn("alpha", "owner").await;
+    let source = w
+        .keep(Read {
+            agent: "alpha",
+            holder: "owner",
+            turn,
+            tool: "read",
+            kind: "web_page",
+            origin: VENUE,
+            body: Some(&page),
+            published: None,
+        })
+        .await;
+    let changed = w.taken(&changed, turn, source).await;
+    let moved = w.taken(&venue("alpha", EAST, "").0, turn, source).await;
+    assert_eq!(w.shown().await, BTreeSet::from([first, changed, moved]));
+}
+
+#[tokio::test]
+async fn a_report_of_an_older_read_is_news_only_if_no_known_page_says_it() {
+    let w = World::new("feed_cards_late").await;
+    let late = async |passage: &str| {
+        let report = venue("beta", passage, "").0;
+        let (turn, source) = w.reads("owner", &report).await;
+        run(
+            &w.o,
+            "UPDATE memory.sources SET read_at = read_at - interval '1 hour' WHERE source_id = $1",
+            &[&source],
+        )
+        .await;
+        w.taken(&report, turn, source).await
+    };
+    w.reported_from(venue("alpha", MAIN, MAIN)).await;
+    w.hide_all().await;
+    w.reported_from(venue("alpha", EAST, EAST)).await;
+    w.hide_all().await;
+    late(MAIN).await;
+    assert_eq!(w.shown().await, BTreeSet::new());
+    let west = late("Harbor Festival opens on 5 March 2027 at 19:00 in the west hall.").await;
+    assert!(w.shown().await.contains(&west));
+}
+
+#[tokio::test]
+async fn news_on_one_half_of_a_joined_card_shows_the_card_again() {
+    let w = World::new("feed_cards_joined_news").await;
+    let first = w.reported_from(venue("alpha", MAIN, MAIN)).await;
+    let food = w.reported("food-festival").await;
+    let (id, other) = (w.card_of(first).await.id, w.card_of(food).await.id);
+    let join = w.join(&id, &other).await.unwrap();
+    w.hide_all().await;
+    let moved = w.reported_from(venue("alpha", EAST, EAST)).await;
+    assert_eq!(w.shown().await, BTreeSet::from([first, food, moved]));
+    w.hide_all().await;
+    w.undo(join.correction).await.unwrap();
+    assert_eq!(w.shown().await, BTreeSet::new());
+}
+
+#[tokio::test]
+async fn an_unchanged_page_stays_hidden_when_two_agents_quote_more_and_less_of_it() {
+    let w = World::new("feed_cards_in_turn").await;
+    let longer = format!("{MAIN} Doors open early.");
+    w.reported_from(venue("alpha", MAIN, MAIN)).await;
+    w.hide_all().await;
+    // The page has got a line. It is news once.
+    w.reported_from(venue("beta", &longer, &longer)).await;
+    assert_eq!(w.shown().await.len(), 2);
+    w.hide_all().await;
+    for (agent, passage) in [("alpha", MAIN), ("beta", &longer), ("alpha", MAIN)] {
+        w.reported_from(venue(agent, passage, &longer)).await;
+        assert_eq!(w.shown().await, BTreeSet::new(), "{agent}");
+    }
+}
+
+#[tokio::test]
+async fn a_report_without_the_day_does_not_join_another_year_that_no_passage_names() {
+    let w = World::new("feed_cards_next_year").await;
+    let words = "Harbor Festival opens on 5 March at 19:00.";
+    let first = w
+        .reported_from(venue("alpha", words, &format!("2027\n\n{words}")))
+        .await;
+    w.hide_all().await;
+    let (mut report, _) = venue("beta", words, "");
+    report.event_on = None;
+    let (turn, source) = w.reads("owner", &report).await;
+    run(
+        &w.o,
+        "UPDATE memory.sources SET read_at = '2028-01-10' WHERE source_id = $1",
+        &[&source],
+    )
+    .await;
+    let next = w.taken(&report, turn, source).await;
+    let card = w.card_of(next).await;
+    assert_eq!(reports(&card), BTreeSet::from([next]));
+    assert!(!card.state.hidden);
+    assert!(card.linked[0].unsure);
+    assert!(w.card_of(first).await.state.hidden);
+}
+
+#[tokio::test]
+async fn two_hidden_halves_are_one_hidden_card_after_the_split_is_undone() {
+    let w = World::new("feed_cards_undone_split").await;
+    let main = w.harbor("alpha", "main", MAIN).await;
+    let east = w.harbor("beta", "east", EAST).await;
+    let id = w.card_of(main).await.id;
+    let split = w.split(&id, &[east]).await.unwrap();
+    w.hide_all().await;
+    // It follows the split, and the hide covers it too.
+    w.harbor("alpha", "copy", EAST).await;
+    assert_eq!(w.shown().await, BTreeSet::new());
+    w.undo(split.correction).await.unwrap();
+    assert_eq!(w.shown().await, BTreeSet::new());
+
+    // Of two reports of the same words, hiding the one split out says nothing of the other.
+    let food = w.reported("food-festival").await;
+    let mut copy = example("food-festival");
+    copy.agent = "alpha".to_owned();
+    let copy = w.reported_for("owner", &copy).await;
+    let split = w.split(&w.card_of(food).await.id, &[copy]).await.unwrap();
+    w.say(Signal::Hide, Target::Item, &split.card).await;
+    assert_eq!(w.shown().await, BTreeSet::from([food]));
+}
+
+#[tokio::test]
+async fn a_read_moves_only_the_agents_own_report_and_forgetting_leaves_nothing_of_a_page() {
+    let w = World::new("feed_cards_read_again").await;
+    let second = second_person(&w).await;
+    let first = w.reported_from(venue("alpha", MAIN, MAIN)).await;
+    w.hide_all().await;
+    w.reported_from(venue("beta", EAST, EAST)).await;
+    w.hide_all().await;
+    let report = venue("alpha", MAIN, MAIN).0;
+    let (_, mine) = w.reads("owner", &report).await;
+    let (_, for_second) = w.reads(&second, &report).await;
+    let betas = Report {
+        agent: "beta".to_owned(),
+        ..report
+    };
+    let (_, betas) = w.reads("owner", &betas).await;
+    let again = async |agent: &str, holder: &str, source: i64| {
+        w.store
+            .scoped(&AgentId::new(agent), async |tx| {
+                tx.execute("SELECT set_config('lina.holder', $1, true)", &[&holder])
+                    .await?;
+                tx.execute("SELECT memory.feed_read_again($1, $2)", &[&first, &source])
+                    .await
+                    .map_err(StoreError::from)
+            })
+            .await
+            .unwrap();
+    };
+    let moved = "SELECT count(*) FROM memory.feed_contributions WHERE card_source IS NOT NULL";
+    for (agent, holder, source) in [
+        ("beta", "owner", betas),
+        ("beta", "owner", mine),
+        ("alpha", "owner", betas),
+        ("alpha", "owner", for_second),
+        ("alpha", second.as_str(), for_second),
+        ("alpha", second.as_str(), mine),
+    ] {
+        again(agent, holder, source).await;
+        assert_eq!(count_of(&w.o, moved, &[]).await, 0, "{agent} {holder}");
+        assert_eq!(w.shown().await, BTreeSet::new());
+    }
+    w.as_reader("owner", async |tx| {
+        tx.execute("SELECT memory.feed_read_again($1, $2)", &[&first, &mine])
+            .await
+            .map_err(StoreError::from)
+    })
+    .await;
+    assert_eq!(count_of(&w.o, moved, &[]).await, 0);
+    again("alpha", "owner", mine).await;
+    assert_eq!(count_of(&w.o, moved, &[]).await, 1);
+    assert!(w.shown().await.contains(&first));
+
+    // The later read is forgotten: the report is again as its first read left it.
+    let delete = "DELETE FROM memory.sources WHERE source_id = $1";
+    run(&w.o, delete, &[&mine]).await;
+    let as_made = "SELECT count(*) FROM memory.feed_contributions WHERE card_source IS NULL AND card_read_at = read_at";
+    assert_eq!(count_of(&w.o, as_made, &[]).await, 2);
+    // Then the page itself.
+    let page = "SELECT source_id FROM memory.feed_contributions WHERE contribution_id = $1";
+    let page: i64 = one(&w.o, page, &[&first]).await;
+    let figures = "SELECT count(*) FROM memory.feed_page_figures WHERE source_id = $1";
+    assert_eq!(count_of(&w.o, figures, &[&page]).await, 1);
+    run(&w.o, delete, &[&page]).await;
+    assert_eq!(count_of(&w.o, figures, &[&page]).await, 0);
+    assert_eq!(
+        count_of(&w.o, "SELECT count(*) FROM memory.feed_page_figures", &[]).await,
+        1
+    );
 }
