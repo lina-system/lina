@@ -1,5 +1,5 @@
 use crate::common::*;
-use lina_core::goals::EndedBy;
+use lina_core::goals::{EndedBy, Source};
 
 async fn states_after_next_pass(s: &Store, conv: Uuid) -> Vec<String> {
     let (_, _, later_task) = one_task(s).await;
@@ -38,9 +38,10 @@ async fn an_interrupted_answer_wakes_a_stopped_goal_until_it_completes() {
 
 #[tokio::test]
 async fn three_failed_answer_turns_leave_an_open_goal_stuck_and_a_stopped_goal_stopped() {
-    for (name, reading) in [
-        ("answer_open", Reading::Stuck),
-        ("answer_stopped", Reading::Stopped),
+    for (name, reading, in_chat) in [
+        ("answer_open", Reading::Stuck, false),
+        ("answer_open_in_chat", Reading::Stuck, true),
+        ("answer_stopped", Reading::Stopped, false),
     ] {
         let (db, s) = store(name).await;
         let (goal, conv, task) = one_task(&s).await;
@@ -55,8 +56,15 @@ async fn three_failed_answer_turns_leave_an_open_goal_stuck_and_a_stopped_goal_s
         if reading == Reading::Stuck {
             wait_runs(&s, task, 1).await;
         }
+        let ended_by = if in_chat {
+            let said = "INSERT INTO talk.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256)
+                VALUES ('alpha:lisbon', 'agent', 'alpha', 'agent', 'user', 'owner', 'Lisbon', 'x') RETURNING message_id";
+            EndedBy::Agent(Source::ThisTurn(sq1(&s, "alpha", said, &[]).await))
+        } else {
+            EndedBy::Person
+        };
         shared(&s, async |tx| {
-            assert!(goals::todo_close(tx, todo, Some("Lisbon"), EndedBy::Person, None).await?);
+            assert!(goals::todo_close(tx, todo, Some("Lisbon"), ended_by, None).await?);
             let leave_verdict_due = "UPDATE goals.runs SET state = 'unverified'
                 WHERE task_id = $1 AND state = 'queued'";
             tx.execute(leave_verdict_due, &[&task.0]).await?;
@@ -80,6 +88,6 @@ async fn three_failed_answer_turns_leave_an_open_goal_stuck_and_a_stopped_goal_s
             &[&goal.0],
         )
         .await;
-        assert_eq!(wakes, 0);
+        assert_eq!(wakes, 0, "{name}");
     }
 }
