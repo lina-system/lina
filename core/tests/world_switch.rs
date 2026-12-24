@@ -955,6 +955,82 @@ async fn like_a_place_in_world(world: &World) {
     assert_eq!(count(&world.own, adopted).await, 1);
 }
 
+/// A key says the same thing in any case and with any spacing, and a taste it names has to be a known one.
+#[tokio::test(flavor = "multi_thread")]
+async fn while_world_is_off_a_world_reference_is_known_in_any_spelling() {
+    let world = World::new("world_switch_spellings").await;
+    like_a_place_in_world(&world).await;
+    const TALKED: &str = "SELECT taste_id FROM world.record_taste_evidence('taste', 'place', 'quiet harbor', 'like',
+        1::smallint, 'conv:1', 'conversation', current_date, 'agent_reaction', 'msg:1', 'rev:1', NULL, NULL, NULL, NULL,
+        'real', false, '{}', NULL, '{}', NULL, NULL)";
+    let talked = world.store.scoped(&world.alpha, async |tx| {
+        Ok(tx.query_one(TALKED, &[]).await?.get::<_, i64>(0))
+    });
+    let real = talked.await.unwrap();
+    let of_world = "SELECT id FROM world.tastes WHERE origin_kind = 'world'";
+    let fictional = count(&world.own, of_world).await;
+    switch(&world.own, false).await;
+
+    // Each key in each of the three fields that cite something.
+    let sql = "SELECT array_agg(world.forms_taste_while_off(jsonb_populate_record(NULL::world.taste_evidence,
+            '{\"episode_kind\": \"conversation\", \"origin_kind\": \"real\", \"source_kind\": \"agent_reaction\",
+              \"episode_key\": \"conv:1\", \"source_ref\": \"msg:m-1\", \"made_from_keys\": []}'::jsonb || cited)))
+        FROM (VALUES (jsonb_build_object('episode_key', $1::text)), (jsonb_build_object('source_ref', $1::text)),
+            (jsonb_build_object('made_from_keys', jsonb_build_array('msg:m-2', $1::text)))) AS v (cited)";
+    let forms =
+        async |key: &str| -> Vec<bool> { world.own.query_one(sql, &[&key]).await.unwrap().get(0) };
+    let refused = [
+        "world:event:1",
+        "obs:1",
+        "post:1",
+        "inner:1",
+        "OBS:1",
+        "World:event:1",
+        "Inner:1",
+        "obs :1",
+        "obs: 1",
+        " obs:1",
+        "\tobs:1",
+        "obs:1\n",
+        "\npost:1",
+        "\u{a0}post\u{3000}:1",
+        "taste:",
+        "taste:harbor",
+        "taste:0",
+        "taste:-1",
+        "taste:999999",
+        "whereabouts:999999",
+    ]
+    .map(str::to_owned);
+    let of_world = [
+        "taste:",
+        "TASTE:",
+        "taste: ",
+        "taste :",
+        "\ttaste:0",
+        "Whereabouts:",
+        "whereabouts:00",
+    ]
+    .map(|key| format!("{key}{fictional}"));
+    for key in refused.iter().chain(&of_world) {
+        assert_eq!(forms(key).await, [false; 3], "{key:?} counts as real");
+    }
+    let of_real =
+        ["taste:", "TASTE : ", "taste:0", "whereabouts:"].map(|key| format!("{key}{real}"));
+    let kept = [
+        "conv:1",
+        " msg:m-1\n",
+        "MSG:m-1",
+        "conv:world:1",
+        "worldly:1",
+        "agent:alpha:1",
+    ]
+    .map(str::to_owned);
+    for key in kept.iter().chain(&of_real) {
+        assert_eq!(forms(key).await, [true; 3], "{key:?} is refused");
+    }
+}
+
 const LIKED: &str = "- Likes place: misty pier (from your world).";
 
 #[tokio::test(flavor = "multi_thread")]

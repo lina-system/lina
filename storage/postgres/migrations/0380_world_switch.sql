@@ -76,20 +76,26 @@ END $$;
 REVOKE ALL ON FUNCTION world.refuse_post_while_off() FROM PUBLIC, lina_app;
 
 -- The one rule for tastes and whereabouts while World is off: a real conversation may still form them, and nothing that
--- carries a World record or a private note may. World's records are cited as world:, obs: and post: keys, and a taste or
--- whereabouts by its id, which is World's when that taste has World origin.
+-- carries a World record or a private note may. World's records are cited as world:, obs: and post: keys, a private note
+-- as an inner: key, and a taste or whereabouts by its id, which counts only when that taste is known and of real origin.
+-- Keys are compared in lower case and without white space.
 CREATE FUNCTION world.forms_taste_while_off(p_evidence world.taste_evidence) RETURNS boolean
     LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT p_evidence.episode_kind = 'conversation'
         AND p_evidence.origin_kind = 'real'
         AND p_evidence.source_kind <> 'inner_note'
         AND NOT EXISTS (
-            SELECT FROM unnest(p_evidence.made_from_keys || p_evidence.episode_key || p_evidence.source_ref) AS k
-            WHERE btrim(k) ~ '^(world|obs|post):'
-                OR EXISTS (
-                    SELECT FROM world.tastes AS t
-                    WHERE t.origin_kind = 'world'
-                        AND btrim(k) IN ('taste:' || t.id::text, 'whereabouts:' || t.id::text)
+            SELECT FROM unnest(p_evidence.made_from_keys || p_evidence.episode_key || p_evidence.source_ref) AS k,
+                -- \s alone leaves out the no-break and wide spaces.
+                regexp_replace(lower(k), '[\s\u00a0\u2000-\u200b\u202f\u3000\ufeff]+', '', 'g') AS key
+            WHERE key ~ '^(world|obs|post|inner):'
+                OR (
+                    key ~ '^(taste|whereabouts):'
+                    AND NOT EXISTS (
+                        SELECT FROM world.tastes AS t
+                        WHERE t.origin_kind = 'real'
+                            AND t.id::text = substring(key FROM '^[a-z]+:0*([1-9][0-9]*)$')
+                    )
                 )
         )
 $$;
