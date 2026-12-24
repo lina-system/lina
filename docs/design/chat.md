@@ -33,7 +33,7 @@ drawn page.
   not kept.
 - Every kept conversation is dropped and read again each time the core is reached, and when a message changes it. So a
   forgotten message does not outlive the next contact. Forgetting the device and a refused token clear the conversations
-  and the lists.
+  and the lists. A kept conversation belongs to the sign-in it was read under and is shown to nobody else.
 
 ## Widths
 

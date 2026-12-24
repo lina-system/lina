@@ -119,6 +119,15 @@ test("a draft stays while the same token is stored again", async () => {
   expect(restart).not.toHaveBeenCalled();
 });
 
+test("a draft stays when the token is only refused and then entered again", async () => {
+  const { store } = await openApp("#/talk/ag-1", { source: signedIn(new SyntheticSource()) });
+  typeText(field(), "draft of the first account");
+  await act(async () => store.credentialRefused());
+  await enter("token-a");
+  await screen.findByTestId("agent-talk");
+  expect(field().value).toBe("draft of the first account");
+});
+
 test("a draft is gone after signing out, also for the same token", async () => {
   const { restart } = await openWithDraft();
   await act(async () => navigate({ name: "setting", page: "devices" }));

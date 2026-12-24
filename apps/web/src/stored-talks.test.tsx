@@ -369,7 +369,7 @@ test("the button that forgets this device clears what it kept", async () => {
   localStorage.setItem(TOKEN_KEY, "token-a");
   setWide(true);
   window.history.replaceState(null, "", "/app/#/settings/devices");
-  const source = new HttpSource("web", { fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" });
+  const source = new HttpSource("web", { fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch });
   const view = render(<App store={new Store(source, { stored: copyOf(source) })} />);
   fireEvent.click(await view.findByText(W.forgetDevice));
   await view.findByTestId("token-entry");
