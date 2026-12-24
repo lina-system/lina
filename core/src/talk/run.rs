@@ -92,10 +92,15 @@ const OUTSIDE: &str = "UPDATE talk.turns SET outside_tool = $2, outside_call = $
      WHERE turn_id = $1 AND outside_call IS NULL";
 const NOTES: &str = "SELECT content FROM talk.messages
     WHERE turn_id = $1 AND message_id > $2 AND native ?| array['skills', 'note', 'kinds'] ORDER BY message_id";
+/// Whether the turn answers protected work: a message of its own, or one of an earlier turn that it carries.
 pub(super) const PROTECTED_WORK: &str = "SELECT EXISTS (
     SELECT FROM talk.messages
-    WHERE turn_id = $1 AND speaker = 'owner'
-      AND (native ? 'ref' OR native ? 'answers' OR native ? 'kind')
+    WHERE turn_id = $1 AND speaker = 'owner' AND native ?| array['ref', 'answers', 'kind']
+) OR EXISTS (
+    SELECT FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
+    WHERE t.conversation_id = (SELECT conversation_id FROM talk.turns WHERE turn_id = $1)
+      AND m.speaker = 'owner' AND m.native ->> 'carried' = $1::uuid::text
+      AND m.native ?| array['ref', 'answers', 'kind']
 )";
 const GOAL_WORK: &str = "This call did not run: a goal session never does the work itself. Hand the work to a worker \
                          with plan.";
@@ -483,7 +488,7 @@ struct Setup {
     tool_digests: Option<HashMap<String, String>>,
     /// Redacted scoped Korean term slot currently loaded into the running engine, if any.
     term_slot_sent: Option<String>,
-    /// The turn has used a tool.
+    /// The turn has used a tool, or was given the findings of a background job.
     worked: bool,
     presend_attempt: u32,
     /// This attempt's reply is held until the pre-send check passes.
@@ -3178,6 +3183,7 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                     Some(Report::Event(Event::BackgroundDelivered(delivered))) => {
+                        self.setup.worked = true;
                         if self.held.as_ref().is_some_and(kept::Held::is_holding) {
                             self.held_background
                                 .push((delivered.ids, delivered.delivered_at));
@@ -3694,12 +3700,18 @@ impl<'a> Conversing<'a, '_> {
         if let Some(outputs) = &self.held_outputs {
             messages.extend(outputs.draft_texts());
         }
+        // A turn without a World slot was not started over when it became protected work.
+        if let Err(error) = self.refresh_protected_work().await {
+            crate::store::report(&error);
+        }
         let ctx = self.setup.turn_context(self.turn);
         let outcome = if self.held_tools_stale().await {
             CheckOutcome::Retry
         } else if messages.is_empty() {
             return HeldAction::Finish(end);
-        } else if self.setup.worked && !self.services.presend.needs_check(&ctx).await {
+        } else if (self.setup.worked || self.setup.protected_work)
+            && !self.services.presend.needs_check(&ctx).await
+        {
             // Work is delivered without the check. A reply written with private feeling is written again without it,
             // unless that would run a tool a second time.
             let sent = self.world_recheck();
@@ -3903,6 +3915,7 @@ impl<'a> Conversing<'a, '_> {
         .await
         {
             Ok(ids) => {
+                self.setup.worked |= !ids.is_empty();
                 self.sent_background.extend(ids.iter().copied());
                 self.adopted_background.clone_from(&ids);
                 self.carried_background.push((ids, now_millis()));
@@ -4054,6 +4067,19 @@ impl<'a> Conversing<'a, '_> {
         false
     }
 
+    /// A steer or the `kind` tool can add `ref`, `answers` or `kind` while the turn runs.
+    async fn refresh_protected_work(&mut self) -> Result<(), StoreError> {
+        if self.setup.kind == Kind::App {
+            self.setup.protected_work = self
+                .turn
+                .scoped(&self.services.store, async |tx| {
+                    Ok(tx.query_one(PROTECTED_WORK, &[&self.turn.id]).await?.get(0))
+                })
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn resume(&mut self, tools: &Tools, stripped: bool) -> Result<u32, Failure> {
         let mut heard = if self.setup.kind == Kind::Goal {
             compact::user_texts(&compact::parsed_entries(&self.setup.goal_lines, 0))
@@ -4064,19 +4090,9 @@ impl<'a> Conversing<'a, '_> {
         };
         let opening_missing = self.setup.kind == Kind::App
             && opener_missing(&self.setup.notes, &self.setup.said.text, &mut heard);
-        // Refresh protected-work classification in case a steer added `ref`/`answers`/`kind`.
-        if self.setup.kind == Kind::App {
-            self.setup.protected_work = self
-                .turn
-                .scoped(&self.services.store, async |tx| {
-                    Ok(tx
-                        .query_one(PROTECTED_WORK, &[&self.turn.id])
-                        .await?
-                        .get::<_, bool>(0))
-                })
-                .await
-                .map_err(Failure::store)?;
-        }
+        self.refresh_protected_work()
+            .await
+            .map_err(Failure::store)?;
         // A turn that started without the check stays without it: its tools hold nothing back. Its requests then carry no
         // private feeling.
         let needs_check = self.held_outputs.is_some()

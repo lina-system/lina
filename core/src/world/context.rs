@@ -118,8 +118,9 @@ pub fn request_kind(
 }
 
 /// Whether `bond_reply` must read the reply of this turn before it is sent. An extra turn (`awaiting`) speaks to the
-/// person too, so its reply is checked although its request carries no private feeling. A turn that has used a tool
-/// (`worked`) did work, and accepted work is delivered whatever the judge says (lina#181).
+/// person too, so its reply is checked although its request carries no private feeling. A turn that has used a tool, or
+/// was given the findings of a background job, did work (`worked`), and accepted work is delivered whatever the judge
+/// says (lina#181).
 #[expect(
     clippy::too_many_arguments,
     reason = "takes the same independent gates as request_kind"
