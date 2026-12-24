@@ -96,7 +96,7 @@ async fn read(core: &Core, path: &str) -> (bool, Vec<u8>) {
     }
     let answer: Value = answer.json().await.unwrap();
     let url = whole(core, answer["url"].as_str().unwrap());
-    let file = reqwest::get(url).await.unwrap();
+    let file = lina_core::http_client::new().get(url).send().await.unwrap();
     assert_eq!(file.status(), StatusCode::OK);
     (true, file.bytes().await.unwrap().to_vec())
 }
