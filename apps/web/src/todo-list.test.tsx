@@ -12,7 +12,7 @@ import { SyntheticSource } from "./data/synthetic-source";
 import { REPORT_IDS } from "./fixtures/reports";
 import { buildModel } from "../../client/src/model";
 import { cardOf } from "../../client/src/model/card";
-import { reopenable } from "../../client/src/model/items";
+import { reopening } from "../../client/src/model/items";
 import { story } from "../../client/src/model/story";
 import { dayLabel } from "../../client/src/time";
 import { openApp, setWide, typeText } from "./test/helpers";
@@ -343,7 +343,7 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
       goal_id: null, task_id: null, conversation_id: null, due: null,
       todo: { answer: "", answered_by: by, answer_source: by === "agent" ? "this_turn" : null, note: null, opened_by: "person", judgement: false, shown: true, went_ahead: false, endable: true, assignedAgent: null, prepared: null, accepts: { options: [], reason: null }, reopen: by === "person" ? { allowed: true, reason: null } : { allowed: false, reason: "not_reopenable" }, material: "", options: [], reason: "", recommend: "" },
     });
-    expect([reopenable(mkEnded("person")), reopenable(mkEnded("agent")), reopenable(mkEnded("core"))]).toEqual([true, false, false]);
+    expect([reopening(mkEnded("person")), reopening(mkEnded("agent")), reopening(mkEnded("core"))]).toEqual([{ refused: null }, null, null]);
     expect(story(mkEnded("person"), []).history.map((l) => l.text)).toEqual(["우표 사기", W.done]);
 
     const actions = new Actions(new Store(new SyntheticSource()), () => {});

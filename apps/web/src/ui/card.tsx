@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useId, useState } from "preact/hooks";
 import type { Item } from "../../../client/src/api/client";
 import { Glass } from "../kit/glass";
 import { cardOf, optionAnswer, type Card } from "../../../client/src/model/card";
@@ -8,7 +8,7 @@ import { heldQuestion } from "../../../client/src/model/todos";
 import { dayLabel, dueLabel } from "../../../client/src/time";
 import { DETAIL_WORD, PUSH_RECOMMEND, SEP, W } from "../../../client/src/words";
 import { useActions } from "./actions";
-import { AgentMark, agentName, ErrorLine, OutputFace, useApp } from "./parts";
+import { AgentMark, agentName, ErrorLine, OutputFace, Refused, refusedProps, useApp } from "./parts";
 import { PreparedLines } from "./prepared";
 import { useOpen } from "./side-nav";
 
@@ -32,10 +32,15 @@ export function useCardItem(id: string | undefined): Item | undefined {
 /** `target`: a goal with no count shows the goal's own icon in place of the dash. */
 export function CardMark({ card, target = false }: { card: Card; target?: boolean }) {
   const { model } = useApp();
-  const actions = useActions();
+  const actions = useActions(), why = useId();
   const { mark } = card;
   if (mark.kind === "checkbox") {
-    return <button type="button" class={`item-card-mark is-checkbox${mark.ticked ? " is-done" : ""}`} aria-pressed={mark.ticked} aria-label={W.markDone(card.title)} onClick={() => actions.tick(card.id)} />;
+    return (
+      <>
+        <button type="button" class={`item-card-mark is-checkbox${mark.ticked ? " is-done" : ""}`} aria-pressed={mark.ticked} aria-label={W.markDone(card.title)} {...refusedProps(card.refused !== null, why)} onClick={() => { if (card.refused === null) actions.tick(card.id); }} />
+        <Refused id={why} line={card.refused && W.answerRefused[card.refused]} />
+      </>
+    );
   }
   if (mark.kind === "ring") {
     const agent = model.agents.find((each) => each.id === card.agent);
@@ -65,7 +70,7 @@ export interface CardQuote { readonly quoted: boolean; readonly toggle: () => vo
  *  the card gives the question's reason itself. */
 export function ItemCard({ id, docked = false, dockLabel, selected = false, reasonShown = false, attached, quote }: { id: string; docked?: boolean; dockLabel?: ComponentChildren; selected?: boolean; reasonShown?: boolean; attached?: boolean; quote?: CardQuote }) {
   const [opened, setOpened] = useState<string | null>(null);
-  const { model, store, now, wide } = useApp(), actions = useActions(), openItem = useOpen(), cardFor = useCards(), item = useCardItem(id);
+  const { model, store, now, wide } = useApp(), actions = useActions(), openItem = useOpen(), cardFor = useCards(), item = useCardItem(id), why = useId();
   // The docked card is glass only on a phone, where the thread scrolls under it; on a wide window it is a flat panel.
   const glass = docked && !wide;
   if (!item) return null;
@@ -118,7 +123,7 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, reas
       {card.options.length ? (
         <div class={`item-card-tiles${card.pictures ? " is-pictures" : ""}`} role="group" aria-label={card.title}>
           {card.options.map((option) => (
-            <button key={option.value} type="button" class={`item-card-tile${option.recommended ? " is-recommended" : ""}`} disabled={busy || (left !== null && left <= 0 && option.value === "approve")} onClick={() => void actions.choose(id, optionAnswer(item, option.value))}>
+            <button key={option.value} type="button" class={`item-card-tile${option.recommended ? " is-recommended" : ""}`} disabled={busy || (left !== null && left <= 0 && option.value === "approve")} {...refusedProps(!option.accepted, why)} onClick={() => { if (option.accepted) void actions.choose(id, optionAnswer(item, option.value)); }}>
               {option.picture ? <img src={option.picture} alt="" /> : null}
               <span class="item-card-word">
                 {option.label}
@@ -129,7 +134,8 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, reas
         </div>
       ) : null}
       {asks && !plain ? reason : null}
-      {card.rest ? <button type="button" class="item-card-rest" disabled={busy} onClick={() => void actions.choose(id, { rest: "as_recommended" })}>{W.restAsRecommended}</button> : null}
+      {card.rest ? <button type="button" class="item-card-rest" disabled={busy} {...refusedProps(card.refused !== null, why)} onClick={() => { if (card.refused === null) void actions.choose(id, { rest: "as_recommended" }); }}>{W.restAsRecommended}</button> : null}
+      {card.options.length || card.rest ? <Refused id={why} line={card.refused && W.answerRefused[card.refused]} /> : null}
       {card.spend ? (
         <div class="item-card-spend" data-testid="item-card-spend">
           {W.spend(card.spend)}

@@ -81,6 +81,8 @@ export const W = {
   untitled: "제목 없음", newest: (time: string) => `가장 최근 ${time}`, needsCheck: "확인 필요", waitReview: "검증 중",
   errOpenTodos: "열린 할 일 있음", errUndoExpired: "10분 지나 되돌릴 수 없음", errNotOwnersMark: "되돌릴 완료 표시 없음",
   errNotReopenable: "직접 완료한 할 일만 다시 열 수 있음", errNoDecision: "열린 결정 없음", errClosed: "이미 닫힌 항목",
+  answerRefused: { not_owner_device: "이 기기에서는 답할 수 없음", device_unknown: "기기를 확인하지 못해 답할 수 없음", no_answer: "답을 받지 않는 카드", not_open: "이미 닫힌 항목" },
+  reopenRefused: { not_owner_device: "이 기기에서는 다시 열 수 없음", device_unknown: "기기를 확인하지 못해 다시 열 수 없음" },
   errNoText: "글 없음", errTextLength: "글은 2000자까지", errTooMany: "쓰기가 너무 많음", errSignInRunning: "로그인 진행 중",
   branch: "브랜치", branchHead: (commit: string) => `마지막 커밋 ${commit}`, branchNoHead: "올린 커밋 없음", branchCopy: "열기 명령 복사",
   branchYours: "내가 맡는 중 · 실행 없음", branchStartCopy: "시작 명령 복사", takeOver: "내가 넘겨받기", handBack: "돌려주기", errBranchNotHeld: "지금은 넘기거나 돌려줄 수 없음",

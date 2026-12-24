@@ -193,3 +193,22 @@ test("dark PDF previews use dark paper with light ink", async ({ page }) => {
   await gotoSynthetic(page, "#/desk/inbox/quote.pdf");
   await expect(page.locator(".desk-pdf canvas").first()).toHaveCSS("filter", /invert\(0\.9/);
 });
+
+test("a device that may not approve sees the approval closed and answers an ordinary question as anywhere (lina#1770)", async ({ page }) => {
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await gotoSynthetic(page, "#/talk/ag-1", `&chat=layout&device=other&width=${width}`);
+    const talk = page.getByTestId("agent-talk");
+    const approval = talk.locator('.item-card[data-item="l-waiting"]'), question = talk.locator('.item-card[data-item="l-ask"]');
+    const approve = approval.getByRole("button", { name: "승인" });
+    await expect(approve, `${width}`).toHaveAttribute("aria-disabled", "true");
+    await expect(approve).toHaveAccessibleDescription("이 기기에서는 답할 수 없음");
+    // The reason is for a screen reader: it takes no room on the screen.
+    expect((await approval.getByTestId("refused-why").boundingBox())!.width).toBeLessThanOrEqual(1);
+    const answer = question.getByRole("button", { name: "90일" });
+    await expect(answer).not.toHaveAttribute("aria-disabled", "true");
+    await answer.click();
+    await expect(question.getByRole("button", { name: "90일" })).toHaveCount(0);
+    await expect(approve).toBeVisible();
+  }
+});
