@@ -595,7 +595,7 @@ impl Restore<'_> {
             withdrawals.through.format("%F %H:%M:%S UTC")
         );
         if applied.no_passkey_left {
-            println!("{}", NO_PASSKEY_LEFT);
+            println!("{NO_PASSKEY_LEFT}");
         }
         Ok(())
     }
