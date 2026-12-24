@@ -1,5 +1,5 @@
 import type { Notice } from "../api/client";
-import { SECRET_WRITE, SEP, W } from "../words";
+import { SECRET_WRITE, W } from "../words";
 
 export function compareNotices(a: Notice, b: Notice): number {
   return b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
@@ -26,9 +26,4 @@ export function noticeParts(notice: Notice): { what: string; object: string; mac
     return { what: W.toolFailing(tools.join(", ")), object: "", machine };
   }
   return { what: "", object: "", machine };
-}
-
-export function noticeLine(notice: Notice): string {
-  const { what, object, machine } = noticeParts(notice);
-  return notice.sentence || [machine, what, object].filter(Boolean).join(SEP);
 }
