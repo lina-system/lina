@@ -211,7 +211,7 @@ async fn an_expired_lease_takes_finished_work_only_while_its_claim_stands() {
             assert_eq!(send(&node, run, &body).await.status(), StatusCode::ACCEPTED);
             let reply = send(&node, run, &body).await;
             assert_eq!(reply.headers()["x-lina-end-outcome"], "recorded");
-            assert_eq!(h.run_state(run).await, "unverified");
+            h.reaches(run, "unverified").await;
             continue;
         }
         assert_stale(send(&node, run, &body).await, fate).await;
@@ -257,7 +257,10 @@ async fn finished_work_counts_after_the_lease_at_the_run_limit() {
     assert_eq!(earlier, 39);
     expire_lease(&h, run).await;
     let body = json!({"claim":given["run"]["claim"],"checks":false,"cause":"exit","exit_code":0,"result":"result: done\nstands: Written.\nnext: Read.\n"});
+    // As a node does: the first request registers the report, the second one records it.
     assert_eq!(send(&node, run, &body).await.status(), StatusCode::ACCEPTED);
+    let reply = send(&node, run, &body).await;
+    assert_eq!(reply.headers()["x-lina-end-outcome"], "recorded");
     h.reaches(run, "unverified").await;
     let runs: i64 = own
         .query_one(
