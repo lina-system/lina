@@ -914,7 +914,6 @@ async fn a_macos_check_with_its_own_listener_reaches_no_host_listener() {
     let work = TempDir::new("check-foreign");
     let hosts = ["127.0.0.1", "::1"].map(|host| {
         let listener = std::net::TcpListener::bind((host, 0)).unwrap();
-        listener.set_nonblocking(true).unwrap();
         (host, listener)
     });
     let args: Vec<_> = hosts
@@ -924,6 +923,8 @@ async fn a_macos_check_with_its_own_listener_reaches_no_host_listener() {
             // The same port on the host, so the refusal below is the sandbox's.
             drop(std::net::TcpStream::connect((*host, port)).unwrap());
             drop(listener.accept().unwrap());
+            // Only now: right after a connect, a non-blocking accept can still find nothing on macOS.
+            listener.set_nonblocking(true).unwrap();
             [(*host).to_owned(), port.to_string()]
         })
         .collect();
