@@ -21,7 +21,8 @@ use crate::magpie::Magpie;
 use crate::server::{Core, NO_OWNER, OTHER_ADDRESS, OWNER_ADDRESS, owner_args};
 use crate::spend::propose;
 use crate::{
-    api_json, close_todo, db_init, new_todo, open_goal, open_todo, start_gated, store, tmp_dir,
+    api_json, close_todo, db_init, new_todo, open_goal, open_todo, owner, start_gated, store,
+    tmp_dir,
 };
 
 fn approve_reject() -> Vec<String> {
@@ -508,6 +509,97 @@ async fn a_question_put_on_hold_still_reads_the_answers_it_takes() {
         eq! { item["todo"]["accepts"], json!({"options": drinks, "reason": null}), "{item}" };
         eq! { item["todo"]["reopen"], json!({"allowed": false, "reason": "not_reopenable"}), "{item}" };
     }
+}
+
+/// The device is looked up after the card is read and before its lock is taken. A card that becomes an approval in
+/// between stays closed.
+#[tokio::test]
+async fn a_card_that_becomes_an_approval_during_the_lookup_stays_closed() {
+    let db = db_init("card_turned_approval", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, folder) = start_gated(&db, &m, "card-turned-approval");
+    let s = store(&db, 2).await;
+    let both = approve_reject();
+    let new = NewTodo {
+        options: &both,
+        opened_by: OpenedBy::Agent,
+        ..new_todo(None, None, "Write a file")
+    };
+    let card = open_todo(&s, "alpha", new).await.unwrap();
+    let whois = fs::read_to_string(folder.join("tailscale")).unwrap();
+    let (looks, goes_on) = (folder.join("looks"), folder.join("goes-on"));
+    let held = format!(
+        "#!/bin/sh\n: > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.02; done\n",
+        looks.display(),
+        goes_on.display()
+    );
+    replace_script(&folder, &whois.replacen("#!/bin/sh\n", &held, 1));
+    let becomes = async {
+        while !looks.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let approval = json!({"target": "/srv/file"});
+        sh! { &s, |tx| cg::todo_approval(tx, card, RUN_WRITE, &approval).await };
+        fs::write(&goes_on, "").unwrap();
+    };
+    let both_end = async { tokio::join!(answer(&core, card, OTHER_ADDRESS, "approve"), becomes) };
+    let ((status, refused), ()) = tokio::time::timeout(Duration::from_secs(20), both_end)
+        .await
+        .expect("the answer looks up its device");
+    eq! { (status, &refused["error"]["code"]), (403, &json!("not_owner_device")), "{refused}" };
+    // A failed lookup would refuse it too, in other words.
+    ok! { !refused.to_string().contains("could not find out"), "{refused}" };
+    eq! { accepts(&core, card, OWNER_ADDRESS).await, json!({"options": both, "reason": null}), "still open" };
+}
+
+/// Reopening an ordinary card looks up no device. One that becomes an approval before its lock is taken stays ended.
+#[tokio::test]
+async fn an_ended_card_that_becomes_an_approval_while_its_reopening_waits_stays_ended() {
+    let db = db_init("card_reopen_approval", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, _folder) = start_gated(&db, &m, "card-reopen-approval");
+    let s = store(&db, 2).await;
+    let both = approve_reject();
+    let gate = owner(&db).await;
+    let new = NewTodo {
+        options: &both,
+        opened_by: OpenedBy::Agent,
+        ..new_todo(None, None, "Write a file")
+    };
+    let card = open_todo(&s, "alpha", new).await.unwrap();
+    assert!(close_todo(&s, card, Some("reject"), EndedBy::Person).await);
+    let path = format!("/goals/items/{}/reopen", card.0);
+    let ordinary = "UPDATE goals.todos SET approval = NULL WHERE todo_id = $1";
+    let lock = "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))";
+    let blocks = "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+    let becomes = "UPDATE goals.todos SET approval = $2 WHERE todo_id = $1";
+    let approval = json!({"target": "/srv/file", "code": "run_write", "revision": "one"});
+    // The core's own work can wait for the lock too, and then the card changes before the request reads it. That round
+    // proves only the first check, whose words differ: it looks the device up. So go on until the second one refuses.
+    let rounds = async {
+        loop {
+            eq! { gate.execute(ordinary, &[&card.0]).await.unwrap(), 1 };
+            gate.batch_execute(lock).await.unwrap();
+            let sent = api_json(&core, Method::POST, &path, Some(OTHER_ADDRESS), None);
+            let changes = async {
+                while !gate.query_one(blocks, &[]).await.unwrap().get::<_, bool>(0) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                eq! { gate.execute(becomes, &[&card.0, &approval]).await.unwrap(), 1 };
+                gate.batch_execute("COMMIT").await.unwrap();
+            };
+            let ((status, refused), ()) = tokio::join!(sent, changes);
+            eq! { (status, &refused["error"]["code"]), (403, &json!("not_owner_device")), "{refused}" };
+            if refused.to_string().contains("could not find out") {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), rounds)
+        .await
+        .expect("the check under the lock refuses a reopening");
+    let now: String = q1! { &s, "SELECT state FROM goals.todos WHERE todo_id = $1", card.0 };
+    eq! { now, "done" };
 }
 
 #[tokio::test]

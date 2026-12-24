@@ -967,7 +967,9 @@ async fn reopen(State(app): AppState, asker: Asker, Path(id): Path<String>) -> J
     let (_, asking) = decided_by(&app, &asker, id, Deciding::Reopen).await?;
     let mut item = app
         .shared(async |tx| {
-            // Reopening takes the answer back, and with it an approval that was not used yet.
+            // Reopening takes the answer back, and with it an approval that was not used yet. The lock comes before the
+            // card is read, so no writer changes what it asks for between the check and the reopening.
+            tx.execute(crate::events::LOCK, &[]).await?;
             let told = goals::todo_went(tx, TodoId(id)).await?;
             let act = match &told {
                 Some(told) => {
