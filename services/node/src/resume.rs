@@ -1304,6 +1304,28 @@ mod tests {
         assert!(own.join(format!("{run}.before-2/session.jsonl")).exists());
     }
 
+    #[tokio::test]
+    async fn a_restore_asks_for_an_old_session_only_in_the_task_folder_it_opened() {
+        let claims = Claims::new("restore_asks");
+        let saved = claims.saved(&claims.node("node"), 1).await;
+        let empty = claims.node("empty");
+        let mut given = claims.given(2, Some(&saved));
+        let (continued, _) = claims.take(&empty, &mut given).await.unwrap();
+        assert!(!continued);
+        let other = claims.temp.path().join("other");
+        let session = other.join(claims.run.to_string());
+        fs::create_dir_all(&session).unwrap();
+        fs::write(session.join("session.jsonl"), "").unwrap();
+        fs::rename(&empty.root, claims.temp.path().join("aside")).unwrap();
+        std::os::unix::fs::symlink(&other, &empty.root).unwrap();
+        let before = &mut BTreeSet::new();
+        let end = prepare(&claims.core, &empty, &given, continued, None, 0, before).await;
+        assert!(
+            matches!(end, Err(Failure::Confirmation)),
+            "a session behind the link ended the restore: {end:?}"
+        );
+    }
+
     #[test]
     fn a_restore_changes_nothing_where_a_swapped_folder_leads() {
         for whole in [false, true] {
