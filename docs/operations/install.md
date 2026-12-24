@@ -73,10 +73,10 @@ The store's data is in the Docker volume `lina-server-pgdata`.
 `127.0.0.1:8642`. To change the address, edit `LINA_LISTEN` in `~/lina-server/env`, then run
 `systemctl --user restart lina-server`. Open `<address>/app/`; the app asks for `LINA_APP_TOKEN` once.
 
-Changes from the app (settings, answers, to-dos) are taken only from your own devices on a Tailscale network
-([docs/core/README.md](../core/README.md#owner-client-gate)), so a new install reads and talks and takes no other change
-from the app. To name your devices, or to give `lina-core serve` any other flag, put the flags on the
-`LINA_SERVE_FLAGS` line of `~/lina-server/env` and restart the service:
+Settings, approvals and other owner-only changes are taken only from your own devices on a Tailscale network
+([docs/core/README.md](../core/README.md#owner-client-gate)), so a new install refuses them until you name your devices.
+To name your devices, or to give `lina-core serve` any other flag, put the flags on the `LINA_SERVE_FLAGS` line of
+`~/lina-server/env` and restart the service:
 
 ```sh
 LINA_SERVE_FLAGS=--owner-login <your Tailscale login> --owner-devices <device,device>
@@ -149,6 +149,15 @@ The [restore command](../core/storage.md#lina-core-storage-restore) says what ea
 Manual upgrade steps for `lina-server` ([docs/core/storage.md](../core/storage.md),
 [docs/core/engine.md](../core/engine.md#cut-over-a-database), [docs/core/README.md](../core/README.md)). A shipped
 upgrade command with automated rollback is tracked in #554.
+
+If `LINA_SERVE_FLAGS` in `~/lina-server/env` names no owner device, set both `--owner-login` and `--owner-devices` before
+you upgrade, as shown above. Earlier releases took answers to approval requests without them. Now those answers are
+refused with `403`, so no approval card can be answered until both are set.
+
+A goal's write outside its task folder that was approved before the upgrade, and that no run has used yet, stays approved
+for one run. To withdraw it, reopen its card. A command or tool call of an agent that was approved on its card also
+stays approved for that one call, until 24 hours after the answer. A yes to an agent's question about one named command or
+tool call has no time limit: whichever device gave it, it stays valid until that call has run once.
 
 1. Confirm no worker run or conversation turn is in flight: check registered nodes with
    `GET /api/lina/nodes` (read-only; it lists nodes and active runs, not chat turns), check open goals with
@@ -310,5 +319,5 @@ an empty database. Choose one path:
   and run Upgrade steps 2 to 4 (`data report`, unpack into `~/lina-server`, `migrate`, `data lines`,
   `data report --before`, `data read-back`, and `storage check`).
 
-The core's other flags and variables (large files, secrets, push, channels) are in
+The core's other flags and variables (large files, secrets, push, outside channels) are in
 [docs/core/README.md](../core/README.md).
