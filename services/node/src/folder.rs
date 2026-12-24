@@ -1742,6 +1742,38 @@ exec "$REAL_GIT" "$@"
     }
 
     #[tokio::test]
+    async fn a_look_that_git_could_not_finish_is_not_clean() {
+        let temp = TempDir::new("look-unfinished");
+        let origin = temp.path().join("origin");
+        write(&origin.join("d/a.md"), "one\n");
+        git_at(&origin, &["init", "-q", "-b", "main"]);
+        git_at(&origin, &["add", "."]);
+        git_at(&origin, &["commit", "-qm", "one"]);
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "repo": origin, "base": "main",
+        }))
+        .unwrap();
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        assert!(checkout.clean_at_push(&folder.log).await.unwrap());
+        let mut missed = Vec::new();
+        for (dir, file) in [("d", "a.md"), ("new", "b.md")] {
+            let closed = folder.work.join(dir);
+            write(&closed.join(file), "one, and more\n");
+            fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+            let unreadable = fs::read_dir(&closed).is_err();
+            let clean = checkout.clean_at_push(&folder.log).await;
+            fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(unreadable, "set-up: the test's user can read any folder");
+            if matches!(clean, Ok(true)) { missed.push(dir); }
+            write(&folder.work.join("d/a.md"), "one\n");
+        }
+        assert!(missed.is_empty(), "unsaved work in a closed folder is taken for clean: {missed:?}");
+        fs::remove_dir_all(folder.work.join("new")).unwrap();
+        assert!(checkout.clean_at_push(&folder.log).await.unwrap());
+    }
+
+    #[tokio::test]
     async fn a_checkout_whose_index_cannot_be_read_is_not_clean() {
         let temp = TempDir::new("index-unreadable");
         let origin = temp.path().join("origin");
