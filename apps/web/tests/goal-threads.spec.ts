@@ -836,6 +836,11 @@ test("an unfinished goal name does not outlast this device's token", async ({ pa
   await expect(goal(page, "G2")).toBeVisible();
   await expect(name).toHaveCount(0);
   await expect(goal(page, "G1")).toBeVisible();
+  // Nor does the reason for its refusal.
+  await openMenu(page, "G1");
+  await page.getByRole("menuitem", { name: "이름 바꾸기" }).click();
+  await expect(name).toBeVisible();
+  await expect(list(page).getByRole("alert")).toHaveCount(0);
 });
 
 test("the row takes the focus when the window leaves its open menu or its related work closes from inside", async ({ page }) => {
