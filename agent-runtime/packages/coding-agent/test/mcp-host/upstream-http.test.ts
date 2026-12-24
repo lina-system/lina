@@ -478,7 +478,7 @@ describe("x-mcp-header on Streamable HTTP", () => {
 				"the fetch was not bounded",
 			);
 
-			expect(failure).toMatchObject({ failure: "timeout" });
+			expect(failure).toMatchObject({ stage: "connect", failure: "timeout" });
 			expect(server.seen.map(entry => entry.body.method)).toEqual(["tools/list"]);
 			server.answer();
 		});
@@ -945,6 +945,15 @@ describe("handshake-era Streamable HTTP failures", () => {
 		expect(seen.find(entry => entry.body.method === "tools/list")?.headers.get("Mcp-Session-Id")).toBe("session-1");
 		// The session is gone on the server: there is nothing left to end with DELETE.
 		expect(seen.some(entry => entry.method === "DELETE")).toBe(false);
+	});
+
+	it("offers a request for retry when the server was unavailable before the session it needs was open", async () => {
+		const { url, seen } = serve(() => new Response("restarting", { status: 503 }));
+
+		const failure = await rejectionOf(mcpUpstreams.start(httpSpec(url), "legacy", realDeps()));
+
+		expect(failure).toMatchObject({ stage: "connect", failure: "http_status", code: 503, retryable: true });
+		expect(seen.map(entry => entry.body.method)).toEqual(["initialize"]);
 	});
 
 	it("keeps an upstream without a session open across a 404, which then says nothing about a session", async () => {

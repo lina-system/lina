@@ -55,6 +55,7 @@
   --card-raised: #ffffff; /* light.card-raised */
   --card-shadow: 0 1px 2px rgb(20 44 36 / 0.06), 0 3px 10px rgb(20 44 36 / 0.05); /* light.card-shadow */
   --flat-ink: #0c5c4a; /* light.flat-ink */
+  --flat-rule: rgba(45, 79, 65, 0.08); /* light.flat-rule */
   --edge: rgba(27, 59, 47, 0.10); /* light.edge */
   --frame-shadow: 0 1px 2px rgb(24 48 40 / 0.06), 0 12px 32px -12px rgb(24 48 40 / 0.16); /* light.frame-shadow */
   --pane-divider-opacity: 8%; /* shape.pane-divider-opacity */
@@ -175,6 +176,9 @@
   --shadow-raise: 0 1px 2px rgb(0 0 0 / 0.12); /* the selected segment of a segmented control */
   --shadow-field: 0 1px 3px rgb(22 39 32 / 0.02); /* the composer, which stands in the page */
   --shadow-knob: 0 1px 3px rgb(0 0 0 / 0.25); /* a switch's knob */
+  --shadow-accent: 0 1px 2px rgb(12 60 50 / 0.28), inset 0 1px 0 rgb(255 255 255 / 0.14); /* the + button */
+  --shadow-pressed: inset 0 1px 2px rgb(12 60 50 / 0.14); /* a round button that is on */
+  --shadow-face: inset 0 0 0 1px rgb(255 255 255 / 0.14), 0 1px 2px rgb(27 59 47 / 0.14); /* a face in the rail and the goal list */
   --sidebar-width: 240px;
   --list-width: 380px;
   --toolbar: 60px;
@@ -222,10 +226,11 @@
     --talk-raised: #242a2f;
     --talk-card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
     --talk-composer-shadow: var(--talk-card-shadow);
-    --flat-select: #27443c;
+    --flat-select: #2b3838;
     --card-raised: #242a2f;
     --card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
     --flat-ink: #aad6c7;
+    --flat-rule: rgba(223, 240, 239, 0.08);
     --edge: rgba(225, 240, 245, 0.10);
     --frame-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -12px rgb(0 0 0 / 0.55);
     --accent: #8bb9ab;
@@ -265,10 +270,11 @@
   --talk-raised: #242a2f;
   --talk-card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
   --talk-composer-shadow: var(--talk-card-shadow);
-  --flat-select: #27443c;
+  --flat-select: #2b3838;
   --card-raised: #242a2f;
   --card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
   --flat-ink: #aad6c7;
+  --flat-rule: rgba(223, 240, 239, 0.08);
   --edge: rgba(225, 240, 245, 0.10);
   --frame-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -12px rgb(0 0 0 / 0.55);
   --accent: #8bb9ab;

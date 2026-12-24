@@ -48,11 +48,12 @@ test.describe("the chat list", () => {
       await settledAnimations(page);
       const look = await link.evaluate((el) => {
         const token = (name: string) => { const probe = document.body.appendChild(document.createElement("i")); probe.style.color = `var(${name})`; const colour = getComputedStyle(probe).color; probe.remove(); return colour; };
+        const probe = document.body.appendChild(document.createElement("i")); probe.style.boxShadow = "var(--shadow-face)"; const face = getComputedStyle(probe).boxShadow; probe.remove();
         // An agent's tint covers its whole row, the fold arrow included.
         const own = getComputedStyle(el), tinted = getComputedStyle(el.closest(".goal-agent") ?? el);
-        return { tint: tinted.backgroundColor === token("--flat-select"), ink: own.color === token("--flat-ink"), box: [own.boxShadow, own.borderTopStyle, own.outlineStyle], rings: [...el.querySelectorAll(".mark")].map((mark) => getComputedStyle(mark).boxShadow) };
+        return { tint: tinted.backgroundColor === token("--flat-select"), ink: own.color === token("--flat-ink"), box: [own.boxShadow, own.borderTopStyle, own.outlineStyle], edge: face !== "none", faces: [...el.querySelectorAll(".mark")].map((mark) => getComputedStyle(mark).boxShadow === face) };
       });
-      expect(look, hash).toEqual({ tint: true, ink: true, box: ["none", "none", "none"], rings: look.rings.map(() => "none") });
+      expect(look, hash).toEqual({ tint: true, ink: true, box: ["none", "none", "none"], edge: true, faces: look.faces.map(() => true) });
     }
   });
 
@@ -506,7 +507,7 @@ test.describe("talk tab and sidebar rows", () => {
     test.skip(phoneViewport(page), "wide sidebar only");
     await page.goto(`${APP}#/talk`);
     const row = page.getByTestId("goal-talk-1");
-    await expectCounts([[row.getByTestId("talk-preview"), 0], [row.getByTestId("talk-running"), 1], [row.getByTestId("talk-stopped"), 0]]);
+    await expectCounts([[row.getByTestId("talk-preview"), 0], [row.locator(".state-dot"), 1], [row.getByTestId("talk-running"), 1], [row.getByTestId("talk-wait"), 0], [row.getByTestId("talk-stopped"), 0]]);
     const [sidebar, dot] = await Promise.all([page.getByTestId("goal-list").boundingBox(), row.getByTestId("talk-running").boundingBox()]);
     expect(dot!.x >= sidebar!.x && dot!.x + dot!.width <= sidebar!.x + sidebar!.width).toBe(true);
     expect(await navLink(page, 1).getAttribute("aria-label")).not.toMatch(/진행 중|중단됨/);

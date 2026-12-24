@@ -20,6 +20,7 @@ import {
 	type McpServerSpec,
 	type McpUpstreamStatus,
 	OmpMeta,
+	unusableResult,
 } from "./host/contract";
 import { HostLink, type HostLinkReattach } from "./link";
 import {
@@ -63,6 +64,9 @@ export const MCP_DEFAULT_IDLE_MS = 300_000;
 
 /** Round trips one logical call may take before the server is considered stuck asking for input. */
 const MCP_MAX_ROUND_TRIPS = 8;
+
+/** Names of the errors that end a call because the user or the session stopped it. */
+const ABORTS: Record<string, true> = { AbortError: true, ToolAbortError: true };
 
 /** The single root omp exposes for a working directory. */
 export function projectRoots(cwd: string): MCPRoot[] {
@@ -584,37 +588,55 @@ async function requestWithInput<T>(
 	for (const ask of Object.keys(resolvers) as MCPAskMethod[]) Object.assign(capabilities, MCP_ASK_CAPABILITIES[ask]);
 	const requestOptions = { ...options, capabilities };
 	let attempt = params;
+	let result: T | MCPInputRequiredResult | undefined;
 	for (let round = 0; round < MCP_MAX_ROUND_TRIPS; round++) {
-		const result = await connection.transport.request<T | MCPInputRequiredResult>(method, attempt, requestOptions);
-		if (resultTypeOf(result) === "complete") return result as T;
-		const { inputRequests, requestState } = result as MCPInputRequiredResult;
-		if (inputRequests === undefined && requestState === undefined) {
-			throw new Error(`MCP server "${connection.name}" asked for input on ${method} without saying which`);
+		result = await connection.transport.request<T | MCPInputRequiredResult>(method, attempt, requestOptions);
+		try {
+			if (resultTypeOf(result) === "complete") return result as T;
+			attempt = await answerAsks(connection, method, params, result as MCPInputRequiredResult, resolvers);
+		} catch (error) {
+			if (options?.signal?.aborted || (error instanceof Error && ABORTS[error.name])) throw error;
+			throw unusableResult(result, error);
 		}
-		// Each retry is the original request plus this round's answers; state is echoed only when given.
-		attempt = { ...params };
-		if (requestState !== undefined) attempt.requestState = requestState;
-		if (inputRequests === undefined) continue;
-		// No prototype: a server may name an ask `__proto__`, and its answer must be a field like any other.
-		const inputResponses: Record<string, unknown> = Object.create(null);
-		// Asks are answered one after another: a user sees one question at a time.
-		for (const key in inputRequests) {
-			const ask: unknown = inputRequests[key];
-			const asked = isRecord(ask) ? ask.method : undefined;
-			const resolve =
-				typeof asked === "string" && Object.hasOwn(resolvers, asked) ? resolvers[asked as MCPAskMethod] : undefined;
-			if (!resolve) {
-				throw new Error(
-					`MCP server "${connection.name}" asked for unsupported input "${String(asked)}" on ${method}`,
-				);
-			}
-			inputResponses[key] = await resolve(isRecord(ask) ? ask.params : undefined);
-		}
-		attempt.inputResponses = inputResponses;
 	}
-	throw new Error(
-		`MCP server "${connection.name}" still asked for input on ${method} after ${MCP_MAX_ROUND_TRIPS} round trips`,
+	throw unusableResult(
+		result,
+		new Error(
+			`MCP server "${connection.name}" still asked for input on ${method} after ${MCP_MAX_ROUND_TRIPS} round trips`,
+		),
 	);
+}
+
+/** The retry of `params` that answers one `input_required` result: the original request plus this round's answers. */
+async function answerAsks(
+	connection: MCPServerConnection,
+	method: string,
+	params: Record<string, unknown>,
+	{ inputRequests, requestState }: MCPInputRequiredResult,
+	resolvers: Partial<Record<MCPAskMethod, AskResolver>>,
+): Promise<Record<string, unknown>> {
+	if (inputRequests === undefined && requestState === undefined) {
+		throw new Error(`MCP server "${connection.name}" asked for input on ${method} without saying which`);
+	}
+	const attempt = { ...params };
+	// State is echoed only when given.
+	if (requestState !== undefined) attempt.requestState = requestState;
+	if (inputRequests === undefined) return attempt;
+	// No prototype: a server may name an ask `__proto__`, and its answer must be a field like any other.
+	const inputResponses: Record<string, unknown> = Object.create(null);
+	// Asks are answered one after another: a user sees one question at a time.
+	for (const key in inputRequests) {
+		const ask: unknown = inputRequests[key];
+		const asked = isRecord(ask) ? ask.method : undefined;
+		const resolve =
+			typeof asked === "string" && Object.hasOwn(resolvers, asked) ? resolvers[asked as MCPAskMethod] : undefined;
+		if (!resolve) {
+			throw new Error(`MCP server "${connection.name}" asked for unsupported input "${String(asked)}" on ${method}`);
+		}
+		inputResponses[key] = await resolve(isRecord(ask) ? ask.params : undefined);
+	}
+	attempt.inputResponses = inputResponses;
+	return attempt;
 }
 
 /**

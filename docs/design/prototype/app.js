@@ -43,7 +43,7 @@ function menu() {
     <nav>${top.map(link).join('')}</nav>${mobile.matches && !m4 ? '' : `<h4>대화</h4><div class="rail">${agents.map(([name, topic, line, status], a) => btn('talk:' + a, `<span class="portrait">${portrait(a)}<i class="dot d${a}"></i></span><span class="grow"><span class="inline">${name}<small>${status}</small></span><small>${mobile.matches ? esc(messages[a].at(-1)?.text || line) : topic + '<br>' + esc(messages[a].at(-1)?.text || line)}</small></span>`, 'person ' + (page === 'talk' && agent === a ? 'active' : ''))).join('')}</div>`}
     <div class="base"><footer>${link('settings')}${link('nodes')}</footer>${profileButton(profileName, 'person user')}</div>`
 }
-// Do-not-disturb and the scheme are set only in the profile menu. Its button carries a mark only while quiet is on.
+// Do-not-disturb and the scheme are set only in the profile menu. Its button shows the quiet mark in place of the presence dot while quiet is on.
 const profileName = '김서연'
 function profileButton(label, cls = '') {
   return btn(
@@ -62,7 +62,7 @@ function profileRows(page = false) {
   return `<div class="pm-top">${btn('go:account', portrait(5) + `<strong>${profileName}</strong>` + icon('next'))}${page ? '' : btn('dismiss', icon('close'), 'square', '프로필 닫기')}</div>
     <button type="button" role="switch" aria-checked="${quiet}" data-do="quiet">${icon('quiet')}방해 금지<i class="switch ${quiet ? 'on' : ''}"></i></button>
     <div class="pm-mode">${icon('nodes')}화면 모드<div role="group" aria-label="화면 모드">${scheme.map(([k, name]) => `<button type="button" data-do="theme:${k}" aria-pressed="${(k === 'dark') === dark}">${name}</button>`).join('')}</div></div>
-    ${btn('go:settings', icon('settings') + '설정' + icon('next'))}`
+    ${page ? '' : '<h4>더 보기</h4>'}${(page ? ['settings'] : m4 ? ['settings', 'nodes'] : ['settings', 'nodes', 'scenario']).map((k) => btn('go:' + k, icon(k) + labels[k] + icon('next'))).join('')}`
 }
 function find() {
   return (
@@ -82,6 +82,7 @@ const views = {
     `<div class="page"><input id="search" placeholder="파일, 할 일, 기사, 대화" value="${esc(search)}"><div id="found">${find()}</div></div>`,
   settings: settingsView,
   nodes: nodesView,
+  view: toolView,
   account: () => `<div class="page">${portrait(5)}<h2>김서연</h2><p>소유자</p></div>`,
   // A phone opens the profile menu as a page, like every other menu.
   profile: () => `<div class="page menuPage">${profileRows(true)}</div>`,
@@ -178,6 +179,8 @@ function screen(route) {
     return goalTalk.conversation(route.id)
   }
   const { page: p, id, sub, pick, key } = route
+  // On desktop the Timeline is a tab of the Feed. The phone menu still lists both.
+  const feedTabs = !mobile.matches && !m4 && !sub && (p === 'feed' || (p === 'world' && id == null))
   const talkPick = pick || (['assign', 'attach'].includes(sub) ? sub : undefined)
   page = p
   if (p === 'talk') agent = id
@@ -192,8 +195,8 @@ function screen(route) {
           : id === 'studio'
             ? '스튜디오'
             : large
-              ? labels[p]
-              : { world: '게시물', desk: '파일', feed: '읽기', original: '원문', scenario: '시나리오' }[p] || labels[p]
+              ? labels[feedTabs ? 'feed' : p]
+              : { world: '게시물', desk: '파일', feed: '읽기', original: '원문', scenario: '시나리오', view: '도구' }[p] || labels[p]
   const dock = sub === 'comments' ? replyForm(key) : p === 'talk' && !talkPick && sub !== 'monitor' ? composer(route) : ''
   // Only the M4 menu is a root of its own; otherwise the phone menu is a page under home.
   const root = p === 'menu' && m4,
@@ -201,7 +204,7 @@ function screen(route) {
     showBack = mobile.matches || (!large && !['talk', 'settings', 'nodes'].includes(p)) || sub || pick
   return (
     (m4 && !mobile.matches && !root ? `<aside>${menu()}</aside>` : '') +
-    `<section class="workspace">${root ? '' : `<header class="${large && p !== 'menu' ? 'large' : ''}">${showBack ? btn('back', icon('back'), 'square', '뒤로') : ''}${p === 'talk' ? portrait(agent) : ''}<h1 class="grow">${title}</h1>${p === 'scenario' && large ? btn('studio', '스튜디오') : ''}${mobile.matches ? '' : modeButton()}</header>`}${coreNotice}<main>${!root && large && mobile.matches && p !== 'menu' ? `<h2 class="big">${title}</h2>` : ''}${content(route)}</main>${dock}</section>`
+    `<section class="workspace">${root ? '' : p === 'view' && !mobile.matches ? toolBar(id) : `<header class="${large && p !== 'menu' ? 'large' : ''}">${showBack ? btn('back', icon('back'), 'square', '뒤로') : ''}${p === 'talk' ? portrait(agent) : ''}<h1 class="grow">${title}</h1>${feedTabs ? `<div class="filters">${btn('go:feed', '아티클', p === 'feed' ? 'active' : '')}${btn('go:world', labels.world, p === 'world' ? 'active' : '')}</div>` : ''}${p === 'scenario' && large ? btn('studio', '스튜디오') : ''}${mobile.matches ? '' : modeButton()}</header>`}${coreNotice}<main>${!root && large && mobile.matches && p !== 'menu' ? `<h2 class="big">${title}</h2>` : ''}${content(route)}</main>${dock}</section>`
   )
 }
 function copyLink(key) {
@@ -221,6 +224,7 @@ function setTheme(dark) {
 }
 const actions = {
   ...common,
+  ...toolActions,
   go: (i) => go(i),
   goal: (i) => go('goal/' + i),
   back: () => back(),
@@ -404,6 +408,8 @@ document.addEventListener('input', ({ target: t }) => {
     query = t.value
     $('#gallery').innerHTML = gallery()
   }
+  if (t.dataset.tool) tools[tool].draft[t.dataset.tool] = t.value
+  if ('toolSeek' in t.dataset) seekTool(+t.value)
   if (t.dataset.note) articles[t.dataset.note].note = t.value
   if (t.dataset.step != null) {
     if (t.dataset.step === 'time') draft.time = t.value
@@ -464,6 +470,7 @@ document.addEventListener('submit', (e) => {
   e.preventDefault()
   const f = e.target,
     d = Object.fromEntries(new FormData(f))
+  if (f.id === 'tool-add') addToTool(d)
   if (f.id === 'goal-send') return goalTalk.post(d.goalText)
   if (f.id === 'add' && d.title.trim())
     tasks.push({ kind: 'todo', title: d.title.trim(), a: +d.agent, note: '직접 추가' })
@@ -477,7 +484,7 @@ document.addEventListener('submit', (e) => {
     $('#revise input')?.focus({ preventScroll: true })
     $('#revise')?.scrollIntoView({ block: 'nearest' })
   }
-  if (f.id === 'add') $('#add input').focus()
+  if (['add', 'tool-add'].includes(f.id)) $(`#${f.id} input`).focus()
 })
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.isComposing && !e.shiftKey && ['msg', 'goalText'].includes(e.target.name)) {
