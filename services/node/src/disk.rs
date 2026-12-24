@@ -70,14 +70,29 @@ fn entries(folder: &Path) -> io::Result<Vec<PathBuf>> {
     read.map(|e| e.map(|e| e.path())).collect()
 }
 
+/// Whether the node cannot look into a folder for a reason a run can make: it took the rights away, or nested folders
+/// deeper than a path can be long. That must not stop the node. Any other error is the machine's.
+fn shut(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidFilename
+    )
+}
+
 pub(super) fn size(path: &Path) -> io::Result<u64> {
     let Some(found) = present(fs::symlink_metadata(path))? else {
         return Ok(0);
     };
     if found.is_dir() {
-        // A run can take the rights to its own folders away. What is in them then counts only as space that is not free.
-        let inside = entries(path).unwrap_or_default();
-        Ok(inside.iter().map(|p| size(p).unwrap_or(0)).sum())
+        // What is in a shut folder counts only as space that is not free.
+        let inside = match entries(path) {
+            Err(e) if shut(&e) => return Ok(0),
+            inside => inside?,
+        };
+        inside.iter().try_fold(0, |sum, p| match size(p) {
+            Err(e) if shut(&e) => Ok(sum),
+            size => Ok(sum + size?),
+        })
     } else {
         Ok(if found.is_file() { found.len() } else { 0 })
     }
@@ -201,8 +216,11 @@ pub(super) fn sweep_usage(
     let (mut idle, mut kept) = (Vec::new(), HashSet::new());
     for task in entries(&tasks)? {
         if reserved(&task) || running(&task) {
-            if let Err(e) = linked(&task.join("work/large"), &mut kept) {
-                eprintln!("lina-node: could not look into {}: {e}", task.display());
+            match linked(&task.join("work/large"), &mut kept) {
+                Err(e) if shut(&e) => {
+                    eprintln!("lina-node: could not look into {}: {e}", task.display());
+                }
+                looked => looked?,
             }
         } else if fs::symlink_metadata(&task).is_ok_and(|m| m.is_dir()) {
             idle.push(task);
@@ -457,6 +475,24 @@ mod tests {
             rights(0o700);
             assert!(matches!(swept, Ok(true)), "one folder fails the sweep, live: {live}: {swept:?}");
             assert!(shut.exists() && !idle.exists(), "live: {live}");
+            drop(run);
+        }
+    }
+
+    #[test]
+    fn folders_nested_past_the_length_of_a_path_in_one_task_do_not_fail_the_sweep() {
+        for (at, live) in [("work", false), ("work/large", true)] {
+            let temp = TempDir::new("nested");
+            let root = temp.path();
+            let (id, idle) = (Uuid::nil(), task(root, "idle", 9));
+            let nested = task(root, &id.to_string(), 3).join(at);
+            fs::create_dir_all(&nested).unwrap();
+            let mut dir = Dir::open(&nested, "").unwrap();
+            for _ in 0..25 { dir = dir.sub("n".repeat(200)).unwrap(); }
+            let run = live.then(|| Folder::open(root, id).unwrap());
+            let swept = sweep(root, 150, 0, true);
+            assert!(matches!(swept, Ok(true)), "one task fails the sweep, live: {live}: {swept:?}");
+            assert!(nested.exists() && !idle.exists(), "live: {live}");
             drop(run);
         }
     }

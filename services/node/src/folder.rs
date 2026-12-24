@@ -180,24 +180,24 @@ impl Dir {
     }
 
     /// Opens the file `name` twice: to write at its end, and to read and lock. Anything that is not the node's
-    /// [`own`](Self::own) readable file, such as a link, is removed and the file begun anew.
+    /// [`own`](Self::own) file to read and write, such as a link, is removed and the file begun anew.
     pub fn log(&self, name: &str) -> io::Result<(File, File)> {
-        let kept = match self.own(name) {
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => None,
-            kept => kept?,
-        };
         let flags =
             OFlags::WRONLY | OFlags::APPEND | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        let new = if kept.is_none() {
-            self.remove(name)?;
-            OFlags::CREATE | OFlags::EXCL
-        } else {
-            OFlags::empty()
+        let open = |more| at::openat(&self.0, name, flags | more, FILE).map(File::from);
+        let kept = || -> io::Result<_> {
+            let Some(read) = self.own(name)? else {
+                return Ok(None);
+            };
+            Ok(Some((open(OFlags::empty())?, read)))
         };
-        let log = File::from(at::openat(&self.0, name, flags | new, FILE)?);
-        let read = match kept {
-            Some(kept) => kept,
-            None => self.open_file(name)?,
+        let (log, read) = match kept() {
+            Ok(Some(kept)) => kept,
+            Err(e) if e.kind() != io::ErrorKind::PermissionDenied => return Err(e),
+            _ => {
+                self.remove(name)?;
+                (open(OFlags::CREATE | OFlags::EXCL)?, self.open_file(name)?)
+            }
         };
         let (a, b) = (log.metadata()?, read.metadata()?);
         if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
@@ -212,7 +212,7 @@ impl Dir {
     }
 
     /// Makes a file, open to read and write, that goes when it is closed. It has the name `name` for a moment, so use it
-    /// only in a folder no run can write.
+    /// only in a folder no run is given to write.
     pub fn unnamed(&self, name: impl AsRef<OsStr>) -> io::Result<File> {
         let name = name.as_ref();
         self.remove(name)?;
@@ -1356,9 +1356,12 @@ exec "$REAL_GIT" "$@"
         let temp = TempDir::new("log-shut");
         let task = Uuid::new_v4();
         let log = Folder::open(temp.path(), task).unwrap().root.join(LOG);
-        fs::set_permissions(&log, fs::Permissions::from_mode(0o000)).unwrap();
-        let opened = Folder::open(temp.path(), task).map(drop);
-        assert!(opened.is_ok(), "no run of the task can start: {opened:?}");
+        for mode in [0o000, 0o444, 0o222] {
+            fs::set_permissions(&log, fs::Permissions::from_mode(mode)).unwrap();
+            let opened = Folder::open(temp.path(), task).map(|folder| note(&folder.log, "a run"));
+            assert!(opened.is_ok(), "no run of the task can start, mode {mode:o}: {opened:?}");
+            assert_eq!(fs::read_to_string(&log).unwrap(), "lina-node: a run\n", "mode {mode:o}");
+        }
     }
 
     #[test]

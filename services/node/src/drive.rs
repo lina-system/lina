@@ -710,7 +710,7 @@ async fn upload_artifacts(
             }
             continue;
         }
-        // Snapshot out of reach of the run and scan as copied so lingering processes cannot alter sent bytes.
+        // Snapshot where no run is given to write and scan as copied so lingering processes cannot alter sent bytes.
         match secrets::snapshot(file, &temp.root, secrets).await {
             Ok(Ok(copy)) => {
                 if send(core, held, folder, name, &copy).await {

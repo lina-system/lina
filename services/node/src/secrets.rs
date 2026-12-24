@@ -189,8 +189,8 @@ pub async fn search(
     scan_stream(reader, None, secrets).await
 }
 
-/// Copies `from` into `folder` while scanning and gives the copy, or the secret found. No run can write `folder`, so
-/// scanned and uploaded bytes are identical.
+/// Copies `from` into `folder` while scanning and gives the copy, or the secret found. Give it a folder no run is given
+/// to write, so that scanned and uploaded bytes are identical.
 pub async fn snapshot<'a>(
     from: File,
     folder: &Path,
