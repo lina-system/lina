@@ -621,7 +621,7 @@ fn leak(handed: &Handed, file: &str) -> Leak {
 /// The work folder of an ended run, opened. A tool can leave a link in its place, which could lead to files of another
 /// task, so anything but a folder gives `None` and a line in the log.
 fn own_work(folder: &Folder) -> Option<Dir> {
-    match Dir::open(&folder.root, "").and_then(|root| root.folder("work")) {
+    match folder.task().folder("work") {
         Ok(Some(work)) => return Some(work),
         Ok(None) => note(
             &folder.log,
@@ -2934,6 +2934,21 @@ esac
         send.send(()).unwrap();
         let far = Instant::now() + Duration::from_secs(3600);
         assert!(within(&mut stop, far, endless()).await.is_none());
+    }
+
+    #[test]
+    fn the_end_of_a_run_reads_its_own_task_folder_when_a_link_stands_in_its_place() {
+        let temp = TempDir::new("result-swapped-task");
+        let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        let other = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        for (work, whose) in [(&folder.work, "own"), (&other.work, "another task's")] {
+            fs::create_dir_all(work).unwrap();
+            fs::write(work.join("RESULT.md"), whose).unwrap();
+        }
+        fs::rename(&folder.root, temp.path().join("aside")).unwrap();
+        std::os::unix::fs::symlink(&other.root, &folder.root).unwrap();
+        let read = run_result(&folder, &[]).ok().flatten();
+        assert_eq!(read.as_deref(), Some("own"), "the node read the result where the link leads");
     }
 
     #[test]
