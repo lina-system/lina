@@ -51,7 +51,7 @@ The [documentation map](docs/README.md) connects the product design to implement
 
 | Path | What lives here |
 | --- | --- |
-| `core/` | [Central Rust server](core/README.md) (`lina-core`): core domains (`talk`, `goals`, `memory`, `world`, `permissions`, `channels` placeholder) and internal layers (`platform/`, `adapters/`, `application/`, `cli/`) |
+| `core/` | [Central Rust server](core/README.md) (`lina-core`): core domains (`talk`, `goals`, `memory`, `world`, `permissions`, `channels`) and internal layers (`platform/`, `adapters/`, `application/`, `cli/`) |
 | `agents/` | [Shared behavior rules and worker prompts](agents/README.md) in [`prompts/base/`](agents/prompts/base/) and [`prompts/workers/`](agents/prompts/workers/) |
 | `agent-runtime/` | [Agent runtime (`lina-agent-runtime`, Icarus)](agent-runtime/README.md), built on [oh-my-pi](https://github.com/can1357/oh-my-pi) |
 | `cognition-engine/` | [Cognition engine (`lina-cognition`, Moirai)](cognition-engine/README.md): ontology, trust ranking, and recall packing |

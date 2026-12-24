@@ -9,8 +9,8 @@ use axum::routing::any;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
-use lina_core::memory::keep::channels::{ChannelAttachment, ChannelMessage, ingest};
-use lina_core::memory::readers::{self, Endpoints, NODE, ReaderState};
+use lina_core::channels::intake::{ChannelAttachment, ChannelMessage, ingest};
+use lina_core::channels::readers::{self, Endpoints, NODE, ReaderState};
 use lina_core::permissions::secrets::{Field, Secret, Secrets as _, StandIn, Vault};
 use lina_core::settings::{SettingsEdit, SettingsWrite, settings_revision, settings_write};
 use lina_core::store::{OwnerStore, Store};
@@ -165,9 +165,9 @@ async fn discord_mail_and_slack_intake_is_idempotent_and_updates_changed_rows() 
     let before: Vec<(i64, String, String, String, Value)> = rows! {
         c,
         "SELECT m.message_id, own.channel, m.key, m.text, m.attachments
-         FROM memory.channel_messages m
-         JOIN memory.channel_rooms r USING (room_id)
-         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+         FROM channels.messages m
+         JOIN channels.rooms r USING (room_id)
+         JOIN channels.accounts own ON own.account_id = r.account_id
          ORDER BY own.channel"
         => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
     };
@@ -184,9 +184,9 @@ async fn discord_mail_and_slack_intake_is_idempotent_and_updates_changed_rows() 
     let after: Vec<(i64, String, String, String, Value)> = rows! {
         c,
         "SELECT m.message_id, own.channel, m.key, m.text, m.attachments
-         FROM memory.channel_messages m
-         JOIN memory.channel_rooms r USING (room_id)
-         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+         FROM channels.messages m
+         JOIN channels.rooms r USING (room_id)
+         JOIN channels.accounts own ON own.account_id = r.account_id
          ORDER BY own.channel"
         => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
     };
@@ -370,9 +370,9 @@ async fn discord_reader_uses_only_its_read_calls_skips_dms_and_resumes_from_last
     let stored: Vec<(String, String, String, Value)> = rows! {
         c,
         "SELECT own.key, m.key, m.text, m.attachments
-         FROM memory.channel_messages m
-         JOIN memory.channel_rooms r USING (room_id)
-         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+         FROM channels.messages m
+         JOIN channels.rooms r USING (room_id)
+         JOIN channels.accounts own ON own.account_id = r.account_id
          WHERE own.channel = 'discord' ORDER BY m.key"
         => |r| (r.get(0), r.get(1), r.get(2), r.get(3))
     };
@@ -395,7 +395,7 @@ async fn discord_reader_uses_only_its_read_calls_skips_dms_and_resumes_from_last
 
     let held: (Option<String>, bool) = c
         .query_one(
-            "SELECT failed_code, held_at IS NOT NULL FROM memory.channel_passes WHERE channel = 'discord' AND node = $1",
+            "SELECT failed_code, held_at IS NOT NULL FROM channels.passes WHERE channel = 'discord' AND node = $1",
             &[&NODE],
         )
         .await
@@ -518,7 +518,7 @@ fn handle_mail(
 }
 
 #[tokio::test]
-async fn mail_reader_uses_only_its_read_calls_skips_shared_mailboxes_and_keeps_attachment_name_and_kind()
+async fn mail_reader_uses_only_its_read_calls_reads_a_shared_mailbox_and_keeps_attachment_name_and_kind()
  {
     let db = support::database("channel_reader_mail");
     let s = store(&db, 2).await;
@@ -561,7 +561,7 @@ async fn mail_reader_uses_only_its_read_calls_skips_shared_mailboxes_and_keeps_a
         ts("2026-12-01T10:30:00Z"),
     )
     .await;
-    eq! { (r1[0].channel, r1[0].messages, r1[0].written, r1[0].error_code), ("mail", 2, 2, None) };
+    eq! { (r1[0].channel, r1[0].messages, r1[0].written, r1[0].error_code), ("mail", 3, 3, None) };
 
     {
         let calls = mock.calls.lock().unwrap();
@@ -586,16 +586,17 @@ async fn mail_reader_uses_only_its_read_calls_skips_shared_mailboxes_and_keeps_a
     let stored: Vec<(String, String, Option<String>, String, Value)> = rows! {
         c,
         "SELECT m.key, s.key, s.mail, m.text, m.attachments
-         FROM memory.channel_messages m
-         JOIN memory.channel_rooms r USING (room_id)
-         JOIN memory.channel_accounts own ON own.account_id = r.account_id
-         JOIN memory.channel_accounts s ON s.account_id = m.sender
+         FROM channels.messages m
+         JOIN channels.rooms r USING (room_id)
+         JOIN channels.accounts own ON own.account_id = r.account_id
+         JOIN channels.accounts s ON s.account_id = m.sender
          WHERE own.channel = 'mail' ORDER BY m.key"
         => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
     };
-    eq! { stored.len(), 2 };
+    eq! { stored.len(), 3 };
     eq! { stored[0], ("m-in".to_owned(), "mira@example.test".to_owned(), Some("mira@example.test".to_owned()), "See the attached invoice.".to_owned(), json!([{"name": "invoice.pdf", "kind": "application/pdf"}])) };
     eq! { stored[1], ("m-sent".to_owned(), "rin@example.test".to_owned(), Some("rin@example.test".to_owned()), "Thanks, received.".to_owned(), json!([])) };
+    eq! { (stored[2].0.as_str(), stored[2].1.as_str()), ("m-shared", "client@example.test") };
 
     // Pass 2 skips already-stored IDs and queries with `q=after:...`.
     mock.calls.lock().unwrap().clear();
@@ -641,7 +642,7 @@ async fn mail_reader_uses_only_its_read_calls_skips_shared_mailboxes_and_keeps_a
     )
     .await;
     eq! { r3[0].error_code, Some("sign_in_refused") };
-    let held: bool = q1! { c, "SELECT held_at IS NOT NULL FROM memory.channel_passes WHERE channel = 'mail' AND node = $1", NODE };
+    let held: bool = q1! { c, "SELECT held_at IS NOT NULL FROM channels.passes WHERE channel = 'mail' AND node = $1", NODE };
     assert!(held);
 }
 
@@ -813,9 +814,9 @@ async fn slack_reader_uses_only_its_read_calls_reads_channels_and_dms_and_handle
     let stored: Vec<(String, String, String, Value)> = rows! {
         c,
         "SELECT r.key, m.key, m.text, m.attachments
-         FROM memory.channel_messages m
-         JOIN memory.channel_rooms r USING (room_id)
-         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+         FROM channels.messages m
+         JOIN channels.rooms r USING (room_id)
+         JOIN channels.accounts own ON own.account_id = r.account_id
          WHERE own.channel = 'slack' ORDER BY m.key"
         => |r| (r.get(0), r.get(1), r.get(2), r.get(3))
     };
@@ -835,7 +836,7 @@ async fn slack_reader_uses_only_its_read_calls_reads_channels_and_dms_and_handle
     )
     .await;
     eq! { r3[0].error_code, Some("sign_in_refused") };
-    let held: bool = q1! { c, "SELECT held_at IS NOT NULL FROM memory.channel_passes WHERE channel = 'slack' AND node = $1", NODE };
+    let held: bool = q1! { c, "SELECT held_at IS NOT NULL FROM channels.passes WHERE channel = 'slack' AND node = $1", NODE };
     assert!(held);
 }
 
@@ -1063,9 +1064,9 @@ async fn mail_reader_paginates_and_preserves_pending_ids_across_budget_exhaustio
 
     let keys: Vec<String> = rows! {
         c,
-        "SELECT m.key FROM memory.channel_messages m
-         JOIN memory.channel_rooms r USING (room_id)
-         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+        "SELECT m.key FROM channels.messages m
+         JOIN channels.rooms r USING (room_id)
+         JOIN channels.accounts own ON own.account_id = r.account_id
          WHERE own.channel = 'mail' ORDER BY m.ts"
     };
     eq! { keys, vec!["m-sent-oldest", "m-older", "m-newest"] };
@@ -1223,9 +1224,9 @@ async fn slack_reader_drains_history_pages_before_advancing_oldest() {
 
     let keys: Vec<String> = rows! {
         c,
-        "SELECT m.key FROM memory.channel_messages m
-         JOIN memory.channel_rooms r USING (room_id)
-         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+        "SELECT m.key FROM channels.messages m
+         JOIN channels.rooms r USING (room_id)
+         JOIN channels.accounts own ON own.account_id = r.account_id
          WHERE own.channel = 'slack' ORDER BY m.key"
     };
     eq! { keys, vec!["1764587100.000100", "1764587200.000200"] };
@@ -1332,10 +1333,7 @@ async fn discord_reader_associates_rooms_with_owner_account_for_extraction() {
 
     let next: Option<(String, String)> = shared(&s, async |tx| {
         Ok(tx
-            .query_opt(
-                "SELECT text, origin FROM memory.channel_extract_next('UTC')",
-                &[],
-            )
+            .query_opt("SELECT text, origin FROM channels.extract_next('UTC')", &[])
             .await?
             .map(|r| (r.get(0), r.get(1))))
     })
@@ -1495,18 +1493,18 @@ async fn slack_and_discord_resume_room_traversal_when_call_budget_exhausts() {
 
     let discord_rooms: Vec<String> = rows! {
         c,
-        "SELECT r.key FROM memory.channel_messages m
-         JOIN memory.channel_rooms r USING (room_id)
-         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+        "SELECT r.key FROM channels.messages m
+         JOIN channels.rooms r USING (room_id)
+         JOIN channels.accounts own ON own.account_id = r.account_id
          WHERE own.channel = 'discord' ORDER BY r.key"
     };
     eq! { discord_rooms, vec!["c-1", "c-2", "c-3"] };
 
     let slack_rooms: Vec<String> = rows! {
         c,
-        "SELECT r.key FROM memory.channel_messages m
-         JOIN memory.channel_rooms r USING (room_id)
-         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+        "SELECT r.key FROM channels.messages m
+         JOIN channels.rooms r USING (room_id)
+         JOIN channels.accounts own ON own.account_id = r.account_id
          WHERE own.channel = 'slack' ORDER BY r.key"
     };
     eq! { slack_rooms, vec!["C-1", "C-2", "C-3"] };
@@ -1635,9 +1633,9 @@ async fn mail_reader_skips_permanently_deleted_pending_messages_and_finishes_dra
 
     let keys: Vec<String> = rows! {
         c,
-        "SELECT m.key FROM memory.channel_messages m
-         JOIN memory.channel_rooms r USING (room_id)
-         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+        "SELECT m.key FROM channels.messages m
+         JOIN channels.rooms r USING (room_id)
+         JOIN channels.accounts own ON own.account_id = r.account_id
          WHERE own.channel = 'mail' ORDER BY m.key"
     };
     eq! { keys, vec!["m-alive"] };
@@ -1858,9 +1856,9 @@ async fn mail_reader_bounds_drain_cycle_with_shared_upper_watermark() {
 
     let keys: Vec<String> = rows! {
         c,
-        "SELECT m.key FROM memory.channel_messages m
-         JOIN memory.channel_rooms r USING (room_id)
-         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+        "SELECT m.key FROM channels.messages m
+         JOIN channels.rooms r USING (room_id)
+         JOIN channels.accounts own ON own.account_id = r.account_id
          WHERE own.channel = 'mail' ORDER BY m.ts"
     };
     eq! { keys, vec!["m-in-early", "m-in-late", "m-sent-new"] };
@@ -1903,7 +1901,7 @@ async fn mail_requires_a_list_read_and_resumes_from_the_last_success() {
     })
     .await;
     let health = "SELECT extract(epoch FROM good_at)::bigint, failed_at > good_at
-                  FROM memory.channel_passes WHERE channel = 'mail' AND node = 'core'";
+                  FROM channels.passes WHERE channel = 'mail' AND node = 'core'";
     for attempt in 1..=4 {
         let now = start + chrono::Duration::minutes(attempt * 10);
         let pass = readers::run_once(&s, &os, Some(&vault), &endpoints, &mut state, now).await;
@@ -1912,7 +1910,7 @@ async fn mail_requires_a_list_read_and_resumes_from_the_last_success() {
         let row = c.query_one(health, &[]).await.unwrap();
         assert_eq!(row.get::<_, i64>(0), start.timestamp());
         assert!(row.get::<_, bool>(1));
-        lina_core::memory::channel_notices(&s, now).await;
+        lina_core::upkeep::channel_notices(&s, now).await;
         let notice = c
             .query_one("SELECT kind, data FROM talk.notices", &[])
             .await
@@ -1997,12 +1995,12 @@ async fn mail_cursor_only_resumes_for_the_verified_profile() {
         );
         assert!(pass[0].error_code.is_some());
         assert_eq!(serde_json::to_string(&state).unwrap(), saved);
-        lina_core::memory::channel_notices(&s, now).await;
+        lina_core::upkeep::channel_notices(&s, now).await;
         let row = c
             .query_one(
                 "SELECT extract(epoch FROM good_at)::bigint, failed_at > good_at,
                     (SELECT count(*) FROM talk.notices WHERE kind='channel_failing')
-             FROM memory.channel_passes WHERE channel='mail' AND node='core'",
+             FROM channels.passes WHERE channel='mail' AND node='core'",
                 &[],
             )
             .await
@@ -2090,9 +2088,9 @@ async fn mail_cursor_does_not_skip_ids_stored_for_another_account() {
     assert!(state.mail.last_gap.is_none());
     let rows = c
         .query(
-            "SELECT a.key FROM memory.channel_messages m
-         JOIN memory.channel_rooms r USING(room_id)
-         JOIN memory.channel_accounts a ON a.account_id=r.account_id
+            "SELECT a.key FROM channels.messages m
+         JOIN channels.rooms r USING(room_id)
+         JOIN channels.accounts a ON a.account_id=r.account_id
          WHERE m.key='m-in-early' ORDER BY a.key",
             &[],
         )
@@ -2110,14 +2108,14 @@ async fn mail_cursor_does_not_skip_ids_stored_for_another_account() {
 async fn leave_out(c: &mut Client, channel: &str, account: &str, room: &str) {
     c.execute(
         "WITH own AS (
-             INSERT INTO memory.channel_accounts (channel, key, read_since) VALUES ($1, $2, now())
+             INSERT INTO channels.accounts (channel, key, read_since) VALUES ($1, $2, now())
              ON CONFLICT (channel, key) DO UPDATE SET read_since = excluded.read_since RETURNING account_id)
-         INSERT INTO memory.channel_rooms (account_id, key) SELECT account_id, $3 FROM own ON CONFLICT DO NOTHING",
+         INSERT INTO channels.rooms (account_id, key) SELECT account_id, $3 FROM own ON CONFLICT DO NOTHING",
         &[&channel, &account, &room],
     )
     .await
     .unwrap();
-    lina_core::memory::keep::channels::leave_out(c, channel, account, room)
+    lina_core::channels::intake::leave_out(c, channel, account, room)
         .await
         .unwrap();
 }
@@ -2358,7 +2356,7 @@ impl Rooms {
 
     /// The rooms that have messages.
     async fn stored(&self) -> Vec<String> {
-        rows! { self.c, "SELECT DISTINCT r.key FROM memory.channel_messages JOIN memory.channel_rooms AS r USING (room_id) ORDER BY 1" }
+        rows! { self.c, "SELECT DISTINCT r.key FROM channels.messages JOIN channels.rooms AS r USING (room_id) ORDER BY 1" }
     }
 }
 
@@ -2472,11 +2470,11 @@ async fn a_mail_account_whose_address_the_mask_changes_keeps_its_rooms_left_out(
     *rooms.mock.address.lock().unwrap() = address;
     assert_eq!(rooms.pass(&mut ReaderState::default(), 20).await, None);
     assert_eq!(rooms.mock.take(), ["out full", "in full"]);
-    let own = "SELECT key FROM memory.channel_accounts WHERE read_since IS NOT NULL";
+    let own = "SELECT key FROM channels.accounts WHERE read_since IS NOT NULL";
     let own = rooms.c.query_one(own, &[]).await.unwrap();
     assert_ne!(own.get::<_, String>(0), address);
 
-    lina_core::memory::keep::channels::leave_out(&mut rooms.c, "mail", address, "out")
+    lina_core::channels::intake::leave_out(&mut rooms.c, "mail", address, "out")
         .await
         .unwrap();
     rooms.mock.take_lists();
@@ -2508,7 +2506,7 @@ async fn unknown_eligibility_fetches_no_body() {
         let rooms = Rooms::open(&format!("left_out_unknown_store_{channel}"), channel).await;
         let c = owner(&rooms.db).await;
         let during = rooms.mock.during_the_first(async move {
-            let gone = "ALTER TABLE memory.channel_rooms RENAME COLUMN left_out TO moved";
+            let gone = "ALTER TABLE channels.rooms RENAME COLUMN left_out TO moved";
             c.batch_execute(gone).await.unwrap();
         });
         let error = rooms.pass(&mut ReaderState::default(), 20).await;

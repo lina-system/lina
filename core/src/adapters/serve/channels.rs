@@ -15,9 +15,13 @@ use serde_json::json;
 
 use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, query};
-use crate::memory::keep::{self, KeepError, channels::ExportLine};
+use crate::channels::{
+    IntakeError,
+    intake::{ExportLine, keep_batch, left_out_rooms},
+    passes,
+    readers::ReaderState,
+};
 use crate::memory::people::{self, PeopleError};
-use crate::memory::readers::ReaderState;
 use crate::permissions::redact;
 
 /// The most rooms one question may name. The API's body limit holds as well.
@@ -36,7 +40,7 @@ async fn left_out(State(app): AppState, _device: Device, uri: Uri) -> super::Res
         .filter(|channel| !channel.is_empty())
         .ok_or_else(|| bad("channel must not be empty"))?;
     let client = app.owner_store.client().await.map_err(Refusal::store)?;
-    let rooms: Vec<_> = keep::channels::left_out_rooms(&client, &channel)
+    let rooms: Vec<_> = left_out_rooms(&client, &channel)
         .await
         .map_err(|error| Refusal::store(error.into()))?
         .into_iter()
@@ -86,7 +90,7 @@ async fn which_left_out(
         return Err(bad(format!("rooms must name 1 to {MAX_ASKED_ROOMS} rooms")));
     }
     let client = app.owner_store.client().await.map_err(Refusal::store)?;
-    let left_out: HashSet<String> = keep::channels::left_out_rooms(&client, &asked.channel)
+    let left_out: HashSet<String> = left_out_rooms(&client, &asked.channel)
         .await
         .map_err(|error| Refusal::store(error.into()))?
         .into_iter()
@@ -137,12 +141,12 @@ fn bad(message: impl Into<String>) -> Refusal {
     Refusal::bad_request("invalid_intake", message)
 }
 
-fn map_keep_error(error: KeepError) -> Refusal {
+fn map_intake_error(error: IntakeError) -> Refusal {
     match error {
-        KeepError::Export { line, rule } => bad(format!("message {line}: {rule}")),
-        KeepError::Pass(message) => bad(message),
-        KeepError::Postgres(err) => Refusal::store(err.into()),
-        KeepError::Io(err) => {
+        IntakeError::Export { line, rule } => bad(format!("message {line}: {rule}")),
+        IntakeError::Pass(message) => bad(message),
+        IntakeError::Postgres(err) => Refusal::store(err.into()),
+        IntakeError::Io(err) => {
             eprintln!("lina-core: channel intake io error: {err}");
             Refusal::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -189,9 +193,9 @@ async fn intake(
                     )));
                 }
             }
-            if keep::passes::is_held(&client, &channel, &machine)
+            if passes::is_held(&client, &channel, &machine)
                 .await
-                .map_err(map_keep_error)?
+                .map_err(map_intake_error)?
             {
                 return Err(Refusal::conflict(
                     "channel_held",
@@ -200,17 +204,17 @@ async fn intake(
             }
             let count = i32::try_from(messages.len())
                 .map_err(|_| bad("too many messages in one intake batch"))?;
-            let kept = keep::channels::keep_batch(&mut client, &messages)
+            let kept = keep_batch(&mut client, &messages)
                 .await
-                .map_err(map_keep_error)?;
+                .map_err(map_intake_error)?;
             if kept.wrote > 0 {
                 people::propose(&mut client)
                     .await
                     .map_err(map_people_error)?;
             }
-            keep::passes::record_good(&client, &channel, &machine, &at, count)
+            passes::record_good(&client, &channel, &machine, &at, count)
                 .await
-                .map_err(map_keep_error)?;
+                .map_err(map_intake_error)?;
             if kept.wrote > 0 {
                 app.services.refine.notify_one();
             }
@@ -231,18 +235,18 @@ async fn intake(
             if channel.is_empty() || machine.is_empty() {
                 return Err(bad("channel and machine must not be empty"));
             }
-            if keep::passes::is_held(&client, &channel, &machine)
+            if passes::is_held(&client, &channel, &machine)
                 .await
-                .map_err(map_keep_error)?
+                .map_err(map_intake_error)?
             {
                 return Err(Refusal::conflict(
                     "channel_held",
                     format!("{channel} on {machine} is on hold until the person lifts it"),
                 ));
             }
-            keep::passes::record_failed(&client, &channel, &machine, &at, &code)
+            passes::record_failed(&client, &channel, &machine, &at, &code)
                 .await
-                .map_err(map_keep_error)?;
+                .map_err(map_intake_error)?;
             Ok(Json(json!({
                 "channel": channel,
                 "machine": machine,

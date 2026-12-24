@@ -3,11 +3,11 @@
 //! Only four HTTP GET calls exist in this module:
 //! - `GET /gmail/v1/users/me/profile`
 //! - `GET /gmail/v1/users/me/messages` (for INBOX and SENT, with `pageToken`)
-//! - `GET /gmail/v1/users/me/messages/{id}?format=metadata` (thread, labels, date and the address headers)
+//! - `GET /gmail/v1/users/me/messages/{id}?format=metadata` (only thread, labels and date)
 //! - `GET /gmail/v1/users/me/messages/{id}?format=full` (only once the message may be read)
 //!
 //! No send, draft, modify, mark-read, trash, delete, or attachment download call exists.
-//! Mailboxes marked as shared by a group are left out. Attachments keep only name and kind.
+//! A shared mailbox is read like any other. Attachments keep only name and kind.
 
 pub(crate) mod period;
 
@@ -23,14 +23,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::form_urlencoded::Serializer;
 
-use crate::memory::keep::channels::{ChannelAttachment, ChannelMessage};
-use crate::memory::readers::{ReadError, http_client, left_out, load_cursor};
+use crate::channels::intake::{ChannelAttachment, ChannelMessage};
+use crate::channels::readers::{ReadError, http_client, left_out, load_cursor};
 
 pub const DEFAULT_API: &str = "https://gmail.googleapis.com";
 const LABELS: [&str; 2] = ["INBOX", "SENT"];
 const MAX_RESULTS: usize = 50;
-/// The headers that can name a shared mailbox.
-const ADDRESS_HEADERS: [&str; 5] = ["Delivered-To", "To", "Cc", "From", "List-Id"];
 
 /// Continuation state for a mail drain cycle so partial fetches never advance past unfetched IDs.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -97,7 +95,7 @@ enum Call {
         before: i64,
         page_token: Option<String>,
     },
-    /// What tells whether a message may be read, without its subject, snippet or body.
+    /// What tells whether a message may be read, without its headers, snippet or body.
     GetMetadata(String),
     GetMessage(String),
 }
@@ -128,18 +126,9 @@ impl Call {
                 }
                 format!("{base}/gmail/v1/users/me/messages?{}", qs.finish())
             }
-            Self::GetMetadata(id) => {
-                let mut qs = Serializer::new(String::new());
-                qs.append_pair("format", "metadata");
-                qs.append_pair(
-                    "fields",
-                    "id,threadId,labelIds,internalDate,payload/headers",
-                );
-                for name in ADDRESS_HEADERS {
-                    qs.append_pair("metadataHeaders", name);
-                }
-                format!("{base}/gmail/v1/users/me/messages/{id}?{}", qs.finish())
-            }
+            Self::GetMetadata(id) => format!(
+                "{base}/gmail/v1/users/me/messages/{id}?format=metadata&fields=id%2CthreadId%2ClabelIds%2CinternalDate"
+            ),
             Self::GetMessage(id) => format!("{base}/gmail/v1/users/me/messages/{id}?format=full"),
         }
     }
@@ -326,13 +315,12 @@ struct PartBody {
     data: Option<String>,
 }
 
-/// Reads new inbox and sent messages from the account's mail API, skipping shared mailboxes.
+/// Reads new inbox and sent messages from the account's mail API.
 /// Bounds each drain cycle by a shared `(after, before]` window across `INBOX` and `SENT` and
 /// advances `state.watermark` to `drain.before` only when both labels and all pending IDs finish.
 pub async fn read_pass(
     base_url: &str,
     token: &crate::permissions::secrets::Secret,
-    shared_mailboxes: &[String],
     owner: &tokio_postgres::Client,
     state: &mut MailState,
     max_calls: usize,
@@ -354,14 +342,6 @@ pub async fn read_pass(
     let identity = MailAccount::of(&account);
     if account.is_empty() || state.account.is_some_and(|bound| bound != identity) {
         return Err(ReadError::decode("mail account missing or changed"));
-    }
-    let shared: Vec<String> = shared_mailboxes
-        .iter()
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if shared.iter().any(|s| s == &account) {
-        return Err(ReadError::decode("shared mail account"));
     }
 
     let cursor = load_cursor(owner, "mail", Some(&account)).await?;
@@ -436,14 +416,7 @@ pub async fn read_pass(
             continue;
         }
         let mut room = thread;
-        // The list names no address, so a shared mailbox shows only in the metadata.
-        if room.is_none() || !shared.is_empty() {
-            if let Some(thread) = &room
-                && left_out(owner, "mail", Some(&account), thread).await?
-            {
-                drain.pending_ids.pop_front();
-                continue;
-            }
+        if room.is_none() {
             match reader.get_message(Call::GetMetadata(id.clone())).await? {
                 MessageFetch::BudgetExhausted => break,
                 MessageFetch::NotFound => {
@@ -451,17 +424,10 @@ pub async fn read_pass(
                     drain.pending_ids.pop_front();
                     continue;
                 }
-                MessageFetch::Found(msg) if msg.is_shared(&shared) == Some(true) => {
-                    drain.pending_ids.pop_front();
-                    continue;
-                }
-                MessageFetch::Found(msg) => {
-                    let known = msg.is_shared(&shared).is_some();
-                    room = msg.thread_id.filter(|t| known && !t.is_empty());
-                }
+                MessageFetch::Found(msg) => room = msg.thread_id.filter(|t| !t.is_empty()),
             }
         }
-        // Without a room or the address headers nobody can say whether the message may be read.
+        // Without a room nobody can say whether the message may be read.
         let Some(room) = room else {
             drain.unavailable += 1;
             drain.pending_ids.pop_front();
@@ -546,33 +512,6 @@ fn convert_message(msg: FullMessage, account: &str, room: String) -> Option<Chan
         text,
         attachments,
     })
-}
-
-impl FullMessage {
-    /// Whether a group shares the mailbox the message is in. `None` when its headers are missing.
-    fn is_shared(&self, shared: &[String]) -> Option<bool> {
-        let labelled = self
-            .label_ids
-            .iter()
-            .any(|label| shared.iter().any(|s| label.eq_ignore_ascii_case(s)));
-        if labelled || shared.is_empty() {
-            return Some(labelled);
-        }
-        let headers = &self.payload.as_ref()?.headers;
-        Some(names_shared(headers, shared))
-    }
-}
-
-fn names_shared(headers: &[Header], shared: &[String]) -> bool {
-    for name in ADDRESS_HEADERS {
-        for header in headers.iter().filter(|h| h.name.eq_ignore_ascii_case(name)) {
-            let lower = header.value.to_ascii_lowercase();
-            if shared.iter().any(|s| lower.contains(s.as_str())) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 fn header_value<'a>(headers: &'a [Header], name: &str) -> Option<&'a str> {

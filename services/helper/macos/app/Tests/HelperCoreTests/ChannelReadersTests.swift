@@ -377,7 +377,7 @@ final class ChannelReadersTests: XCTestCase {
         }
     }
 
-    func testMessagesReadsIMessageRCSAndParticipatedSMSOnlyAndPreservesOriginalStore() throws {
+    func testMessagesReadsEveryIMessageRCSAndSMSRoomAndPreservesOriginalStore() throws {
         let dir = try makeTempDir()
         let dbURL = try buildMessagesStore(in: dir, walMode: true)
         let originalAttrs = try FileManager.default.attributesOfItem(atPath: dbURL.path)
@@ -393,9 +393,8 @@ final class ChannelReadersTests: XCTestCase {
         XCTAssertEqual(afterAttrs[.size] as? NSNumber, originalSize)
 
         let ids = result.messages.map(\.id)
-        // Includes iMessage (including WAL message), RCS, and SMS where owner wrote (sms-ok-1, sms-ok-2).
-        // Excludes SMS room where owner never wrote (sms-otp-1).
-        XCTAssertEqual(ids, ["im-1", "rcs-1", "sms-ok-1", "sms-ok-2", "im-wal-2"])
+        // Includes iMessage (including WAL message), RCS, and SMS, also the SMS room where the owner never wrote (sms-otp-1).
+        XCTAssertEqual(ids, ["im-1", "rcs-1", "sms-ok-1", "sms-ok-2", "sms-otp-1", "im-wal-2"])
         XCTAssertEqual(result.messages[0].attachments, [ChannelAttachment(name: "menu.pdf", kind: "application/pdf")])
         XCTAssertEqual(result.messages[0].account, "owner@example.com")
         XCTAssertEqual(result.messages[1].senderMail, "rcs-peer@example.com")
@@ -508,11 +507,11 @@ final class ChannelReadersTests: XCTestCase {
         XCTAssertEqual(read.messages.map(\.room), ["11", "12"])
         let messages = MessagesStoreConfig(storePath: dir.appendingPathComponent("chat.db").path)
         let chats = try MessagesReader.readNew(config: messages, afterRowID: 0, leftOut: before)
-        XCTAssertEqual(chats.messages.map(\.id), ["rcs-1", "sms-ok-1", "sms-ok-2"])
+        XCTAssertEqual(chats.messages.map(\.id), ["rcs-1", "sms-ok-1", "sms-ok-2", "sms-otp-1"])
 
         _ = await scheduler.runPass()
         let sent = transport.reports.flatMap { $0.messages ?? [] }
-        XCTAssertEqual(sent.map(\.id), ["2", "rcs-1", "sms-ok-1", "sms-ok-2"])
+        XCTAssertEqual(sent.map(\.id), ["2", "rcs-1", "sms-ok-1", "sms-ok-2", "sms-otp-1"])
         XCTAssertEqual(cursors.cursor(for: "kakao"), 3)
     }
 
@@ -533,8 +532,8 @@ final class ChannelReadersTests: XCTestCase {
         }
         let first = await pass(in: dir, core, messages: store)
         XCTAssertNil(failure.withLock { $0 })
-        XCTAssertEqual(try StandInCore.sent().map(\.id), ["im-1", "rcs-1", "sms-ok-1", "sms-ok-2"])
-        XCTAssertEqual(first.cursors.cursor(for: "messages"), 4)
+        XCTAssertEqual(try StandInCore.sent().map(\.id), ["im-1", "rcs-1", "sms-ok-1", "sms-ok-2", "sms-otp-1"])
+        XCTAssertEqual(first.cursors.cursor(for: "messages"), 5)
         _ = await pass(in: dir, core, messages: store)
         XCTAssertEqual(try StandInCore.sent().suffix(2).map(\.id), ["im-60", "im-61"])
     }
@@ -552,7 +551,7 @@ final class ChannelReadersTests: XCTestCase {
         }
         let done = await pass(in: dir, core, messages: store)
         XCTAssertEqual(StandInCore.calls("/left-out").count, 2)
-        XCTAssertEqual(try StandInCore.sent().map(\.id), ["im-1", "rcs-1", "sms-ok-1", "sms-ok-2"])
+        XCTAssertEqual(try StandInCore.sent().map(\.id), ["im-1", "rcs-1", "sms-ok-1", "sms-ok-2", "sms-otp-1"])
         XCTAssertEqual(done.cursors.cursor(for: "messages"), 50)
     }
 
@@ -599,16 +598,22 @@ final class ChannelReadersTests: XCTestCase {
         let store = try buildMessagesStore(in: dir)
         try addChat(Self.maskedChat, rowID: 50, to: store)
         try addChat("", rowID: 70, to: store)
+        // The read takes no chat of another service, so it is not named.
+        try addChat("Other;-;+15550188", rowID: 80, to: store)
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(store.path, &db), SQLITE_OK)
+        try execSQL(try XCTUnwrap(db), "UPDATE chat SET service_name = 'Other' WHERE ROWID = 80")
+        sqlite3_close(db)
         let core = StandInCore.client(leftOut: [Self.maskedChat, "chat-70"])
         _ = await pass(in: dir, core, messages: store)
         let asked = try XCTUnwrap(StandInCore.calls("/left-out").first)
         let question = try XCTUnwrap(JSONSerialization.jsonObject(with: asked.body) as? [String: Any])
         XCTAssertEqual(question["channel"] as? String, "messages")
-        // The SMS chat in which the owner never wrote is not named.
         XCTAssertEqual(Set(try XCTUnwrap(question["rooms"] as? [String])), [
-            "iMessage;-;+15550101", "RCS;-;rcs-peer@example.com", "SMS;-;+15550103", Self.maskedChat, "chat-70",
+            "iMessage;-;+15550101", "RCS;-;rcs-peer@example.com", "SMS;-;+15550103", "SMS;-;+15550199",
+            Self.maskedChat, "chat-70",
         ])
-        XCTAssertEqual(try StandInCore.sent().map(\.id), ["im-1", "rcs-1", "sms-ok-1", "sms-ok-2"])
+        XCTAssertEqual(try StandInCore.sent().map(\.id), ["im-1", "rcs-1", "sms-ok-1", "sms-ok-2", "sms-otp-1"])
         // The question before the batch names only what was read, and nothing of a left-out room was.
         let again = String(decoding: try XCTUnwrap(StandInCore.calls("/left-out").last).body, as: UTF8.self)
         XCTAssertTrue(again.contains("+15550101"), again)
@@ -788,7 +793,7 @@ final class ChannelReadersTests: XCTestCase {
         _ = await pass(in: dir, core, messages: store)
         XCTAssertNil(failure.withLock { $0 })
         XCTAssertEqual(used.withLock { $0.count }, 1)
-        XCTAssertEqual(try StandInCore.sent().map(\.id), ["im-1", "rcs-1", "sms-ok-1", "sms-ok-2"])
+        XCTAssertEqual(try StandInCore.sent().map(\.id), ["im-1", "rcs-1", "sms-ok-1", "sms-ok-2", "sms-otp-1"])
         XCTAssertFalse(files.fileExists(atPath: abandoned.path), "the copy left behind is still there")
         for (place, what) in [
             (withoutLock, "a copy without a lock"), (otherName, "another name"), (otherPrefix, "another prefix"),
@@ -923,7 +928,7 @@ final class ChannelReadersTests: XCTestCase {
         XCTAssertEqual(first[0].status, "ok")
         XCTAssertEqual(first[0].messages?.count, 1)
         XCTAssertEqual(first[1].status, "ok")
-        XCTAssertEqual(first[1].messages?.count, 4)
+        XCTAssertEqual(first[1].messages?.count, 5)
 
         // Second pass: nothing new, still reported to core with 0 messages.
         let second = await scheduler.runPass()

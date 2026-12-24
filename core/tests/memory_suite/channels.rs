@@ -1,7 +1,7 @@
 use std::fs;
 use std::time::Duration;
 
-use lina_core::memory::keep::channels::{ExportLine, keep_batch};
+use lina_core::channels::intake::{ExportLine, keep_batch};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
 
@@ -10,8 +10,8 @@ use crate::server::{self, Core, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN};
 use crate::{EXPORT, db_init, owner, support, tmp_dir};
 
 const MESSAGES: &str = "SELECT m.message_id, own.channel, r.key, m.key, s.key, m.ts::text, m.text, m.attachments
-     FROM memory.channel_messages m JOIN memory.channel_rooms r USING (room_id)
-     JOIN memory.channel_accounts own ON own.account_id = r.account_id JOIN memory.channel_accounts s ON s.account_id = m.sender ORDER BY m.message_id";
+     FROM channels.messages m JOIN channels.rooms r USING (room_id)
+     JOIN channels.accounts own ON own.account_id = r.account_id JOIN channels.accounts s ON s.account_id = m.sender ORDER BY m.message_id";
 type Message = (i64, String, String, String, String, String, String, Value);
 
 async fn messages(c: &Client) -> Vec<Message> {
@@ -47,9 +47,9 @@ async fn an_export_taken_in_twice_stores_each_message_once_and_a_change_updates_
     let c = owner(&db).await;
     let first = messages(&c).await;
     eq! { first.len(), lines };
-    let n: i64 = q1! { c, "SELECT count(DISTINCT a.channel) FROM memory.channel_messages JOIN memory.channel_rooms USING (room_id) JOIN memory.channel_accounts a USING (account_id)" };
+    let n: i64 = q1! { c, "SELECT count(DISTINCT a.channel) FROM channels.messages JOIN channels.rooms USING (room_id) JOIN channels.accounts a USING (account_id)" };
     eq! { n, 2 };
-    let r = c.query_one("SELECT own.channel, own.key, r.key, s.key, s.name, m.ts = '2026-11-12T19:04:00+09:00', m.text FROM memory.channel_messages m JOIN memory.channel_rooms r USING (room_id) JOIN memory.channel_accounts own ON own.account_id = r.account_id JOIN memory.channel_accounts s ON s.account_id = m.sender WHERE r.key = 'r-mira' AND m.key = 'm1'", &[]).await.unwrap();
+    let r = c.query_one("SELECT own.channel, own.key, r.key, s.key, s.name, m.ts = '2026-11-12T19:04:00+09:00', m.text FROM channels.messages m JOIN channels.rooms r USING (room_id) JOIN channels.accounts own ON own.account_id = r.account_id JOIN channels.accounts s ON s.account_id = m.sender WHERE r.key = 'r-mira' AND m.key = 'm1'", &[]).await.unwrap();
     let cols: Vec<&str> = (0..5).map(|i| r.get(i)).collect();
     eq! { cols, ["talk", "t-rin", "r-mira", "t-mira", "Mira Solen"] };
     assert!(r.get::<_, bool>(5));
@@ -83,7 +83,7 @@ async fn a_page_and_its_line_carry_the_roster_id_and_a_gone_page_leaves_the_rost
     let c = owner(&db).await;
     let mira: i64 =
         q1! { c, "INSERT INTO memory.people (name) VALUES ('Mira Solen') RETURNING person_id" };
-    ex! { c, "INSERT INTO memory.person_links (account_id, person_id) SELECT account_id, $1 FROM memory.channel_accounts WHERE channel = 'talk' AND key = 't-mira'", mira };
+    ex! { c, "INSERT INTO memory.person_links (account_id, person_id) SELECT account_id, $1 FROM channels.accounts WHERE channel = 'talk' AND key = 't-mira'", mira };
     let before = (
         rows(&c, "memory.people").await,
         rows(&c, "memory.person_links").await,
@@ -111,7 +111,7 @@ async fn leaving_a_room_out_withdraws_the_decisions_that_rest_on_its_messages_an
         .unwrap()
         .0;
     let elsewhere = stored.iter().find(|m| m.2 != "r-notice").unwrap().0;
-    let line: i64 = q1! { c, "SELECT memory.add_channel_line(NULL, 'Front Desk', '2026-11-18', 'The water is off on Tuesday morning.', $1)", notice };
+    let line: i64 = q1! { c, "SELECT channels.add_line(NULL, 'Front Desk', '2026-11-18', 'The water is off on Tuesday morning.', $1)", notice };
     let decide = "INSERT INTO permissions.decisions (agent_id, kind, what, choice, evidence) VALUES ('rin', 'kept', 'fill the kettle on Monday', 'went ahead', jsonb_build_object('sources', jsonb_build_array(jsonb_build_object('kind', $1::text, 'id', $2::bigint)))) RETURNING decision_id";
     let on_message: i64 = q1! { c, decide, "channel_message", notice };
     let on_line: i64 = q1! { c, decide, "line", line };
@@ -134,16 +134,16 @@ async fn a_left_out_room_forgets_its_messages_and_their_lines_and_stores_nothing
     let in_notice = |m: &&Message| m.1 == "talk" && m.2 == "r-notice";
     let before = messages(&c).await;
     let notice = before.iter().find(in_notice).unwrap().0;
-    let line: Option<i64> = q1! { c, "SELECT memory.add_channel_line(NULL, 'Front Desk', '2026-11-18', 'The water is off on Tuesday morning.', $1)", notice };
+    let line: Option<i64> = q1! { c, "SELECT channels.add_line(NULL, 'Front Desk', '2026-11-18', 'The water is off on Tuesday morning.', $1)", notice };
     assert!(line.is_some());
     db.lina_core(&["keep", "channels", "leave-out", "talk", "t-rin", "r-notice"]);
     let after = messages(&c).await;
     assert!(!after.iter().any(|m| in_notice(&m)));
     let kept: Vec<Message> = before.iter().filter(|m| !in_notice(m)).cloned().collect();
     eq! { (after, cnt! { c, "memory.lines" }), (kept.clone(), 0i64) };
-    let accounts = rows(&c, "memory.channel_accounts").await;
+    let accounts = rows(&c, "channels.accounts").await;
     eq! { db.lina_core(&["keep", "channels", EXPORT]).trim(), format!("lina-core: read {lines} messages, wrote 0 rows") };
-    eq! { (messages(&c).await, rows(&c, "memory.channel_accounts").await), (kept, accounts) };
+    eq! { (messages(&c).await, rows(&c, "channels.accounts").await), (kept, accounts) };
 }
 
 #[tokio::test]
@@ -236,7 +236,7 @@ async fn helper_intake_deduplicates_two_macs_sharing_a_room_and_records_empty_an
     .await
     .unwrap();
     eq! { res_empty.status(), reqwest::StatusCode::OK };
-    let good_a: i32 = q1! { c, "SELECT good_messages FROM memory.channel_passes WHERE channel = 'kakao' AND node = 'mac-a'" };
+    let good_a: i32 = q1! { c, "SELECT good_messages FROM channels.passes WHERE channel = 'kakao' AND node = 'mac-a'" };
     eq! { good_a, 0 };
 
     // Failed pass (key_mismatch) is recorded on mac-b without holding.
@@ -252,7 +252,7 @@ async fn helper_intake_deduplicates_two_macs_sharing_a_room_and_records_empty_an
     eq! { res_fail.status(), reqwest::StatusCode::OK };
     let r = c
         .query_one(
-            "SELECT failed_code, held_at IS NOT NULL FROM memory.channel_passes WHERE channel = 'kakao' AND node = 'mac-b'",
+            "SELECT failed_code, held_at IS NOT NULL FROM channels.passes WHERE channel = 'kakao' AND node = 'mac-b'",
             &[],
         )
         .await
@@ -270,7 +270,7 @@ async fn helper_intake_deduplicates_two_macs_sharing_a_room_and_records_empty_an
     .await
     .unwrap();
     eq! { res_refused.status(), reqwest::StatusCode::OK };
-    let held_b: bool = q1! { c, "SELECT held_at IS NOT NULL FROM memory.channel_passes WHERE channel = 'kakao' AND node = 'mac-b'" };
+    let held_b: bool = q1! { c, "SELECT held_at IS NOT NULL FROM channels.passes WHERE channel = 'kakao' AND node = 'mac-b'" };
     assert!(held_b);
 
     let res_held = post_as(
@@ -387,7 +387,7 @@ async fn ask_left_out(core: &Core, from: &str, body: &Value) -> (u16, Option<Str
 #[tokio::test]
 async fn the_core_names_the_left_out_rooms_among_those_asked_in_the_form_given() {
     let (_db, c, core) = core_with_left_out_rooms("channel_left_out_asked").await;
-    let stored: Vec<String> = rows! { c, "SELECT key FROM memory.channel_rooms" };
+    let stored: Vec<String> = rows! { c, "SELECT key FROM channels.rooms" };
     assert!(!stored.iter().any(|key| key == MASKED_ROOM), "{stored:?}");
     let ask = async |channel: &str, rooms: &[&str]| {
         let body = json!({"channel": channel, "rooms": rooms});
@@ -479,7 +479,7 @@ async fn a_question_about_left_out_rooms_leaves_no_room_id_in_the_log_or_a_row()
     let asked = json!({"channel": "messages", "rooms": [MASKED_ROOM, UNKNOWN_ROOM]});
     eq! { ask_left_out(&core, OWNER_ADDRESS, &asked).await.0, 200 };
     // A lookup that fails is an error, never "not left out".
-    batch! { c, "ALTER TABLE memory.channel_rooms RENAME COLUMN left_out TO moved" };
+    batch! { c, "ALTER TABLE channels.rooms RENAME COLUMN left_out TO moved" };
     let (status, _, text) = ask_left_out(&core, OWNER_ADDRESS, &asked).await;
     eq! { status, 500, "{text}" };
     assert!(!text.contains("iMessage"), "{text}");
@@ -510,7 +510,7 @@ async fn helper_channel_messages_are_quoted_line_by_line_as_external_data() {
     let db = db_init("channel_data_boundary", &["a"]);
     let mut c = owner(&db).await;
     // Set read_since in the past so the incoming message is marked live for extraction.
-    ex! { c, "INSERT INTO memory.channel_accounts (channel, key, read_since) VALUES ('messages', 'owner@example.com', '2026-12-01T00:00:00Z')" };
+    ex! { c, "INSERT INTO channels.accounts (channel, key, read_since) VALUES ('messages', 'owner@example.com', '2026-12-01T00:00:00Z')" };
     let lines = vec![
         ExportLine {
             channel: "messages".into(),
@@ -545,11 +545,9 @@ async fn helper_channel_messages_are_quoted_line_by_line_as_external_data() {
     eq! { (kept.read, kept.wrote), (2, 2) };
 
     // Advance the channel extract mark past the owner's own first message so extract reads Alex's message next.
-    let first_id: i64 =
-        q1! { c, "SELECT n.message_id FROM memory.channel_extract_next('UTC') AS n" };
+    let first_id: i64 = q1! { c, "SELECT n.message_id FROM channels.extract_next('UTC') AS n" };
     ex! { c, "INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ('extract', 'channel', $1)", first_id.to_string() };
-    let second_id: i64 =
-        q1! { c, "SELECT n.message_id FROM memory.channel_extract_next('UTC') AS n" };
+    let second_id: i64 = q1! { c, "SELECT n.message_id FROM channels.extract_next('UTC') AS n" };
 
     let reply = Reply::Stream(
         vec![

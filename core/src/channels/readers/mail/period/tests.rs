@@ -44,7 +44,7 @@ async fn only_complete_mail_ranges_count() {
         let endpoint = format!("{root}/{mode}");
         let progress = Progress::default();
         let read = || async {
-            let mailbox = Mailbox::open(&endpoint, &token, &[]).await.unwrap();
+            let mailbox = Mailbox::open(&endpoint, &token).await.unwrap();
             assert_eq!(mailbox.account(), "alpha@example.test");
             mailbox
                 .count(
@@ -79,7 +79,7 @@ async fn final_count(root: &str) -> Option<Result<Count, ReadError>> {
     let (excluded, progress) = (HashSet::from(["out".to_owned()]), Progress::default());
     let counting = async {
         loop {
-            let mailbox = Mailbox::open(root, &token, &[]).await.unwrap();
+            let mailbox = Mailbox::open(root, &token).await.unwrap();
             let counted = mailbox.count(start, end, &excluded, &progress).await;
             if !matches!(counted, Some(Ok(Count::Pending))) {
                 return counted;
@@ -172,7 +172,7 @@ async fn a_resumed_count_asks_nothing_about_a_thread_left_out_since() {
     let token = Secret::from("fixture".to_owned());
     let progress = Progress::default();
     let count = async |excluded: &HashSet<String>| {
-        let mailbox = Mailbox::open(&root, &token, &[]).await.unwrap();
+        let mailbox = Mailbox::open(&root, &token).await.unwrap();
         let (start, end) = (
             DateTime::from_timestamp(1, 0),
             DateTime::from_timestamp(3, 0),

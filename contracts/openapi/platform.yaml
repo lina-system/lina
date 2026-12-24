@@ -100,7 +100,7 @@ paths:
   /channels/intake:
     post:
       operationId: ingestChannelPass
-      description: Owner-device intake for LINA Helper channel passes. Stores new messages idempotently and records good (including 0-message) or failed passes in memory.channel_passes.
+      description: Owner-device intake for LINA Helper channel passes. Stores new messages idempotently and records good (including 0-message) or failed passes in channels.passes.
       requestBody:
         required: true
         content:
@@ -866,7 +866,7 @@ components:
       properties:
         item: {type: string, minLength: 1, pattern: \S}
         field: {type: string, minLength: 1, pattern: \S}
-        shared_mailboxes: {type: array, maxItems: 128, items: {type: string, minLength: 1, pattern: \S}}
+        shared_mailboxes: {type: array, deprecated: true, description: 'Accepted for settings saved by earlier releases. It has no effect.', maxItems: 128, items: {type: string, minLength: 1, pattern: \S}}
     Device:
       type: object
       properties:

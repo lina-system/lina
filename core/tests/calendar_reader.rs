@@ -7,8 +7,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Utc};
-use lina_core::memory::{
-    keep::channels::{ingest, leave_out},
+use lina_core::channels::{
+    intake::{ingest, leave_out},
     readers::{
         ReaderState,
         calendar::{self, Coverage, Gap},
@@ -301,7 +301,7 @@ async fn pages_survive_restart_and_expiry_does_not_claim_missing_history() {
     assert_eq!(collect(&provider, &mut c, &mut state, 1, 4).await, Ok(1));
     assert_eq!(collect(&provider, &mut c, &mut state, 2, 5).await, Ok(0));
     state = restart(&state);
-    let texts = "SELECT text FROM memory.channel_messages ORDER BY key";
+    let texts = "SELECT text FROM channels.messages ORDER BY key";
     let partial = c.query(texts, &[]).await.unwrap();
     assert_eq!(partial.len(), 3);
     assert!(partial[1].get::<_, String>(0).contains("goneafterexpiry"));
@@ -380,7 +380,7 @@ async fn a_different_calendar_never_inherits_a_cursor_or_overwrites_a_matching_i
     assert_eq!(ingest(&mut c, &changed).await.unwrap(), 1);
     assert_eq!(ingest(&mut c, &changed).await.unwrap(), 0);
     assert_eq!(state.calendar.coverage(CAL), None);
-    let rows = c.query("SELECT r.key,m.text FROM memory.channel_messages m JOIN memory.channel_rooms r USING (room_id) WHERE m.key='shared1' ORDER BY r.key", &[]).await.unwrap();
+    let rows = c.query("SELECT r.key,m.text FROM channels.messages m JOIN channels.rooms r USING (room_id) WHERE m.key='shared1' ORDER BY r.key", &[]).await.unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].get::<_, String>(0), other);
     assert!(rows[0].get::<_, String>(1).contains("Second"));
@@ -452,7 +452,7 @@ async fn a_calendar_whose_id_the_mask_changes_is_not_read_once_it_is_left_out() 
     let read = collect_from(calendar, &provider, &mut c, &mut state, 50, 0).await;
     assert_eq!(read, Ok(1));
     let key = c
-        .query_one("SELECT key FROM memory.channel_rooms", &[])
+        .query_one("SELECT key FROM channels.rooms", &[])
         .await
         .unwrap();
     assert_ne!(key.get::<_, String>(0), calendar);
@@ -467,7 +467,7 @@ async fn a_calendar_whose_id_the_mask_changes_is_not_read_once_it_is_left_out() 
 }
 
 async fn stored(c: &Client) -> i64 {
-    let count = "SELECT count(*) FROM memory.channel_messages";
+    let count = "SELECT count(*) FROM channels.messages";
     c.query_one(count, &[]).await.unwrap().get(0)
 }
 
@@ -512,7 +512,7 @@ async fn a_calendar_is_not_read_while_nobody_can_say_whether_it_is_left_out() {
     .await;
     let mut state = ReaderState::default();
     let gone = async {
-        let gone = "ALTER TABLE memory.channel_rooms RENAME COLUMN left_out TO moved";
+        let gone = "ALTER TABLE channels.rooms RENAME COLUMN left_out TO moved";
         other.batch_execute(gone).await.unwrap();
     };
     let pass = collect(&provider, &mut c, &mut state, 50, 0);
@@ -562,7 +562,7 @@ async fn search_and_open_quote_calendar_source_grade_and_zone() {
     );
     let reference: String = c
         .query_one(
-            "SELECT 'chan:' || message_id FROM memory.channel_messages WHERE key = 'event1'",
+            "SELECT 'chan:' || message_id FROM channels.messages WHERE key = 'event1'",
             &[],
         )
         .await
@@ -654,7 +654,7 @@ async fn vault() -> lina_core::permissions::secrets::Vault {
 
 #[tokio::test]
 async fn scheduled_empty_read_preserves_last_success_on_failure_and_resumes() {
-    use lina_core::memory::readers::{Endpoints, run_once};
+    use lina_core::channels::readers::{Endpoints, run_once};
     use lina_core::store::OwnerStore;
     let db = support::database("calendar_passes");
     let store = Store::connect(&db.app_dsn(), 2).await.unwrap();
@@ -702,7 +702,7 @@ async fn scheduled_empty_read_preserves_last_success_on_failure_and_resumes() {
         assert_eq!(pass.channel, "calendar");
         assert_eq!(pass.error_code, code);
         assert_eq!(pass.skipped_held, minute == 4);
-        let row = c.query_one("SELECT extract(epoch FROM good_at)::bigint, good_messages, failed_code, held_at IS NOT NULL FROM memory.channel_passes WHERE channel='calendar' AND node='core'",&[]).await.unwrap();
+        let row = c.query_one("SELECT extract(epoch FROM good_at)::bigint, good_messages, failed_code, held_at IS NOT NULL FROM channels.passes WHERE channel='calendar' AND node='core'",&[]).await.unwrap();
         assert_eq!(row.get::<_, i64>(0), now(good).timestamp());
         assert_eq!(row.get::<_, i32>(1), count);
         assert_eq!(row.get::<_, bool>(3), minute >= 3);
@@ -754,7 +754,7 @@ async fn a_cancelled_occurrence_updates_the_same_series_and_instance_quotes() {
     collect(&provider, &mut c, &mut state, 1, 0).await.unwrap();
     let refs: Vec<String> = c
         .query(
-            "SELECT 'chan:' || message_id FROM memory.channel_messages ORDER BY key",
+            "SELECT 'chan:' || message_id FROM channels.messages ORDER BY key",
             &[],
         )
         .await
@@ -849,7 +849,7 @@ async fn an_all_day_exception_can_arrive_before_its_series_and_be_restored() {
         if pass > 0 {
             let text: String = c
                 .query_one(
-                    "SELECT text FROM memory.channel_messages WHERE key='series1'",
+                    "SELECT text FROM channels.messages WHERE key='series1'",
                     &[],
                 )
                 .await

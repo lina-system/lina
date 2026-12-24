@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use tokio_postgres::Client;
 
 use super::{REQUEST_TIMEOUT, ReadError, left_out};
-use crate::memory::keep::channels::ChannelMessage;
+use crate::channels::intake::ChannelMessage;
 use crate::permissions::secrets::Secret;
 use event::Event;
 use exceptions::{Cancellation, Change};
@@ -209,7 +209,7 @@ fn excluded() -> ReadError {
 async fn existing(owner: &Client, room: Option<i64>) -> Result<BTreeSet<String>, ReadError> {
     let rows = owner
         .query(
-            "SELECT key FROM memory.channel_messages WHERE room_id = $1 AND text NOT IN ('cancelled', 'unavailable')",
+            "SELECT key FROM channels.messages WHERE room_id = $1 AND text NOT IN ('cancelled', 'unavailable')",
             &[&room],
         )
         .await
@@ -229,8 +229,8 @@ pub async fn read_pass(
     let reader = Reader::new(base, token, calendar)?;
     let room = owner
         .query_opt(
-            "SELECT r.room_id, r.left_out FROM memory.channel_rooms r
-        JOIN memory.channel_accounts a USING (account_id)
+            "SELECT r.room_id, r.left_out FROM channels.rooms r
+        JOIN channels.accounts a USING (account_id)
         WHERE a.channel = 'calendar' AND a.key = $1 AND r.key = $1",
             &[&calendar],
         )

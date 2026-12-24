@@ -1,5 +1,5 @@
 use super::{Call, LABELS, MessageFetch, MessageList, Profile, Reader, http_client};
-use crate::memory::readers::{MAX_CALLS_PER_PASS, ReadError};
+use crate::channels::readers::{MAX_CALLS_PER_PASS, ReadError};
 use crate::permissions::secrets::Secret;
 use chrono::{DateTime, Utc};
 use std::collections::{HashMap, HashSet};
@@ -31,7 +31,6 @@ pub(crate) enum Count {
 pub(crate) struct Mailbox<'a> {
     reader: Reader<'a>,
     account: String,
-    shared: Vec<String>,
 }
 
 impl Reader<'_> {
@@ -45,11 +44,7 @@ impl Reader<'_> {
 }
 
 impl<'a> Mailbox<'a> {
-    pub(crate) async fn open(
-        base: &'a str,
-        token: &'a Secret,
-        shared: &[String],
-    ) -> Result<Self, ReadError> {
+    pub(crate) async fn open(base: &'a str, token: &'a Secret) -> Result<Self, ReadError> {
         let mut reader = Reader {
             client: http_client()?,
             base,
@@ -58,19 +53,10 @@ impl<'a> Mailbox<'a> {
             max_calls: MAX_CALLS_PER_PASS,
         };
         let account = reader.identity().await?;
-        let shared: Vec<_> = shared
-            .iter()
-            .map(|v| v.trim().to_ascii_lowercase())
-            .filter(|v| !v.is_empty())
-            .collect();
-        if account.is_empty() || shared.contains(&account) {
+        if account.is_empty() {
             return Err(ReadError::decode("unverified mailbox"));
         }
-        Ok(Self {
-            reader,
-            account,
-            shared,
-        })
+        Ok(Self { reader, account })
     }
 
     pub(crate) fn account(&self) -> &str {
@@ -227,8 +213,7 @@ impl<'a> Mailbox<'a> {
         if !mail.label_ids.iter().any(|v| v == label) {
             return Err(incomplete());
         }
-        let shared = mail.is_shared(&self.shared).ok_or_else(incomplete)?;
-        Ok(!shared)
+        Ok(true)
     }
 }
 
