@@ -7,7 +7,7 @@ import { W } from "../../client/src/words";
 import { App } from "./app";
 import { Boot } from "./boot";
 import { SyntheticSource } from "./data/synthetic-source";
-import { restoreDrafts, type KeptDrafts } from "./kept-drafts";
+import { reloadKeepingDrafts, restoreDrafts, type KeptDrafts } from "./kept-drafts";
 import { PairEntry } from "./pair-entry";
 import { navigate } from "./router";
 import { keptGoalDrafts } from "./screens/goal-thread";
@@ -15,6 +15,7 @@ import { keptChats } from "./screens/talk";
 import { setWide } from "./test/helpers";
 import { TokenEntry } from "./token-entry";
 import { talkTarget } from "./ui/talk-target";
+import { AudioTake } from "./views/view-audio";
 
 afterEach(async () => { await act(async () => cleanup()); localStorage.clear(); sessionStorage.clear(); vi.unstubAllGlobals(); });
 
@@ -132,4 +133,17 @@ test("a paired token that cannot be stored leaves the chats of the sign-in that 
   expect((await screen.findByRole("alert")).textContent).toBe(W.appTokenUnkept);
   full.mockRestore();
   expect([readToken(), keptChats(store).length]).toEqual(["token-a", 1]);
+});
+
+test("the place in an open audio take is no unsaved text, at its start or later", async () => {
+  // This page has no database for drafts, so a reload that nothing holds stops there and is reported.
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const store = new Store(new SyntheticSource()), { container } = render(<AudioTake content="https://core.example/take.wav" name="Take" about={null} />);
+  const place = screen.getByRole("slider") as HTMLInputElement, audio = container.querySelector("audio")!;
+  expect(place.value).toBe("0");
+  expect(await reloadKeepingDrafts(store, null)).toBe("failed");
+  Object.defineProperties(audio, { duration: { value: 90 }, currentTime: { value: 30, writable: true } });
+  fireEvent(audio, new Event("timeupdate"));
+  await waitFor(() => expect(place.value).toBe("30"));
+  expect(await reloadKeepingDrafts(store, null)).toBe("failed");
 });
