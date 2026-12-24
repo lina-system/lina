@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::forget::{self, ForgetError, korean};
+use crate::removal::remove_session_file;
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::records;
 
@@ -334,7 +335,11 @@ pub(crate) fn remove_files(mut pending: Vec<PathBuf>, values: &[String], since: 
                 None => text.contains(value.as_str()),
             })
         });
-        if holds && let Err(error) = std::fs::remove_file(&path) {
+        // A stopped engine leaves its session's folder locked.
+        if holds
+            && let Some(folder) = path.parent()
+            && let Err(error) = remove_session_file(folder, &path)
+        {
             eprintln!("lina-core: removing {}: {error}", path.display());
         }
     }

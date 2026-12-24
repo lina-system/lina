@@ -1,6 +1,7 @@
 //! A goal's turn on the engine (lina#106).
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use lina_core::goals;
@@ -609,10 +610,13 @@ async fn goal_turn_with_saved_results(
     let results = home.join(format!("scratch/{}/tool-results", f.conversation));
     let of = |conversation: Uuid, n| format!("{}-{}", conversation.simple(), name(n));
     let shared = home.join("tool-results");
+    // An engine without Landlock keeps the folder of its long outputs at mode 0500, and one that is killed leaves it so.
+    let locked = home.join(format!("engine/sessions/{}/local", f.conversation));
     let own = vec![
         results.join(name(1)),
         results.join(name(2)),
         shared.join(of(f.conversation, 6)),
+        locked.join("1.log"),
     ];
     let elsewhere = home.parent().unwrap().join("elsewhere").join(name(3));
     let foreign = vec![
@@ -649,6 +653,8 @@ async fn goal_turn_with_saved_results(
         fs::write(file, "Room QZ4471 is upstairs.").unwrap();
     }
     std::os::unix::fs::symlink(&elsewhere, &foreign[3]).unwrap();
+    fs::set_permissions(&own[3], fs::Permissions::from_mode(0o400)).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
     (core, own, foreign)
 }
 
