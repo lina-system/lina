@@ -459,10 +459,10 @@ pub async fn serve_with_routine_clock(
         eprintln!("lina-core: the goal driver is off; no goal is driven");
     }
     if app.services.forge.is_some() {
-        panics::spawn(
-            "Desk commits",
-            desk::committing(Arc::clone(&app), forge_sync),
-        );
+        panics::spawn("Desk commits", desk::committing(Arc::clone(&app)));
+        if let Some(sync) = forge_sync {
+            panics::spawn("Forge copy", desk::copying(Arc::clone(&app), sync));
+        }
         panics::spawn("Desk indexing", desk::indexing(Arc::clone(&app)));
     }
     panics::spawn("preview sweep", preview::sweeping(Arc::clone(&app)));
