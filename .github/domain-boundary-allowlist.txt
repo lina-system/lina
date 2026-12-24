@@ -70,9 +70,7 @@ core/src/application/intake/store.rs read goals.todos 5
 core/src/application/intake/store.rs read public.nodes
 core/src/application/intake/store.rs read world.agent_list
 core/src/main.rs read goals.goals
-core/src/main.rs read world.agent_list
 core/src/main.rs read world.person
-core/src/main.rs write world.person
 core/src/platform/models/model.rs read goals.goals
 core/src/adapters/push.rs read goals.todos
 core/src/adapters/push.rs read world.agent_list
@@ -145,7 +143,6 @@ core/src/adapters/tools/plan.rs read goals.todos
 core/src/adapters/tools/remember.rs call memory.page_of
 core/src/adapters/tools/remember.rs call memory.remember_line
 core/src/adapters/tools/remember.rs read memory.lines
-core/src/adapters/tools/remember.rs read world.agents
 core/src/adapters/tools/rule.rs call memory.record_standing_rule
 core/src/adapters/tools/rule.rs call memory.rule_reason
 core/src/adapters/tools/rule.rs read memory.corrections

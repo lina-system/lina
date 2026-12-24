@@ -14,10 +14,10 @@ pub(crate) const ASKING: &str = "Write one sentence for the person in the langua
 
 const DUE: &str = "SELECT kind, data FROM channels.notices_due($1::text::timestamptz)";
 
-/// Writes the due channel notices for `lina` and marks them told.
+/// Writes the due channel notices for `keeper`, the agent that keeps the person's cards, and marks them told.
 pub(crate) async fn write(
     store: &Store,
-    lina: &AgentId,
+    keeper: &AgentId,
     now: DateTime<Utc>,
 ) -> Result<(), StoreError> {
     store
@@ -30,7 +30,7 @@ pub(crate) async fn write(
                 } else {
                     Notice::ChannelSilent(&data)
                 };
-                talk::notice_add(tx, lina, notice, None).await?;
+                talk::notice_add(tx, keeper, notice, None).await?;
             }
             Ok(())
         })

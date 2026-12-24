@@ -12,15 +12,28 @@ use tokio_postgres::Row;
 
 use crate::store::{AgentId, StoreError, Transaction};
 
-const CONFIGURED: &str = "SELECT model, reasoning_effort, persona, timezone, display_name, specialty, workdir, context_window
-     FROM world.agents WHERE agent_id = $1 AND model IS NOT NULL AND deleted_at IS NULL";
+/// The zone the turns of a row of `world.agents` are told the time in: the person's own once it is saved, so that a new
+/// lead goes on with the person's days (lina#1634), else the agent's.
+macro_rules! turn_zone {
+    () => {
+        "coalesce((SELECT person.timezone FROM world.person), agents.timezone)"
+    };
+}
+
+const CONFIGURED: &str = concat!(
+    "SELECT model, reasoning_effort, persona, ",
+    turn_zone!(),
+    " AS timezone, timezone AS own_timezone, display_name, specialty, workdir, context_window
+     FROM world.agents WHERE agent_id = $1 AND model IS NOT NULL AND deleted_at IS NULL"
+);
 const TIMEZONE: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
 pub(super) const IS_SERVED: &str =
     "SELECT EXISTS (SELECT FROM world.agent_list WHERE id = $1 AND model IS NOT NULL)";
 pub(super) const SERVED: &str =
     "SELECT id, name FROM world.agent_list WHERE model IS NOT NULL ORDER BY id";
 const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reasoning_effort, color FROM world.agent_list ORDER BY id";
-const PERSON: &str = "SELECT lina_agent, watch_agent, name FROM world.person";
+const PERSON: &str =
+    "SELECT lina_agent, watch_agent, name, todo_agent, first_lead, timezone FROM world.person";
 
 /// Joins the settings of the agent `$agent` names, as `agents`. Only that agent's own scope sees the row.
 macro_rules! join_settings {
@@ -49,7 +62,7 @@ macro_rules! person_name {
         "(SELECT name FROM world.person)"
     };
 }
-pub(crate) use {join_listed, join_settings, person_name, watches};
+pub(crate) use {join_listed, join_settings, person_name, turn_zone, watches};
 
 #[derive(Debug, Serialize)]
 pub struct Agent {
@@ -65,12 +78,32 @@ pub struct Agent {
 
 #[derive(Debug, Default)]
 pub struct Person {
+    /// The lead: who answers what names no agent.
     pub lina_agent: Option<String>,
     pub watch_agent: Option<String>,
     pub name: Option<String>,
+    /// The agent the person chose for their to-dos.
+    pub todo_agent: Option<String>,
+    /// The lead before the first change of lead.
+    pub first_lead: Option<String>,
+    /// The person's own time zone; their lead's while unset.
+    pub timezone: Option<String>,
 }
 
-/// The settings a served agent works with, its persona included; `None` when the core does not serve it.
+impl Person {
+    /// The agent that keeps what is the person's when nobody is named: the one they chose, else the first lead, so a
+    /// new lead takes none of it over (lina#1634).
+    pub fn keeper(&self) -> Option<&str> {
+        self.todo_agent
+            .as_deref()
+            .or(self.first_lead.as_deref())
+            .or(self.lina_agent.as_deref())
+    }
+}
+
+/// The settings a served agent works with, its persona included; `None` when the core does not serve it. `timezone` is
+/// the zone its turns are told the time in and `own_timezone` its own setting, which dates the rules in its prompt as
+/// [`timezone`] does for the check whether that prompt is still fresh.
 pub async fn agent(tx: &Transaction<'_>, agent: &AgentId) -> Result<Option<Row>, StoreError> {
     Ok(tx.query_opt(CONFIGURED, &[&agent.as_str()]).await?)
 }
@@ -135,5 +168,8 @@ pub async fn person(tx: &Transaction<'_>) -> Result<Person, StoreError> {
             lina_agent: r.get(0),
             watch_agent: r.get(1),
             name: r.get(2),
+            todo_agent: r.get(3),
+            first_lead: r.get(4),
+            timezone: r.get(5),
         }))
 }

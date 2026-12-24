@@ -82,4 +82,6 @@ The [agent chat picker](../../apps/web/src/screens/talk.tsx) targets one message
 
 **Goal thread design.** Opening a goal thread keeps subsequent messages with that goal. Keep one draft for ordinary chat and one per goal. Changing an agent filter, inspecting related work, or opening a Desk file preserves the draft and its destination. A feed quotation starts as a draft. None of these actions transfers responsibility, sends a message, or grants approval.
 
+**Change of lead.** [A new lead](world.md#the-persons-assignments) answers the next words that name no agent. A message to an agent, an item or a goal names its destination, so an open thread and its draft stay where they are.
+
 If access disappears or the goal closes, keep the draft and prevent delivery elsewhere. When a receipt is lost, reconcile the original request before retrying with the same identity. Check that two messages in one thread stay there, that a one-time selection expires after one successful send, and that a retry delivers the instruction only once. Verify receipt, the next run's use of the instruction, and the final result separately.

@@ -62,8 +62,8 @@ pub struct Engine {
 
 const SETUP: &str = concat!(
     "SELECT turns.model, turns.reasoning_effort, agents.workdir, agents.context_window, agents.role,
-        conversations.system_prompt, agents.timezone,
-        to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), ",
+        conversations.system_prompt, zone.name,
+        to_char(now() AT TIME ZONE zone.name, 'YYYY-MM-DD'), ",
     crate::world::read::person_name!(),
     ",
         EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers,
@@ -76,7 +76,9 @@ const SETUP: &str = concat!(
     FROM talk.turns JOIN talk.conversations USING (conversation_id)
         ",
     crate::world::read::join_settings!("turns.agent_id"),
-    "
+    " CROSS JOIN LATERAL (SELECT ",
+    crate::world::read::turn_zone!(),
+    ") AS zone(name)
     WHERE turns.turn_id = $1"
 );
 const OPENING: &str = "SELECT message_id, content, native->'parts', native->'digest' FROM talk.messages WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
