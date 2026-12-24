@@ -923,7 +923,8 @@ async fn a_finished_goal_and_a_world_event_are_episodes_and_world_ones_stay_mark
     // On, its events are episodes of the agent, and the taste they make keeps their origin.
     let tx = client.transaction().await.unwrap();
     for day in ["2026-12-07", "2026-12-08", "2026-12-09"] {
-        world_day(&tx, day, &format!("{kites}.")).await;
+        let view = format!("{kites}. Rowan owes $42000 by 2027-01-15 and moved to Oslo.");
+        world_day(&tx, day, &view).await;
     }
     tx.commit().await.unwrap();
     life.night().await;
@@ -939,6 +940,24 @@ async fn a_finished_goal_and_a_world_event_are_episodes_and_world_ones_stay_mark
     let ties = sc!(&life.store, "alpha", |tx| tastes::work_tie_break_tastes(tx)
         .await);
     ok!(ties.is_empty());
+
+    // Money, a deadline and a fact about a person told in the World reach the self refiner alone, and no real record.
+    ok!(life.shown("42000"));
+    let mut others = life.magpie.requests();
+    others.retain(|r| !system(r).starts_with(EXTRACT) && !system(r).starts_with(CHECK));
+    ok!(!others.is_empty(), "no other refiner asked anything");
+    ok!(!others.iter().any(|r| r.body.to_string().contains("42000")));
+    let leaked: i64 = q1!(
+        life.owner,
+        "SELECT count(*) FROM (
+             SELECT to_jsonb(l)::text FROM memory.lines AS l
+             UNION ALL SELECT to_jsonb(p)::text FROM memory.pages AS p
+             UNION ALL SELECT to_jsonb(g)::text FROM goals.goals AS g
+             UNION ALL SELECT to_jsonb(t)::text FROM goals.todos AS t
+             UNION ALL SELECT to_jsonb(d)::text FROM permissions.decisions AS d
+         ) AS real(record) WHERE record ~ '42000|2027-01-15|Oslo'"
+    );
+    eq!(leaked, 0);
 }
 
 #[tokio::test]
@@ -1345,6 +1364,62 @@ async fn a_message_forgotten_while_the_model_reads_it_leaves_nothing() {
         .body
         .to_string()
         .contains(JAZZ));
+}
+
+/// What was never settled does not outlive its source: a candidate is only a label out of the message it was read from.
+#[tokio::test]
+async fn a_forget_takes_a_candidate_that_no_other_message_supports_with_its_words() {
+    let life = Life::start(
+        "self_refiner_forget_candidate",
+        &["alpha"],
+        vec![
+            likes(JAZZ, "media", "quiet jazz", "own"),
+            likes("You adore marching bands", "media", "marching bands", "own"),
+            about("Not another word about kites", "kites", "stop"),
+        ],
+    )
+    .await;
+    life.switch("alpha", "on");
+    let (adored, first) = life
+        .turn(
+            "alpha",
+            "2026-12-01T20:00:00Z",
+            "You adore marching bands.",
+            JAZZ,
+        )
+        .await;
+    let (stopped, second) = life
+        .turn(
+            "alpha",
+            "2026-12-02T20:00:00Z",
+            "Not another word about kites.",
+            JAZZ,
+        )
+        .await;
+    life.night().await;
+    for label in ["marching bands", "kites", "quiet jazz"] {
+        let taste = life.taste("alpha", label).await.unwrap();
+        eq!(taste.record.status, TasteStatus::Candidate, "{label}");
+    }
+
+    // Two days hold the liking of jazz, so it stays until the second of them is forgotten too.
+    life.forget("alpha", &[&adored, &stopped, &first]).await;
+    let kept = "SELECT label FROM world.tastes";
+    let labels: Vec<String> = rows!(life.owner, kept);
+    eq!(labels, ["quiet jazz"]);
+    let before = life.asked(EXTRACT).len();
+    life.turn("alpha", "2026-12-21T20:00:00Z", "Well?", "Fine.")
+        .await;
+    life.night().await;
+    let later = life.asked(EXTRACT).split_off(before);
+    ok!(!later.is_empty());
+    for request in &later {
+        let body = request.body.to_string();
+        ok!(!body.contains("marching bands") && !body.contains("kites"));
+    }
+    life.forget("alpha", &[&second]).await;
+    let labels: Vec<String> = rows!(life.owner, kept);
+    ok!(labels.is_empty(), "{labels:?}");
 }
 
 #[tokio::test]

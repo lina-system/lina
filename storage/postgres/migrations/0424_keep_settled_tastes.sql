@@ -1,9 +1,11 @@
 -- What was settled stays (lina#96). A forgotten message takes the text copied from it out of an agent's tastes, and
--- nothing else: the taste, its evidence and its state stand. An edited message changes no taste. World events are never
--- withdrawn or corrected, so the functions and triggers that did it go. Every existing row is kept.
+-- a candidate that no other source supports, which is only a label out of that message. Every other taste keeps its
+-- evidence and its state. An edited message changes no taste. World events are never withdrawn or corrected, so the
+-- functions and triggers that did it go. Every existing row is kept.
 -- Restated: world.taste_keep_history() from 0206, and the trigger taste_check_evidence from 0346.
 -- Rollback: DROP TRIGGER tastes_forget_quotes ON talk.messages;
---     DROP FUNCTION talk.tastes_forget_quotes(), world.forget_taste_quotes(text, bigint, text);
+--     DROP FUNCTION talk.tastes_forget_quotes(), world.forget_taste_quotes(text, bigint, text),
+--     talk.message_stands(text, bigint);
 --     DROP TRIGGER taste_check_evidence_change ON world.taste_evidence;
 --     restore world.taste_keep_history() from 0206, the trigger taste_check_evidence from 0346, and what is dropped here
 --     from 0340, 0345 and 0346, functions before triggers.
@@ -51,10 +53,24 @@ CREATE TRIGGER taste_check_evidence_change
            (OLD.agent_id, OLD.taste_id, OLD.journal_uid, OLD.message_uids, OLD.observed_on, OLD.route, OLD.sign, OLD.weight)))
     EXECUTE FUNCTION world.taste_check_evidence();
 
--- Only a note can hold a message's words. A label, and the time and days of a place, are what was settled and stay; the
--- rest are ids. Rows from before 0346 name their messages by uid alone.
+CREATE FUNCTION talk.message_stands(p_agent_id text, p_message_id bigint) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT EXISTS (
+        SELECT
+        FROM talk.messages AS m
+        WHERE m.agent_id = p_agent_id AND m.message_id = p_message_id AND m.forgotten_at IS NULL
+    );
+$$;
+REVOKE ALL ON FUNCTION talk.message_stands(text, bigint) FROM PUBLIC, lina_app;
+
+-- A note holds a message's words, and so does the label of a candidate. The label, and the time and days of a place, stay
+-- where they were settled: in an adopted taste and in a place the person stated. The rest are ids. Rows from before 0346
+-- name their messages by uid alone.
 CREATE FUNCTION world.forget_taste_quotes(p_agent_id text, p_message_id bigint, p_uid text) RETURNS void
-    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_taste_id bigint;
+BEGIN
     UPDATE world.taste_events AS h
     SET note = NULL
     WHERE h.agent_id = p_agent_id
@@ -74,7 +90,31 @@ CREATE FUNCTION world.forget_taste_quotes(p_agent_id text, p_message_id bigint, 
       AND (e.message_id = p_message_id
            OR e.source_ref = 'msg:' || p_uid
            OR (e.is_legacy AND (e.journal_uid = p_uid OR p_uid = ANY (e.message_uids))));
-$$;
+    FOR v_taste_id IN
+        SELECT t.id
+        FROM world.tastes AS t
+        WHERE t.agent_id = p_agent_id
+          AND t.entry_mode = 'episode'
+          AND t.status = 'candidate'
+          AND NOT t.is_person_entry
+          AND EXISTS (
+              SELECT
+              FROM world.taste_evidence AS e
+              WHERE e.agent_id = t.agent_id AND e.taste_id = t.id AND e.message_id = p_message_id
+          )
+          AND NOT EXISTS (
+              SELECT
+              FROM world.taste_evidence AS e
+              WHERE e.agent_id = t.agent_id AND e.taste_id = t.id
+                AND (e.message_id IS NULL OR talk.message_stands(e.agent_id, e.message_id))
+          )
+        ORDER BY t.id
+        FOR UPDATE
+    LOOP
+        DELETE FROM world.taste_evidence WHERE agent_id = p_agent_id AND taste_id = v_taste_id;
+        DELETE FROM world.tastes WHERE agent_id = p_agent_id AND id = v_taste_id;
+    END LOOP;
+END $$;
 REVOKE ALL ON FUNCTION world.forget_taste_quotes(text, bigint, text) FROM PUBLIC, lina_app;
 
 -- A forget also rewrites the tool results that repeat the forgotten message, so a note on one of those goes too.
