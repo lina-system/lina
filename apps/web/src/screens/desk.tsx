@@ -71,7 +71,7 @@ function Upload({ repo }: { repo: string }) {
   const send = async (file: File) => {
     setBusy(true); setError("");
     // macOS hands over a Korean name in separate letters, which would pass for another name.
-    const result = await api.save({ repo, path: file.name.normalize("NFC") }, file, { kind: "create" });
+    const result = await store.write(() => api.save({ repo, path: file.name.normalize("NFC") }, file, { kind: "create" }), { refresh: false });
     if (!result.ok) setError(result.status === 412 || result.status === 409 ? DESK_WORD.exists : result.status === 401 || result.status === 403 ? FILE_VERSION_WORD.denied : W.saveFailed);
     if (result.ok || result.status === 0) await store.invalidate([["desk"]]);
     setBusy(false);

@@ -81,6 +81,19 @@ test("a file chosen as a Desk file's next version holds the press, and so does i
   expect(await pressOffer(view)).toBe("저장하지 않은 글 있음");
 });
 
+test("a file still being added to the Desk holds the press", async () => {
+  vi.stubGlobal("fetch", async () => page("next"));
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), deskVersions: true }), view = await openFakeApp("#/desk", source);
+  await vi.waitFor(() => view.getByTestId("update-offer"));
+  let refuse = () => {};
+  const save = vi.spyOn(source.deskVersions!, "save").mockReturnValue(new Promise((resolve) => { refuse = () => resolve({ ok: false, status: 503, detail: null }); }));
+  fireEvent.change(await vi.waitFor(() => view.getByLabelText("파일 올리기")), { target: { files: [new File(["take"], "take.bin")] } });
+  expect(save).toHaveBeenCalledOnce();
+  expect(await pressOffer(view)).toBe("보내거나 읽는 중 · 잠시 뒤 다시 시도");
+  await act(async () => { refuse(); await settle(); });
+  expect(view.getByRole("alert").textContent).toBe("저장하지 못함 · 다시 시도");
+});
+
 test("a version still being restored holds the press", async () => {
   vi.stubGlobal("fetch", async () => page("next"));
   const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), deskVersions: true });

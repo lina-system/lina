@@ -144,18 +144,33 @@ test("Desk only accents filters with applied values", async ({ page }) => {
   }));
 });
 
-test("recent file scrollers show whole cards before scrolling", async ({ page }) => {
-  for (const [width, route] of [[390, "desk"], [768, "desk"], [1024, "desk"], [1440, "desk"]] as const) {
-    await page.setViewportSize({ width, height: 900 });
-    await gotoSynthetic(page, `#/${route}`);
-    const items = page.locator(".desk-cards").first();
-    await expect(items).toBeVisible();
-    const right = await items.evaluate(el => {
-      const end = el.getBoundingClientRect().right;
-      return [...el.children].map(child => child.getBoundingClientRect()).filter(box => box.x < end).map(box => end - box.right);
-    });
-    expect.soft(Math.min(...right), String(width)).toBeCloseTo(0, 0);
+for (const width of [390, 768, 1024, 1440]) test(`recent file scrollers at ${width} show whole cards before scrolling`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await gotoSynthetic(page, "#/desk");
+  const items = page.locator(".desk-cards").first();
+  await expect(items).toBeVisible();
+  const right = await items.evaluate(el => {
+    const end = el.getBoundingClientRect().right;
+    return [...el.children].map(child => child.getBoundingClientRect()).filter(box => box.x < end).map(box => end - box.right);
+  });
+  expect(Math.min(...right)).toBeCloseTo(0, 0);
+});
+
+test("the notice for a core of another release stands under the Desk's title, beside an open file too", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 844 });
+  const notice = page.getByTestId("version-notice"), box = async (selector: string) => (await page.locator(selector).first().boundingBox())!;
+  for (const [hash, content] of [["#/desk", ".desk-cards"], ["#/desk/inbox/quote.pdf", ".desk-files"]] as const) {
+    await gotoSynthetic(page, hash, "&core=0.0.1-alpha.1.1");
+    await expect(notice).toBeVisible();
+    const title = await box(".toolbar"), shown = (await notice.boundingBox())!, list = await box(".list-pane");
+    expect.soft([shown.x, shown.width], hash).toEqual([title.x, title.width]);
+    expect.soft(shown.y, hash).toBeCloseTo(title.y + title.height, 0);
+    expect.soft(list.y, hash).toBeCloseTo(shown.y + shown.height, 0);
+    expect.soft((await box(".notice-banner")).x, hash).toBe((await box(content)).x);
   }
+  const file = await box(".detail-pane"), title = await box(".toolbar");
+  expect.soft(file.y).toBeCloseTo(title.y, 0);
+  expect.soft(file.height).toBeGreaterThan(800);
 });
 
 for (const width of [1024, 1440]) test(`an open file at ${width} leaves the Desk a column and fills the rest, its actions on one line and Close last`, async ({ page }) => {
