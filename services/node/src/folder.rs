@@ -1472,9 +1472,9 @@ exec "$REAL_GIT" "$@"
 "#;
 
     /// Takes a code task whose work folder, or with `whole` its task folder, is swapped right before the git call `at`
-    /// through its next set-up, or, for `push`, through a push. With `whole` the branch also went apart from the one of
+    /// through its next set-up, or, for `push`, through a push. With `apart` the branch also went apart from the one of
     /// origin, so the update fails. Gives the folder of the test.
-    async fn swapped_at(at: &str, whole: bool, test: &str) -> Option<TempDir> {
+    async fn swapped_at(at: &str, whole: bool, apart: bool, test: &str) -> Option<TempDir> {
         const TASK: Uuid = Uuid::from_u128(1);
         // The node finds git on its own PATH, so its part runs in a child that has the other `git` there.
         if let Some(dir) = std::env::var_os("LINA_TEST_SWAP").map(PathBuf::from) {
@@ -1494,7 +1494,7 @@ exec "$REAL_GIT" "$@"
                 git_at(&origin, &["add", "new.md"]);
                 git_at(&origin, &["commit", "-qm", "two"]);
                 git_at(&origin, &["checkout", "-q", "main"]);
-                if whole {
+                if apart {
                     git_at(&folder.work, &["commit", "-q", "--allow-empty", "-m", "apart"]);
                 }
                 let next = folder.checkout(&given).await.map(|made| made.0);
@@ -1540,7 +1540,7 @@ exec "$REAL_GIT" "$@"
     #[tokio::test]
     async fn an_update_whose_work_folder_nobody_swaps_reaches_the_work_folder() {
         let test = "an_update_whose_work_folder_nobody_swaps_reaches_the_work_folder";
-        let Some(temp) = swapped_at("never", false, test).await else { return };
+        let Some(temp) = swapped_at("never", false, false, test).await else { return };
         let work = temp.path().join("node/tasks").join(Uuid::from_u128(1).to_string()).join("work");
         assert_eq!(fs::read_to_string(work.join("new.md")).unwrap(), "from the branch\n");
         assert_eq!(found(&temp.path().join("other")), ["keep.md", "work"]);
@@ -1549,7 +1549,7 @@ exec "$REAL_GIT" "$@"
     #[tokio::test]
     async fn an_update_writes_no_file_of_the_branch_where_a_swapped_work_folder_leads() {
         let test = "an_update_writes_no_file_of_the_branch_where_a_swapped_work_folder_leads";
-        let Some(temp) = swapped_at("fetch", false, test).await else { return };
+        let Some(temp) = swapped_at("fetch", false, false, test).await else { return };
         let other = temp.path().join("other");
         assert!(!other.join("new.md").exists(), "git wrote a file of the branch there: {:?}", found(&other));
     }
@@ -1557,7 +1557,7 @@ exec "$REAL_GIT" "$@"
     #[tokio::test]
     async fn an_update_lands_no_refs_and_objects_where_a_swapped_work_folder_leads() {
         let test = "an_update_lands_no_refs_and_objects_where_a_swapped_work_folder_leads";
-        let Some(temp) = swapped_at("fetch", false, test).await else { return };
+        let Some(temp) = swapped_at("fetch", false, false, test).await else { return };
         let other = temp.path().join("other");
         assert!(!other.join(".git").exists(), "the node made a git folder there: {:?}", found(&other));
     }
@@ -1565,15 +1565,29 @@ exec "$REAL_GIT" "$@"
     #[tokio::test]
     async fn an_update_that_fails_removes_no_work_folder_where_a_swapped_task_folder_leads() {
         let test = "an_update_that_fails_removes_no_work_folder_where_a_swapped_task_folder_leads";
-        let Some(temp) = swapped_at("fetch", true, test).await else { return };
+        let Some(temp) = swapped_at("fetch", true, true, test).await else { return };
         let work = temp.path().join("other/work");
         assert!(work.join("keep.md").exists(), "the node removed the work folder there: {:?}", found(&work));
     }
 
     #[tokio::test]
+    async fn the_log_claims_to_keep_no_work_folder_that_something_else_moved() {
+        let test = "the_log_claims_to_keep_no_work_folder_that_something_else_moved";
+        let Some(temp) = swapped_at("fetch", false, true, test).await else { return };
+        let task = temp.path().join("node/tasks").join(Uuid::from_u128(1).to_string());
+        let moved = fs::read_dir(task.join("kept-work")).unwrap().next().unwrap().unwrap().path();
+        assert!(moved.is_symlink(), "set-up: the link was not moved");
+        assert!(task.join("aside/README.md").exists(), "set-up: the old folder is not where it was moved");
+        assert_eq!(found(&temp.path().join("other")), ["keep.md", "work"]);
+        let log = fs::read_to_string(task.join(LOG)).unwrap();
+        assert!(log.contains(moved.file_name().unwrap().to_str().unwrap()), "the log does not name what was moved");
+        assert!(!log.contains("the old work folder is kept-work/"), "the log says that the unsaved files are kept");
+    }
+
+    #[tokio::test]
     async fn a_push_lands_no_ref_where_a_swapped_work_folder_leads() {
         let test = "a_push_lands_no_ref_where_a_swapped_work_folder_leads";
-        let Some(temp) = swapped_at("push", false, test).await else { return };
+        let Some(temp) = swapped_at("push", false, false, test).await else { return };
         let other = temp.path().join("other");
         assert!(!other.join(".git").exists(), "the node noted its push there: {:?}", found(&other));
     }
@@ -1581,11 +1595,16 @@ exec "$REAL_GIT" "$@"
     /// A checkout whose branch has moved on at origin since: `README.md` is changed there and `x.txt` is new. The
     /// repository names the filter `f` for text files.
     async fn behind(dir: &Path) -> (Folder, Given, PathBuf) {
+        behind_with(dir, "f").await
+    }
+
+    async fn behind_with(dir: &Path, filter: &str) -> (Folder, Given, PathBuf) {
         let (origin, task) = (dir.join("origin"), Uuid::new_v4());
         git_init(&origin);
         git_at(&origin, &["checkout", "-q", "-b", "main"]);
         write(&origin.join("README.md"), "one\n");
-        write(&origin.join(".gitattributes"), "*.txt filter=f\n");
+        write(&origin.join("1.txt"), "1\n");
+        write(&origin.join(".gitattributes"), format!("*.txt filter={filter}\n"));
         git_at(&origin, &["add", "."]);
         git_at(&origin, &["commit", "-qm", "one"]);
         let given: Given = serde_json::from_value(serde_json::json!({
@@ -1606,10 +1625,14 @@ exec "$REAL_GIT" "$@"
         git_at(origin, &["commit", "-qm", "next"]);
     }
 
+    /// The work folders that were set aside.
+    fn copies(folder: &Folder) -> Vec<PathBuf> {
+        fs::read_dir(folder.root.join("kept-work")).into_iter().flatten().map(|copy| copy.unwrap().path()).collect()
+    }
+
     /// The `README.md` of each work folder that was set aside.
     fn set_aside(folder: &Folder) -> BTreeSet<String> {
-        let copies = fs::read_dir(folder.root.join("kept-work")).into_iter().flatten();
-        copies.map(|copy| fs::read_to_string(copy.unwrap().path().join("README.md")).unwrap()).collect()
+        copies(folder).iter().map(|copy| fs::read_to_string(copy.join("README.md")).unwrap()).collect()
     }
 
     fn texts(all: &[&str]) -> BTreeSet<String> {
@@ -1626,14 +1649,95 @@ exec "$REAL_GIT" "$@"
         assert_eq!(set_aside(&folder), texts(&["unsaved\n"]), "the uncommitted file is gone");
         assert_eq!(fs::read_to_string(folder.work.join("README.md")).unwrap(), "two\n");
         assert!(!folder.work.join("RESULT.md").exists(), "the run starts with a result of the old folder");
-        let copy = fs::read_dir(folder.root.join("kept-work")).unwrap().next().unwrap().unwrap().file_name();
+        let copy = copies(&folder)[0].strip_prefix(&folder.root).unwrap().display().to_string();
         let log = fs::read_to_string(folder.root.join(LOG)).unwrap();
-        assert!(log.contains(copy.to_str().unwrap()), "the log does not say where the old files are");
+        assert!(log.contains(&format!("the old work folder is {copy}")), "the log does not say where the old files are");
 
         write(&folder.work.join("README.md"), "unsaved again\n");
         moves_on(&origin, "three\n");
         assert!(!folder.checkout(&given).await.unwrap().0, "set-up: git did not refuse the update");
         assert_eq!(set_aside(&folder), texts(&["unsaved\n", "unsaved again\n"]), "a second refusal cost a copy");
+    }
+
+    #[tokio::test]
+    async fn an_ignored_file_survives_an_update_that_brings_a_file_of_its_name() {
+        let temp = TempDir::new("ignored");
+        let (folder, given, origin) = behind(temp.path()).await;
+        write(&folder.work.join(".gitignore"), "/plan.md\n");
+        write(&folder.work.join("plan.md"), "unsaved\n");
+        write(&origin.join("plan.md"), "origin's\n");
+        moves_on(&origin, "three\n");
+        assert!(!folder.checkout(&given).await.unwrap().0, "the update wrote over an ignored file");
+        assert_eq!(fs::read_to_string(copies(&folder)[0].join("plan.md")).unwrap(), "unsaved\n");
+        assert_eq!(fs::read_to_string(folder.work.join("plan.md")).unwrap(), "origin's\n");
+    }
+
+    /// Takes a folder that is on no branch of the task's through the next set-up. An uncommitted file and a commit that
+    /// was never pushed are kept.
+    async fn survives(folder: &Folder, given: &Given, commit: &str) {
+        write(&folder.work.join("notes.md"), "unsaved\n");
+        assert!(!folder.checkout(given).await.unwrap().0, "set-up: the run goes on in the old folder");
+        let kept = copies(folder);
+        assert_eq!(kept.len(), 1, "the unsaved work is gone");
+        assert_eq!(fs::read_to_string(kept[0].join("notes.md")).unwrap(), "unsaved\n");
+        assert_eq!(git_at(&kept[0], &["show", &format!("{commit}:README.md")]), "mine");
+    }
+
+    fn commits(work: &Path, text: &str) -> String {
+        write(&work.join("README.md"), text);
+        git_at(work, &["commit", "-qam", "mine"]);
+        git_at(work, &["rev-parse", "HEAD"])
+    }
+
+    #[tokio::test]
+    async fn unsaved_work_of_a_run_stopped_during_a_rebase_survives_the_next_set_up() {
+        let temp = TempDir::new("rebase");
+        let (folder, given, _) = behind(temp.path()).await;
+        let (work, branch) = (&folder.work, format!("lina/{}", given.task));
+        git_at(work, &["checkout", "-q", "-b", "base"]);
+        commits(work, "theirs\n");
+        git_at(work, &["checkout", "-q", &branch]);
+        let commit = commits(work, "mine\n");
+        // The rebase stops at the two changes of one file.
+        let mut rebase = std::process::Command::new("git");
+        rebase.args(["-c", "user.name=a", "-c", "user.email=a@example.invalid", "rebase", "base"]);
+        assert!(!rebase.current_dir(work).output().unwrap().status.success(), "set-up: the rebase did not stop");
+        assert!(work.join(".git/rebase-merge").is_dir(), "set-up: no rebase is open");
+        survives(&folder, &given, &commit).await;
+    }
+
+    #[tokio::test]
+    async fn unsaved_work_on_a_branch_of_the_runs_own_survives_the_next_set_up() {
+        let temp = TempDir::new("own-branch");
+        let (folder, given, _) = behind(temp.path()).await;
+        git_at(&folder.work, &["checkout", "-q", "-b", "own"]);
+        let commit = commits(&folder.work, "mine\n");
+        survives(&folder, &given, &commit).await;
+    }
+
+    #[tokio::test]
+    async fn a_later_branch_of_the_task_that_a_run_made_is_kept_too() {
+        let temp = TempDir::new("later-branch");
+        let (folder, given, _) = behind(temp.path()).await;
+        git_at(&folder.work, &["checkout", "-q", "-b", &format!("lina/{}-2", given.task)]);
+        let commit = commits(&folder.work, "mine\n");
+        survives(&folder, &given, &commit).await;
+    }
+
+    #[tokio::test]
+    async fn a_hand_back_and_a_take_over_start_anew_and_keep_nothing() {
+        for taken_over in [false, true] {
+            let temp = TempDir::new("person");
+            let (folder, mut given, origin) = behind(temp.path()).await;
+            if taken_over {
+                given.branch = Some(format!("lina/{}-2", given.task));
+            } else {
+                given.branch_at = Some(git_at(&origin, &["rev-parse", "HEAD"]));
+            }
+            write(&folder.work.join("notes.md"), "unsaved\n");
+            assert!(!folder.checkout(&given).await.unwrap().0);
+            assert!(!folder.work.join("notes.md").exists() && copies(&folder).is_empty(), "taken over: {taken_over}");
+        }
     }
 
     #[tokio::test]
@@ -1667,10 +1771,7 @@ exec "$REAL_GIT" "$@"
         use lina_core::wire::landlock;
         let temp = TempDir::new("no-limit");
         let (folder, given, _) = behind(temp.path()).await;
-        if !landlock::available() {
-            eprintln!("skipped: this machine has no Landlock");
-            return;
-        }
+        if !limits_writes("an_update_whose_write_limit_cannot_be_set_fails_and_changes_nothing") { return }
         // The kernel takes a fixed number of limits on top of each other. This thread, and what it starts, uses them up.
         let everywhere = landlock::ruleset(&[Path::new("/")]).unwrap().unwrap();
         assert!((0..100).any(|_| everywhere.restrict().is_err()), "set-up: the kernel takes any number of limits");
@@ -1709,28 +1810,70 @@ exec "$REAL_GIT" "$@"
         assert_eq!(set_aside(&folder), texts(&["unsaved\n"]), "the unsaved file is not kept as it was");
     }
 
+    /// Whether the kernel can limit writes. Without that the test says that it is skipped, on the real standard error: the
+    /// harness hides what a passing test prints.
+    #[cfg(target_os = "linux")]
+    fn limits_writes(test: &str) -> bool {
+        let can = lina_core::wire::landlock::available();
+        if !can {
+            let line = format!("skipped: {test}: this machine has no Landlock, so an update has no write limit\n");
+            io::stderr().write_all(line.as_bytes()).unwrap();
+        }
+        can
+    }
+
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn an_update_fails_when_a_filter_of_the_person_cannot_write_its_files() {
         let test = "an_update_fails_when_a_filter_of_the_person_cannot_write_its_files";
         let settings = "[filter \"f\"]\n\tsmudge = tee 'DIR/cache'\n\tclean = cat\n";
+        if !limits_writes(test) { return }
         let Some(dir) = with_git_settings(test, settings) else { return };
-        a_filter_that_cannot_write_fails_the_update(&dir).await;
+        a_filter_that_fails_stops_the_update(&dir, "f").await;
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn an_update_fails_when_a_required_filter_of_the_person_cannot_write_its_files() {
         let test = "an_update_fails_when_a_required_filter_of_the_person_cannot_write_its_files";
         let settings = "[filter \"f\"]\n\tsmudge = tee 'DIR/cache'\n\tclean = cat\n\trequired = true\n";
+        if !limits_writes(test) { return }
         let Some(dir) = with_git_settings(test, settings) else { return };
-        a_filter_that_cannot_write_fails_the_update(&dir).await;
+        a_filter_that_fails_stops_the_update(&dir, "f").await;
     }
 
-    async fn a_filter_that_cannot_write_fails_the_update(dir: &Path) {
-        let (folder, given, _) = behind(dir).await;
+    #[tokio::test]
+    async fn an_update_leaves_no_file_unfiltered_when_a_filter_of_the_person_fails() {
+        let test = "an_update_leaves_no_file_unfiltered_when_a_filter_of_the_person_fails";
+        let settings = "[filter \"f\"]\n\tsmudge = false\n\tclean = cat\n";
+        let Some(dir) = with_git_settings(test, settings) else { return };
+        a_filter_that_fails_stops_the_update(&dir, "f").await;
+    }
+
+    #[tokio::test]
+    async fn a_filter_whose_name_holds_an_equals_sign_is_heeded_too() {
+        let test = "a_filter_whose_name_holds_an_equals_sign_is_heeded_too";
+        let settings = "[filter \"a=b\"]\n\tsmudge = false\n\tclean = cat\n";
+        let Some(dir) = with_git_settings(test, settings) else { return };
+        a_filter_that_fails_stops_the_update(&dir, "a=b").await;
+    }
+
+    async fn a_filter_that_fails_stops_the_update(dir: &Path, filter: &str) {
+        let (folder, given, _) = behind_with(dir, filter).await;
         write(&folder.work.join("notes.md"), "unsaved\n");
         assert!(!folder.checkout(&given).await.unwrap().0, "the update went on past the filter");
-        let copy = fs::read_dir(folder.root.join("kept-work")).unwrap().next().unwrap().unwrap().path();
-        assert_eq!(fs::read_to_string(copy.join("notes.md")).unwrap(), "unsaved\n");
+        assert_eq!(fs::read_to_string(copies(&folder)[0].join("notes.md")).unwrap(), "unsaved\n");
+    }
+
+    #[tokio::test]
+    async fn a_filter_that_only_writes_files_does_not_stop_an_update_beside_an_unsaved_file() {
+        let test = "a_filter_that_only_writes_files_does_not_stop_an_update_beside_an_unsaved_file";
+        let Some(dir) = with_git_settings(test, "[filter \"f\"]\n\tsmudge = tr a-z A-Z\n") else { return };
+        let (folder, given, _) = behind(&dir).await;
+        write(&folder.work.join("1.txt"), "2\n");
+        assert!(folder.checkout(&given).await.unwrap().0, "the update was refused");
+        let read = |name| fs::read_to_string(folder.work.join(name)).unwrap();
+        assert_eq!((read("1.txt"), read("x.txt")), ("2\n".to_owned(), "WORDS\n".to_owned()));
     }
 
     #[tokio::test]
