@@ -268,7 +268,8 @@ no room left out since, and the store in place still has every access that the o
 messengers, mail and calendars that the server reads, accept modes, spending allowances and spending limits count too: one
 that you took away, switched off or lowered since stops the way back, and so does a reader whose account or vault item you
 changed. One that you added or raised does not.
-It also compares them when the old store is from before the old release's own migrations.
+It also compares them when the old store is from before the old release's own migrations. In either case it closes the
+connections to tool servers that you had approved and that were not saved yet at the backup: ask for them again.
 
 If it cannot make sure, it says why, the old store stays closed, and the store and programs in place stay as they were. A
 server that was running is started again. That happens when:

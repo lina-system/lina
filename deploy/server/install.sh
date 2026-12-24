@@ -62,7 +62,7 @@ done
 # killed one knows that it was not the person who stopped it. Holds the version of the release that was running.
 was_running=$root/backups/.was-running
 
-work='' stage='' stopped=0 setting_up=0
+work='' stage='' stopped=0 halted=0 setting_up=0
 cleanup() {
     local status=$?
     # An upgrade that ends before the new release is in place gives the old one back as it was: running.
@@ -77,6 +77,13 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
+
+# Also a server that is starting, or that systemd starts again and again.
+running() {
+    local state
+    state=$(systemctl --user is-active lina-server || true)
+    [[ $state != inactive && $state != failed ]]
+}
 
 # --- stops that hold before any work -------------------------------------------------------------------------
 
@@ -405,6 +412,12 @@ withdrawn() {
         NR == FNR { now[name] = amount; next }
         amount + 0 > now[name] + 0' <(echo "$now_limits") <(echo "$was_limits")
 }
+# Closes the connections that were approved but not saved yet at the backup, as storage reapply does. An older store has none.
+close_unsaved() {
+    local installs
+    installs=$(sql lina "SELECT to_regclass('permissions.mcp_installs')") || return 1
+    [[ -z $installs ]] || sql lina "UPDATE permissions.mcp_installs SET pending = false WHERE pending"
+}
 # Brings the list beside a backup up to the store in place. Before its migrations that store fits the older release only.
 bring_up_to_date() {
     "$root/lina-core" storage withdrawals "$1" >/dev/null 2>&1 || "$folder/release/lina-core" storage withdrawals "$1"
@@ -524,6 +537,7 @@ if [[ $phase != ready ]]; then
     if [[ -z $why && $phase == compare ]]; then
         since=$(withdrawn) || why="the store of the backup and the store in place could not be compared"
         [[ -z $since ]] || why="something was forgotten, left out, revoked, switched off, lowered or used up since the backup, or the store in place never had it, and lina-server $installed cannot repeat that (found: $(cut -d'|' -f1 <<<"$since" | sort -u | paste -sd, | sed 's/,/, /g'))"
+        close_unsaved || why="connections approved before the backup could not be closed"
     fi
     if [[ -z $why ]] && ! owed_by_brain; then
         why="what the Brain still has to remove could not be kept"
@@ -596,8 +610,7 @@ upgrade() {
         store_healthy || die "the store of lina-server $installed is not running, so it cannot be backed up: nothing was changed"
         container=$(docker inspect -f '{{.Name}}' "$(compose ps -q db)")
     fi
-    state=$(systemctl --user is-active lina-server || true)
-    if [[ $state != inactive && $state != failed ]]; then
+    if running; then
         mkdir -p "$root/backups"
         echo "$installed" >"$was_running"
         stopped=1
@@ -796,6 +809,11 @@ step_store() {
 
 step_tables() {
     local out
+    # After an upgrade that was cut short, a restart of the machine starts the new release on a store without its migrations.
+    if [[ $step == set-up ]] && running; then
+        systemctl --user stop lina-server
+        halted=1
+    fi
     out=$(core migrate) || die "lina-core migrate failed"
     if [[ -n $out ]]; then
         acted tables "applied $(grep -c '^Applied store migration' <<<"$out" || true) migrations"
@@ -857,7 +875,7 @@ wait_listening() {
 }
 
 step_service() {
-    local unit=$unit_dir/lina-server.service fresh=0 start="started it" did=() list
+    local unit=$unit_dir/lina-server.service fresh=0 did=() list
     if ! cmp -s "$root/lina-server.service" "$unit"; then
         mkdir -p "$unit_dir"
         install -m 644 "$root/lina-server.service" "$unit"
@@ -867,9 +885,11 @@ step_service() {
     # A run that was cut short can have installed the unit without systemd reading it. A running server stops before that,
     # so that wherever this one is cut short, the next run starts the server with the new unit.
     if ((fresh)) || [[ $(systemctl --user show -p NeedDaemonReload --value lina-server) == yes ]]; then
-        if systemctl --user is-active --quiet lina-server; then
+        if running; then
+            mkdir -p "$root/backups"
+            core --version | awk '{print $2}' >"$was_running"
             systemctl --user stop lina-server
-            start="restarted it"
+            halted=1
         fi
         systemctl --user daemon-reload
     fi
@@ -881,7 +901,7 @@ step_service() {
     fi
     if ! systemctl --user is-active --quiet lina-server; then
         systemctl --user start lina-server
-        did+=("$start")
+        ((halted)) && did+=("restarted it") || did+=("started it")
     fi
     rm -f "$was_running"
     if [[ ! -e /var/lib/systemd/linger/$user ]]; then
