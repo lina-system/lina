@@ -101,7 +101,12 @@ async function openLayout(page: Page, panel: boolean): Promise<void> {
   if (panel) await expect(page.getByTestId("side-head")).toBeVisible();
   await settledAnimations(page);
   const scroller = page.locator((page.viewportSize()?.width ?? 0) < 900 ? ".phone-main" : ".agent-talk-turns");
-  await expect.poll(() => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThanOrEqual(1);
+  // The approval card makes the controls taller before the browser reports that size and the app makes room for it. Until
+  // then the thread can stand at its end with its last lines under the card, so the end counts only with that room made.
+  await expect.poll(() => scroller.evaluate((el) => {
+    const controls = document.querySelector<HTMLElement>(".talk-controls"), room = document.documentElement.style.getPropertyValue("--chat-controls-height");
+    return controls && room === `${controls.offsetHeight}px` ? Math.round(el.scrollHeight - el.scrollTop - el.clientHeight) : Infinity;
+  })).toBeLessThanOrEqual(1);
 }
 
 type JumpWindow = typeof window & { jumpTrace: ReturnType<typeof traceJump> };
