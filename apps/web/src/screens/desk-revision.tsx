@@ -32,7 +32,7 @@ export function useHistory(saved: Saved | null): readonly [History, () => void, 
       const listed = versions.findIndex((v) => v.commit === commit);
       if (listed >= 0) return place({ at: listed, older: listed > 0 });
       // A run's one commit covers all its files, so the history of a file it left unchanged lacks it: it holds the version with the same content.
-      setRead((was) => ({ saved, versions, place: was?.saved === saved ? was.place : NO_PLACE }));
+      setRead((was) => ({ saved, versions, place: was?.saved !== saved ? NO_PLACE : typeof was.versions === "string" ? { ...NO_PLACE, failure: was.versions } : was.place }));
       for (const [at, version] of versions.entries()) {
         const compared = await api.diff({ repo, path }, commit, version.commit);
         if (!live) return;
@@ -55,8 +55,9 @@ export function RevisionPanel({ saved, versions, place: { at, failure }, readAga
 }) {
   const { store } = useApp(), api = store.source.deskVersions, [comparing, setComparing] = useState(false);
   // The same elements stand around the preview alone and beside the newest version: a new parent would restart it.
+  // Slides are drawn at the width they find, so they alone start anew.
   const sides = (names?: readonly [string, string]) => <div class={names && "version-pair"} data-testid={names && "version-pair"}>
-    <div role={names && "figure"} aria-label={names?.[0]}>{names && <p class="version-side">{names[0]}</p>}{preview}</div>
+    <div key={names && saved && previewOf(saved.path) === "slides" ? "beside" : "alone"} role={names && "figure"} aria-label={names?.[0]}>{names && <p class="version-side">{names[0]}</p>}{preview}</div>
     {names && <div role="figure" aria-label={names[1]}><p class="version-side">{names[1]}</p>{newest}</div>}
   </div>;
   if (!saved) return frame ? <>{frame.bar(null)}{frame.body(<>{null}{sides()}</>)}</> : <>{null}{sides()}</>;

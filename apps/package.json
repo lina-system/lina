@@ -28,6 +28,7 @@
   "dependencies": {
     "@evenrealities/even_hub_sdk": "0.0.16",
     "docx-preview": "0.4.1",
+    "echarts": "6.1.0",
     "mermaid": "13.0.0",
     "pdfjs-dist": "6.5.438",
     "pptx-preview": "1.0.7",

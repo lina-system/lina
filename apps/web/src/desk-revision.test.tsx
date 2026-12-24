@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { getInstanceByDom } from "echarts";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Store } from "../../client/src/data/store";
 import type { DeskTree } from "../../client/src/api/client";
@@ -283,4 +285,56 @@ test("a retry keeps its line and the focus until every compare has answered", as
   await waitFor(() => expect(asked).toHaveLength(4));
   expect(retry.isConnected).toBe(true);
   expect(document.activeElement).toBe(retry);
+});
+
+test("a slide deck is drawn again for its narrower place beside the current version, and for the full one after", async () => {
+  const file = await earlier("notes/mix/deck.pptx"), deck = () => document.querySelector("[data-testid=screen-file] .desk-slides")!;
+  const compare = await file.findByRole("button", button("현재 버전과 비교"));
+  await waitFor(() => expect(deck()).not.toBeNull());
+  const alone = deck();
+  fireEvent.click(compare);
+  await file.findByTestId("version-pair");
+  const beside = deck();
+  expect([alone.isConnected, beside.isConnected]).toEqual([false, true]);
+  fireEvent.click(file.getByRole("button", button("비교 닫기")));
+  expect([beside.isConnected, deck().isConnected]).toEqual([false, true]);
+});
+
+test("a retry of the history keeps its line and the focus while an unlisted commit is compared", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), api = source.deskVersions!;
+  vi.spyOn(api, "history").mockResolvedValueOnce({ kind: "failed", offline: false, at: 1 });
+  const diff = vi.spyOn(api, "diff").mockImplementation(() => new Promise(() => {}));
+  vi.spyOn(source, "deskFile").mockResolvedValue({ ok: true, kind: "bytes", size: 4, blob: new Blob(["take"], { type: "text/plain" }) });
+  const file = within(await (await openApp(address("elsewhere"), { source })).findByTestId("screen-file"));
+  const retry = await file.findByRole("button", button("다시 시도"));
+  retry.focus();
+  fireEvent.click(retry);
+  await waitFor(() => expect(diff).toHaveBeenCalled());
+  await file.findByRole("button", { name: /^v3/ });
+  expect(document.activeElement).toBe(retry);
+});
+
+test("the charts of an opened slide deck stay while the current version is drawn beside it, and close with their deck", async () => {
+  const deck = { repo: "studio", path: "notes/mix/deck.pptx" }, source = new SyntheticSource({ deskVersions: true });
+  Object.assign(source, { deskVersions: new SyntheticVersions({ "studio/notes/mix/deck.pptx": ["old", "new"] }, () => 1_766_000_000) });
+  const [, first] = await commits(source, deck), bytes = readFileSync(import.meta.dirname + "/fixtures/chart-deck.pptx");
+  const body = { ok: true, kind: "bytes", size: bytes.length, blob: new Blob([new Uint8Array(bytes)]) } as const;
+  let current = () => {};
+  vi.spyOn(source, "deskFile").mockImplementation((_repo, _path, commit) => commit ? Promise.resolve(body) : new Promise((done) => { current = () => done(body); }));
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(480);
+  try {
+    const file = within(await (await openApp(href({ name: "file", ...deck, commit: first }), { source, wide: true })).findByTestId("screen-file"));
+    const drawn = () => [...document.querySelectorAll(".desk-slides")].map((one) => one.querySelector(".chart-node path[fill='rgb(170,51,34)']") !== null);
+    await waitFor(() => expect(drawn()).toEqual([true]));
+    fireEvent.click(await file.findByRole("button", button("현재 버전과 비교")));
+    const pair = await file.findByTestId("version-pair");
+    await waitFor(() => expect(drawn()).toEqual([true]));
+    const beside = pair.querySelector<HTMLElement>(".chart-node")!;
+    await act(async () => current());
+    await waitFor(() => expect(drawn()[1]).toBe(true));
+    expect(drawn()).toEqual([true, true]);
+    fireEvent.click(file.getByRole("button", button("비교 닫기")));
+    await waitFor(() => expect(drawn()).toEqual([true]));
+    expect(getInstanceByDom(beside)).toBeUndefined();
+  } finally { width.mockRestore(); }
 });
