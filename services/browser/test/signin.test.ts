@@ -8,7 +8,8 @@ import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { type Browser, chromium } from "playwright-core";
+import { type Gate, startGate } from "../../../tests/browser/src/gate.ts";
+import { type GatedBrowser, launch } from "../src/egress.ts";
 import { Run } from "../src/run.ts";
 import { totp } from "../src/totp.ts";
 
@@ -74,7 +75,8 @@ const PAGES: Record<string, string> = {
 };
 
 describe("sign_in and profile", () => {
-  let browser: Browser;
+  let browser: GatedBrowser;
+  let gate: Gate;
   let server: http.Server;
   let base: string;
   let runDir: string;
@@ -86,7 +88,6 @@ describe("sign_in and profile", () => {
   let personGoesTo: string | null = null;
 
   before(async () => {
-    browser = await chromium.launch({ chromiumSandbox: true });
     server = http.createServer(async (req, res) => {
       asked.push(req.url!);
       const item = /^\/vault\/(.+)$/.exec(req.url!)?.[1];
@@ -128,10 +129,13 @@ describe("sign_in and profile", () => {
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    gate = await startGate([base]);
+    browser = await launch(gate.url);
     runDir = await fs.mkdtemp(path.join(os.tmpdir(), "host-signin-"));
   });
   after(async () => {
     await browser.close();
+    await gate.stop();
     server.close();
     await fs.rm(runDir, { recursive: true, force: true });
   });
@@ -160,6 +164,15 @@ describe("sign_in and profile", () => {
     // A new page that shows no secret is readable again.
     await run.call({ action: "goto", url: `${base}/other` });
     assert.match((await run.call({ action: "snapshot" })).text, /heading "Other"/);
+    await run.release();
+  });
+
+  it("says that the gate refused a navigation after a sign-in, without the address, which may hold a vault value", async () => {
+    const run = await Run.create("refused", start(), browser);
+    await run.call({ action: "open", url: base });
+    await run.call({ action: "sign_in", item: "shop" });
+    await run.call({ action: "goto", url: `${base}/other` });
+    await assert.rejects(run.call({ action: "goto", url: "http://127.0.0.1:1/private" }), /\nthe gate refused GET: pages reach public addresses only$/);
     await run.release();
   });
 

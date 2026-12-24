@@ -80,8 +80,9 @@ request's, never a live server):
    synthetic data (conversations, goals, a joined node), back up, upgrade to the candidate with the steps of
    [docs/operations/install.md](../../../docs/operations/install.md#upgrade) and compare `data report --before`. Then take the way back
    (restore the backup under the old release, which must answer again) and run the upgrade a second time.
-3. Run 1 and 2, and each milestone's exit check that the release notes name as `Done: <evidence>`, on the same
-   final candidate commit: if anything merges after a run, run it again on the new commit.
+3. Run 1 and 2, and the exit check of each milestone `.github/release-milestones.json` declares for the version (for an
+   alpha, of each epic its notes name), which the release notes record as `Done: <evidence>`, on the same final
+   candidate commit: if anything merges after a run, run it again on the new commit.
 
 A throwaway machine in a container usually mounts `/tmp` without the right to run programs: run `data read-back`
 there with `TMPDIR` set to a folder that allows it, or every agent fails with `no_hello`.

@@ -37,6 +37,8 @@ A target is the agent browser under test (`Target` in `src/model.ts`).
 - **`fixture-reference`** replays each task's scripted reference solution through `ReferenceTools` (`src/reference/`), built directly on Playwright's Chromium. It calls no model, so its tokens are `null`. It proves that every task is solvable through a tool surface and that every check can pass.
 - **`lina-host`** sends each task to LINA's browser host, which runs it with its own agent and model. The host serves two endpoints.
 
+  Both host targets start the host anew for each task, from the command after `--`, and stop it after the task. The harness puts a stand-in gate (`src/gate.ts`) in front of it, which lets through the two fixture origins of that task's world and nothing else. The host itself has no setting for exceptions, so a host that is already running behind a node's gate cannot run the suite.
+
 | Endpoint | Request | Response |
 | --- | --- | --- |
 | `POST <host>/v1/tasks` | `{"id", "group", "prompt", "start"}`, where `start` is `Start` from `src/model.ts` | A `TaskRun`: `answer` (string or `null`), `steps`, `modelTokens` (`null` when no model was called, otherwise `{"input", "output"}`), `observations` (every text the tools returned to the model as `{"kind", "text"}`, or `null` when the host cannot report them), and an optional `error` |
@@ -46,7 +48,7 @@ Each observation names its `kind`: `snapshot` for a full accessibility snapshot 
 
 Screenshot sizes and coordinates are in CSS pixels, as Playwright reports element boxes. A host that captures at a device scale above 1 scales its images to CSS pixels.
 
-The suite checks the end state from the world, as it does for every target. A host that is not reachable fails every task with the reason.
+The suite checks the end state from the world, as it does for every target. A host that does not start or is not reachable fails every task with the reason.
 
 - **`lina-host-tools`** replays each task's reference solution through the browser host's tool API (`POST /v1/runs`, `/v1/runs/<id>/call`, `/v1/runs/<id>/end`, `/v1/release`), with no model. It proves that the host's tools reach every capability of the ten groups, and that the host reports its steps and observations. Group 9 runs on the suite's mock desktop, which the host reaches through the control server.
 - **`manual`** prints each task's instruction and start for a person who drives another agent browser by hand, then reads its final answer, steps, and tokens. See [Record a reference score for another agent browser](#record-a-reference-score-for-another-agent-browser).
@@ -64,8 +66,8 @@ Run every task against a target and write the report.
 
 ```sh
 node src/cli.ts --target fixture-reference --out result.json
-node src/cli.ts --target lina-host --host http://127.0.0.1:7300 --out result.json
-node src/cli.ts --target lina-host-tools --host http://127.0.0.1:7300 --group http --out result.json
+node src/cli.ts --target lina-host --out result.json -- node ../../services/browser/src/main.ts --engine <lina-agent-runtime> --model <id> --model-url <url>
+node src/cli.ts --target lina-host-tools --group http --out result.json -- node ../../services/browser/src/main.ts
 ```
 
 Use these options to select tasks and change the start state.
@@ -113,6 +115,11 @@ The host is a Node package with `playwright-core` 1.64.1, the version of the slo
 
 - Chromium always runs with its own sandbox (`chromiumSandbox: true`). The host has no switch that turns the sandbox off, and the daemon refuses to start as root.
 - `services/browser/Dockerfile` builds the image on Playwright's `v1.64.1-noble` image and runs as the unprivileged `pwuser`. The image holds no secret, and the run command mounts none. Run it with `--cap-drop=ALL --cap-add=SYS_CHROOT`, Playwright's seccomp profile, `--read-only` with a tmpfs for `/tmp`, and memory and process limits. The comment at the top of the Dockerfile gives the full command.
+- **Network.** Every page of the shared browser and of each persistent profile, and the `request` tool, leaves through the outbound gate of the node the host runs on, which lets them reach public addresses only ([Page traffic](nodes.md#page-traffic)). The host reads the gate's address from `HTTP_PROXY` and its certificate authority from `NODE_EXTRA_CA_CERTS`, the variables the node gives every run. Loopback addresses take the same way (`<-loopback>`), WebRTC sends no UDP to an address a page names, and Chromium looks up no name of a page itself: the gate does. One trace is left: a page that gives WebRTC a `.local` address makes Chromium send one multicast DNS query on the network it runs in, with the fixed name `~NOTFOUND` instead of the page's.
+  - Before it starts a Chromium, the host asks the gate for a loopback address. When the gate is missing, does not answer, or does not refuse that address, the browser does not start. There is no direct fallback.
+  - A refused request is a network error in the page. The result of the call names it by method and origin: `the gate refused GET http://127.0.0.1:9222: pages reach public addresses only`. Chromium does not say whether a name failed to resolve or led to a refused address, so for a name the line leaves both open. One result names the first 10 refused requests and counts the rest. A method of the page's own appears as `(custom method)`, and a very long host is cut. In a tab that a sign-in reached, it leaves the origin out, which may hold a vault value. A send the gate holds back closes its connection, and the result says that it got no answer.
+  - The `request` tool reaches `https` sites by name only. For an `https` URL with an IP address as its host, Playwright's SOCKS client checks the certificate against `localhost`, so the call fails before anything is sent. Pages are not affected.
+  - The host's own calls to the run's LINA services (`<control>`) are not page traffic. Desktop apps are not covered: they do not use the browser's way out, and only the container's own network limits them.
 - The engine of `POST /v1/tasks` starts with a cleared environment: no variable of the host reaches it, and its `PATH` is `/usr/bin:/bin`. The model's address and key reach it only in the `open` frame. Its scratch folder lives under the host's own temporary folder, never in the run folder, and the host removes it when the engine exits. Each task opens its session under an id with a random suffix, so two tasks never share an engine session folder. The host answers the engine's `mask` frames as the core does for outside text: the first `quote.count` texts come back inside the `<external-data>` block.
 
 ### Endpoints
@@ -215,7 +222,7 @@ The owner adopted this structure as the design direction in #2122, to be correct
 - **Profile lease.** Core finds a profile by owner, site and account, never by a display name or a path the model sent. It grants one run at a time a lease that names the run id, the assignment generation, the profile and its generation, the allowed sites and an expiry. Only the execution host turns a lease into a profile path and a debugging endpoint. Core releases the profile after the host confirms that the browser exited and the storage was flushed for the current assignment, and refuses a confirmation, a tab or a sign-in request from an earlier generation. Two accounts are compared in two runs.
 - **Kit and placement.** A kit (#540) declares the browser or desktop capabilities and the intended operation. Core picks a verified image and an execution host approved for signed-in work, and grants the named account for that run. Spare build capacity never qualifies a host. The first real task decides the site-specific skills and checks.
 - **First runtime.** One unprivileged Docker container per run on the existing x86 browser host, hardened as in [Isolation](#isolation): the Chrome sandbox on and never `--no-sandbox`, a seccomp profile that adds only `clone`, `setns` and `unshare` to Docker's default, every capability dropped except the sandbox's `SYS_CHROOT`, a read-only root, `--shm-size=1g`, memory and CPU limits, and a DevTools endpoint never published outside the container. gVisor and then microVMs replace the runtime later without changing the lease, the kit or approvals.
-- **Before a real account.** Secrets stay out of the model, the login identifier included (#169). Outbound traffic of pages, `request` and desktop apps goes through an allowlist (#1206). Orders, payments, messages and posts need the one-time owner approval of an [outward act](permissions.md#outward-acts-of-a-run), and a returned hand-over (#170) is never that approval.
+- **Before a real account.** Secrets stay out of the model, the login identifier included (#169). Pages and `request` leave through the node's gate, which holds undeclared sends ([Isolation](#isolation)). Desktop apps have no such limit yet. Orders, payments, messages and posts need the one-time owner approval of an [outward act](permissions.md#outward-acts-of-a-run), and a returned hand-over (#170) is never that approval.
 - **Open until LINA serves several accounts or a team.** Where profiles are kept and encrypted, what a signed-in run may do on its own, team ownership and delegation of accounts, per-person or per-run virtual machines, and the backup and retention of profiles.
 
 ### Run the host
@@ -224,14 +231,18 @@ Install the package once, in `services/browser`.
 
 ```sh
 npm ci
-node src/main.ts --port 7300
+HTTP_PROXY=<the gate's address> NODE_EXTRA_CA_CERTS=<the gate's CA file> node src/main.ts --port 7300
 ```
+
+A run of a node has both variables. Without a gate the daemon exits with `1`.
 
 To serve `POST /v1/tasks`, name the engine and a model: `--engine <lina-agent-runtime> --model <id> --model-url <OpenAI-compatible base URL>`, with `--model-images` when the model takes images. Put the model's key, when it needs one, in `BROWSER_HOST_MODEL_KEY`. The engine unpacks its native add-on into `--engine-home` (default `/tmp/lina-agent-runtime-home`) and loads it from there, so that folder must allow execution. In the hardened container, `/tmp` is a `noexec` tmpfs: give the engine a tmpfs of its own, such as `--tmpfs /engine:rw,exec,size=768m,uid=1000,gid=1000` with `--engine-home /engine`, and mount the engine binary read-only.
 
-`npm run suite` starts the daemon on a free port, runs all ten groups against it with the `lina-host-tools` target, and stops it. Extra arguments go to the suite, such as `--shuffle s1`. Chromium's sandbox needs a container started with the flags above, so the suite cannot run in a container that forbids it.
+`npm run suite` runs all ten groups with the `lina-host-tools` target, which starts the daemon for each task and stops it. Extra arguments go to the suite, such as `--shuffle s1`. Chromium's sandbox needs a container started with the flags above, so the suite cannot run in a container that forbids it.
 
-`npm test` in `services/browser` runs the host's unit tests: upload confinement, cookie stripping and redirect refusal, refs, dialogs, the end of a run and a release that races its creation, vault sign-in with one-time codes, capture protection on a clean single-page app and on pages that echo the password, blocked secret URLs, persistent profiles, masked screenshots read back pixel by pixel, the always-ask actions, the held tab of a hand-over, the task agent against a scripted engine, and the desktop's ids and single-writer lock against a scripted desktop.
+`npm test` in `services/browser` runs the host's unit tests: upload confinement, cookie stripping and redirect refusal, refs, dialogs, the end of a run and a release that races its creation, vault sign-in with one-time codes, capture protection on a clean single-page app and on pages that echo the password, blocked secret URLs, persistent profiles, masked screenshots read back pixel by pixel, the always-ask actions, the held tab of a hand-over, the task agent against a scripted engine, the desktop's ids and single-writer lock against a scripted desktop, and what a page can reach: a loopback service by fetch, image, WebSocket and redirect, a STUN server with and without the WebRTC flag, and two suite worlds in a row.
+
+`LINA_NODE=<binary> npm run test:gate` runs the daemon behind the node's production gate, with a stand-in for the core. The binary is `lina-node` built with `cargo build -p lina-node --features test-tools`, which adds a command that serves the gate alone. Release builds do not have it. The test needs `public.example` in the hosts file, so that the gate resolves it without DNS: start its container with `--add-host public.example:93.184.215.14`. It sends nothing to that address and also passes with `--network none`.
 
 `scripts/desktop-node.sh run scripts/desktop-real.ts /opt/desktop-apps/bin`, run from the repository root on a Linux machine with Docker, builds the host image and a test image with fixture apps (`test/desktop-apps`: GTK, Qt, and Electron), starts the hardened container, and runs five desktop tasks on real apps through the host's tool API: a GTK toggle button set by a policy, Korean text typed into a Qt editor and saved with Ctrl+S, an Electron menu item, a shortcut sent to the right one of two windows, and a hand-over with no automated input while the person holds the desktop and exactly one after. Each check reads the state files the apps write, and each release is checked for leftover processes and files.
 
