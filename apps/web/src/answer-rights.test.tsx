@@ -1,10 +1,12 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
 import { nowSeconds } from "../../client/src/data/source";
+import type { TodoItem } from "../../client/src/api/client";
 import { W } from "../../client/src/words";
 import { SyntheticSource } from "./data/synthetic-source";
 import { LAYOUT_IDS } from "./fixtures/chat-layout";
-import { openApp } from "./test/helpers";
+import { writeError } from "./screens/write-error";
+import { openApp, settle } from "./test/helpers";
 
 afterEach(async () => { await act(async () => cleanup()); vi.restoreAllMocks(); document.body.innerHTML = ""; });
 
@@ -18,7 +20,7 @@ test("a card refuses exactly the answers the core does not take from this device
   const source = scene("other"), sent = vi.spyOn(source, "answer"), view = await openApp("#/talk/ag-1", { source });
   const approval = await waitFor(() => { const card = cardOf(view, LAYOUT_IDS.waiting); expect(card).toBeTruthy(); return card; }), question = cardOf(view, LAYOUT_IDS.ask);
   expect(refusals(approval)).toEqual([W.answerRefused.not_owner_device, W.answerRefused.not_owner_device]);
-  expect(within(approval).getByTestId("refused-why").className).toBe("visually-hidden");
+  expect(within(approval).getByTestId("refused-why").hidden).toBe(true);
   for (const button of buttons(approval)) fireEvent.click(button);
   expect(sent).not.toHaveBeenCalled();
   expect(refusals(question)).toEqual([null, null, null]);
@@ -56,4 +58,36 @@ test("an answered approval is opened again only where the core allows it, an ord
   expect(mark(LAYOUT_IDS.answered).hasAttribute("aria-disabled")).toBe(false);
   fireEvent.click(mark(LAYOUT_IDS.answered));
   await waitFor(() => expect(reopened).toHaveBeenCalledWith(LAYOUT_IDS.answered));
+});
+
+/** The core refuses every answer from this device, whatever the to-do is: nothing in the app may go by the kind of card. */
+const refuseAll = (source: SyntheticSource) => { (source as unknown as { refusal: () => string }).refusal = () => "not_owner_device"; return source; };
+const press = async (button: HTMLElement) => { fireEvent.click(button); await act(async () => { window.dispatchEvent(new Event("pagehide")); await settle(); }); };
+
+test("a tick mark and the check of several to-dos follow the core's refusal (lina#1770)", async () => {
+  for (const refused of [false, true]) {
+    const source = new SyntheticSource({ todoList: true }), answer = vi.spyOn(source, "answer");
+    const row = source.scene.rows.find((each): each is TodoItem => each.kind === "todo" && each.todo.endable && each.on_person)!;
+    row.todo.evidence = { kind: "sent_mail", line: "보냄" };
+    if (refused) refuseAll(source);
+    const view = await openApp("#/todos", { source }), shown = await waitFor(() => view.getAllByTestId("todo-row").find((each) => each.dataset.id === row.id)!);
+    expect(view.queryAllByTestId("todo-evidence-check")).toHaveLength(refused ? 0 : 1);
+    const mark = shown.querySelector<HTMLElement>("button.item-card-mark")!;
+    expect(mark.getAttribute("aria-disabled")).toBe(refused ? "true" : null);
+    await press(mark);
+    expect(answer).toHaveBeenCalledTimes(refused ? 0 : 1);
+    await act(async () => cleanup());
+  }
+});
+
+test("the rest as recommended follows the core's refusal (lina#1770)", async () => {
+  const source = refuseAll(new SyntheticSource({ cards: true })), answer = vi.spyOn(source, "answer"), view = await openApp("#/talk/ag-1", { source });
+  const rest = (await within(view.getByTestId("agent-talk")).findAllByRole("button", { name: W.restAsRecommended }))[0];
+  expect(rest.getAttribute("aria-disabled")).toBe("true");
+  await press(rest);
+  expect(answer).not.toHaveBeenCalled();
+});
+
+test("a refused reopening says that this device may not open it again (lina#1770)", () => {
+  expect(writeError("reopen", { ok: false, status: 403, code: "not_owner_device", detail: "x" })).toBe(W.reopenRefused.not_owner_device);
 });

@@ -68,7 +68,7 @@ function AnswerPlace({ answerKey, target, label, choices = [], answerFor = (opti
           {[...choices].sort((a, b) => Number(b === recommended) - Number(a === recommended)).map((c) => <button key={c} type="button" class={`choice${c === recommended ? " is-filled" : ""}`} disabled={busy} {...refusedProps(!!refused, why)} onClick={() => send(c)}>{labelOf(c)}</button>)}
           {busy ? <span class="send-why" data-testid="send-why">{W.sendWhyBusy}</span> : null}
         </div>
-      ) : <form class="comment-form" onSubmit={(e) => { e.preventDefault(); send(text); }}><KoreanInput label={label} value={text} onValue={setText} disabled={!!refused} inline /><SendButton busy={busy} empty={!!refused || !text.trim()} /></form>}
+      ) : <form class="comment-form" onSubmit={(e) => { e.preventDefault(); send(text); }}><KoreanInput label={label} value={text} onValue={setText} refusedWhy={refused ? why : undefined} inline /><SendButton busy={busy} empty={!!refused || !text.trim()} /></form>}
       <Refused id={why} line={refused} />
       <ErrorLine line={error?.line} />
     </div>

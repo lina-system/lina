@@ -204,11 +204,27 @@ test("a device that may not approve sees the approval closed and answers an ordi
     await expect(approve, `${width}`).toHaveAttribute("aria-disabled", "true");
     await expect(approve).toHaveAccessibleDescription("이 기기에서는 답할 수 없음");
     // The reason is for a screen reader: it takes no room on the screen.
-    expect((await approval.getByTestId("refused-why").boundingBox())!.width).toBeLessThanOrEqual(1);
+    await expect(approval.getByTestId("refused-why")).toBeHidden();
     const answer = question.getByRole("button", { name: "90일" });
     await expect(answer).not.toHaveAttribute("aria-disabled", "true");
     await answer.click();
     await expect(question.getByRole("button", { name: "90일" })).toHaveCount(0);
     await expect(approve).toBeVisible();
+  }
+});
+
+test("a refused card inside the thread moves nothing on the screen (lina#1770)", async ({ page }) => {
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    const tops: number[] = [];
+    for (const device of ["owner", "other"]) {
+      await gotoSynthetic(page, "#/talk/ag-1", `&chat=layout&approvals=two&device=${device}&width=${width}`);
+      const talk = page.getByTestId("agent-talk"), approve = talk.locator('.item-card[data-item="l-approved"]').getByRole("button", { name: "승인" });
+      if (device === "other") await expect(approve).toHaveAccessibleDescription("이 기기에서는 답할 수 없음");
+      else await expect(approve).toBeEnabled();
+      await expect(talk.locator('.item-card[data-item="l-waiting"]')).toBeInViewport();
+      tops.push((await talk.locator(".talk-form").boundingBox())!.y);
+    }
+    expect(tops[1], `${width}`).toBe(tops[0]);
   }
 });

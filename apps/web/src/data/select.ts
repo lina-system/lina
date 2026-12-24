@@ -35,6 +35,7 @@ export function chooseSource(location: Pick<Location, "search"> = window.locatio
       layout: params.get("chat") === "layout" || params.get("chat") === "long",
       long: params.get("chat") === "long",
       device: params.get("device") === "other" ? "other" : "owner",
+      twoApprovals: params.get("approvals") === "two",
       core: params.get("core") ?? undefined,
     });
 
