@@ -890,7 +890,11 @@ fn evidence(batch: &Batch, finding: &Finding, verdict: &Verdict, at: Ref) -> Epi
             days.clone(),
         ),
         What::About { kind, label, .. } => (
-            RecordKind::Taste,
+            if *kind == TasteKind::Whereabouts {
+                RecordKind::Whereabouts
+            } else {
+                RecordKind::Taste
+            },
             *kind,
             label,
             Valence::Like,

@@ -288,7 +288,7 @@ impl Life {
 
     /// The `taste_summary` the app reads for the chat's right panel.
     async fn summary(&self, agent: &str) -> Option<String> {
-        let answer: Value = reqwest::Client::new()
+        let answer: Value = lina_core::http_client::new()
             .get(format!("{}/{agent}", self.core.agents))
             .header("x-lina-token", TOKEN)
             .header("x-forwarded-for", OWNER_ADDRESS)
@@ -1526,38 +1526,55 @@ async fn a_stop_outlives_the_message_of_the_liking_it_stopped() {
     ok!(life.taste("alpha", "kites").await.is_none());
 }
 
-#[tokio::test]
-async fn a_stop_holds_when_its_liking_is_forgotten_while_the_model_reads_it() {
-    let kites = "I do love kites";
-    let stop = "Not another word about kites";
-    let rules = vec![
-        likes(kites, "topic", "kites", "own"),
-        about(stop, "kites", "stop"),
-    ];
-    let liked = std::sync::OnceLock::new();
+/// The person stops `label`, on record from `said` alone, and that message is forgotten while the model reads the stop.
+async fn stopped_midway(
+    name: &str,
+    label: &str,
+    (said, finding): (&'static str, Rule),
+    stop: &'static str,
+) {
+    let rules = vec![finding, about(stop, label, "stop")];
+    let source = std::sync::OnceLock::new();
     let life = while_reading(
-        "self_refiner_stop_midway",
+        name,
         stop,
         rules,
         async |life| {
             let (_, uid) = life
-                .turn("alpha", "2026-12-01T20:00:00Z", "Well?", kites)
+                .turn("alpha", "2026-12-01T20:00:00Z", "Well?", said)
                 .await;
-            liked.set(uid).unwrap();
+            source.set(uid).unwrap();
             life.night().await;
-            ok!(life.taste("alpha", "kites").await.is_some());
+            ok!(life.taste("alpha", label).await.is_some());
             life.turn("alpha", "2026-12-02T20:00:00Z", stop, "Fine.")
                 .await;
         },
         async |life| {
-            life.forget("alpha", &[liked.get().unwrap()]).await;
-            ok!(life.taste("alpha", "kites").await.is_none());
+            life.forget("alpha", &[source.get().unwrap()]).await;
+            ok!(life.taste("alpha", label).await.is_none());
         },
     )
     .await;
-    let kept = life.taste("alpha", "kites").await.unwrap();
+    let kept = life.taste("alpha", label).await.unwrap();
     ok!(kept.record.topic_stopped);
     ok!(kept.evidence.iter().all(|e| !e.eligible));
+}
+
+#[tokio::test]
+async fn a_stop_holds_when_its_liking_is_forgotten_while_the_model_reads_it() {
+    let kites = "I do love kites";
+    let liking = (kites, likes(kites, "topic", "kites", "own"));
+    let stop = "Not another word about kites";
+    stopped_midway("self_refiner_stop_midway", "kites", liking, stop).await;
+}
+
+#[tokio::test]
+async fn a_stop_on_a_place_holds_when_the_place_is_forgotten_while_the_model_reads_it() {
+    let there = "I sat in the harbor library";
+    let place = rule(there, "places", json!({"place": "harbor library"}), "own");
+    let stop = "Not another word about the harbor library";
+    let name = "self_refiner_stop_place_midway";
+    stopped_midway(name, "harbor library", (there, place), stop).await;
 }
 
 #[tokio::test]
