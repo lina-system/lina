@@ -834,7 +834,9 @@ async fn a_command_that_asks_ends_the_turn_with_one_card_and_runs_once_in_the_tu
     let id = items[0]["id"].as_str().unwrap();
     let u = format!("{}/goals/items/{id}/answer", s.api());
     let body = json!({"option": "approve"});
-    let r = auth(s.http.post(u)).json(&body);
+    let r = auth(s.http.post(u))
+        .header("x-forwarded-for", server::OWNER_ADDRESS)
+        .json(&body);
     assert_eq!(r.send().await.unwrap().status(), 200);
 
     assert!(s.ended(2).await[1].1 == "complete");

@@ -144,7 +144,10 @@ async fn retry(
     ensure!(attempts < max_att, att_msg);
     ensure!(
         goal.state == "open",
-        format!("the goal is {}: resume it with goal_set first", goal.state)
+        format!(
+            "the goal is {}: ask to resume it with goal_set first",
+            goal.state
+        )
     );
     let live = drive::live(tx, goal.id).await?;
     let live_msg = format!(
