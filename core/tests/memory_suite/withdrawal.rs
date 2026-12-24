@@ -566,6 +566,82 @@ async fn a_withdrawn_message_leaves_only_its_quote_in_the_goal_digests() {
             }
         }
     }
+
+    // The ledger item of a request that reached this goal from the chat of another agent names a turn of that chat. The
+    // message is in the turn that delivered it, which has the id of the intake decision.
+    let conv = open_conv(&c, "a", "goal").await;
+    sh!(&s, |tx| goals::goal_open(
+        tx,
+        &agent,
+        conv,
+        "Move crates",
+        "Move them.",
+        None,
+        None
+    )
+    .await);
+    let goal: Uuid = q1!(
+        c,
+        "SELECT goal_id FROM goals.goals WHERE conversation_id = $1",
+        conv
+    );
+    let done = ("a", conv, "complete");
+    let (handed, _, _) = said(&c, done, "a:handed", "owner", "The copal crate.").await;
+    for (key, decision, turn, summary) in
+        [("handed", Some(handed), Uuid::new_v4(), "The copal crate.")]
+    {
+        if let Some(decision) = decision {
+            ex!(
+                c,
+                "INSERT INTO public.intake_decisions (decision_id, request_key, agent, source, speaker_kind, route,
+                     decided_by, timeline_line)
+                 VALUES ($1, $2, 'b', 'owner', 'owner', 'attach_goal', 'rule', 'Sent to a goal.')",
+                decision,
+                key
+            );
+        }
+        sh!(&s, |tx| {
+            let request = NewOwnerRequest {
+                request_key: key,
+                agent: &agent,
+                intake_decision_id: decision,
+                conversation_id: None,
+                turn_id: Some(turn),
+                owner_message_id: None,
+                summary,
+                next_action: "move it",
+            };
+            let entry = ledger::record_owner_request(tx, request).await?;
+            ledger::link_goal(tx, entry.ledger_id, GoalId(goal), None).await
+        });
+    }
+    let digest = wake(&s, conv).await;
+    let id: i64 = q1!(
+        c,
+        "SELECT message_id FROM talk.messages WHERE content = $1",
+        digest
+    );
+    let ordering = ("a", open_conv(&c, "a", "goal").await, "running");
+    let words = "Forget msg:a:handed.";
+    let (order, _, _) = said(&c, ordering, "a:order-items", "owner", words).await;
+    let forget_one = async |uid: &str| -> String {
+        let target = [TargetRef::Message(uid.to_owned())];
+        forget::run(&s, None, &agent, order, &target, Scope::Item)
+            .await
+            .unwrap();
+        q1!(
+            c,
+            "SELECT content FROM talk.messages WHERE message_id = $1",
+            id
+        )
+    };
+    assert!(
+        digest.contains("- [open] The copal crate.; next: move it\n"),
+        "{digest}"
+    );
+    let expected = digest.replace("The copal crate.", FORGOTTEN);
+    let stored = forget_one("a:handed").await;
+    eq!(stored, expected, "handed over from another agent's chat");
 }
 
 /// A digest from before migration 0397 is searched for the line `talk.ledger_line` makes of a message, so that must be the

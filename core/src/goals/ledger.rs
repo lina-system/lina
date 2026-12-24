@@ -1979,6 +1979,8 @@ pub(super) struct DigestLine {
     /// Where the person's message with the request is, if the item names it.
     pub turn: Option<Uuid>,
     pub message: Option<i64>,
+    /// The intake decision, which is also the turn that delivers the request to a goal of another agent.
+    pub decision: Option<Uuid>,
     /// The summary is what the person sent, not a title the agent gave.
     pub sent: bool,
 }
@@ -1992,7 +1994,7 @@ pub(super) async fn digest_lines(
     let owner_rows = tx
         .query(
             "SELECT l.state, l.summary, l.next_action, l.blocker_reason, l.result, l.turn_id, l.owner_message_id,
-                 l.intake_decision_id IS NOT NULL OR l.owner_message_id IS NOT NULL
+                 l.intake_decision_id IS NOT NULL OR l.owner_message_id IS NOT NULL, l.intake_decision_id
              FROM goals.request_ledger_goals lg
              JOIN goals.request_ledger l USING (ledger_id)
              WHERE lg.goal_id = $1
@@ -2022,6 +2024,7 @@ pub(super) async fn digest_lines(
             turn: row.get(5),
             message: row.get(6),
             sent: row.get(7),
+            decision: row.get(8),
         });
     }
     for req in requests_for_goal(tx, goal).await? {

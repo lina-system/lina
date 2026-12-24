@@ -709,7 +709,11 @@ fn quoting_sections(lines: &mut Vec<String>, sections: Vec<(&str, Vec<Quoting>)>
 /// length, quotes it, and says so once the message is forgotten: the ledger's own rows are not changed here.
 async fn ledger_items(tx: &Transaction<'_>, goal: GoalId) -> Result<Vec<Quoting>, StoreError> {
     let lines = super::ledger::digest_lines(tx, goal).await?;
-    let turns: Vec<Uuid> = lines.iter().filter_map(|line| line.turn).collect();
+    let turns: Vec<Uuid> = lines
+        .iter()
+        .flat_map(|line| [line.turn, line.decision])
+        .flatten()
+        .collect();
     let messages: Vec<i64> = lines.iter().filter_map(|line| line.message).collect();
     let rows = talk::owner_rows(tx, &turns, &messages).await?;
     Ok(lines
@@ -717,7 +721,7 @@ async fn ledger_items(tx: &Transaction<'_>, goal: GoalId) -> Result<Vec<Quoting>
         .map(|line| {
             let mut sources = rows.iter().filter(|row| match line.message {
                 Some(message) => row.message == message,
-                None => line.turn.is_some() && row.turn == line.turn,
+                None => row.turn.is_some() && [line.turn, line.decision].contains(&row.turn),
             });
             let before = format!("- {}", line.before);
             let mut item = match sources.clone().find(|row| {
