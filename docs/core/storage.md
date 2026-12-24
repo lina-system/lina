@@ -362,7 +362,8 @@ this list of settings to look at again:
   you switched on is off again, and one whose account or vault item you changed is switched off, so that the earlier account
   is not read. LINA Helper on a Mac follows its own settings.
 - **Outside messages and agents.** If you set an accept mode back from `auto`, it stays back, if `withdrawals.json` knows it.
-  One you raised is as low as before.
+  One you raised is as low as before. A message from another agent that was already waiting for its turn at the backup still
+  runs.
 - **Routines and goals.** A routine you switched off or removed is on again, and a goal you stopped goes on.
 - **Notices.** Those you switched off, or a browser you unsubscribed, are back.
 - **World and each agent's self refiner.** One you switched off is on again. With World on, agents can form new World events,
@@ -382,7 +383,8 @@ is on and none is left, no approval can be given: the restore says so, and `lina
 
 The restored server is not held: routines and notices that came due since the backup can run again when it starts (#587).
 So can what was waiting for its turn in a chat at the backup, also if it ran or you stopped it since: a message from another
-agent, the report of an ended goal, a question that went ahead on its recommendation, and a due dated check.
+agent, the report of an ended goal, a question that went ahead on its recommendation, a due dated check, the result of
+background work, and a message of yours that waited for a model limit to reset.
 
 ## `lina-core storage check`
 
