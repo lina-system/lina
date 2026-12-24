@@ -43,6 +43,8 @@ const MAIN_WINDOW: [(&str, &str); 2] = [
 const FIVE_HOURS: &str = "5 hours";
 /// What the gateway last read, however old: it asks no provider for this.
 const QUOTAS: &str = "/magpie/quotas?kept=1";
+/// Every account and key of the gateway and whether it is on, which no quota card says.
+const ACCOUNTS: &str = "/magpie/accounts";
 /// A removed coding tool that older settings may still name (lina#973).
 const REMOVED_RUNNER: &str = "omo";
 
@@ -161,10 +163,13 @@ async fn models_state(State(app): AppState, headers: HeaderMap) -> Response {
 }
 
 async fn quota(State(app): AppState, headers: HeaderMap) -> Res {
-    let fields = match fetch(&app, QUOTAS).await {
+    let (cards, accounts) = tokio::join!(fetch(&app, QUOTAS), fetch(&app, ACCOUNTS));
+    let fields = match cards {
         Ok(data) => {
             let history = app.shared(async |tx| History::read(tx).await).await?;
-            quota_view(&data, &history, now())
+            // The quotas stand without the accounts: what only those would tell is then `unknown`.
+            let accounts = accounts.unwrap_or_default();
+            quota_view(&data, &switches(&accounts), &history, now())
         }
         Err(message) => json!({"quota": null, "missing": null, "errors": unread(message)}),
     };
@@ -320,7 +325,35 @@ struct Account {
     plan: String,
     /// When the gateway read the windows, if it says so.
     read_at: Option<f64>,
+    /// The name [`ACCOUNTS`] lists the account by.
+    pin: Option<String>,
+    /// When the sign-in ends. The gateway says it of a Claude account only, from a week before.
+    sign_in_ends: Option<f64>,
+    /// The last reading failed, also when an older one stands in for it.
+    failed: bool,
     windows: Vec<Window>,
+}
+
+impl Account {
+    /// The first that holds. The gateway has no field for an account that is signed out: apart from `signInEnds` it is
+    /// only words in `error`, whose meaning is never read. Such an account is `unknown` once a reading fails.
+    fn state(&self, on: Option<bool>, now: f64) -> &'static str {
+        if self.sign_in_ends.is_some_and(|end| end <= now) {
+            return "reauth";
+        }
+        match on {
+            Some(false) => "paused",
+            Some(true) if !self.failed && self.read_at.is_some() => "ok",
+            _ => "unknown",
+        }
+    }
+}
+
+/// By pin, whether each account or key that [`ACCOUNTS`] lists is on.
+fn switches(accounts: &Value) -> HashMap<&str, bool> {
+    rows(accounts, "data")
+        .filter_map(|row| Some((nonempty(&row["pin"])?, row["on"].as_bool()?)))
+        .collect()
 }
 
 fn quota_accounts(data: &Value, balances: bool) -> Vec<Account> {
@@ -410,6 +443,9 @@ fn account(card: &Value) -> Account {
         plan: nonempty(&card["plan"]).unwrap_or_default().to_owned(),
         // An older reading served in place of a new one may be dated by `asOf` alone.
         read_at: unix_time(&card["readAt"]).or_else(|| unix_time(&card["asOf"])),
+        pin: nonempty(&card["pin"]).map(str::to_owned),
+        sign_in_ends: unix_time(&card["signInEnds"]),
+        failed: truthy(&card["error"]) || truthy(&card["readError"]),
         windows,
     }
 }
@@ -465,7 +501,7 @@ fn mean(values: &[f64]) -> Option<f64> {
     (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
 }
 
-fn quota_view(data: &Value, history: &History, now: f64) -> Value {
+fn quota_view(data: &Value, on: &HashMap<&str, bool>, history: &History, now: f64) -> Value {
     let mut groups: Vec<(String, Vec<Account>)> = Vec::new();
     for account in quota_accounts(data, false) {
         let service = service_of(&account.provider);
@@ -510,6 +546,7 @@ fn quota_view(data: &Value, history: &History, now: f64) -> Value {
                 .map(|(index, account)| {
                     // A time still to come, from a gateway whose clock is ahead, says nothing about the age.
                     let read_at = account.read_at.filter(|at| *at <= now);
+                    let on = account.pin.as_deref().and_then(|pin| on.get(pin).copied());
                     let windows = |short: bool| -> Vec<Value> {
                         account
                             .windows
@@ -520,7 +557,7 @@ fn quota_view(data: &Value, history: &History, now: f64) -> Value {
                     };
                     json!({
                         "id": account.id, "number": index + 1, "plan": account.plan,
-                        "paused": false, "active": false, "state": "ok",
+                        "paused": on == Some(false), "active": false, "state": account.state(on, now),
                         "unavailable": account.windows.is_empty(),
                         "windows": windows(false), "shortWindows": windows(true),
                         "mainWindow": main_window(service, &account.windows).map(|m| &m.key),
@@ -1099,6 +1136,9 @@ mod tests {
             twin: false,
             plan: "pro".to_owned(),
             read_at: None,
+            pin: None,
+            sign_in_ends: None,
+            failed: false,
             windows: vec![Window {
                 key: "weekly".to_owned(),
                 percent: 50.0,

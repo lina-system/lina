@@ -1370,12 +1370,16 @@ export interface components {
             id: string;
             mainWindow: string | null;
             number: number;
+            /** @description True when the gateway lists the account as off: the person turned it off or paused it, or its provider is off. It can be true beside the state reauth. False means on, or not known: with the state unknown, or when the gateway's accounts could not be read. */
             paused: boolean;
             plan: string;
             /** @description The five-hour windows, which stop a model but are not drawn among the windows. */
             shortWindows: components["schemas"]["QuotaWindow"][];
-            /** @enum {string} */
-            state: "ok" | "paused" | "reauth";
+            /**
+             * @description The first that holds. reauth: the time the sign-in ends has passed; the gateway tells that time only for a Claude account. paused: the gateway lists the account as off. ok: it is listed as on, its last reading did not fail and the gateway says when it was made. unknown: none of these can be told, because the gateway does not list the account, its accounts could not be read, or the last reading failed or has no time. Any other account that needs a new sign-in is not named as such: it becomes unknown once a reading fails.
+             * @enum {string}
+             */
+            state: "ok" | "paused" | "reauth" | "unknown";
             unavailable: boolean;
             warn: boolean;
             windows: components["schemas"]["QuotaWindow"][];

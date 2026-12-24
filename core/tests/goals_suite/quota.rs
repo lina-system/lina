@@ -479,3 +479,169 @@ async fn a_login_keeps_its_history_while_its_card_has_no_pin() {
         assert_eq!(week["ratePerHour5h"], rate, "round {round}");
     }
 }
+
+/// The cards of `the_quota_read_tells_the_state_of_each_account`: what the gateway says of each account beside its name and
+/// its one window, whether it lists the account as on, and the `state` and `paused` the core serves.
+fn states() -> Vec<(&'static str, Value, Option<bool>, &'static str, bool)> {
+    let now = DateTime::<Utc>::from(SystemTime::now());
+    let time = |hours: i64| (now + TimeDelta::hours(hours)).to_rfc3339();
+    let read = time(-1);
+    vec![
+        ("on", json!({"readAt": read}), Some(true), "ok", false),
+        ("kept", json!({"asOf": read}), Some(true), "ok", false),
+        (
+            "sign-in ends later",
+            json!({"readAt": read, "signInEnds": time(24)}),
+            Some(true),
+            "ok",
+            false,
+        ),
+        ("off", json!({"readAt": read}), Some(false), "paused", true),
+        (
+            "off and unread",
+            json!({"error": "no answer"}),
+            Some(false),
+            "paused",
+            true,
+        ),
+        (
+            "sign-in ended",
+            json!({"readAt": read, "signInEnds": time(-1)}),
+            Some(true),
+            "reauth",
+            false,
+        ),
+        (
+            "sign-in ended and off",
+            json!({"readAt": read, "signInEnds": time(-1)}),
+            Some(false),
+            "reauth",
+            true,
+        ),
+        (
+            "no pin",
+            json!({"readAt": read, "pin": null}),
+            Some(true),
+            "unknown",
+            false,
+        ),
+        (
+            "not listed",
+            json!({"readAt": read}),
+            None,
+            "unknown",
+            false,
+        ),
+        (
+            "failed",
+            json!({"readAt": read, "error": "sign in again"}),
+            Some(true),
+            "unknown",
+            false,
+        ),
+        (
+            "stand-in",
+            json!({"asOf": read, "readError": "no answer"}),
+            Some(true),
+            "unknown",
+            false,
+        ),
+        ("no reading time", json!({}), Some(true), "unknown", false),
+        // Two cards of one id.
+        (
+            "twin on",
+            json!({"readAt": read, "user": "twin"}),
+            Some(true),
+            "ok",
+            false,
+        ),
+        (
+            "twin off",
+            json!({"readAt": read, "user": "twin"}),
+            Some(false),
+            "paused",
+            true,
+        ),
+    ]
+}
+
+/// The gateway's cards for [`states`], each with its place as the used percent.
+fn state_cards() -> Value {
+    let cards: Vec<Value> = states()
+        .into_iter()
+        .enumerate()
+        .map(|(used, (name, own, ..))| {
+            let mut card = json!({"provider": "claude", "name": "Product", "kind": "subscription", "user": name,
+                "pin": format!("claude/{name}"), "windows": [{"name": "7 days", "used": used}]});
+            card.as_object_mut()
+                .unwrap()
+                .extend(own.as_object().unwrap().clone());
+            card
+        })
+        .collect();
+    json!({"data": cards})
+}
+
+/// The accounts of the one service of [`state_cards`], in the order of the cards.
+async fn state_accounts(core: &Core) -> Vec<Value> {
+    let view = quota(core).await;
+    assert_eq!(view["errors"], json!([]));
+    let accounts = view["quota"][0]["accounts"].as_array().unwrap().clone();
+    let used: Vec<Option<f64>> = accounts
+        .iter()
+        .map(|a| a["windows"][0]["percent"].as_f64())
+        .collect();
+    let want: Vec<Option<f64>> = (0..states().len()).map(|used| Some(used as f64)).collect();
+    assert_eq!(used, want, "every account keeps its quota");
+    accounts
+}
+
+#[tokio::test]
+async fn the_quota_read_tells_the_state_of_each_account() {
+    let db = db_init("quota_states", &[]);
+    let magpie = Magpie::start(vec![]);
+    magpie.quotas(state_cards());
+    let listed: Vec<Value> = states()
+        .into_iter()
+        .filter_map(|(name, _, on, ..)| {
+            Some(json!({"provider": "claude", "pin": format!("claude/{name}"), "on": on?}))
+        })
+        .collect();
+    magpie.accounts(json!({"object": "list", "data": listed}));
+    let core = Core::start(&db, &magpie);
+    let accounts = state_accounts(&core).await;
+    for (account, (name, _, _, state, paused)) in accounts.iter().zip(states()) {
+        assert_eq!(
+            (&account["state"], &account["paused"]),
+            (&json!(state), &json!(paused)),
+            "{name}"
+        );
+    }
+    let [.., on, off] = &accounts[..] else {
+        panic!("no twins")
+    };
+    assert_eq!(on["id"], off["id"], "the twins have one id");
+}
+
+#[tokio::test]
+async fn quotas_are_served_with_unknown_states_when_the_accounts_cannot_be_read() {
+    let db = db_init("quota_no_accounts", &[]);
+    let magpie = Magpie::start(vec![]);
+    magpie.quotas(state_cards());
+    let core = Core::start(&db, &magpie);
+    // First the gateway answers 404, then something that is no list of accounts.
+    for answer in [None, Some(json!([])), Some(json!({"data": null}))] {
+        if let Some(answer) = answer {
+            magpie.accounts(answer);
+        }
+        for (account, (name, _, _, state, _)) in state_accounts(&core).await.iter().zip(states()) {
+            // The end of a sign-in is on the card itself.
+            let want = if state == "reauth" { state } else { "unknown" };
+            assert_eq!(
+                (&account["state"], &account["paused"]),
+                (&json!(want), &json!(false)),
+                "{name}"
+            );
+        }
+    }
+}
