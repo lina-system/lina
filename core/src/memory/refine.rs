@@ -76,6 +76,8 @@ pub(super) struct ModelSpec {
     pub(super) name: String,
     pub(super) effort: String,
     pub(super) timezone: String,
+    /// The agent's own setting, which dates the rules it is shown.
+    pub(super) own_timezone: String,
     pub(super) context_window: i32,
 }
 
@@ -85,6 +87,7 @@ impl ModelSpec {
             name: row.get("model"),
             effort: row.get("reasoning_effort"),
             timezone: row.get("timezone"),
+            own_timezone: row.get("own_timezone"),
             context_window: row.get("context_window"),
         }
     }

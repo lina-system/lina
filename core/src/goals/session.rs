@@ -249,7 +249,7 @@ async fn system(
     agent: &AgentId,
     row: &Row,
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
-    let b = briefing::render(tx, agent, row.get("timezone")).await?;
+    let b = briefing::render(tx, agent, row.get("own_timezone")).await?;
     let others = others(tx, agent).await?;
     let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
     let note = responsibilities::prompt_note(tx, agent).await?;
@@ -268,11 +268,11 @@ async fn system_for_goal(
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
     if super::transfer::received(tx, conversation).await? {
         // Keep received handoffs scoped to their accepted data instead of injecting shared person lines.
-        let b = briefing::render_rules_for_goal(tx, row.get("timezone"), goal).await?;
+        let b = briefing::render_rules_for_goal(tx, row.get("own_timezone"), goal).await?;
         let text = render_prompt(prompt::goal_system, agent, row, &b, &[]);
         return Ok((text, b.rule_receipts().to_vec()));
     }
-    let b = briefing::render_for_goal(tx, agent, row.get("timezone"), goal).await?;
+    let b = briefing::render_for_goal(tx, agent, row.get("own_timezone"), goal).await?;
     let others = others(tx, agent).await?;
     let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
     let note = responsibilities::prompt_note(tx, agent).await?;

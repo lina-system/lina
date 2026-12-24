@@ -1741,7 +1741,7 @@ async fn the_world_events_migration_keeps_existing_world_rows_and_protects_new_t
     store.migrate("lina");
 
     let agents_after: Value = q1! { c, "SELECT jsonb_agg((to_jsonb(a) - 'mood_pace' - 'display_reveal' - 'display_covers' - 'display_slip_sentence' - 'display_rule_source') ORDER BY agent_id) FROM world.agents AS a" };
-    let person_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(p)) FROM world.person AS p" };
+    let person_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(p) - 'todo_agent' - 'first_lead' - 'timezone') FROM world.person AS p" };
     eq! { agents_after, agents_before };
     eq! { person_after, person_before };
 
@@ -1758,6 +1758,20 @@ async fn the_world_events_migration_keeps_existing_world_rows_and_protects_new_t
         ("world.posts".to_owned(), true),
         ("world.shared_events".to_owned(), true),
     ] };
+}
+
+/// A store upgraded with a lead reads the same person: nothing is chosen for them (lina#1634).
+#[tokio::test]
+async fn the_assignments_migration_keeps_the_saved_lead_and_chooses_nothing_else() {
+    let (store, c) = store_below(&number_of("_person_assignments.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model, timezone) VALUES ('alpha', 'test-model', 'Asia/Seoul'), ('beta', 'test-model', 'UTC');
+    INSERT INTO world.person (lina_agent, watch_agent, name) VALUES ('alpha', 'beta', 'Owner');" };
+
+    store.migrate("lina");
+
+    let person: Value = q1! { c, "SELECT to_jsonb(p) FROM world.person AS p" };
+    eq! { person, serde_json::json!({"singleton": true, "lina_agent": "alpha", "watch_agent": "beta", "name": "Owner",
+    "todo_agent": null, "first_lead": null, "timezone": null}) };
 }
 
 #[tokio::test]

@@ -369,6 +369,8 @@ async fn briefing_freezes_within_cache_life_and_updates_on_compression_or_pause(
             "talk_briefing_pause_same",
             rs! { says("Noted."), says("Noted.") },
         );
+        // The person's zone puts the rule on another date than the agent's; the prompt is written and checked by one.
+        db.lina_core(&["person", "set", "--timezone", "Pacific/Kiritimati"]);
         let own = owner(&db).await;
         rule(&own, "*", "2026-11-02", "Answer in short sentences.").await;
         say(&core, "hi").await;

@@ -608,49 +608,35 @@ pub(crate) async fn live(tx: &Transaction<'_>, goal: GoalId) -> Result<i64, Stor
     Ok(tx.query_one(&*LIVE, &[&goal.0]).await?.get(0))
 }
 
-/// The person's time zone from their LINA agent (read under its RLS scope), or UTC.
+/// The person's own time zone, else their lead's, whichever agent the transaction acts for.
+async fn own_zone(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
+    let person = goals::person(tx).await?;
+    match (person.timezone, person.lina_agent) {
+        (Some(zone), _) => Ok(Some(zone)),
+        (None, Some(lead)) => world::agent::timezone(tx, &lead).await,
+        (None, None) => Ok(None),
+    }
+}
+
+/// The person's time zone, or UTC.
 pub(crate) async fn person_zone(store: &Store) -> Result<String, StoreError> {
-    let person = store.shared(async |tx| goals::person(tx).await).await?;
-    let Some(lina) = person.lina_agent.map(AgentId::new) else {
-        return Ok("UTC".to_owned());
-    };
-    store
-        .scoped(&lina, async |tx| {
-            Ok(world::read::timezone(tx, &lina)
-                .await?
-                .unwrap_or_else(|| "UTC".to_owned()))
-        })
-        .await
+    store.shared(async |tx| person_zone_in_tx(tx).await).await
 }
 
 /// [`person_zone`] inside an existing transaction of any scope.
 pub(crate) async fn person_zone_in_tx(tx: &Transaction<'_>) -> Result<String, StoreError> {
-    let zone = match goals::person(tx).await?.lina_agent {
-        Some(lina) => crate::world::agent::timezone(tx, &lina).await?,
-        None => None,
-    };
-    Ok(zone.unwrap_or_else(|| "UTC".to_owned()))
+    Ok(own_zone(tx).await?.unwrap_or_else(|| "UTC".to_owned()))
 }
 
-/// Best-effort timezone lookup inside an existing transaction: person's LINA agent, then `keeper`, falling back to UTC.
-/// The rows this scope can read come first; a shared transaction reads none and asks for the zone by name.
+/// The person's time zone, else `keeper`'s, else UTC, inside an existing transaction of any scope.
 pub(crate) async fn zone_in_tx(
     tx: &Transaction<'_>,
     keeper: &AgentId,
 ) -> Result<String, StoreError> {
-    let person = goals::person(tx).await?;
-    if let Some(lina) = person.lina_agent.as_deref().map(AgentId::new)
-        && let Some(zone) = world::read::timezone(tx, &lina).await?
-    {
-        return Ok(zone);
-    }
-    if let Some(zone) = world::read::timezone(tx, keeper).await? {
-        return Ok(zone);
-    }
-    if person.lina_agent.is_some() {
-        return person_zone_in_tx(tx).await;
-    }
-    let zone = crate::world::agent::timezone(tx, keeper.as_str()).await?;
+    let zone = match own_zone(tx).await? {
+        Some(zone) => Some(zone),
+        None => world::agent::timezone(tx, keeper.as_str()).await?,
+    };
     Ok(zone.unwrap_or_else(|| "UTC".to_owned()))
 }
 
