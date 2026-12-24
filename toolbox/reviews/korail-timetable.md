@@ -52,7 +52,7 @@ The guide's limits hold in the code: it reads KORAIL's board, downloads a workbo
 | An unknown or empty note counts as running on the day. | `unreadable`: the file does not say. |
 | A time of `00:00` is dropped without a word. | `unreadable`: it could be midnight or an empty formula. |
 | "역" is removed anywhere in a name. | Removed only at the end. |
-| A missing 비고 column is ignored. | `unreadable`. So are a missing heading inside a table, a station's column without any time (even in a table of one train), anything but a time or an empty mark under a station, a time under no station, times against the order of the stations, and a formula without a stored value. |
+| A missing 비고 column is ignored. | `unreadable`. So are a missing heading inside a table, a station's column without any time (even in a table of one train), anything but a time or an empty mark under a station, a time under no station, times, a day note or a train type in a row without a train number, times against the order of the stations, and a formula without a stored value. |
 | Every failure is one error text and exit code 2. | Each cause is its own result. |
 
 ## Tests and real data

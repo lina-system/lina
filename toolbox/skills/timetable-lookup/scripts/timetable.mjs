@@ -133,7 +133,8 @@ function tables(header, sheet) {
 }
 
 /** Wider than what `time` reads, to notice times that stand where none belong. */
-const isTime = (cell) => (typeof cell === 'number' ? cell > 0 && cell < 1 : /^\d{1,2}:\d{2}(:\d{2})?$/.test(plain(cell)));
+// A time can be stored with its day, as in 46082.35.
+const isTime = (cell) => (typeof cell === 'number' ? cell > 0 && cell % 1 !== 0 : /^\d{1,2}:\d{2}(:\d{2})?$/.test(plain(cell)));
 
 function time(cell, where) {
   if (['', '-'].includes(plain(cell))) return undefined;
@@ -200,7 +201,10 @@ function search(sheets, { from, to, date, after, before }) {
           timed.add(start + i);
           times.push(minutes);
         });
-        if (times.length && !number) throw new Unreadable('train_unknown', `${sheet}: a row has times but no train number`);
+        // A note or a type that slid down would leave the train above and join the next one.
+        if (!number && (times.length || [DAYS, TYPE].some((name) => plain(row[at(name)])))) {
+          throw new Unreadable('train_unknown', `${sheet}: a row has times, a day note or a train type but no train number`);
+        }
         // A column that moved makes the train arrive before it left, which past midnight reads as almost a day.
         const trip = times.reduce((sum, minutes, i) => sum + (i ? (minutes - times[i - 1] + DAY_MINUTES) % DAY_MINUTES : 0), 0);
         if (trip > LONGEST_TRIP) throw new Unreadable('time_unknown', `${where}: its times do not follow the order of the stations`);
