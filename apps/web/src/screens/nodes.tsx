@@ -150,7 +150,7 @@ function ActionSheet({ kind, node, onClose, onRenewed }: { kind: ActionKind; nod
       <NodeForm title={[node.name, title].join(SEP)} testid="node-action-sheet" step={kind} onClose={dismiss} busy={busy}>
         {kind === "rename" ? (
           <>
-            <KoreanInput label={W.nodeName} value={text} onValue={setText} onEnter={rename} disabled={busy} autoFocus />
+            <KoreanInput label={W.nodeName} value={text} saved={node.name} onValue={setText} onEnter={rename} disabled={busy} autoFocus />
             <button type="button" class="settings-sheet-button" disabled={!typed || typed === node.name || busy} onClick={rename} data-testid="node-save">{W.save}</button>
           </>
         ) : kind === "keeper" ? (
