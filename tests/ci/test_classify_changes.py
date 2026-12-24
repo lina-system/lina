@@ -124,10 +124,11 @@ def _main_output(monkeypatch, capsys, paths: list[str]) -> list[str]:
 
 @pytest.mark.parametrize("paths,ci_scripts", [
     (["core/src/lib.rs", "Cargo.lock", "rust-toolchain.toml"], "false"),
-    (["storage/postgres/migrations/0004_work.sql", "storage/postgres/compose.yaml"], "false"),
+    (["storage/postgres/migrations/0004_work.sql"], "false"),
+    (["storage/postgres/compose.yaml"], "true"),
     ([".github/workflows/ci.yml"], "true"),
     (["tests/ci/test_classify_changes.py"], "true"),
-], ids=["rust-only", "store-only", "workflow", "ci-test"])
+], ids=["rust-only", "store-only", "postgres-image", "workflow", "ci-test"])
 def test_main_starts_the_ci_script_tests_for_their_own_files(monkeypatch, capsys, paths, ci_scripts):
     assert f"ci_scripts={ci_scripts}" in _main_output(monkeypatch, capsys, paths)
 

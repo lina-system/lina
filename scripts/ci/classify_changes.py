@@ -24,6 +24,7 @@ _CI_SCRIPT_PATHS = (
     "tests/ci/", "scripts/ci/", ".github/", "core/tests/", "core/Cargo.toml",
     "toolbox/skills/", "scripts/dev/skill_reach.py", "scripts/dev/skill_reach_cases.json",
     "storage/Cargo.toml", "cognition-engine/Cargo.toml", "services/node/Cargo.toml", "services/telegram/Cargo.toml",
+    "storage/postgres/compose.yaml",
 )
 # Standalone gate/maintenance scripts that core and engine tests never run.
 _CI_ONLY_SCRIPTS = frozenset({

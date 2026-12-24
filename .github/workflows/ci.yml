@@ -870,11 +870,40 @@ jobs:
       - name: Prepare the pinned Rust toolchain for browser tests
         run: cargo --version
 
-      - name: Get the core tests' Postgres image
-        uses: ./.github/actions/test-image
+      # Chromium drops a page load (ERR_NETWORK_CHANGED) when a container's network interface comes or goes, so the
+      # core behind the owner-core specs must not start its Postgres in a container (lina#2320).
+      - name: Build pgvector for the runner's Postgres
+        uses: ./.github/actions/runner-postgres
 
       - name: Capture at 1280 and 390, chat layout at 1440, 1280 and 390, chat in WebKit at 1280 and 390
-        run: npx playwright test -c web/playwright.config.ts
+        # The log lists every container event and interface change during the specs, so a page load that failed for one
+        # of them can be told from another failure.
+        run: |
+          docker events --filter type=container --filter type=network > "$RUNNER_TEMP/docker-events.log" 2>&1 &
+          ip -o -ts monitor link > "$RUNNER_TEMP/link-changes.log" 2>&1 &
+          # A network made and removed on purpose must show up in both lists, or an empty list proves nothing.
+          probe() {
+            for _ in 1 2 3 4 5; do
+              docker network create -o com.docker.network.bridge.name="$1" "$1" > /dev/null
+              docker network rm "$1" > /dev/null
+              sleep 1
+              if grep -q "network destroy.*$1" "$RUNNER_TEMP/docker-events.log" && grep -q "Deleted.*$1" "$RUNNER_TEMP/link-changes.log"; then
+                echo "$1 is in both lists"
+                return 0
+              fi
+            done
+            echo "::warning::$1 is missing from a list, so the lists below prove nothing."
+          }
+          probe lina-probe-0 || true
+          status=0
+          npx playwright test -c web/playwright.config.ts || status=$?
+          probe lina-probe-1 || true
+          kill %1 %2 || true
+          for list in docker-events link-changes; do
+            echo "$list during the browser specs: $(grep -vc lina-probe "$RUNNER_TEMP/$list.log") lines"
+            grep -v lina-probe "$RUNNER_TEMP/$list.log" || true
+          done
+          exit "$status"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -938,23 +967,9 @@ jobs:
         with:
           shared-key: engine-contract
           save-if: ${{ github.event_name == 'push' }}
-      # scripts/mock-core.sh starts its own throwaway Postgres from the runner's server. The store needs the pgvector
-      # of storage/postgres/compose.yaml (the distribution's package is older), built from its release tarball.
+      # scripts/mock-core.sh starts its own throwaway Postgres from the runner's server.
       - name: Build pgvector for the runner's Postgres
-        env:
-          PGVECTOR_VERSION: 0.8.7
-          PGVECTOR_SHA256: cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y postgresql-server-dev-16
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/pgvector.tar.gz" "https://github.com/pgvector/pgvector/archive/refs/tags/v${PGVECTOR_VERSION}.tar.gz"
-          echo "${PGVECTOR_SHA256}  $RUNNER_TEMP/pgvector.tar.gz" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/pgvector"
-          tar -xzf "$RUNNER_TEMP/pgvector.tar.gz" -C "$RUNNER_TEMP/pgvector" --strip-components=1
-          # No LLVM bitcode (the runner has no matching clang), and no -march=native.
-          make -C "$RUNNER_TEMP/pgvector" with_llvm=no OPTFLAGS=""
-          sudo make -C "$RUNNER_TEMP/pgvector" with_llvm=no OPTFLAGS="" install
+        uses: ./.github/actions/runner-postgres
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
