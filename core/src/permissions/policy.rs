@@ -282,9 +282,9 @@ const ENGINE_STATE: &str = "Refused: this command or tool changes the engine's o
 
 /// The command text with `$LINA_HOME` and the runtime's home put in, under its name and the name from before the rename
 /// (`$LINA_ENGINE_HOME`), which its shells also hold ([`crate::wire::pump::runtime_env`]).
-fn with_homes(text: &str, roots: &Roots) -> String {
-    let core = roots.home.to_string_lossy();
-    let engine = roots.home.join(ENGINE);
+pub(crate) fn with_homes(text: &str, home: &Path) -> String {
+    let core = home.to_string_lossy();
+    let engine = home.join(ENGINE);
     let engine = engine.to_string_lossy();
     text.replace("${LINA_AGENT_RUNTIME_HOME}", &engine)
         .replace("$LINA_AGENT_RUNTIME_HOME", &engine)
@@ -298,7 +298,7 @@ fn with_homes(text: &str, roots: &Roots) -> String {
 fn changes_engine(text: &str, roots: &Roots) -> bool {
     !command::scope::read_only(text)
         && (read::in_engine(&read::led(roots.workdir), roots.home)
-            || named_paths(&with_homes(text, roots), roots)
+            || named_paths(&with_homes(text, roots.home), roots)
                 .iter()
                 .any(|p| read::in_engine(p, roots.home)))
 }
@@ -306,7 +306,7 @@ fn changes_engine(text: &str, roots: &Roots) -> bool {
 /// Whether a command could read the store of kept copies (crate::permissions::keep): a path it names lies in the store
 /// ([`named_paths`]), or a search through a folder that holds the store, or `kept` named where it could lead there.
 fn reaches_kept(text: &str, roots: &Roots) -> bool {
-    let text = with_homes(text, roots);
+    let text = with_homes(text, roots.home);
     let paths = named_paths(&text, roots);
     let recursive = RECURSIVE.is_match(&text);
     let workdir = read::led(roots.workdir);
@@ -942,7 +942,8 @@ mod tests {
         for t in [
             format!("rm {}/agent.db", engine.display()), "rm -f $LINA_AGENT_RUNTIME_HOME/agent.db".into(), "echo x > ${LINA_AGENT_RUNTIME_HOME}/x".into(),
             "rm -f $LINA_ENGINE_HOME/agent.db".into(), "echo x > ${LINA_ENGINE_HOME}/x".into(),
-            "cp notes.txt $LINA_HOME/engine/".into(), "rm -rf ../../engine".into(), "sqlite3 ../../engine/agent.db 'DELETE FROM t'".into(),
+            "cp notes.txt $LINA_HOME/engine/".into(), "echo x >$LINA_HOME/engine/agent.db".into(),
+            "(echo x) >$LINA_HOME/engine/agent.db".into(), "echo x >../../engine/agent.db".into(), "rm -rf ../../engine".into(), "sqlite3 ../../engine/agent.db 'DELETE FROM t'".into(),
         ] {
             refused(bash(&t, &work), &t);
         }
