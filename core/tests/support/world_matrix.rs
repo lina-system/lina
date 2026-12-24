@@ -805,8 +805,11 @@ fn compared_request(open: &Value, protected: bool) -> Value {
     request["system_prompt"] = json!(prompt[..end]);
     request.as_object_mut().unwrap().remove("session");
     // Beside World text the frame carries the prompt of a subagent apart: it must be this one without that text.
-    if !protected && let Some(sub) = request.as_object_mut().unwrap().remove("subagent_prompt") {
-        assert_eq!(sub, request["system_prompt"], "a subagent's prompt");
+    if !protected && let Some(sub) = request.get("subagent_prompt") {
+        assert_eq!(*sub, request["system_prompt"], "a subagent's prompt");
+        // `retain` keeps the order of the other fields, which are compared as text.
+        let fields = request.as_object_mut().unwrap();
+        fields.retain(|name, _| name != "subagent_prompt");
     }
     for model in request["models"].as_array_mut().unwrap() {
         model.as_object_mut().unwrap().remove("api_key");
