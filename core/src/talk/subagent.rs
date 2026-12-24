@@ -24,10 +24,11 @@ pub const LIMITS: Subagents = Subagents {
 
 /// The host tools a subagent may call: each only reads, and none speaks for the session or asks the person. Every other
 /// host tool writes to the record, opens a card or plans work, which stays with the session that started the subagent.
-pub const TOOLS: [&str; 7] = [
+pub const TOOLS: [&str; 8] = [
     "cache_breaks",
     "expand",
     "open",
+    "recorded_failure",
     "search",
     "skill_view",
     "skills_list",

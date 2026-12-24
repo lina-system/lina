@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use lina_core::goals::contract::node_tools::ENGINE;
+use lina_core::goals::contract::node_tools::{Kind, Tool};
 use tokio::fs;
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -13,12 +13,15 @@ use uuid::Uuid;
 use crate::protocol::ProbeReport;
 use crate::upkeep;
 
+/// A tool the core pinned for the probe, with its row and program when this node has it.
+pub type Pinned = (String, Option<(&'static Tool, PathBuf)>);
+
 const LIMIT: Duration = Duration::from_secs(30);
 /// Not `tasks/`: secrets.rs and the disk sweep read every folder there.
 const SCRATCH: &str = "probes";
 
 /// Reason codes are fixed ASCII (`^[a-z0-9_:.-]{1,64}$`); the first failure wins, tools before scratch steps.
-pub async fn run(folder: &Path, probe: Uuid, pinned: &[(String, Option<PathBuf>)]) -> ProbeReport {
+pub async fn run(folder: &Path, probe: Uuid, pinned: &[Pinned]) -> ProbeReport {
     let started = Instant::now();
     let dir = folder.join(SCRATCH).join(probe.to_string());
     let reason = match timeout(LIMIT, check(&dir, probe, pinned)).await {
@@ -36,14 +39,14 @@ pub async fn run(folder: &Path, probe: Uuid, pinned: &[(String, Option<PathBuf>)
     }
 }
 
-async fn check(dir: &Path, probe: Uuid, pinned: &[(String, Option<PathBuf>)]) -> Option<String> {
-    for (name, binary) in pinned {
-        let Some(binary) = binary else {
+async fn check(dir: &Path, probe: Uuid, pinned: &[Pinned]) -> Option<String> {
+    for (name, found) in pinned {
+        let Some((tool, binary)) = found else {
             return Some(format!("missing:{name}"));
         };
-        // The engine gets a home of its own inside the scratch folder, which cleanup removes.
-        let home = (name == ENGINE).then(|| dir.join("home"));
-        if upkeep::version(name, binary, home.as_deref())
+        // The engine and an external agent get a home inside the scratch folder, which cleanup removes.
+        let home = matches!(tool.kind, Kind::Engine | Kind::Agent).then(|| dir.join("home"));
+        if upkeep::version(tool, binary, home.as_deref())
             .await
             .is_err()
         {
@@ -87,6 +90,8 @@ async fn cleanup(dir: &Path) -> Result<(), &'static str> {
 
 #[cfg(test)]
 mod tests {
+    use lina_core::goals::contract::node_tools::TOOLS;
+
     use super::*;
     use crate::test_support::TempDir;
 
@@ -94,10 +99,13 @@ mod tests {
     const WORKS: &str = "/usr/bin/true";
     const FAILS: &str = "/usr/bin/false";
 
-    fn pinned(tools: &[(&str, Option<&str>)]) -> Vec<(String, Option<PathBuf>)> {
+    fn pinned(tools: &[(&str, Option<&str>)]) -> Vec<Pinned> {
         tools
             .iter()
-            .map(|(name, binary)| ((*name).to_owned(), binary.map(PathBuf::from)))
+            .map(|(name, binary)| {
+                let tool = TOOLS.iter().find(|t| t.name == *name).unwrap();
+                ((*name).to_owned(), binary.map(|b| (tool, PathBuf::from(b))))
+            })
             .collect()
     }
 

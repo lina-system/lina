@@ -1,4 +1,4 @@
-//! The large-file store (docs/core/storage.md): holds blobs over [`POINTER_LIMIT`] by sha256, while the forge stores
+//! The large-file store (docs/core/storage.md): holds blobs over the [`Threshold`] by sha256, while the forge stores
 //! a [`Pointer`]. It is the folder `LINA_HOME/large-files` unless `serve` names an S3-compatible store. Nodes and the
 //! app move the bytes only through signed addresses the core issues: presigned URLs of the external store, or the
 //! core's own signed paths, which stream the built-in store.
@@ -18,7 +18,7 @@ use futures_util::{Stream, StreamExt as _};
 use hmac::{Hmac, KeyInit, Mac};
 use regex::Regex;
 use reqwest::{Client, StatusCode};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::Digest as _;
 use subtle::ConstantTimeEq as _;
 use tokio::fs::{self, File};
@@ -27,12 +27,12 @@ use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 use url::{Url, form_urlencoded};
 use uuid::Uuid;
 
-pub const POINTER_LIMIT: u64 = 8 * 1024 * 1024;
 pub const LARGEST: u64 = 5 * 1024 * 1024 * 1024;
 pub const ADDRESS_LIFE: Duration = Duration::from_secs(3600);
 pub const FOLDER: &str = "large-files";
 pub const STREAMED: &str = "/api/lina/large-files/";
 const API: &str = "/api/lina";
+const MIB: u64 = 1024 * 1024;
 const PARTIAL: &str = "partial";
 const CALL_LIMIT: Duration = Duration::from_secs(30);
 const POINTER_HEAD: &[u8] = b"lina-large-file 1\nsha256 ";
@@ -84,6 +84,61 @@ impl<'de> Deserialize<'de> for Sha256 {
         String::deserialize(deserializer)?
             .parse()
             .map_err(serde::de::Error::custom)
+    }
+}
+
+/// The largest file the core takes as it is; a larger one goes to the store. Each install sets its own and the core
+/// publishes it in this shape. The default is also what a core from before the setting takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Threshold {
+    pointer_threshold: u64,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "{0:?} is not a number of bytes from {min} ({min_mib} MiB) to {max} ({max_mib} MiB)",
+    min = Threshold::MIN,
+    min_mib = Threshold::MIN / MIB,
+    max = Threshold::MAX,
+    max_mib = Threshold::MAX / MIB
+)]
+pub struct NotThreshold(String);
+
+impl Threshold {
+    /// The core reads no stored file, so this stays above a run's result, its progress and the content of an act.
+    pub const MIN: u64 = MIB;
+    /// The largest whole MiB that fits, in base64 and with a data URL's prefix, in the 20 MiB of a talk message. A
+    /// larger threshold would leave files too long for a message and too small for the store.
+    pub const MAX: u64 = 14 * MIB;
+    pub const DEFAULT: Self = Self {
+        pointer_threshold: 8 * MIB,
+    };
+
+    pub fn bytes(self) -> u64 {
+        self.pointer_threshold
+    }
+}
+
+impl FromStr for Threshold {
+    type Err = NotThreshold;
+
+    fn from_str(text: &str) -> Result<Self, NotThreshold> {
+        text.parse()
+            .ok()
+            .filter(|bytes| (Self::MIN..=Self::MAX).contains(bytes))
+            .map(|pointer_threshold| Self { pointer_threshold })
+            .ok_or_else(|| NotThreshold(text.to_owned()))
+    }
+}
+
+impl fmt::Display for Threshold {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let bytes = self.pointer_threshold;
+        if bytes.is_multiple_of(MIB) {
+            write!(f, "{} MiB", bytes / MIB)
+        } else {
+            write!(f, "{bytes} bytes")
+        }
     }
 }
 
@@ -208,6 +263,7 @@ enum Backend {
 
 pub struct LargeFiles {
     backend: Backend,
+    threshold: Threshold,
     gc_gate: Arc<RwLock<()>>,
     pinned: Arc<Mutex<HashSet<Sha256>>>,
 }
@@ -322,9 +378,18 @@ impl LargeFiles {
         Self::of(Backend::BuiltIn(BuiltIn { root, key }))
     }
 
+    pub fn with_threshold(self, threshold: Threshold) -> Self {
+        Self { threshold, ..self }
+    }
+
+    pub fn threshold(&self) -> Threshold {
+        self.threshold
+    }
+
     fn of(backend: Backend) -> Self {
         Self {
             backend,
+            threshold: Threshold::DEFAULT,
             gc_gate: Arc::new(RwLock::new(())),
             pinned: Arc::new(Mutex::new(HashSet::new())),
         }
