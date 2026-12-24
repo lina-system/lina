@@ -2730,7 +2730,8 @@ async fn a_turn_that_started_unchecked_stays_so_on_its_next_engine() {
                 {"type": "touch", "file": "asked"},
                 {"type": "wait_file", "file": "changed"},
                 {"type": "settled", "says": 1, "outcome": "failed",
-                    "error": {"message": "busy", "status": 429, "retry_after_ms": 1}}
+                    "error": {"message": "busy", "status": 429, "retry_after_ms": 1}},
+                {"type": "sleep_forever"}
             ],
             [
                 {"type": "line", "line": assistant_line("a1", 100, "Here you are.")},
