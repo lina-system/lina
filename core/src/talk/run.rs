@@ -4051,10 +4051,18 @@ async fn store_replacement(
     }
 }
 
-/// Whether `line` is what a forget has left of `sent`: words of it, in their order.
+/// Whether `line` is what a forget has left of `sent`: words of it, in their order. Only the end of a line loses its full
+/// stops, and a forget can make another word the last one.
 fn is_left_of(line: &str, sent: &str) -> bool {
-    let mut sent = sent.split_whitespace();
-    line.split_whitespace()
+    let words = |text: &'_ str| -> Vec<String> {
+        let words = text.split_whitespace();
+        words
+            .map(|word| word.trim_end_matches('.').to_owned())
+            .collect()
+    };
+    let mut sent = words(sent).into_iter();
+    words(line)
+        .into_iter()
         .all(|word| sent.any(|said| said == word))
 }
 
@@ -4076,20 +4084,22 @@ async fn record_inner(
         .iter()
         .filter(|note| note.source_message.is_none_or(|id| live.contains(&id)))
         .filter_map(|note| {
-            let lines: Vec<String> = current
+            let mut lines: Vec<String> = current
                 .get(&note.note_id)?
                 .iter()
                 .map(|line| crate::permissions::redact::stored(line))
                 .collect();
-            let left: Vec<&str> = note
+            // Each line of the note stands for one that was sent, so none is named twice.
+            let left: Vec<String> = note
                 .words
                 .lines()
                 .filter_map(|sent| {
-                    lines
+                    let (at, _) = lines
                         .iter()
-                        .map(String::as_str)
-                        .filter(|line| is_left_of(line, sent))
-                        .max_by_key(|line| line.len())
+                        .enumerate()
+                        .filter(|(_, line)| is_left_of(line, sent))
+                        .max_by_key(|(_, line)| line.len())?;
+                    Some(lines.remove(at))
                 })
                 .collect();
             (!left.is_empty()).then(|| crate::memory::reads::InnerNote {

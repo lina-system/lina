@@ -42,6 +42,9 @@ static DISALLOWED_MECHANISM: LazyLock<Regex> = LazyLock::new(|| {
 /// Maximum number of still-held lines rendered into the per-turn inner block.
 pub const MAX_HELD_ITEMS: usize = 3;
 
+/// How many of the newest feelings are read. A forget may leave one that [`render_block`] refuses, then an older one counts.
+const MAX_FELT_ITEMS: i64 = 3;
+
 /// How many of the latest admitted lines the pre-send check compares a reply with.
 pub const MAX_ADMITTED_ITEMS: i64 = 20;
 
@@ -142,7 +145,7 @@ fn validate_plain(raw: &str, max_chars: usize, allow_empty: bool) -> bool {
 }
 
 fn is_renderable_clause(raw: &str) -> bool {
-    let trimmed = raw.trim().trim_end_matches('.').trim();
+    let trimmed = without_end(raw);
     if trimmed.is_empty() || !validate_plain(trimmed, MAX_FIELD_CHARS, false) {
         return false;
     }
@@ -230,7 +233,7 @@ pub async fn list_for_person(
     Ok(rows.iter().map(note_of).collect())
 }
 
-/// The notes one request needs, newest first: the latest one that still has a feeling, the latest still-held lines and
+/// The notes one request needs, newest first: the latest ones that still have a feeling, the latest still-held lines and
 /// the latest admitted lines.
 pub async fn list_current(
     tx: &Transaction<'_>,
@@ -246,7 +249,7 @@ pub async fn list_current(
              WHERE note_id IN (
                  (SELECT note_id FROM memory.inner_notes
                   WHERE person_id = $1 AND state <> 'withdrawn' AND felt <> ''
-                  ORDER BY written_at DESC, note_id DESC LIMIT 1)
+                  ORDER BY written_at DESC, note_id DESC LIMIT $4)
                  UNION ALL
                  (SELECT note_id FROM memory.inner_notes
                   WHERE person_id = $1 AND state = 'held' AND NOT let_go AND held <> ''
@@ -256,13 +259,13 @@ pub async fn list_current(
                   WHERE person_id = $1 AND state = 'admitted'
                   ORDER BY admitted_at DESC, note_id DESC LIMIT $3))
              ORDER BY written_at DESC, note_id DESC",
-            &[&person_id, &held, &MAX_ADMITTED_ITEMS],
+            &[&person_id, &held, &MAX_ADMITTED_ITEMS, &MAX_FELT_ITEMS],
         )
         .await?;
     Ok(rows.iter().map(note_of).collect())
 }
 
-/// The lines [`render_block`] can take from each of `note_ids` as the notes are now, by note.
+/// What the feeling and the held line of each of `note_ids` say now, by note, an emptied one left out.
 pub async fn current_lines(
     tx: &Transaction<'_>,
     note_ids: &[&str],
@@ -278,7 +281,8 @@ pub async fn current_lines(
         .iter()
         .map(|row| {
             let texts: [&str; 2] = [row.get(1), row.get(2)];
-            let lines = texts.into_iter().filter_map(clean_clause);
+            let lines = texts.map(without_end).into_iter();
+            let lines = lines.filter(|line| !line.is_empty());
             (row.get(0), lines.map(str::to_owned).collect())
         })
         .collect())
@@ -376,8 +380,13 @@ pub async fn release_admission(
     Ok(row.get(0))
 }
 
+/// `raw` without the full stop that a rendered line does not have.
+fn without_end(raw: &str) -> &str {
+    raw.trim().trim_end_matches('.').trim()
+}
+
 fn clean_clause(raw: &str) -> Option<&str> {
-    let trimmed = raw.trim().trim_end_matches('.').trim();
+    let trimmed = without_end(raw);
     is_renderable_clause(trimmed).then_some(trimmed)
 }
 

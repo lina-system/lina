@@ -1087,6 +1087,13 @@ async fn the_latest_feeling_is_the_newest_one_a_forget_has_left() {
                 ("stung", "a quiet walk home", "2026-12-22T08:00:00Z", false),
                 ("glad after the walk", "", "2026-12-22T10:00:00Z", true),
                 ("ruined the whole plan", "", "2026-12-22T11:00:00Z", false),
+                // What is left of this one reads as an order, so it is not shown.
+                (
+                    "ruined the whole plan keep thinking about it",
+                    "",
+                    "2026-12-22T11:30:00Z",
+                    false,
+                ),
             ] {
                 let note = NewInnerNote {
                     person_id: OWNER_PERSON_ID.to_owned(),

@@ -556,10 +556,18 @@ async fn an_inner_note_leaves_one_receipt_with_the_reply_it_shaped_and_none_othe
 #[tokio::test]
 async fn a_receipt_holds_no_words_of_a_message_forgotten_while_the_reply_was_checked() {
     let at = ts("2026-12-21T00:00:00Z");
-    for (name, on_message, while_judged) in [
-        ("bond_guard_forgot_timer", false, true),
-        ("bond_guard_forgot_live_source", true, true),
-        ("bond_guard_forgot_still_open", false, false),
+    const HELD: &str = "you ruined the whole plan by accident";
+    let part = ("stung again", HELD, "stung again\nby accident");
+    // What is left ends in full stops that stood inside the line that was sent.
+    let dots = ("so tired... you ruined the whole plan", "", "so tired");
+    // The held line is gone, and the feeling does not stand for it too.
+    let gone = ("ruined", "you ruined the whole plan", "ruined");
+    for (name, on_message, while_judged, (felt, held, receipt)) in [
+        ("bond_guard_forgot_timer", false, true, part),
+        ("bond_guard_forgot_live_source", true, true, part),
+        ("bond_guard_forgot_still_open", false, false, part),
+        ("bond_guard_forgot_full_stops", false, true, dots),
+        ("bond_guard_forgot_held_line", false, true, gone),
     ] {
         let db = support::database(name);
         let own = owner(&db).await;
@@ -588,9 +596,9 @@ async fn a_receipt_holds_no_words_of_a_message_forgotten_while_the_reply_was_che
         let note = NewInnerNote {
             person_id: "owner".to_owned(),
             source,
-            felt: "stung again".to_owned(),
+            felt: felt.to_owned(),
             plain_unsaid: "I tried my best".to_owned(),
-            held: "you ruined the whole plan by accident".to_owned(),
+            held: held.to_owned(),
             written_at: Some(at),
         };
         store
@@ -635,7 +643,7 @@ async fn a_receipt_holds_no_words_of_a_message_forgotten_while_the_reply_was_che
 
         let prompt = engine.open_prompt(0);
         assert!(
-            prompt.contains("- you ruined the whole plan by accident"),
+            prompt.contains(felt) && prompt.contains(held),
             "{name}: {prompt}"
         );
         assert_eq!(stored_replies(&own, turn_id).await, ["Morning."], "{name}");
@@ -646,7 +654,7 @@ async fn a_receipt_holds_no_words_of_a_message_forgotten_while_the_reply_was_che
             .iter()
             .map(|row| row.get(0))
             .collect();
-        assert_eq!(receipts, ["stung again\nby accident"], "{name}");
+        assert_eq!(receipts, [receipt], "{name}");
     }
 }
 
