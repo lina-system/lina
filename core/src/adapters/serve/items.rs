@@ -26,15 +26,18 @@ use super::{
 };
 use crate::{
     goals::{
-        self, Answer, Answered, AreaSet, Filter, GoalId, GoalTitle, Item, Marked, Moved, Needs,
-        NewTask, NewTodo, OpenedBy, Renamed, Reopened, RunId, StandaloneShellRun, TaskId, TaskKind,
-        TaskNeeds, TodoId, TodosChecked, Undone, drive,
+        self, Answer, Answered, AreaSet, External, ExternalState, Filter, GoalId, GoalTitle, Item,
+        Marked, Moved, Needs, NewTask, NewTodo, OpenedBy, Renamed, Reopened, RunId,
+        StandaloneShellRun, TaskId, TaskKind, TaskNeeds, TodoId, TodosChecked, Undone, drive,
         handoff::{self, Handed},
         node_tools,
     },
-    permissions::ask::{
-        grant,
-        todo::{APPROVE, KEEP, Key, Kind, REJECT, Setting},
+    permissions::{
+        ask::{
+            grant,
+            todo::{APPROVE, KEEP, Key, Kind, REJECT, Setting},
+        },
+        redact,
     },
     store::{AgentId, StoreError, Transaction},
     talk::{
@@ -121,7 +124,11 @@ fn refused(answered: Answered) -> Refusal {
     }
 }
 
-async fn load_item(tx: &Transaction<'_>, id: Uuid, hold: Duration) -> Result<Item, StoreError> {
+pub(super) async fn load_item(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    hold: Duration,
+) -> Result<Item, StoreError> {
     Ok(goals::item(tx, id, hold)
         .await?
         .expect("an updated goal or to-do is an item"))
@@ -263,6 +270,47 @@ struct NewItem {
     agent: Option<String>,
     text: Option<String>,
     due: Option<String>,
+    once_key: Option<String>,
+    external_ref: Option<String>,
+    external_state: Option<ExternalState>,
+    external_revision: Option<i64>,
+    milestone: Option<String>,
+    labels: Option<Vec<String>>,
+}
+
+fn invalid_external(message: &str) -> Refusal {
+    Refusal::bad_request("invalid_external", message)
+}
+
+/// A tracker's text as the core keeps it: trimmed, with secrets masked as in the person's own text.
+pub(super) fn external_text(text: &str, most: usize) -> Result<String, Refusal> {
+    if text.chars().count() > most {
+        return Err(invalid_external(
+            "external_ref takes 2,048 characters, a milestone and a label 256",
+        ));
+    }
+    Ok(redact::stored(text.trim()))
+}
+
+pub(super) fn external_ref(text: &str) -> Result<String, Refusal> {
+    external_text(text, 2048)
+}
+
+pub(super) fn milestone(text: &str) -> Result<String, Refusal> {
+    external_text(text, 256)
+}
+
+pub(super) fn labels(labels: &[String]) -> Result<Vec<String>, Refusal> {
+    let labels: Vec<String> = labels
+        .iter()
+        .map(|label| external_text(label, 256))
+        .collect::<Result<_, _>>()?;
+    if labels.len() > 100 || labels.iter().any(String::is_empty) {
+        return Err(invalid_external(
+            "labels takes at most 100, none of them empty",
+        ));
+    }
+    Ok(labels)
 }
 
 #[derive(Deserialize)]
@@ -341,7 +389,37 @@ struct Given<'a> {
 }
 
 async fn add(State(app): AppState, client: Client, body: Bytes) -> Res {
-    let Json(new) = Json::<NewItem>::from_bytes(&body).unwrap_or_default();
+    let new: NewItem = serde_json::from_slice(&body).map_err(|_| {
+        Refusal::bad_request(
+            "invalid_item",
+            "a field of the item has a value it cannot take",
+        )
+    })?;
+    if new
+        .once_key
+        .as_deref()
+        .is_some_and(|key| key.trim().is_empty() || key.chars().count() > 512 || key.contains('\0'))
+    {
+        return Err(invalid_external(
+            "once_key takes 1 to 512 characters, not all spaces",
+        ));
+    }
+    if new.external_revision.is_some() && new.once_key.is_none() {
+        return Err(invalid_external(
+            "external_revision needs the once_key of the item it is a revision of",
+        ));
+    }
+    let external_ref = new.external_ref.as_deref().map(external_ref).transpose()?;
+    let milestone = new.milestone.as_deref().map(milestone).transpose()?;
+    let labels = labels(&new.labels.unwrap_or_default())?;
+    let external = External {
+        once_key: new.once_key.as_deref(),
+        revision: new.external_revision,
+        reference: external_ref.as_deref().filter(|r| !r.is_empty()),
+        state: new.external_state,
+        milestone: milestone.as_deref().filter(|m| !m.is_empty()),
+        labels: &labels,
+    };
     let text = new.text.unwrap_or_default();
     let text = text.trim();
     if text.is_empty() {
@@ -354,7 +432,7 @@ async fn add(State(app): AppState, client: Client, body: Bytes) -> Res {
         .transpose()
         .map_err(|_| Refusal::bad_request("invalid_due", "due must be a date as YYYY-MM-DD"))?;
     let named = new.agent;
-    let item = app
+    let (item, opened) = app
         .shared(async |tx| {
             let agent = match named {
                 Some(id) => AgentId::new(id),
@@ -385,15 +463,19 @@ async fn add(State(app): AppState, client: Client, body: Bytes) -> Res {
                 held: false,
                 opened_by: OpenedBy::Person,
             };
-            let todo = goals::todo_open(tx, &agent, new)
-                .await?
-                .expect("a to-do with no once_key always opens");
+            let (todo, opened) = goals::todo_import(tx, &agent, new, external).await?;
             Ok(goals::item(tx, todo.0, app.hold)
                 .await?
+                .map(|item| (item, opened))
                 .ok_or_else(|| Refusal::unknown_agent(&agent)))
         })
         .await??;
-    Ok((StatusCode::CREATED, Json(item)).into_response())
+    let status = if opened {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(item)).into_response())
 }
 
 async fn add_shell_run(State(app): AppState, _device: Device, body: Bytes) -> Res {
@@ -1237,7 +1319,7 @@ async fn answer_todo(
                         .and_then(|v| serde_json::from_value(v).ok()),
                     _ => None,
                 };
-                grant::grant_act(tx, keeper, key.as_ref(), &told.answer, act).await?;
+                grant::grant_act(tx, keeper, key.as_ref(), &told.answer, act, device.is_some()).await?;
                 let Some(row) = &row else { continue };
                 let conversation = match &key {
                     Some(Key::Question { conversation, .. }) => *conversation,
