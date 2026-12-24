@@ -1084,15 +1084,12 @@ impl Checkout {
         let heeded = heed_filters(into, log).await?;
         // The clone already has the branch when origin itself stands on it.
         git(into, log, "checkout", &["-B", &self.branch, &start]).await?;
-        // The clone becomes the worker's, with none of the settings made for this checkout.
-        for name in heeded {
-            git(
-                into,
-                log,
-                "config",
-                &["--remove-section", &format!("filter.{name}")],
-            )
-            .await?;
+        // The clone becomes the worker's, with its settings as they were before this checkout.
+        for (key, before) in heeded {
+            match &before {
+                Some(before) => git(into, log, "config", &[&key, before]).await?,
+                None => git(into, log, "config", &["--unset", &key]).await?,
+            }
         }
         let info = into.git_dir().join("info");
         fs::create_dir_all(&info)?;
@@ -1452,8 +1449,8 @@ fn submodule_git(root: &Dir, at: &Path, folder: &Dir) -> io::Result<Option<Dir>>
 }
 
 /// Makes git stop, in this seal, when a filter program the person set up for it fails. Otherwise git leaves the file as
-/// the repository holds it and says that all is well. Gives the names of these filters.
-async fn heed_filters(seal: &Seal, log: &File) -> Result<Vec<String>, SetUp> {
+/// the repository holds it and says that all is well. Gives each setting it wrote, with the value the seal had there before.
+async fn heed_filters(seal: &Seal, log: &File) -> Result<Vec<(String, Option<String>)>, SetUp> {
     let set = git_bytes(command(seal).args(["config", "--list", "-z"]))
         .await
         .ok_or_else(|| SetUp::Git("config".into()))?;
@@ -1484,21 +1481,22 @@ async fn heed_filters(seal: &Seal, log: &File) -> Result<Vec<String>, SetUp> {
             continue;
         }
         // The seal's own settings take any name.
-        let set = async |way: &str, value: &str| {
-            git(
-                seal,
-                log,
-                "config",
-                &[&format!("filter.{name}.{way}"), value],
-            )
-            .await
-        };
-        set("required", "true").await?;
+        let key = |way: &str| format!("filter.{name}.{way}");
+        let mut set = Vec::new();
+        let required = key("required");
+        let counts = read_git(seal, &["config", "--bool", "--get", &required]).await;
+        if counts.as_deref() != Some("true") {
+            set.push((required, "true"));
+        }
         // Git wants a required filter to read files back too. Without a program for that it takes them as they are.
         if !ways.contains("clean") && !ways.contains("process") {
-            set("clean", "cat").await?;
+            set.push((key("clean"), "cat"));
         }
-        heeded.push(name);
+        for (key, value) in set {
+            let before = read_git(seal, &["config", "--local", "--get", &key]).await;
+            git(seal, log, "config", &[&key, value]).await?;
+            heeded.push((key, before));
+        }
     }
     Ok(heeded)
 }
