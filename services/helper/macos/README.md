@@ -56,6 +56,30 @@ lina-helperctl cua.lease --json '{"holder":"worker-1","ttl_s":300}'
 lina-helperctl cua.release --json '{"holder":"worker-1"}'
 ```
 
+### Computer use and LINA's own windows
+
+Under `operate`, the gate at `run/cua.sock` refuses input aimed at a window of LINA itself, so that an agent cannot answer an approval card in the owner's place. A window is LINA's when the verified signing identifier of the process that owns it is `system.lina.proto` or `app.lina-os.helper`. Its title does not count.
+
+| Call | Rule |
+| --- | --- |
+| Names a `pid` or `window_id`, at any depth | Every one is checked. One of LINA's, or one whose owner cannot be verified, refuses the whole call. |
+| Names none | The window in front is checked. A pointer call for the whole screen (`scope: "desktop"`) and an `element_token` without a `pid` are refused. |
+| Names an app or a window title instead | Refused, also beside a `pid`: only the driver knows which window it finds. |
+| `run_steps` (old name `run_actions`) | Every step is checked by the rules above before the first one runs. One step that is refused, or that the gate does not understand, refuses the whole call. |
+| `run_script`, `replay_trajectory`, and a `page` action that runs code or changes a browser setting | Always refused. |
+| `clipboard_write`, `launch_app`, `browser_prepare` without a target, and reads | Not checked: they put no input into a window. |
+
+Such a refusal has `exit_code` 77 and an `error` that starts with `hands.excluded_app`. The audit log gets one entry with the tool, the reason and at most `pid` and `window_id`. A request that repeats a JSON key or writes an id as `1.0`, and the stream methods `packed_mcp_stream` and `mcp_envelope_stream`, are refused without an exit code. `args` of `session_begin` are dropped.
+
+This does not protect LINA's windows fully:
+
+- LINA's web app in a browser is not recognised (lina#654).
+- A window can change between the check and the input, also between two steps.
+- With `delivery_mode: "foreground"` the driver uses the real pointer, which acts on whatever is at that point of the screen. The gate checks the window that the call names, not the point.
+- A LINA build signed with another identifier is not recognised.
+
+It also refuses input to an app that is not signed, or whose signature does not verify, such as some self-built apps: the gate cannot tell who owns their windows.
+
 ### Reading the window in front
 
 The caller asks and the helper answers. The caller decides from the facts of `screen.next` whether a window may be read, before it asks for any content. The helper runs no timer that reads content.

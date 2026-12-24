@@ -15,13 +15,16 @@ public final class CuaGate: @unchecked Sendable {
         let seen: TimeInterval
     }
     private let identities = Locked<[pid_t: Identity]>([:])
-    private static let inputTools: Set<String> = [
+    static let inputTools: Set<String> = [
         "click", "double_click", "right_click", "drag", "scroll", "move_cursor", "type_text", "type_text_chars",
         "press_key", "hotkey", "set_value", "invoke_menu", "launch_app", "bring_to_front", "kill_app",
-        "run_steps", "run_script", "set_window_frame", "clipboard_write", "browser_click", "browser_type",
+        "run_steps", "run_actions", "run_script", "set_window_frame", "clipboard_write", "browser_prepare", "browser_click", "browser_type",
         "browser_navigate", "browser_pointer", "browser_select", "browser_set_input_files", "browser_dialog",
         "browser_download", "page", "replay_trajectory",
     ]
+    /// They hand the connection to a stream of tool calls, which this gate could not check.
+    private static let streamMethods: Set<String> = ["packed_mcp_stream", "mcp_envelope_stream"]
+    private let targets: CuaTargetGuard
     private let own: CodeIdentity
     private let development: Bool
     private let capacity: Int
@@ -35,7 +38,7 @@ public final class CuaGate: @unchecked Sendable {
     private var source: DispatchSourceRead?
     private var connections: [Int32: GateConnection] = [:]
 
-    init(home: String, audit: AuditLog, lease: CuaInputLease = CuaInputLease(),
+    init(home: String, audit: AuditLog, lease: CuaInputLease = CuaInputLease(), windows: WindowOwners = .system,
          own: CodeIdentity = PeerAuthorization.ownIdentity(),
          development: Bool = false, capacity: Int = 16, readTimeout: TimeInterval = 10,
          relayTimeout: TimeInterval = 120,
@@ -44,7 +47,7 @@ public final class CuaGate: @unchecked Sendable {
          connect: @escaping @Sendable (String) throws -> Int32 = Transport.connect(path:)) {
         path = home + "/run/cua.sock"; daemonPath = home + "/run/cua-daemon.sock"
         self.audit = audit; self.own = own; self.development = development
-        self.lease = lease; self.now = now
+        self.lease = lease; self.now = now; targets = CuaTargetGuard(owners: windows)
         self.capacity = capacity; self.readTimeout = readTimeout; self.relayTimeout = relayTimeout
         self.inspect = inspect; self.connect = connect
     }
@@ -157,6 +160,7 @@ public final class CuaGate: @unchecked Sendable {
                       let object = try? JSONDecoder().decode([String: JSONValue].self, from: line) else {
                     throw HelperError(.badRequest, "expected a JSON object")
                 }
+                try Self.checkSpelling(line)
                 request = object
                 if let adapted = Self.adaptForDriver(object) {
                     request = adapted
@@ -166,12 +170,23 @@ public final class CuaGate: @unchecked Sendable {
                 let message = (error as? HelperError)?.detail ?? "invalid request"
                 refuse(message, request: request, peer: peer, client: client); return
             }
+            if let method = request?["method"]?.string, Self.streamMethods.contains(method) {
+                refuse("stream methods are not supported", request: Self.withoutContent(request), peer: peer, client: client); return
+            }
             let identity = leaseIdentity(request, peer: peer)
-            if request?["method"]?.string == "call", let name = request?["name"]?.string,
-               Self.inputTools.contains(name), let held = lease.refusal(identity: identity) {
-                refuse(held.detail, request: request, peer: peer, client: client,
-                       auditError: "lease held by \(held.holder)", exitCode: 75)
-                return
+            if request?["method"]?.string == "call", let name = request?["name"]?.string, Self.inputTools.contains(name) {
+                if let held = lease.refusal(identity: identity) {
+                    refuse(held.detail, request: request, peer: peer, client: client,
+                           auditError: "lease held by \(held.holder)", exitCode: 75)
+                    return
+                }
+                do { try targets.check(name, request?["args"]?.object ?? [:]) }
+                catch {
+                    let refusal = error as? CuaTargetRefusal ?? .unknownTarget
+                    refuse(refusal.message, request: Self.withoutContent(request), peer: peer, client: client,
+                           auditError: refusal.auditError, exitCode: CuaTargetRefusal.exitCode)
+                    return
+                }
             }
             do { try audit.recordCuaRequest(request, peer: peer) }
             catch { try? Transport.write(Self.errorLine("audit unavailable"), to: client); return }
@@ -225,8 +240,13 @@ public final class CuaGate: @unchecked Sendable {
     ///   A request without `tree_format` gets `"both"`.
     /// - 0.38 identifies elements by `element_token` and rejects `element_index` as an unknown argument. When both
     ///   are present the token is authoritative, so the index is dropped.
+    /// - Since 0.84 a `session_begin` with `args` turns the connection into a stream of tool calls. Without them
+    ///   the session starts as it does in older releases.
     /// Returns nil when the request needs no change (it is then forwarded byte for byte).
     static func adaptForDriver(_ request: [String: JSONValue]) -> [String: JSONValue]? {
+        if request["method"]?.string == "session_begin", request["args"] != nil {
+            return request.filter { $0.key != "args" }
+        }
         guard request["method"]?.string == "call", let name = request["name"]?.string,
               var args = request["args"]?.object else { return nil }
         var changed = false
@@ -240,6 +260,50 @@ public final class CuaGate: @unchecked Sendable {
         var adapted = request
         adapted["args"] = .object(args)
         return adapted
+    }
+
+    /// Refuses what the decoder hides and the daemon may read in another way: of a repeated key each keeps
+    /// one value, and an id written as `1.0` is a number here but missing there.
+    private static func checkSpelling(_ line: Data) throws {
+        let bytes = [UInt8](line)
+        func skipSpace(from start: Int) -> Int {
+            bytes[start...].firstIndex { ![32, 9, 10, 13].contains($0) } ?? bytes.count
+        }
+        var objects: [Set<String>] = [], index = 0
+        while index < bytes.count {
+            switch bytes[index] {
+            case UInt8(ascii: "{"): objects.append([])
+            case UInt8(ascii: "}"): objects.removeLast()
+            case UInt8(ascii: "\""):
+                let start = index
+                index += 1
+                while bytes[index] != UInt8(ascii: "\"") { index += bytes[index] == UInt8(ascii: "\\") ? 2 : 1 }
+                let colon = skipSpace(from: index + 1)
+                guard colon < bytes.count, bytes[colon] == UInt8(ascii: ":") else { break } // A value, not a key.
+                let key = try JSONDecoder().decode(String.self, from: Data(bytes[start...index]))
+                guard objects[objects.count - 1].insert(key).inserted else {
+                    throw HelperError(.badRequest, "a JSON key is repeated")
+                }
+                if key == "pid" || key == "window_id" {
+                    let number = bytes[skipSpace(from: colon + 1)...].prefix { Array("+-.0123456789eE".utf8).contains($0) }
+                    guard !number.contains(where: { [UInt8(ascii: "."), UInt8(ascii: "e"), UInt8(ascii: "E")].contains($0) }) else {
+                        throw HelperError(.badRequest, "pid and window_id must be whole numbers")
+                    }
+                }
+            default: break
+            }
+            index += 1
+        }
+    }
+
+    /// For the audit entry of a refusal. Its redaction keeps the length and hash of each string, and the hash of a
+    /// short typed text can be guessed.
+    private static func withoutContent(_ request: [String: JSONValue]?) -> [String: JSONValue]? {
+        let ids = (request?["args"]?.object ?? [:]).filter {
+            guard case .number = $0.value else { return false }
+            return $0.key == "pid" || $0.key == "window_id"
+        }
+        return request?.merging(["args": .object(ids)]) { _, trimmed in trimmed }
     }
 
     private func readRequest(_ client: Int32, pending: inout Data) throws -> Data {

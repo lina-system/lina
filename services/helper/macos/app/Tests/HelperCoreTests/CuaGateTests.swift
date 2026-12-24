@@ -34,6 +34,14 @@ private final class GateDaemon: @unchecked Sendable {
     }
 }
 
+private extension WindowOwners {
+    /// Process 900 with window 90 is another app, 700 with window 70 is LINA, 701 the helper; 800 cannot be verified.
+    static func standIn(front: pid_t? = 900) -> Self {
+        Self(identifier: { [900: "com.example.Other", 700: "system.lina.proto", 701: "app.lina-os.helper"][$0] },
+             owner: { [90: 900, 70: 700, 71: 701, 80: 800][$0] }, front: { front })
+    }
+}
+
 final class CuaGateTests: XCTestCase {
     private let own = CodeIdentity(valid: true, team: "HELPER")
     private func peer() -> Peer {
@@ -126,7 +134,7 @@ final class CuaGateTests: XCTestCase {
         let home = try home(), peer = peer(), clock = Locked<TimeInterval>(0)
         let lease = CuaInputLease(now: { clock.withLock { $0 } })
         let daemon = GateDaemon(reply: Data("{\"ok\":true}\n".utf8))
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), lease: lease,
+        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), lease: lease, windows: .standIn(),
                            own: own, inspect: { _ in peer }, connect: { _ in try daemon.connect() })
         let anonymous: [String: JSONValue] = ["method": .string("call"), "name": .string("click")]
         XCTAssertEqual(try exchange(gate, anonymous)["ok"], .bool(true))
@@ -151,7 +159,7 @@ final class CuaGateTests: XCTestCase {
         let home = try home(), clock = Locked<TimeInterval>(0), currentPeer = Locked(peer())
         let lease = CuaInputLease(now: { clock.withLock { $0 } })
         let daemon = GateDaemon(reply: Data("{\"ok\":true}\n".utf8))
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), lease: lease,
+        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), lease: lease, windows: .standIn(),
                            own: own, now: { clock.withLock { $0 } }, inspect: { _ in currentPeer.withLock { $0 } },
                            connect: { _ in try daemon.connect() })
         let input: [String: JSONValue] = ["method": .string("call"), "name": .string("bring_to_front")]
@@ -232,7 +240,7 @@ final class CuaGateTests: XCTestCase {
         let daemon = GateDaemon(reply: reply, beforeRequest: {
             XCTAssertEqual(try Self.readEntries(home).count, 1, "audit must precede forwarding")
         })
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), own: own,
+        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), windows: .standIn(), own: own,
                            inspect: { _ in peer }, connect: { _ in try daemon.connect() })
         let request = Data(#"{ "method":"call", "name":"type_text", "args":{"text":"private typed text","x":23},"session_id":"s-1" }"#.utf8) + Data([10])
         try pair(gate) { fd in
@@ -259,7 +267,7 @@ final class CuaGateTests: XCTestCase {
     func testPipelinedLinesEachHaveAuditAndFreshDaemonConnection() throws {
         let home = try home(), peer = peer(), reply = Data("{\"ok\":true}\n".utf8)
         let daemon = GateDaemon(reply: reply)
-        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), own: own,
+        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), windows: .standIn(), own: own,
                            inspect: { _ in peer }, connect: { _ in try daemon.connect() })
         let requests = [#"{"method":"list"}"#, #"{"method":"metadata"}"#,
                         #"{"method":"session_begin","session_id":"abc"}"#,
@@ -295,7 +303,7 @@ final class CuaGateTests: XCTestCase {
         let home = try home(), peer = peer()
         let audit = try AuditLog(directory: home + "/logs")
         try FileManager.default.removeItem(atPath: home + "/logs")
-        let gate = CuaGate(home: home, audit: audit, own: own, inspect: { _ in peer },
+        let gate = CuaGate(home: home, audit: audit, windows: .standIn(), own: own, inspect: { _ in peer },
                            connect: { _ in XCTFail("unaudited request connected"); return -1 })
         try pair(gate) { fd in
             try Transport.write(Data("{\"method\":\"call\",\"name\":\"click\"}\n".utf8), to: fd)
@@ -488,5 +496,229 @@ final class CuaGateTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: home + "/run/cua.sock"))
         try gate.start() // Cancellation must not unlink a replacement listener.
         XCTAssertTrue(FileManager.default.fileExists(atPath: home + "/run/cua.sock"))
+    }
+
+    // MARK: LINA's own windows
+
+    private static let ownWindow = "hands.excluded_app: this window belongs to LINA; only the owner can act in it"
+    private static let unknownTarget = "hands.excluded_app: the target window could not be determined"
+    private static let freeCode = "hands.excluded_app: this tool can reach any window and is not allowed"
+    private static let auditErrors = [ownWindow: "hands.excluded_app", unknownTarget: "hands.excluded_app: unresolved",
+                                      freeCode: "hands.excluded_app: free code"]
+
+    /// Sends one line through a gate of its own and returns the reply, what the daemon received, and the log.
+    private func ask(_ line: String, front: pid_t? = 900, lease: CuaInputLease = CuaInputLease()) throws
+        -> (reply: [String: JSONValue], received: [String], log: [[String: JSONValue]]) {
+        let home = try home(), peer = peer(), daemon = GateDaemon(reply: Data("{\"ok\":true}\n".utf8))
+        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), lease: lease, windows: .standIn(front: front),
+                           own: own, inspect: { _ in peer }, connect: { _ in try daemon.connect() })
+        var reply: [String: JSONValue] = [:]
+        try pair(gate) { fd in
+            try Transport.write(Data((line + "\n").utf8), to: fd)
+            reply = try JSONDecoder().decode([String: JSONValue].self, from: readAll(fd))
+        }
+        return (reply, daemon.requests.map { String(decoding: $0.dropLast(), as: UTF8.self) }, try entries(home))
+    }
+
+    private func assertNoContent(_ log: [[String: JSONValue]], _ line: String, file: StaticString, at: UInt) throws {
+        let text = String(decoding: try JSONEncoder().encode(log), as: UTF8.self)
+        let hash = try XCTUnwrap(AuditLog.redact(["text": .string("secret")])["text_sha256"]?.string)
+        for content in ["secret", hash, "Approval"] { XCTAssertFalse(text.contains(content), "\(content) in the log of \(line)", file: file, line: at) }
+    }
+
+    private func assertRefused(_ line: String, _ error: String, front: pid_t? = 900, file: StaticString = #filePath, at: UInt = #line) throws {
+        let result = try ask(line, front: front)
+        XCTAssertEqual(result.received, [], line, file: file, line: at)
+        XCTAssertEqual(result.reply, ["ok": .bool(false), "error": .string(error), "exit_code": .number(77)], line, file: file, line: at)
+        XCTAssertEqual(result.log.count, 1, line, file: file, line: at)
+        XCTAssertEqual(result.log.first?["ok"], .bool(false), line, file: file, line: at)
+        XCTAssertEqual(result.log.first?["error"]?.string, Self.auditErrors[error], line, file: file, line: at)
+        try assertNoContent(result.log, line, file: file, at: at)
+    }
+
+    private func assertForwarded(_ line: String, front: pid_t? = 900, file: StaticString = #filePath, at: UInt = #line) throws {
+        let result = try ask(line, front: front)
+        XCTAssertEqual(result.received, [line], file: file, line: at)
+        XCTAssertEqual(result.reply["ok"], .bool(true), line, file: file, line: at)
+        XCTAssertEqual(result.log.count, 1, line, file: file, line: at)
+    }
+
+    private func call(_ name: String, _ args: String) -> String { #"{"method":"call","name":"\#(name)","args":\#(args)}"# }
+
+    func testInputAimedAtLinaWindowIsRefusedAndLogged() throws {
+        for name in CuaGate.inputTools.subtracting(["clipboard_write", "launch_app"]).sorted() {
+            let error = ["run_script", "replay_trajectory"].contains(name) ? Self.freeCode : Self.ownWindow
+            try assertRefused(call(name, #"{"pid":700,"text":"secret","action":"insert_text","steps":[{"type_text":{"text":"secret"}}]}"#), error)
+        }
+        let entry = try XCTUnwrap(ask(call("type_text", #"{"pid":700,"window_id":70,"text":"secret","window":"Approval"}"#)).log.first)
+        XCTAssertEqual(entry["action"], .string("cua.call:type_text"))
+        XCTAssertEqual(entry["args"], .object(["pid": .number(700), "window_id": .number(70)]))
+    }
+
+    func testEveryNamedTargetIsChecked() throws {
+        for args in [#"{"window_id":70}"#, #"{"pid":701}"#, #"{"pid":"700"}"#, #"{"pid":900,"window_id":70}"#, #"{"pid":700,"window_id":90}"#,
+                     #"{"pid":900,"target":{"kind":"window","pid":700,"window_id":90}}"#,
+                     #"{"target":{"kind":"window","pid":900,"window_id":70}}"#, #"{"pid":900,"more":[{"deep":{"pid":700}}]}"#] {
+            try assertRefused(call("click", args), Self.ownWindow)
+        }
+        for args in [#"{"pid":1}"#, #"{"window_id":1}"#, #"{"window_id":80}"#, #"{"pid":0}"#, #"{"pid":4294967996}"#, #"{"pid":" 900"}"#, #"{"pid":true}"#,
+                     // The token brings the pid of its own window, which only the driver knows.
+                     #"{"element_token":"s00000001:1"}"#, #"{"window_id":90,"element_token":"s00000001:1"}"#] {
+            try assertRefused(call("click", args), Self.unknownTarget)
+        }
+        for args in [#"{"app":"LINA"}"#, #"{"pid":900,"bundle_id":"system.lina.proto"}"#, #"{"title":"Approval"}"#] {
+            try assertRefused(call("kill_app", args), Self.unknownTarget)
+        }
+        for args in [#"{"pid":900,"window_id":90}"#, #"{"pid":"900"}"#, #"{"pid":900,"element_token":"s00000001:1"}"#,
+                     #"{"target":{"kind":"window","pid":900,"window_id":90}}"#] {
+            try assertForwarded(call("click", args), front: 700)
+        }
+    }
+
+    func testInputWithoutATargetGoesByTheWindowInFront() throws {
+        for (name, args) in [("type_text", #"{"text":"secret"}"#), ("press_key", #"{"key":"return","pid":null}"#),
+                             ("hotkey", #"{"keys":["cmd","v"],"scope":"desktop"}"#), ("browser_click", #"{"target_id":"t","tab_id":"1"}"#)] {
+            try assertRefused(call(name, args), Self.ownWindow, front: 700)
+            try assertRefused(call(name, args), Self.unknownTarget, front: nil)
+            try assertRefused(call(name, args), Self.unknownTarget, front: 800)
+            try assertForwarded(call(name, args))
+        }
+        // The key goes to the app in front, whatever pid is named beside this scope.
+        try assertRefused(call("press_key", #"{"key":"return","pid":900,"scope":"desktop"}"#), Self.ownWindow, front: 700)
+        // The pointer acts at a point of the screen, on whatever window is there.
+        for name in ["click", "double_click", "right_click", "drag", "scroll", "move_cursor"] {
+            for args in [#"{"x":1,"y":1,"scope":"desktop"}"#, #"{"x":1,"y":1,"target":{"kind":"desktop","display_id":"primary"}}"#] {
+                try assertRefused(call(name, args), Self.unknownTarget)
+            }
+        }
+    }
+
+    func testEachStepIsCheckedBeforeTheFirstRuns() throws {
+        let harmless = #"{"click":{"pid":900,"x":1,"y":1}}"#
+        func batch(_ steps: String, _ defaults: String = "") -> String { "{\(defaults)\"steps\":[\(harmless),\(steps),\(harmless)]}" }
+        for name in ["run_steps", "run_actions"] {
+            for step in [#"{"tool":"type_text","args":{"pid":700,"text":"secret"}}"#, #"{"press":{"window_id":70,"key":"return"}}"#,
+                         #"{"wait_for":{"name":"Approval","pid":700}}"#] {
+                try assertRefused(call(name, batch(step)), Self.ownWindow)
+            }
+            for step in [// The driver looks these up by itself, and an app or a title wins over the pid.
+                         #"{"click":{"app":"LINA","role":"button"}}"#, #"{"click":{"window":"Approval","pid":900,"x":1,"y":1}}"#,
+                         #"{"wait_for":{"app":"LINA","name":"Approval"}}"#, #"{"expect":[{"window":"Approval","text":"secret"}]}"#,
+                         #"{"press":{"x":1,"y":1,"scope":"desktop"}}"#, #"{"triple_click":{"x":1,"y":1,"scope":"desktop"}}"#,
+                         // Not understood.
+                         #"{"tool":"launch_rocket","args":{"pid":900}}"#, #"{"click":{"pid":900},"scroll":{"pid":900}}"#,
+                         #"{"tool":"click","args":"secret"}"#, #""secret""#] {
+                try assertRefused(call(name, batch(step)), Self.unknownTarget)
+            }
+        }
+        for steps in [#"{"steps":[{"click":{"element_token":"s00000001:1"}}]}"#, #"{"steps":[{"click":{"role":"button","name":"Approval"}}]}"#,
+                      #"{"window_id":90,"steps":[{"click":{"element_token":"s00000001:1"}}]}"#, #"{"app":"LINA","steps":[{"key":{"key":"return"}}]}"#, "{}"] {
+            try assertRefused(call("run_steps", steps), Self.unknownTarget)
+        }
+        // A step without a target takes the one before it, and the window in front when there is none.
+        try assertRefused(call("run_steps", #"{"steps":[{"type":{"text":"secret","scope":"desktop"}}]}"#), Self.ownWindow, front: 700)
+        for steps in [batch(#"{"return":{}}"#), batch(#"{"click":{"role":"button","name":"Save"},"expect":{"text":"Saved"}}"#),
+                      batch(#"{"get_window_state":{}}"#), #"{"pid":900,"steps":[{"click":{"element_token":"s00000001:1"}}],"observe":{}}"#] {
+            try assertForwarded(call("run_steps", steps), front: 700)
+        }
+    }
+
+    func testFreeCodeAndRecordedInputAreRefused() throws {
+        for name in ["run_script", "replay_trajectory"] { try assertRefused(call(name, #"{"pid":900,"script":"secret"}"#), Self.freeCode) }
+        for action in [#""execute_javascript""#, #""enable_javascript_apple_events""#, #""future""#, "null"] {
+            try assertRefused(call("page", #"{"action":\#(action),"pid":900,"window_id":90,"javascript":"secret"}"#), Self.freeCode)
+        }
+        try assertForwarded(call("page", #"{"action":"get_text","pid":900,"window_id":90}"#), front: 700)
+    }
+
+    func testCallsThatPutNoInputIntoAWindowPass() throws {
+        for front: pid_t? in [700, nil] {
+            for line in [call("clipboard_write", #"{"text":"secret"}"#), call("launch_app", #"{"bundle_id":"com.example.Other"}"#),
+                         call("browser_prepare", #"{"allow_launch":true,"profile":{"mode":"isolated_new"}}"#),
+                         call("get_window_state", #"{"pid":700,"window_id":70,"tree_format":"both"}"#), call("list_windows", "{}"),
+                         #"{"method":"list"}"#] {
+                try assertForwarded(line, front: front)
+            }
+        }
+    }
+
+    func testWhatTheDaemonMayReadDifferentlyIsRefused() throws {
+        for line in [#"{"method":"call","name":"click","name":"type_text","args":{"pid":900,"text":"secret"}}"#,
+                     call("type_text", #"{"pid":900,"text":"secret","pid":700}"#), call("type_text", #"{"pid":900,"text":"secret","p\u0069d":700}"#),
+                     call("click", #"{"target":{"kind":"window","pid":900,"window_id":90,"pid" : 700}}"#),
+                     call("run_steps", #"{"steps":[{"type_text":{"pid":900,"text":"secret","pid":700}}]}"#), #"{"method":"list","more":{"a":1,"a":2}}"#,
+                     // The driver finds no pid here, and would take the one of the token.
+                     call("run_steps", #"{"pid":900.0,"steps":[{"click":{"element_token":"s00000001:1"}}]}"#), call("click", #"{"window_id": 9e1}"#)] {
+            let result = try ask(line)
+            XCTAssertEqual(result.received, [], line)
+            XCTAssertEqual(result.reply["ok"], .bool(false), line)
+            XCTAssertNil(result.reply["exit_code"], line)
+            XCTAssertEqual(result.log.map { $0["ok"] }, [.bool(false)], line)
+            try assertNoContent(result.log, line, file: #filePath, at: #line)
+        }
+        // The same key in two objects, and text that looks like a key.
+        try assertForwarded(call("run_steps", #"{"steps":[{"type":{"pid":900,"text":"\"pid\":1.5, {\\"}},{"key":{"pid":900,"key":"a"}}]}"#))
+    }
+
+    func testNoStreamThatTheGateCannotCheckIsOpened() throws {
+        for line in [#"{"method":"packed_mcp_stream","args":{"text":"secret"}}"#, #"{"method":"mcp_envelope_stream","args":{"text":"secret"}}"#,
+                     #"{"method":"session_begin","session_id":"s","args":{"text":"secret"}}"#, #"{"method":"session_begin","session_id":"s","args":null}"#] {
+            let result = try ask(line)
+            for received in result.received {
+                let request = try JSONDecoder().decode([String: JSONValue].self, from: Data(received.utf8))
+                XCTAssertEqual(request, ["method": .string("session_begin"), "session_id": .string("s")], line)
+            }
+            XCTAssertEqual(result.log.count, 1, line)
+            try assertNoContent(result.log, line, file: #filePath, at: #line)
+        }
+        try assertForwarded(#"{"method":"session_begin","session_id":"s"}"#)
+    }
+
+    /// The daemon binds a session to its connection, so no later call may arrive on one that opened a session.
+    func testASecondLineNeverReachesTheSameDaemonConnection() throws {
+        let home = try home(), peer = peer(), connections = Locked<[String]>([]), closed = DispatchSemaphore(value: 0)
+        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"), windows: .standIn(), own: own, inspect: { _ in peer }, connect: { _ in
+            var fds: [Int32] = [-1, -1]
+            guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { throw HelperError(.internalError, "socketpair") }
+            try Transport.prepare(fds[0])
+            let daemon = fds[1]
+            DispatchQueue.global().async {
+                defer { close(daemon) }
+                var bytes = Data(), buffer = [UInt8](repeating: 0, count: 4096), replied = false
+                while true {
+                    let count = recv(daemon, &buffer, buffer.count, 0)
+                    guard count > 0 else { break }
+                    bytes.append(contentsOf: buffer.prefix(count))
+                    // The gate closes its side after this end of the reply, so the loop has then seen all it sent.
+                    if !replied, bytes.contains(10) { replied = true; _ = send(daemon, "{}\n", 3, 0); shutdown(daemon, SHUT_WR) }
+                }
+                connections.withLock { $0.append(String(decoding: bytes, as: UTF8.self)) }
+                closed.signal()
+            }
+            return fds[0]
+        })
+        let lines = [#"{"method":"trusted_session_begin","args":{}}"#, call("click", #"{"pid":900}"#)].map { $0 + "\n" }
+        try pair(gate) { fd in
+            try Transport.write(Data(lines.joined().utf8), to: fd)
+            XCTAssertEqual(try readAll(fd), Data("{}\n{}\n".utf8))
+        }
+        for _ in lines { XCTAssertEqual(closed.wait(timeout: .now() + 2), .success) }
+        XCTAssertEqual(connections.withLock { $0.sorted() }, lines.sorted())
+    }
+
+    func testToolsMissingFromTheLeaseCheckNowObeyIt() throws {
+        let lease = CuaInputLease(now: { 0 })
+        _ = try lease.grant(holder: "lina-owner")
+        for (name, args) in [("run_actions", #"{"steps":[{"click":{"pid":700}}]}"#), ("browser_prepare", #"{"pid":900}"#)] {
+            let result = try ask(call(name, args), lease: lease)
+            XCTAssertEqual(result.received, [], name)
+            XCTAssertEqual(result.reply["exit_code"], .number(75), name)
+        }
+    }
+
+    func testSystemLookupVerifiesTheRunningProcess() {
+        XCTAssertEqual(WindowOwners.system.identifier(getpid()), PeerAuthorization.ownIdentity().identifier)
+        XCTAssertNil(WindowOwners.system.identifier(pid_t.max))
+        XCTAssertNil(WindowOwners.system.owner(UInt32.max))
     }
 }

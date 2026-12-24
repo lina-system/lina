@@ -1,0 +1,205 @@
+import AppKit
+import Foundation
+
+/// Who owns a window, told by the process and its signature, never by a title.
+struct WindowOwners: Sendable {
+    /// The verified signing identifier. nil when the process is gone or its signature cannot be verified.
+    var identifier: @Sendable (pid_t) -> String?
+    var owner: @Sendable (UInt32) -> pid_t?
+    /// The owner of the window in front, which takes input that names no target.
+    var front: @Sendable () -> pid_t?
+
+    static let system = Self(
+        identifier: PeerAuthorization.identifier(of:),
+        owner: { id in windows(.optionIncludingWindow, id).first?[kCGWindowOwnerPID as String] as? pid_t },
+        front: {
+            guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
+            let shown = windows([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            return shown.contains { $0[kCGWindowOwnerPID as String] as? pid_t == pid && $0[kCGWindowLayer as String] as? Int == 0 } ? pid : nil
+        })
+
+    private static func windows(_ option: CGWindowListOption, _ id: CGWindowID) -> [[String: Any]] {
+        CGWindowListCopyWindowInfo(option, id) as? [[String: Any]] ?? []
+    }
+}
+
+/// Fixed sentences: the audit log writes them as they are, so they never quote the request.
+enum CuaTargetRefusal: Error {
+    case ownWindow, unknownTarget, freeCode
+
+    /// Not the lease's 75: trying again does not help.
+    static let exitCode = 77
+    var message: String {
+        switch self {
+        case .ownWindow: "hands.excluded_app: this window belongs to LINA; only the owner can act in it"
+        case .unknownTarget: "hands.excluded_app: the target window could not be determined"
+        case .freeCode: "hands.excluded_app: this tool can reach any window and is not allowed"
+        }
+    }
+    var auditError: String {
+        switch self {
+        case .ownWindow: "hands.excluded_app"
+        case .unknownTarget: "hands.excluded_app: unresolved"
+        case .freeCode: "hands.excluded_app: free code"
+        }
+    }
+}
+
+/// Refuses input aimed at LINA's own windows, where an agent could answer an approval card in the owner's place.
+/// How the driver reads a call was taken from the source of the pinned release; check it again on an upgrade.
+struct CuaTargetGuard: Sendable {
+    let owners: WindowOwners
+
+    /// The native app and this helper. LINA's web app in a browser is not covered (lina#654).
+    private static let ownIdentifiers: Set<String> = ["system.lina.proto", "app.lina-os.helper"]
+    /// Every other action of `page` runs code or changes a browser that is named by bundle id.
+    private static let pageActions: Set<String> = ["get_text", "query_dom", "click_element", "insert_text", "type_keystrokes"]
+    private static let pointerTools: Set<String> = ["click", "double_click", "right_click", "drag", "scroll", "move_cursor"]
+    /// The names a step may use, with the tool the driver runs for each.
+    private static let stepTools: [String: String] = {
+        var tools = ["set_value": "set_value", "type_text": "type_text", "press_key": "press_key", "hotkey": "hotkey",
+                     "key": "press_key", "keypress": "press_key", "type": "type_text", "set": "set_value",
+                     "hover": "move_cursor", "mouse_move": "move_cursor", "triple_click": "click"]
+        for tool in pointerTools { tools[tool] = tool }
+        for key in ["return", "enter", "tab", "escape", "esc", "space", "backspace", "up", "down", "left", "right",
+                    "home", "end", "pageup", "pagedown"] { tools[key] = "press_key" }
+        return tools
+    }()
+    /// The driver skips these in a batch, or runs them as the read at its end.
+    private static let stepReads: Set<String> = [
+        "get_window_state", "get_desktop_state", "get_accessibility_tree", "get_browser_state", "list_windows", "verify_state", "zoom",
+    ]
+
+    private struct Named {
+        let process: Bool
+        let any: Bool
+        init(_ fields: [String: JSONValue]) {
+            let places = [fields, fields["target"]?.object ?? [:]]
+            process = places.contains { CuaTargetGuard.has($0, "pid") }
+            any = process || places.contains { CuaTargetGuard.has($0, "window_id") }
+        }
+    }
+
+    func check(_ name: String, _ args: [String: JSONValue]) throws {
+        switch name {
+        case "clipboard_write", "launch_app": return // They put no input into a window.
+        case "browser_prepare" where !Named(args).any: return // Starts a browser of the driver's own.
+        case "run_script", "replay_trajectory": throw CuaTargetRefusal.freeCode
+        case "page" where !Self.pageActions.contains(args["action"]?.string ?? ""): throw CuaTargetRefusal.freeCode
+        default: break
+        }
+        var processes: Set<pid_t> = [], windows: Set<UInt32> = []
+        try Self.collect(.object(args), &processes, &windows)
+        for window in windows {
+            guard let owner = owners.owner(window) else { throw CuaTargetRefusal.unknownTarget }
+            processes.insert(owner)
+        }
+        for process in processes { try check(process) }
+        let needsFront = ["run_steps", "run_actions"].contains(name)
+            ? try Self.stepsNeedFront(args) : try Self.needsFront(name, args, Self.named(args))
+        if needsFront { try check(owners.front()) }
+    }
+
+    private func check(_ process: pid_t?) throws {
+        guard let process, let identifier = owners.identifier(process) else { throw CuaTargetRefusal.unknownTarget }
+        if Self.ownIdentifiers.contains(identifier) { throw CuaTargetRefusal.ownWindow }
+    }
+
+    private static func collect(_ value: JSONValue, _ processes: inout Set<pid_t>, _ windows: inout Set<UInt32>) throws {
+        switch value {
+        case .array(let items): for item in items { try collect(item, &processes, &windows) }
+        case .object(let fields):
+            for (key, field) in fields where field != .null {
+                switch key {
+                case "pid": processes.insert(pid_t(try id(field, upTo: Int(Int32.max))))
+                case "window_id": windows.insert(UInt32(try id(field, upTo: Int(UInt32.max))))
+                default: try collect(field, &processes, &windows)
+                }
+            }
+        default: return
+        }
+    }
+
+    /// The driver also takes an id written as a string.
+    private static func id(_ value: JSONValue, upTo largest: Int) throws -> Int {
+        let number: Int? = switch value {
+        case .number(let number): Int(exactly: number)
+        case .string(let text): Int(text)
+        default: nil
+        }
+        guard let number, (1...largest).contains(number) else { throw CuaTargetRefusal.unknownTarget }
+        return number
+    }
+
+    private static func has(_ fields: [String: JSONValue], _ key: String) -> Bool { fields[key] ?? .null != .null }
+
+    /// Whether the input goes to the window in front. Throws when it goes somewhere this process cannot tell.
+    private static func needsFront(_ tool: String, _ args: [String: JSONValue], _ target: Named) throws -> Bool {
+        let desktop = args["scope"] == .string("desktop") || args["target"]?.object?["kind"] == .string("desktop")
+        // The pointer acts on whatever window is at that point of the screen.
+        if desktop, pointerTools.contains(tool) { throw CuaTargetRefusal.unknownTarget }
+        // Without a pid the driver takes the one the token was made for, which only the driver knows.
+        if has(args, "element_token"), !target.process { throw CuaTargetRefusal.unknownTarget }
+        return desktop || !target.any
+    }
+
+    private static func stepsNeedFront(_ args: [String: JSONValue]) throws -> Bool {
+        guard case .array(let steps) = args["steps"] else { throw CuaTargetRefusal.unknownTarget }
+        // A step without a target takes the one named last before it, by a check too.
+        var last = try named(args), front = false
+        for step in steps {
+            guard let step = step.object else { throw CuaTargetRefusal.unknownTarget }
+            if let check = step["wait_for"], check != .null { last = try named(inCheck: check) ?? last }
+            if let (tool, args) = try action(of: step) {
+                let own = try named(args)
+                if own.any { last = own }
+                // An element given in words is looked for in that process only.
+                if ["role", "name", "label", "nth"].contains(where: { has(args, $0) }), !last.process {
+                    throw CuaTargetRefusal.unknownTarget
+                }
+                if try needsFront(tool, args, last) { front = true }
+            }
+            let expected: [JSONValue] = switch step["expect"] ?? .null {
+            case .null: []
+            case .array(let checks): checks
+            case let check: [check]
+            }
+            for check in expected { last = try named(inCheck: check) ?? last }
+        }
+        return front
+    }
+
+    /// In a step the driver looks up an app or a window title by itself, and the result replaces the pid. No single
+    /// tool of the pinned release takes such a name; one that did must not pass as a call without a target.
+    private static func named(_ fields: [String: JSONValue]) throws -> Named {
+        guard !["app", "window", "bundle_id", "title"].contains(where: { has(fields, $0) }) else { throw CuaTargetRefusal.unknownTarget }
+        return Named(fields)
+    }
+
+    private static func named(inCheck check: JSONValue) throws -> Named? {
+        guard let fields = check.object else { throw CuaTargetRefusal.unknownTarget }
+        let named = try named(fields)
+        return named.any ? named : nil
+    }
+
+    /// The tool and arguments of `{tool, args}` or `{<tool>: args}`. nil for a step that only reads or checks.
+    private static func action(of step: [String: JSONValue]) throws -> (String, [String: JSONValue])? {
+        let others = step.filter { !["tool", "args", "wait_for", "expect", "timeout_ms"].contains($0.key) && $0.value != .null }
+        let name: String, given: JSONValue?
+        if let tool = step["tool"] {
+            guard let text = tool.string, others.isEmpty else { throw CuaTargetRefusal.unknownTarget }
+            (name, given) = (text.lowercased(), step["args"])
+        } else {
+            guard step["args"] == nil, others.count <= 1 else { throw CuaTargetRefusal.unknownTarget }
+            guard let (key, value) = others.first else { return nil }
+            (name, given) = (key.lowercased(), value)
+        }
+        if stepReads.contains(name) || name.contains("screenshot") { return nil }
+        guard let args = given ?? .null == .null ? [:] : given?.object else { throw CuaTargetRefusal.unknownTarget }
+        // Without a key, "press" is a click.
+        guard let tool = name == "press" ? (args["key"] == nil ? "click" : "press_key") : stepTools[name] else {
+            throw CuaTargetRefusal.unknownTarget
+        }
+        return (tool, args)
+    }
+}
