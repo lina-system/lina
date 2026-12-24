@@ -22,6 +22,8 @@ mod agent_skill;
 mod approval_check;
 #[path = "turn/figure_checks.rs"]
 mod figure_checks;
+#[path = "turn/forgotten_reads.rs"]
+mod forgotten_reads;
 #[path = "turn/learned_findings.rs"]
 mod learned_findings;
 #[path = "turn/node_undo.rs"]
