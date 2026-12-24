@@ -1075,10 +1075,25 @@ describe.each([true, false])("what is left of each service (wide %s)", (wide) =>
     ["a five-hour limit whose reset has passed", [fiveHour], ({ accounts }) => { accounts[0].shortWindows[0].resetAt = at - 60; }, ["Claude", unknown, null]],
     ["an unknown account beside a five-hour limit in force", [[[100, 2 * DAY]], fiveHour], (service) => unknownNow(service), ["Claude", unknown, null, `계정 1 ${before}`]],
     ["a five-hour limit in force beside a paused account", ["paused", fiveHour], () => {}, ["Claude", "다 씀", null, "계정 1 일시 중지됨"]],
+    ["a five-hour limit in force beside a signed-out account", ["reauth", fiveHour], () => {}, ["Claude", "다 씀", null, "계정 1 로그인 필요"]],
+    ["a used-up five-hour limit without a reset", [[[28, 2 * DAY], [100, undefined, true]]], () => {}, ["Claude", "다 씀", null]],
+    ["a passed limit beside one still used up, and another account stopped", [[[100, 2 * DAY], [100, HOUR, true]], fiveHour], ({ accounts }) => { accounts[0].shortWindows[0].resetAt = at - 60; }, ["Claude", "다 씀", null, "계정 1 다 씀 · 2일 후"]],
+    ["only a paused account, used up at its last reading", [[[100, 2 * DAY]]], ({ accounts }) => { accounts[0].state = "paused"; }, ["Claude", none, null, "계정 1 일시 중지됨"]],
+    ["only a signed-out account, used up at its last reading", [[[100, 2 * DAY]]], ({ accounts }) => { accounts[0].state = "reauth"; }, ["Claude", none, null, "계정 1 로그인 필요"]],
   ])("models out of quota tell nothing newer than the reading they come from: %s", async (_, accounts, edit, row) => {
     const view = await openAccounts(sourceWith({ anthropic: accounts }, [model("anthropic", "out_of_quota", 0, 2 * DAY)], (quota) => edit(quota.quota![0])));
     expect(read(view)).toEqual([row]);
     expect(list(view).querySelector(".settings-value")!.classList.contains("is-red")).toBe(row[1] === "다 씀");
+  });
+
+  test("a failed read of the accounts does not turn an old reading into a stop now", async () => {
+    const source = sourceWith({ anthropic: [[[100, 2 * DAY]]] }, [model("anthropic", "out_of_quota", 0, 2 * DAY)], (quota) => unknownNow(quota.quota![0])), view = await openAccounts(source);
+    expect(read(view)).toEqual([["Claude", before, null]]);
+    failReads(source, "quota", { kind: "failed", offline: false, at: 1 });
+    await act(async () => { await view.store.invalidate([["quota"]]); });
+    await waitFor(() => expect(view.store.status("quota")).toBe("failed"));
+    expect(read(view)).toEqual([["Claude", unknown, null]]);
+    expect(list(view).querySelector(".settings-value")!.className).toBe("settings-value is-grey");
   });
 
   test("models read before a failed read claim nothing", async () => {

@@ -191,8 +191,12 @@ export function serviceQuotas(view: Routes["quota"] | undefined, read: boolean, 
     const reported = serviceState(all.map((account) => account.state)), usedUp = isAmount(reported) && reported.left <= 0;
     // The core counts a five-hour limit for a model and leaves it out of the accounts (lina#654), so a stop only the models tell has no figure to show.
     const out = !usedUp && own.length > 0 && own.every(({ state }) => state === "out_of_quota");
-    // The core judges a model by the last reading alone, whatever the account's state is and although a used-up limit has started again since.
-    const old = read && accounts.some(({ state, paused, windows, shortWindows }) => !paused && state !== "paused" && state !== "reauth" && (state !== "ok" || [...windows, ...shortWindows].some(({ left, resetAt }) => left <= 0 && resetAt !== null && resetAt <= now)));
+    // The core judges a model by the last reading alone, whatever the account's state is and although its used-up limits have started again since. A failed read leaves the accounts last read, which still tell that.
+    const active = accounts.filter(({ state, paused }) => !paused && state !== "paused" && state !== "reauth");
+    const old = (accounts.length > 0 && !active.length) || active.some(({ state, windows, shortWindows }) => {
+      const used = [...windows, ...shortWindows].filter(({ left }) => left <= 0);
+      return state !== "ok" || (used.length > 0 && used.every(({ resetAt }) => resetAt !== null && resetAt <= now));
+    });
     const state = !out ? reported : !old ? "stopped" : isAmount(reported) ? "unknown" : reported;
     return { service, name: serviceName(service), state, accounts: all.filter(({ state: each }) => each === "paused" || each === "reauth" || (all.length > 1 && (isAmount(each) ? each.left <= 0 : isLast(each) || state !== "unknown"))) };
   });
