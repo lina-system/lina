@@ -22,7 +22,7 @@
 --       memory.stated_phrases(text, text[]), memory.stated_word(text, text[]), memory.going_on(text, boolean), memory.statements(text, text), memory.only_asks(text, text),
 --       memory.scope_pattern(text, text), memory.sentences(text), memory.item_pattern(), memory.signs(text), memory.writes(text, text),
 --       memory.value_pattern(text), memory.when_pattern(text), memory.is_short(text);
---   recreate memory.add_line, memory.add_channel_line and memory.remember_line without the exclusion check, and
+--   recreate memory.add_line, channels.add_line and memory.remember_line without the exclusion check, and
 --   memory.keep_standing_rule_version as in 0206;
 --   DROP TABLE talk.withheld, memory.exclusions.
 
@@ -1108,26 +1108,36 @@ BEGIN
     RETURN CASE WHEN written.outcome = 'added' THEN written.line_id END;
 END $$;
 
-CREATE OR REPLACE FUNCTION memory.add_channel_line(page text, who text, at date, text text, source bigint,
-        subject_key text DEFAULT NULL::text)
-    RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+CREATE OR REPLACE FUNCTION channels.add_line(
+    page text,
+    who text,
+    at date,
+    text text,
+    source bigint,
+    subject_key text DEFAULT NULL
+)
+ RETURNS bigint
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
 DECLARE
     written record;
 BEGIN
-    IF memory.states_excluded(add_channel_line.text) THEN
+    IF memory.states_excluded(add_line.text) THEN
         RETURN NULL;
     END IF;
     SELECT * INTO written
-    FROM memory.write_line(add_channel_line.page, add_channel_line.who, add_channel_line.at, add_channel_line.text,
-                           '{}', add_channel_line.source, '{}', 'used', NULL, NULL, add_channel_line.subject_key);
+    FROM memory.write_line(add_line.page, add_line.who, add_line.at, add_line.text,
+                           '{}', add_line.source, '{}', 'used', NULL, NULL, add_line.subject_key);
     IF written.outcome = 'similar' THEN
         SELECT * INTO written
-        FROM memory.write_line(add_channel_line.page, add_channel_line.who, add_channel_line.at, add_channel_line.text,
-                               '{}', add_channel_line.source, '{}', 'used', NULL, written.line_id,
-                               add_channel_line.subject_key);
+        FROM memory.write_line(add_line.page, add_line.who, add_line.at, add_line.text,
+                               '{}', add_line.source, '{}', 'used', NULL, written.line_id,
+                               add_line.subject_key);
     END IF;
     RETURN CASE WHEN written.outcome = 'added' THEN written.line_id END;
-END $$;
+END $function$;
 
 CREATE OR REPLACE FUNCTION memory.remember_line(page text, at date, text text, source bigint, replaces bigint,
         keeps bigint, subject_key text DEFAULT NULL::text)
