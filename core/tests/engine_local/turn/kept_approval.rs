@@ -892,6 +892,43 @@ async fn a_stop_is_heard_while_a_kept_yes_is_judged_again() {
     assert_eq!(kept.ran(REMOTE), 0);
 }
 
+/// The card is reopened while the summary is made, and the engine that asked is still there.
+#[tokio::test]
+async fn a_kept_yes_whose_card_is_reopened_lets_nothing_run() {
+    for (name, reopened) in [("kept_reopened", true), ("kept_not_reopened", false)] {
+        let (kept, card) = Kept::approved(name).await;
+        let c = &kept.c;
+        let done = [answer_frame("done", Some(9), "Done.")];
+        let act = kept.act("a1", "kept", APPROVED);
+        let talking = kept.keep("Open the folder.", act, &done).await;
+        if reopened {
+            assert_eq!(kept.on_card(&card, "reopen").await, 200);
+        }
+        drop(kept.held.take());
+        talking.await.unwrap();
+        assert_eq!(kept.ran(APPROVED), usize::from(!reopened), "{name}");
+        let answer = c.answer("a1");
+        if reopened {
+            assert_eq!(answer["verdict"], "block");
+            let reason = answer["reason"].as_str().unwrap();
+            assert!(reason.contains("took back their yes"), "{reason}");
+            let row: Vec<String> = c
+                .col(
+                    "SELECT concat_ws(' ', state, dispatch) FROM talk.tool_calls WHERE call_id = 'kept'",
+                    &[],
+                )
+                .await;
+            assert_eq!(row, ["done not_sent"]);
+        } else {
+            assert_eq!(answer["verdict"], "allow");
+        }
+        c.post(&awaiting(&json!([kept.act("a2", "later", APPROVED)])))
+            .await;
+        c.assert_one_card("a2").await;
+        assert_eq!(kept.ran(APPROVED), usize::from(!reopened), "{name}");
+    }
+}
+
 /// A search result lets the engine that asked go on once its line is stored. One that comes too late for its engine
 /// must not let the next engine go on, and no ask of that one waits for it.
 #[tokio::test]

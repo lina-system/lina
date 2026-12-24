@@ -99,6 +99,10 @@ const TAKE_WITH_ANSWER: &str = "UPDATE permissions.call_grants g SET used_at = c
 const GIVE_BACK: &str = "UPDATE permissions.call_grants SET used_at = NULL
     WHERE conversation_id = $1 AND content_version = $2 AND used_at = $3 AND answer_id IS NOT DISTINCT FROM $4";
 
+const STANDS: &str = "SELECT FROM permissions.call_grants
+    WHERE conversation_id = $1 AND content_version = $2 AND used_at = $3 AND answer_id IS NOT DISTINCT FROM $4
+      AND revoked_at IS NULL";
+
 const ANSWER_ROW: &str = "SELECT d.agent_id, d.conversation_id, d.kind, d.choice, d.evidence
      FROM permissions.decisions d
      WHERE d.decision_id = $1 FOR SHARE";
@@ -363,6 +367,18 @@ where
         request_turn,
         allowed_decision_id: Some(allowed_id),
     }))
+}
+
+/// Whether this one use was neither revoked nor replaced by a later answer.
+pub(crate) async fn stands(
+    tx: &Transaction<'_>,
+    conv: Uuid,
+    spent: &Spent,
+) -> Result<bool, StoreError> {
+    let found = tx
+        .query_opt(STANDS, &[&conv, &spent.version, &spent.at, &spent.answer])
+        .await?;
+    Ok(found.is_some())
 }
 
 pub async fn reopened(

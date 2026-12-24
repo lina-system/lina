@@ -73,6 +73,9 @@ pub const ASKED: &str = "The question is now a card for the person, and their an
                          ask again. End the turn now.";
 
 const UNKEPT: &str = "This call did not run: the core could not store its record of it.";
+const TAKEN_BACK: &str = "This call did not run: the person took back their yes to it.";
+const UNREAD_YES: &str =
+    "This call did not run: the core could not check that the person's yes to it still holds.";
 const CALL_CONFLICT: &str = "This call did not run: a call record for this call ID already exists.";
 const MUTATION_BLOCKED: &str =
     "This call did not run: an earlier mutating call's result could not be saved in this turn.";
@@ -286,21 +289,47 @@ impl Host<'_> {
         pending
     }
 
-    /// Judges an MCP server's call again that [`Self::ask`] allowed and no engine was told of. A refused one leaves the
-    /// record of a call that was never sent, and its yes stays spent.
-    pub(crate) async fn ask_again(&self, ask: &Ask) -> Verdict {
-        let Some(reason) = self.block_reason(ask).await else {
-            return Verdict::Allow;
-        };
-        let record = self
-            .settling
+    /// Whether the person can take back what let this allowed call run: its MCP server, or their one-time yes.
+    pub(crate) fn can_lapse(&self, ask: &Ask) -> bool {
+        ask.server.is_some() || self.allowed(ask).is_some_and(|(_, spent)| spent.is_some())
+    }
+
+    fn allowed(&self, ask: &Ask) -> Option<(String, Option<Spent>)> {
+        self.settling
             .lock()
             .expect("settling is never poisoned")
             .iter()
             .find_map(|s| match &s.pending {
-                Pending::Allowed(record, _) if s.call == ask.call => Some(record.clone()),
+                Pending::Allowed(record, spent) if s.call == ask.call => {
+                    Some((record.clone(), spent.clone()))
+                }
                 _ => None,
-            });
+            })
+    }
+
+    /// Judges a call again that [`Self::ask`] allowed and no engine was told of. A refused one leaves the record of a
+    /// call that was never sent, and its yes stays spent.
+    pub(crate) async fn ask_again(&self, ask: &Ask) -> Verdict {
+        let (record, spent) = self.allowed(ask).unzip();
+        let mut refusal = self.block_reason(ask).await;
+        if refusal.is_none()
+            && let Some(spent) = spent.flatten()
+        {
+            refusal = match self
+                .scoped(async |tx| grant::stands(tx, self.conversation, &spent).await)
+                .await
+            {
+                Ok(true) => None,
+                Ok(false) => Some(TAKEN_BACK.to_owned()),
+                Err(error) => {
+                    report(&error);
+                    Some(UNREAD_YES.to_owned())
+                }
+            };
+        }
+        let Some(reason) = refusal else {
+            return Verdict::Allow;
+        };
         if let Some(record) = record {
             let stored = self
                 .scoped(async |tx| {

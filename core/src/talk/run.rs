@@ -330,8 +330,8 @@ enum Answer {
         call: String,
         verdict: frame::Verdict,
         note: Option<String>,
-        /// The ask of an MCP server's tool, which is judged again when its answer was kept.
-        remote: Option<Box<frame::Ask>>,
+        /// The ask, when what let it run can be taken back. Its answer is judged again when it was kept.
+        again: Option<Box<frame::Ask>>,
         /// Held until the answer is sent or dropped, for the asks that wait on it (`Conversing::closed_asks`).
         open: watch::Receiver<()>,
     },
@@ -2652,10 +2652,10 @@ impl<'a> Conversing<'a, '_> {
                                     None => host.ask(&ask).await,
                                 };
                                 let (verdict, note) = noted(verdict, note);
-                                Answer::Verdict { hold: false, hard_hold: false, id: ask.id.clone(), call: ask.call.clone(), verdict, note, remote: ask.server.is_some().then(|| Box::new(ask)), open }
+                                Answer::Verdict { hold: false, hard_hold: false, id: ask.id.clone(), call: ask.call.clone(), verdict, note, again: host.can_lapse(&ask).then(|| Box::new(ask)), open }
                             }),
                             Gate::Shut { reason, ends } => {
-                                let answer = Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None, remote: None, open };
+                                let answer = Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None, again: None, open };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
                                     self.push_answer(&mut answers, &mut length, async move { answer });
                                 }
@@ -2939,8 +2939,8 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
-    /// Sends what a summary kept to the engine that asked. The person may have taken an allowed call's MCP server off the
-    /// list meanwhile, so that answer is judged again. Until then it is an answer still being made.
+    /// Sends what a summary kept to the engine that asked. The person may have taken back meanwhile what let a call run,
+    /// so such an answer is judged again. Until then it is an answer still being made.
     fn send_kept<'h>(
         &mut self,
         host: &'h Host<'h>,
@@ -2959,7 +2959,7 @@ impl<'a> Conversing<'a, '_> {
                     call,
                     verdict: frame::Verdict::Allow,
                     note,
-                    remote: Some(ask),
+                    again: Some(ask),
                     open,
                 } => self.push_answer(answers, length, async move {
                     let (verdict, note) = noted(host.ask_again(&ask).await, note);
@@ -2970,7 +2970,7 @@ impl<'a> Conversing<'a, '_> {
                         call,
                         verdict,
                         note,
-                        remote: Some(ask),
+                        again: Some(ask),
                         open,
                     }
                 }),
@@ -3331,7 +3331,7 @@ impl<'a> Conversing<'a, '_> {
                 call,
                 verdict,
                 note,
-                remote: _,
+                again: _,
                 open,
             } => {
                 if hard_hold {
