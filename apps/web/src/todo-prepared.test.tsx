@@ -72,18 +72,20 @@ describe("a to-do's assigned agent and what it prepared (lina#1187)", () => {
     expect(shown(later.id).classList.contains("is-attached")).toBe(false);
   });
 
-  test("a to-do's card says in words that its day has passed, and only its date once it is done", async () => {
+  test("a to-do's card says in words how many days are left within a week or past, and only its date once it is done", async () => {
     const { source, row, keeper } = sceneWith((agent, _other, now) => makeTodo({ id: "late-1", title: "열쇠 맡기기", agent, state: "not_started", since: now - 60, due: "2020-12-05", todo: { opened_by: "person", endable: true } }));
     const done = makeTodo({ ...row, id: "done-1", state: "done", todo: { ...row.todo, answered_by: "person", answer: "" } }), now = row.since + 60;
     const early = { ...done, id: "done-2", due: localDay(now + 3 * 86_400) };
-    source.scene.rows.push(done, early);
-    const messages = [row, done, early].map(({ id }, at) => ({ id: `card-${id}`, role: "assistant" as const, content: "", text: "", timestamp: now - 40 + at, ref: { kind: "item" as const, id } }));
+    const [soon, far] = [3, 10].map((days) => ({ ...row, id: `in-${days}`, due: localDay(now + days * 86_400) }));
+    source.scene.rows.push(done, early, soon, far);
+    const messages = [row, done, early, soon, far].map(({ id }, at) => ({ id: `card-${id}`, role: "assistant" as const, content: "", text: "", timestamp: now - 40 + at, ref: { kind: "item" as const, id } }));
     vi.spyOn(source, "agentTalkHistory").mockResolvedValue({ kind: "data", at: now, data: { agent: keeper.id, session_id: `app-${keeper.id}`, messages } });
     const view = await openApp(`#/talk/${keeper.id}`, { source });
     const shown = (id: string) => view.getAllByTestId("item-card").find((each) => each.dataset.item === id)!;
-    await waitFor(() => expect(shown(early.id)).toBeTruthy());
+    await waitFor(() => expect(shown(far.id)).toBeTruthy());
     expect(shown(row.id).textContent).toContain(W.dueOverdue);
-    for (const { id, due } of [done, early]) expect(shown(id).querySelector(".due-date")!.textContent).toBe(dayLabel(due!));
+    expect(shown(soon.id).querySelector(".due-date")!.textContent).toBe(W.dueIn(3));
+    for (const { id, due } of [done, early, far]) expect(shown(id).querySelector(".due-date")!.textContent).toBe(dayLabel(due!));
   });
 
   test("the item detail and the card show the record with the run's file", async () => {
