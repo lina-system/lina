@@ -1891,7 +1891,10 @@ async fn setup(
         Mode::App => (super::kind(tx, turn).await?, None),
     };
     match kind {
-        Kind::App => super::keep_prompt_with(tx, turn, services.briefing).await?,
+        Kind::App => {
+            session::lock_drift(tx).await?;
+            super::keep_prompt_with(tx, turn, services.briefing).await?;
+        }
         Kind::Goal => session::keep_rules(tx, turn).await?,
     }
     let opening = tx.query(OPENING, &[&turn.id]).await?;
