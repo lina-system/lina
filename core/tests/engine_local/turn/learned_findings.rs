@@ -1612,6 +1612,18 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
             false,
         ),
         (
+            "Open https://example.org/shelf/ first.",
+            "링크는 https://example.org/shelf/에서 봐",
+            true,
+        ),
+        (
+            "Open https://example.org/Jar_(blue) first.",
+            "링크는 https://example.org/Jar_(blue)는 비밀이야",
+            true,
+        ),
+        ("Always run go test ./...", "Always run go test ./...", true),
+        ("Run go vet ./... now.", "Always run go test ./...", false),
+        (
             "Open https://example.org/Jar_(blue)_with_the_lid_on now.",
             "See https://example.org/Jar_(red)_with_the_lid_on now.",
             false,

@@ -770,9 +770,10 @@ CREATE FUNCTION memory.quote_marks(texts text[], wanted text[] DEFAULT NULL)
         FROM lists
     ), addresses AS MATERIALIZED (
         -- http://www.example.org/a/ is example.org/a, and a Korean particle after an address is not part of it.
-        SELECT folded.at, nth, m[1] AS line, regexp_replace(rtrim(m[1], './,;:!?*_…'),
-            '^[a-z][a-z0-9+.-]*://(?:www[.])?|^www[.]|(?<=[a-z0-9])(?:[을를이가은는의도와과로야]|에|에서|에는|으로|부터|까지|이고|이야|입니다|이에요'
-            || '|예요|인데|인데요|이라|이라고|라고|이며|이랑|랑|하고)$', '', 'g') AS name
+        -- A path of dots only (./...) is ".".
+        SELECT folded.at, nth, m[1] AS line, coalesce(nullif(rtrim(regexp_replace(rtrim(m[1], './,;:!?*_…'),
+            '^[a-z][a-z0-9+.-]*://(?:www[.])?|^www[.]|(?<=[a-z0-9/)*])(?:[을를이가은는의도와과로야]|에|에서|에는|으로|부터|까지|이고|이야|입니다|이에요'
+            || '|예요|인데|인데요|이라|이라고|라고|이며|이랑|랑|하고)$', '', 'g'), './*'), ''), '.') AS name
         FROM folded, forms, regexp_matches(line, address, 'g') WITH ORDINALITY AS found(m, nth) WHERE line ~ '[/\\]|www[.]'
     ), rest AS MATERIALIZED (
         -- What is left: \x01 stands for the next address, and a date is one word that starts with \x02. No digits join across.
@@ -816,7 +817,7 @@ CREATE FUNCTION memory.quote_marks(texts text[], wanted text[] DEFAULT NULL)
         SELECT runs.at, concat_ws(' ', '', one, CASE WHEN two_run THEN two END), false FROM runs JOIN plain USING (at)
         WHERE wanted IS NOT NULL AND n = 1 AND said ~ CASE WHEN two_run THEN '^[^ ]+ [^ ]+$' ELSE '^[^ ]+$' END
         UNION ALL
-        SELECT addresses.at, name, name ~ '[/\\?]' FROM addresses
+        SELECT addresses.at, name, name ~ '[/\\?]' FROM addresses WHERE name <> '.'
         UNION ALL
         SELECT words.at, ' ' || word, false FROM words WHERE starts_with(word, E'\x02')
     ), lines AS (
