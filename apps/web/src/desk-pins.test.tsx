@@ -142,10 +142,11 @@ test.each(['{"a":1}', "7", '"inbox/quote.pdf"', "[1,null]"])("a damaged stored v
   expect(pinned(view)).toBeNull();
 });
 
-test.each([true, false])("forgetting this device leaves no pinned or visited file name and no saved lists in its storage (window %s)", async (wide) => {
+test.each([true, false])("forgetting this device leaves no pinned or visited file name, no pinned tool and no saved lists in its storage (window %s)", async (wide) => {
   const { source } = await desk(), http = new HttpSource("web", { fetch: () => Promise.reject(new Error("no core")) });
   Object.assign(http, { read: source.read, changes: source.changes.bind(source), deskFile: source.deskFile.bind(source) });
   localStorage.setItem(TOKEN_KEY, "test-token");
+  localStorage.setItem("lina-app:tool-pins", JSON.stringify(["view_7c2e91a04b6d"]));
   setWide(wide);
   window.history.replaceState(null, "", "/app/#/desk");
   const store = new Store(http, { stored: storedCopy(http) }), view = render(<App store={store} />);
@@ -159,6 +160,7 @@ test.each([true, false])("forgetting this device leaves no pinned or visited fil
   await view.findByTestId("token-entry");
   expect(view.queryByRole("alert")).toBeNull();
   expect(kept()).toEqual([]);
+  expect(localStorage.getItem("lina-app:tool-pins")).toBeNull();
   act(() => navigate("#/settings"));
   expect(kept()).toEqual([]);
 });

@@ -28,6 +28,7 @@ import { DeskFileScreen } from "./screens/desk-file";
 import { clearFileEdits, hasUnsavedEdit } from "./screens/desk-versions";
 import { clearViewDrafts } from "./views/view";
 import { ViewRoute } from "./views/view-route";
+import { forgetToolPins } from "./views/tool-pins";
 import { FrameClose, ItemScreen } from "./screens/details";
 import { ResultScreen } from "./screens/results";
 import { NodesScreen } from "./screens/nodes";
@@ -479,7 +480,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   if (isFrame(nav.route)) stood.current = { base: href(base), hash: nav.hash };
   else if (stood.current && stood.current.base !== nav.hash) stood.current = null;
   const selected = isFrame(nav.route) ? nav.hash : (stood.current?.hash ?? (isList(nav.route) ? null : nav.hash));
-  const forgetDevice = store.source instanceof HttpSource ? () => { forgetToken(); forgetPins(); forgetPaths(); setKept(null); void clearKeptDrafts().catch((error) => console.error("the kept drafts were not removed", error)); } : null;
+  const forgetDevice = store.source instanceof HttpSource ? () => { forgetToken(); forgetPins(); forgetToolPins(); forgetPaths(); setKept(null); void clearKeptDrafts().catch((error) => console.error("the kept drafts were not removed", error)); } : null;
   const page = pageOf(nav.hash);
   const context: AppContext = { model, store, now, wide, selected, label, forgetDevice,
     page: page === "compose" ? (store.source.personalPosts ? page : null) : wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);

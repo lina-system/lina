@@ -18,6 +18,8 @@ function toggle(id: string) {
   for (const changed of watchers) changed();
 }
 
+export const forgetToolPins = () => writeJson("local", KEY, null);
+
 function usePins(): readonly string[] {
   const [pins, setPins] = useState(read);
   useEffect(() => {
