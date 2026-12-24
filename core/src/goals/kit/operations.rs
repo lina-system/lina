@@ -66,6 +66,15 @@ pub fn operations(folder: &Folder, named: &[String], config: &Config) -> Result<
     })
 }
 
+/// The line after the owner's config that names the write the person allowed this run, which the entry skill has the run
+/// check right before a change. Only the claim knows it.
+pub(crate) fn allowed_write(write: Option<&str>) -> String {
+    format!(
+        "The path the person allowed this run to write: {}\n",
+        write.unwrap_or("none")
+    )
+}
+
 /// The owner's config, in the shape of `toolbox/kits/operations/config.sample.yaml`. It chooses only within the
 /// manifest: every key is known, so a config that adds a host, paid tool, secret name or permission does not parse.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

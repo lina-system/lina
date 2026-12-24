@@ -275,8 +275,8 @@
 /* Phone: keep the controls inside the chat's stacking context so the status strip
    can paint above their backing. The composer alone stays sticky. */
 .stack .agent-talk { --chat-inset: var(--inset); --chat-top: 10px; --chat-below: calc(8px + var(--phone-end)); --chat-fade: 16px; height: auto; min-height: 100%; isolation: isolate; }
-.stack .agent-talk-turns { isolation: isolate; overflow: visible; padding-bottom: var(--chat-fade); scrollbar-gutter: auto; }
-.stack .agent-talk-turns:has(+ .talk-controls > .talk-dock) { padding-bottom: calc(var(--chat-fade) + var(--chat-dock)); }
+.stack .agent-talk-turns { isolation: isolate; overflow: visible; padding-bottom: max(var(--chat-fade), var(--chat-offer-end, 0px)); scrollbar-gutter: auto; }
+.stack .agent-talk-turns:has(+ .talk-controls > .talk-dock) { padding-bottom: max(var(--chat-fade) + var(--chat-dock), var(--chat-offer-end, 0px)); }
 .stack .talk-waiting { position: sticky; top: var(--control-gap); }
 .stack .talk-controls { position: sticky; bottom: var(--chat-below); margin-top: 0; }
 .stack .talk-controls::before { content: ""; position: absolute; inset: 0 calc(-1 * var(--chat-gutter)) calc(-1 * var(--chat-below)); z-index: -1; background: var(--chat-page); }

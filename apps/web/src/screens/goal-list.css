@@ -46,7 +46,7 @@
 .stack[data-rail] > .phone-main { border-bottom-left-radius: var(--r-frame); border-bottom-right-radius: var(--r-frame); }
 .stack[data-rail] > .bottombar { left: var(--rail); right: var(--frame-inset); bottom: var(--frame-inset); border-bottom-left-radius: var(--r-frame); border-bottom-right-radius: var(--r-frame); }
 /* The phone bar floats above a constant bottom clearance, so shrinking it never scrolls the page. */
-.stack:has(> .app-sidebar[data-mode=bar]) {
+.stack:has(> .app-sidebar[data-mode=bar]), .stack:has(> .app-sidebar[data-mode=bar]) ~ .toast-slot {
   --bar-height: 64px;
   --bar-bottom: calc(var(--phone-end) + var(--control-gap));
   --scroll-end: calc(var(--bar-bottom) + var(--bar-height) + var(--control-gap));
@@ -55,7 +55,7 @@
   mask-image: linear-gradient(to bottom, var(--label) calc(100% - var(--scroll-end)), transparent calc(100% - var(--scroll-end) + var(--control-gap)));
 }
 .stack:has(> .app-sidebar[data-mode=bar]) > .phone-page { z-index: 3; }
-.stack:has(> .app-sidebar[data-mode=bar]) .phone-page > :is(.phone-page-body, .side-body) { padding-bottom: var(--scroll-end); scroll-padding-bottom: var(--scroll-end); }
+.stack:has(> .app-sidebar[data-mode=bar]) .phone-page > :is(.phone-page-body, .side-body) { padding-bottom: var(--list-end); scroll-padding-bottom: var(--list-end); }
 .stack > .app-sidebar[data-mode=bar] { --bar-icon: 24px; flex-direction: row; position: absolute; z-index: 4; left: calc(var(--inset) + var(--safe-left)); right: calc(var(--inset) + var(--safe-right)); bottom: var(--bar-bottom); gap: 8px; }
 .stack > .app-sidebar[data-mode=bar][data-shrunk] { --bar-height: 60px; --bar-icon: 20px; }
 .app-sidebar[data-mode=bar][data-shrunk] .destinations button { gap: 2px; }
