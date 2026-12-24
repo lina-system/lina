@@ -10,7 +10,7 @@ use lina_core::scheduler::{RoutineChange, cron};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest as _};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
-use crate::server::{OTHER_ADDRESS, OWNER_ADDRESS, owner_args};
+use crate::server::{NO_OWNER, OTHER_ADDRESS, OWNER_ADDRESS, owner_args};
 
 const OFF: &str = "Turn notifications off";
 
@@ -369,7 +369,7 @@ async fn words_that_are_not_the_owners_own_order_change_nothing() {
     unchanged(&core, "routine").await;
 
     drop(core);
-    let core = core_at(&db, &m, &dir);
+    let core = Core::launch(&db, &m, &[("LINA_HOME", dir.to_str().unwrap())], NO_OWNER);
     say_from(&core, owner, typed(OFF)).await;
     unchanged(&core, "no_owner").await;
 
