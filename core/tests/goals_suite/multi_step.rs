@@ -825,6 +825,68 @@ async fn a_removed_step_still_names_the_act_nobody_confirmed_and_the_steps_after
 }
 
 #[tokio::test]
+async fn a_saved_plan_leaves_the_sign_in_out_of_every_form_of_a_repository_address() {
+    let g = Steps::new("steps_addresses").await;
+    // As the plan names it, and as the insert-only version keeps it.
+    let addresses = [
+        (
+            "HTTPS://bot:synthetic-token@git.example.com/shop.git",
+            "HTTPS://git.example.com/shop.git",
+        ),
+        (
+            "Git+SSH://bot@git.example.com/shop.git",
+            "Git+SSH://git.example.com/shop.git",
+        ),
+        (
+            "bot:synthetic-token@git.example.com:shop.git",
+            "git.example.com:shop.git",
+        ),
+        (
+            "bot:synthetic@token@git.example.com/shop.git",
+            "git.example.com/shop.git",
+        ),
+        (
+            " https://bot:synthetic-token@git.example.com/shop.git",
+            "https://git.example.com/shop.git",
+        ),
+        (
+            "git@git.example.com:shops/shop.git",
+            "git@git.example.com:shops/shop.git",
+        ),
+        (
+            "git.example.com:shops/shop@2.git",
+            "git.example.com:shops/shop@2.git",
+        ),
+        (
+            "ssh://git.example.com:22/shop.git",
+            "ssh://git.example.com:22/shop.git",
+        ),
+        (
+            "https://git.example.com/@shops/shop.git",
+            "https://git.example.com/@shops/shop.git",
+        ),
+        ("/srv/git/shop@2.git", "/srv/git/shop@2.git"),
+    ];
+    let tasks = addresses.map(|(repo, _)| NewTask {
+        kind: goals::TaskKind::Code {
+            repo: repo.into(),
+            base: None,
+        },
+        ..new_task("Fix the form", &[])
+    });
+    plan(&g.s, g.goal, &tasks).await;
+    let graph: Value =
+        q1! { &g.s, "SELECT graph FROM goals.plan_versions WHERE goal_id = $1", g.goal.0 };
+    let saved: Vec<&str> = graph
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["repo"].as_str().unwrap())
+        .collect();
+    eq! { saved, addresses.map(|(_, kept)| kept) };
+}
+
+#[tokio::test]
 async fn a_skip_names_the_step_whose_result_it_was_read_from() {
     let g = Steps::new("steps_skip_source").await;
     let steps = plan(

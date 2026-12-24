@@ -2235,7 +2235,7 @@ async fn the_routine_promises_migration_preserves_existing_rows_and_enforces_rul
 async fn the_multi_step_migration_keeps_the_files_of_a_queued_run_and_names_only_a_plan_it_knows() {
     let (store, c) = store_below(&number_of("_goals_multi_step.sql")).await;
     let (goal, conversation) = (Uuid::new_v4(), Uuid::new_v4());
-    let [collect, send, again, dropped] = [(); 4].map(|()| Uuid::new_v4());
+    let [collect, send, again, dropped, fix] = [(); 5].map(|()| Uuid::new_v4());
     let [collected, queued, cancelled] = [(); 3].map(|()| Uuid::new_v4());
     // Step 3 replaces the finished step 1 and is not done; the run of step 2 waits for a node with the files of step 1.
     batch! { c, &format!("
@@ -2249,6 +2249,8 @@ async fn the_multi_step_migration_keeps_the_files_of_a_queued_run_and_names_only
             ('{send}', '{goal}', 2, 'Send', 'ok', 'other', 'go', 'planned', '', '{{1}}', '{{}}', '{{}}'),
             ('{again}', '{goal}', 3, 'Collect again', 'ok', 'other', 'go', 'planned', '', '{{}}', '{{}}', '{{\"replaces\": 1}}'),
             ('{dropped}', '{goal}', 4, 'Print', 'ok', 'other', 'go', 'dropped', 'not needed', '{{}}', '{{}}', '{{}}');
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief, state, repo)
+            VALUES ('{fix}', '{goal}', 5, 'Fix', 'ok', 'code', 'go', 'done', 'bot:synthetic-token@git.example.com:shop.git');
         INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, verified_by) VALUES
             ('{collected}', '{collect}', 1, 'go', 'plan', 'proven', 'core'),
             ('{queued}', '{send}', 1, 'go', 'plan', 'queued', NULL),
@@ -2275,7 +2277,10 @@ async fn the_multi_step_migration_keeps_the_files_of_a_queued_run_and_names_only
         => |r| (r.get(0), r.get(1), r.get(2))
     };
     let step = |n, title: &str, kind: &str| (n, title.to_owned(), kind.to_owned());
-    eq! { plan, [step(1, "Collect", "research"), step(2, "Send", "other"), step(3, "Collect again", "other")] };
+    eq! { plan, [step(1, "Collect", "research"), step(2, "Send", "other"), step(3, "Collect again", "other"), step(5, "Fix", "code")] };
+    let repo: String =
+        q1! { c, "SELECT graph #>> '{3,repo}' FROM goals.plan_versions WHERE goal_id = $1", goal };
+    eq! { repo, "git.example.com:shop.git", "the saved plan holds no sign-in" };
     // Step 3 has another kind than the step the work started from, so the run is not given out and the card says so.
     let waits: Value = q1! { c, "SELECT waits FROM goals.goal_stand WHERE goal_id = $1", goal };
     let waits: Vec<_> = waits

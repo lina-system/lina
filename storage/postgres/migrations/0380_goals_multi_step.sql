@@ -13,7 +13,8 @@
 --   DROP FUNCTION goals.step_waited_for(uuid), goals.step_ready(uuid), goals.run_blocks(uuid), goals.step_blocks(uuid, boolean),
 --       goals.step_skipped(uuid, boolean), goals.step_unmet(uuid, boolean), goals.step_reads(uuid, integer, boolean),
 --       goals.step_source(uuid, integer, boolean), goals.bind_step_inputs(uuid, uuid), goals.step_first_kind(uuid),
---       goals.step_started(uuid), goals.plan_graph(uuid), goals.step_current(uuid, int), goals.step_lineage(uuid);
+--       goals.step_started(uuid), goals.plan_graph(uuid), goals.repo_address(text), goals.step_current(uuid, int),
+--       goals.step_lineage(uuid);
 --   DROP TABLE goals.run_inputs, goals.step_inputs, goals.plan_versions;
 --   ALTER TABLE goals.runs DROP COLUMN outputs, DROP COLUMN definition_why, DROP COLUMN definition,
 --       DROP COLUMN plan_version;
@@ -95,15 +96,21 @@ BEGIN
         SELECT line.task_id FROM line ORDER BY line.n DESC LIMIT 1);
 END $$;
 
--- The steps of the goal's plan as they are saved. A vault item goes in by name alone, and a sign-in, a query or a
--- fragment in a repository's address is left out.
+-- A repository's address without its sign-in, query and fragment. With no scheme only `user:password@` is a sign-in: the
+-- `git@` of `git@host:path` belongs to the address.
+CREATE FUNCTION goals.repo_address(repo text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+    SELECT regexp_replace(regexp_replace(regexp_replace(repo,
+        '^\s*([a-z][a-z0-9+.-]*://)[^/]*@', '\1', 'i'), '^[^/@:]+:[^/]*@', ''), '[?#].*$', '')
+$$;
+
+-- The steps of the goal's plan as they are saved. A vault item goes in by name alone.
 CREATE FUNCTION goals.plan_graph(goal uuid) RETURNS jsonb LANGUAGE sql STABLE AS $$
     SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
         'n', t.n, 'task', t.task_id, 'title', t.title, 'purpose', t.purpose, 'kind', t.needs -> 'planned_kind',
         'after', to_jsonb(t.after), 'replaces', t.needs -> 'replaces', 'review_of', t.needs -> 'review_of',
         'done_when', t.done_when, 'brief_sha256', encode(sha256(convert_to(t.brief, 'UTF8')), 'hex'),
         'tool', t.tool, 'doer', t.doer,
-        'repo', regexp_replace(regexp_replace(t.repo, '^([a-z+]+://)[^/]*@', '\1'), '[?#].*$', ''),
+        'repo', goals.repo_address(t.repo),
         'base', t.base, 'skills', to_jsonb(t.skills), 'needs', t.needs -> 'own', 'paths', t.needs -> 'paths',
         'at_delivery', t.needs -> 'at_delivery',
         'secrets', (SELECT coalesce(jsonb_agg(DISTINCT s ->> 'item'), '[]') FROM jsonb_array_elements(t.secrets) s),
