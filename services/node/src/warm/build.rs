@@ -86,7 +86,8 @@ impl Store {
             // packed. That folder also exists in a task's checkout and changes with its commits. A detached HEAD would
             // leave only HEAD watched, which a commit on the task's branch does not write.
             let mut checkout = command(&copy);
-            checkout.args(["checkout", "-B", "lina-warm", commit]);
+            // A tag can have the commit's name, and the new branch would then start at the tag. `^0` fits no ref's name.
+            checkout.args(["checkout", "-B", "lina-warm", &format!("{commit}^0")]);
             let mut pack = command(&copy);
             pack.args(["pack-refs", "--all"]);
             // The fetch must succeed: with a file missing, the checkout alone leaves it out and still reports success.
@@ -95,6 +96,10 @@ impl Store {
                 if !out.status.success() {
                     return Err(io::Error::other("base checkout failed"));
                 }
+            }
+            // Git only warns when it takes a ref for the commit.
+            if seal::sha(&copy.git_dir(), "HEAD").as_deref() != Some(commit) {
+                return Err(io::Error::other("the checkout is not at the base commit"));
             }
             let dated = copy.dir().to_owned();
             let sources = tokio::task::spawn_blocking(move || Sources::record(&dated))
@@ -110,7 +115,7 @@ impl Store {
                 eprintln!("lina-node: warm build: the Git index was not refreshed");
             }
             let blob = command(&copy)
-                .args(["show", "HEAD:.lina/warm.json"])
+                .args(["show", &format!("{commit}:.lina/warm.json")])
                 .output()
                 .await?;
             // The recipe can write there, so git runs no more from here on. The move keeps the times and the index.
