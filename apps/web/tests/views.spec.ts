@@ -4,7 +4,7 @@ import { mkdirSync } from "node:fs";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { deskFilePath, VIEWS_PATH, viewPath } from "../../client/src/api/client";
 import { SyntheticViews, VIEW_EXAMPLES } from "../src/data/synthetic-views";
-import { gotoSynthetic, LIST_ROUTES, phoneViewport, serveCore, settledAnimations } from "./helpers";
+import { gotoSynthetic, LIST_ROUTES, phoneViewport, serveCore, settledAnimations, wav } from "./helpers";
 
 const QUEUE = "#/views/view_7c2e91a04b6d", COMPARE = "#/views/view_3f9a1c20b7de";
 const tag = (page: Page, info: TestInfo, dark = false) => `${phoneViewport(page) ? "390" : "1280"}${dark || info.project.name.includes("dark") ? "-dark" : ""}${info.project.name.includes("webkit") ? "-webkit" : ""}`;
@@ -82,15 +82,6 @@ test("by touch on the phone: every control is a full touch target, and a tap mov
   expect((await add.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await shot(page, "compare-touch", info);
 });
-
-/** Two seconds of 8 kHz mono sound, silent in its second half. */
-function wav(): Buffer {
-  const rate = 8000, samples = rate * 2, file = Buffer.alloc(44 + samples, 128);
-  file.write("RIFF", 0); file.writeUInt32LE(36 + samples, 4); file.write("WAVEfmt ", 8); file.writeUInt32LE(16, 16); file.writeUInt16LE(1, 20); file.writeUInt16LE(1, 22);
-  file.writeUInt32LE(rate, 24); file.writeUInt32LE(rate, 28); file.writeUInt16LE(1, 32); file.writeUInt16LE(8, 34); file.write("data", 36); file.writeUInt32LE(samples, 40);
-  for (let i = 0; i < rate; i += 1) file[44 + i] = 128 + Math.round(100 * Math.sin((2 * Math.PI * 220 * i) / rate));
-  return file;
-}
 
 test.describe("a comparison over HTTP", () => {
   test.use({ serviceWorkers: "block" });

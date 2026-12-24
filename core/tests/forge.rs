@@ -85,10 +85,7 @@ fn file(g: GoalId, n: &str, b: &[u8]) -> (String, Vec<u8>) {
     (forge::path(g.0, n), b.to_vec())
 }
 fn hex(b: &[u8]) -> String {
-    artifacts::sha256(b)
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect()
+    base16ct::lower::encode_string(&artifacts::sha256(b))
 }
 fn forge_url(dir: &Path) -> String {
     format!("file://{}/{{repo}}.git", dir.display())
@@ -98,7 +95,7 @@ async fn read_artifacts(core: &Core, run: RunId) -> Vec<Vec<u8>> {
     let base = core.agents.strip_suffix("/agents").unwrap();
     let mut out = Vec::new();
     for (n, _) in FILES {
-        let r = reqwest::Client::new()
+        let r = lina_core::http_client::new()
             .get(format!("{base}/runs/{}/artifacts/{n}", run.0))
             .header("x-lina-token", TOKEN)
             .send()

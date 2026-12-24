@@ -1316,22 +1316,21 @@ const drivers = {
 
   async settings(page, step) {
     const header = page.getByRole("banner");
-    await step("change quiet mode in the profile menu; the owner's button marks it only while it is on", async () => {
+    await step("turn every device's notifications off and on in the profile menu", async () => {
       await openApp(page, "#/talk");
-      const person = page.getByTestId("person"), toggle = page.getByTestId("dnd-toggle");
-      check(!await toggle.count(), "do-not-disturb shows on Home");
+      const toggle = page.getByTestId("notification-switch");
+      check(!await toggle.count(), "the notification switch shows on Home");
       await page.getByRole("button", { name: "나", exact: true }).click();
+      await page.getByTestId("person").click();
       await toggle.waitFor();
-      await person.click();
-      await toggle.waitFor();
-      if (page.viewportSize().width > 900) check(await toggle.evaluate((element) => element === document.activeElement), "the menu did not open on its do-not-disturb switch");
-      for (const active of [true, false]) {
+      if (page.viewportSize().width > 900) check(await toggle.evaluate((element) => element === document.activeElement), "the menu did not open on its notification switch");
+      for (const [on, word] of [[false, "꺼짐"], [true, "켜짐"]]) {
         await toggle.click();
-        await page.locator('[data-testid="dnd-toggle"][aria-checked="' + active + '"]').waitFor();
-        check((await person.getByTestId("dnd-mark").count()) === (active ? 1 : 0), "the owner's button " + (active ? "has no mark while quiet" : "keeps its mark after quiet ended"));
+        await page.locator('[data-testid="notification-switch"][aria-checked="' + on + '"]').waitFor();
+        check((await toggle.innerText()).includes(word), "the switch does not say " + word);
         check((await page.getByRole("dialog").count()) === (page.viewportSize().width > 900 ? 1 : 0), "the switch opened another dialog");
       }
-      return "on, then off";
+      return "off, then on";
     });
     await step("choose the dark scheme and the light one in the same menu", async () => {
       for (const scheme of ["dark", "light"]) {
@@ -1340,22 +1339,13 @@ const drivers = {
       }
       return "dark, then light";
     });
-    await step("save the two daily times and inspect model choices and usage", async () => {
+    await step("inspect model choices and usage", async () => {
       await page.getByTestId("profile-menu").getByRole("link", { name: "설정", exact: true }).click();
       const back = header.getByRole("button", { name: "설정", exact: true });
       const section = async (name) => {
         await page.getByTestId("index-" + name).getByRole("link").click();
         await page.locator('[data-testid="setting-page"][data-page="' + name + '"]').waitFor();
       };
-      await section("alerts");
-      const hours = page.getByTestId("settings-dnd"), times = hours.locator('input[type="time"]');
-      await times.first().fill("22:15");
-      await times.last().fill("07:10");
-      await hours.locator('button[type="submit"]').click();
-      await hours.getByRole("button", { name: "시간 삭제" }).waitFor();
-      check(await times.first().inputValue() === "22:15" && await times.last().inputValue() === "07:10", "hours changed");
-      await back.click();
-      check((await page.getByTestId("index-alerts").innerText()).includes("22:15~07:10"), "the index does not show the hours");
       await section("models");
       await page.getByTestId("model-use-goal").getByRole("combobox").first().waitFor();
       check(!await page.getByTestId("model-use-embedding").locator("button,select").count(), "editable embedding");
@@ -2307,7 +2297,7 @@ const drivers = {
           const column = node.closest(".talk").getBoundingClientRect(), box = node.getBoundingClientRect();
           return { id: node.dataset.item ?? node.className, aligned: box.left === column.left && box.right === column.right, backgroundColor, boxShadow, borderWidth, borderRadius };
         }));
-        const background = colorScheme === "light" ? "rgb(255, 255, 255)" : "rgb(36, 42, 47)";
+        const background = colorScheme === "light" ? "rgb(255, 255, 255)" : "rgb(35, 37, 48)";
         check(cards.filter((card) => card.id.includes("monitor-card")).length === 1, "the chat shows one monitor card");
         for (const card of cards) check(card.aligned && card.borderWidth === (card.id.includes("monitor-card") ? "1px" : "0px") && card.borderRadius === "16px" && card.backgroundColor === background && card.boxShadow !== "none" && (colorScheme === "light" || card.boxShadow.includes("inset")), `${colorScheme} card: ${JSON.stringify(card)}`);
       }

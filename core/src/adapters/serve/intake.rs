@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use super::{App, AppState, JsonRes, Refusal, query};
 use crate::intake::{self, IntakeConfig, IntakeDecision, IntakeError, IntakeRequest};
+use crate::panics;
 use crate::store::AgentId;
 
 pub(super) fn routes() -> Router<Arc<App>> {
@@ -42,7 +43,7 @@ async fn receive_and_schedule(
     owner_device: bool,
 ) -> Result<IntakeDecision, Refusal> {
     let app = Arc::clone(app);
-    tokio::spawn(async move {
+    panics::spawn("intake", async move {
         let model = config.model_enabled.then_some(&app.services.model);
         let prepared = match owner_turn_id {
             Some(turn_id) => {

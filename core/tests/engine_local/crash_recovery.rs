@@ -1,6 +1,7 @@
 //! Crash recovery for unfinished mutating tool calls (lina#653).
 
 use std::fs;
+use std::os::unix::process::ExitStatusExt as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -15,7 +16,9 @@ use lina_core::{CallDispatch, Host, Tools};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::{StandIn, alpha, owner_client, scalar, support, wait_until};
+use super::magpie::Magpie;
+use super::server::{GOAL_DRIVER_ON, TOKEN};
+use super::{StandIn, alpha, client, owner_client, scalar, support, wait_until};
 
 fn new_host<'a>(
     store: &'a Store,
@@ -1146,4 +1149,62 @@ async fn old_claim_cannot_settle_reassigned_attempt() {
         "started",
         "stale claim report must leave the replacement attempt unresolved"
     );
+}
+
+#[tokio::test]
+async fn a_panic_in_the_goal_driver_ends_the_core_and_the_next_start_names_it() {
+    let db = support::database("crash_panic");
+    alpha(&db);
+    let owner = owner_client(&db).await;
+    let stand_in = StandIn::new("crash", "panic");
+    let magpie = Magpie::start(Vec::new());
+    let mut core = stand_in.core(&db, &magpie, GOAL_DRIVER_ON);
+    let talk = client()
+        .post(format!("{}/alpha/talk", core.agents))
+        .header("x-lina-token", TOKEN)
+        .json(&json!({"parts": [{"type": "text", "text": "stoppable"}]}));
+    let talking = tokio::spawn(async move { talk.send().await?.text().await });
+    wait_until("the turn never reached the engine", async || {
+        (!stand_in.of("say").is_empty()).then_some(())
+    })
+    .await;
+
+    // A reading the driver does not know, which no migration makes, panics in its pass.
+    owner
+        .batch_execute(
+            "ALTER VIEW goals.goal_stand RENAME TO real_stand;
+             CREATE VIEW goals.goal_stand WITH (security_invoker = true) AS
+             SELECT goal_id, 'unheard-of'::text AS reading, detail, since FROM goals.real_stand;
+             GRANT SELECT ON goals.goal_stand TO lina_app;
+             WITH held AS (
+                INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                VALUES (gen_random_uuid(), 'alpha', 'goal', 'A goal') RETURNING conversation_id
+             ) INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction)
+             SELECT gen_random_uuid(), 'alpha', conversation_id, 'A goal', 'Check' FROM held",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        core.ended().await.signal(),
+        Some(rustix::process::Signal::ABORT.as_raw())
+    );
+    let _ = talking.await.unwrap();
+    let state = "SELECT state FROM talk.turns JOIN talk.conversations USING (conversation_id) WHERE kind <> 'goal'";
+    assert_eq!(scalar::<String>(&owner, state, &[]).await, "running");
+    let record = lina_core::panics::last(&stand_in.home).unwrap().unwrap();
+    assert_eq!(record.task.as_deref(), Some("goal driver"));
+    assert_eq!(record.message, None);
+
+    owner
+        .batch_execute(
+            "DROP VIEW goals.goal_stand; ALTER VIEW goals.real_stand RENAME TO goal_stand;",
+        )
+        .await
+        .unwrap();
+    let again = stand_in.core(&db, &magpie, &[]);
+    again
+        .logged("the last run ended on a panic in the task \"goal driver\" at core/src/goals/")
+        .await;
+    assert_eq!(scalar::<String>(&owner, state, &[]).await, "interrupted");
+    assert_eq!(lina_core::panics::last(&stand_in.home).unwrap(), None);
 }
