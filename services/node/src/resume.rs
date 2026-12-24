@@ -474,6 +474,71 @@ mod tests {
     use uuid::Uuid;
 
     #[tokio::test]
+    async fn a_checkout_runs_no_command_of_the_workers_git_settings() {
+        use crate::test_support::{git, script};
+        for missing in ["base", "head"] {
+            let temp = TempDir::new("worker_git_settings");
+            let origin = temp.path().join("origin");
+            fs::create_dir(&origin).unwrap();
+            git(&origin, &["init", "-q", "-b", "main"]);
+            git(&origin, &["commit", "-q", "--allow-empty", "-m", "one"]);
+            let task = Uuid::new_v4();
+            let mut given: Given = serde_json::from_value(serde_json::json!({
+                "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": task, "repo": origin, "base": "main",
+            }))
+            .unwrap();
+            let folder = Folder::open(&temp.path().join("node"), task).unwrap();
+            folder.checkout(&given).await.unwrap();
+            let base = git(&folder.work, &["rev-parse", "HEAD"]);
+            git(
+                &folder.work,
+                &["commit", "-q", "--allow-empty", "-m", "two"],
+            );
+            let head = git(&folder.work, &["rev-parse", "HEAD"]);
+            given.workspace_head = Some(head.clone());
+            given.pinned = serde_json::from_value(serde_json::json!({
+                "node": lina_core::VERSION, "setup": "s", "checkout": base,
+            }))
+            .unwrap();
+            assert!(
+                folder.checkout(&given).await.unwrap().0,
+                "the set-up reaches the check"
+            );
+            let ran = temp.path().join("ran");
+            script(
+                temp.path(),
+                "program",
+                &format!("#!/bin/sh\n: > '{}'\nexit 1\n", ran.display()),
+            );
+            let program = temp.path().join("program");
+            git(&folder.work, &["config", "remote.origin.promisor", "true"]);
+            git(
+                &folder.work,
+                &[
+                    "config",
+                    "remote.origin.uploadpack",
+                    program.to_str().unwrap(),
+                ],
+            );
+            let id = if missing == "base" { &base } else { &head };
+            fs::remove_file(
+                folder
+                    .work
+                    .join(".git/objects")
+                    .join(&id[..2])
+                    .join(&id[2..]),
+            )
+            .unwrap();
+            let end = folder.checkout(&given).await;
+            assert!(
+                !ran.exists(),
+                "{missing} missing: a command of the worker ran outside its sandbox"
+            );
+            assert!(end.is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn session_files_are_private_to_the_run_and_share_the_snapshot_budget() {
         let temp = TempDir::new("local");
         let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
