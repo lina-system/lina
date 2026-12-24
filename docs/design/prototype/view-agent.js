@@ -24,8 +24,8 @@ function agentState(a) {
     stateSection('취향', stateLine(tastes)),
     stateSection('목표', goals.filter((g) => g.a === a).map((g) => goalRow(g, goalStatus(g)))),
     stateSection('기록과 설정', [
-      setLink('talk/' + a + '/routines', '반복 작업', on ? '사용 중 ' + on : routinesOf(a).length ? '일시 중지됨' : '없음'),
       setLink('talk/' + a + '/activity', '활동'),
+      setLink('talk/' + a + '/routines', '반복 작업', on ? '사용 중 ' + on : routinesOf(a).length ? '일시 중지됨' : '없음'),
       setLink('talk/' + a + '/notebook', '실험 노트', agentRecords.count(a)),
       setLink('settings/agents', '에이전트 설정'),
     ]),

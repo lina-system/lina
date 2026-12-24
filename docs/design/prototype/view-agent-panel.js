@@ -90,12 +90,10 @@ const agentRecords = (() => {
       refresh()
       return host.querySelector(`[data-panel="${command}"]`).focus({ preventScroll: true })
     }
-    // Drop and reopen write a request into the agent's field. The person sends it.
+    // Drop and reopen write a request into the agent's field and return to it: the panel can hide the chat. The person sends it.
     const { a, idea } = notes[value]
     drafts['agent:' + a] = `실험 노트에서 「${idea}」 항목을 ${request}.`
-    if (mobile.matches) return go('talk/' + a)
-    refresh()
-    host.querySelector('#send textarea').focus({ preventScroll: true })
+    go('talk/' + a)
   })
   return { subs, title, view, count }
 })()

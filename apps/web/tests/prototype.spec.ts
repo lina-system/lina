@@ -329,8 +329,15 @@ test("an agent's state opens its activity and notes, and the way back keeps the 
   }
 });
 
-test("a note's action writes a request into the agent's field", async ({ page }) => {
-  await page.goto(origin + "#talk/0/note1");
-  await button(page, "다시 열기").click();
-  await expect(page.getByRole("textbox", { name: "리나에게 메시지" })).toHaveValue("실험 노트에서 「주간 묶음 발송」 항목을 다시 열어 줘.");
+test("a note's action writes a request into the agent's field and shows it", async ({ page }) => {
+  const phone = (page.viewportSize()?.width ?? 0) <= 900;
+  const field = page.getByRole("textbox", { name: "리나에게 메시지" });
+  for (const width of phone ? [390] : [1440, 1024]) {
+    if (!phone) await page.setViewportSize({ width, height: 700 });
+    await page.goto("about:blank");
+    await page.goto(origin + "#talk/0/note1");
+    await button(page, "다시 열기").click();
+    await expect(field).toBeVisible();
+    await expect(field).toHaveValue("실험 노트에서 「주간 묶음 발송」 항목을 다시 열어 줘.");
+  }
 });
