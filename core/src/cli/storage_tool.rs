@@ -148,7 +148,7 @@ pub fn to_disk(path: &Path) -> io::Result<()> {
         return Ok(());
     }
     // A folder too: it holds the names.
-    fs::File::open(path)?.sync_all()
+    lina_core::backup::sync(&fs::File::open(path)?)
 }
 
 /// Returns once a power loss cannot take the name of `path`.

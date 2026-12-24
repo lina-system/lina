@@ -38,6 +38,8 @@ use crate::process::kill_trees;
 const DRAIN: Duration = Duration::from_secs(1);
 /// Strip store URLs, vault creds, and API keys from the engine's environment.
 const INHERITED: [&str; 6] = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR"];
+/// Lets the engine write in its folders and the granted path, each only where [`Launch`] names it: a run may have left
+/// a link in its place.
 fn confine_engine(cmd: &mut Command, launch: &Launch, grant: Option<&Path>) -> io::Result<()> {
     let folders: Vec<&Path> = [&launch.dir, &launch.home]
         .into_iter()
@@ -84,27 +86,25 @@ fn confine_engine(cmd: &mut Command, launch: &Launch, grant: Option<&Path>) -> i
         {
             return Err(io::Error::other("worker files overlap system folders"));
         }
-        let mut write = folders.clone();
-        write.push(Path::new("/dev/null"));
-        let private = landlock::sealed(&read, &write)?
+        let private = landlock::sealed(&read, &[Path::new("/dev/null")])?
             .ok_or_else(|| io::Error::other("worker read isolation unavailable"))?;
-        if let Some(target) = grant {
+        for target in folders.iter().copied().chain(grant) {
             private.allow_target(target)?;
         }
         // SAFETY: only allocation-free Landlock operations run after fork.
         unsafe { cmd.pre_exec(move || private.restrict_with_own_proc()) };
     }
     if !launch.outbound_ports.is_empty() && !cfg!(target_os = "macos") {
-        let outer = landlock::ruleset_with_outbound(&folders, &launch.outbound_ports)?;
-        if let Some(target) = grant {
+        let outer = landlock::ruleset_with_outbound(&[], &launch.outbound_ports)?;
+        for target in folders.iter().copied().chain(grant) {
             outer.allow_target(target)?;
         }
         // SAFETY: restrict_with_outbound uses only allocation-free syscalls between fork and exec.
         unsafe { cmd.pre_exec(move || outer.restrict_with_outbound()) };
         return Ok(());
     }
-    if let Some(outer) = landlock::ruleset(&folders)? {
-        if let Some(target) = grant {
+    if let Some(outer) = landlock::ruleset(&[])? {
+        for target in folders.iter().copied().chain(grant) {
             outer.allow_target(target)?;
         }
         // SAFETY: restrict uses only allocation-free syscalls between fork and exec.
@@ -385,7 +385,13 @@ pub fn start(
         && let Some(tmp) = &launch.tmp
     {
         let root = if launch.worker { &launch.dir } else { tmp };
-        let rs = landlock::ruleset(&[root.as_path()])?;
+        let rs = if launch.worker {
+            let rs = landlock::ruleset(&[])?;
+            rs.iter().try_for_each(|rs| rs.allow_target(root))?;
+            rs
+        } else {
+            landlock::ruleset(&[root.as_path()])?
+        };
         if rs.is_none() && launch.worker && !cfg!(target_os = "macos") {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -509,20 +515,20 @@ fn command(launch: &Launch, _: Option<&Path>) -> io::Result<Command> {
 /// closed: a worker that cannot be put under it does not start.
 #[cfg(target_os = "macos")]
 fn sandboxed(launch: &Launch, target: Option<&Path>) -> io::Result<Command> {
-    let real = |path: &Path| std::fs::canonicalize(path);
+    let real = |path: &Path| match std::fs::canonicalize(path)? {
+        real if real == path => Ok(real),
+        _ => Err(io::Error::other(format!(
+            "the path {} is not where it was checked",
+            path.display()
+        ))),
+    };
     let tmp = launch
         .tmp
         .as_deref()
         .ok_or_else(|| io::Error::other("no scratch folder"))?;
     let folders = [real(&launch.home)?, real(tmp)?, real(&launch.dir)?];
     let granted = match target {
-        Some(target) if real(target)? == target => Some((target, target.is_dir())),
-        Some(target) => {
-            return Err(io::Error::other(format!(
-                "the allowed path {} is not where it was checked",
-                target.display()
-            )));
-        }
+        Some(target) => Some((real(target)?, target.is_dir())),
         None => None,
     };
     let sandbox = Path::new("/usr/bin/sandbox-exec");
@@ -534,7 +540,13 @@ fn sandboxed(launch: &Launch, target: Option<&Path>) -> io::Result<Command> {
     }
     let mut cmd = Command::new(sandbox);
     cmd.arg("-p")
-        .arg(profile(&folders, granted, &launch.outbound_ports))
+        .arg(profile(
+            &folders,
+            granted
+                .as_ref()
+                .map(|(path, is_dir)| (path.as_path(), *is_dir)),
+            &launch.outbound_ports,
+        ))
         .arg(&launch.program);
     Ok(cmd)
 }
@@ -977,7 +989,7 @@ mod tests {
     #[tokio::test]
     async fn worker_engine_starts_private_in_its_dir() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = std::env::temp_dir().join(format!("lina-core-pump-worker-{}", std::process::id()));
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("lina-core-pump-worker-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (work, home, tmp) = (dir.join("work"), dir.join("home"), dir.join("tmp"));
         for d in [&work, &home, &tmp] { std::fs::create_dir_all(d).unwrap(); }

@@ -26,7 +26,7 @@ use super::{Gate, LIMIT_WAIT_SECS, RunDirs, allowed_target, failed, reported};
 use crate::PAUSE;
 use crate::activity::{Ended, Outbox, Reducer, Stamp};
 use crate::answers;
-use crate::folder::{Prepared, written};
+use crate::folder::{Dir, Folder, Prepared};
 use crate::mac_slot::{AccountSpec, MacAccountSlot, append_git_safe_directories};
 use crate::outbound;
 use crate::owner::Ledger;
@@ -66,9 +66,36 @@ pub(super) struct Session {
 
 /// The run's `PROGRESS.md` and what the activity last carried of it (lina#165).
 struct Progress {
+    task: Dir,
     work: PathBuf,
     warm: bool,
     sent: Option<Sent>,
+}
+
+impl Progress {
+    fn new(folder: &Folder, warm: bool) -> io::Result<Self> {
+        Ok(Self {
+            task: folder.task().at("")?,
+            work: slot::absolute_mount_path(&folder.work),
+            warm,
+            sent: None,
+        })
+    }
+
+    /// The file as it is now, or `None` when there is none to send.
+    fn read(&self) -> Option<Sent> {
+        let work = self.task.folder("work").ok()??;
+        let file = work.written(progress::FILE).ok()??;
+        let mut text = Vec::new();
+        file.take(progress::LIMIT as u64 + 1)
+            .read_to_end(&mut text)
+            .ok()?;
+        Some(if text.len() > progress::LIMIT {
+            Sent::Over
+        } else {
+            Sent::Whole(text)
+        })
+    }
 }
 
 /// A later run starts from what the core holds, so the core holds the whole file or, past the limit, the notice that
@@ -167,15 +194,16 @@ impl Session {
                 .join(format!("{}{}", skills::KIT, package.kit.version))
         });
         let warm = dirs.volume.is_some();
+        let checkout = prepared.checkout.is_some().then_some(dirs.node_root);
         let mut system_prompt = if warm {
             skills::worker_prompt_at(
                 &folder.work,
-                prepared.checkout.is_some(),
+                checkout,
                 &package,
                 Some(Path::new(crate::warm::WORK)),
             )?
         } else {
-            skills::worker_prompt(&folder.work, prepared.checkout.is_some(), &package)?
+            skills::worker_prompt(&folder.work, checkout, &package)?
         };
         if config.resume {
             system_prompt.push_str(&format!(
@@ -522,11 +550,7 @@ impl Session {
                 reducer,
                 outbox: Outbox::default(),
             },
-            progress: Progress {
-                work: slot::absolute_mount_path(&folder.work),
-                warm,
-                sent: None,
-            },
+            progress: Progress::new(folder, warm)?,
             pages: dirs.browser.and_then(|host| host.pages.take()),
         })
     }
@@ -567,18 +591,8 @@ impl Session {
     /// Sends the progress file with the run's activity whenever a step left it changed, so a later run of the task on
     /// any node starts from it.
     fn send_progress(&mut self) -> bool {
-        let mut text = Vec::new();
-        let most = progress::LIMIT as u64 + 1;
-        let Ok(Some(file)) = written(&self.progress.work, progress::FILE) else {
+        let Some(sent) = self.progress.read() else {
             return false;
-        };
-        if file.take(most).read_to_end(&mut text).is_err() {
-            return false;
-        }
-        let sent = if text.len() > progress::LIMIT {
-            Sent::Over
-        } else {
-            Sent::Whole(text)
         };
         if self.progress.sent.as_ref() == Some(&sent) {
             return false;
@@ -865,6 +879,39 @@ mod tests {
     use super::*;
     use crate::test_support::TempDir;
     use lina_core::wire::frame::Failed;
+
+    #[test]
+    fn the_progress_file_is_read_only_in_the_runs_own_task_folder() {
+        for whole in [false, true] {
+            let temp = TempDir::new("progress-swapped");
+            let folder = Folder::open(temp.path(), uuid::Uuid::new_v4()).unwrap();
+            let other = temp.path().join("other");
+            for (root, whose) in [(&folder.root, "own"), (&other, "another task's")] {
+                fs::create_dir_all(root.join("work")).unwrap();
+                fs::write(root.join("work").join(progress::FILE), whose).unwrap();
+            }
+            let progress = Progress::new(&folder, false).unwrap();
+            let read = || match progress.read() {
+                Some(Sent::Whole(text)) => Some(String::from_utf8(text).unwrap()),
+                _ => None,
+            };
+            assert_eq!(read().as_deref(), Some("own"), "set-up");
+            let (at, to) = if whole {
+                (&folder.root, other)
+            } else {
+                (&folder.work, other.join("work"))
+            };
+            fs::rename(at, temp.path().join("aside")).unwrap();
+            std::os::unix::fs::symlink(to, at).unwrap();
+            // A task folder that was moved is still the run's own; a link at work/ is no folder of it.
+            let own = whole.then_some("own");
+            assert_eq!(
+                read().as_deref(),
+                own,
+                "whole {whole}: the node read where the link leads"
+            );
+        }
+    }
 
     #[test]
     fn a_refused_credential_is_reported_as_authentication_and_never_waited_out() {

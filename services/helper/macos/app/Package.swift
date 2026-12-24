@@ -10,7 +10,7 @@ let package = Package(
         .executable(name: "lina-helperctl", targets: ["HelperCLI"]),
     ],
     targets: [
-        .target(name: "HelperCore"),
+        .target(name: "HelperCore", resources: [.embedInCode("excluded-apps.txt")]),
         .executableTarget(name: "HelperApp", dependencies: ["HelperCore"]),
         .executableTarget(name: "HelperCLI", dependencies: ["HelperCore"]),
         .testTarget(

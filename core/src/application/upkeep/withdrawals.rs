@@ -250,10 +250,10 @@ impl Beside {
             .mode(0o600)
             .open(&partial)?;
         file.write_all(&json)?;
-        file.sync_all()?;
+        backup::sync(&file)?;
         fs::rename(&partial, self.folder.join(FILE))?;
         // Without this a power loss can bring the earlier list back.
-        Ok(File::open(&self.folder)?.sync_all()?)
+        Ok(backup::sync(&File::open(&self.folder)?)?)
     }
 }
 

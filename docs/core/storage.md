@@ -256,9 +256,8 @@ snapshot names went away during the copy, the set is taken again, three times at
 holds is printed as `lost`, tab, and the reference, as is `repository`, tab, and the name of a repository that is gone. The
 backup still exits `0`.
 
-One backup at a time writes into a folder: a second one waits for the first. A set replaces an earlier one of the same day
-only once it is whole and on the disk. The earlier one is `<UTC date>.replaced` for that moment, and `list` and `restore`
-find it there if the backup stops.
+A set replaces an earlier one of the same day only once it is whole and on the disk. The earlier one is
+`<UTC date>.lina-replaced` for that moment, and `list` and `restore` find it there if the backup stops.
 
 An earlier set of the same day stays when the new one lacks something it has: the `manifest.json`, a repository, an
 installation file or one of the person's, or a file the store names that was not lost before. This compares names, not
@@ -266,6 +265,8 @@ contents, so a file or a repository that is still there but was changed for the 
 not count. The earlier set stays as `<UTC date>.1`, the next one as `.2`, and the backup prints that name and exits `0`.
 That happens also when you removed the file on purpose. Restore the set with that name in place of the date. It goes when a later set of that day has all of this
 again, and otherwise after the same days as every set.
+
+Only one backup runs in a folder at a time: the command locks the folder, and a second one stops with `another backup is running`. The lock ends with its process. On a filesystem that cannot lock a folder, the command warns and continues without it. A scheduled backup that is refused because you run one by hand counts as failed and is tried again after an hour. When a second backup of the same day replaces the first, the earlier one is kept as `<UTC date>.lina-replaced` until the new one is in place and written to the disk, as far as the filesystem allows that. If the command is cut off in between, the next run puts the earlier one back.
 
 Only the user who runs the command can open the day's folder, also when others can open `<folder>`: a dump holds the whole store without its row security. This needs a disk with Unix permissions. Use a folder that only you can write, because an account that can write there can read or replace a backup while it is made, and run commands as you. Backups made before lina#2602 keep the permissions they had. Close them with `chmod -R go-rwx <folder>/20??-??-??*`, which also follows a link with such a name.
 

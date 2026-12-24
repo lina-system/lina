@@ -130,6 +130,16 @@ class PackedAsarMemberSource implements MemberSource {
 	}
 }
 
+let unpackedMembersEnabled = true;
+
+/**
+ * Whether members an archive keeps beside itself (`<archive>.unpacked/`) are read. A host that judges the path a call
+ * names before it runs turns this off, since it judged the archive only.
+ */
+export function setUnpackedAsarMembersEnabled(enabled: boolean): void {
+	unpackedMembersEnabled = enabled;
+}
+
 class UnpackedAsarMemberSource implements MemberSource {
 	readonly #filePath?: string;
 	readonly #size: number;
@@ -145,6 +155,11 @@ class UnpackedAsarMemberSource implements MemberSource {
 		const label = formatArchivePathForError(memberPath);
 		if (size !== this.#size) {
 			throw new ArchiveError(`ASAR member '${label}' has an inconsistent size`);
+		}
+		if (!unpackedMembersEnabled) {
+			throw new ArchiveError(
+				`Archive file '${label}' is kept beside the archive, which this call does not cover: read it by its own path, and change such an archive with a command`,
+			);
 		}
 		if (!this.#filePath) {
 			throw new ArchiveError(`Archive file '${label}' is unpacked and requires a filesystem-backed ASAR archive`);

@@ -1,5 +1,8 @@
 import type { GrepToolDetails } from "./details/grep";
+import { approvalContainerKeys } from "./approval-targets";
 import { earlierCalls, OBSERVED_BY } from "./earlier-calls";
+import { foldParents } from "./approval-cache";
+import { assertSearchedJudged, assertTargetsJudged, judgedCall, type JudgedCall } from "./judged-targets";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -299,6 +302,7 @@ function mergeRangesInto(map: Map<string, LineRange[]>, absKey: string, ranges: 
 async function resolveArchiveSearchPaths(
 	pathSpecs: readonly GrepPathSpec[],
 	cwd: string,
+	judged: JudgedCall | undefined,
 ): Promise<{
 	resolvedPaths: string[];
 	displayMap: Map<string, string>;
@@ -322,6 +326,7 @@ async function resolveArchiveSearchPaths(
 		if (!member) continue;
 
 		const archiveAbs = await resolveReadPath(member.archivePath, cwd);
+		assertSearchedJudged(judged, [archiveAbs], []);
 		let archive = archiveCache.get(archiveAbs);
 		if (!archive) {
 			try {
@@ -665,13 +670,15 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 				list.split(APPROVAL_ROOT_DELIMITERS).some(part => part.length > 0 && isExclusionEntry(part, cwd))
 			);
 		});
-		return searchApprovalCacheTargets(
+		const containers = roots.flatMap(approvalRootCandidates).flatMap(entry => approvalContainerKeys(cwd, entry));
+		const searched = searchApprovalCacheTargets(
 			hasExclusion ? [...roots, "."] : roots,
 			cwd,
 			splitBase,
 			undefined,
 			skipCandidate,
 		);
+		return containers.length === 0 ? searched : [...new Set([...(searched ?? []), ...containers])];
 	};
 	readonly label = "Grep";
 	readonly loadMode = "discoverable";
@@ -732,8 +739,10 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 		_onUpdate?: AgentToolUpdateCallback<GrepToolDetails>,
 		toolContext?: AgentToolContext,
 	): Promise<AgentToolResult<GrepToolDetails>> {
+		const judged = judgedCall(this.session, toolCallId);
 		const earlier = earlierCalls(toolContext, signal, OBSERVED_BY.read);
 		if (earlier) await earlier;
+		assertTargetsJudged(judged);
 		const { pattern, path: rawPath, case: caseSensitive, gitignore, skip } = params;
 
 		throwIfAborted(signal);
@@ -805,7 +814,7 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 				displaySet: archiveDisplaySet,
 				unreadable: archiveUnreadable,
 				cleanup: cleanupArchiveScratch,
-			} = await resolveArchiveSearchPaths(pathSpecs, this.session.cwd);
+			} = await resolveArchiveSearchPaths(pathSpecs, this.session.cwd, judged);
 			let scanTimer: NodeJS.Timeout | undefined;
 			const clearScanTimer = () => {
 				if (scanTimer !== undefined) {
@@ -846,6 +855,15 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 				});
 				const { searchPath, isDirectory, multiTargets, exactFilePaths, missingPaths, globFilter } = scope;
 				const immutableSourcePaths = scope.immutableSourcePaths;
+				// A file this call made itself (a fetched page, an archive member) is no file of a tree and was not judged.
+				const ownFiles = new Set(
+					[...materializedExternalPaths.values(), ...archiveDisplayMap.keys()].map(file => path.resolve(file)),
+				);
+				const searched = exactFilePaths ?? multiTargets?.map(target => target.basePath) ?? [searchPath];
+				assertSearchedJudged(
+					judged,
+					searched.filter(root => !ownFiles.has(path.resolve(root))),
+				);
 				// Build the per-file line-range filter after URL materialization has run:
 				// archive entries are keyed by scratch path, external URL entries by read-cache
 				// content path, internal URLs by their URL, and ordinary files by their resolved path.
@@ -864,7 +882,7 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 						// Non-archive entry; ensure the cleaned path resolves to a regular file.
 						const absKey = router.canHandle(resolved)
 							? resolved
-							: path.resolve(await resolveReadPath(resolved, this.session.cwd));
+							: path.resolve(foldParents(await resolveReadPath(resolved, this.session.cwd)));
 						const stats = await urlFilesystem.stat(absKey).catch(() => null);
 						if (!stats) {
 							throw new ToolError(`Path not found for line-range selector: ${spec.original}`);
@@ -1198,11 +1216,7 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 					clearScanTimer();
 				}
 				// The tree was approved as a folder. Which of its files may be shown is the gate's say, file by
-				// file, before anything of a match is read again or rendered. A file this call made itself (a
-				// fetched page, an archive member) is no file of the tree.
-				const ownFiles = new Set(
-					[...materializedExternalPaths.values(), ...archiveDisplayMap.keys()].map(file => path.resolve(file)),
-				);
+				// file, before anything of a match is read again or rendered.
 				const gatedFile = (resultPath: string): string | undefined => {
 					// A search of one file names its matches by the file's name alone.
 					const absolute = isMultiScope ? resolveSearchResultPath(searchPath, resultPath) : searchPath;

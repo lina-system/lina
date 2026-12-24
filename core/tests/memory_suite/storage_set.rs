@@ -74,7 +74,7 @@ fn film(root: &std::path::Path) -> PathBuf {
 }
 
 #[tokio::test]
-async fn a_backup_waits_for_the_one_that_is_writing_the_same_folder() {
+async fn a_backup_beside_the_one_that_is_writing_the_same_folder_is_refused() {
     let r = Rig::new("set_two_backups").await;
     let (held, go) = (r.dir.join("held"), r.dir.join("go"));
     ok! { Command::new("mkfifo").args([&held, &go]).status().unwrap().success() };
@@ -86,17 +86,14 @@ async fn a_backup_waits_for_the_one_that_is_writing_the_same_folder() {
     let mut first = Started::new(&mut backup_with(&r, &hold));
     within_a_minute(move || fs::read(held).unwrap());
 
-    let mut second = Started::new(r.backup_command().stderr(Stdio::piped()));
-    let mut said = BufReader::new(second.0.stderr.take().unwrap());
-    let (line, _said) = within_a_minute(move || {
-        let mut line = String::new();
-        said.read_line(&mut line).unwrap();
-        (line, said)
-    });
+    let mut second = r.backup_command();
+    let second = within_a_minute(move || second.output().unwrap());
+    let said = cli_err(&second);
+    ok! { said.contains("another backup is running in "), "{said}" };
     within_a_minute(move || fs::write(go, "go\n").unwrap());
-    let (first, second) = (first.0.wait().unwrap(), second.0.wait().unwrap());
-    ok! { line.contains("this one starts after it"), "{line}" };
-    ok! { first.success() && second.success() };
+    ok! { first.0.wait().unwrap().success() };
+    // The lock ends with its run.
+    cli_ok(&r.backup());
     // One set for the day, or one for each day when midnight came between the two.
     let listed = list(&r);
     let whole = |line: &str| {
@@ -122,11 +119,11 @@ async fn a_stop_while_a_set_is_replaced_leaves_one_to_restore() {
     cli_err(&r.same_day(|| r.backup()));
     ok! { taken() != first && !beside("partial").exists() };
     ok! { list(&r).contains(&format!("{}\twhole: ", r.day())) };
-    mode(beside("replaced").join(stuck), 0o755);
-    fs::remove_dir_all(beside("replaced")).unwrap();
+    mode(beside("lina-replaced").join(stuck), 0o755);
+    fs::remove_dir_all(beside("lina-replaced")).unwrap();
 
     // The old set has made room and the new one has not taken its name yet.
-    fs::rename(r.set(), beside("replaced")).unwrap();
+    fs::rename(r.set(), beside("lina-replaced")).unwrap();
     fs::create_dir(beside("partial")).unwrap();
     let listed = list(&r);
     ok! { listed.contains(&format!("{}\twhole: ", r.day())), "{listed}" };
@@ -135,7 +132,7 @@ async fn a_stop_while_a_set_is_replaced_leaves_one_to_restore() {
     for _ in 0..2 {
         cli_ok(&r.same_day(|| r.backup()));
     }
-    ok! { r.set().is_dir() && !beside("replaced").exists() && !beside("partial").exists() };
+    ok! { r.set().is_dir() && !beside("lina-replaced").exists() && !beside("partial").exists() };
 }
 
 #[tokio::test]
@@ -252,7 +249,7 @@ async fn a_worse_backup_of_the_same_day_leaves_the_better_one() {
     // A stop between the two names left the good set under the one it has while it is replaced.
     fs::remove_dir_all(kept(2)).unwrap();
     fs::remove_dir_all(r.set()).unwrap();
-    fs::rename(kept(1), r.backups().join(format!("{day}.replaced"))).unwrap();
+    fs::rename(kept(1), r.backups().join(format!("{day}.lina-replaced"))).unwrap();
     cli_ok(&r.same_day(|| r.backup()));
     eq! { fs::read(film(&kept(1).join("files"))).unwrap(), FILM };
 
