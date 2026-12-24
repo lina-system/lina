@@ -164,9 +164,14 @@ for (const phone of [false, true]) {
   assert.match(profile, /data-do="notices"[^]*role="switch" aria-checked="true" data-do="notifyAll"[^]*data-do="theme:light" aria-pressed="true"[^]*data-do="theme:dark" aria-pressed="false"[^]*data-do="theme:system" aria-pressed="false"[^]*data-do="go:settings"/)
   // Me draws the switch as its second quick setting, with the value of the menu.
   assert.match(run('meView()'), /빠른 설정[^]*data-do="notices"[^]*role="switch" aria-checked="true" data-do="notifyAll"[^]*켜짐[^]*화면 모드/)
-  for (const view of ['profileRows()', 'meView()'])
+  for (const view of ['profileRows()', 'meView()']) {
     assert.match(run(`notifyAll=false;${view}`), /aria-checked="false" data-do="notifyAll"[^]*꺼짐/)
-  run('notifyAll=true')
+    // A setting that could not be read is neither on nor off, and its row offers to read it again.
+    const unread = run(`notifyAll=null;notifyWhy='읽기 실패';${view}`)
+    assert.doesNotMatch(unread, /role="switch"|aria-checked|켜짐|꺼짐/)
+    assert.match(unread, /disabled data-do="notifyAll"[^]*읽기 실패[^]*data-do="notifyRetry"/)
+    run(`notifyAll=true;notifyWhy=''`)
+  }
   if (phone) {
     for (const path of ['home', 'related/1', 'profile']) check(path, run(`current=parse('${path}');screen(current)`))
     // Share and the profile menu are pages on a phone. Nothing is drawn from the bottom.

@@ -14,12 +14,21 @@ const schemes = [
   ['system', '시스템', 'nodes'],
 ]
 let scheme = 'light',
-  notifyAll = true,
+  // null is a setting that could not be read. ?notify=unknown and ?notify=refused show the two failures.
+  notifyAll = options.get('notify') === 'unknown' ? null : true,
+  notifyWhy = { unknown: '읽기 실패', refused: '이 설정은 등록된 기기에서만 바꿀 수 있어서 저장하지 않음. 기기 목록에서 이 기기를 확인해야 함' }[options.get('notify')] ?? '',
   noticesOpen = false
 const unreadNotices = () => noticeList.filter((n) => n.unread).length
-const staysInProfile = ['notifyAll', 'theme']
+const staysInProfile = ['notifyAll', 'notifyRetry', 'theme']
 const meActions = {
-  notifyAll: () => (notifyAll = !notifyAll),
+  notifyAll: () => {
+    notifyAll = !notifyAll
+    notifyWhy = ''
+  },
+  notifyRetry: () => {
+    notifyAll = true
+    notifyWhy = ''
+  },
   theme: (next) => {
     scheme = next
     setTheme(next === 'dark' || (next === 'system' && matchMedia('(prefers-color-scheme: dark)').matches))
@@ -34,8 +43,11 @@ function profileButton(label, cls = '') {
 const meRow = (key, glyph, title, line = '') =>
   `<button type="button" data-do="${key}" class="me-row"><span class="me-icon">${icon(glyph)}</span><span class="me-lines">${title}${line ? `<small>${line}</small>` : ''}</span>${icon('next')}</button>`
 // The one notification setting for every device, on Me and in the profile menu.
-const notifySwitch = (body, cls = '') =>
-  `<button type="button" role="switch" aria-checked="${notifyAll}" data-do="notifyAll" class="${cls}">${body('모든 기기 알림', `<small>${notifyAll ? '켜짐' : '꺼짐'}</small>`)}<i class="switch ${notifyAll ? 'on' : ''}"></i></button>`
+const notifySwitch = (place, body, cls = '') => {
+  const why = 'notifyWhy-' + place
+  return `<button type="button" ${notifyAll === null ? 'disabled' : `role="switch" aria-checked="${notifyAll}"`} data-do="notifyAll" class="${cls}"${notifyWhy ? ` aria-describedby="${why}"` : ''}>${body('모든 기기 알림', notifyAll === null ? '' : `<small>${notifyAll ? '켜짐' : '꺼짐'}</small>`)}<i class="switch ${notifyAll === null ? 'unknown' : notifyAll ? 'on' : ''}"></i></button>
+    ${notifyWhy ? `<div class="pm-why"><small id="${why}">${notifyWhy}</small>${notifyAll === null ? btn('notifyRetry', '다시 시도') : ''}</div>` : ''}`
+}
 const meGroup = (title, rows) => `<section><h3>${title}</h3><div class="me-card">${rows.join('')}</div></section>`
 const mini = (kind) =>
   `<span class="scheme-mini" data-kind="${kind}"><span class="mini-rail"><i></i><i></i><i></i></span><span class="mini-page"><i></i><span><i></i><i></i><b></b></span></span></span>`
@@ -51,7 +63,7 @@ function meView() {
       <button type="button" class="me-card me-head" data-do="profile" aria-haspopup="dialog" aria-label="${profileLabel}"><span class="me-face">${portrait(5)}</span><span class="me-lines"><strong>${profileName}</strong>에이전트 ${agents.length}명</span><span class="me-open">${icon('down')}</span></button>
       ${meGroup('빠른 설정', [
         meRow('notices', 'bell', '알림', `읽지 않음 ${unreadNotices()}`),
-        notifySwitch((title, state) => `<span class="me-icon">${icon('bell')}</span><span class="me-lines">${title}${state}</span>`, 'me-row'),
+        notifySwitch('me', (title, state) => `<span class="me-icon">${icon('bell')}</span><span class="me-lines">${title}${state}</span>`, 'me-row'),
       ])}
     </div>
     <div class="me-column">
@@ -67,7 +79,7 @@ function meView() {
 function profileRows(page = false) {
   const unread = unreadNotices()
   return `${btn('notices', icon('bell') + `<span>알림${unread ? ` · 읽지 않음 ${unread}` : ''}</span>` + icon('next'))}
-    ${notifySwitch((title, state) => `${icon('bell')}<span>${title}</span>${state}`)}
+    ${notifySwitch('menu', (title, state) => `${icon('bell')}<span>${title}</span>${state}`)}
     <div class="pm-mode">${icon('eye')}<span>화면 모드</span><div role="group" aria-label="화면 모드">${schemes.map(([k, name]) => `<button type="button" data-do="theme:${k}" aria-pressed="${scheme === k}">${name}</button>`).join('')}</div></div>
     <hr>
     ${btn('go:settings', icon('gear') + '<span>설정</span>' + icon('next'))}

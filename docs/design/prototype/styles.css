@@ -557,6 +557,9 @@ header {
 .on:after {
   margin-left: auto;
 }
+.switch.unknown:after {
+  margin-inline: auto;
+}
 main,
 .inside {
   flex: 1;
