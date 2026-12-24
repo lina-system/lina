@@ -437,6 +437,44 @@ async fn an_object_changed_under_its_old_name_never_reaches_the_cache() {
     }
 }
 
+#[tokio::test]
+async fn a_build_sees_no_branch_of_the_worker() {
+    let (_temp, store, cfg, job) = fixture();
+    let (work, base) = (job.source.clone(), job.base.commit.clone());
+    git(&work, &["tag", "v1"]);
+    git(&work, &["checkout", "-qB", "dev"]);
+    git(&work, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+    let run = Uuid::new_v4();
+    store.build(job, cfg, core(), run).await.unwrap();
+    let built = store.root.join(format!("runs/warm-{run}/source"));
+    assert_eq!(
+        git(
+            &built,
+            &["for-each-ref", "--format=%(refname) %(objectname)"]
+        ),
+        format!("refs/heads/lina-warm {base}\nrefs/tags/v1 {base}"),
+        "the build has other refs than its own branch and the tags"
+    );
+}
+
+#[tokio::test]
+async fn an_object_only_the_workers_branch_needs_does_not_stop_a_build() {
+    let (_temp, store, cfg, job) = fixture();
+    let work = job.source.clone();
+    git(&work, &["checkout", "-qB", "dev"]);
+    write(&work.join("mine"), "mine");
+    git(&work, &["add", "-f", "mine"]);
+    git(&work, &["commit", "-qm", "mine"]);
+    let mine = git(&work, &["rev-parse", "HEAD:mine"]);
+    let (folder, file) = mine.split_at(2);
+    fs::remove_file(work.join(".git/objects").join(folder).join(file)).unwrap();
+    let built = store.build(job, cfg, core(), Uuid::new_v4()).await;
+    assert!(
+        built.is_ok(),
+        "an object the base does not need stopped the build: {built:?}"
+    );
+}
+
 /// What the recipe or a worker leaves in its folder starts no program of the node's git. The test runs itself again with
 /// a `git` in front of the real one that leaves it in every folder the recipe can write by then, before each call.
 #[tokio::test]
