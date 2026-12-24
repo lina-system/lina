@@ -344,7 +344,7 @@ impl Relay {
     async fn start(core: &Core) -> (Self, String) {
         let relay = Self {
             core: lina_node::base(core).to_owned(),
-            client: reqwest::Client::new(),
+            client: lina_core::http_client::new(),
             refused: Arc::default(),
             seen: Arc::default(),
         };

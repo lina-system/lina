@@ -294,7 +294,7 @@ async fn helper_is_told_only_the_left_out_rooms_of_its_channel() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let core = Core::start_with_args(&db, &Magpie::start(Vec::new()), &args);
     let base = core.agents.strip_suffix("/agents").unwrap();
-    let http = reqwest::Client::new();
+    let http = lina_core::http_client::new();
     let ask = async |from: &'static str, channel: &str| {
         let url = format!("{base}/channels/left-out?channel={channel}");
         let request = http
@@ -367,7 +367,7 @@ async fn core_with_left_out_rooms(name: &str) -> (support::Database, Client, Cor
 /// The status, the `Cache-Control` header and the text of the core's answer to `body`.
 async fn ask_left_out(core: &Core, from: &str, body: &Value) -> (u16, Option<String>, String) {
     let base = core.agents.strip_suffix("/agents").unwrap();
-    let answer = reqwest::Client::new()
+    let answer = lina_core::http_client::new()
         .post(format!("{base}/channels/left-out"))
         .header("x-lina-token", TOKEN)
         .header("x-forwarded-for", from)
