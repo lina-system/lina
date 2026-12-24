@@ -174,7 +174,8 @@ including each `then` step, the node leases 16 random TCP ports from 32768 to 49
 It holds them until the command ends, and the sandbox profile allows TCP on those ports only. Unix service sockets, UDP
 and outside addresses stay unreachable. So do other host listeners, with two exceptions: a process of the node's own user,
 or of root, that joins a leased port during the check, and a process the command leaves running after its end (see the
-limits below). This is weaker than the private loopback of a Linux check.
+limits below). This is weaker than the private loopback of a Linux check. The owner accepted both exceptions on
+2026-12-24.
 
 A TCP socket that binds `127.0.0.1` or `::1` with port zero gets a free leased port. A library the node loads into the
 command through `DYLD_INSERT_LIBRARIES` picks it. The library confines nothing: without it, the sandbox refuses the bind.
