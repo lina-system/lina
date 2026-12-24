@@ -620,16 +620,21 @@ async fn a_receipt_holds_no_words_of_a_message_forgotten_while_the_reply_was_che
                 ))
                 .await
                 .unwrap();
-            let (gateway, _) = spawn_mock_judge(vec![("ok", "scripted")]).await;
+            let (gateway, asked) = spawn_mock_judge(vec![("ok", "scripted")]).await;
             let pid = forgetter.query_one("SELECT pg_backend_pid()", &[]).await;
             let pid: i32 = pid.unwrap().get(0);
-            // The forget ends once the reply waits for it, or once the turn is over because nothing waited.
+            // The forget ends once the checked reply waits for it, or once the turn is over because nothing waited.
             let waits = format!(
-                "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE {pid} = ANY(pg_blocking_pids(pid)))
-                 OR EXISTS (SELECT FROM talk.turns WHERE state NOT IN ('queued', 'running'))"
+                "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE {pid} = ANY(pg_blocking_pids(pid))),
+                     EXISTS (SELECT FROM talk.turns WHERE state NOT IN ('queued', 'running'))"
             );
             let commit = async {
-                while !own.query_one(&waits, &[]).await.unwrap().get::<_, bool>(0) {
+                loop {
+                    let checked = !asked.lock().unwrap().is_empty();
+                    let row = own.query_one(&waits, &[]).await.unwrap();
+                    if row.get(1) || (checked && row.get(0)) {
+                        break;
+                    }
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
                 forgetter.batch_execute("COMMIT").await.unwrap();
