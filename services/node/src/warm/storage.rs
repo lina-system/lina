@@ -140,9 +140,16 @@ impl Store {
             else {
                 continue;
             };
-            let r = self.ready(key)?;
+            let held = pins.contains(key) || Some(key) == keep;
+            let Some(r) = disk::present(self.ready(key))? else {
+                // `publish` writes the record before the rename, so this is what an interrupted delete left.
+                if !held {
+                    fs::remove_dir_all(dir)?;
+                }
+                continue;
+            };
             total = total.saturating_add(r.size);
-            if pins.contains(key) || Some(key) == keep {
+            if held {
                 continue;
             }
             let id = identity(&r.base.repo, &r.base.base);
@@ -263,7 +270,7 @@ impl Store {
         let _gate = Lock::Gate.hold(&self.node, "warm generation publish")?;
         let id = identity(&job.base.repo, &job.base.base);
         let dir = self.root.join("gen").join(key);
-        if !dir.exists() {
+        if disk::present(self.ready(key))?.is_none() {
             let ready = Ready {
                 base: job.base.clone(),
                 image: image.into(),
