@@ -19,6 +19,8 @@ function conversationKey(route = current) {
   // A desktop draws the last chat for a phone's home.
   if (!mobile.matches && ['menu', 'home'].includes(route.page)) route = parse('home')
   if (route.page === 'goal') return 'goal:' + route.id
+  // On a desktop the chat stays beside its agent's panel.
+  if (!mobile.matches && route.page === 'talk' && besideChat.includes(route.sub)) return composerKey(route)
   if (route.page !== 'talk' || route.pick || (route.sub && !/^\d+$/.test(route.sub))) return null
   return composerKey(route)
 }

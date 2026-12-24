@@ -229,6 +229,8 @@ for (const phone of [false, true]) {
   assert.match(full, /class="person-card">[^]*진행 중 · /)
   assert.equal(full.includes('id="send"'), !phone, 'the chat stays beside the panel on a desktop only')
   assert.equal((full.match(/data-do="back"/g) || []).length, 1, 'the panel has one way out')
+  // The chat beside the panel is still the agent's conversation: its replies and reading place use that key.
+  for (const sub of ['state', 'routines']) assert.equal(run(`conversationKey(parse('talk/0/${sub}'))`), phone ? null : 'agent:0')
   assert.deepEqual(up('talk/0/state'), [...(phone ? ['home'] : []), 'talk/0'])
   for (const a of run('names.map((_,i)=>i)'))
     for (const title of ['오늘 World에서', '요즘 우리', '취향'])
