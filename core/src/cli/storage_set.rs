@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::data_report::Report;
 use super::storage_rights::Rights;
-use crate::{Error, hex};
+use crate::Error;
 
 pub const MANIFEST: &str = "manifest.json";
 /// The folder of a set that mirrors `LINA_HOME`.
@@ -201,7 +201,7 @@ fn copy(from: &Path, to: &Path, mode: u32) -> io::Result<Payload> {
     target.set_permissions(fs::Permissions::from_mode(mode))?;
     Ok(Payload {
         size,
-        sha256: hex(&sum.finalize()),
+        sha256: base16ct::lower::encode_string(&sum.finalize()),
     })
 }
 
@@ -210,7 +210,7 @@ pub fn payload(file: &Path) -> io::Result<Payload> {
     let size = io::copy(&mut source, &mut HashWriter(&mut sum))?;
     Ok(Payload {
         size,
-        sha256: hex(&sum.finalize()),
+        sha256: base16ct::lower::encode_string(&sum.finalize()),
     })
 }
 

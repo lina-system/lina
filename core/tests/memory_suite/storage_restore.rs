@@ -894,7 +894,7 @@ async fn converse(s: &Store, facts: &[(&'static str, &'static str, &'static str)
         let facts: Vec<_> = facts.iter().copied().filter_map(fact).collect();
         serde_json::json!({"conclusions": facts})
     };
-    read_all(s, Person::NIGHT, answer).await;
+    read_all(s, Person::nightly(lina_core::world::read::served), answer).await;
 }
 
 /// What the model draws from the tool results: `(name, exact words of the result, fact, its date)`. The name is the
