@@ -601,8 +601,8 @@ async fn last_push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Option<Le
     loop {
         // A push asks origin first, and clones it for a run with secrets. While the core is away both are in vain, and a
         // node without a network would take origin's silence for the end of the push.
-        let head = checkout.pushed();
-        if let Err(e) = gate.core.may_push(gate.held, head.as_deref(), None).await
+        // The question names no commit: the core would keep one that an earlier run pushed as the head of this run.
+        if let Err(e) = gate.core.may_push(gate.held, None, None).await
             && e.away()
         {
             note(log, format_args!("the last push waits for the core: {e}"));
