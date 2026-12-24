@@ -348,12 +348,21 @@ still listed but not joined, also when it had joined again with the new token, b
 Run `lina-core node renew <name>` and join it again. A node that first joined after the backup is not in the restored store:
 invite it. The runs that a removed or replaced node had in progress at the backup are queued again.
 
-What you only said goes back with the store. If you told LINA after the backup not to use an item of the vault any more, the
-restored server does not know it: say it again. Seven more choices go back the same way: a capture source you switched off,
-a feed item you took back, an edit of the machine roster, turning on the passkey check for approvals, putting a question
-on hold, which can then go ahead on its recommendation, switching World off, and switching an agent's self refiner off. With
-World on again, agents can form new World events, moods and first messages until you switch it off, and a first message that
-was waiting at the backup can still go out.
+Settings are those of the day of the backup: what you changed after it is not in the restored store. The restore ends with
+this list of settings to look at again:
+
+- **Spending allowances and limits.** One you lowered or ended is as high as before, and agents can spend up to it. A limit
+  you first set after the backup is gone, and the default limits hold. What was spent after the backup is not counted.
+- **Nodes with `--os-only`.** One you restricted with `lina-core node set` takes other work again.
+- **Tool servers in `mcp.json`.** An entry you deleted is there again with its keys.
+- **Routines.** One you switched off or removed is on again.
+- **World and each agent's self refiner.** One you switched off is on again. With World on, agents can form new World events,
+  moods and first messages until you switch it off, and a first message that was waiting at the backup can still go out.
+
+What you only said goes back too. If you told LINA after the backup not to use an item of the vault any more, the restored
+server does not know it: say it again. The same holds for a capture source you switched off, a feed item you took back, an
+edit of the machine roster, turning on the passkey check for approvals, and putting a question on hold, which can then go
+ahead on its recommendation.
 
 A passkey you removed stays removed, and one you added after the backup is not in the restored store. If the passkey check
 is on and none is left, no approval can be given: the restore says so, and `lina-core passkey off` turns the check off.

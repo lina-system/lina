@@ -362,7 +362,18 @@ async fn a_restore_into_a_clean_cluster_brings_the_whole_installation_back() {
     ok! { listed.starts_with(&format!("{}\twhole: ", r.day())) && listed.lines().count() == 1, "{listed}" };
     let before = counts(&r.c).await;
 
-    cli_ok(&r.restore());
+    let said = cli_ok(&r.restore());
+    let (_, closing) = said.split_once("\nrestored: ").unwrap();
+    for name in [
+        "spending",
+        "--os-only",
+        "mcp.json",
+        "routines",
+        "World",
+        "self refiner",
+    ] {
+        ok! { closing.contains(name), "{name}: {said}" };
+    }
     let c = r.restored().await;
     eq! { counts(&c).await, before };
     eq! { access(&c).await, accessed };

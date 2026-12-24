@@ -46,6 +46,14 @@ const MADE: &str = "made.json";
 /// The list until all of it is written.
 const MADE_PARTIAL: &str = "made.json.partial";
 
+/// The last words of a restore: the settings it does not bring up to date, which the person has to look at.
+const LOOK_AGAIN: &str = "Settings are those of the day of the backup: what you changed after it is not in this store. Look again at:
+- spending allowances and limits: one you lowered or ended is as high as before, and agents can spend up to it
+- nodes with --os-only: one you restricted takes other work again
+- tool servers in mcp.json: an entry you deleted is there again with its keys
+- routines: one you switched off or removed is on again
+- World and each agent's self refiner: one you switched off is on again";
+
 #[derive(Default, Deserialize, Serialize)]
 struct Made {
     /// What starting over removes.
@@ -712,6 +720,7 @@ impl Restore<'_> {
             self.database,
             self.home.display()
         );
+        println!("{LOOK_AGAIN}");
         Ok(())
     }
 }
