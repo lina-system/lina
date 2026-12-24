@@ -206,6 +206,23 @@ pub(crate) async fn work_snapshots(
     Ok(out)
 }
 
+/// Blanks the text of an agent's goals, to-dos and decisions. `memory.search` finds the work records of every agent,
+/// and the voice check must not let one situation find another's. The rows stay, since others refer to them; a space
+/// stands where the store refuses an empty text.
+pub(crate) async fn blank_records(
+    owner: &tokio_postgres::Client,
+    agent: &AgentId,
+) -> Result<(), tokio_postgres::Error> {
+    const BLANK: &str = "WITH goal AS (
+            UPDATE goals.goals SET title = ' ', direction = '', line = '' WHERE agent = $1
+        ), todo AS (
+            UPDATE goals.todos SET what = ' ', why = '', line = '', note = NULL, answer = NULL WHERE keeper = $1
+        )
+        UPDATE goals.decisions SET sentence = ' ', data = NULL WHERE agent = $1";
+    owner.execute(BLANK, &[&agent.as_str()]).await?;
+    Ok(())
+}
+
 use tokio_postgres::Row;
 use tokio_postgres::types::{FromSql, ToSql};
 use uuid::Uuid;
