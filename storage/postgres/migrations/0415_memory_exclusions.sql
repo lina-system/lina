@@ -1049,8 +1049,8 @@ CREATE CONSTRAINT TRIGGER turns_erase_withheld AFTER UPDATE OF state ON talk.tur
     WHEN (OLD.state IN ('queued', 'running') AND NEW.state NOT IN ('queued', 'running'))
     EXECUTE FUNCTION talk.erase_withheld_on_settle();
 
--- The function of 0321, but the person's newest message goes before what the core wrote into the turn after it: a note of
--- the open to-dos, or the text they pasted.
+-- The function of 0321, but only a message the person wrote counts. The core writes rows of its own into the turn after it:
+-- a note of the open to-dos, or the text the person pasted or forwarded.
 CREATE OR REPLACE FUNCTION memory.forget_order_context(turn uuid)
     RETURNS TABLE (
         message_id bigint,
@@ -1115,8 +1115,9 @@ BEGIN ATOMIC
         AND t.agent_id = public.lina_current_agent()
         AND m.agent_id = public.lina_current_agent()
         AND m.role = 'user'
+        AND m.speaker = 'owner'
         AND m.forgotten_at IS NULL
-    ORDER BY m.speaker = 'owner' DESC, m.message_id DESC
+    ORDER BY m.message_id DESC
     LIMIT 1;
 END;
 
