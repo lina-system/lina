@@ -79,7 +79,7 @@ async fn set_agent_zone(db: &crate::support::Database, agent: &str, zone: &str) 
     .unwrap();
 }
 
-async fn seed_milestone(
+pub(crate) async fn seed_milestone(
     db: &crate::support::Database,
     s: &Store,
     deliverable: &str,
@@ -161,7 +161,11 @@ async fn seed_milestone(
     .unwrap()
 }
 
-async fn plan_bound_tasks(s: &Store, goal: GoalId, specs: &[(&str, DeadlineSpec)]) -> Vec<TaskId> {
+pub(crate) async fn plan_bound_tasks(
+    s: &Store,
+    goal: GoalId,
+    specs: &[(&str, DeadlineSpec)],
+) -> Vec<TaskId> {
     let tasks: Vec<_> = specs
         .iter()
         .map(|(title, _)| new_task(title, &[]))
@@ -1065,7 +1069,7 @@ async fn outgoing_dispatcher_waits_for_follow_up_decision_and_drops_when_task_cl
     let due = instant("2030-01-15T00:00:00Z"); // 2030-01-15 09:00 Asia/Seoul
     // Dispatcher running before scheduler tick releases neither row.
     let before = sh!(&s, |tx| {
-        outgoing::dispatch_due(tx, due, "Asia/Seoul", None).await
+        outgoing::dispatch_due(tx, due, "Asia/Seoul").await
     });
     ok!(before.released.is_empty());
 
@@ -1074,7 +1078,7 @@ async fn outgoing_dispatcher_waits_for_follow_up_decision_and_drops_when_task_cl
     eq!(ticked.turns.len(), 1);
 
     let after = sh!(&s, |tx| {
-        outgoing::dispatch_due(tx, due, "Asia/Seoul", None).await
+        outgoing::dispatch_due(tx, due, "Asia/Seoul").await
     });
     eq!(after.released.len(), 1);
     let Released::LaterDigest { entries, .. } = &after.released[0] else {

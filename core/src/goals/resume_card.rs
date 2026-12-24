@@ -8,6 +8,7 @@ use uuid::Uuid;
 use super::{EndedBy, GoalId, NewTodo, OpenedBy, TodoId, lock, query_opt_col};
 use crate::intake::{GroundsCheck, check_stored_resume_grounds};
 use crate::permissions::ask::todo::{APPROVE, REJECT};
+use crate::permissions::floor::GOAL_RESUME;
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// A card's once key names the goal and the stop it asks about, so a card of an earlier stop resumes no later one.
@@ -68,7 +69,7 @@ pub async fn ask(tx: &Transaction<'_>, goal: GoalId) -> Result<Option<TodoId>, S
     )
     .await?
     .expect("the stop has no open card under the event lock");
-    super::todo_approval(tx, todo, &json!({"target": text})).await?;
+    super::todo_approval(tx, todo, GOAL_RESUME, &json!({"target": text})).await?;
     Ok(Some(todo))
 }
 

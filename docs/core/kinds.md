@@ -57,7 +57,7 @@ Sorting and permissions are separate ([permissions.md](permissions.md)).
 - An act on the approval floor opens its card at once on the permission decision alone (`core/src/host.rs`). Naming a pair never grants an act, never skips a card, and never delays a card.
 - If the turn already named a pair with `kind`, the approval-floor card carries that pair's label. If the turn named nothing, or the person did not open the turn (such as a routine), the approval-floor card opens with no label.
 - Naming a pair after a card is open grants nothing.
-- Cards off the approval floor (non-floor permission cards and `clarify` questions) carry no kind label.
+- Cards off the approval floor (non-floor permission cards and `clarify` questions) carry no kind label, nor do the cards whose act a yes to a question still grants ([permissions.md](permissions.md#the-code-of-an-approval-card)).
 
 ## Goals
 

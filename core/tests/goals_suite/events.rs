@@ -14,7 +14,7 @@ pub(crate) type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 const WAIT: Duration = Duration::from_secs(10);
 
-async fn ws(core: &Core, since: Option<&str>) -> Socket {
+pub(crate) async fn ws(core: &Core, since: Option<&str>) -> Socket {
     ws_from(core, since, None).await
 }
 

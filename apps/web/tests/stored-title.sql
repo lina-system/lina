@@ -4,7 +4,7 @@
 -- open to-do leaves the goal waiting, so the core wakes no goal and asks the model nothing.
 INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
 VALUES (gen_random_uuid(), 'mock', 'app', 'You are mock.')
-ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING;
+ON CONFLICT (agent_id, holder) WHERE kind = 'app' DO NOTHING;
 
 CREATE TEMP TABLE seed (i int, title text);
 INSERT INTO seed VALUES (1, 'ISRC/UPC 발급 방법 조사'), (2, 'API 문서 정리'), (3, 'Release notes draft');
@@ -24,9 +24,9 @@ SELECT ('00000000-0000-4000-8000-00000000002' || i)::uuid, ('00000000-0000-4000-
   title, '정리한 내용이 적힘', 'other', '', '{99}'
 FROM seed;
 
-INSERT INTO goals.todos (todo_id, keeper, goal_id, what, why, recommend, material, options, once_key)
+INSERT INTO goals.todos (todo_id, keeper, goal_id, what, why, recommend, material, options, once_key, opened_by)
 SELECT ('00000000-0000-4000-8000-00000000003' || i)::uuid, 'mock', ('00000000-0000-4000-8000-00000000001' || i)::uuid,
-  'stuck', 'no_progress', 'change', '', '{change,stop}', 'stuck:00000000-0000-4000-8000-00000000001' || i
+  'stuck', 'no_progress', 'change', '', '{change,stop}', 'stuck:00000000-0000-4000-8000-00000000001' || i, 'agent'
 FROM seed;
 
 -- A card is an assistant message with no text that points at its item (the core's point.rs).

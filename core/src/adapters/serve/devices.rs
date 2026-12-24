@@ -25,7 +25,7 @@ use super::{
     now, tagged_bytes, tagged_stamped,
 };
 use crate::goals;
-use crate::nodes::{self, Ask, Asked};
+use crate::nodes::{self, Ask, Asked, NotInvited};
 use crate::permissions::{self, PairingId};
 use crate::push;
 use crate::store::AgentId;
@@ -85,30 +85,46 @@ async fn machines(State(app): AppState, headers: HeaderMap) -> Res {
 /// person's own agent. Asking again for a name that never joined replaces its unused code.
 async fn node_invite(
     State(app): AppState,
-    _d: Device,
+    device: Device,
     body: Result<Bytes, BytesRejection>,
 ) -> JsonRes {
-    let name = json_trimmed(body, "name")
-        .filter(|s| s.chars().count() <= NAME_LENGTH)
-        .ok_or_else(|| Refusal::bad_request("invalid_name", "name must be 1 to 64 characters"))?;
+    let invalid_name = || Refusal::bad_request("invalid_name", "name must be 1 to 64 characters");
+    let fields: Map<String, Value> = json_body(body).unwrap_or_default();
+    let name = fields
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .ok_or_else(invalid_name)?;
+    let roles: Option<Vec<nodes::roster::Role>> = fields
+        .get("roles")
+        .map(|roles| serde_json::from_value(roles.clone()))
+        .transpose()
+        .map_err(|error| Refusal::bad_request("invalid_roles", format!("roles: {error}")))?;
+    let by = device.by();
     let code = nodes::invite_code();
     app.shared(async |tx| {
-        let Some(keeper) = goals::person(tx).await?.lina_agent else {
+        let Some(keeper) = goals::cards::keeper(tx).await? else {
             return Ok(Err(Refusal::conflict(
                 "no_keeper",
                 "the person has no agent to keep a node",
             )));
         };
+        let life = nodes::INVITE_LIFE;
         let invited =
-            nodes::machine_invite(tx, &name, &AgentId::new(keeper), &code, nodes::INVITE_LIFE)
-                .await?;
-        Ok(invited.map(drop).ok_or_else(|| {
-            Refusal::conflict("node_exists", "a node with this name has already joined")
+            nodes::machine_invite_as(tx, name, &keeper, &code, life, roles.as_deref(), &by).await?;
+        Ok(invited.map(drop).map_err(|refused| match refused {
+            NotInvited::Name => invalid_name(),
+            NotInvited::Joined => {
+                Refusal::conflict("node_exists", "a node with this name has already joined")
+            }
+            NotInvited::Roles(faults) => {
+                Refusal::unprocessable("invalid_roster", nodes::roster::faults_text(&faults))
+            }
         }))
     })
     .await??;
     Ok(Json(json!(nodes::NodeInvite {
-        name: &name,
+        name,
         code,
         expires_in: nodes::INVITE_LIFE.as_secs(),
     })))
@@ -116,7 +132,7 @@ async fn node_invite(
 
 async fn node_update(
     State(app): AppState,
-    _d: Device,
+    device: Device,
     Path(name): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> JsonRes {
@@ -146,9 +162,11 @@ async fn node_update(
     if !fields.is_empty() {
         return Err(invalid());
     }
+    let by = device.by();
     let updated = app
         .shared(async |tx| {
-            nodes::machine_update(tx, &name, new_name.as_deref(), keeper.as_ref(), os_only).await
+            let new_name = new_name.as_deref();
+            nodes::machine_update(tx, &name, new_name, keeper.as_ref(), os_only, &by).await
         })
         .await?
         .map_err(|error| {
@@ -166,7 +184,7 @@ async fn node_update(
 
 async fn node_remove(
     State(app): AppState,
-    _d: Device,
+    device: Device,
     Path(name): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> JsonRes {
@@ -185,9 +203,10 @@ async fn node_remove(
     if !fields.is_empty() {
         return Err(invalid());
     }
+    let by = device.by();
     let mut reports = app.reports.lock().await;
     let (id, change) = app
-        .shared(async |tx| nodes::remove_with_id(tx, &name, renew).await)
+        .shared(async |tx| nodes::remove_with_id(tx, &name, renew, &by).await)
         .await?
         .ok_or_else(|| Refusal::not_found("node_not_found", "no node has this name"))?;
     reports.forget(id);

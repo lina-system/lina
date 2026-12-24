@@ -132,6 +132,58 @@ test.describe("core-backed chat window", () => {
     await reply.screenshot({ path: info.outputPath(`talk-markdown-reply-${info.project.name}.png`) });
   });
 
+  test("a reading place older than this device's copy waits at the latest message and returns with the full history", async ({ page }) => {
+    const now = Math.floor(Date.now() / 1000), count = 230;
+    const messages: AgentTalkHistory["messages"] = Array.from({ length: count }, (_, i) => ({ id: `m${i}`, role: i % 2 ? "assistant" as const : "user" as const, content: `메시지 ${i}번`, timestamp: now - (count - i) * 30 }));
+    let held = Promise.resolve(), release = () => {};
+    await serveCore(page, { onApi: async (route, url) => {
+      if (url.pathname !== agentTalkPath("ag-1")) return false;
+      await held;
+      await route.fulfill({ json: { agent: "ag-1", session_id: "app-ag-1", messages } });
+      return true;
+    } });
+    await page.goto("/app/#/talk/ag-1");
+    const talk = page.getByTestId("agent-talk"), copy = page.getByTestId("talk-copy");
+    const scroller = phoneViewport(page) ? page.locator(".phone-main") : talk.locator(".agent-talk-turns");
+    const gap = () => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
+    const place = () => scroller.evaluate((el) => {
+      const edge = el.getBoundingClientRect().top, row = [...el.querySelectorAll("[data-thread-key]")].find((each) => each.getBoundingClientRect().bottom > edge + 1)!;
+      return { key: row.getAttribute("data-thread-key"), gap: Math.round(row.getBoundingClientRect().top - edge) };
+    });
+    await expect(talk.getByText(`메시지 ${count - 1}번`)).toBeVisible();
+    await expect.poll(gap).toBeLessThanOrEqual(48);
+    await expect.poll(() => page.evaluate(() => Object.keys(localStorage).some((key) => key.endsWith(":talks")))).toBe(true);
+    await scroller.evaluate((el) => new Promise<void>((done) => { document.addEventListener("scroll", () => requestAnimationFrame(() => done()), { capture: true, once: true }); el.scrollTop = 300; }));
+    const before = await place();
+    await page.evaluate(() => { location.hash = "#/todos"; });
+    await expect(talk).toHaveCount(0);
+    held = new Promise((done) => { release = done; });
+    await page.goBack();
+    await expect(copy).toBeVisible();
+    await expect.poll(gap).toBeLessThanOrEqual(48);
+    // The window grows and shrinks again before the browser reports the place it lowered in between.
+    const lowered = await scroller.evaluate((el) => {
+      const before = el.scrollTop, kept = el.getAttribute("style"), height = el.getBoundingClientRect().height;
+      for (const [name, value] of [["flex", "none"], ["max-height", "none"], ["height", `${height + 200}px`]]) el.style.setProperty(name!, value!, "important");
+      const by = before - el.scrollTop;
+      if (kept === null) el.removeAttribute("style"); else el.setAttribute("style", kept);
+      window.dispatchEvent(new Event("resize"));
+      return by;
+    });
+    expect(lowered).toBeGreaterThan(100);
+    await scroller.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    expect(await gap()).toBeLessThanOrEqual(48);
+    // A window that grows moves the end up by itself, which is not the person giving up the place.
+    const size = page.viewportSize()!;
+    for (const height of [size.height + 200, size.height]) {
+      await page.setViewportSize({ ...size, height });
+      await expect.poll(gap).toBeLessThanOrEqual(48);
+    }
+    release();
+    await expect(copy).toHaveCount(0);
+    await expect.poll(place).toEqual(before);
+  });
+
   test("read up while a reply comes in: the window stays put and 최신 글로 counts it, then returns to the bottom", async ({ page }, info) => {
     const [core, talk, phone] = [await openTalkCore(page), page.getByTestId("agent-talk"), phoneViewport(page)];
     const scroller = phone ? page.locator(".phone-main") : talk.locator(".agent-talk-turns");

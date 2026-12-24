@@ -131,9 +131,13 @@ async fn finish_two_tells(
 }
 pub async fn stopped_setup(name: &str) -> (Database, Store, GoalId, Uuid) {
     let (db, s) = store(name).await;
-    let (goal, conv, _) = one_task(&s).await;
+    let (goal, conv) = stopped_goal(&s).await;
+    (db, s, goal, conv)
+}
+async fn stopped_goal(s: &Store) -> (GoalId, Uuid) {
+    let (goal, conv, _) = one_task(s).await;
     assert!(
-        shared(&s, async |tx| goals::goal_stop(
+        shared(s, async |tx| goals::goal_stop(
             tx,
             goal,
             "it used its 40 runs"
@@ -141,7 +145,7 @@ pub async fn stopped_setup(name: &str) -> (Database, Store, GoalId, Uuid) {
         .await)
         .await
     );
-    (db, s, goal, conv)
+    (goal, conv)
 }
 
 #[tokio::test]
@@ -616,7 +620,8 @@ async fn a_goals_since_moves_on_after_a_change_the_driver_waited_for() {
     // The core's notifier waits on this lock too, and stays there, so the second waiter is the driver.
     until("the driver did not reach the lock", async || {
         let waits = "SELECT count(*) FROM pg_stat_activity
-            WHERE datname = current_database() AND wait_event = 'advisory' AND query LIKE '%public.events%'";
+            WHERE datname = current_database() AND wait_event = 'advisory' AND query LIKE '%public.events%'
+            AND query NOT LIKE '%/* dispatch */%'";
         q1::<i64>(&s, waits, &[]).await > 1
     })
     .await;
@@ -1101,7 +1106,9 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
     ]);
     let core = owner_core(&db, &m, "goal-limit-answer", true);
     reads(&s, goal, Reading::Stopped, &[why]).await;
-    answer_item(&core, todo.0, "Go on.").await;
+    let path = format!("/goals/items/{}/answer", todo.0);
+    let (status, said) = post_json(&core, &path, Some(&json!({"text": "Go on."})), true).await;
+    assert_eq!(status, 200, "{said}");
 
     wait_asked(&m, "goal", 2).await;
     assert_eq!(goal_state(&s, goal).await, "stopped");
@@ -1116,6 +1123,27 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
         "Why you are woken: a to-do of this goal, which is stopped, was answered",
     ];
     assert_contains_all(&wake_msg(&m, 0), &exp);
+}
+
+#[tokio::test]
+async fn an_answer_from_no_owner_device_does_not_let_the_agent_ask_again_after_a_no() {
+    let why = "it used its 40 runs";
+    let (db, s, goal, conv) = stopped_setup("goal_answer_no_device").await;
+    let nt = NewTodo {
+        why,
+        recommend: "Say whether it should go on",
+        once_key: Some("limit"),
+        ..new_todo(Some(goal), "Find chair vendors stopped")
+    };
+    let todo = open_todo(&s, "alpha", nt).await;
+    let m = keyed(asking(2));
+    let core = owner_core(&db, &m, "goal-answer-no-device", true);
+    reads(&s, goal, Reading::Stopped, &[why]).await;
+    // The no wakes the session, and so does the answer to the other to-do, which is no new word about the goal.
+    decline(&s, goal).await;
+    assert_may_not_ask(&m, &s, goal, conv, 1).await;
+    answer_item(&core, todo.0, "Go on.").await;
+    assert_may_not_ask(&m, &s, goal, conv, 2).await;
 }
 
 #[tokio::test]
@@ -1562,6 +1590,7 @@ async fn prepare_driver(
         stall: lina_core::goals::STALL,
         store: cs,
         preview_life: Duration::from_secs(1800),
+        screen_summaries: None,
         ticket_life: Duration::from_secs(30),
         engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,
         tool_limit: Duration::from_secs(60),
@@ -1580,7 +1609,8 @@ async fn release_lock_update(owner: &Client, start: oneshot::Sender<()>, sql: &s
     let un = "SELECT pg_advisory_unlock(hashtextextended('public.events', 0))";
     owner.execute(lk, &[]).await.unwrap();
     start.send(()).unwrap();
-    let q = "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+    let q = "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+        AND pid NOT IN (SELECT pid FROM pg_stat_activity WHERE query LIKE '%/* dispatch */%'))";
     let blocked = async || owner.query_one(q, &[]).await.unwrap().get::<_, bool>(0);
     until("driver did not block on events::LOCK", blocked).await;
     owner.execute(sql, &[&goal.0]).await.unwrap();
@@ -1638,7 +1668,7 @@ async fn a_replaced_conversation_cannot_take_the_goals_final_turn() {
     start.send(()).unwrap();
     // Both the driver and the run activity notifier wait on the writer.
     until("driver did not reach the writer", async || {
-        owner.query_one("SELECT count(*) >= 2 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))", &[]).await.unwrap().get::<_,bool>(0)
+        owner.query_one("SELECT count(*) >= 2 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)) AND pid NOT IN (SELECT pid FROM pg_stat_activity WHERE query LIKE '%/* dispatch */%')", &[]).await.unwrap().get::<_,bool>(0)
     }).await;
     owner
         .execute(
@@ -1715,7 +1745,8 @@ async fn an_answer_given_while_a_pass_waits_on_drive_lock_gets_three_tries_in_al
     owner.execute(lk, &[]).await.unwrap();
     start.send(()).unwrap();
     // The run activity notifier waits on the lock too, so the pass is one of two waiters.
-    let q = "SELECT count(*) >= 2 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted";
+    let q = "SELECT count(*) >= 2 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+        AND pid NOT IN (SELECT pid FROM pg_stat_activity WHERE query LIKE '%/* dispatch */%')";
     let both = async || owner.query_one(q, &[]).await.unwrap().get::<_, bool>(0);
     until("the pass did not wait on events::LOCK", both).await;
     let answer = "UPDATE goals.todos SET state = 'done', answer = 'Lisbon', ended_by = 'person', state_at = now()
@@ -1887,7 +1918,7 @@ async fn goal_set_asks_on_one_card_and_no_words_resume_the_goal() {
         tx.execute(
             "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, speaker, scope, content, content_sha256, ts, native)
              VALUES ('post-stop-owner', 'app', 'alpha', $1, $1, 'user', 'owner', 'agent', 'Please resume now.', 'sha', now(), $2)",
-            &[&conv_id.to_string(), &json!({"ref": {"id": goal.0.to_string()}})],
+            &[&conv_id.to_string(), &json!({"ref": {"id": goal.0.to_string()}, "owner_device": true})],
         )
         .await?;
         Ok(())
@@ -1994,6 +2025,153 @@ async fn a_question_that_names_an_act_reads_who_may_reopen_it_and_only_an_owner_
     assert_eq!(status, 200, "{ended}");
     assert_eq!(todo_state(&s, card).await, "done");
     assert_eq!(unused().await, 1);
+}
+
+/// The script of a session that asks to resume its goal on each of `turns` turns.
+fn asking(turns: usize) -> Vec<(&'static str, Reply)> {
+    let turn = |_| {
+        [
+            ("goal", call("goal_set", json!({"state": "open"}))),
+            ("goal", text("That is all.")),
+        ]
+    };
+    (0..turns).flat_map(turn).collect()
+}
+/// The person is asked whether the stopped goal goes on, and leaves it stopped.
+async fn decline(s: &Store, goal: GoalId) {
+    let card = shared(s, async |tx| goals::resume_ask(tx, goal).await)
+        .await
+        .expect("the goal is stopped");
+    let ended = shared(s, async |tx| {
+        goals::todo_answer(tx, card, Answer::Option("reject")).await
+    })
+    .await;
+    assert_eq!(ended, goals::Answered::Ended(vec![card]));
+}
+/// The goal's turn number `turn` was told not to ask again after the person's no.
+pub async fn assert_may_not_ask(m: &Magpie, s: &Store, goal: GoalId, conv: Uuid, turn: usize) {
+    wait_asked(m, "goal", turn * 2).await;
+    let request = &asked(m, "goal")[turn * 2 - 1];
+    let refusal = content(messages(request).last().unwrap());
+    assert!(
+        refusal.contains("chose to leave this goal stopped"),
+        "{refusal}"
+    );
+    wait_settled(s, conv).await;
+    assert!(resume_cards(s, goal).await.is_empty());
+    assert_eq!(goal_state(s, goal).await, "stopped");
+}
+/// The goal's turn number `turn` asked the person on one card, and the goal stays stopped.
+async fn assert_asked(m: &Magpie, s: &Store, goal: GoalId, turn: usize) {
+    wait_asked(m, "goal", turn * 2).await;
+    assert_eq!(resume_cards(s, goal).await.len(), 1);
+    assert_eq!(goal_state(s, goal).await, "stopped");
+}
+
+#[tokio::test]
+async fn a_message_that_names_a_stopped_goal_lets_it_ask_again_only_from_an_owner_device() {
+    // The goal is alpha's: the message reaches it from alpha's own chat, and handed over from beta's.
+    for chat in ["alpha", "beta"] {
+        let name = format!("goal_named_in_{chat}");
+        let (db, s) = store_agents(&name, &["alpha", "beta"]).await;
+        let (goal, conv) = stopped_goal(&s).await;
+        decline(&s, goal).await;
+        let m = keyed(asking(2));
+        let core = owner_core(&db, &m, &name, false);
+        let words = format!("Resume goal {}", goal.0);
+
+        talk_routed(&core, chat, &words, None).await;
+        assert_may_not_ask(&m, &s, goal, conv, 1).await;
+
+        talk_routed(&core, chat, &words, Some(OWNER_ADDRESS)).await;
+        assert_asked(&m, &s, goal, 2).await;
+    }
+}
+
+#[tokio::test]
+async fn a_card_in_a_stopped_goals_conversation_lets_it_ask_again_only_from_an_owner_device() {
+    let (db, s, goal, conv) = stopped_setup("goal_card_resume").await;
+    decline(&s, goal).await;
+    let m = keyed(asking(2));
+    let core = owner_core(&db, &m, "goal-card-resume", false);
+    let question = async |version: &str| {
+        let key = format!("question:{conv}:clarify:{version}");
+        let new = NewTodo {
+            once_key: Some(&key),
+            ..new_todo(None, "Should the search go on?")
+        };
+        open_todo(&s, "alpha", new).await
+    };
+
+    answer_item(&core, question("ab12").await.0, "Go on.").await;
+    assert_may_not_ask(&m, &s, goal, conv, 1).await;
+
+    let path = format!("/goals/items/{}/answer", question("cd34").await.0);
+    let (status, said) = post_json(&core, &path, Some(&json!({"text": "Go on."})), true).await;
+    assert_eq!(status, 200, "{said}");
+    assert_asked(&m, &s, goal, 2).await;
+}
+
+const REPORT: &str = "File the expense report";
+
+/// A stopped goal with a to-do that a stored mail settles, so the person can check it off.
+async fn settled_todo(name: &str) -> (Database, Store, GoalId, TodoId) {
+    let (db, s, goal, _) = stopped_setup(name).await;
+    let todo = open_todo(&s, "alpha", new_todo(Some(goal), REPORT)).await;
+    let export = temp_dir(name).join("mails.jsonl");
+    let mail = json!({
+        "channel": "mail", "account": "rin@example.test", "room": "approved", "id": "approved",
+        "sender": "approvals@example.test", "ts": "2026-11-20T09:00:00+09:00", "text": "The report is approved.",
+    });
+    std::fs::write(&export, mail.to_string()).unwrap();
+    db.lina_core(&["keep", "channels", export.to_str().unwrap()]);
+    let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let attached = owner
+        .execute(
+            "INSERT INTO goals.todo_evidence (todo_id, kind, source, line, agent)
+             SELECT $1, 'approval_mail', message_id, 'The report was approved.', 'alpha'
+             FROM channels.messages WHERE key = 'approved'",
+            &[&todo.0],
+        )
+        .await
+        .unwrap();
+    assert_eq!(attached, 1);
+    (db, s, goal, todo)
+}
+
+#[tokio::test]
+async fn a_to_do_checked_off_on_an_owner_device_leaves_its_goal_stopped() {
+    let (db, s, goal, todo) = settled_todo("goal_checked_off").await;
+    let mut replies = asking(1);
+    replies.push(("app", text("The goal is stopped.")));
+    let m = keyed(replies);
+    let core = owner_core(&db, &m, "goal-checked-off", true);
+    let body = json!({"items": [todo.0.to_string()]});
+    let (status, said) = post_json(&core, "/goals/items/check", Some(&body), true).await;
+    assert_eq!(status, 200, "{said}");
+    assert_asked(&m, &s, goal, 1).await;
+}
+
+#[tokio::test]
+async fn a_to_do_ended_by_a_numbered_reply_leaves_its_goal_stopped() {
+    let (db, s, goal, _) = stopped_setup("goal_numbered_reply").await;
+    let todo = open_todo(&s, "alpha", new_todo(Some(goal), REPORT)).await;
+    let mut replies = vec![
+        ("app", text("The goal is stopped.")),
+        ("app", text(&format!("Today:\n1. {REPORT}"))),
+        ("app", text("list Today: done.")),
+    ];
+    replies.extend(asking(1));
+    let m = keyed(replies);
+    let core = owner_core(&db, &m, "goal-numbered-reply", true);
+    wait_app_complete(&s).await;
+    owner_talk(&core, "alpha", "What is open?").await;
+    owner_talk(&core, "alpha", "1 done").await;
+    assert_eq!(todo_state(&s, todo.0).await, "done");
+    assert_asked(&m, &s, goal, 1).await;
 }
 
 #[tokio::test]

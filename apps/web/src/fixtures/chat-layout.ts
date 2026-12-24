@@ -13,7 +13,7 @@ const CODE = "```sh\n$ restic snapshots --latest 3\nID        Time              
 
 const todo = (id: string, agent: string, since: number, title: string, fields: Partial<TodoItem["todo"]>, state: TodoItem["state"] = "waiting"): TodoItem => ({
   id, kind: "todo", title, state, detail: [], since, line: "", agent, doer: null, on_person: state !== "done", goal_id: null, task_id: null, conversation_id: null, due: null,
-  todo: { options: [], recommend: "", reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "agent", judgement: true, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, accepts: { options: fields.options ?? [], reason: null }, reopen: { allowed: false, reason: "not_reopenable" }, ...fields },
+  todo: { options: [], recommend: "", reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "agent", judgement: fields.approval !== undefined, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, accepts: { options: fields.options ?? [], reason: null }, reopen: { allowed: false, reason: "not_reopenable" }, ...fields },
 });
 
 // `other` is a second agent with a newer waiting approval of its own: this chat still docks its own.
@@ -57,7 +57,7 @@ export function layoutMessages(agent: string, now: number, user: (id: string, te
   return [
     user(`layout-1-${agent}`, "백업 상태 알려 줘요.", now - 60 * MIN),
     withTools(bot(`layout-2-${agent}`, `세 개 중 두 개는 정상이에요.\n\n${TABLE}\n\n메일 백업만 어제 실패해서 다시 돌려야 해요.`, now - 59 * MIN), [
-      used("l-c1", "read", "reading_a_file", "backups/status.json", 400), used("l-c2", "bash", "running_a_command", "restic check --read-data-subset 1%", 8200), used("l-c3", "bash", "running_a_command", "restic snapshots --host mail", 1300, "failed"),
+      used("l-c1", "read", "reading_a_file", "backups/status.json", 400), { ...used("l-c2", "bash", "running_a_command", "restic check --read-data-subset 1%", 8200), decision: 2 }, used("l-c3", "bash", "running_a_command", "restic snapshots --host mail", 1300, "failed"),
     ]),
     card(LAYOUT_IDS.answered, now - 50 * MIN),
     committed(withTools(bot(`layout-3-${agent}`, `오늘 밤에 다시 돌릴게요. 최근 스냅숏이에요.\n\n${CODE}`, now - 45 * MIN), [used("l-c4", "bash", "running_a_command", "restic snapshots --latest 3", 900)]), "처리하기"),

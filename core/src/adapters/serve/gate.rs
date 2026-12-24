@@ -19,6 +19,7 @@ use tokio::process::Command;
 use super::{App, Refusal};
 use crate::forge::Author;
 use crate::permissions::ask::todo::AnswerGate;
+use crate::permissions::passkey::Site;
 use crate::talk::input::Client;
 
 const NOT_OWNER_DEVICE: &str = "not_owner_device";
@@ -36,6 +37,8 @@ pub struct Owner {
     local_proxy: Option<u32>,
     /// The port this core listens on.
     port: u16,
+    /// Where the owner's passkeys count (lina#84). Unset, no passkey is registered or asked for.
+    passkey_site: Option<Site>,
 }
 
 /// `--owner-login` without `--owner-devices`, or the other way round: a gate that would admit nobody or anybody. It
@@ -54,6 +57,7 @@ impl Owner {
             failed: Mutex::default(),
             local_proxy: None,
             port: 0,
+            passkey_site: None,
         }
     }
 
@@ -69,6 +73,7 @@ impl Owner {
             failed: Mutex::default(),
             local_proxy: None,
             port: 0,
+            passkey_site: None,
         })
     }
 
@@ -103,6 +108,18 @@ impl Owner {
             tables.push_str(&tokio::fs::read_to_string(path).await.unwrap_or_default());
         }
         sent_by(&tables, sender, self.port, proxy)
+    }
+
+    #[must_use]
+    pub fn with_passkeys(self, passkey_site: Option<Site>) -> Self {
+        Self {
+            passkey_site,
+            ..self
+        }
+    }
+
+    pub(super) fn passkey_site(&self) -> Option<&Site> {
+        self.passkey_site.as_ref()
     }
 
     pub(super) fn anybody(&self) -> bool {
@@ -177,6 +194,10 @@ pub(crate) struct Device {
 impl Device {
     pub(super) fn by(&self) -> Value {
         json!({"kind": "app", "principal": self.login, "device": self.name})
+    }
+
+    pub(super) fn name(&self) -> &str {
+        &self.name
     }
 
     pub(super) fn owner_identity(&self) -> String {

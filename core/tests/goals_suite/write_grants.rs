@@ -8,6 +8,7 @@ use lina_core::goals::{
     TodoId,
 };
 use lina_core::nodes::{self, MachineId, Os};
+use lina_core::permissions::floor::RUN_WRITE;
 use lina_core::permissions::write_grant::{self, Write};
 use lina_core::store::{AgentId, Store};
 use reqwest::Method;
@@ -75,7 +76,7 @@ impl Rec {
                 held: false, opened_by: OpenedBy::Agent,
             };
             let todo = goals::todo_open(tx, &self.agent, new).await?.unwrap();
-            goals::todo_approval(tx, todo, &json!({"target": format!("Write {target}")})).await?;
+            goals::todo_approval(tx, todo, RUN_WRITE, &json!({"target": format!("Write {target}")})).await?;
             write_grant::ask(tx, &self.agent, todo.0, task.0, &write).await?;
             Ok(Ok(todo))
         } }

@@ -13,56 +13,103 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde_json::Value;
+use serde_json::{Value, json};
 use url::{Host, Url};
 
 use crate::permissions::ask::Question;
+use crate::permissions::floor::{self, Code};
 use crate::permissions::redact;
 use crate::skills;
 use crate::wire::frame::{Ask, Tier};
 use crate::wire::landlock;
 use crate::wire::servers::Access;
 
-/// Stable id and reason for each ordinary allow path (lina#586, lina#2213).
-/// Adding a variant requires updating `ALL`, `id`, and `reason`, which a unit test verifies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AllowRule {
-    FreeTool,
-    BashAllowed,
-    BashReadOnly,
-    BashScratchHeld,
-    CopyOwnHost,
-    ReadAllowed,
-    WriteAllowed,
-    McpRead,
+/// The variants of a verdict's rule and the stable id each is stored under (lina#586). `ALL` and `id` come from the same
+/// list as the variants, so a new path cannot leave its id out.
+macro_rules! rule_ids {
+    ($(#[$doc:meta])* $name:ident { $($(#[$note:meta])* $variant:ident = $id:literal,)+ }) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum $name { $($(#[$note])* $variant,)+ }
+
+        impl $name {
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)+];
+
+            pub fn id(self) -> &'static str {
+                match self { $(Self::$variant => $id,)+ }
+            }
+
+            pub fn parse(id: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|rule| rule.id() == id)
+            }
+        }
+    };
+}
+
+rule_ids! {
+    /// Why a call was let through (lina#586, lina#2213).
+    AllowRule {
+        FreeTool = "policy.free_tool",
+        BashAllowed = "policy.bash.allowed",
+        BashReadOnly = "policy.bash.read_only",
+        BashScratchHeld = "policy.bash.scratch_held",
+        CopyOwnHost = "policy.ssh.own_host_copy",
+        ReadAllowed = "policy.read.allowed",
+        WriteAllowed = "policy.write.allowed",
+        McpRead = "policy.mcp.read",
+        KeptCopy = "policy.kept.copy",
+        KeptOnNode = "policy.kept.node",
+        NothingToKeep = "policy.kept.nothing",
+        HostTool = "policy.host_tool",
+        ApprovalGrant = "approval.grant",
+        ApprovalActGrant = "approval.act_grant",
+    }
+}
+
+rule_ids! {
+    /// Why a call did not run (lina#586).
+    BlockRule {
+        KeptStore = "policy.block.kept_store",
+        EngineState = "policy.block.engine_state",
+        NoCommand = "policy.block.no_command",
+        NoTargets = "policy.block.no_targets",
+        RunsProgram = "policy.block.runs_program",
+        McpNotGiven = "policy.block.mcp_not_given",
+        /// The agent lost the server while the turn ran.
+        McpRemoved = "policy.block.mcp_removed",
+        /// Whether the agent still has the server could not be read.
+        McpUnread = "policy.block.mcp_unread",
+        NodeStore = "policy.block.node_store",
+        HardLine = "policy.block.hard_line",
+        ReadRefused = "policy.block.read",
+        WriteRefused = "policy.block.write",
+        UnknownTarget = "policy.block.unknown_target",
+        /// The same command already failed for writing outside the scratch folder that holds it.
+        OutsideScratch = "policy.block.outside_scratch",
+        /// The turn, or the subagent it started, has no use of this tool.
+        TurnLimits = "policy.block.turn_limits",
+        /// The turn made the same call too many times.
+        Repeated = "policy.block.repeated",
+        /// A report the person's stop or new message interrupted.
+        InterruptedReport = "policy.block.interrupted_report",
+        /// Whether a memory was forgotten since could not be read, so none was looked up.
+        MemoryUnverified = "policy.block.memory_unverified",
+        /// The call's id already names another call of the conversation.
+        ReusedCall = "policy.block.reused_call",
+        /// The result of an earlier call that changes something was not saved in this turn.
+        UnsavedResult = "policy.block.unsaved_result",
+        /// The verdict that let the call through could not be stored.
+        Unrecorded = "policy.block.unrecorded",
+        /// The person took back their yes before the call was let run.
+        TakenBack = "policy.block.taken_back",
+        /// Whether the person's yes still holds could not be read.
+        UnreadYes = "policy.block.unread_yes",
+        /// It waits for the person's yes on a card, and runs as a new call after it.
+        AwaitsApproval = "approval.asked",
+    }
 }
 
 impl AllowRule {
-    #[cfg(test)]
-    pub const ALL: [Self; 8] = [
-        Self::FreeTool,
-        Self::BashAllowed,
-        Self::BashReadOnly,
-        Self::BashScratchHeld,
-        Self::CopyOwnHost,
-        Self::ReadAllowed,
-        Self::WriteAllowed,
-        Self::McpRead,
-    ];
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::FreeTool => "policy.free_tool",
-            Self::BashAllowed => "policy.bash.allowed",
-            Self::BashReadOnly => "policy.bash.read_only",
-            Self::BashScratchHeld => "policy.bash.scratch_held",
-            Self::CopyOwnHost => "policy.ssh.own_host_copy",
-            Self::ReadAllowed => "policy.read.allowed",
-            Self::WriteAllowed => "policy.write.allowed",
-            Self::McpRead => "policy.mcp.read",
-        }
-    }
-
     pub fn reason(self) -> &'static str {
         match self {
             Self::FreeTool => "tool is internal or read-only and requires no approval",
@@ -75,6 +122,12 @@ impl AllowRule {
                 "write target passed system, credential, skill, and config checks"
             }
             Self::McpRead => "MCP tool is read-only on a server granted to this turn",
+            Self::KeptCopy => "ran it after keeping a snapshot of what it may change",
+            Self::KeptOnNode => "ran it after the node kept a copy of what it may change",
+            Self::NothingToKeep => "nothing this command changes needs a copy",
+            Self::HostTool => "tool is the core's own and this call needs no approval",
+            Self::ApprovalGrant => "allowed by the owner's explicit approval on its card",
+            Self::ApprovalActGrant => "allowed by the owner's explicit yes to the named act",
         }
     }
 }
@@ -82,10 +135,10 @@ impl AllowRule {
 pub enum Rule {
     Allow(AllowRule),
     /// Never runs; the text says why, and the model reads it.
-    Block(String),
-    /// Never runs, as [`Rule::Block`], and the refusal is a decision row (crate::permissions::decision::refused): a call
-    /// that would change the engine's state.
-    Refused(String),
+    Block(BlockRule, String),
+    /// Never runs, as [`Rule::Block`], and the refusal stands as a ground for later judgments: a call that would change
+    /// the engine's state.
+    Refused(BlockRule, String),
     Card(Question),
     /// A command or a file write that runs once the core has kept a copy of what it deletes or writes over
     /// (crate::permissions::keep), and asks with this card when no copy can be kept.
@@ -98,7 +151,8 @@ pub struct Roots<'a> {
     pub scratch: Option<&'a Path>,
     /// The role of the agent whose turn this is: a skill another role has is not its to read.
     pub role: &'a str,
-    /// The names an `ssh` target may give one of the person's own machines (`nodes::own_hosts`, lina#614).
+    /// The names an `ssh` target may give one of the person's own machines (`nodes::own_hosts`, lina#614). For a copy,
+    /// only those of machines with a joined node (`nodes::node_hosts`).
     pub own: &'a [String],
 }
 
@@ -111,51 +165,68 @@ const FREE: [&str; 4] = ["task", "wait", "todo", "web_search"];
 pub(crate) const TREE: &str = "tree\0";
 const SHOWN_ARGUMENTS: usize = 1_200;
 
-fn card_of(target: String, summary: String) -> Rule {
-    Rule::Card(Question::Approval {
+/// The card of a call of `tool`. The tool stays the approval's `action`, which a check of the approval names.
+fn card_of(tool: &str, code: Code, target: String, summary: String) -> Question {
+    Question::Approval {
         target,
         summary,
-        code: None,
-        data: None,
-    })
+        code,
+        data: Some(json!({"action": tool})),
+    }
 }
 
 /// Verdict on one call of the engine's own tools, based on tool-reported `tier` and `targets`.
 pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
     if ask.tool == "bash" {
         return match ask.arguments.get("command").and_then(Value::as_str) {
-            Some(text) if reaches_kept(text, roots) => Rule::Block(KEPT.to_owned()),
-            Some(text) if changes_engine(text, roots) => Rule::Refused(ENGINE_STATE.to_owned()),
+            Some(text) if reaches_kept(text, roots) => {
+                Rule::Block(BlockRule::KeptStore, KEPT.to_owned())
+            }
+            Some(text) if changes_engine(text, roots) => {
+                Rule::Refused(BlockRule::EngineState, ENGINE_STATE.to_owned())
+            }
             Some(text) => command_rule(text, roots.scratch, landlock::available(), roots.own),
-            None => Rule::Block("bash needs the command as the string `command`.".to_owned()),
+            None => Rule::Block(
+                BlockRule::NoCommand,
+                "bash needs the command as the string `command`.".to_owned(),
+            ),
         };
     }
     if FREE.contains(&ask.tool.as_str()) {
         return Rule::Allow(AllowRule::FreeTool);
     }
     let Some(targets) = &ask.targets else {
-        return Rule::Block(format!(
-            "The tool {} is not available here: it did not say which files this call touches.",
-            ask.tool
-        ));
+        return Rule::Block(
+            BlockRule::NoTargets,
+            format!(
+                "The tool {} is not available here: it did not say which files this call touches.",
+                ask.tool
+            ),
+        );
     };
     match ask.tier {
         Tier::Read => readable(&ask.tool, targets, roots),
         Tier::Write => writable(&ask.tool, targets, roots),
         // Engine tools reach Exec with targets only for reads that run something (e.g. `ssh://` or PDF image).
-        Tier::Exec => Rule::Block(format!(
-            "The tool {} is not available here for a call that runs a program on a file.",
-            ask.tool
-        )),
+        Tier::Exec => Rule::Block(
+            BlockRule::RunsProgram,
+            format!(
+                "The tool {} is not available here for a call that runs a program on a file.",
+                ask.tool
+            ),
+        ),
     }
 }
 
 pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule {
     let Some(access) = given.get(server) else {
-        return Rule::Block(format!(
-            "The tool {} is not available here: this turn was not given the MCP server '{server}'.",
-            ask.tool
-        ));
+        return Rule::Block(
+            BlockRule::McpNotGiven,
+            format!(
+                "The tool {} is not available here: this turn was not given the MCP server '{server}'.",
+                ask.tool
+            ),
+        );
     };
     if ask.tier == Tier::Read {
         return Rule::Allow(AllowRule::McpRead);
@@ -166,13 +237,15 @@ pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule
     if shown.len() < masked.len() {
         shown.push_str("... [arguments truncated]");
     }
-    card_of(
+    Rule::Card(card_of(
+        &ask.tool,
+        floor::MCP_WRITE,
         access.card(&format!("MCP server '{server}'")),
         format!(
             "{} on the untrusted MCP server '{server}' with {shown}",
             ask.tool
         ),
-    )
+    ))
 }
 
 /// Checks whether a model-free `shell` command is allowed under the workspace-held command policy.
@@ -198,6 +271,7 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool, own: &[String]) 
         && command::may_read_node_store(inner)
     {
         return Rule::Block(
+            BlockRule::NodeStore,
             "Refused: this command may read the node's undo copies. Name a specific path outside the node store."
                 .to_owned(),
         );
@@ -208,7 +282,7 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool, own: &[String]) 
         command::verdict(text, &[])
     };
     match verdict {
-        command::Verdict::Refused(why) => Rule::Block(why.to_owned()),
+        command::Verdict::Refused(why) => Rule::Block(BlockRule::HardLine, why.to_owned()),
         command::Verdict::Asks(hit) => {
             // The host can replace this card only after a joined node supplies a recoverable copy.
             let remote = command::ssh_host(text).filter(|h| command::own_host(h, own));
@@ -615,7 +689,7 @@ pub(crate) fn unkept_card(command: &str, why: &str) -> Question {
     Question::Approval {
         target: command.to_owned(),
         summary: format!("{why}, so it could not be undone"),
-        code: Some("unkept"),
+        code: floor::UNKEPT,
         data: None,
     }
 }
@@ -626,7 +700,7 @@ pub(crate) fn command_card(command: &str, hit: command::Hit) -> Question {
     Question::Approval {
         target: command.to_owned(),
         summary: hit.why.to_owned(),
-        code: Some(hit.code),
+        code: Code::listed(hit.code),
         data: None,
     }
 }
@@ -636,6 +710,7 @@ pub(crate) fn write_card(
     raw: &str,
     workdir: Option<&Path>,
     bytes: Option<usize>,
+    code: Code,
 ) -> Question {
     let target = redact::file_content(raw, false);
     let verb = match read::resolve(raw, workdir) {
@@ -643,27 +718,25 @@ pub(crate) fn write_card(
         _ => "create",
     };
     let size = bytes.map(|b| format!(" ({b} bytes)")).unwrap_or_default();
-    Question::Approval {
-        summary: format!("{tool}: {verb} {target}{size}"),
-        target,
-        code: None,
-        data: None,
-    }
+    let summary = format!("{tool}: {verb} {target}{size}");
+    card_of(tool, code, target, summary)
 }
 
 fn readable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
     if let Some(refusal) = targets.iter().find_map(|t| read_refusal(t, roots)) {
-        return Rule::Block(refusal);
+        return Rule::Block(BlockRule::ReadRefused, refusal);
     }
     targets
         .iter()
         .find(|t| private_address(t))
         .map_or(Rule::Allow(AllowRule::ReadAllowed), |t| {
             let target = redact::url_credentials(t);
-            card_of(
+            Rule::Card(card_of(
+                tool,
+                floor::PRIVATE_READ,
                 target.clone(),
                 format!("{tool}: {target} is on this machine or its private network"),
-            )
+            ))
         })
 }
 
@@ -766,21 +839,21 @@ fn writable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
     for target in targets {
         let path = Path::new(target);
         if !path.is_absolute() {
-            return Rule::Block(unknown(target));
+            return Rule::Block(BlockRule::UnknownTarget, unknown(target));
         }
         if [read::normalize(path), read::led(path)]
             .iter()
             .any(|p| read::in_engine(p, roots.home))
         {
-            return Rule::Refused(ENGINE_STATE.to_owned());
+            return Rule::Refused(BlockRule::EngineState, ENGINE_STATE.to_owned());
         }
         if let Err(refusal) = write::authorize(target, Some(roots.workdir), roots.home) {
-            return Rule::Block(error(&refusal));
+            return Rule::Block(BlockRule::WriteRefused, error(&refusal));
         }
-        let card = || Some(write_card(tool, target, Some(roots.workdir), None));
+        let card = |code| Some(write_card(tool, target, Some(roots.workdir), None, code));
         match write::gate(target, Some(roots.workdir)) {
-            Some(write::Gate::Asks) if asks.is_none() => asks = card(),
-            Some(write::Gate::Kept(_)) if kept.is_none() => kept = card(),
+            Some(write::Gate::Asks) if asks.is_none() => asks = card(floor::GIT_CONFIG_WRITE),
+            Some(write::Gate::Kept(_)) if kept.is_none() => kept = card(floor::WRITE_UNKEPT),
             _ => {}
         }
     }
@@ -836,10 +909,10 @@ mod tests {
             arguments: args.as_object().unwrap().clone(), tier, targets: targets.map(<[String]>::to_vec), server: None, subagent: false, search: false,
         }
     }
-    fn blocked(r: Rule) -> String { match r { Rule::Block(w) => w, _ => panic!("expected block") } }
-    fn card(r: Rule) -> String { match r { Rule::Card(q) => q.asked().what, Rule::Allow(rule) => panic!("allowed: {}", rule.id()), Rule::Keep(_) => panic!("kept"), Rule::Block(w) | Rule::Refused(w) => panic!("blocked: {w}") } }
+    fn blocked(r: Rule) -> String { match r { Rule::Block(_, w) => w, _ => panic!("expected block") } }
+    fn card(r: Rule) -> String { match r { Rule::Card(q) => q.asked().what, Rule::Allow(rule) => panic!("allowed: {}", rule.id()), Rule::Keep(_) => panic!("kept"), Rule::Block(_, w) | Rule::Refused(_, w) => panic!("blocked: {w}") } }
     /// The card a kept call asks with when no copy can be kept.
-    fn kept(r: Rule) -> String { match r { Rule::Keep(q) => q.asked().what, Rule::Card(q) => panic!("card: {}", q.asked().what), Rule::Allow(rule) => panic!("allowed: {}", rule.id()), Rule::Block(w) | Rule::Refused(w) => panic!("blocked: {w}") } }
+    fn kept(r: Rule) -> String { match r { Rule::Keep(q) => q.asked().what, Rule::Card(q) => panic!("card: {}", q.asked().what), Rule::Allow(rule) => panic!("allowed: {}", rule.id()), Rule::Block(_, w) | Rule::Refused(_, w) => panic!("blocked: {w}") } }
 
     #[test]
     fn every_allow_rule_has_a_unique_non_empty_id_and_reason() {
@@ -850,6 +923,11 @@ mod tests {
             assert!(ids.insert(rule.id()), "duplicate allow rule id: {}", rule.id());
         }
         assert_eq!(ids.len(), AllowRule::ALL.len());
+        // A stored id names one rule, so an allow and a block never share one.
+        for rule in BlockRule::ALL {
+            assert!(!rule.id().trim().is_empty(), "{rule:?}");
+            assert!(ids.insert(rule.id()), "duplicate block rule id: {}", rule.id());
+        }
     }
 
     #[test]
@@ -892,7 +970,7 @@ mod tests {
         let bash = |t: &str, workdir: &Path| {
             rule(&asked("bash", json!({"command": t}), Tier::Exec, None), &Roots { workdir, home: &p.home, scratch: None, role: "planner", own: &[] })
         };
-        let refused = |r: Rule, t: &str| assert!(matches!(&r, Rule::Block(w) if w.contains("LINA_HOME/kept")), "{t}");
+        let refused = |r: Rule, t: &str| assert!(matches!(&r, Rule::Block(BlockRule::KeptStore, w) if w.contains("LINA_HOME/kept")), "{t}");
         for t in [
             format!("cat {file}"), format!("rg sk- {home}"), format!("grep -rn sk- {home}/"), format!("head -c 99 {home}/kept/objects/*/*"),
             "cat $LINA_HOME/kept/objects/ab/cd".into(), "cat ${LINA_HOME}/kept/objects/ab/cd".into(), format!("find {home} -type f -exec cat {{}} +"),
@@ -923,7 +1001,7 @@ mod tests {
         let bash = |t: &str, workdir: &Path| {
             rule(&asked("bash", json!({"command": t}), Tier::Exec, None), &Roots { workdir, home: &p.home, scratch: None, role: "planner", own: &[] })
         };
-        let refused = |r: Rule, t: &str| assert!(matches!(&r, Rule::Refused(w) if w.contains("LINA_HOME/engine")), "{t}");
+        let refused = |r: Rule, t: &str| assert!(matches!(&r, Rule::Refused(BlockRule::EngineState, w) if w.contains("LINA_HOME/engine")), "{t}");
         for t in [
             format!("rm {}/agent.db", engine.display()), "rm -f $LINA_AGENT_RUNTIME_HOME/agent.db".into(), "echo x > ${LINA_AGENT_RUNTIME_HOME}/x".into(),
             "rm -f $LINA_ENGINE_HOME/agent.db".into(), "echo x > ${LINA_ENGINE_HOME}/x".into(),
@@ -933,7 +1011,7 @@ mod tests {
         }
         refused(bash("rm agent.db", &engine), "a write from the engine's folder");
         for t in ["rm notes.txt", "cat ../../engine/agent.db", "ls $LINA_AGENT_RUNTIME_HOME"] {
-            assert!(!matches!(bash(t, &work), Rule::Refused(_) | Rule::Block(_)), "{t}");
+            assert!(!matches!(bash(t, &work), Rule::Refused(..) | Rule::Block(..)), "{t}");
         }
         refused(p.wr("write", &[engine.join("agent.db").display().to_string()]), "write tool");
         refused(p.wr("edit", &[format!("{}/../../engine/models.yml", work.display())]), "edit tool through ..");
@@ -1015,6 +1093,27 @@ mod tests {
         blocked(p.ruled(&asked("read", json!({}), Tier::Exec, Some(&[p.workdir.to_str().unwrap().into()]))));
     }
 
+    /// Each card of an engine or MCP tool names its act and the tool, and a yes to an agent's question about the act
+    /// grants it as it did before the card had a code.
+    #[test]
+    fn each_tool_card_names_its_code_and_its_tool_and_still_takes_a_yes_to_a_question() {
+        let p = Place::new("codes");
+        let at = |name: &str| [p.workdir.join(name).display().to_string()];
+        let servers = BTreeMap::from([("shut".into(), Access { session: None, secrets: vec![] })]);
+        for (ruled, code, tool, ground) in [
+            (served(&asked("mcp__shut_send", json!({}), Tier::Write, None), "shut", &servers), "mcp_write", "mcp__shut_send", Some(floor::Ground::Delivery)),
+            (p.wr("write", &at(".git/config")), "git_config_write", "write", Some(floor::Ground::Irreversible)),
+            (p.wr("edit", &at("AGENTS.md")), "write_unkept", "edit", Some(floor::Ground::Irreversible)),
+            (p.rd(&["http://192.168.1.1/x".into()]), "private_read", "read", None),
+        ] {
+            let (Rule::Card(q) | Rule::Keep(q)) = ruled else { panic!("no card: {code}") };
+            let shown = q.asked();
+            assert_eq!((shown.code, shown.data), (Some(code), Some(json!({"action": tool}))));
+            assert_eq!(floor::ground(code), ground, "{code}");
+            assert!(!floor::on_floor(&q, None), "{code}");
+        }
+    }
+
     #[test]
     fn private_and_public_web_addresses() {
         let p = Place::new("private");
@@ -1084,7 +1183,7 @@ mod tests {
             "ssh build-host 'rg label ~/work'",
             "ssh build-host 'grep -r label ~/work'",
         ] {
-            assert!(matches!(at(text), Rule::Block(_)), "{text}");
+            assert!(matches!(at(text), Rule::Block(..)), "{text}");
         }
         // Another host, or a form that is not one plain `ssh` call to one host: its rule's card, as before.
         for text in [

@@ -9,6 +9,7 @@ use lina_core::goals::spend::Proposal;
 use lina_core::goals::{
     self as cg, EndedBy, Ending, GoalId, NewTodo, OpenedBy, QuestionCard, TodoId,
 };
+use lina_core::permissions::floor::{POST_PUBLISH, RUN_WRITE};
 use lina_core::store::{AgentId, Store};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -68,7 +69,7 @@ async fn on_goal(s: &Store, goal: GoalId, options: &[String], approval: Option<V
     };
     let todo = open_todo(s, "alpha", new).await.unwrap();
     if let Some(approval) = approval {
-        sh! { s, |tx| cg::todo_approval(tx, todo, &approval).await };
+        sh! { s, |tx| cg::todo_approval(tx, todo, RUN_WRITE, &approval).await };
     }
     todo
 }
@@ -211,6 +212,20 @@ async fn a_card_reads_the_answers_the_route_takes_from_the_device_that_asks() {
             eq! { &listed["todo"]["accepts"], want, "{listed}" };
             eq! { &accepts(&core, card, from).await, want };
         }
+        let before = asked_times();
+        let (_, board) = api_json(&core, Method::GET, "/goals/board", Some(from), None).await;
+        eq! { asked_times() - before, 1, "the board asks once for all its cards" };
+        for card in [gated[0], gated[3]] {
+            let want = if from == OWNER_ADDRESS {
+                all_of(card)
+            } else {
+                &none
+            };
+            let id = json!(card.0);
+            let mut rows = board["needs_me"].as_array().unwrap().iter();
+            let row = rows.find(|r| r["item"]["id"] == id).unwrap();
+            eq! { &row["item"]["todo"]["accepts"], want, "on the board: {row}" };
+        }
     }
 
     for card in gated {
@@ -233,7 +248,7 @@ async fn a_card_reads_the_answers_the_route_takes_from_the_device_that_asks() {
         let before = asked_times();
         let (status, ended) = answer(&core, card, from, option).await;
         eq! { status, 200, "{ended}" };
-        eq! { asked_times() - before, usize::from(card != question), "only a gated card asks" };
+        eq! { asked_times() - before, 1, "every answer asks once" };
         let over = json!({"options": [], "reason": "not_open"});
         eq! { ended["items"][0]["todo"]["accepts"], over, "{ended}" };
     }
@@ -404,8 +419,8 @@ async fn an_approval_without_options_reads_as_taking_no_answer() {
         ..new_todo(None, None, "Post a library proposal issue")
     };
     let card = open_todo(&s, "alpha", new).await.unwrap();
-    let approval = json!({"target": "example/library", "code": "post_publish", "data": {}});
-    sh! { &s, |tx| cg::todo_approval(tx, card, &approval).await };
+    let approval = json!({"target": "example/library", "data": {}});
+    sh! { &s, |tx| cg::todo_approval(tx, card, POST_PUBLISH, &approval).await };
 
     for (from, status) in [(OWNER_ADDRESS, 400), (OTHER_ADDRESS, 403)] {
         let none = json!({"options": [], "reason": "no_answer"});
@@ -468,6 +483,34 @@ async fn a_question_that_went_ahead_by_default_still_takes_an_answer_from_every_
 }
 
 #[tokio::test]
+async fn a_question_put_on_hold_still_reads_the_answers_it_takes() {
+    let db = db_init("card_hold", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, _folder) = start_gated(&db, &m, "card-hold");
+    let s = store(&db, 2).await;
+    let drinks = ["tea", "coffee"].map(str::to_owned);
+    let key = format!("question:{}:clarify:0a", Uuid::new_v4());
+    let new = NewTodo {
+        options: &drinks,
+        recommend: "tea",
+        once_key: Some(&key),
+        opened_by: OpenedBy::Agent,
+        ..new_todo(None, None, "Tea or coffee")
+    };
+    let question = open_todo(&s, "alpha", new).await.unwrap();
+    let path = format!("/goals/items/{}/hold", question.0);
+    for hold in [true, false] {
+        let body = json!({"hold": hold});
+        let from = Some(OWNER_ADDRESS);
+        let (status, item) = api_json(&core, Method::POST, &path, from, Some(&body)).await;
+        eq! { status, 200, "{item}" };
+        assert_item_schema("TodoItem", &item);
+        eq! { item["todo"]["accepts"], json!({"options": drinks, "reason": null}), "{item}" };
+        eq! { item["todo"]["reopen"], json!({"allowed": false, "reason": "not_reopenable"}), "{item}" };
+    }
+}
+
+#[tokio::test]
 async fn as_recommended_never_ends_an_approval() {
     let db = db_init("card_rest", &["alpha"]);
     let m = Magpie::start(vec![]);
@@ -484,7 +527,7 @@ async fn as_recommended_never_ends_an_approval() {
     let write = recommended("Write a file", &both, "approve");
     let approval = open_todo(&s, "alpha", write).await.unwrap();
     let target = json!({"target": "/srv/file"});
-    sh! { &s, |tx| cg::todo_approval(tx, approval, &target).await };
+    sh! { &s, |tx| cg::todo_approval(tx, approval, RUN_WRITE, &target).await };
     // The key alone makes it an approval, as it does for the route.
     let send_out = NewTodo {
         once_key: Some("outward:no-approval"),

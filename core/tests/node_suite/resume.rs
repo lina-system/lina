@@ -181,7 +181,7 @@ async fn a_private_pair_is_restored_on_an_empty_node_and_mismatches_stop_before_
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn upstream_is_read_only_before_the_engine_resumes() {
-    for mode in ["machine", "second", "changed"] {
+    for mode in ["machine", "second", "store", "disk"] {
         check_upstream(mode).await;
     }
 }
@@ -229,7 +229,7 @@ async fn check_upstream(mode: &str) {
         "ok\n"
     );
     assert_eq!(asks(h).len(), 2);
-    if mode == "changed" {
+    if matches!(mode, "store" | "disk") {
         let bytes = b"Lund has 129000 people.\n";
         let digest = artifacts::sha256(bytes);
         let upstream = RunId(
@@ -241,16 +241,26 @@ async fn check_upstream(mode: &str) {
             .unwrap()
             .get(0),
         );
-        fs::write(artifacts::blob(&h.core.home, upstream, &digest), bytes).unwrap();
-        assert_eq!(
-            db.execute(
-                "UPDATE goals.artifacts SET sha256=$2 WHERE run_id=$1 AND name='lund.md'",
-                &[&upstream.0, &&digest[..]]
-            )
-            .await
-            .unwrap(),
-            1
-        );
+        if mode == "store" {
+            // The run keeps the file recorded when it was queued, so it goes on with that one.
+            fs::write(artifacts::blob(&h.core.home, upstream, &digest), bytes).unwrap();
+            assert_eq!(
+                db.execute(
+                    "UPDATE goals.artifacts SET sha256=$2 WHERE run_id=$1 AND name='lund.md'",
+                    &[&upstream.0, &&digest[..]]
+                )
+                .await
+                .unwrap(),
+                1
+            );
+        } else {
+            // The recorded file itself holds other bytes now, so the run does not go on.
+            let recorded = artifacts::sha256(expected.as_bytes());
+            let kept = artifacts::blob(&h.core.home, upstream, &recorded);
+            assert_eq!(fs::read_to_string(&kept).unwrap(), expected);
+            fs::remove_file(&kept).unwrap();
+            fs::write(&kept, bytes).unwrap();
+        }
     }
     let (dest, key) = if mode != "machine" {
         assert!(!h.task_dir("second", r.report).exists());
@@ -289,7 +299,7 @@ exec '{}' "$@"
         ),
     );
     let _node = h.runner(dest, &key, 1, &[]);
-    if mode == "changed" {
+    if mode == "disk" {
         wait("changed input rejected",async || db.query_opt("SELECT 1 FROM goals.runs r JOIN goals.resume_points p USING(run_id) WHERE run_id=$1 AND p.state='invalid' AND restored_claim IS NULL AND cause LIKE 'resume: inputs%'", &[&run.0]).await.unwrap()).await;
         assert_eq!(asks(h).len(), 2);
         return;

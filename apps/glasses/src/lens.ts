@@ -3,8 +3,9 @@ import { FINAL_TODOS, type AgentList, type AgentTalkHistory, type Items, type Se
 import { backoffMs } from "../../client/src/data/live";
 import type { ReadResult, Source } from "../../client/src/data/source";
 import { firstChat } from "../../client/src/model";
+import { optionAnswer } from "../../client/src/model/card";
 import { W } from "../../client/src/words";
-import { conversationOf, cut, optionLabel, ROW_HEIGHT, rowsOf, windowText, type Conversation } from "./conversation";
+import { conversationOf, cut, optionLabel, ROW_HEIGHT, rowsOf, windowText, type Conversation, type Question } from "./conversation";
 
 export interface LensBridge {
   createStartUpPageContainer(container: CreateStartUpPageContainer): Promise<StartUpPageCreateResult>;
@@ -116,7 +117,7 @@ export class Lens {
     if (!touch || !conversation) return;
     const { question, lines } = conversation, last = lines.length - 1;
     if (question && this.view.options) {
-      if (touch.type === OsEventTypeList.CLICK_EVENT && event.listEvent) void this.answer(question.id, question.options[touch.index]);
+      if (touch.type === OsEventTypeList.CLICK_EVENT && event.listEvent) void this.answer(question, question.options[touch.index]);
       else if (touch.type === OsEventTypeList.DOUBLE_CLICK_EVENT) this.set({ options: false });
       return;
     }
@@ -127,7 +128,7 @@ export class Lens {
     else if (touch.type === OsEventTypeList.CLICK_EVENT && question) this.set({ options: true, end: null });
   }
 
-  private async answer(id: string, option: string | undefined): Promise<void> {
+  private async answer({ id, item }: Question, option: string | undefined): Promise<void> {
     if (option === undefined) return;
     if (this.sent && !this.sent.read) {
       // A reply may never come: the press stops waiting for it and reads what became of the answer.
@@ -135,7 +136,7 @@ export class Lens {
       return this.load();
     }
     const sent: Sent = (this.sent = { id, agent: this.agent, status: null, out: true, read: false, unmet: false });
-    const result = await this.source.answer(id, { option });
+    const result = await this.source.answer(id, optionAnswer(item, option));
     sent.out = false;
     sent.status = result.ok ? null : (result.detail ?? W.writeFailed);
     // The core can refuse a connection after it recorded the approval, so this is still news when its question is gone.

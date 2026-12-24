@@ -68,6 +68,29 @@ def test_channels_arrows_allow_calls_but_keep_tables_private(tmp_path: Path) -> 
     ]
 
 
+def test_capture_meets_only_memory_and_permissions_and_keeps_tables_private(tmp_path: Path) -> None:
+    capture, memory = "core/src/capture/mod.rs", "core/src/memory.rs"
+    migrations = {"0001_a.sql": "CREATE SCHEMA capture; CREATE TABLE capture.records (id bigint);"}
+    allowed = {
+        capture: 'use crate::{memory, permissions};\nconst Q: &str = "SELECT id FROM capture.records";\n',
+        memory: "use crate::capture;\n",
+    }
+    assert run(tree(tmp_path / "allowed", allowed, migrations=migrations))[0] == 0
+
+    others = ("channels", "goals", "permissions", "talk", "world")
+    code, out = run(tree(tmp_path / "forbidden", {
+        capture: "use crate::{channels, goals, talk, world};\n",
+        memory: 'const Q: &str = "SELECT id FROM capture.records";\n',
+        **{f"core/src/{domain}.rs": "use crate::capture;\n" for domain in others},
+    }, migrations=migrations))
+    assert code == 1
+    assert crossings(out) == sorted([
+        *(f"{capture} use crate::{domain}" for domain in ("channels", "goals", "talk", "world")),
+        *(f"core/src/{domain}.rs use crate::capture" for domain in others),
+        f"{memory} read capture.records",
+    ])
+
+
 def test_memory_reaches_only_talk_records_and_never_the_table(tmp_path: Path) -> None:
     memory = "core/src/memory/refine.rs"
     repo = tree(tmp_path, {memory: (

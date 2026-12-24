@@ -160,6 +160,35 @@ async fn a_preview_or_a_refused_quote_posts_nothing() {
     );
 }
 
+/// Before the store checked it, a page could be stored just after its message was forgotten.
+#[tokio::test]
+async fn a_page_left_behind_by_a_forgotten_message_is_neither_listed_nor_quoted() {
+    let (db, model, core) = start_alpha("source_quote_left", rs! { says("Earlier.") });
+    say_ok(&core, "Earlier.").await;
+    let live = keep(&db, "https://example.test/other", "Budget").await;
+    let sql = "UPDATE memory.sources SET message_id = (SELECT message_id FROM talk.messages
+        WHERE agent_id = 'alpha' AND role = 'user') WHERE source_id = $1";
+    assert_eq!(db_exec(&db, sql, &[&live]).await, 1);
+    let left = keep(&db, ORIGIN, "Review brief").await;
+    let pages = get_json(&core, SOURCES).await;
+    let [page, other] = arr(&pages) else {
+        panic!("{pages}")
+    };
+    assert_eq!(page["origin"], ORIGIN);
+    let sql = "UPDATE talk.messages SET forgotten_at = now()
+        WHERE message_id = (SELECT message_id FROM memory.sources WHERE source_id = $1)";
+    assert_eq!(db_exec(&db, sql, &[&left]).await, 1);
+
+    assert_eq!(get_json(&core, SOURCES).await, json!([other]));
+    let (status, error) =
+        post_json(&core, "/agents/alpha/talk", &quoting(&page["reference"])).await;
+    assert_eq!(status, 422, "{error}");
+    assert_eq!(error["error"]["code"], "source_unavailable");
+    assert_eq!(model.requests().len(), 1);
+    // Hidden, not deleted.
+    assert_eq!(db_cnt(&db, "memory.sources").await, 2);
+}
+
 #[tokio::test]
 async fn a_quoted_page_keeps_its_work_text_and_masks_a_code_across_the_4096th_character() {
     let (db, model, core) = start_alpha(

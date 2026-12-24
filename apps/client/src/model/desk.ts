@@ -16,6 +16,8 @@ function sortValue(node: Extract<DeskNode, { kind: "file" }>, column: DeskSort["
   }
 }
 
+const compareNames = (a: string, b: string) => a.localeCompare(b, "ko", { numeric: true });
+
 export function deskNodes(repo: DeskRepo, sort: DeskSort = { column: "name", direction: 1 }): DeskNode[] {
   const children = new Map<string, DeskNode[]>([["", []]]);
   for (const entry of repo.entries) if (entry.kind === "folder") children.set(entry.path, []);
@@ -27,9 +29,9 @@ export function deskNodes(repo: DeskRepo, sort: DeskSort = { column: "name", dir
   }
   for (const list of children.values()) list.sort((a, b) => {
     if (a.kind !== b.kind) return a.kind === "folder" ? -1 : 1;
-    if (a.kind === "folder" || b.kind === "folder") return (sort.column === "name" ? sort.direction : 1) * a.name.localeCompare(b.name);
+    if (a.kind === "folder" || b.kind === "folder") return (sort.column === "name" ? sort.direction : 1) * compareNames(a.name, b.name);
     const x = sortValue(a, sort.column), y = sortValue(b, sort.column);
-    return sort.direction * (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), "ko", { numeric: true }));
+    return sort.direction * (typeof x === "number" && typeof y === "number" ? x - y : compareNames(String(x), String(y)));
   });
   return children.get("")!;
 }

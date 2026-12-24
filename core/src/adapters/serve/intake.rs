@@ -76,6 +76,9 @@ async fn receive_and_schedule(
                     app.services.steers.push_note(note.conversation, note);
                 }
                 if let Some(turn) = received.queued_turn {
+                    if received.decision.source == intake::Source::Owner {
+                        crate::events::announce(&app.services.store, &turn.agent);
+                    }
                     super::talk::push_quiet(&app, &mut waiting, turn);
                 }
                 Ok(received.decision)

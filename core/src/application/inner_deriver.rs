@@ -25,7 +25,6 @@ use crate::memory::inner_deriver::{
     TimerKind,
 };
 use crate::model::world::{WorldClient, WorldRequest};
-use crate::outgoing::dnd::DndState;
 use crate::scheduler;
 use crate::store::{AgentId, Store, StoreError};
 use crate::talk::records;
@@ -252,32 +251,21 @@ pub struct TimerFireOutcome {
 }
 
 /// Computes when an unanswered question timer comes due, respecting the person's usual reading
-/// hours and DND/quiet hours so an evening question waits until morning rather than firing flat.
-/// Returns `None` while DND is indefinitely active (enabled with no `until` or daily end time).
+/// hours so an evening question waits until morning rather than firing flat.
 pub fn no_answer_due_at(
     asked_at: DateTime<Utc>,
     wait: TimeDelta,
     zone: Tz,
     usual_read_hours: &[u8],
-    dnd: &DndState,
 ) -> Option<DateTime<Utc>> {
     let read_hours = if usual_read_hours.is_empty() {
         DEFAULT_READ_HOURS
     } else {
         usual_read_hours
     };
-    let zone_name = zone.name();
     let mut candidate = asked_at + wait.max(TimeDelta::zero());
 
     for _ in 0..72 {
-        if dnd.is_active(candidate, zone_name) {
-            let end = dnd.ends_at(candidate, zone_name)?;
-            if end <= candidate {
-                return None;
-            }
-            candidate = end;
-            continue;
-        }
         let hour = candidate.with_timezone(&zone).hour() as u8;
         if read_hours.contains(&hour) {
             return Some(candidate);
@@ -1253,47 +1241,18 @@ mod tests {
     #[test]
     fn no_answer_due_at_waits_past_night_into_usual_read_hours() {
         let asked_evening = Utc.with_ymd_and_hms(2026, 12, 22, 23, 30, 0).unwrap();
-        let dnd = DndState::default();
         let read_hours = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21];
-        let due = no_answer_due_at(
-            asked_evening,
-            TimeDelta::minutes(90),
-            Tz::UTC,
-            &read_hours,
-            &dnd,
-        );
+        let due = no_answer_due_at(asked_evening, TimeDelta::minutes(90), Tz::UTC, &read_hours);
         assert_eq!(
             due,
             Some(Utc.with_ymd_and_hms(2026, 12, 23, 9, 0, 0).unwrap())
         );
 
         let asked_morning = Utc.with_ymd_and_hms(2026, 12, 23, 10, 0, 0).unwrap();
-        let due_day = no_answer_due_at(
-            asked_morning,
-            TimeDelta::minutes(90),
-            Tz::UTC,
-            &read_hours,
-            &dnd,
-        );
+        let due_day = no_answer_due_at(asked_morning, TimeDelta::minutes(90), Tz::UTC, &read_hours);
         assert_eq!(
             due_day,
             Some(Utc.with_ymd_and_hms(2026, 12, 23, 11, 30, 0).unwrap())
-        );
-
-        // Indefinite manual DND returns None rather than firing a daytime deadline.
-        let indefinite_dnd = DndState {
-            enabled: true,
-            ..DndState::default()
-        };
-        assert_eq!(
-            no_answer_due_at(
-                asked_morning,
-                TimeDelta::minutes(90),
-                Tz::UTC,
-                &read_hours,
-                &indefinite_dnd,
-            ),
-            None
         );
     }
 }
