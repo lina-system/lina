@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
 use futures_util::{StreamExt, stream};
-use lina_core::large_files::{LARGEST, POINTER_LIMIT, transfer_address};
+use lina_core::large_files::{LARGEST, Threshold, transfer_address};
 use reqwest::StatusCode;
 use reqwest::header::CONTENT_LENGTH;
 use serde::Deserialize;
@@ -20,7 +20,6 @@ use crate::error::Error;
 const STALL: Duration = Duration::from_secs(60);
 /// Matches the one-hour expiry of the signed upload URL from the core.
 const UPLOAD_LIFE: Duration = Duration::from_secs(60 * 60);
-const INLINE_LIMIT: u64 = POINTER_LIMIT;
 const SPOOL_CHUNK: usize = 64 * 1024;
 
 pub(crate) struct Fetched {
@@ -35,9 +34,9 @@ pub(crate) enum Body {
 }
 
 impl Body {
-    fn push(&mut self, chunk: &[u8]) -> Result<(), Error> {
+    fn push(&mut self, chunk: &[u8], threshold: Threshold) -> Result<(), Error> {
         match self {
-            Self::Inline(bytes) if (bytes.len() + chunk.len()) as u64 <= INLINE_LIMIT => {
+            Self::Inline(bytes) if (bytes.len() + chunk.len()) as u64 <= threshold.bytes() => {
                 bytes.extend_from_slice(chunk);
             }
             Self::Inline(bytes) => {
@@ -110,7 +109,22 @@ struct Upload {
 }
 
 impl Client {
+    /// Read for each file, since the core can come back with another setting while the bridge runs.
+    async fn threshold(&self) -> Result<Threshold, Error> {
+        let resp = self
+            .core_get("large-files")
+            .send()
+            .await
+            .map_err(Error::http)?;
+        match resp.status() {
+            StatusCode::NOT_FOUND => Ok(Threshold::DEFAULT),
+            status if status.is_success() => resp.json().await.map_err(Error::http),
+            _ => Err(refusal(resp).await),
+        }
+    }
+
     pub(crate) async fn fetch(&self, file_id: &str) -> Result<Fetched, Error> {
+        let threshold = self.threshold().await?;
         let info = self
             .bot_api(
                 "getFile",
@@ -136,7 +150,7 @@ impl Client {
         }
         let (mut chunks, mut body) = (resp.bytes_stream(), Body::Inline(Vec::new()));
         while let Some(chunk) = within(STALL, "Telegram", chunks.next()).await? {
-            body.push(&chunk.map_err(Error::http)?)?;
+            body.push(&chunk.map_err(Error::http)?, threshold)?;
         }
         Ok(Fetched {
             path: path.to_owned(),

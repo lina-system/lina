@@ -24,7 +24,8 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/release/**
-      - LICENSES/release-notices.txt
+      - LICENSE
+      - LICENSES/**
       - deploy/server/install.sh
       - deploy/server/install-node.sh
       - deploy/server/lina-server.service
