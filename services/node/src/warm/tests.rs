@@ -133,6 +133,86 @@ async fn failed_build_and_interrupted_attempt_stay_unpublished_for_an_hour() {
     assert!(store.due(&id, 3700).unwrap());
 }
 
+/// Whether nothing was built in the attempt of `run` and nothing is published.
+fn nothing_built(store: &Store, run: Uuid) -> bool {
+    let cache = store
+        .root
+        .join(format!("runs/warm-{run}/output/cache/file"));
+    let mut published = store.root.join("gen").read_dir().unwrap();
+    !cache.exists() && published.next().is_none()
+}
+
+#[tokio::test]
+async fn sources_and_recipe_come_from_exactly_the_queued_commit() {
+    let (_temp, store, cfg, job) = fixture();
+    let (source, commit) = (&job.source, &job.base.commit);
+    let recipe = fs::read(source.join(".lina/warm.json")).unwrap();
+    store
+        .enqueue(source, ("project", "dev"), job.goal)
+        .await
+        .unwrap();
+    let (_, queued) = store.scan(&cfg.image, true).unwrap();
+    // The checkout moves on to another commit, under names of its own.
+    write(
+        &source.join(".lina/warm.json"),
+        r#"{"version":1,"commands":[["false"]]}"#,
+    );
+    git(source, &["commit", "-qam", "other"]);
+    for kind in ["heads", "tags"] {
+        git(
+            source,
+            &["update-ref", &format!("refs/{kind}/{commit}"), "HEAD"],
+        );
+    }
+    git(
+        source,
+        &["symbolic-ref", "HEAD", &format!("refs/heads/{commit}")],
+    );
+    let run = Uuid::new_v4();
+    store
+        .build(queued.unwrap(), cfg.clone(), core(), run)
+        .await
+        .unwrap();
+    let built = store
+        .root
+        .join(format!("runs/warm-{run}/source/.lina/warm.json"));
+    assert_eq!(
+        String::from_utf8(fs::read(built).unwrap()).unwrap(),
+        String::from_utf8(recipe.clone()).unwrap(),
+        "the sources are not those of the queued commit"
+    );
+    let key = serde_json::to_vec(&(&cfg.image, &job.base, hash(&recipe), std::env::consts::ARCH));
+    assert_eq!(
+        fs::read_to_string(store.root.join("current").join(identity("project", "dev"))).unwrap(),
+        hash(&key.unwrap()),
+        "the recipe is not that of the queued commit"
+    );
+}
+
+#[tokio::test]
+async fn without_exactly_the_queued_commit_nothing_is_built_or_published() {
+    // One name leads to nothing, the other to the base commit but is not its own.
+    for (name, error) in [
+        ("absent", "base checkout failed"),
+        ("tag", "the checkout is not at the base commit"),
+    ] {
+        let (_temp, store, cfg, mut job) = fixture();
+        job.base.commit = if name == "tag" {
+            git(&job.source, &["tag", "-am", "one", "one"]);
+            git(&job.source, &["rev-parse", "one"])
+        } else {
+            "1".repeat(40)
+        };
+        let run = Uuid::new_v4();
+        let built = store.build(job, cfg, core(), run).await;
+        assert!(
+            nothing_built(&store, run),
+            "a cache was built without the queued commit: {name}"
+        );
+        assert_eq!(built.unwrap_err().to_string(), error, "{name}");
+    }
+}
+
 #[tokio::test]
 async fn generation_survives_private_writes_and_replacement_until_the_last_sweep() {
     let (_temp, store, cfg, job) = fixture();
