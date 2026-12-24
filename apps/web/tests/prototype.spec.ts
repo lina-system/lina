@@ -593,8 +593,8 @@ test("an agent's state opens its activity and notes, and the way back keeps the 
     await button(page, "리나 상태").click();
     await row(/^활동/).click();
     await expect(page.getByRole("heading", { name: "이번 주 기록" })).toBeVisible();
-    await expect(field).toBeVisible({ visible: width === 1440 });
-    if (width === 1440) expect(await chat.evaluate((el) => el.scrollTop)).toBe(60);
+    await expect(field).toBeVisible({ visible: !phone });
+    if (!phone) expect(await chat.evaluate((el) => el.scrollTop)).toBe(60);
     await page.getByRole("group", { name: "기간" }).getByRole("button", { name: "전체" }).click();
     await expect(page.getByRole("heading", { name: "전체 기록" })).toBeVisible();
     if (phone) await page.goBack();
