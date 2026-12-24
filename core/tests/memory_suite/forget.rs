@@ -2620,7 +2620,8 @@ async fn pending_summary(name: &str, depth: i32) {
 }
 
 /// A result stored after its line went: only a forget of the line or of the message under it empties the call, also one
-/// whose transaction is older than the turn. The store and the core list the same tools.
+/// whose transaction is older than the turn. A result that names no line goes by the lines of its turn. The store and
+/// the core list the same tools.
 #[tokio::test]
 async fn forget_empties_a_late_call_only_when_its_line_was_forgotten() {
     let db = db_init("forget_late_call", &["a"]);
@@ -2653,7 +2654,7 @@ async fn forget_empties_a_late_call_only_when_its_line_was_forgotten() {
         .batch_execute("BEGIN; SELECT set_config('lina.agent_id', 'a', true)")
         .await
         .unwrap();
-    let (turn, _, _) = insert_turn_msg(
+    let (turn, said, _) = insert_turn_msg(
         &c,
         conv,
         "a",
@@ -2663,6 +2664,12 @@ async fn forget_empties_a_late_call_only_when_its_line_was_forgotten() {
         "I keep bees and hens.",
     )
     .await;
+    ex!(
+        c,
+        "INSERT INTO memory.line_sources (line_id, message_id, agent_id) VALUES ($1, $2, 'a')",
+        forgotten,
+        said
+    );
     let outcome: String = q1!(
         older,
         "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
@@ -2678,10 +2685,12 @@ async fn forget_empties_a_late_call_only_when_its_line_was_forgotten() {
     older.batch_execute("COMMIT").await.unwrap();
     assert_eq!(outcome, "forgotten");
 
-    for (id, line, arguments) in [
-        ("deleted", deleted, r#"{"text":"x"}"#),
-        ("forgotten", forgotten, "{}"),
-        ("gone with its message", withdrawn, "{}"),
+    let kept = |line: i64| format!(r#"{{"kept":"line:{line}"}}"#);
+    for (id, result, arguments) in [
+        ("deleted", kept(deleted), r#"{"text":"x"}"#),
+        ("forgotten", kept(forgotten), "{}"),
+        ("gone with its message", kept(withdrawn), "{}"),
+        ("kept nothing", r#"{"error":"no"}"#.to_owned(), "{}"),
     ] {
         let calls = serde_json::json!([{"id": id, "type": "function", "function": {"name": "remember", "arguments": r#"{"text":"x"}"#}}]);
         ex!(
@@ -2692,7 +2701,7 @@ async fn forget_empties_a_late_call_only_when_its_line_was_forgotten() {
             id,
             turn,
             calls,
-            format!(r#"{{"kept":"line:{line}"}}"#)
+            result
         );
         let left: String = q1!(
             c,
@@ -2701,4 +2710,40 @@ async fn forget_empties_a_late_call_only_when_its_line_was_forgotten() {
         );
         assert_eq!(left, arguments, "{id}");
     }
+}
+
+/// A turn that goes on with a fresh engine can hold two calls with one id. The first has no result, and the result of the
+/// second is not its own.
+#[tokio::test]
+async fn forget_empties_both_calls_of_a_turn_that_share_an_id() {
+    let db = db_init("forget_shared_call_id", &["a"]);
+    let c = owner(&db).await;
+    let conv = open_conv(&c, "a", "app").await;
+    let (turn, _, _) =
+        insert_turn_msg(&c, conv, "a", "complete", "a:said", None, "I keep hens.").await;
+    let (_, order, _) =
+        insert_turn_msg(&c, conv, "a", "running", "a:order", None, "Forget it.").await;
+    let calls = serde_json::json!([{"id": "call_1", "type": "function", "function": {"name": "remember", "arguments": r#"{"text":"Keeps hens."}"#}}]);
+    ex!(
+        c,
+        "INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, scope, content, content_sha256, ts, tool_calls, tool_call_id, tool_name)
+         VALUES ('a:first', 'agent', 'a', $1, 'assistant', 'agent', '', 'x', now(), $2, NULL, NULL),
+                ('a:second', 'agent', 'a', $1, 'assistant', 'agent', '', 'x', now(), $2, NULL, NULL),
+                ('a:result', 'agent', 'a', $1, 'tool', 'agent', '{\"error\":\"no\"}', 'x', now(), NULL, 'call_1', 'remember')",
+        turn,
+        calls
+    );
+    batch!(c, "BEGIN; SELECT set_config('lina.agent_id', 'a', true)");
+    let outcome: String = q1!(
+        c,
+        "SELECT outcome FROM talk.forget_message('a:said', $1, 'owner')",
+        order
+    );
+    batch!(c, "COMMIT");
+    assert_eq!(outcome, "forgotten");
+    let left: Vec<String> = q1!(
+        c,
+        "SELECT array_agg(tool_calls #>> '{0,function,arguments}' ORDER BY uid) FROM talk.messages WHERE uid IN ('a:first', 'a:second')"
+    );
+    assert_eq!(left, ["{}", "{}"]);
 }

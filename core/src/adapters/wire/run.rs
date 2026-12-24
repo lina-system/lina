@@ -1126,6 +1126,7 @@ impl Run {
             | Event::Retry(_)
             | Event::CommandDeclared { .. }
             | Event::CommandStarted { .. }
+            | Event::Arrived { .. }
             | Event::Stopped => Vec::new(),
         }
     }

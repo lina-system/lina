@@ -7,8 +7,9 @@
 --     0351_forget_quoted_results.sql, then DROP FUNCTION memory.forget_message_results(bigint, text, uuid, boolean),
 --     talk.result_rests_on(text, text[], text[]).
 
--- Whether an expand or ask result names one of refs anywhere, or cites one of pages. A line citation carries its
--- page beside it, so a page that only held the forgotten item counts when the answer cites the page itself.
+-- Whether an expand or ask result names one of refs anywhere, or was built from one of pages. An ask result lists every
+-- row it was built from under "evidence" and cites some of them by "ref". A line citation also names its line's page
+-- under "page"; that alone does not count, or forgetting one line would replace answers from every other line there.
 CREATE FUNCTION talk.result_rests_on(content text, refs text[], pages text[]) RETURNS boolean
     LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT EXISTS (
@@ -22,12 +23,9 @@ CREATE FUNCTION talk.result_rests_on(content text, refs text[], pages text[]) RE
                         ELSE '(?=$|[][\s"\\,;(){}<>|''!?]|[.:](?:$|[\s"\\]))' END
             )
     ) OR EXISTS (
-        SELECT 1
-        FROM jsonb_array_elements(
-            CASE WHEN jsonb_typeof(talk.try_jsonb(content) -> 'citations') = 'array'
-                 THEN talk.try_jsonb(content) -> 'citations' ELSE '[]'::jsonb END
-        ) AS c
-        WHERE c ->> 'ref' = ANY(pages)
+        -- As text: a note can follow the JSON. A quote inside the answer is escaped, so only a list item or a "ref" fits.
+        SELECT 1 FROM unnest(pages) AS p, unnest(ARRAY['"ref":', '[', ',']) AS lead
+        WHERE strpos(content, lead || '"' || p || '"') > 0
     );
 $$;
 REVOKE ALL ON FUNCTION talk.result_rests_on(text, text[], text[]) FROM PUBLIC;

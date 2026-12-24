@@ -197,6 +197,7 @@ const APPEND: &str = "INSERT INTO talk.session_lines (agent_id, conversation_id,
 const TRUNCATE: &str = "DELETE FROM talk.session_lines WHERE conversation_id = $1 AND seq >= $2";
 const INSERT: &str = "INSERT INTO talk.session_lines (agent_id, conversation_id, seq, line)
     SELECT $1, $2, $3 + t.n - 1, t.line FROM unnest($4::text[]) WITH ORDINALITY AS t(line, n)";
+const EMPTY_CALLS: &str = "SELECT talk.empty_call_lines($1)";
 const SEED: &str = "INSERT INTO talk.session_lines (agent_id, conversation_id, seq, line)
     SELECT $1, $2, t.n - 1, t.line FROM unnest($3::text[]) WITH ORDINALITY AS t(line, n)
     WHERE NOT EXISTS (SELECT FROM talk.session_lines WHERE conversation_id = $2)";
@@ -226,6 +227,20 @@ pub(crate) fn triggers_hold(line: &str) -> bool {
         }
         Derived::Tool { .. } => false,
     })
+}
+
+/// The call and the tool whose result `line` is.
+pub(crate) fn result_of(line: &str) -> Option<(String, String)> {
+    if !line.contains("\"toolResult\"") {
+        return None;
+    }
+    let entry: Value = serde_json::from_str(line).ok()?;
+    let message = &entry["message"];
+    (message["role"] == "toolResult").then_some(())?;
+    Some((
+        message["toolCallId"].as_str()?.to_owned(),
+        message["toolName"].as_str()?.to_owned(),
+    ))
 }
 
 /// The engine's id of the answer a line ends: its message's `timestamp`, which its `piece` frames carry.
@@ -378,6 +393,8 @@ async fn replace_from(
         &[&session.agent.as_str(), &session.id, &from, &lines],
     )
     .await?;
+    // The engine, or a read before a forget, can still hold the arguments of a call the forget emptied.
+    tx.execute(EMPTY_CALLS, &[&session.id]).await?;
     Ok(())
 }
 
