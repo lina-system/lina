@@ -1538,7 +1538,7 @@ export interface components {
             /** @description Whether this device may open the to-do again now. True exactly when `reason` is null. */
             allowed: boolean;
             /**
-             * @description Why this device cannot open it again. `not_owner_device`: only an owner device does, and the reopen route refuses with 403 and the same code. `device_unknown`: only an owner device does, and the core could not find out whether this is one; the route refuses with 403 `not_owner_device` while that lasts. `not_reopenable`: no device can, because it is open, the person did not end it, its kind of card is never reopened, the same question has a newer open card, or its task has another write pending.
+             * @description Why this device cannot open it again. `not_owner_device`: only an owner device does, and the reopen route refuses with 403 and the same code. `device_unknown`: only an owner device does, and the core could not find out whether this is one; the route refuses with 403 `not_owner_device` while that lasts. `not_reopenable`: no device can, because it is open, the person did not end it, its kind of card is never reopened, the same question has another open card, or its task has another write pending; the route refuses with 409 and the same code, or with 403 `not_owner_device` first when only an owner device may reopen that card and this is none.
              * @enum {string|null}
              */
             reason: "not_owner_device" | "device_unknown" | "not_reopenable" | null;
