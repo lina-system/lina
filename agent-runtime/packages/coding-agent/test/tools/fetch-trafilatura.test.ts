@@ -4,6 +4,7 @@ import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-reg
 import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
 import { cfgRetryFallbackChains } from "@lina-agent-runtime/coding-agent/session/settings";
 import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { kReadOriginals, type WithReadOriginals } from "@lina-agent-runtime/coding-agent/tools/details/read-originals";
 import { fetchReadUrl } from "@lina-agent-runtime/coding-agent/tools/fetch";
 import * as reader from "@lina-agent-runtime/coding-agent/web/read";
 import * as scraperUtils from "@lina-agent-runtime/coding-agent/web/scrapers/utils";
@@ -178,6 +179,24 @@ describe("?q= on an http(s) URL", () => {
 			"/search?q=bun+test",
 		);
 		expect((await search.result).content).toContain("Results for bun test");
+	});
+
+	it("answers with the filter's output and keeps the page's own text as the original", async () => {
+		const pages = { "/items.json": () => Response.json({ items: [{ name: "first" }, { name: "second" }] }) };
+		const originalOf = (details: WithReadOriginals) => details[kReadOriginals];
+		const whole = await readUrl(pages, "/items.json").result;
+		for (const [filter, answer] of [
+			[".items[1].name", '"second"'],
+			['["Invented words"]', '[\n  "Invented words"\n]'],
+		]) {
+			const target = `/items.json?q=${encodeURIComponent(filter)}`;
+			const filtered = await readUrl(pages, target).result;
+			expect(filtered.content.trim()).toBe(answer);
+			expect(filtered.output).toEndWith(`---\n\n${filtered.content}`);
+			expect(originalOf(filtered.details)).toEqual([
+				{ kind: "web_page", source: `${ORIGIN}${target}`, text: whole.content },
+			]);
+		}
 	});
 });
 
