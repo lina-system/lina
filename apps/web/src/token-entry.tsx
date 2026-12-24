@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import type { Store } from "../../client/src/data/store";
 import { headerToken, readToken, writeToken } from "../../client/src/data/token";
 import { W } from "../../client/src/words";
@@ -7,15 +7,23 @@ import { clearChats } from "./screens/talk";
 
 export function TokenEntry({ store, onKept }: { store: Store; onKept: (token: string) => void }) {
   const [value, setValue] = useState(""), [unkept, setUnkept] = useState(false), [refused, setRefused] = useState(store.denied), trimmed = value.trim();
-  const [before] = useState(() => readToken());
-  const submit = (event: Event) => {
+  const [before] = useState(() => readToken()), entering = useRef(false);
+  const submit = async (event: Event) => {
     event.preventDefault();
-    if (!trimmed) return;
+    if (!trimmed || entering.current) return;
     if (!headerToken(trimmed)) { setRefused(true); setUnkept(false); return; }
     if (trimmed !== before) clearChats(store);
     // Before the token is stored, so that no window ever finds the new one beside the old account's name.
-    if (trimmed !== readToken()) void clearKeptDrafts().catch((error) => console.error("the kept drafts were not removed", error));
+    const cleared = trimmed === readToken() ? null : clearKeptDrafts().catch((error) => console.error("the kept drafts were not removed yet", error));
     if (!writeToken(trimmed)) { setUnkept(true); setRefused(false); return; }
+    if (cleared) {
+      // Going on can replace the page, which would end the clearing.
+      entering.current = true;
+      await cleared;
+      entering.current = false;
+      // Another window signed in or out meanwhile.
+      if (readToken() !== trimmed) return;
+    }
     onKept(trimmed);
     store.replaceToken();
   };

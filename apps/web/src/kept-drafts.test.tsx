@@ -11,7 +11,7 @@ import { clearKeptDrafts, reloadKeepingDrafts, restoreDrafts, type KeptDrafts } 
 import { navigate } from "./router";
 import { keptGoalDrafts } from "./screens/goal-thread";
 import { keptChats } from "./screens/talk";
-import { setWide } from "./test/helpers";
+import { setWide, settle } from "./test/helpers";
 import { TokenEntry } from "./token-entry";
 import { talkTarget } from "./ui/talk-target";
 
@@ -96,7 +96,7 @@ test("chat and goal drafts restored for a refused sign-in are gone once another 
   store.credentialRefused();
   render(<App store={store} />);
   await enter("token-b");
-  expect(left()).toEqual([0, 0, undefined]);
+  await waitFor(() => expect(left()).toEqual([0, 0, undefined]));
 });
 
 test("kept drafts are not restored for the account that signs in on the token screen", async () => {
@@ -114,6 +114,7 @@ test.each([["whose sign-in stands is written", false, 1], ["that another window'
     queueMicrotask(() => change.oncomplete());
     return change;
   } };
+  vi.stubGlobal("IDBKeyRange", { upperBound: (key: string) => key });
   vi.stubGlobal("indexedDB", { open: () => {
     const opening = { result: database, onsuccess: () => {} };
     opened.push(() => opening.onsuccess());
@@ -132,4 +133,47 @@ test.each([["whose sign-in stands is written", false, 1], ["that another window'
   for (const open of opened.splice(0)) open();
   expect(await save).toBe("busy");
   expect(saved.filter((text) => text.includes(CHAT))).toHaveLength(written);
+});
+
+test("a save that begins between the two steps of another sign-in is not the next person's", async () => {
+  const rows = new Map<string, string>(), opens: (() => void)[] = [], answer = (result?: unknown) => ({ result });
+  const all = { put: (text: string, key: string) => answer(void rows.set(key, text)), get: (key: string) => answer(rows.get(key)), delete: (key: string) => answer(void rows.delete(key)), clear: () => answer(rows.clear()) };
+  vi.stubGlobal("IDBKeyRange", { upperBound: (key: string) => key });
+  vi.stubGlobal("indexedDB", { open: () => {
+    const opening = { result: { close() {}, transaction: () => { const change = { objectStore: () => all, oncomplete: () => {} }; queueMicrotask(() => change.oncomplete()); return change; } }, onsuccess: () => {} };
+    opens.push(() => opening.onsuccess());
+    return opening;
+  } });
+  writeToken("token-a");
+  localStorage.setItem("lina-app:drafts-account", "account-a");
+  const source = new HttpSource("web"), store = new Store(source);
+  source.signInAs("token-a");
+  restoreDrafts(store, { format: 1, account: "account-a", goals: [], chats: [{ agent: "ag-1", target: null, refusal: null, unsent: [], goalSends: [], draft: { text: CHAT, attached: NONE, afterThis: false, prior: null, quote: null } }] });
+  void clearKeptDrafts();                      // window 2: the name goes
+  void reloadKeepingDrafts(store, "token-a");  // window 1: a save begins
+  writeToken("token-b");                       // window 2: the token is stored
+  for (let go = opens.shift(); go; go = opens.shift()) { go(); await act(settle); }
+  expect([...rows.values()].join()).not.toContain(CHAT);
+});
+
+test.each([["stays the one stored", "token-b", 1], ["is replaced by another window's", "token-c", 0]] as const)("a token entered goes on only once the older drafts are cleared, and if it %s", async (_, stored, times) => {
+  let answer = () => {};
+  const change = { objectStore: () => ({ delete: () => ({}) }), oncomplete: () => {} };
+  vi.stubGlobal("IDBKeyRange", { upperBound: (key: string) => key });
+  vi.stubGlobal("indexedDB", { open: () => {
+    const opening = { result: { close() {}, transaction: () => { queueMicrotask(() => change.oncomplete()); return change; } }, onsuccess: () => {} };
+    answer = () => opening.onsuccess();
+    return opening;
+  } });
+  writeToken("token-a");
+  const onKept = vi.fn();
+  render(<TokenEntry store={new Store(new HttpSource("web"))} onKept={onKept} />);
+  await enter("token-b");
+  await enter("token-b");
+  await settle();
+  expect(onKept).not.toHaveBeenCalled();
+  writeToken(stored);
+  answer();
+  await settle();
+  expect(onKept).toHaveBeenCalledTimes(times);
 });

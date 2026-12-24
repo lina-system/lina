@@ -186,7 +186,7 @@ test("the copy one person's page stored is drawn for them again, and never for t
   forgetToken();
   openPage();
   await enter("token-b");
-  expect(screen.queryByTestId("token-entry")).toBeNull();
+  await waitFor(() => expect(screen.queryByTestId("token-entry")).toBeNull());
   expect(screen.queryByText(TITLE)).toBeNull();
 });
 
