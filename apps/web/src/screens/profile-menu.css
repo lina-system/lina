@@ -24,6 +24,10 @@
 .me-screen .settings-row > .profile-row > span:not(.switch) { font-weight: var(--w-row); }
 .me-screen .settings-row > .profile-row > small { grid-column: 2; font-size: var(--t-meta); line-height: var(--lh-meta); }
 .me-screen .settings-row > .profile-row > .switch { grid-area: 1 / 3 / 3; align-self: center; }
+/* An unread setting has no state to say, so its name stands level with the switch. */
+.me-screen .settings-row > .profile-row > span:has(+ .switch) { grid-row: 1 / 3; align-self: center; }
+/* The reason starts under the name. */
+.me-screen .settings-row > .profile-reason { gap: 14px; padding: 0 0 var(--section-bottom) 46px; }
 
 .me-screen .person-face { display: flex; align-items: center; gap: 18px; width: 100%; min-height: 134px; padding: 22px 24px; text-align: left; transition: background-color var(--motion); }
 @media (hover: hover) { .me-screen .person-face:hover { background: color-mix(in srgb, var(--hover) 50%, var(--card-raised)); } }
@@ -48,10 +52,6 @@
 .profile-row:disabled { opacity: 0.5; }
 .profile-row > .icon { flex: none; color: var(--label-2); }
 .profile-row > small { color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-regular); }
-/* A refused save gives its reason here, which may take more than a line. */
-:is(.profile-menu, .profile-rows) > .profile-row[role="switch"] { padding-block: 6px; }
-:is(.profile-menu, .profile-rows) > .profile-row[role="switch"] > span:not(.switch) { flex-shrink: 0; flex-basis: auto; }
-:is(.profile-menu, .profile-rows) > .profile-row[role="switch"] > small { min-width: 0; white-space: normal; text-align: right; }
 .profile-mode + .profile-row { position: relative; margin-top: 9px; }
 .profile-mode + .profile-row::before { content: ""; position: absolute; inset: -5px 0 auto; border-top: var(--line) solid var(--separator); }
 /* The menu's switch is a step smaller than the one a settings row holds. */

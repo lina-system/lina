@@ -599,7 +599,7 @@ for (const width of [390, 768, 1024, 1440]) {
   });
 }
 
-test("a notification setting that failed says why in red and keeps its name and switch in place", async ({ page }) => {
+for (const place of ["me-quick", "profile-menu"]) test(`a notification setting that failed says why in red and keeps its name and switch in place in ${place}`, async ({ page }) => {
   const refusal = "This setting can only be changed from a registered device, so nothing was saved. Check this device in the list of devices. " + "reference".repeat(12);
   let unreadable = false;
   await serveCore(page, { routes: [...LIST_ROUTES, ["settings"]], onApi: async (route, url) => {
@@ -610,17 +610,19 @@ test("a notification setting that failed says why in red and keeps its name and 
     return true;
   } });
   await withToken(page, "token", "/app/#/me");
-  const menu = page.getByTestId("profile-menu"), toggle = page.getByTestId("notification-switch");
-  const places = () => toggle.evaluate((row) => [...row.querySelectorAll("span")].map((part) => { const box = part.getBoundingClientRect(), at = row.getBoundingClientRect(); return [box.x - at.x, box.y - at.y, box.width, box.height].map(Math.round); }));
+  const at = page.getByTestId(place), toggle = at.getByTestId("notification-switch"), why = at.locator(".profile-reason");
+  const open = async () => { if (place === "profile-menu") await page.getByTestId("person").click(); };
+  // The name's box fills what the row leaves free, so its text is measured.
+  const places = () => toggle.evaluate((row) => [...row.querySelectorAll("span")].map((part) => { const text = document.createRange(); text.selectNodeContents(part); const box = (part.matches(".switch") ? part : text).getBoundingClientRect(), at = row.getBoundingClientRect(); return [box.x - at.x, box.y - at.y, box.width, box.height].map(Math.round); }));
   const reasonIsRed = async (text: string) => {
-    const reason = menu.getByText(text);
+    const reason = why.getByText(text);
     await expect(reason).toBeVisible();
     expect(await reason.evaluate((el) => { const red = el.parentElement!.appendChild(document.createElement("i")); red.style.color = "var(--red-text)"; const same = getComputedStyle(red).color === getComputedStyle(el).color; red.remove(); return same; })).toBe(true);
     expect(await drawnContrast(reason, { bare: true })).toBeGreaterThanOrEqual(4.5);
-    expect(await findClippedText(menu)).toEqual([]);
-    expect(await menu.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(await findClippedText(at)).toEqual([]);
+    expect(await at.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   };
-  await page.getByTestId("person").click();
+  await open();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
   const before = await places();
   await toggle.click();
@@ -631,12 +633,16 @@ test("a notification setting that failed says why in red and keeps its name and 
   unreadable = true;
   await page.goto("/app/#/me");
   await page.reload();
-  await page.getByTestId("person").click();
+  await open();
   await reasonIsRed("읽기 실패");
   await expect(toggle).toBeDisabled();
-  await expect(menu.getByRole("switch")).toHaveCount(0);
-  expect((await places()).map(([x, , width]) => [x, width])).toEqual(before.map(([x, , width]) => [x, width]));
+  await expect(at.getByRole("switch")).toHaveCount(0);
+  const unread = await places();
+  expect(unread.map(([x, , width]) => [x, width])).toEqual(before.map(([x, , width]) => [x, width]));
+  // Without a word for its state, the name stands level with the switch.
+  const [name, knob] = unread.map(([, y, , height]) => y + height / 2);
+  expect(Math.abs(name - knob)).toBeLessThanOrEqual(1);
   unreadable = false;
-  await menu.getByRole("button", { name: "다시 시도" }).click();
+  await at.getByRole("button", { name: "다시 시도" }).click();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
 });

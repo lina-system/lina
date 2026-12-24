@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { gotoSynthetic } from "./helpers";
+import { gotoSynthetic, LIST_ROUTES, serveCore, withToken } from "./helpers";
 
 test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
 
@@ -65,18 +65,27 @@ test("profile controls have equal heights and a shared trailing inset", async ({
 });
 
 test("a long reason on the notification switch wraps clear of its name and leaves the switch in its row", async ({ page }) => {
-  await gotoSynthetic(page, "#/me");
+  const refusal = "알림 설정을 저장할 수 없습니다. 이 설정은 소유자의 기기에서만 바꿀 수 있습니다. 기기 목록에서 이 기기가 등록되어 있는지 확인해야 합니다.";
+  await serveCore(page, { routes: [...LIST_ROUTES, ["settings"]], onApi: async (route, url) => {
+    if (url.pathname !== "/api/lina/settings" || route.request().method() !== "PATCH") return false;
+    await route.fulfill({ status: 422, json: { error: { code: "invalid", message: refusal } } });
+    return true;
+  } });
+  await withToken(page, "token", "/app/#/me");
   for (const place of ["me-quick", "profile-menu"]) {
     if (place === "profile-menu") await page.getByTestId("person").click();
-    const fits = await page.getByTestId(place).getByTestId("notification-switch").evaluate(row => {
-      const [name, reason, knob] = [row.querySelector("span")!, row.querySelector("small")!, row.querySelector(".switch")!];
-      reason.textContent = "알림 설정을 저장할 수 없습니다. 이 설정은 소유자의 기기에서만 바꿀 수 있습니다.";
-      const text = document.createRange(), box = row.getBoundingClientRect(), word = reason.getBoundingClientRect(), at = knob.getBoundingClientRect();
-      text.selectNodeContents(name);
-      const label = text.getBoundingClientRect();
-      return { clear: label.right <= word.left || label.bottom <= word.top, beside: word.right <= at.left, inside: at.right <= box.right && word.top >= box.top && word.bottom <= box.bottom };
-    });
-    expect.soft(fits, place).toEqual({ clear: true, beside: true, inside: true });
+    const at = page.getByTestId(place), toggle = at.getByTestId("notification-switch"), height = (await toggle.boundingBox())!.height;
+    await toggle.click();
+    await expect(at.getByText(refusal)).toBeVisible();
+    const fits = await toggle.evaluate((row, was) => {
+      const [name, knob] = [row.querySelector("span:not(.switch)")!, row.querySelector(".switch")!].map(el => el.getBoundingClientRect());
+      const box = row.getBoundingClientRect(), text = document.createRange(), reason = row.nextElementSibling!.querySelector("small")!;
+      text.selectNodeContents(reason);
+      const word = text.getBoundingClientRect(), mark = row.querySelector(".icon")!.getBoundingClientRect(), me = !!row.closest(".settings-row");
+      return { clear: word.top >= box.bottom && word.top >= name.bottom, inside: knob.right <= box.right && knob.bottom <= box.bottom && word.right <= box.right, row: box.height === was,
+        start: Math.abs(word.left - (me ? name.left : mark.left)) <= 1 };
+    }, height);
+    expect.soft(fits, place).toEqual({ clear: true, inside: true, row: true, start: true });
   }
 });
 
