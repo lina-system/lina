@@ -561,6 +561,8 @@ pub(crate) async fn goal_resume_checked(
     let resumed = lock_exec_event(tx, RESUME, &[&goal.0], Kind::Goal, goal.0).await?;
     if resumed {
         super::ledger::clear_blocker_for_goal(tx, goal).await?;
+        // The goal runs again, so a stop the person was not told of yet is no longer news.
+        outgoing::drop_for_item(tx, "goal", &goal.0.to_string()).await?;
     }
     Ok(resumed)
 }

@@ -103,15 +103,24 @@ async fn each_stop_of_a_resumed_goal_is_recorded_once() {
     let goal = open_goal(&s, "alpha", "Check delivery", None).await;
     let recorded = "SELECT count(*) FROM public.outgoing
         WHERE kind = 'goal_end' AND item_kind = 'goal' AND item_id = $1";
+    let unsent = format!("{recorded} AND state IN ('pending', 'held')");
 
     ok!(sh!(&s, |tx| goals::goal_stop(tx, goal, "First stop").await));
     let first: i64 = q1!(&s, recorded, goal.0.to_string());
     eq!(first, 1);
 
     ok!(sh!(&s, |tx| goals::goal_resume(tx, goal).await));
+    let running: i64 = q1!(&s, &unsent, goal.0.to_string());
+    eq!(
+        running,
+        0,
+        "a goal that runs again is not reported as stopped"
+    );
     ok!(sh!(&s, |tx| goals::goal_stop(tx, goal, "Second stop").await));
     let second: i64 = q1!(&s, recorded, goal.0.to_string());
     eq!(second, 2);
+    let told: i64 = q1!(&s, &unsent, goal.0.to_string());
+    eq!(told, 1);
 
     // Stopping a stopped goal is not another stop.
     ok!(!sh!(&s, |tx| goals::goal_stop(tx, goal, "Second stop").await));
