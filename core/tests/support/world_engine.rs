@@ -27,7 +27,7 @@ pub fn now() -> DateTime<Utc> {
 const WAIT: Duration = Duration::from_secs(60);
 
 const PROGRAM: &str = r##"
-import json, os, select, socket, sys
+import json, os, select, socket, subprocess, sys
 
 here = sys.argv[1]
 plan = json.load(open(os.path.join(here, "plan.json")))
@@ -38,6 +38,8 @@ held = False
 # A process of the engine's shell is alive, which puts a soft hold off.
 lingers = False
 says = 0
+# The session holds a message of the assistant.
+spoke = False
 unread = b""
 
 def waiting():
@@ -61,13 +63,21 @@ def send(frame):
 def drain():
     while readline():
         pass
+    leave()
+
+# As the real engine: closing its input is a normal end, which it records in the session.
+def leave():
+    if spoke:
+        data = {"reason": "dispose", "kind": "normal", "recordedAt": "2026-01-01T00:00:00.000Z"}
+        send({"type": "line", "line": json.dumps(
+            {"type": "custom", "id": f"exit-{attempt}", "customType": "session_exit", "data": data})})
     sys.exit(0)
 
 def receive():
     global held, says
     raw = readline()
     if not raw:
-        sys.exit(0)
+        leave()
     seen.write(raw.decode())
     seen.flush()
     frame = json.loads(raw)
@@ -82,6 +92,8 @@ def receive():
     return frame
 
 def line(name, message):
+    global spoke
+    spoke = spoke or message["role"] == "assistant"
     send({"type": "line", "line": json.dumps({"type": "message", "id": f"{name}-{attempt}", "message": message})})
 
 def text(words):
@@ -89,10 +101,19 @@ def text(words):
 
 send({"type": "hello", "version": 1})
 done = set()
+# The replayed session ends with a whole reply, or with an engine's normal end.
+replied = exited = False
 while True:
     frame = receive()
     if frame["type"] == "line":
-        message = json.loads(frame["line"]).get("message") or {}
+        entry = json.loads(frame["line"])
+        message = entry.get("message") or {}
+        exited = entry.get("customType") == "session_exit" or (exited and not message)
+        spoke = spoke or message.get("role") == "assistant"
+        if message:
+            parts = message.get("content")
+            calls = isinstance(parts, list) and any(p.get("type") == "toolCall" for p in parts)
+            replied = message.get("role") == "assistant" and not calls
         if message.get("role") == "toolResult":
             done.add(message["toolCallId"].rsplit("_", 1)[0])
     if frame["type"] == "open":
@@ -102,6 +123,13 @@ while True:
     if frame["type"] == "say":
         notes = frame.get("notes")
         line("user", {"role": "user", "content": text(f"{notes}\n\n{frame['text']}" if notes else frame["text"])})
+    # As the real engine: there is nothing to run again after a whole reply or a normal end.
+    if frame["type"] == "retry" and (replied or exited):
+        while waiting():
+            receive()
+        send({"type": "settled", "says": says, "outcome": "failed",
+              "error": {"message": "there is no failed turn to run again", "model_call": False}})
+        drain()
     if frame["type"] in ("say", "retry"):
         break
 
@@ -122,6 +150,11 @@ def called(n, step, frame, answer, result):
         reply = receive()
         if reply["type"] == answer and reply["id"] == frame["id"]:
             break
+    # The tool runs until the core ends the engine.
+    if step.get("cut_off") and not attempt:
+        with socket.create_connection(("127.0.0.1", plan["port"])):
+            while True:
+                receive()
     # The tool runs until the core asks for the pause, which it must wait for.
     if step.get("until_held") and not attempt:
         with socket.create_connection(("127.0.0.1", plan["port"])):
@@ -184,6 +217,13 @@ for n, step in enumerate(plan["steps"]):
         called(n, step, frame, "verdict",
                lambda reply: ({"verdict": reply["verdict"], "reason": reply.get("reason")},
                               reply.get("reason") or "It ran.", reply["verdict"] == "block"))
+    elif step["do"] == "leave":
+        # What a command of the engine's shell leaves running, as with `setsid`.
+        if not attempt:
+            none = subprocess.DEVNULL
+            left = subprocess.Popen(["sleep", "120"], stdin=none, stdout=none, stderr=none, start_new_session=True)
+            with open(os.path.join(here, "left"), "w") as pid:
+                pid.write(str(left.pid))
     elif step["do"] == "linger":
         lingers = attempt == 0
     elif step["do"] == "read":
@@ -212,8 +252,9 @@ for n, step in enumerate(plan["steps"]):
     elif step["do"] == "say":
         if step.get("once") and attempt:
             continue
-        send({"type": "piece", "answer": str(stamp(n)), "text": step["text"]})
-        line(f"answer-{n}", {"role": "assistant", "timestamp": stamp(n), "content": text(step["text"])})
+        words = step.get("again", step["text"]) if attempt else step["text"]
+        send({"type": "piece", "answer": str(stamp(n)), "text": words})
+        line(f"answer-{n}", {"role": "assistant", "timestamp": stamp(n), "content": text(words)})
     elif step["do"] == "fail":
         send({"type": "settled", "says": 1, "outcome": "failed",
               "error": {"message": "the model refused the request", "status": 401, "model_call": True}})
@@ -302,6 +343,11 @@ impl Engine {
 
     pub fn program(&self) -> PathBuf {
         self.dir.join("engine.sh")
+    }
+
+    /// The process id a `leave` step wrote.
+    pub fn left(&self) -> String {
+        fs::read_to_string(self.dir.join("left")).unwrap()
     }
 
     pub fn played(&self) -> Played {

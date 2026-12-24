@@ -117,9 +117,9 @@ async fn a_subagent_of_a_social_turn_gets_nothing_of_what_the_agent_feels() {
         |r: &&Request| judged(r).is_none() && !subagent(r) && sys(r).contains("How LINA works");
     let leads: Vec<&Request> = sent.iter().filter(of_lead).collect();
     assert_eq!(leads.len(), 2);
-    for lead in leads {
-        has! { sys(lead); "## Private state", "sentinelmood" };
-    }
+    has! { sys(leads[0]); "## Private state", "sentinelmood" };
+    // The tool call made the turn work, so what follows is written without the feeling (lina#1955).
+    lacks! { &leads[1].body.to_string(); "sentinelmood", "calm feedback", "## Private state" };
     let subs: Vec<&Request> = sent.iter().filter(|r| subagent(r)).collect();
     assert_eq!(subs.len(), 1);
     lacks! { &subs[0].body.to_string(); "sentinelmood", "calm feedback", "## Private state" };

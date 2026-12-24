@@ -227,6 +227,10 @@ pub struct Open {
     /// Enable async jobs, shell auto-backgrounding, and core-owned detached subagent handoff.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub async_jobs: bool,
+    /// The session goes on with a turn whose first engine was ended because the turn became work. What that engine left
+    /// running lives until the next turn ends, as with one engine (lina#1955).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub takes_over: bool,
 }
 
 /// The browser host a session drives with its `browser` tool.

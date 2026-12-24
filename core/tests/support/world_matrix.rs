@@ -175,6 +175,8 @@ const ROUTINE: &str = "routine";
 /// Words before a tool call. With World on they are lost when they would have had to wait for a check, which lina#1955
 /// allows: what the turn did, found and answered is compared, these are not.
 const ASIDE: &str = "One moment.";
+/// What the engine that goes on after the call says in its place: the turn is work by then, so nothing holds it back.
+const ASIDE_AGAIN: &str = "Still on it.";
 const QUOTES: &str = "Harbor Print asks 420 and Mill Print asks 465 for the same run.";
 
 fn call(tool: &str, arguments: Value) -> Value {
@@ -208,7 +210,7 @@ fn works() -> Vec<Work> {
             kind: None,
             native: None,
             steps: vec![
-                json!({"do": "say", "text": ASIDE}),
+                json!({"do": "say", "text": ASIDE, "again": ASIDE_AGAIN}),
                 call("todo_open", json!({"what": "Buy ink", "own": true})),
             ],
             reply: "The ink is on your list.",
@@ -743,6 +745,9 @@ async fn outcome(own: &Client, run: &Run, protected: bool, unchecked: bool) -> O
                 assert!(!unchecked, "{agent}: words nobody checked are stored");
                 continue;
             }
+            if value["content"] == ASIDE_AGAIN {
+                continue;
+            }
             if part == Part::Effects {
                 for (part, keys) in [
                     (Part::Deadlines, &DEADLINE_KEYS[..]),
@@ -773,7 +778,22 @@ async fn outcome(own: &Client, run: &Run, protected: bool, unchecked: bool) -> O
             );
         }
         // Words after a cut turn are an ordinary message, whatever the work was.
-        let request = compared_request(played.last_open(), protected && n == 0);
+        // An engine that goes on after work ended the check is told so for its shell, not for the model. It is so for
+        // each engine after the first of such a turn, and for no other.
+        for (nth, frames) in played.frames.iter().enumerate() {
+            let open = frames.iter().find(|f| f["type"] == "open").unwrap();
+            let expected = (unchecked && nth > 0).then_some(json!(true));
+            assert_eq!(
+                open.get("takes_over"),
+                expected.as_ref(),
+                "{agent}: takes_over of engine {nth}"
+            );
+        }
+        let mut open = played.last_open().clone();
+        // `retain` keeps the order of the other fields, which are compared as text.
+        let fields = open.as_object_mut().unwrap();
+        fields.retain(|name, _| name != "takes_over");
+        let request = compared_request(&open, protected && n == 0);
         add(Part::Quality, request);
         // The notes that go with the person's words. World text has its place in the prompt, never here.
         let notes: BTreeSet<Cow<'_, str>> = (played.frames.iter().flatten())
