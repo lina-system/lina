@@ -208,7 +208,9 @@ async fn wait_of(s: &Store, task: TaskId) -> Uuid {
 }
 
 async fn start_flow(core: &Core, agent: &str, route: &str) -> Value {
-    let key = json!({"agent": agent, "route": route});
+    // The core refuses a label other than the one in `mcp.json`.
+    let account = if route == "home" { "personal" } else { "work" };
+    let key = json!({"agent": agent, "route": route, "account": account});
     let (status, flow) = post_json(core, "/oauth/flows", Some(&key), true).await;
     assert!((200..300).contains(&status), "{flow}");
     flow
@@ -258,7 +260,7 @@ async fn save_read(s: &Store, agent: &str, route: &str, version: &Version, ok: b
         "INSERT INTO permissions.mcp_checks (agent_id, route, kind, entry, sign_in, ok, detail)
         VALUES ($1, $2, 'read', $3, $4, $5, '{}') ON CONFLICT (agent_id, route, kind)
         DO UPDATE SET entry = EXCLUDED.entry, sign_in = EXCLUDED.sign_in, ok = EXCLUDED.ok";
-    shared(s, async |tx| {
+    scoped(s, agent, async |tx| {
         tx.execute(
             sql,
             &[&agent, &route, &version.entry, &version.sign_in, &ok],
