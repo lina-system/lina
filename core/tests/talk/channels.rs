@@ -34,6 +34,12 @@ async fn channels_backlog_and_extract() {
     const NOTICE: &str = "The lift is serviced on Thursday afternoon.";
     let db = alpha_db("talk_channel_extract");
     db.lina_core(&["keep", "channels", EXPORT]);
+    // The refiner is done with this backlog, so the requests below come from the new messages alone.
+    owner(&db)
+        .await
+        .execute("UPDATE channels.messages SET history_read = true", &[])
+        .await
+        .unwrap();
     let m = Magpie::answering(|req| {
         let Some(s) = req.body["messages"][0]["content"].as_str() else {
             return says("Noted.");
@@ -58,7 +64,7 @@ async fn channels_backlog_and_extract() {
         db.lina_core(&["keep", "channels", f.to_str().unwrap()]);
     };
     let msg_id = async |room: &str, id: &str| -> i64 {
-        q1(&db, "SELECT m.message_id FROM memory.channel_messages AS m JOIN memory.channel_rooms AS r USING (room_id) WHERE r.key = $1 AND m.key = $2", &[&room, &id]).await
+        q1(&db, "SELECT m.message_id FROM channels.messages AS m JOIN channels.rooms AS r USING (room_id) WHERE r.key = $1 AND m.key = $2", &[&room, &id]).await
     };
     let extracted_chan = async |msg: i64| {
         let q = "SELECT mark FROM memory.refine_marks WHERE refiner = 'extract' AND subject = 'channel'";
@@ -305,10 +311,14 @@ async fn start_bot() -> (String, Arc<Mutex<Bot>>) {
 }
 
 fn start_tg(bot_api: &str, core: &Core, dir: &Path) -> TgClient {
+    start_tg_at(bot_api, &api(core), dir)
+}
+
+fn start_tg_at(bot_api: &str, core: &str, dir: &Path) -> TgClient {
     let bot = ["--agent", "alpha"];
     start_bridge(
         bot_api,
-        &api(core),
+        core,
         dir,
         &bot,
         &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
@@ -868,7 +878,10 @@ async fn telegram_sends_a_file_above_8_mib_to_the_large_file_store_once() {
     let dir = scratch("telegram_large");
     let (url, bot) = start_bot().await;
     let cl = start_tg(&url, &core, &dir);
-    let (bytes, sha) = (film(), base16ct::lower::encode_string(&Sha256::digest(film())));
+    let (bytes, sha) = (
+        film(),
+        base16ct::lower::encode_string(&Sha256::digest(film())),
+    );
     let key = ("files".to_owned(), sha.clone());
 
     deliver_film(&bot, 1, &bytes);
@@ -911,7 +924,10 @@ async fn telegram_sends_a_file_above_8_mib_to_the_built_in_store_of_a_core_with_
     let dir = scratch("telegram_built_in");
     let (url, bot) = start_bot().await;
     let cl = start_tg(&url, &core, &dir);
-    let (bytes, sha) = (film(), base16ct::lower::encode_string(&Sha256::digest(film())));
+    let (bytes, sha) = (
+        film(),
+        base16ct::lower::encode_string(&Sha256::digest(film())),
+    );
     deliver_film(&bot, 1, &bytes);
     let heard = heard_answers(&bot, 1).await;
     assert!(heard == ["Seen."]);
@@ -1842,4 +1858,92 @@ async fn telegram_stop_is_tried_again_after_the_core_fails_on_it() {
     confirmed(&bot, 0, 2).await;
     let cut = "The hall is free";
     assert_eq!(bot.lock().unwrap().sent, [(CHAT, cut.into())]);
+}
+
+const THRESHOLD: usize = 2_000_000;
+
+fn deliver_file(bot: &Arc<Mutex<Bot>>, id: i64, name: &'static str, bytes: &[u8]) {
+    host(bot, name, name, bytes, false);
+    let document = json!({"file_id": name, "file_name": name, "mime_type": "video/mp4"});
+    deliver_fields(bot, id, OWNER, json!({"document": document}));
+}
+
+async fn telegram_splits_files_at_the_cores_setting(name: &str, fake: Option<Fake>) {
+    let address = fake.as_ref().map(Fake::address);
+    let threshold = THRESHOLD.to_string();
+    let mut args = vec!["--large-files-threshold", &threshold];
+    if let Some(address) = &address {
+        args.extend(["--large-files", address]);
+    }
+    let vars = [
+        ("LINA_LARGE_FILES_KEY_ID", KEY_ID),
+        ("LINA_LARGE_FILES_SECRET", SECRET),
+    ];
+    let replies = rs! { says("One."), says("Two."), says("Three.") };
+    let (db, m) = (alpha_db(name), Magpie::start(replies));
+    let core = Core::launch(&db, &m, &vars, &args);
+    let dir = scratch(name);
+    let (url, bot) = start_bot().await;
+    let cl = start_tg(&url, &core, &dir);
+    for (at, (name, size, stored)) in [
+        ("below.mp4", THRESHOLD - 1, false),
+        ("at.mp4", THRESHOLD, false),
+        ("above.mp4", THRESHOLD + 1, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bytes = &film()[..size];
+        deliver_file(&bot, at as i64 + 1, name, bytes);
+        heard_answers(&bot, at + 1).await;
+        let kept = kept_input(&db).await;
+        let part = &kept[at]["parts"][0];
+        assert!(part["name"] == name && part["size"] == size, "{name}");
+        assert_eq!(part.get("data").is_none(), stored, "{name}");
+        let sha = base16ct::lower::encode_string(&Sha256::digest(bytes));
+        let held = match &fake {
+            Some(fake) => fake.keys("files").contains(&sha),
+            None => core.home.join("large-files/files").join(&sha).exists(),
+        };
+        assert_eq!(held, stored, "{name}");
+    }
+    assert!(left_in(&cl.tmp).is_empty());
+}
+
+#[tokio::test]
+async fn telegram_splits_files_at_the_setting_of_a_core_with_the_built_in_store() {
+    telegram_splits_files_at_the_cores_setting("telegram_threshold", None).await;
+}
+
+#[tokio::test]
+async fn telegram_splits_files_at_the_setting_of_a_core_with_an_external_store() {
+    let fake = Fake::start().await;
+    telegram_splits_files_at_the_cores_setting("telegram_threshold_s3", Some(fake)).await;
+}
+
+#[tokio::test]
+async fn telegram_splits_files_at_8_mib_for_a_core_that_publishes_no_threshold() {
+    let said = Arc::<Mutex<Vec<Value>>>::default();
+    let hear = async |State(said): State<Arc<Mutex<Vec<Value>>>>, Json(body): Json<Value>| {
+        said.lock().unwrap().push(body["parts"][0].clone());
+        "event: assistant.completed\ndata: {\"content\":\"Seen.\"}\n\n"
+    };
+    let older = Router::new()
+        .route(
+            "/api/lina/talk/files",
+            axum_post(async || StatusCode::NO_CONTENT),
+        )
+        .route("/api/lina/agents/alpha/talk", axum_post(hear))
+        .layer(axum::extract::DefaultBodyLimit::disable())
+        .with_state(Arc::clone(&said));
+    let core = format!("http://{}/api/lina", serve(older).await);
+    let dir = scratch("telegram_older_core");
+    let (url, bot) = start_bot().await;
+    let _cl = start_tg_at(&url, &core, &dir);
+    deliver_file(&bot, 1, "at.mp4", &film()[..8 * 1024 * 1024]);
+    deliver_file(&bot, 2, "above.mp4", &film()[..8 * 1024 * 1024 + 1]);
+    assert_eq!(heard_answers(&bot, 2).await, ["Seen.", "Seen."]);
+    let said = said.lock().unwrap();
+    assert!(said[0]["data"].is_string() && said[1].get("data").is_none());
+    assert_eq!(said[1]["size"], 8 * 1024 * 1024 + 1);
 }
