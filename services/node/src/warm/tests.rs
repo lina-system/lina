@@ -446,13 +446,29 @@ async fn no_git_call_of_a_build_uses_what_lies_in_a_folder_the_recipe_can_write(
         assert!(!ran.exists(), "git ran a program that was left for it");
         let calls = fs::read_to_string(calls).unwrap();
         let work = store.root.join(format!("runs/warm-{run}/source"));
-        assert!(calls.contains("/source.partial\n"), "{calls}");
+        let copy = work.with_file_name("source.partial");
+        let seals = store.node.join("seals");
+        let folders: Vec<_> = calls
+            .lines()
+            .filter_map(|l| l.strip_prefix("in "))
+            .collect();
+        for at in &folders {
+            let at = Path::new(at);
+            assert!(
+                at == copy || at.parent() == Some(seals.as_path()),
+                "git ran in or was given a folder that the recipe or a worker can write: {calls}"
+            );
+        }
         let named = calls.replace("/source.partial", "/copy");
         for folder in [&work, &task] {
             assert!(
                 !named.contains(folder.to_str().unwrap()),
                 "git ran in or was given a folder that the recipe or a worker can write: {calls}"
             );
+        }
+        for own in [&copy, &seals] {
+            let used = folders.iter().any(|at| Path::new(at).starts_with(own));
+            assert!(used, "set-up: no git call in {own:?}: {calls}");
         }
         for folder in [work, checkout] {
             git(&folder, &["status"]);
@@ -489,7 +505,7 @@ done
 for work in "$TMPDIR"/*/warm/runs/*/source; do
   if test -d "$work/.git"; then plant "$work" || exit 97; fi
 done
-{{ pwd -P; printf '%s\n' "$@"; }} >> "$TMPDIR/calls"
+{{ echo "in $(pwd -P)"; printf '%s\n' "$@"; }} >> "$TMPDIR/calls"
 exec '{}' "$@"
 "#,
             real.display()

@@ -61,7 +61,7 @@ impl Store {
             for (_, dir) in CACHES {
                 fs::create_dir_all(output.join("cache").join(dir))?;
             }
-            let source = Seal::of(&job.source)?;
+            let source = Seal::of(&self.node, &job.source)?;
             let copy = Seal::at(dir.join("source.partial"))?;
             // A worker could write the objects there. `--local` would copy them as they are, but a transfer names each by
             // what it holds, so a changed one is missing and the build fails.
