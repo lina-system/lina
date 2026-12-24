@@ -111,6 +111,7 @@ const CLOSE: &str = "UPDATE goals.todos SET state = 'done', answer = $2, note = 
         state_at = CASE WHEN $3 = 'person' THEN clock_timestamp() ELSE now() END
     WHERE todo_id = $1 AND state = 'open'
         AND (NOT starts_with(coalesce(once_key, ''), 'spend:') OR ($3 = 'person' AND public.lina_current_agent() IS NULL))
+        AND (NOT starts_with(coalesce(once_key, ''), 'resume:') OR $3 = 'core' OR ($3 = 'person' AND public.lina_current_agent() IS NULL))
     RETURNING goal_id, what, judgement, once_key, created_at, state_at";
 const ONCE_KEY: &str = "SELECT once_key FROM goals.todos WHERE todo_id = $1";
 const WAIT: &str = "UPDATE goals.todos SET auto_at = $2 WHERE todo_id = $1 AND state = 'open'";
@@ -134,6 +135,7 @@ const WENT_AHEAD: &str =
 const REOPEN: &str = "UPDATE goals.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, auto_at = NULL, state_at = now()
     WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
         AND NOT starts_with(coalesce(once_key, ''), 'spend:')
+        AND NOT starts_with(coalesce(once_key, ''), 'resume:')
         AND NOT starts_with(coalesce(once_key, ''), 'intake:routine_proposal:')
         AND approval->>'code' IS DISTINCT FROM 'mcp_connect'
         AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))

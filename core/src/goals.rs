@@ -78,6 +78,7 @@ pub mod recovery;
 pub(crate) mod requests;
 pub mod requeue;
 pub mod resume;
+mod resume_card;
 mod run;
 pub mod run_after;
 pub mod run_result;
@@ -108,7 +109,7 @@ pub async fn test_transfer_finish(
 pub mod verify;
 pub mod worker;
 
-pub(crate) use goal::{goal_link, goal_resume_checked, goal_resume_gate};
+pub(crate) use goal::{goal_link, goal_resume_checked};
 pub(crate) use read::no_node;
 pub(crate) use run::Admission;
 pub(crate) use run::wake;
@@ -280,6 +281,10 @@ pub use recheck::{
     CloseOutcome, ConfirmedDelivery, DeliveryCheck, DeliveryStatus, Evaluated as RecheckEvaluated,
     ReadResult as DeliveryReadResult, Target as DeliveryTarget, TaskOutcome as DeliveryTaskOutcome,
     close_with as goal_close_with, recheck_with,
+};
+pub use resume_card::ask as resume_ask;
+pub(crate) use resume_card::{
+    answered as resume_answered, declined as resume_declined, is_card as is_resume_card,
 };
 pub(crate) use run::{
     Availability, claim_queued, confirm_exit, leave_note, machine_can_take, pin_allows_claim,
