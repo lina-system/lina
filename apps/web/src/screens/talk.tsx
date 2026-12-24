@@ -264,8 +264,7 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
   // Stands at the end until the full history brings the saved reading place.
   const waiting = useRef(false);
   const lastPad = useRef<number | null>(null), padOf = () => parseFloat(getComputedStyle(list.current!.parentElement!).paddingBottom) || 0;
-  const threadHeight = () => list.current?.getBoundingClientRect().height ?? 0;
-  const noteSize = (scroller: HTMLElement) => { sized.current = { height: scroller.scrollHeight, view: scroller.clientHeight, thread: threadHeight() }; };
+  const noteSize = (scroller: HTMLElement) => { sized.current = { height: scroller.scrollHeight, view: scroller.clientHeight, thread: list.current!.offsetHeight }; };
   const pin = (scroller: HTMLElement) => { scroller.scrollTop = scroller.scrollHeight; lastTop.current = scroller.scrollTop; lastPad.current = padOf(); noteSize(scroller); };
   // A thread that gets shorter, or a window that gets taller, makes the browser lower a window that stood at its end. The
   // sizes before and after say how far that can go, but for a pixel of rounding; further up counts as the owner's.
@@ -396,12 +395,12 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
   }, [historyPending, partial, lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine, mark, message]);
   // A redraw can change the sizes around the thread. The word of that comes with a later frame, on a busy machine seconds
   // later, so a window that stood at its end is put there at once. With the same sizes it is left alone: the owner may
-  // have begun to scroll up, in steps too small to count as leaving the end. What arrives below the thread, such as a
-  // goal's report cards, is not followed either: the latest answer stays in view.
+  // have begun to scroll up, in steps too small to count as leaving the end. What grows below the thread, such as a goal's
+  // report cards, does not count either: the latest answer stays in view (lina#2043). The room kept for the controls does.
   useLayoutEffect(() => {
     if (!list.current || !(seen.current.lines.length || waiting.current) || !atEnd.current) return;
     const scroller = scrollerOf(list.current), was = sized.current;
-    if (was && was.thread === threadHeight() && was.view === scroller.clientHeight && lastPad.current === padOf()) return;
+    if (was && was.thread === list.current.offsetHeight && was.view === scroller.clientHeight && lastPad.current === padOf()) return;
     if (scroller.scrollTop < lastTop.current) moved(scroller);
     if (atEnd.current && !springing.current) pin(scroller);
   });
