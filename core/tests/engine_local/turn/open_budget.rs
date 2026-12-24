@@ -254,7 +254,7 @@ async fn a_named_secret_at_the_start_of_a_page_stays_masked() {
     c.owner
         .execute(
             "WITH page AS (
-                INSERT INTO memory.pages (slug, agent_id, type, title) VALUES ('shed', '*', 'concept', 'Shed') RETURNING slug
+                INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES ('shed', '*', 'concept', 'Shed', '') RETURNING slug
              )
              INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
              SELECT '*', slug, '2026-11-20', 'agent', $1 FROM page",
@@ -303,7 +303,8 @@ async fn a_finding_with_many_sources_reads_to_its_end() {
     let (first, whole) = read_whole(&c, "finding", &format!("finding:{finding}@v1"), 0).await;
     assert_eq!(whole, format!("Title: Many\nSummary: {summary}"));
     let listed = first["sources"].as_array().unwrap().len() as u64;
-    assert_eq!(listed + first["sources_omitted"].as_u64().unwrap(), 420);
+    // The 420 passages, then the two messages they are from.
+    assert_eq!(listed + first["sources_omitted"].as_u64().unwrap(), 422);
 }
 
 #[tokio::test]
