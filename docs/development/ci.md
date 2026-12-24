@@ -29,6 +29,23 @@ GitHub Actions workflows live in `.github/workflows/`.
 - `flaky-checks.yml` ("Flaky checks", not required): after each CI run that passed, `scripts/ci/flaky_checks.py` compares it with the run's earlier attempts and, for a merge-queue or `main` push run, with the failed or cancelled merge-queue and push runs of the last 7 days that have the same tree (a pull request's run is compared only with its own attempts: its record names the branch head, not the merge it tested). Each check that failed or hit its time limit there and then passed here gets one comment in the open issue "CI: checks that failed and then passed on the same tree", naming the failed and passed runs and the tests its failed log names (cargo, pytest, bun, Playwright, `node --test` in TAP or spec form). A test recorded twice within 7 days, under any check, or a check whose log names none, gets one `Upkeep (rolling)` issue. It checks out only that script from the default branch and never runs a pull request's code.
 - `cancel-dequeued-runs.yml` ("Cancel dequeued runs", not required): when the merge queue deletes a group's `gh-readonly-queue/` branch, `scripts/ci/cancel_dequeued.py` cancels the `merge_group` runs still going on it that are older than its own workflow run, which starts a few seconds after the deletion: an entry queued again on the same base gets a branch of the same name. The queue rebuilds the groups behind a failed entry and leaves their old runs going on a tree nobody will merge.
 
+### Where CI files its issues
+
+A script picks a starting place for the issue it opens, not the topic the work belongs to:
+
+| Issue | Opened by | Milestone at open |
+| --- | --- | --- |
+| A test or check that is flaky twice in a week | `flaky_checks.py` | `Upkeep (rolling)` |
+| The merge queue is over its time budget | `queue_trend.py` | `Upkeep (rolling)`, with the `Upkeep` label |
+| A nightly run is red | `nightly_issue.py` | `Upkeep (rolling)` |
+| A push to the default branch failed CI | `revert_run.py` | `Upkeep (rolling)` |
+| The ledger of checks that failed and then passed | `flaky_checks.py` | none |
+| A dependency advisory | `cargo-deny.yml` | none |
+
+The first four find `Upkeep (rolling)` by its exact title among the open milestones, and open the issue without a milestone when it is not there. None of them knows the topic list, and none sets a milestone again later. They find their issue again by its title, so a person can move it to a [topic](delivery.md#issues-without-a-target-version) and the comments still arrive there. The ledger, for example, was opened without a milestone and now sits in the operations topic.
+
+Renaming one of those four, or taking the `ci` label off the nightly or the push one, hides it from its script, which then opens a second issue the next time it reports the same failure. The push issue names one commit, so a failed push of another commit always opens its own. Closing one does not stop the check: a new queue, nightly or advisory issue opens while the failure is still there, but a flaky test whose issue was closed gets only new ledger comments, so close it on its `## Done when` alone.
+
 ## Required checks on `main`
 
 Skipped checks count as passed so unrelated diffs do not block. The ruleset requires these 23 checks by exact name.

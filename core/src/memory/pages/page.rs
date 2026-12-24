@@ -7,9 +7,9 @@ use chrono::NaiveDate;
 use regex::Regex;
 use serde::Serialize;
 use serde_norway::{Mapping, Value};
-use sha2::{Digest as _, Sha256};
 use unicode_normalization::UnicodeNormalization as _;
 
+use super::history::digest;
 use crate::large_files::Pointer;
 
 const TYPES: &[&str] = &[
@@ -90,7 +90,7 @@ pub fn pages(files: Vec<(String, Vec<u8>)>) -> Vec<Page> {
         p.slug = if by_slug[slug.as_str()] == 1 {
             slug.clone()
         } else {
-            format!("{slug}-{}", &hex(p.path.as_bytes())[..8])
+            format!("{slug}-{}", &digest(p.path.as_bytes())[..8])
         };
     }
     pages
@@ -105,7 +105,7 @@ fn page(path: String, bytes: Vec<u8>) -> Option<Page> {
     {
         return None;
     }
-    let sha256 = hex(&bytes);
+    let sha256 = digest(&bytes);
     let text = String::from_utf8(bytes).ok()?;
     let (front, compiled, lines) = parse(&text);
     let fs = |k| front.get(k).and_then(Value::as_str);
@@ -226,7 +226,7 @@ fn slugify(name: &str) -> String {
     let slug = DASHES.replace_all(&dashed, "-");
     let slug = slug.trim_matches(['-', '.']);
     if slug.is_empty() {
-        format!("page-{}", &hex(nfc(name).as_bytes())[..8])
+        format!("page-{}", &digest(nfc(name).as_bytes())[..8])
     } else {
         slug.to_owned()
     }
@@ -241,7 +241,7 @@ fn counts(items: &[String]) -> HashMap<&str, usize> {
 }
 
 pub(super) fn line_digest(text: &str) -> String {
-    hex(nfc(text).trim().as_bytes())
+    digest(nfc(text).trim().as_bytes())
 }
 
 /// Removes every complete timeline entry whose normalized parsed text matches `target_digest`,
@@ -274,9 +274,6 @@ pub(super) fn remove_timeline_entry(body: &str, target_digest: &str) -> String {
 
 fn nfc(text: &str) -> String {
     text.nfc().collect()
-}
-pub(super) fn hex(bytes: &[u8]) -> String {
-    base16ct::lower::encode_string(&Sha256::digest(bytes))
 }
 
 /// Appends one owner-grade timeline bullet citing `msg:<uid>` to an area page, creating the page
@@ -344,6 +341,21 @@ pub(super) fn append_area_line(
 mod tests {
     use super::*;
     use crate::large_files::Sha256;
+
+    #[test]
+    fn a_page_an_area_and_a_line_keep_their_known_digests() {
+        const PRINT: &str = "df0fe79898ef413ea686b3c25368cff678815b14862c796aa366ca40bdb547c7";
+        let pages = pages(vec![("print.md".to_owned(), b"# Print\n".to_vec())]);
+        assert_eq!(
+            pages[0].sha256,
+            "e12dd9c3d99be8aab3d74e4fd3026d12aa40b0256a0d4b22e266a1ac627ea40b"
+        );
+        assert_eq!(line_digest(" Print "), PRINT);
+        assert_eq!(
+            crate::memory::pages::area_path("Print"),
+            format!("areas/area-{PRINT}.md")
+        );
+    }
 
     #[test]
     fn a_pointer_is_no_page() {

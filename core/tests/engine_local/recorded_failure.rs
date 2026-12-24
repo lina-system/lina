@@ -240,7 +240,7 @@ impl Setup {
         let row = self
             .owner
             .query_one(
-                "UPDATE public.routines SET next_due = date_trunc('day', now()) WHERE name = $1
+                "UPDATE public.routines SET next_due = date_trunc('day', now(), 'UTC') WHERE name = $1
                  RETURNING routine_id, next_due",
                 &[&name],
             )
@@ -1109,7 +1109,7 @@ async fn complete(body: Value) -> Value {
     let mut body = body;
     body["model"] = json!(var("LINA_LIVE_MODEL"));
     let base = var("MAGPIE_BASE_URL");
-    let answer: Value = reqwest::Client::new()
+    let answer: Value = lina_core::http_client::new()
         .post(format!("{}/chat/completions", base.trim_end_matches('/')))
         .bearer_auth(var("MAGPIE_API_KEY"))
         .json(&body)

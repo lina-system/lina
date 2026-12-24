@@ -339,6 +339,43 @@ async fn a_saved_registration_recovers_its_failed_chat_write_once() {
     registration_chat("mcp_followup", RegistrationCase::ChatWriteFailed).await;
 }
 
+#[tokio::test]
+async fn an_unreadable_grant_of_a_chat_connection_does_not_stop_the_core() {
+    let db = alpha_db("mcp_broken_grant");
+    let home = mcp_home("mcp_broken_grant", json!({}));
+    let grants = home.join("mcp-tokens/grants");
+    fs::create_dir_all(&grants).unwrap();
+    let key = |route: &str| json!({"agent": "alpha", "route": route, "account": "default", "registration": uuid::Uuid::new_v4()});
+    let (broken, left) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let left_key = key("left");
+    let index = json!({"entries": [
+        {"key": key("broken"), "grant_id": broken},
+        {"key": left_key, "grant_id": left},
+    ]});
+    fs::write(grants.join("index.json"), index.to_string()).unwrap();
+    fs::write(
+        grants.join(format!("{broken}.json")),
+        json!({"grant_id": broken, "key": "invented-token"}).to_string(),
+    )
+    .unwrap();
+    let left_file = grants.join(format!("{left}.json"));
+    let record = json!({
+        "grant_id": left, "key": left_key, "upstream_url": "https://example.test/mcp",
+        "generation": 1, "tokens": {"access_token": "invented-access"}, "active": true,
+    });
+    fs::write(&left_file, record.to_string()).unwrap();
+
+    let m = scripted_turns(rs! { says("Hello.") });
+    let core = core_at(&db, &m, &home);
+    core.logged("mcp server 'broken' of agent 'alpha' is broken")
+        .await;
+    assert!(!core.stderr().join("\n").contains("invented-"));
+    done(&say(&core, "Hello.").await);
+    // The grant after it is still checked: nobody has that connection any more.
+    let left: Value = serde_json::from_slice(&fs::read(&left_file).unwrap()).unwrap();
+    assert_eq!(left["active"], false);
+}
+
 // The deferred trigger marks just the registration transaction. Drop its COMMIT reply
 // after PostgreSQL reports success, leaving every other owner connection untouched.
 async fn lose_commit(dsn: &str) -> (String, tokio::sync::oneshot::Receiver<()>) {

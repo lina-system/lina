@@ -24,6 +24,7 @@ use crate::events::{Revocation, wait_revoked};
 use crate::goals;
 use crate::intake::{self, IntakeRequest, Route, Source};
 use crate::large_files::{Bucket, For, UsingGuard};
+use crate::panics;
 use crate::serve::gate::Device;
 use crate::serve::large_files::{self, Ask, check_or_upload, store_for};
 use crate::serve::talk::{MAX_BODY_BYTES, push};
@@ -550,7 +551,7 @@ async fn enqueue(
     stops: broadcast::Receiver<AgentId>,
 ) -> Result<(UnboundedReceiver<Frame>, Envelope), Refusal> {
     let app = Arc::clone(app);
-    tokio::spawn(async move {
+    panics::spawn("message admission", async move {
         let _pin = pin;
         let mut waiting = app.waiting.lock().await;
         let conversation = conversation(&app, &agent, &target).await?;

@@ -89,13 +89,7 @@ pub fn version(dir: &Path) -> String {
             hasher.update(bytes);
         }
     }
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
+    base16ct::lower::encode_string(&hasher.finalize())
 }
 
 fn collect_files(dir: &Path, rel: &Path, out: &mut Vec<String>) {
@@ -450,7 +444,24 @@ fn line(skill: &Skill) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::settable;
+    use std::fs;
+
+    use uuid::Uuid;
+
+    use super::{settable, version};
+
+    #[test]
+    fn a_skill_folder_keeps_its_known_version() {
+        let dir = std::env::temp_dir().join(format!("lina-skill-version-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), "steps\n").unwrap();
+        let found = version(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            found,
+            "8ed3dcb01c9557c767386e6be3b2bfbdf4cb14388ed622db4cd7e9c2e0f55d35"
+        );
+    }
 
     #[test]
     fn a_shell_name_no_command_depends_on_is_settable_and_nothing_else_is() {
