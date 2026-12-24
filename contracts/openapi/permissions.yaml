@@ -72,7 +72,7 @@ paths:
   /approvals/check:
     post:
       operationId: checkApproval
-      description: Check a specific authenticated approval answer against the current action, target, revision, and optional standing decision. When consume is true, marks the grant used once and records an allowed decision row atomically (lina#2213).
+      description: Check a specific authenticated approval answer against the current action, target, revision, and optional standing decision. When consume is true, marks the grant used once and records an allowed decision row atomically (lina#2213), which only an owner device may do. Code not_owner_device (403).
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ApprovalCheckRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/ApprovalCheckResult'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
   /connections:
