@@ -29,6 +29,7 @@ enum ExcludedApps {
 public struct AppLookup: Sendable {
     var bundleID: @Sendable (pid_t) -> String?
     var windowOwner: @Sendable (CGWindowID) -> pid_t?
+    var frontmost: @MainActor @Sendable () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
 
     func check(pid: pid_t) throws { try ExcludedApps.check(bundleID(pid)) }
     func check(window: CGWindowID) throws { try ExcludedApps.check(windowOwner(window).flatMap(bundleID)) }

@@ -33,6 +33,16 @@ final class DesktopActionTests: XCTestCase {
         }
     }
 
+    func testTreeRefusesAnExcludedFrontmostApp() async throws {
+        let apps = AppLookup(bundleID: { $0 == 600 ? "app.lina-os.helper" : nil }, windowOwner: { _ in nil }, frontmost: { 600 })
+        let tree = try XCTUnwrap(SystemActions.registry(home: NSTemporaryDirectory(), apps: apps, probe: {
+            ["accessibility": .bool(true)]
+        })["ax.tree"])
+        // Off the main thread, as in the helper: the action waits for a lookup on the main queue.
+        let result = await Task.detached { Result { try tree.run(testContext(["app": .string("frontmost")])) } }.value
+        assertHelperError(.notAllowed) { _ = try result.get() }
+    }
+
     func testExcludedListCoversIdsBelowAnEntryOnly() {
         for id in ["com.1password.browser-helper", "com.apple.Passwords", "com.apple.SecurityAgent", "system.lina.proto"] {
             XCTAssertTrue(ExcludedApps.contains(id), id)

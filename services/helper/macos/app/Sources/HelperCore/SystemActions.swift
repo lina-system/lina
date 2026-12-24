@@ -102,7 +102,7 @@ public enum SystemActions {
                 return ["configured": .bool(true), "passes": .array(summaries)]
             },
             "screenshot": ScreenshotAction.make(outbox: outbox, apps: apps, probe: probe),
-            "ax.tree": AXTreeAction.make(probe: probe),
+            "ax.tree": AXTreeAction.make(apps: apps, probe: probe),
             "status": Action { context in
                 guard context.args.isEmpty else { throw HelperError(.badRequest, "status takes no arguments") }
                 let grants = probe()

@@ -123,7 +123,8 @@ final class CuaDriverTests: XCTestCase {
 
     func testLaunchContractAndNoInheritedConfiguration() {
         let poisoned = ["CUA_DRIVER_RS_HOME", "CUA_DRIVER_EMBEDDED", "CUA_DRIVER_DISABLE_UNRESTRICTED", "CUA_DRIVER_RS_UPDATE_CHECK",
-                        "CUA_DRIVER_PERMISSION_MODE", "CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS", "CUA_DRIVER_POLICY_FILE"]
+                        "CUA_DRIVER_PERMISSION_MODE", "CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS", "CUA_DRIVER_POLICY_FILE",
+                        "CUA_DRIVER_ALLOW_BRIEF_FOREGROUND"]
         for name in poisoned { setenv(name, "/poisoned", 1) }
         defer { for name in poisoned { unsetenv(name) } }
         let f = fixture(); f.operate(); _ = f.supervisor.checkPolicy()

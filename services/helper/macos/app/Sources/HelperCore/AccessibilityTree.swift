@@ -61,15 +61,16 @@ enum AXReadOutcome: Equatable {
 
 struct SystemAccessibilityElement: AccessibilityElement {
     let element: AXUIElement
-    static func application(_ app: String, context: ActionContext) throws -> SystemAccessibilityElement {
+    static func application(_ app: String, apps: AppLookup, context: ActionContext) throws -> SystemAccessibilityElement {
         let completion = ActionCompletion<Int32>()
         DispatchQueue.main.async {
             do {
                 try context.checkDeadline()
-                let running = app == "frontmost" ? NSWorkspace.shared.frontmostApplication : NSRunningApplication.runningApplications(withBundleIdentifier: app).first
-                guard let running, !running.isTerminated else { throw HelperError(.targetNotFound, "application not running") }
-                try ExcludedApps.check(running.bundleIdentifier)
-                completion.finish(.success(running.processIdentifier))
+                let pid = app == "frontmost" ? apps.frontmost()
+                    : NSRunningApplication.runningApplications(withBundleIdentifier: app).first(where: { !$0.isTerminated })?.processIdentifier
+                guard let pid else { throw HelperError(.targetNotFound, "application not running") }
+                try apps.check(pid: pid)
+                completion.finish(.success(pid))
             } catch { completion.finish(.failure((error as? HelperError) ?? HelperError(.internalError, "application lookup failed"))) }
         }
         let root = AXUIElementCreateApplication(try completion.wait(context))
