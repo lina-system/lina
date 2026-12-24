@@ -34,6 +34,37 @@ test("choosing the same waiting question again returns to its card without addin
   }
 });
 
+test("the message field keeps the focus and its words when the history comes before the lists", async () => {
+  setWide(false);
+  const source = new SyntheticSource(), lists = openGate(), history = openGate(), read = source.read.bind(source), readHistory = source.agentTalkHistory.bind(source);
+  vi.spyOn(source, "read").mockImplementation(async (name, id) => { if (name === "agents") await lists.promise; return read(name, id); });
+  vi.spyOn(source, "agentTalkHistory").mockImplementation(async (agent) => { await history.promise; return readHistory(agent); });
+  window.history.replaceState(null, "", "/app/#/talk/ag-1");
+  const view = render(<App store={new Store(source)} />), field = view.getByRole("textbox", { name: W.talkField }) as HTMLTextAreaElement;
+  field.focus();
+  typeText(field, "일찍 쓴 글");
+  field.setSelectionRange(2, 2);
+  await act(async () => { history.open(); });
+  await waitFor(() => expect(view.getByTestId("agent-talk").textContent).toContain("어디까지 왔어요?"));
+  expect(document.activeElement).toBe(field);
+  await act(async () => { lists.open(); });
+  await waitFor(() => expect(view.getByTestId("agent-talk-name").textContent).not.toBe(""));
+  expect(document.activeElement).toBe(field);
+  expect([field.value, field.selectionStart, field.selectionEnd]).toEqual(["일찍 쓴 글", 2, 2]);
+  expect((view.getByRole("button", { name: W.send }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("the open chat of an agent that was removed says that it is gone", async () => {
+  const source = new (class extends SyntheticSource {
+    remove(id: string) { const { agents } = this.scene.agents; agents.splice(agents.findIndex((each) => each.id === id), 1); this.changed({ source: "agents", kind: "agents", id }); }
+  })();
+  const view = await openApp("#/talk/ag-1", { source });
+  expect(view.getByRole("textbox", { name: W.talkField })).toBeTruthy();
+  await act(async () => source.remove("ag-1"));
+  await waitFor(() => expect(view.getByTestId("talk-missing").textContent).toContain(W.talkMissing));
+  expect(view.queryByRole("textbox", { name: W.talkField })).toBeNull();
+});
+
 test("the chat lists pending work and the composer targets one of this agent's goals without losing text", async () => {
   const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ todoList: true }) });
   const chat = within(view.getByTestId("agent-talk"));

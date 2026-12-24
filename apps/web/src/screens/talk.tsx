@@ -1048,7 +1048,9 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   const opener = live && (box.turns.find((t) => liveOwner.get(t) === live) ?? live);
   const waiting = !posting && !streaming && !queued ? flight.waiting : undefined;
   const stopId = opener ? opener.id ?? (opener.request?.id && sentMessageId(agent, opener.request.id)) : waiting ?? (!owns ? flight.opening : undefined);
-  const missing = store.status("items") === "ok" && !model.agents.some((each) => each.id === agent);
+  // Only the agents' own list says that one is gone. The model waits for the other lists read with it, and a field taken
+  // away meanwhile loses the focus and the words being typed.
+  const listed = store.get("agents")?.agents, missing = listed !== undefined && !listed.some((each) => each.id === agent);
   const stillPacing = (turn: Sent) => sentLines(turn).some((l) => l.pace !== undefined && (l.text || l.ref) && !pacing.current?.paced.shown.has(l.pace.key));
   const showComplete = () => { if (pacing.current) pacing.current = { ...pacing.current, paced: flush(pacing.current.queue, pacing.current.paced, Date.now()) }; };
 
