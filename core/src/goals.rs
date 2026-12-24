@@ -52,6 +52,7 @@ mod evidence;
 mod fit;
 pub(crate) mod follow_up;
 mod forge_issue;
+pub mod forge_outside;
 mod goal;
 mod grounds;
 pub(crate) mod guidance;

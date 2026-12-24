@@ -13,7 +13,8 @@ use std::{env, iter};
 use deadpool_postgres::ClientWrapper;
 use lina_core::channels::{self, IntakeError};
 use lina_core::forge::Git;
-use lina_core::forge::sync::OutsideSync;
+use lina_core::forge::ci::Ci;
+use lina_core::forge::sync::{BadSync, OutsideSync, Scope};
 use lina_core::grade::{self, GradeError};
 use lina_core::judge;
 use lina_core::kits::evidence::{Evidence, Ran};
@@ -96,11 +97,13 @@ const USAGE: &str = "usage: lina-core --version
        lina-core consult status --id <uuid> | --thread <key>
        lina-core consult recheck <consultation-id>
        lina-core turn failure <turn-id>
+       lina-core forge recheck <run-id>
        lina-core reembed
        lina-core serve --listen <addr> --engine <lina-agent-runtime> [--cors-origin <origin>]
                        [--engine-limit <count>] [--store-pool <connections>]
                        [--app <web app folder>] [--forge <git url with {repo}>]
-                       [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
+                       [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>]
+                       [--forge-sync-refs <ref>[:<outside ref>],^<ref>] [--forge-ci <repo>=<workflow file>,...] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--large-files-threshold <bytes>] [--lease <seconds>]
                        [--local-proxy <user id>]
                        [--owner-devices <a,b>] [--owner-login <login>]
@@ -136,6 +139,13 @@ enum Error {
     NoAgent(String),
     #[error("no goal has the id {0}")]
     NoGoal(Uuid),
+    #[error("no outside check was asked for the run {0}")]
+    NoOutsideCheck(Uuid),
+    #[error(
+        "attempt {} of the outside check for the run {} is still to be sent, so no other is recorded ({}). A core that serves with --forge-ci for {} sends it by itself, about five minutes at most after nothing holds it back, but only while a check of its candidate still waits. Until its result is in, no earlier attempt passes a check that still waits. A merge candidate on a newer tip of {} does not wait for it",
+        .0.attempt, .0.run.0, .0.detail.as_deref().unwrap_or("no core has tried to send it yet"), .0.repo, .0.base
+    )]
+    UnsentOutsideCheck(Box<lina_core::forge::ci::Requested>),
     #[error("no failed turn has the id {0}")]
     NoFailedTurn(String),
     #[error("a node named {0} has already joined")]
@@ -200,6 +210,8 @@ enum Error {
     HalfOwner(#[from] lina_core::serve::HalfOwner),
     #[error(transparent)]
     HalfSync(#[from] lina_core::forge::sync::HalfSync),
+    #[error(transparent)]
+    BadSync(#[from] BadSync),
 }
 
 fn owner_config() -> Result<Config, Error> {
@@ -293,6 +305,40 @@ fn large_files(
         required("LINA_LARGE_FILES_KEY_ID")?,
         required("LINA_LARGE_FILES_SECRET")?,
     ))
+}
+
+fn outside_sync(
+    sync: Option<OutsideSync>,
+    refs: Option<&str>,
+    ci: Option<&str>,
+) -> Result<Option<OutsideSync>, Error> {
+    let Some(mut sync) = sync else {
+        return if refs.is_some() || ci.is_some() {
+            Err(BadSync::NoSync.into())
+        } else {
+            Ok(None)
+        };
+    };
+    if let Some(ci) = ci {
+        if refs.is_none() {
+            return Err(BadSync::NoRefs.into());
+        }
+        let workflows = ci
+            .split(',')
+            .map(|pair| {
+                let (repo, workflow) = pair.trim().split_once('=')?;
+                Some((repo.to_owned(), workflow.to_owned()))
+            })
+            .collect::<Option<_>>()
+            .ok_or_else(|| BadSync::Ci(ci.to_owned()))?;
+        let token = required("LINA_FORGE_CI_TOKEN")?;
+        let ci = Ci::new(workflows, &sync.checks(), token)?;
+        sync = sync.with_ci(ci);
+    }
+    if let Some(refs) = refs {
+        sync = sync.with_refs(Scope::parse(refs)?);
+    }
+    Ok(Some(sync))
 }
 
 fn magpie() -> Result<Magpie, Error> {
@@ -399,6 +445,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let mut local_proxy = None;
     let mut cache_lives = Vec::new();
     let (mut sync_url, mut sync_repos) = (None, Vec::new());
+    let (mut sync_refs, mut sync_ci) = (None, None);
     let secs = |v: &str| v.parse().map(Duration::from_secs).map_err(|_| Error::Usage);
     parse_pairs(flags, |flag, value| {
         match flag {
@@ -418,6 +465,8 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
                     .filter(|repo| !repo.is_empty())
                     .collect();
             }
+            "--forge-sync-refs" => sync_refs = Some(value),
+            "--forge-ci" => sync_ci = Some(value),
             "--goal-driver" => goal_driver = switch(value)?,
             "--hold" => hold = secs(value)?,
             "--large-files" => lf_addr = Some(Address::parse(value).ok_or(Error::Usage)?),
@@ -453,8 +502,11 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (engine, listen) = (engine.ok_or(Error::Usage)?, listen.ok_or(Error::Usage)?);
     const BACKGROUND_CONNECTIONS: usize = 12;
     const MESSAGE_ADMISSION: usize = 1;
-    let required_pool =
-        usize::from(engine_limit.get()) + BACKGROUND_CONNECTIONS + MESSAGE_ADMISSION;
+    // The outside copy runs in a loop of its own.
+    let required_pool = usize::from(engine_limit.get())
+        + BACKGROUND_CONNECTIONS
+        + usize::from(sync_url.is_some())
+        + MESSAGE_ADMISSION;
     let pool = store_pool.unwrap_or(required_pool);
     if pool > tokio::sync::Semaphore::MAX_PERMITS {
         return Err(Error::Usage);
@@ -487,6 +539,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         }
     }
     let forge_sync = OutsideSync::new(sync_url, sync_repos, forge.is_some())?;
+    let forge_sync = outside_sync(forge_sync, sync_refs, sync_ci)?;
     // A wrong path would otherwise show as a 404 on every request.
     if let Some(folder) = app
         && !Path::new(folder).join("index.html").is_file()
@@ -510,6 +563,10 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         (
             forge_sync.is_none(),
             "no --forge-sync: the Forge is copied to no outside host",
+        ),
+        (
+            forge_sync.is_some() && sync_refs.is_none(),
+            "no --forge-sync-refs: every branch of the --forge-sync-repos is copied outside, the workers' own branches too, and no tag",
         ),
         (
             spool.is_none(),
@@ -2088,6 +2145,22 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["consult", "cancel", id, flags @ ..] => consult_cancel(id, flags).await,
         ["consult", "status", flags @ ..] => consult_status(flags).await,
         ["consult", "recheck", id] => consult_recheck(id).await,
+        ["forge", "recheck", id] => {
+            let id = Uuid::parse_str(id).map_err(|_| Error::Usage)?;
+            let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+            let run = lina_core::goals::RunId(id);
+            let unsent = store
+                .shared(async |tx| {
+                    let asked = lina_core::forge::ci::rerun(tx, run).await?;
+                    let last = lina_core::forge::ci::newest(tx, run).await?;
+                    Ok(if asked { Ok(()) } else { Err(last) })
+                })
+                .await?;
+            unsent.map_err(|last| match last {
+                Some(last) => Error::UnsentOutsideCheck(Box::new(last)),
+                None => Error::NoOutsideCheck(id),
+            })
+        }
         ["turn", "failure", id] => turn_failure(&owner_client().await?, id).await,
         ["review", "validate", args @ ..] => review_validate(args).await,
         ["review", "score", args @ ..] => review_score(args).await,

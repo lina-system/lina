@@ -25,7 +25,8 @@ pub(super) fn test_report(log: &str) -> (bool, String) {
     }
 }
 
-const ELIGIBLE: &str = "r.head=j.head AND
+/// Whether the run `r` still stands behind the check `j`.
+pub(crate) const ELIGIBLE: &str = "r.head=j.head AND
     ((NOT j.candidate AND r.state='checking') OR
      (j.candidate AND r.state IN ('accepted','proven')
       AND EXISTS (SELECT FROM goals.pull_requests p WHERE r.pull_request='/forge/pulls/'||p.pull_request_id::text
