@@ -80,12 +80,13 @@ const UNRECORDED: &str = "SELECT NOT changes_named FROM talk.turns WHERE turn_id
 const NOTED: &str =
     "SELECT EXISTS (SELECT FROM talk.messages WHERE turn_id = $1 AND native ? 'attempts')";
 /// Tools that change nothing, and plan, whose changes name their turn.
-const NOT_CALLS: [&str; 8] = [
+const NOT_CALLS: [&str; 9] = [
     "plan",
     "cache_breaks",
     "work_list",
     "expand",
     "open",
+    "recorded_failure",
     "search",
     "skill_view",
     "skills_list",

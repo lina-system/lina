@@ -74,6 +74,7 @@ pub(crate) use pull_request::{
 };
 mod read;
 pub mod recheck;
+pub(crate) mod recorded;
 pub mod recovery;
 pub(crate) mod requests;
 pub mod requeue;

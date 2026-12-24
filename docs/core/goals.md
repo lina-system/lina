@@ -566,6 +566,8 @@ A cheap model pass that sorts checks before waking a goal, and a periodic questi
 
 A stop never asks for a replacement. To recover a silent node, use `retry_silent=true` on the same route. Recovery requires the lease and hold period to have expired. If recovery wins a race with a stop, the core can stop the replacement only when the recovery decision links both run IDs to the same task. It never follows a later attempt by its number alone.
 
+The agent that keeps the goal can look up why a run or an outward act ended with [`recorded_failure`](talk.md#what-was-recorded-about-a-failure).
+
 ## Outgoing notifications and pacing
 
 Every person-facing notification from goals, to-dos, talk notices, and core checks is recorded in `public.outgoing` (`core/src/outgoing.rs`) in the same transaction as the item it reports, deduplicated by `once_key` so restarts between commit and delivery send once. Permission decisions made without asking the person create no `public.outgoing` row.
