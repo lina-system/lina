@@ -702,6 +702,28 @@ final class CaptureTextTests: XCTestCase {
         }
     }
 
+    func testInputJustAfterThePauseDoesNotHideACutJustBeforeIt() throws {
+        // Seconds after the last key: the cut, the next input, the check, and when the app shows the cut.
+        let timings = [(1.95, 2.02, 2.1, 2.15), (1.8, 2.05, 2.1, 2.15), (1.7, 2.01, 2.05, 2.1), (1.8, 2.05, 2.2, 2.25), (1.9, 2.1, 2.3, 2.35)]
+        for (cut, next, check, shown) in timings {
+            for clicks in [true, false] {
+                let field = FakeField(1), name = "cut: \(cut) s, next: \(next) s, click: \(clicks)"
+                let rig = try CaptureRig(home: makeTempDir(), field: field)
+                rig.type("hunter2", in: field)
+                rig.elapse(cut)
+                rig.tap.post(.keyDown, flags: .maskCommand); rig.settle()
+                rig.elapse(next - cut)
+                if clicks { rig.tap.post(.leftMouseDown) } else { rig.tap.post(.keyDown, flags: .maskCommand) }
+                rig.settle()
+                rig.advance(check - next)
+                rig.elapse(shown - check)
+                rig.set(field, "")
+                rig.advance(0.5)
+                XCTAssertEqual(rig.texts, [], name)
+            }
+        }
+    }
+
     func testAClickAfterThePauseKeepsTheDraftUnderItsOwnConversation() throws {
         for wait in [2.05, 2.2, 2.3] {
             let field = FakeField(1), name = "\(wait) s"

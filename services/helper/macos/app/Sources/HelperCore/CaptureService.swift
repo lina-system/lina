@@ -110,6 +110,8 @@ public final class CaptureService: @unchecked Sendable {
         /// The first and the last key that changed the field.
         var burst: (startedAt: Date, endedAt: Date)?
         var lastKeyAt = Date.distantPast
+        /// The last shortcut or click that came before the pause was over.
+        var lastOtherInPause = Date.distantPast
         var isOpen: Bool { burst != nil || !keys.isEmpty }
         /// Whether the text may have changed or been erased since the last look. Return alone sends it.
         var isUnsettled: Bool {
@@ -542,8 +544,7 @@ public final class CaptureService: @unchecked Sendable {
             if current.composition != .none || !readAgain { return }
             // A cut late in the pause may not show yet. The next tick looks again. Input after the pause
             // does not count: the text had stood long enough by then.
-            if let since = current.doubt.since, since.timeIntervalSince(current.lastKeyAt) < Self.burstPause,
-               environment.now().timeIntervalSince(since) < Self.tickInterval { return }
+            if environment.now().timeIntervalSince(current.lastOtherInPause) < Self.tickInterval { return }
             // The text has stood for a whole pause since the last key. A shortcut or click after the pause
             // may still open another document, so its own doubt stays for what is typed next.
             if current.keys.isEmpty {
@@ -593,6 +594,7 @@ public final class CaptureService: @unchecked Sendable {
             let isBehind = live?.mayBeErasing == true
             if isRead { live?.keys = [] }
             live?.doubt = .other(at, isBehind: isBehind)
+            if let key = live?.lastKeyAt, at.timeIntervalSince(key) < Self.burstPause { live?.lastOtherInPause = at }
         case .click(let point, let window):
             // Around a lease that came and went, it may be LINA's own click.
             guard state(of: .clicks) == .on, environment.leases() == leases, let app = desk.app(at: point, window: window),
