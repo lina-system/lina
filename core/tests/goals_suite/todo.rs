@@ -687,7 +687,7 @@ async fn a_wake_by_the_clock_and_a_forget_of_the_message_it_takes_both_go_throug
         let (waking, forgetting) = (store(&db, 1).await, store(&db, 1).await);
         let gate = owner(&db).await;
         let goal = open_goal(&waking, "alpha", "Buy tea", None).await;
-        let now = chrono::Utc::now();
+        let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
         if dated {
             let check = cg::NewDatedCheck {
                 goal,
