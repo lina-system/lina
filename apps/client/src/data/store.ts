@@ -93,6 +93,7 @@ export class Store {
   private key = (name: RouteName, id?: string) => (id === undefined ? name : `${name}:${id}`);
   private lists = (): Want => [["items"], ["items", finalItems(this.finalLimit)], ["agents"]];
   get<N extends RouteName>(name: N, id?: string): Routes[N] | undefined { return this.entries.get(this.key(name, id))?.data as Routes[N] | undefined; }
+  receivedAt(name: RouteName, id?: string): number | undefined { return this.entries.get(this.key(name, id))?.receivedAt; }
   status(name: RouteName, id?: string): Status { return this.entries.get(this.key(name, id))?.status ?? "pending"; }
   subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   notify(): void { for (const listener of this.listeners) listener(); }

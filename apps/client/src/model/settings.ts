@@ -150,20 +150,25 @@ export function serviceOf(provider: string): string {
 
 type QuotaService = NonNullable<Routes["quota"]["quota"]>[number];
 export interface QuotaAmount { readonly left: number; readonly resetAt: number | null; readonly lowest: boolean; }
+/** What an account had left when it was last read, while its state now is not known. Never the current amount. */
+export interface LastAmount { readonly last: number; readonly readAt: number | null; readonly lowest: boolean; }
 /** `none` is a service of which every account is paused or signed out, `stopped` one that only its models tell is used up. */
-export type QuotaState = QuotaAmount | "stopped" | "unknown" | "paused" | "reauth" | "none";
+export type QuotaState = QuotaAmount | LastAmount | "stopped" | "unknown" | "paused" | "reauth" | "none";
 export interface ServiceQuota { readonly service: string; readonly name: string; readonly state: QuotaState; readonly accounts: readonly { readonly number: number; readonly state: QuotaState }[]; }
 
 // Of equal amounts the earliest known reset counts.
 const sooner = (a: { readonly resetAt: number | null }, b: { readonly resetAt: number | null }) => Number((a.resetAt ?? Infinity) > (b.resetAt ?? Infinity)) - Number((a.resetAt ?? Infinity) < (b.resetAt ?? Infinity));
-const isAmount = (state: QuotaState): state is QuotaAmount => typeof state === "object";
+export const isAmount = (state: QuotaState): state is QuotaAmount => typeof state === "object" && "left" in state;
+const isLast = (state: QuotaState): state is LastAmount => typeof state === "object" && "last" in state;
 
-function accountState({ state, paused, unavailable, windows }: QuotaService["accounts"][number]): QuotaState {
+function accountState({ state, paused, unavailable, windows }: QuotaService["accounts"][number], now: number): QuotaState {
   if (state === "reauth") return "reauth";
   if (paused || state === "paused") return "paused";
-  const figures = windows.filter(({ left }) => Number.isFinite(left)).sort((a, b) => a.left - b.left || sooner(a, b)), [lowest] = figures;
+  // A limit that has started again since its reading has no figure: the core sends an assumed one or the one from before.
+  const figures = windows.filter(({ left, notReadSince, resetAt }) => Number.isFinite(left) && !notReadSince && (resetAt === null || resetAt > now)).sort((a, b) => a.left - b.left || sooner(a, b)), [lowest] = figures;
   // A limit without a figure may be the lowest one, unless another is used up already.
-  if (unavailable || state !== "ok" || !lowest || (lowest.left > 0 && figures.length < windows.length)) return "unknown";
+  if (unavailable || (state !== "ok" && state !== "unknown") || !lowest || (lowest.left > 0 && figures.length < windows.length)) return "unknown";
+  if (state === "unknown") return { last: lowest.left, readAt: lowest.readAt, lowest: windows.length > 1 };
   // Until the last of its used-up limits resets, another one still stops the account.
   const until = lowest.left > 0 ? lowest : figures.filter(({ left }) => left <= 0).at(-1)!;
   return { left: lowest.left, resetAt: until.resetAt, lowest: windows.length > 1 };
@@ -173,19 +178,20 @@ function serviceState(states: readonly QuotaState[]): QuotaState {
   const usable = states.filter((state) => state !== "paused" && state !== "reauth");
   if (states.length && !usable.length) return "none";
   const [most] = usable.filter(isAmount).sort((a, b) => b.left - a.left || sooner(a, b));
-  return most && (most.left > 0 || !usable.includes("unknown")) ? most : "unknown";
+  if (most && (most.left > 0 || usable.every(isAmount))) return most;
+  return states.length === 1 && isLast(states[0]) ? states[0] : "unknown";
 }
 
-/** One line per service, from its account with the most left, and one per account that gives nothing, unless the service's line says it already. Without a good `read` of `view` it says no amount, and `models` are those of a good read only. */
-export function serviceQuotas(view: Routes["quota"] | undefined, read: boolean, models: readonly SettingsModel[]): ServiceQuota[] {
+/** One line per service, from its account with the most left, and one per account that gives nothing now, unless the service's line says it already. `now` is the core's clock. Without a good `read` of `view` it says no amount, and `models` are those of a good read only. */
+export function serviceQuotas(view: Routes["quota"] | undefined, read: boolean, models: readonly SettingsModel[], now: number): ServiceQuota[] {
   const listed = (service: string) => models.filter(({ provider }) => serviceOf(provider) === service);
   const missing = (view?.missing ?? []).filter((service) => listed(service).length).map((service) => ({ service, accounts: [] }));
   return [...(view?.quota ?? []), ...missing].map(({ service, accounts }) => {
-    const all = read ? accounts.map((account) => ({ number: account.number, state: accountState(account) })) : [], own = listed(service);
+    const all = read ? accounts.map((account) => ({ number: account.number, state: accountState(account, now) })) : [], own = listed(service);
     const reported = serviceState(all.map((account) => account.state)), usedUp = isAmount(reported) && reported.left <= 0;
     // The core counts a five-hour limit for a model and leaves it out of the accounts (lina#654), so a stop only the models tell has no figure to show.
     const state = !usedUp && own.length > 0 && own.every(({ state }) => state === "out_of_quota") ? "stopped" : reported;
-    return { service, name: serviceName(service), state, accounts: all.filter(({ state: each }) => each === "paused" || each === "reauth" || (all.length > 1 && (isAmount(each) ? each.left <= 0 : state !== "unknown"))) };
+    return { service, name: serviceName(service), state, accounts: all.filter(({ state: each }) => each === "paused" || each === "reauth" || (all.length > 1 && (isAmount(each) ? each.left <= 0 : isLast(each) || state !== "unknown"))) };
   });
 }
 

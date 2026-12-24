@@ -28,7 +28,7 @@ export const LAST_MESSAGE_BEFORE_TODAY: readonly (number | undefined)[] = [0, un
 const FINISHED_HOLED = 20, FINISHED_WORK = ["문서", "백업", "배포", "점검", "정리", "보고", "목록", "설정"], FINISHED_STEP = ["다듬기", "확인하기", "옮기기", "묶기", "살피기", "고치기", "나누기", "올리기"];
 export type SettingsVariant = "readonly" | "empty" | "models-down" | "accounts";
 /** One subscription account as the gateway counts it. A short limit is a five-hour one, which the core counts for a model but never sends as a limit. */
-export interface SceneAccount { readonly provider: string; readonly id: string; readonly plan: string; readonly limits: { readonly key: string; percent: number; readonly resetAt: number | null; readonly short?: true }[]; readonly state?: "paused" | "reauth"; }
+export interface SceneAccount { readonly provider: string; readonly id: string; readonly plan: string; readonly limits: { readonly key: string; percent: number; readonly resetAt: number | null; readonly short?: true; readonly readAt?: number | null; readonly notReadSince?: number | null }[]; readonly state?: "paused" | "reauth" | "unknown"; }
 export interface SettingsScene { readonly writable: boolean; readonly revisions: Settings[]; readonly history: SettingsAuditLine[]; readonly models: SettingsModel[]; readonly accounts: SceneAccount[]; readonly modelsDown: boolean; readonly linaAgent?: string; readonly personName?: string; readonly personPicture?: boolean; }
 export interface Scene { readonly now: number; readonly rows: Item[]; readonly agents: Routes["agents"]; readonly devices: Routes["devices"]; readonly settings: SettingsScene; readonly reports: Record<string, SceneReport>; readonly notices: Notice[]; }
 

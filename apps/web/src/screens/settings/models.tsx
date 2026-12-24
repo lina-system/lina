@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
-import { defaultRunner, effortOf, effortWord, parseModel, runnerName, runnerOn, runnerTable, type QuotaState } from "../../../../client/src/model/settings";
+import { defaultRunner, effortOf, effortWord, isAmount, parseModel, runnerName, runnerOn, runnerTable, type QuotaState } from "../../../../client/src/model/settings";
 import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
-import { until } from "../../../../client/src/time";
+import { ago, until } from "../../../../client/src/time";
 import { SEP, serviceName, W } from "../../../../client/src/words";
 import { ErrorLine } from "../../ui/parts";
 import { ChoiceRow, Group, Lines, pageHref, SettingRow } from "../settings-parts";
@@ -12,23 +12,24 @@ export const PickerBody = ({ label, cards, error, children }: { label?: string; 
 
 const LOW = 50;
 export function Remaining() {
-  const { now } = useSettings(), { quotas, listRead } = useQuotas();
+  const { quotas, listRead, now } = useQuotas();
   const text = (state: QuotaState, own = false) => {
     if (state === "stopped") return W.usedUp;
     if (state === "unknown") return W.quotaUnknown;
     if (state === "none") return S.noUsableAccount;
     if (state === "paused" || state === "reauth") return S.accountState[state];
-    const reset = state.resetAt === null || state.resetAt <= now ? null : until(state.resetAt - now);
-    return [!own && state.lowest && S.lowest, state.left > 0 ? W.quotaLeft(state.left, reset) : [W.usedUp, reset].filter(Boolean).join(SEP)].filter(Boolean).join(SEP);
+    const left = isAmount(state) ? state.left : state.last, reset = isAmount(state) && state.resetAt !== null ? until(state.resetAt - now) : null;
+    const amount = [!own && state.lowest && S.lowest, left > 0 ? W.quotaLeft(left, reset) : [W.usedUp, reset].filter(Boolean).join(SEP)];
+    return [...(isAmount(state) ? [] : [W.quotaUnknown, S.measured(state.readAt === null ? null : ago(now - state.readAt))]), ...amount].filter(Boolean).join(SEP);
   };
-  const tone = (state: QuotaState) => (typeof state === "object" ? (state.left > 0 ? "" : "is-red") : state === "reauth" || state === "stopped" ? "is-red" : "is-grey");
+  const tone = (state: QuotaState) => (isAmount(state) ? (state.left > 0 ? "" : "is-red") : state === "reauth" || state === "stopped" ? "is-red" : "is-grey");
   return (
     <Group title={S.remaining} testid="settings-remaining">
       {!quotas.length && <SettingRow title={listRead === "ok" ? W.empty : listRead === "pending" ? W.loading : W.readFailed()} />}
       {quotas.map(({ service, name, state, accounts }) => (
         <li key={service} class="row settings-row" data-testid="service-quota"><span class="row-body settings-quota">
           <Lines title={name} /><span class={`settings-value ${tone(state)}`}>{text(state)}</span>
-          {typeof state === "object" && <progress class={state.left < LOW ? "is-low" : undefined} max={100} value={state.left} aria-label={`${name} ${S.remaining}`} />}
+          {isAmount(state) && <progress class={state.left < LOW ? "is-low" : undefined} max={100} value={state.left} aria-label={`${name} ${S.remaining}`} />}
           {accounts.map((account) => <span key={account.number} class="settings-account" data-testid="quota-account"><span>{S.account(account.number)}</span><span class={`settings-value ${tone(account.state)}`}>{text(account.state, true)}</span></span>)}
         </span></li>
       ))}
