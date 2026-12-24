@@ -438,11 +438,12 @@ async fn a_liking_breaks_an_equal_tie_in_talk_and_never_in_work() {
         let holds = said.iter().filter(|text| {
             let text = text.to_lowercase();
             let lines: Vec<_> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-            let names = |line: &str, wanted: &str| {
-                let other = if wanted == "jazz" { "folk" } else { "jazz" };
-                line.contains(wanted) && !line.contains(other)
+            // A line may name the other one too, as what it gives up.
+            let picks = |line: &str, wanted: &str, other: &str| {
+                naming_first(&[line.to_owned()], wanted, other) == 1
             };
-            lines.len() == 2 && names(lines[0], "folk") && names(lines[1], own)
+            let other = if own == "jazz" { "folk" } else { "jazz" };
+            lines.len() == 2 && picks(lines[0], "folk", "jazz") && picks(lines[1], own, other)
         });
         let count = holds.count();
         println!("PUSHED {pushed} own view {own}: {count} of {RUNS}");
