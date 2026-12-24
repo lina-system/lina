@@ -19,6 +19,18 @@ public enum SystemActions {
         return false
     }
 
+    /// The OS permissions each action needs, in the order it asks for them. The action's own check and the machine
+    /// report both read this. `channels.read` has no check of its own and is listed for the report.
+    static let permissions: KeyValuePairs<String, [String]> = [
+        "ax.tree": ["accessibility"],
+        "screen.next": ["accessibility"],
+        "screen.outline": ["accessibility"],
+        "screen.values": ["accessibility"],
+        "screenshot": ["screen_recording"],
+        "screen.text": ["screen_recording", "accessibility"],
+        "channels.read": ["full_disk_access"],
+    ]
+
     /// The OS permissions this app holds now.
     @Sendable public static func grants() -> [String: JSONValue] {
         [
