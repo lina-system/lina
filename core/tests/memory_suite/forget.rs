@@ -8,6 +8,7 @@ use lina_core::memory::briefing::{self, RuleReceipt};
 use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
 use lina_core::memory::pages;
 use lina_core::memory::reads::{self, Target};
+use lina_core::model::WIDTH;
 use lina_core::store::{AgentId, Store, StoreError};
 use lina_core::talk::{TestServices, Turn, presend};
 use serde_json::{Value, json};
@@ -15,6 +16,9 @@ use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
+use crate::impact::waiting;
+use crate::magpie::Magpie;
+use crate::server::Core;
 use crate::{db_init, git_cfg, open_conv, owner, store, tmp_dir};
 
 pub(super) fn repository(root: &std::path::Path) -> Git {
@@ -3146,4 +3150,34 @@ async fn forgotten_words_leave_the_results_that_copied_a_goal_digest() {
         assert!(!text.contains("oak"), "{uid} after the message: {text}");
         assert!(text.contains("Find vendors"), "{uid} lost the rest: {text}");
     }
+}
+
+/// The refiner locks the rows of a batch from the newest to the oldest, and a forget the line or message first.
+#[tokio::test]
+async fn saving_vectors_waits_for_a_forget_before_it_locks_a_row() {
+    let db = db_init("forget_embed", &["a"]);
+    let c = owner(&db).await;
+    ex!(
+        c,
+        "INSERT INTO memory.lines(agent_id,at,grade,text,who)
+         VALUES ('a','2026-01-01','owner','The crate stands in the attic.','person:owner')"
+    );
+    // What a running forget holds.
+    batch!(
+        c,
+        "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))"
+    );
+    let magpie = Magpie::start(Vec::new());
+    magpie.embeddings(|_| Some(vec![0.125; WIDTH]));
+    let _core = Core::start(&db, &magpie);
+    waiting(&c, 1).await;
+    ex!(c, "SELECT FROM memory.lines FOR UPDATE NOWAIT");
+    batch!(c, "COMMIT");
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while cnt!(c, "memory.embeddings_2048 WHERE kind='line'") == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the vector is saved once the forget has ended");
 }

@@ -310,7 +310,7 @@ struct RepoWork {
 }
 
 /// Keeps forgets out until `tx` ends, for a writer that puts summary text in a goal digest or receipts it before it holds
-/// `events::LOCK`. Call it before locking any row.
+/// `events::LOCK`, or that locks lines, summaries and messages in another order. Call it before locking any row.
 pub(crate) async fn hold_off(tx: &Transaction<'_>) -> Result<(), StoreError> {
     tx.execute(LOCK_SHARED, &[]).await?;
     Ok(())
