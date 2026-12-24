@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Bounded summary-tree expansion following `memory.summary_inputs` without model calls.
 //! Every returned block carries its path (`sum:a > sum:b > msg:c`), and any incomplete outcome
 //! uses the single generic marker `"partly omitted"` with no reason so callers cannot infer

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! The summary refiner: tree of summaries over older conversation turns, at 3 chars per token.
 
 use std::collections::{HashMap, HashSet};

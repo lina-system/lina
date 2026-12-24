@@ -1,0 +1,90 @@
+# What the LINA Module License (LICENSES/LINA-Module-1.0.txt) covers.
+#
+# folder PATH            every file in this folder is covered, a new one too, unless it is excluded below
+# planned PATH           the same, for a folder that does not exist yet
+# covered PATH           a covered file, inside or outside those folders; all but prompts and data start with "SPDX-License-Identifier: LicenseRef-LINA-Module-1.0"
+# excluded PATH: REASON  a file in one of the folders that stays under LICENSE
+#
+# scripts/ci/check_ported_notices.py fails when a file in a folder is neither covered nor excluded.
+
+# Moirai (cognition engine)
+folder cognition-engine/
+folder core/src/memory/
+# Cradle (world engine)
+folder core/src/world/
+planned world-engine/
+
+covered cognition-engine/src/lib.rs
+covered cognition-engine/src/ontology.rs
+covered cognition-engine/src/ontology/tests.rs
+covered cognition-engine/src/recall.rs
+covered cognition-engine/src/trust.rs
+covered core/src/application/inner_deriver.rs
+covered core/src/memory/ask.rs
+covered core/src/memory/expand.rs
+covered core/src/memory/inner.rs
+covered core/src/memory/inner_deriver.rs
+covered core/src/memory/interpretations.rs
+covered core/src/memory/learn.rs
+covered core/src/memory/learn/findings.rs
+covered core/src/memory/notebook.rs
+covered core/src/memory/recall.rs
+covered core/src/memory/reembed.rs
+covered core/src/memory/refine.rs
+covered core/src/memory/refine/consolidate.rs
+covered core/src/memory/refine/embed.rs
+covered core/src/memory/refine/extract.rs
+covered core/src/memory/refine/peer.rs
+covered core/src/memory/refine/person.rs
+covered core/src/memory/refine/promote.rs
+covered core/src/memory/refine/reads.rs
+covered core/src/memory/refine/summary.rs
+covered core/src/memory/summaries.rs
+covered core/src/memory/trust.rs
+covered core/src/talk/bond_guard.rs
+covered core/src/world/bonds.rs
+covered core/src/world/context.rs
+covered core/src/world/events.rs
+covered core/src/world/friendships.rs
+covered core/src/world/models.rs
+covered core/src/world/runner.rs
+covered core/src/world/tastes.rs
+
+excluded cognition-engine/Cargo.toml: package manifest
+excluded cognition-engine/README.md: documentation
+excluded core/src/memory/admission.rs: text checks on what may enter memory
+excluded core/src/memory/briefing.rs: assembles the stored system prompt
+excluded core/src/memory/channel_notice.rs: notices about failing or silent channels
+excluded core/src/memory/corrections.rs: the person's corrections, stored as records
+excluded core/src/memory/forget.rs: forgetting and its access checks
+excluded core/src/memory/keep.rs: intake of outside messages and records
+excluded core/src/memory/keep/channels.rs: intake of outside messages and records
+excluded core/src/memory/keep/passes.rs: intake of outside messages and records
+excluded core/src/memory/mail_period.rs: intake of outside messages and records
+excluded core/src/memory/milestones.rs: project milestones and their evidence
+excluded core/src/memory/own_words.rs: checks that a rule quotes the person's own words
+excluded core/src/memory/pages.rs: files and versions of Brain pages
+excluded core/src/memory/pages/history.rs: files and versions of Brain pages
+excluded core/src/memory/pages/page.rs: files and versions of Brain pages
+excluded core/src/memory/people.rs: links between channel accounts of one person
+excluded core/src/memory/readers.rs: intake of outside messages and records
+excluded core/src/memory/readers/calendar.rs: intake of outside messages and records
+excluded core/src/memory/readers/calendar/event.rs: intake of outside messages and records
+excluded core/src/memory/readers/calendar/exceptions.rs: intake of outside messages and records
+excluded core/src/memory/readers/coverage.rs: intake of outside messages and records
+excluded core/src/memory/readers/discord.rs: intake of outside messages and records
+excluded core/src/memory/readers/mail.rs: intake of outside messages and records
+excluded core/src/memory/readers/mail/period.rs: intake of outside messages and records
+excluded core/src/memory/readers/mail/period/tests.rs: intake of outside messages and records
+excluded core/src/memory/readers/slack.rs: intake of outside messages and records
+excluded core/src/memory/reads.rs: receipts of what a turn read
+excluded core/src/memory/routine_outputs.rs: expected and missing outputs of routines
+excluded core/src/memory/source_times.rs: times of the sources a turn used
+excluded core/src/memory/sources.rs: originals an agent read
+excluded core/src/memory/sources/dates.rs: originals an agent read
+excluded core/src/memory/style.rs: talking style: the person's own sentences and signals from reply length
+excluded core/src/memory/terms.rs: term corrections of one person
+excluded core/src/world/agent.rs: agent identity, needed with World off
+excluded core/src/world/folders.rs: one-time move of agent state folders
+excluded core/src/world/others.rs: agent identity, needed with World off
+excluded core/src/world/responsibilities.rs: who handles new work, the same with World on or off
