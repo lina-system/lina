@@ -12,8 +12,8 @@
 -- Rollback: recreate goals.goal_stand as in 0368_goals_review_window.sql, then run
 --   DROP FUNCTION goals.step_waited_for(uuid), goals.step_ready(uuid), goals.run_blocks(uuid), goals.step_blocks(uuid, boolean),
 --       goals.step_skipped(uuid, boolean), goals.step_unmet(uuid, boolean), goals.step_reads(uuid, integer, boolean),
---       goals.bind_step_inputs(uuid, uuid), goals.step_first_kind(uuid), goals.step_started(uuid),
---       goals.plan_graph(uuid), goals.step_current(uuid, int), goals.step_lineage(uuid);
+--       goals.step_source(uuid, integer, boolean), goals.bind_step_inputs(uuid, uuid), goals.step_first_kind(uuid),
+--       goals.step_started(uuid), goals.plan_graph(uuid), goals.step_current(uuid, int), goals.step_lineage(uuid);
 --   DROP TABLE goals.run_inputs, goals.step_inputs, goals.plan_versions;
 --   ALTER TABLE goals.runs DROP COLUMN outputs, DROP COLUMN definition_why, DROP COLUMN definition,
 --       DROP COLUMN plan_version;
@@ -150,16 +150,26 @@ CREATE FUNCTION goals.bind_step_inputs(goal uuid, step uuid DEFAULT NULL) RETURN
         WHERE step IS NOT NULL AND bound.source_task <> EXCLUDED.source_task
 $$;
 
--- The outputs the step reads of the step it comes after as `after_n`: those of the run it is bound to, so its condition
--- and its files come from one version, and with `retry` those of the current one. NULL while that step is not done.
+-- The task whose result the step reads of the step it comes after as `after_n`: the one it is bound to, so its condition
+-- and its files come from one version. The current one with `retry`, and once a correction voided the bound one and
+-- another replaced it. NULL while that step is not done.
+CREATE FUNCTION goals.step_source(step uuid, after_n integer, retry boolean) RETURNS uuid LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    RETURN (
+        SELECT coalesce(bound.task_id, d.task_id) FROM goals.tasks t
+        JOIN goals.tasks d ON d.task_id = goals.step_current(t.goal_id, step_source.after_n) AND d.state = 'done'
+        LEFT JOIN goals.step_inputs b ON b.task_id = t.task_id AND b.after_n = step_source.after_n AND NOT retry
+        LEFT JOIN goals.tasks bound ON bound.task_id = b.source_task AND NOT bound.recheck
+        WHERE t.task_id = step);
+END $$;
+
+-- The outputs of the result goals.step_source names.
 CREATE FUNCTION goals.step_reads(step uuid, after_n integer, retry boolean) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
 BEGIN
     RETURN (
-        SELECT f.outputs FROM goals.tasks t
-        JOIN goals.tasks d ON d.task_id = goals.step_current(t.goal_id, step_reads.after_n) AND d.state = 'done'
-        LEFT JOIN goals.step_inputs b ON b.task_id = t.task_id AND b.after_n = step_reads.after_n AND NOT retry
-        JOIN goals.runs f ON f.task_id = coalesce(b.source_task, d.task_id) AND f.state IN ('proven', 'accepted')
-        WHERE t.task_id = step ORDER BY f.attempt DESC LIMIT 1);
+        SELECT f.outputs FROM goals.runs f
+        WHERE f.task_id = goals.step_source(step, after_n, retry) AND f.state IN ('proven', 'accepted')
+        ORDER BY f.attempt DESC LIMIT 1);
 END $$;
 
 -- Why the condition of a step is false, NULL while it holds or the step it reads has not recorded the field.
@@ -170,9 +180,9 @@ BEGIN
         FROM goals.tasks t
         CROSS JOIN LATERAL (SELECT (t.needs #>> '{run_when,task}')::integer AS n, t.needs #>> '{run_when,field}' AS field,
                                    t.needs #> '{run_when,equals}' AS equals) w
-        JOIN goals.tasks d ON d.task_id = goals.step_current(t.goal_id, w.n)
+        JOIN goals.tasks d ON d.task_id = goals.step_source(step, w.n, retry)
         CROSS JOIN LATERAL (SELECT goals.step_reads(step, w.n, retry) AS outputs) r
-        WHERE t.task_id = step AND r.outputs ? w.field AND r.outputs -> w.field <> w.equals);
+        WHERE t.task_id = step AND t.needs ? 'run_when' AND r.outputs ? w.field AND r.outputs -> w.field <> w.equals);
 END $$;
 
 -- Why a planned step is skipped, NULL when it is not: its own condition is false, or that of a step it depends on.
@@ -210,7 +220,9 @@ BEGIN
                    SELECT CASE WHEN r.state IN ('unverified', 'rejected') THEN r.cause END FROM goals.runs r
                    WHERE r.task_id = d.task_id ORDER BY r.attempt DESC LIMIT 1) END AS unpassed,
                CASE WHEN t.needs #>> '{run_when,task}' = a.n::text THEN t.needs -> 'run_when' END AS run_when,
-               goals.step_reads(step, a.n, retry) AS outputs
+               CASE WHEN t.needs #>> '{run_when,task}' = a.n::text THEN goals.step_reads(step, a.n, retry) END AS outputs,
+               CASE WHEN t.needs #>> '{run_when,task}' = a.n::text THEN (
+                   SELECT o.title FROM goals.tasks o WHERE o.task_id = goals.step_source(step, a.n, retry)) END AS read_title
         FROM t CROSS JOIN LATERAL (SELECT DISTINCT unnest(t.after) AS n) a
         LEFT JOIN goals.tasks d ON d.task_id = goals.step_current(t.goal_id, a.n)
         LEFT JOIN goals.step_inputs b ON b.task_id = t.task_id AND b.after_n = a.n
@@ -259,7 +271,7 @@ BEGIN
             (6, s.again IS NOT NULL, 'act_again',
                 format('the person asked "%s" to do this again, and it has not been done since: %s', s.title, s.again)),
             (7, s.run_when IS NOT NULL AND NOT coalesce(s.outputs ? (s.run_when ->> 'field'), false), 'output_missing',
-                format('its condition cannot be read: "%s" recorded no %s', s.title, s.run_when ->> 'field')),
+                format('its condition cannot be read: "%s" recorded no %s', s.read_title, s.run_when ->> 'field')),
             (8, NOT retry AND s.source_task <> s.task_id
                     AND (SELECT o.recheck FROM goals.tasks o WHERE o.task_id = s.source_task), 'input_outdated',
                 format('its recorded input from step %s no longer counts, since the target or method was corrected; a retry takes the one from step %s',

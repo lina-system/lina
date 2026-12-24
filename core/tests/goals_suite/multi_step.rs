@@ -631,7 +631,7 @@ async fn a_retry_someone_asked_for_is_given_out_whatever_its_inputs_become_while
     let against = async |retry: bool| -> Vec<String> {
         q1! { &g.s, "SELECT array_agg(kind) FROM goals.step_blocks($1, $2)", steps[1].0, retry }
     };
-    eq! { against(false).await, ["input_outdated"] };
+    eq! { against(false).await, ["skipped", "input_outdated"] };
     eq! { against(true).await, ["skipped"] };
     eq! { g.waits("held").await, [] };
     g.claim(retried).await;
@@ -822,4 +822,22 @@ async fn a_removed_step_still_names_the_act_nobody_confirmed_and_the_steps_after
     ex! { &g.s, "UPDATE goals.acts SET state = 'done' WHERE task_id = $1", steps[0].0 };
     eq! { g.waits("held").await, [one("Send mail", removed), one("Report", after)].concat() };
     eq! { reading().await, Reading::Running, "the session plans what comes instead" };
+}
+
+#[tokio::test]
+async fn a_skip_names_the_step_whose_result_it_was_read_from() {
+    let g = Steps::new("steps_skip_source").await;
+    let steps = plan(
+        &g.s,
+        g.goal,
+        &[approval("Review"), when_approved("Publish", 1)],
+    )
+    .await;
+    g.finish(steps[0], 1, Some(json!({"approved": false})))
+        .await;
+    // No correction: the recorded result still counts, whatever the newer one says.
+    let newer = g.add(replacing("Review again", 1, &[], None)).await;
+    g.finish(newer, 2, Some(json!({"approved": true}))).await;
+    let unmet = "its condition does not hold: approved of \"Review\" must be true and is false";
+    eq! { g.waits("skipped").await, one("Publish", unmet) };
 }

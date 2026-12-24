@@ -123,6 +123,24 @@ impl Steps {
         .await;
         given
     }
+    /// Uploads the notes and `outputs` of a run and ends it as done. Returns once the core has judged it.
+    async fn record(&self, given: &Given, outputs: &'static [u8]) {
+        let runner = self.runner();
+        runner.upload(given, "notes.md", b"counted").await;
+        runner.upload(given, "outputs.json", outputs).await;
+        runner.exit(given, REVIEWED).await;
+        until("the run is not judged", async || {
+            let sql = "SELECT state <> 'checking' OR verification_outcome IS NOT NULL FROM goals.runs WHERE run_id = $1";
+            q1(&self.s, sql, &[&given.run.0]).await
+        })
+        .await;
+    }
+    /// The person corrects the target, so the result of `task` no longer counts, and `again` replaces it.
+    async fn correct(&self, task: TaskId, again: NewTask) -> TaskId {
+        let sql = "UPDATE goals.tasks SET recheck = true WHERE task_id = $1";
+        exec(&self.s, sql, &[&task.0]).await;
+        self.add(&[again]).await[0]
+    }
     /// The waits of a kind on the goal's card, as `(task, why)`.
     async fn waits(&self, kind: &str) -> Vec<(String, String)> {
         let card = item(self.core(), self.goal.0).await;
@@ -897,4 +915,101 @@ async fn queued_runs_the_plan_holds_back_take_no_place_from_an_independent_step(
     assert_eq!(given.task, added[1], "the older runs are not given out");
     let held: Vec<String> = g.waits("held").await.into_iter().map(|(t, _)| t).collect();
     assert_eq!(held, ["Send", "Print", "Publish", "Collect again"]);
+}
+
+/// A review that records a decision, which a later step can start on.
+fn deciding(title: &str) -> NewTask {
+    let mut task = step(title, &[]);
+    task.needs.outputs = vec![Output {
+        name: "decision".into(),
+        kind: OutputType::String,
+        values: Vec::new(),
+    }];
+    task
+}
+
+/// Its review said "later", which skips "Publish"; then the target was corrected and "Review again" replaced it. "Count"
+/// still runs, so nothing has woken the session yet.
+async fn skipped_then_corrected(name: &str, replies: Vec<(&'static str, Reply)>) -> (Steps, Given) {
+    let mut publish = step("Publish", &[1]);
+    publish.needs.run_when = Some(RunWhen {
+        task: 1,
+        field: "decision".into(),
+        equals: json!("yes"),
+    });
+    let tasks = [deciding("Review"), publish, step("Count", &[])];
+    let g = Steps::start(name, &tasks, replies).await;
+    let (one, two) = (g.runner().take().await, g.runner().take().await);
+    let (review, count) = if one.task == g.tasks[0] {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    g.record(&review, br#"{"decision": "later"}"#).await;
+    let unmet =
+        "its condition does not hold: decision of \"Review\" must be \"yes\" and is \"later\"";
+    assert_eq!(g.waits("skipped").await, [wait("Publish", unmet)]);
+    let mut again = deciding("Review again");
+    again.needs.replaces = Some(1);
+    g.correct(review.task, again).await;
+    assert_eq!(
+        g.waits("skipped").await,
+        [],
+        "the old review decides nothing"
+    );
+    (g, count)
+}
+
+#[tokio::test]
+async fn a_step_skipped_on_a_result_that_was_corrected_runs_when_the_new_one_says_yes_before_the_goal_can_end()
+ {
+    let retry = json!({"task": 2, "verdict": "retry", "note": "The new review says yes."});
+    let replies = vec![
+        ("goal", done("It is reviewed.")),
+        ("goal", call("verify", retry)),
+        ("goal", text("It is being published.")),
+        ("goal", done("It is published.")),
+        ("goal", text("The goal is done.")),
+        ("app", text("It is published.")),
+    ];
+    let (g, count) = skipped_then_corrected("steps_skip_yes", replies).await;
+    let publish = g.tasks[1];
+    let again = g.runner().take().await;
+    g.record(&again, br#"{"decision": "yes"}"#).await;
+    let why = "its recorded input from step 1 no longer counts, since the target or method was corrected; \
+               a retry takes the one from step 4";
+    assert_eq!(g.waits("held").await, [wait("Publish", why)]);
+    assert_eq!(g.waits("skipped").await, []);
+
+    g.runner().upload(&count, "notes.md", b"counted").await;
+    g.runner().exit(&count, NOTES).await;
+    wait_asked(&g.magpie, "goal", 2).await;
+    let refused = tool_refusal(&asked(&g.magpie, "goal")[1]).to_string();
+    assert!(refused.contains("Publish"), "{refused}");
+    assert_eq!(goal_state(&g.s, g.goal).await, "open");
+    g.finish(publish, b"published").await;
+    reads(&g.s, g.goal, Reading::Done, &[]).await;
+    assert_eq!(runs(&g.s, publish).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_step_skipped_on_a_result_that_was_corrected_stays_skipped_for_what_the_new_one_says() {
+    let replies = vec![
+        ("goal", done("It is reviewed.")),
+        ("goal", text("The goal is done.")),
+        ("app", text("It is reviewed.")),
+    ];
+    let (g, count) = skipped_then_corrected("steps_skip_no", replies).await;
+    let again = g.runner().take().await;
+    g.record(&again, br#"{"decision": "no"}"#).await;
+    let unmet =
+        "its condition does not hold: decision of \"Review again\" must be \"yes\" and is \"no\"";
+    assert_eq!(g.waits("skipped").await, [wait("Publish", unmet)]);
+    assert_eq!(g.waits("held").await, []);
+
+    g.runner().upload(&count, "notes.md", b"counted").await;
+    g.runner().exit(&count, NOTES).await;
+    reads(&g.s, g.goal, Reading::Done, &[]).await;
+    assert_eq!(g.waits("skipped").await, [wait("Publish", unmet)]);
+    assert!(runs(&g.s, g.tasks[1]).await.is_empty());
 }
