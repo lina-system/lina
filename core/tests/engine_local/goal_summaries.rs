@@ -469,6 +469,70 @@ async fn search_finds_a_forgotten_message_in_no_goal_digest() {
 }
 
 #[tokio::test]
+async fn a_message_forgotten_while_the_wake_waits_does_not_reach_the_model() {
+    let agent = AgentId::new("alpha");
+    // The wake starts after the forget, also with a digest from before quotes were named, or while the forget waits.
+    for (name, named, crossing) in [
+        ("quote_waits", true, false),
+        ("quote_unnamed", false, false),
+        ("quote_crosses", true, true),
+    ] {
+        let g = goal(name, 3).await;
+        g.request("u2", "ask 2").await;
+        let wake = g.store.scoped(&agent, async |tx| {
+            goals::test_admit_wake(tx, &agent, g.conv).await
+        });
+        let digest = wake.await.unwrap();
+        assert!(digest.contains("- person: ask 2\n"), "{digest}");
+        let row = "SELECT turn_id, uid FROM talk.messages WHERE content = $1";
+        let row = g.owner.query_one(row, &[&digest]).await.unwrap();
+        let (id, uid): (Uuid, String) = (row.get(0), row.get(1));
+        if !named {
+            let unnamed = "UPDATE talk.messages SET native = native - 'quoted' - 'digest_summaries' WHERE uid = $1";
+            g.owner.execute(unnamed, &[&uid]).await.unwrap();
+        }
+        let queued = Turn::test_new(
+            agent.clone(),
+            g.conv,
+            id,
+            uid.clone(),
+            digest.clone(),
+            false,
+        )
+        .test_with_goal_digest(digest);
+        let order = g.order("Forget msg:u2.").await;
+        let target = [TargetRef::Message("u2".into())];
+        let forgetting = forget::run(&g.store, None, &agent, order, &target, Scope::Item);
+        let (forgotten, said) = if crossing {
+            let events = owner_client(&g.database).await;
+            let hold = "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))";
+            events.batch_execute(hold).await.unwrap();
+            let waking = async {
+                g.blocked(1).await;
+                g.dispatch(queued).await
+            };
+            let release = async {
+                g.blocked(2).await;
+                events.batch_execute("COMMIT").await.unwrap();
+            };
+            let (forgotten, said, ()) = tokio::join!(forgetting, waking, release);
+            (forgotten, said)
+        } else {
+            (forgetting.await, g.dispatch(queued).await)
+        };
+        assert_eq!(forgotten.unwrap().forgotten, ["msg:u2"]);
+        assert!(!said.contains("ask 2"), "{said}");
+        assert!(
+            said.contains("- person: This item was forgotten.\n- you: answer 2\n- person: ask 1\n"),
+            "{said}"
+        );
+        let settled = "SELECT native ? 'digest_refreshed' AND NOT native ? 'quote_withdrawn'
+            FROM talk.messages WHERE uid = $1";
+        assert!(scalar::<bool>(&g.owner, settled, &[&uid]).await);
+    }
+}
+
+#[tokio::test]
 async fn a_wake_starting_during_a_forget_goes_out_without_what_it_withdraws() {
     let g = goal("forget_race", 40).await;
     let gone = g.summary(0, 0, 9, "Named a private address.").await;

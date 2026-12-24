@@ -92,11 +92,13 @@ const NEWER_QUEUED_GOAL_DIGEST: &str = "SELECT EXISTS (
 const UPDATE_DIGEST: &str = "UPDATE talk.messages
      SET content = $2,
          content_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex'),
-         native = native || $3::jsonb || jsonb_build_object('digest_refreshed', true)
+         native = (native - 'quote_withdrawn') || $3::jsonb || jsonb_build_object('digest_refreshed', true)
      WHERE message_id = $1";
-const TURN_DIGEST: &str = "SELECT m.message_id, m.content, m.native -> 'digest_summaries'
+const TURN_DIGEST: &str =
+    "SELECT m.message_id, m.content, coalesce(m.native -> 'digest_summaries', '[]'),
+        m.native ? 'quote_withdrawn'
      FROM talk.messages AS m
-     WHERE m.turn_id = $1 AND m.role = 'user' AND m.native ? 'digest_summaries'
+     WHERE m.turn_id = $1 AND m.role = 'user' AND m.native ? 'digest'
      ORDER BY m.message_id LIMIT 1";
 const STORED_MESSAGE_TEXT: &str =
     "SELECT content, native -> 'input' FROM talk.messages WHERE agent_id = $1 AND uid = $2";
@@ -712,9 +714,9 @@ async fn refresh_queued_goal_digests(
     Ok(())
 }
 
-/// Settles the summaries a goal turn receives as it is dispatched: a digest that waited while one of them was withdrawn
-/// is rendered again, and the turn's receipt names those it goes out with.
-pub(super) async fn hand_over_summaries(
+/// Settles the digest a goal turn receives as it is dispatched. One that waited while a summary it carries or a message it
+/// quotes was withdrawn is rendered again. The turn's receipt names the summaries it goes out with.
+pub(super) async fn hand_over_digest(
     tx: &Transaction<'_>,
     turn: &super::Turn,
 ) -> Result<(), StoreError> {
@@ -722,7 +724,7 @@ pub(super) async fn hand_over_summaries(
         return Ok(());
     };
     let Json(mut carried): Json<Vec<i64>> = row.get(2);
-    if !summaries::all_live(tx, &carried).await?
+    if (row.get(3) || !summaries::all_live(tx, &carried).await?)
         && let Some(goal) = crate::goals::session::of_conversation(tx, turn.conversation).await?
     {
         let waiting = QueuedDigest {

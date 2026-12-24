@@ -1239,7 +1239,7 @@ async fn start(
                 return Ok(None);
             }
             if goal {
-                super::queued_edit::hand_over_summaries(tx, turn).await?;
+                super::queued_edit::hand_over_digest(tx, turn).await?;
             }
             // Refresh message content under the turn lock so a hold+save racing after
             // dispatch_state() cannot leave RunStarted or transfer_show on stale text.
@@ -1255,7 +1255,7 @@ async fn start(
             if matches!(fresh_turn.mode, Mode::Goal { .. })
                 && let Some(row) = tx
                     .query_opt(
-                        "SELECT message_id, content, native->'parts' FROM talk.messages WHERE turn_id = $1 AND role = 'user' AND native ? 'digest_refreshed' ORDER BY message_id LIMIT 1",
+                        "SELECT message_id, content, native->'parts' FROM talk.messages WHERE turn_id = $1 AND role = 'user' AND native ?| array['digest_refreshed', 'quote_withdrawn'] ORDER BY message_id LIMIT 1",
                         &[&turn.id],
                     )
                     .await?
