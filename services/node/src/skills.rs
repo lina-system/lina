@@ -4,12 +4,13 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use lina_core::artifacts;
 use lina_core::goals::contract::node_tools::{TOOLS, Tool};
 use lina_core::goals::contract::run_skills::Skills;
 use lina_core::goals::contract::worker::Worker;
+use rustix::fs::FileType;
 
 use crate::folder::{self, Dir};
 use crate::seal;
@@ -27,23 +28,10 @@ fn folder(tool: &Tool) -> &'static str {
     tool.skills.unwrap_or("skills")
 }
 
-/// Returns None if any path component under `work` is a symlink.
-fn unlinked(work: &Path, relative: &str) -> Option<PathBuf> {
-    let mut dir = work.to_path_buf();
-    for part in Path::new(relative).components() {
-        dir.push(part);
-        if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_symlink()) {
-            return None;
-        }
-    }
-    Some(dir)
-}
-
-pub(crate) fn marked(folder: &Path) -> bool {
-    fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir())
-        && [MARKER, FORMER_MARKER]
-            .iter()
-            .any(|mark| fs::symlink_metadata(folder.join(mark)).is_ok_and(|m| m.is_file()))
+pub(crate) fn marked(folder: &Dir) -> bool {
+    [MARKER, FORMER_MARKER]
+        .iter()
+        .any(|mark| matches!(folder.kind(mark), Ok(Some(FileType::RegularFile))))
 }
 
 /// Whether the checkout holds `path`. `held` is there when the work folder is a checkout.
@@ -51,28 +39,25 @@ fn tracked(path: &Path, held: Option<&seal::Held>) -> io::Result<bool> {
     held.map_or(Ok(false), |held| held.holds(path))
 }
 
-fn clean(work: &Path, held: Option<&seal::Held>) -> io::Result<()> {
+fn clean(work: &Dir, held: Option<&seal::Held>) -> io::Result<()> {
     for relative in TOOLS.iter().map(folder).collect::<BTreeSet<_>>() {
-        let Some(dir) = unlinked(work, relative).filter(|d| d.is_dir()) else {
+        // A link in the path is not followed.
+        let Some(dir) = work.below(relative)? else {
             continue;
         };
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            if !name.as_encoded_bytes().starts_with(PREFIX.as_bytes())
-                || !marked(&entry.path())
-                || tracked(&Path::new(relative).join(&name), held)?
-            {
-                continue;
+        for name in dir.names()? {
+            let ours = name.as_encoded_bytes().starts_with(PREFIX.as_bytes())
+                && matches!(dir.folder(&name), Ok(Some(skill)) if marked(&skill));
+            if ours && !tracked(&Path::new(relative).join(&name), held)? {
+                dir.remove(&name)?;
             }
-            Dir::open(work, relative)?.remove(&name)?;
         }
     }
     Ok(())
 }
 
 pub fn render(
-    work: &Path,
+    work: &Dir,
     tool: &Tool,
     skills: &Skills,
     checkout: Option<&Path>,
@@ -80,10 +65,9 @@ pub fn render(
     let held = checkout.map(|node| seal::Held::new(node, work));
     clean(work, held.as_ref())?;
     let relative = folder(tool);
-    let dir = unlinked(work, relative)
-        .ok_or_else(|| refused(format!("{relative} leads out of work/")))?;
-    fs::create_dir_all(work)?;
-    let skills_dir = Dir::open(work, relative)?;
+    let skills_dir = work
+        .at(relative)
+        .map_err(|e| io::Error::new(e.kind(), format!("{relative} is no folder of work/: {e}")))?;
     let names: Vec<String> = skills
         .skills
         .iter()
@@ -91,7 +75,7 @@ pub fn render(
         .collect();
     // Validate all skills before writing any so a refused render leaves nothing behind.
     for (skill, name) in skills.skills.iter().zip(&names) {
-        if fs::symlink_metadata(dir.join(name)).is_ok()
+        if skills_dir.kind(name)?.is_some()
             || tracked(&Path::new(relative).join(name), held.as_ref())?
         {
             return Err(refused(format!(
@@ -133,9 +117,8 @@ pub fn render(
     }
     if checkout.is_some() {
         // Exclude rendered names individually so repo-owned `lina-*` skills remain visible to git.
-        let opened = Dir::open(work, "")?;
         for name in &names {
-            folder::exclude(&opened, &format!("/{relative}/{name}/"))?;
+            folder::exclude(work, &format!("/{relative}/{name}/"))?;
         }
     }
     Ok(format!(
@@ -179,7 +162,9 @@ fn check_kit(skills: &Skills) -> io::Result<()> {
 fn kit_dir(parent: &Path, name: &str) -> io::Result<Dir> {
     let path = parent.join(name);
     match fs::symlink_metadata(&path) {
-        Ok(m) if m.is_dir() && (marked(&path) || fs::read_dir(&path)?.next().is_none()) => {}
+        Ok(m)
+            if m.is_dir()
+                && (marked(&Dir::open(&path, "")?) || fs::read_dir(&path)?.next().is_none()) => {}
         Ok(_) => {
             return Err(refused(format!(
                 "{} is not a skills folder of this node",
@@ -226,7 +211,8 @@ pub fn worker_prompt_at(
     if !fs::symlink_metadata(work)?.is_dir() {
         return Err(refused("The work folder must be a directory.".to_owned()));
     }
-    let held = checkout.map(|node| seal::Held::new(node, work));
+    let opened = Dir::open(work, "")?;
+    let held = checkout.map(|node| seal::Held::new(node, &opened));
     for skill in &skills.skills {
         let relative = Path::new("skills").join(&skill.name);
         if tracked(&relative, held.as_ref())? {
@@ -236,7 +222,7 @@ pub fn worker_prompt_at(
             )));
         }
     }
-    clean(work, held.as_ref())?;
+    clean(&opened, held.as_ref())?;
     let absolute = std::path::absolute(work)?;
     let (Some(parent), Some(leaf)) = (absolute.parent(), absolute.file_name()) else {
         return Err(refused("work/ has no parent folder".to_owned()));
@@ -250,7 +236,7 @@ pub fn worker_prompt_at(
         let name = entry.file_name();
         if name.as_encoded_bytes().starts_with(KIT.as_bytes())
             && name.to_str().is_none_or(|n| Some(n) != current.as_deref())
-            && marked(&entry.path())
+            && matches!(parent_dir.folder(&name), Ok(Some(kit)) if marked(&kit))
         {
             parent_dir.remove(&name)?;
         }
@@ -326,6 +312,10 @@ mod tests {
     use super::*;
     use crate::test_support::{TempDir, git, git_init, write};
 
+    fn render(work: &Path, tool: &Tool, skills: &Skills, checkout: Option<&Path>) -> io::Result<String> {
+        fs::create_dir_all(work)?;
+        super::render(&Dir::open(work, "")?, tool, skills, checkout)
+    }
     fn sfile(path: &str, content: &[u8]) -> SkillFile {
         SkillFile { path: path.to_owned(), executable: false, content: content.to_vec() }
     }

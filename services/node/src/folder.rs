@@ -654,28 +654,29 @@ pub(crate) fn exclude(work: &Dir, line: &str) -> io::Result<()> {
 
 /// `checkout` is the node's folder when `work` is a checkout.
 fn write_after(
-    work: &Path,
+    work: &Dir,
     files: &[AfterFile],
     checkout: Option<&Path>,
     log: &File,
 ) -> io::Result<()> {
-    let (folder, relative) = (work.join(run_after::FOLDER), Path::new(run_after::FOLDER));
+    let relative = Path::new(run_after::FOLDER);
     let held = checkout.map(|node| seal::Held::new(node, work));
     let tracked = || held.as_ref().map_or(Ok(false), |held| held.holds(relative));
-    if skills::marked(&folder) && !tracked()? {
-        fs::remove_dir_all(&folder)?;
+    let marked = matches!(work.folder(relative), Ok(Some(folder)) if skills::marked(&folder));
+    if marked && !tracked()? {
+        work.remove(relative)?;
     }
     if files.is_empty() {
         return Ok(());
     }
-    if fs::symlink_metadata(&folder).is_ok() || tracked()? {
+    // Git is asked first, so that nothing put there meanwhile is written into.
+    if tracked()? || work.kind(relative)?.is_some() {
         return Err(skills::refused(format!(
             "the checkout already holds {}/",
             run_after::FOLDER
         )));
     }
-    fs::create_dir(&folder)?;
-    let after = Dir::open(work, relative)?;
+    let after = work.sub(relative)?;
     // Marker first so an interrupted write is cleaned next run; ignore self so git ignores it.
     after.write(skills::MARKER, b"")?;
     after.write(".gitignore", b"*\n")?;
@@ -865,7 +866,7 @@ impl Folder {
                     self.in_use.remove("work")?;
                     continued = false;
                 } else if let Some(old) = &old
-                    && !checkout.on_branch()?
+                    && !(checkout.on_branch()? && checkout.has_branch()?)
                 {
                     if checkout.on_earlier_branch(given.task)? {
                         note(
@@ -874,8 +875,9 @@ impl Folder {
                         );
                         self.in_use.remove("work")?;
                     } else {
-                        // A run was stopped during a rebase, or its worker went to a branch of its own.
-                        self.set_aside(old, "the folder is on no branch of the task")?;
+                        // A run was stopped during a rebase, its worker went to another branch, or the branch lost its
+                        // ref. Git would then update the folder as if it were empty and write over ignored files.
+                        self.set_aside(old, "the folder is not on the task's branch")?;
                     }
                     continued = false;
                 } else if let Some(old) = &old
@@ -957,7 +959,7 @@ impl Folder {
             let _ = disk::present(work.unlink("RESULT.md"))?;
         }
         let node = checkout.is_some().then_some(self.node.as_path());
-        write_after(&work.path()?, &given.after, node, &self.log)?;
+        write_after(&work, &given.after, node, &self.log)?;
         let mut brief = given
             .worker
             .as_ref()
@@ -967,7 +969,7 @@ impl Folder {
             if given.worker.is_none()
                 && let Some(skills) = &given.skills
             {
-                brief.push_str(&skills::render(&work.path()?, tool, skills, node)?);
+                brief.push_str(&skills::render(&work, tool, skills, node)?);
             }
             brief.push_str(&secrets::brief_note(&given.secrets));
             brief.push_str(&fetch::brief_note(
@@ -1027,9 +1029,19 @@ impl Checkout {
             .ok_or_else(|| SetUp::Git("reading the branch of the checkout".into()))
     }
 
-    /// Whether the checkout stands on the task's branch from before a person took the task over. The core counts these
-    /// branches up. Any other branch, and no branch at all, can hold work that is nowhere else.
+    /// Whether the checkout has a commit on the task's present branch.
+    fn has_branch(&self) -> io::Result<bool> {
+        let git = work_in(&self.task)?.path()?.join(".git");
+        Ok(seal::sha(&git, &format!("refs/heads/{}", self.branch)).is_some())
+    }
+
+    /// Whether this is the checkout from before a person took the task over: it stands on an earlier branch of the task,
+    /// which the core counts up, and does not know the present one. A clone made after that knows it. Any other
+    /// checkout can hold work that is nowhere else.
     fn on_earlier_branch(&self, task: Uuid) -> io::Result<bool> {
+        if self.has_branch()? {
+            return Ok(false);
+        }
         let head = seal::head_branch(&work_in(&self.task)?.path()?.join(".git"));
         let earlier = head.and_then(|head| branch_number(task, &head));
         Ok(earlier.is_some_and(|earlier| {
@@ -1042,7 +1054,7 @@ impl Checkout {
             into,
             log,
             "clone",
-            &["--origin", "origin", "--", &self.repo, "."],
+            &["--no-checkout", "--origin", "origin", "--", &self.repo, "."],
         )
         .await?;
         let pushed = format!("refs/remotes/origin/{}", self.branch);
@@ -1067,7 +1079,19 @@ impl Checkout {
                 .as_deref()
                 .map_or_else(|| "HEAD".to_owned(), |b| format!("origin/{b}"))
         };
-        git(into, log, "checkout", &["-b", &self.branch, &start]).await?;
+        let heeded = heed_filters(into, log).await?;
+        // The clone already has the branch when origin itself stands on it.
+        git(into, log, "checkout", &["-B", &self.branch, &start]).await?;
+        // The clone becomes the worker's, with none of the settings made for this checkout.
+        for name in heeded {
+            git(
+                into,
+                log,
+                "config",
+                &["--remove-section", &format!("filter.{name}")],
+            )
+            .await?;
+        }
         let info = into.git_dir().join("info");
         fs::create_dir_all(&info)?;
         OpenOptions::new()
@@ -1426,8 +1450,8 @@ fn submodule_git(root: &Dir, at: &Path, folder: &Dir) -> io::Result<Option<Dir>>
 }
 
 /// Makes git stop, in this seal, when a filter program the person set up for it fails. Otherwise git leaves the file as
-/// the repository holds it and says that all is well.
-async fn heed_filters(seal: &Seal, log: &File) -> Result<(), SetUp> {
+/// the repository holds it and says that all is well. Gives the names of these filters.
+async fn heed_filters(seal: &Seal, log: &File) -> Result<Vec<String>, SetUp> {
     let set = git_bytes(command(seal).args(["config", "--list", "-z"]))
         .await
         .ok_or_else(|| SetUp::Git("config".into()))?;
@@ -1452,11 +1476,12 @@ async fn heed_filters(seal: &Seal, log: &File) -> Result<(), SetUp> {
             };
         }
     }
+    let mut heeded = Vec::new();
     for (name, ways) in programs {
         if !ways.contains("smudge") && !ways.contains("process") {
             continue;
         }
-        // The seal's own settings take any name, and its git is used for this update only.
+        // The seal's own settings take any name.
         let set = async |way: &str, value: &str| {
             git(
                 seal,
@@ -1471,8 +1496,9 @@ async fn heed_filters(seal: &Seal, log: &File) -> Result<(), SetUp> {
         if !ways.contains("clean") && !ways.contains("process") {
             set("clean", "cat").await?;
         }
+        heeded.push(name);
     }
-    Ok(())
+    Ok(heeded)
 }
 
 /// Lets git write only into the work folder, its own folder and the log, and hands it the opened work folder. Git turns
@@ -1513,6 +1539,10 @@ mod tests {
 
     use super::*;
     use crate::test_support::{TempDir, git as git_at, git_init, script, write};
+
+    fn write_after(work: &Path, files: &[AfterFile], checkout: Option<&Path>, log: &File) -> io::Result<()> {
+        super::write_after(&Dir::open(work, "")?, files, checkout, log)
+    }
 
     fn after_file(task: i32, name: &str) -> AfterFile {
         AfterFile { task, name: name.to_owned(), content: b"notes\n".to_vec() }
@@ -3004,7 +3034,7 @@ exec "$REAL_GIT" "$@"
             git_at(t.path(), &["add", "README.md"]);
             git_at(t.path(), &["commit", "-qm", "one"]);
             if split { git_at(t.path(), &["update-index", "--split-index"]); }
-            assert!(seal::Held::new(&rel.join("node"), t.path()).holds(Path::new("README.md")).unwrap());
+            assert!(seal::Held::new(&rel.join("node"), &Dir::open(t.path(), "").unwrap()).holds(Path::new("README.md")).unwrap());
         }
     }
 }

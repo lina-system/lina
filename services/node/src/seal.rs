@@ -286,12 +286,12 @@ fn resolve(git: &Dir, name: &str) -> Option<String> {
 /// Answers which paths a checkout's commit or its index holds. All questions share one seal, made at the first.
 pub struct Held<'a> {
     node: &'a Path,
-    work: &'a Path,
+    work: &'a Dir,
     seal: OnceCell<Option<Seal>>,
 }
 
 impl<'a> Held<'a> {
-    pub fn new(node: &'a Path, work: &'a Path) -> Self {
+    pub fn new(node: &'a Path, work: &'a Dir) -> Self {
         Self {
             node,
             work,
@@ -326,7 +326,7 @@ impl<'a> Held<'a> {
     }
 
     fn take(&self) -> io::Result<Option<Seal>> {
-        let Some(from) = checkout_git(self.work)? else {
+        let Some(from) = self.work.folder(".git")? else {
             return Ok(None);
         };
         if from.regular("index")?.is_none() {
