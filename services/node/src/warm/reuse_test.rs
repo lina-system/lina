@@ -343,6 +343,47 @@ async fn slots_on_the_generations_commit_recompile_only_what_changed() {
 }
 
 #[tokio::test]
+async fn a_generation_rebuilt_over_an_interrupted_delete_is_reused() {
+    let node = Node::new();
+    node.generation().await;
+    let generations = node.store.root.join("gen");
+    let left = generations.read_dir().unwrap().next().unwrap().unwrap();
+    fs::remove_file(left.path().join("ready.json")).unwrap();
+    write(&left.path().join("sources.json"), "{\"entries\":{}}");
+    node.generation().await;
+    assert_eq!(node.slot().await.build().crates, set(&[]));
+}
+
+#[tokio::test]
+async fn a_cold_build_in_the_checkout_never_outlives_its_sources() {
+    let node = Node::new();
+    node.generation().await;
+    let (folder, checkout) = node.checkout().await;
+    let cold = || {
+        let out = Command::new(env!("CARGO"))
+            .current_dir(&folder.work)
+            .env_remove("CARGO_TARGET_DIR")
+            .args(["run", "--offline", "--locked", "-q"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    write(
+        &folder.work.join("source/src/lib.rs"),
+        "pub const VALUE: &str = \"mine\";\n",
+    );
+    assert!(cold().starts_with("mine v1 2 "));
+    git(&folder.work, &["checkout", "-q", "--", "."]);
+    let owner = Owner::new(Uuid::new_v4(), Some(Uuid::new_v4()), i64::MAX).unwrap();
+    node.store
+        .attach(&owner, &node.cfg, node.base(), &checkout, &folder.log)
+        .await
+        .unwrap();
+    assert!(cold().starts_with("one v1 2 "));
+}
+
+#[tokio::test]
 async fn a_changed_input_is_never_taken_for_the_generations() {
     let node = Node::new();
     // This folder and its worker's changes are older than the generation it will run on.

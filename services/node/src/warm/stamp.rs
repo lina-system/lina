@@ -228,7 +228,18 @@ impl Sources {
                     same = entry.size == size(stat)
                         && digest(dir, name, stat)?.as_ref() == Some(&entry.hash);
                 }
-                dir.set_modified(name, same.then_some(PAST))
+                dir.set_modified(name, same.then_some(PAST))?;
+                // A cold run builds into the checkout. Its output must stay older than every source, or a source that
+                // gets the past time passes for the one it was built from. Cargo marks its target folder with this file.
+                if kind(stat) == FileType::Directory {
+                    let built = dir.open_child(name)?;
+                    if disk::present(built.stat(OsStr::new("CACHEDIR.TAG")))?.is_some() {
+                        walk(&built, path, None, &mut |dir, name, _, _| {
+                            dir.set_modified(name, Some(PAST - 1))
+                        })?;
+                    }
+                }
+                Ok(())
             },
         )?;
         root.set_modified(".", None)?;
