@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { W } from "../../client/src/words";
 import { SyntheticSource, type SettingsScript } from "./data/synthetic-source";
 import { navigate } from "./router";
-import { holdReads, openApp, openProfile, typeText } from "./test/helpers";
+import { holdReads, openApp, openGate, openProfile, typeText } from "./test/helpers";
 
 const KEY = "lina-app:language", DRAFT = "쓰던 말";
 afterEach(async () => {
@@ -73,6 +73,23 @@ test.each([
   expect(localStorage.getItem(KEY)).toBeNull();
   await act(async () => reads.open());
   if (script) expect((await view.findByTestId("settings-conflict")).textContent).toContain("모래톱");
+});
+
+test("a goal message still being sent holds the change back", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const source = makeSrc(), talk = source.talk.bind(source), gate = openGate();
+  const sent = vi.spyOn(source, "talk").mockImplementation(async (...args) => { await gate.promise; return talk(...args); });
+  const view = await openApp("#/talk/ag-1", { source });
+  await act(async () => navigate({ name: "thread", agent: "ag-1", id: "G1" }));
+  const thread = within(await view.findByTestId("goal-thread"));
+  typeText(await thread.findByRole("textbox", { name: W.talkField }) as HTMLTextAreaElement, DRAFT);
+  fireEvent.click(thread.getByRole("button", { name: W.send }));
+  await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+  await go("language");
+  const group = await choose(view, "English");
+  await waitFor(() => expect(group.getByText(W.updateBusy)).toBeTruthy());
+  expect(localStorage.getItem(KEY)).toBeNull();
+  await act(async () => gate.open());
 });
 
 // The switch is back where the old copy has it, so no banner names the lost choice. Without IndexedDB, a change that nothing holds back ends in `updateFailed`.

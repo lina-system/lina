@@ -73,7 +73,7 @@ describe("settings search in English", () => {
   };
 
   test.each([
-    ["notifications", "Notifications", "alerts"], ["token", "Usage", "usage"], ["connector", "Connections", "connections"], ["repeat", "Recurring work", "talk"], ["undo", "History", "history"], ["computer", "Devices", "devices"], ["quota", "Subscription accounts", "accounts"], ["coding tool", "Default coding tool", "default-runner"],
+    ["notifications", "Notifications", "alerts"], ["token", "Usage", "usage"], ["connector", "Connections", "connections"], ["repeat", "Recurring work", "talk"], ["undo", "History", "history"], ["computer", "Devices", "devices"], ["quota", "Subscription accounts", "accounts"], ["coding tool", "Default coding tool", "default-runner"], ["coding tools", "Default coding tool", "default-runner"],
     ["알람", "Notifications", "alerts"], ["알림", "Notifications", "alerts"], ["비용", "Usage", "usage"], ["커넥터", "Connections", "connections"], ["매일", "Recurring work", "talk"], ["쿼터", "Subscription accounts", "accounts"], ["기본 실행 도구", "Default coding tool", "default-runner"], ["언어", "Language", "language"],
   ])("%s leads to %s", async (query, title, place) => {
     expect((await find(query))[0]).toEqual([title, place]);

@@ -219,7 +219,7 @@ export const en: WordFile = {
     imageFailed: "Could not load the image", imageOpen: (caption) => `Enlarge image: ${caption}`,
     imagePrev: "Previous image", imageNext: "Next image", imageCount: (n, of) => `${n} / ${of}`, image: "Image",
     blockBroken: (kind) => `Could not draw the ${kind} block`, chart: "Chart",
-    chartKinds: { bar: "Bars", line: "Lines", donut: "Shares", stacked: "Share bars" },
+    chartKinds: { bar: "Bar", line: "Line", donut: "Share", stacked: "Stacked share" },
     diagram: "Diagram", callout: "Callout", fold: "Folded section", unknownBlock: (name) => `Unknown block ${name}`,
     noTable: "No table", noRows: "No rows with values", tooManySeries: (n) => `${n} series: up to 4 can be drawn`,
     notNumber: (cell) => `Cell is not a number "${cell}"`, chartKind: (kind) => `Unknown chart type "${kind}"`,
@@ -298,7 +298,7 @@ export const en: WordFile = {
   SETTINGS_ALIAS: {
     alerts: "notices alerts push news", push: "notices alerts push turn on off",
     agents: "assistant", agent: "assistant name role face color time zone",
-    language: "locale translation", accounts: "limit quota remaining left plan", runner: "runner run app engine", runners: "coding tool runner run app",
+    language: "locale translation", accounts: "limit quota remaining left plan", runner: "coding tools runner run app engine", runners: "coding tool tools runner run app",
     usage: "cost spending",
     connections: "mcp service account sign in login", connection: "mcp service account",
     devices: "computer machine laptop", device: "computer machine laptop sign in login tool", nodes: "computer machine join add server",

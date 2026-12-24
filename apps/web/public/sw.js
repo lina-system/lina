@@ -40,7 +40,7 @@ const LATIN_RULES = [
   // A name in code: max_retries, foldReason, KEY=value.
   /\w_\w|\w=\S|\b(?!(?:mac|tv|watch|vision)OS\b)[a-z]{2,}[A-Z]/,
   // A secret under its name: "Password: …", "token = …".
-  /\b(?:token|password|passcode|secret|api[ -]?key)\s*[:=]\s*\S/i,
+  /\b(?:token|password|passwd|pwd|passcode|passphrase|pin|otp|secret|(?:api|secret|private)[ -]?key|(?:login|one-time|verification) code)\s*[:=]\s*\S|\bbearer\s+(?=\S*\d)\S{8,}/i,
   // A token: a known start, or a long run of mixed letters and digits, or of mixed case.
   /\b(?:sk|pk|rk|glpat|xox[a-z])-\w|\b(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z\d]{16,}\b|(?<![\w-])(?=[\w-]{16})[\w-]*[a-z][A-Z]+[a-z]+[A-Z]/,
   // A command. Those that are also English words need what usually follows them.
