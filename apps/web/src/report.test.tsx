@@ -134,11 +134,15 @@ describe("report viewer, references, versions, inspector and live report card", 
         const width = this.querySelector(":scope > [data-testid=panes]") ? room : 0;
         return { x: 0, y: 0, left: 0, top: 0, right: width, bottom: 0, width, height: 0, toJSON: () => ({}) } as DOMRect;
       });
+      const computedStyle = window.getComputedStyle.bind(window), style = vi.spyOn(window, "getComputedStyle");
       try {
         const { view } = await openRep("#/talk/ag-1", true);
+        // The divider as a 2x screen computes it: jsdom's screen is 1x, where a border is never thinner than 1px.
         const chat = view.container.querySelector<HTMLElement>(".talk-pane")!;
-        chat.style.borderRightWidth = "0.5px";
-        chat.style.borderRightStyle = "solid";
+        style.mockImplementation((element, pseudo) => {
+          const computed = computedStyle(element, pseudo);
+          return element === chat ? Object.defineProperty(computed, "borderRightWidth", { value: "0.5px" }) : computed;
+        });
         const talk = within(view.getByTestId("agent-talk"));
         await waitFor(() => expect(talk.getAllByTestId("report-card")).toHaveLength(2));
         fireEvent.click(talk.getAllByTestId("report-card")[0]);
@@ -165,6 +169,7 @@ describe("report viewer, references, versions, inspector and live report card", 
         view.unmount();
       } finally {
         rect.mockRestore();
+        style.mockRestore();
       }
     }
     window.localStorage.removeItem("lina.report.width");

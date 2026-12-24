@@ -29,6 +29,8 @@ pub struct ProcessIdentity {
     pub boot_id: String,
     pub pid: i32,
     pub start_ticks: u64,
+    /// Empty when the kernel hides it: Linux lets no process of the same user read this of one that is not dumpable, as
+    /// the engine is. The first three name one process instance alone.
     pub executable: String,
 }
 
@@ -83,14 +85,15 @@ pub trait ProcessTable: Send + Sync {
     fn group_members_present(&self, pgid: i32) -> io::Result<Option<bool>>;
 }
 
-/// Verifies `(boot_id, pid, start_ticks, executable)` through a stable handle before signaling.
+/// Verifies `(boot_id, pid, start_ticks)` through a stable handle before signaling, and the executable where it could be
+/// read both times.
 /// Never falls back to bare-PID signaling when identity or handle targeting is unavailable.
 pub fn signal_if_matches(
     expected: &ProcessIdentity,
     table: &dyn ProcessTable,
     signal: ProcSignal,
 ) -> io::Result<ProcessSweep> {
-    if expected.pid <= 0 || expected.boot_id.is_empty() || expected.executable.is_empty() {
+    if expected.pid <= 0 || expected.boot_id.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "incomplete recorded process identity",
@@ -111,15 +114,14 @@ pub fn signal_if_matches(
     let Some(actual) = handle.identity()? else {
         return Ok(ProcessSweep::LeaderGone);
     };
-    if actual.boot_id == expected.boot_id
-        && actual.pid == expected.pid
-        && actual.start_ticks == expected.start_ticks
-        && actual.executable != expected.executable
+    if (&actual.boot_id, actual.pid, actual.start_ticks)
+        != (&expected.boot_id, expected.pid, expected.start_ticks)
     {
-        return Ok(ProcessSweep::ExecutableChanged);
-    }
-    if actual != *expected {
         return Ok(ProcessSweep::Mismatched);
+    }
+    let known = !actual.executable.is_empty() && !expected.executable.is_empty();
+    if known && actual.executable != expected.executable {
+        return Ok(ProcessSweep::ExecutableChanged);
     }
     match handle.signal(signal) {
         Ok(()) => Ok(ProcessSweep::Signaled),
@@ -194,6 +196,7 @@ fn read_linux_identity(pid: i32, boot_id: &str) -> io::Result<Option<ProcessIden
     let exe = match fs::read_link(format!("/proc/{pid}/exe")) {
         Ok(path) => path.to_string_lossy().into_owned(),
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => String::new(),
         Err(err) => return Err(err),
     };
     Ok(Some(ProcessIdentity {
