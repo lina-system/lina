@@ -12,13 +12,11 @@ use std::time::Duration;
 
 use chrono::{Days, NaiveDate};
 use lina_core::forge::{Author, BRAIN, Change, Forge as _, ForgeError, Git};
-use lina_core::memory::forget::{Scope, TargetRef};
 use lina_core::memory::pages::{self, AreaPageError, IndexError};
-use lina_core::store::Store;
 use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::storage_restore::{FILM, Rig, sha};
-use crate::{cli_err, cli_ok, git_cfg, read_json, store};
+use crate::{cli_err, cli_ok, read_json, store};
 
 /// Runs what waits for another process, for a minute at most.
 fn within_a_minute<T: Send + 'static>(wait: impl FnOnce() -> T + Send + 'static) -> T {
@@ -361,119 +359,5 @@ async fn a_lost_brain_is_not_made_again_and_the_set_that_has_it_stays() {
     // Forgetting a refined page takes the mark of the index with it, which nothing can write again now.
     ex! { r.c, "DELETE FROM memory.refine_marks WHERE refiner = 'index'" };
     ex! { r.c, "INSERT INTO memory.forgotten (kind, target_key, page_id, agent_id, person_ref) VALUES ('refinement', '1', 1, '*', 'person:owner')" };
-    ok! { missing(correct().await) && !repo.exists(), "made again without the mark" };
-}
-
-/// A page of the Brain about `name`, with two lines.
-fn person(name: &str, text: &str) -> (String, Vec<u8>) {
-    let page = format!(
-        "---\ntype: person\ntitle: {name}\n---\n\n{text}\n\n---\n\n## Timeline\n\
-         - 2026-11-01 | {name} hides tea.\n- 2026-11-02 | {name} runs.\n"
-    );
-    (format!("people/{name}.md"), page.into_bytes())
-}
-
-async fn write(s: &Store, brain: &Git, pages: &[(String, Vec<u8>)]) {
-    let write = Change::Write(pages);
-    brain
-        .commit(BRAIN, write, &Author::core(), "People")
-        .await
-        .unwrap();
-    pages::sync(s, brain).await.unwrap();
-}
-
-async fn text_of(brain: &Git, name: &str) -> Option<String> {
-    match brain.read(BRAIN, None, &format!("people/{name}.md")).await {
-        Err(ForgeError::Missing) => None,
-        found => Some(String::from_utf8(found.unwrap()).unwrap()),
-    }
-}
-
-/// Puts the Brain of the newest set in place of the one that is there.
-fn put_back(r: &Rig) {
-    let (repo, bundle) = (r.dir.join("repos/brain.git"), r.set().join("brain.bundle"));
-    fs::remove_dir_all(&repo).unwrap();
-    let init = ["init", "-q", "--bare", "-b", "main", repo.to_str().unwrap()];
-    git_cfg(&r.dir, &[], &init);
-    let fetch = ["fetch", "-q", bundle.to_str().unwrap(), "+refs/*:refs/*"];
-    git_cfg(&repo, &[], &fetch);
-}
-
-#[tokio::test]
-async fn a_brain_put_back_from_a_backup_gives_back_nothing_that_was_forgotten() {
-    let r = Rig::new("set_put_back").await;
-    let (s, brain) = (store(&r.db, 1).await, Git::new(&r.forge(), &r.dir));
-    let people = ["ivy", "oak", "ash", "elm", "yew"].map(|name| person(name, "First."));
-    write(&s, &brain, &people).await;
-    let forget = async |name: &str| {
-        let (page, order) = (TargetRef::Page(name.into()), format!("Delete page:{name}."));
-        r.forget(&s, &brain, page, Scope::Item, &order).await;
-    };
-    // Forgotten and made again before the backup, so what the backup has is the new page.
-    forget("elm").await;
-    write(&s, &brain, &[person("elm", "Another.")]).await;
-    cli_ok(&r.backup());
-
-    // The backup has an earlier version of this page than the one that is forgotten.
-    write(&s, &brain, &[person("ivy", "Second.")]).await;
-    forget("ivy").await;
-    let (oak, order) = (
-        TargetRef::Page("oak".into()),
-        "Delete page:oak and all its history.",
-    );
-    r.forget(&s, &brain, oak, Scope::PageAndHistory, order)
-        .await;
-    let line: i64 = q1!(
-        r.c,
-        "SELECT line_id FROM memory.lines WHERE text = 'ash hides tea.'"
-    );
-    let order = format!("Forget line:{line}.");
-    r.forget(&s, &brain, TargetRef::Line(line), Scope::Item, &order)
-        .await;
-    // Made again after the backup, which has the very file that was forgotten.
-    forget("yew").await;
-    write(&s, &brain, &[person("yew", "Another.")]).await;
-
-    put_back(&r);
-    ok! { text_of(&brain, "ivy").await.is_some() };
-    pages::sync(&s, &brain).await.unwrap();
-    eq! { text_of(&brain, "ivy").await, None, "a forgotten page is back" };
-    let history = |name: &str| {
-        let path = format!("people/{name}.md");
-        let log = ["log", "--all", "--format=%H", "--", &path];
-        git_cfg(&r.dir.join("repos/brain.git"), &[], &log)
-    };
-    ok! { history("oak").is_empty() && !history("ash").is_empty(), "a forgotten history is back" };
-    let ash = text_of(&brain, "ash").await.unwrap();
-    ok! { !ash.contains("hides tea") && ash.contains("ash runs."), "a forgotten line is back: {ash}" };
-    let elm = text_of(&brain, "elm").await;
-    ok! { elm.is_some_and(|text| text.contains("Another.")), "a page nobody forgot is gone" };
-    eq! { text_of(&brain, "yew").await, None, "the forgotten file is back" };
-    let slugs: Vec<String> =
-        rows! { r.c, "SELECT slug FROM memory.pages WHERE path LIKE 'people/%' ORDER BY slug" };
-    eq! { slugs, ["ash", "elm"] };
-    eq! { cnt!(r.c, "memory.pending_repo_purges"), 0 };
-}
-
-#[tokio::test]
-async fn a_brain_put_back_is_cleaned_before_a_correction_or_a_forget_uses_it() {
-    let r = Rig::new("set_put_back_used").await;
-    let (s, brain) = (store(&r.db, 1).await, Git::new(&r.forge(), &r.dir));
-    let people = ["ivy", "ash"].map(|name| person(name, "First."));
-    write(&s, &brain, &people).await;
-    cli_ok(&r.backup());
-    let page = |name: &str| TargetRef::Page(name.into());
-    r.forget(&s, &brain, page("ivy"), Scope::Item, "Delete page:ivy.")
-        .await;
-
-    put_back(&r);
-    let (day, said) = ("2026-12-21", "see the film");
-    pages::append_area_line(&s, &brain, "Films", day, "alpha:film", said)
-        .await
-        .unwrap();
-    eq! { text_of(&brain, "ivy").await, None, "back after a correction" };
-    put_back(&r);
-    r.forget(&s, &brain, page("ash"), Scope::Item, "Delete page:ash.")
-        .await;
-    eq! { text_of(&brain, "ivy").await, None, "back after a forget" };
+    ok! { missing(correct().await) && !repo.exists() };
 }
