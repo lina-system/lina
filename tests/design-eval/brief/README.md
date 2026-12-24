@@ -46,6 +46,6 @@ So far two agents have filled in the forms and a third has applied the correctio
 - Whether an item's text means what its quote means. A quote only has to occur in the words, so "fix it to the pot" can be cut out of "don't fix it to the pot", and a single letter is enough.
 - Whether a reader understood these things or only followed the headings. The right answers come from the brief, so a reader who follows a wrongly placed item counts as right.
 - Whether a sentence that stayed the same after a correction is still true.
-- What is wrong with a brief whose lists hold something other than objects, such as `required: [null]`. The command stops with an error and exit 1.
+- What is wrong with a brief whose lists hold something other than objects, such as `required: [null]`. The command may stop with an error and exit 1, and it does not notice a surplus entry in `checked`.
 - Whether a step is approved. Approval belongs to the core at the time of the act ([permissions](../../../docs/core/permissions.md)), and no case here exercises it.
 - Whether the shortened speech sounds right. The voice is made of tones, and the measure covers only the order and length of the gaps.

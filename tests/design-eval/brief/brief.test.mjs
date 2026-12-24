@@ -69,6 +69,7 @@ const BAD = [
   ['explore', 'unknown-want wants', 'what is wanted is a name every object has', (b) => { b.wants = 'constructor'; }],
   ['ambiguity', 'question-changes-nothing Q1', 'the question has a single answer', (b) => { b.questions[0].answers.pop(); }],
   ['ambiguity', 'question-changes-nothing Q1', 'two of three answers lead to one outcome', (b) => b.questions[0].answers.push({ ...b.questions[0].answers[0], answer: 'Neither' })],
+  ['complete', 'named-like-a-field success', 'an item has the name of a field, so a correction could mean either', (b) => { b.unknown.push({ id: 'success', what: 'The date.' }); }],
   ['complete', 'missing-part title', 'the title is blank', (b) => { b.title = ' '; }],
   ['complete', 'not-looked-first example', 'no example was looked at', (b) => { b.checked = b.checked.filter(({ kind }) => kind !== 'example'); }],
   ['complete', 'not-looked-first failure', 'it does not say what was looked at', (b) => { b.checked.find(({ kind }) => kind === 'failure').what = ''; }],

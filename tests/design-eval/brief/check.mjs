@@ -61,6 +61,7 @@ export function checkBrief(brief, input) {
 
   const ids = itemsOf(brief).map(({ item }) => item.id);
   for (const id of new Set(ids.filter((id, at) => ids.indexOf(id) !== at))) add('in-two-places', id, 'one item stands in two parts of the brief');
+  for (const id of ids.filter((id) => Object.hasOwn(brief, id))) add('named-like-a-field', id, 'a correction that names it could mean the item or the field');
   for (const { item } of itemsOf(brief)) if (isBlank(textOf(item))) add('no-text', item.id, 'it does not say what it is');
 
   for (const item of [...brief.required, ...brief.exceptions]) {
