@@ -16,15 +16,18 @@ import { Sharing, type Agent } from "./view-sharing";
 import "../ui/list-filters.css";
 import { SEP, VIEW_WORD, W } from "../../../client/src/words";
 import {
-  choiceShape, confirmed, SINGLE_RECORD, fieldOf, hiddenSources, itemLabel, linkField, optionOf, partState, rowsOf, shown,
+  choiceShape, confirmed, SINGLE_RECORD, fieldOf, hiddenSources, itemLabel, linkField, optionOf, partState, rowsOf, shown, usable,
   type DeskRef, type EditRefusal, type LayoutPart, type PartState, type Row, type SourceData, type ViewChange, type ViewDefinition, type ViewEdit, type ViewIO, type ViewRead,
 } from "../../../client/src/views/view-model";
 
 /** Typed but not saved, per view, part and item, so the same view opened again from a card or the Desk shows it. */
 const DRAFTS = new Map<string, Readonly<Record<string, string>>>();
+export const viewTextUnsaved = () => [...DRAFTS.values()].some((values) => Object.values(values).some((value) => value.trim() && value !== "false"));
 /** An edit whose answer was lost, kept whole: sent again it is the same request (id, source, base and change), so the
  *  core writes it once, and a source changed or made again since then answers it as a conflict instead of taking it. */
 const PENDING = new Map<string, ViewEdit>();
+/** The end of a sign-in: the next person gets neither the text nor the answer to an earlier save. */
+export const clearViewDrafts = () => { DRAFTS.clear(); PENDING.clear(); };
 const newRequest = () => globalThis.crypto?.randomUUID?.() ?? `r${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
 
 type Notice = EditRefusal;
@@ -68,6 +71,12 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
   const sequence = useRef(0), reading = useRef(false), title = useRef<HTMLHeadingElement>(null);
   // A background refresh must not silently rebase a form the person is still editing.
   const bases = useRef(new Map<string, string>());
+  /** What was typed goes once the core no longer lets this person read the view, or the sources of one of its parts. */
+  const forget = (part?: string) => {
+    const under = (slot: string) => part === undefined || slot === part || slot.startsWith(`${part}/`);
+    for (const key of DRAFTS.keys()) if (key.startsWith(`${id}/`) && under(key.slice(id.length + 1))) DRAFTS.delete(key);
+    for (const slot of bases.current.keys()) if (under(slot)) bases.current.delete(slot);
+  };
   async function refresh(): Promise<ViewRead | null> {
     const ticket = ++sequence.current;
     reading.current = true;
@@ -77,12 +86,15 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
     if (!result?.ok) {
       const code = result?.code ?? "failed", retry = code === "failed" || (code === "unreadable" && shownOnce.current);
       setUnread(retry);
+      // The core does not tell a refused view from a removed one.
+      if (code === "not_allowed" || code === "unknown_view") forget();
       if (!retry) setGone(code === "not_allowed" ? VIEW_WORD.noAccess : VIEW_WORD.gone);
       return null;
     }
     shownOnce.current = true;
     setUnread(false);
     setGone(null);
+    for (const part of result.view.definition.layout) if (partState(part, result.view) === "no-access") forget(part.id);
     setView(result.view);
     return result.view;
   }
@@ -256,7 +268,7 @@ function Nothing({ part, filter, ctx }: { part: LayoutPart; filter: Filter; ctx:
     </div>
   );
 }
-const focusFirst = (within: HTMLElement | undefined) => within?.querySelector<HTMLElement>("input, select")?.focus();
+const focusFirst = (within: HTMLElement | undefined) => within?.querySelector<HTMLElement>("input:enabled, select:enabled")?.focus();
 
 function Status({ part, ctx }: { part: LayoutPart; ctx: Ctx }) {
   const source = part.source ?? "", key = part.key ?? "", field = fieldOf(ctx.def, source, key), rows = rowsOf(ctx.view.sources[source]), target = part.of ?? "";
@@ -310,12 +322,20 @@ function Choice({ part, readOnly, ctx }: { part: LayoutPart; readOnly: boolean; 
 }
 
 function Fields({ part, source, slot, readOnly, ctx, extra }: { part: LayoutPart; source: string; slot: string; readOnly: boolean; ctx: Ctx; extra?: Readonly<Record<string, unknown>> }) {
-  const values = ctx.draft(slot) ?? {}, fields = part.fields ?? [];
+  const fields = part.fields ?? [];
+  // A pick outlives its file: only the files the form still offers count as chosen, so it sends what it shows.
+  const offered = (key: string, value: string) => {
+    const f = fieldOf(ctx.def, source, key);
+    if (f?.type !== "item" && f?.type !== "items") return value;
+    const ids = rowsOf(ctx.view.sources[f.of ?? ""]).filter(usable).map((it) => it.id);
+    return value.split("\n").filter((id) => ids.includes(id)).join("\n");
+  };
+  const values: Record<string, string> = Object.fromEntries(Object.entries(ctx.draft(slot) ?? {}).map(([key, value]) => [key, offered(key, value)]));
   const submit = async (e: Event) => {
     e.preventDefault();
     if (!Object.values(values).some((v) => v.trim())) return focusFirst(e.currentTarget as HTMLFormElement);
     const typed: Record<string, unknown> = {};
-    for (const { key } of fields) { const f = fieldOf(ctx.def, source, key), v = values[key]; if (v === undefined || v === "") continue; typed[key] = f?.type === "number" ? Number(v) : f?.type === "bool" ? v === "true" : v; }
+    for (const { key } of fields) { const f = fieldOf(ctx.def, source, key), v = values[key]; if (v === undefined || v === "") continue; typed[key] = f?.type === "number" ? Number(v) : f?.type === "bool" ? v === "true" : f?.type === "items" ? v.split("\n") : v; }
     // What was typed while the save was on its way was not sent: only the values sent are cleared once saved.
     const sent = ctx.draft(slot);
     if (await ctx.edit(part, slot, source, { add: { values: { ...extra, ...typed } } }, ctx.view.sources[source]) && ctx.draft(slot) === sent) ctx.setDraft(slot, null);
@@ -324,9 +344,17 @@ function Fields({ part, source, slot, readOnly, ctx, extra }: { part: LayoutPart
     <form class="view-input" onSubmit={(e) => void submit(e)}>
       {fields.map(({ key, label: name }) => {
         const f = fieldOf(ctx.def, source, key), set = (v: string) => ctx.setDraft(slot, { ...values, [key]: v }, ctx.view.sources[source]?.version), value = values[key] ?? "";
+        const of = f?.of ?? "", read = ctx.view.sources[of]?.state, files = rowsOf(ctx.view.sources[of]), lost = read === "ok" ? null : STATE_WORD[read === "missing" ? "missing" : "no-access"], picked = value ? value.split("\n") : [];
+        if (f?.type === "items") return (
+          <fieldset key={key} class="view-field view-files" disabled={readOnly}><legend>{name}</legend>
+            {lost ? <span class="sub">{lost}</span> : null}
+            {files.map((it) => <label key={it.id}><input type="checkbox" name={key} value={it.id} checked={picked.includes(it.id)} disabled={!usable(it)} onChange={(e) => set((e.currentTarget.checked ? [...picked, it.id] : picked.filter((id) => id !== it.id)).join("\n"))} />{label(ctx, of, it)}</label>)}
+          </fieldset>
+        );
         return (
           <label key={key} class="view-field"><span>{name}</span>
             {f?.type === "choice" ? <select name={key} value={value} disabled={readOnly} onChange={(e) => set(e.currentTarget.value)}><option value="" />{f.options?.map(optionOf).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
+              : f?.type === "item" ? <select name={key} value={value} disabled={readOnly || lost !== null} onChange={(e) => set(e.currentTarget.value)}><option value="">{lost}</option>{files.map((it) => <option key={it.id} value={it.id} disabled={!usable(it)}>{label(ctx, of, it)}</option>)}</select>
               : f?.type === "bool" ? <input type="checkbox" name={key} checked={value === "true"} disabled={readOnly} onChange={(e) => set(String(e.currentTarget.checked))} />
               : f?.type === "number" ? <input type="number" name={key} value={value} disabled={readOnly} onInput={(e) => set(e.currentTarget.value)} />
               : f?.type === "date" ? <input type="date" name={key} value={value} disabled={readOnly} onInput={(e) => set(e.currentTarget.value)} />

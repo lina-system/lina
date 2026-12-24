@@ -12,7 +12,6 @@ import { containsText } from "../../../client/src/text-match";
 import { dateClock } from "../../../client/src/time";
 import { BackIcon, ChatIcon, DockIcon, DoneIcon, GearIcon, SearchIcon } from "../ui/icons";
 import { PageHeader } from "../ui/page-header";
-import { CreateMenu } from "./create-menu";
 import { destinations } from "./destinations";
 import { ListFilters, waitingCount } from "../ui/list-filters";
 import { NoMatch } from "../ui/no-match";
@@ -200,14 +199,14 @@ export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {
     return route.name === "file" ? route.path : route.name === "setting" ? W.settings : W.feed;
   };
   return <nav ref={bar} class="app-sidebar" data-mode={wide ? "rail" : "bar"} aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
-    {wide && <CreateMenu />}
+    {wide && <button type="button" class="brand-home" title={`${W.wordmark} ${W.home}`} aria-label={`${W.wordmark} ${W.home}`} data-testid="brand-home" onClick={() => selectTab("home")}><span class="brand-symbol" /></button>}
     {wide && !split && <div class="rail-head"><button type="button" title={toggleName} aria-label={toggleName} aria-expanded={listOpen} data-testid="toggle-goals" onClick={toggleList}><DockIcon /></button></div>}
     <div class="destinations" data-testid={wide ? "rail" : "tab-bar"}>
       {destinations.map(({ id, label, icon: Icon }) => <Fragment key={id}>{wide && id === "settings" && <>
         <SearchButton />
         <button type="button" title={W.settings} aria-label={W.settings} data-testid="nav-preferences" aria-current={inSettings && page !== "search" ? "page" : undefined} onClick={() => selectTab("settings", href({ name: "settings" }))}><GearIcon /></button>
         <PinnedRailTools />
-      </>}<button type="button" title={wide ? label : undefined} aria-label={label} data-testid={`nav-${id}`} aria-current={active === id && page !== "search" && !(wide && id === "settings" && inSettings) ? "page" : undefined} onPointerDown={() => { cancel(); hold.current = window.setTimeout(() => { if (recentFor(id).length) setRecent(id); }, 500); }}
+      </>}<button type="button" title={wide ? label : undefined} aria-label={label} data-testid={`nav-${id}`} aria-current={active === id && page !== "search" && !(wide && inSettings) ? "page" : undefined} onPointerDown={() => { cancel(); hold.current = window.setTimeout(() => { if (recentFor(id).length) setRecent(id); }, 500); }}
         onPointerLeave={cancel} onPointerCancel={cancel} onPointerUp={cancel}
         onClick={() => { if (!recent) selectTab(id, wide && id === "settings" && tabStart(id) === href({ name: "settings" }) ? href({ name: "setting", page: "me" }) : undefined); }}><Icon />{!wide && <span>{label}</span>}{!wide && id === "home" && count > 0 && <small class="tab-badge" data-testid="home-count">{count}</small>}</button></Fragment>)}
     </div>

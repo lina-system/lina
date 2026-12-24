@@ -11,6 +11,9 @@ if (typeof HTMLDialogElement !== "undefined") {
   HTMLDialogElement.prototype.close = function () { this.open = false; };
 }
 
+// jsdom lays nothing out, so nothing scrolls into view; a test that needs that stubs its own observer.
+globalThis.IntersectionObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof IntersectionObserver;
+
 const pinned = process.env.LINA_TEST_CLOCK?.match(/^(\d\d):(\d\d)$/);
 if (pinned) {
   beforeEach(() => {

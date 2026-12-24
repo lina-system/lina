@@ -63,6 +63,36 @@ fn start_with_days(node: &Path, limit: u64, days: &str) -> tokio::process::Child
         .unwrap()
 }
 
+/// Waits until the node's first heartbeat and its shell-proof poll are over. Both lock the node's row, and a retention
+/// check that meets the lock answers `retry`.
+async fn started(c: &TurnCtx, machine: &nodes::MachineId) {
+    wait_until("node started", async || {
+        c.scalar::<bool>(
+            "SELECT seen_at IS NOT NULL AND (tools ? 'shell' OR failing ? 'shell') FROM public.nodes WHERE node_id=$1",
+            &[&machine.0],
+        )
+        .await
+        .then_some(())
+    })
+    .await;
+}
+
+/// Waits until the node itself waits for snapshot requests. Its heartbeat comes from another task and can be earlier.
+/// The core keeps one waiting request per node and ends the older one with `null` when the next arrives, so `null` here
+/// means that the node's request came after this one. The core also ends a request with `null` after 20 s, hence the
+/// shorter limit.
+async fn listening(c: &TurnCtx) {
+    wait_until("node waits for snapshot requests", async || {
+        let request = client()
+            .post(format!("{}/node/snapshots/next", api(&c.core)))
+            .bearer_auth(NODE_TOKEN)
+            .json(&Value::Null);
+        let ended = tokio::time::timeout(Duration::from_secs(10), exchange(request)).await;
+        ended.ok().map(|got| assert_eq!(got, (200, Value::Null)))
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn interrupted_ssh_take_expires_once_and_preserves_shared_bytes() {
     use lina_core::permissions::keep::{
@@ -164,15 +194,7 @@ async fn joined_node_holds_the_copy_and_refuses_to_replace_a_later_edit() {
     assert_eq!(unauthenticated.status(), 401);
     let start = || start_node(&node, 8);
     let mut process = start();
-    wait_until("joined node polled", async || {
-        c.scalar::<bool>(
-            "SELECT seen_at IS NOT NULL FROM public.nodes WHERE node_id=$1",
-            &[&machine.0],
-        )
-        .await
-        .then_some(())
-    })
-    .await;
+    listening(&c).await;
     for (name, remove) in [("old", true), ("edited", false)] {
         let file = node.join(name);
         fs::write(&file, "original").unwrap();
@@ -213,6 +235,16 @@ async fn joined_node_holds_the_copy_and_refuses_to_replace_a_later_edit() {
             "SELECT decision_id FROM permissions.decisions WHERE what=$1 AND kind='kept' AND undo ? 'after' AND undo->>'ssh_node'=$2",
             &[&cmd, &machine.0.to_string()]
         ).await;
+        let verdict: (String, String) = c
+            .owner
+            .query_one(
+                "SELECT evidence->>'rule', evidence->>'call' FROM permissions.decisions WHERE decision_id=$1 AND evidence ? 'turn'",
+                &[&decision],
+            )
+            .await
+            .map(|row| (row.get(0), row.get(1)))
+            .unwrap();
+        assert_eq!(verdict, ("policy.kept.node".to_owned(), name.to_owned()));
         if !remove {
             fs::write(&file, "later").unwrap();
         }
@@ -358,15 +390,8 @@ async fn ssh_retention_rechecks_the_store_and_waits_for_a_committed_removal() {
     assert_eq!(before.bytes, 18);
     before.limit = 12;
     let mut process = start_node(&node, 64);
-    wait_until("node available for undo", async || {
-        c.scalar::<bool>(
-            "SELECT seen_at IS NOT NULL FROM public.nodes WHERE node_id=$1",
-            &[&machine.0],
-        )
-        .await
-        .then_some(())
-    })
-    .await;
+    started(&c, &machine).await;
+    listening(&c).await;
     c.owner.batch_execute("BEGIN").await.unwrap();
     c.owner
         .query_one(
@@ -514,16 +539,8 @@ async fn abandoned_copy(case: &str, timeout: bool, core_days: &str, node_days: &
     }
     let start_node = || start_with_days(&node, 8, node_days);
     let mut process = start_node();
-    wait_until("joined node", async || {
-        // Also wait for the startup shell-proof poll so it cannot fire during the retention check.
-        c.scalar::<bool>(
-            "SELECT seen_at IS NOT NULL AND (tools ? 'shell' OR failing ? 'shell') FROM public.nodes WHERE node_id=$1",
-            &[&machine.0],
-        )
-        .await
-        .then_some(())
-    })
-    .await;
+    started(&c, &machine).await;
+    listening(&c).await;
     let ask = async |name: &str, text: &str| {
         fs::write(node.join(name), text).unwrap();
         c.stand_in.next(&[

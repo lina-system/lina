@@ -117,6 +117,10 @@ fn discover() -> Option<Vec<PathBuf>> {
 }
 
 impl Services {
+    pub(super) fn beside_server(&self) -> bool {
+        !self.groups.is_empty()
+    }
+
     pub(super) fn latency(&mut self, elapsed: Duration) {
         if self.probes.len() == 5 {
             self.probes.remove(0);

@@ -21,7 +21,7 @@ test("work-only home has no talk, status or agent-ops, and a hidden address open
   await expect(page.getByTestId("menu")).toHaveCount(0);
   await expect(page.getByTestId("tab-bar")).toHaveCount(0);
   await expect(page.getByTestId("nav-settings")).toHaveCount(0);
-  await expect(page.getByTestId("dnd-toggle")).toHaveCount(0);
+  await expect(page.getByTestId("notification-switch")).toHaveCount(0);
   await expect(page.locator("[data-testid^=nav-agent-], [data-testid^=nav-talk-]")).toHaveCount(0);
   await expect(page.getByTestId("todo-quick-add")).toBeVisible();
   if (phone) {
@@ -52,7 +52,7 @@ test("work-only to-do's recommended choice is first and filled, with no word", a
   await expect(choices.nth(0)).toHaveClass(/is-filled/);
   const fill = (index: number) => choices.nth(index).evaluate((node) => [getComputedStyle(node).backgroundColor, getComputedStyle(node).color].join(" "));
   const dark = await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches);
-  expect(await fill(0)).toBe(dark ? "rgb(105, 148, 135) rgb(11, 21, 18)" : "rgb(19, 104, 89) rgb(255, 255, 255)");
+  expect(await fill(0)).toBe(dark ? "rgb(92, 134, 255) rgb(15, 18, 32)" : "rgb(64, 90, 183) rgb(255, 255, 255)");
   expect(await fill(1)).not.toBe(await fill(0));
   await expect(page.getByTestId("screen-item")).not.toContainText("추천");
 });

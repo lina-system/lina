@@ -11,10 +11,10 @@ nobody depends on it for daily use yet, each alpha follows a finished epic, and 
 
 | Version | What it is |
 | --- | --- |
-| `0.1.0-alpha.N` | Alpha N (N = 1, 2, 3, ...): released when an epic of milestone `0.1.0` is closed, with the owner's approval |
-| `0.1.0` | The release that closes milestone `0.1.0` and ends the alpha |
-| `0.M.0` (M of 2 or more) | The release that closes milestone `0.M.0` |
-| `0.M.P` (P of 1 or more) | The P-th fix release of `0.M.0`, closing milestone `0.M.P` ([After the alpha](#after-the-alpha)) |
+| `0.1.0-alpha.N` | Alpha N (N = 1, 2, 3, ...): released when an epic of `0.1.0` is closed, with the owner's approval |
+| `0.1.0` | The release that closes the milestones of `0.1.0` and ends the alpha |
+| `0.M.0` (M of 2 or more) | The release that closes the milestones of `0.M.0` |
+| `0.M.P` (P of 1 or more) | The P-th fix release of `0.M.0`, closing the milestones of `0.M.P` ([After the alpha](#after-the-alpha)) |
 
 A build that is not a release sorts after the last release it is built on, and below the next one:
 
@@ -27,18 +27,23 @@ A build that is not a release sorts after the last release it is built on, and b
 N is the last alpha released (`alpha.0` before the first), `<next>` the next release of the branch, `<count>`
 `git rev-list --count HEAD` and `<commit>` the short commit. None of them is ever tagged.
 
-- Each release has one milestone on GitHub, titled exactly with its version: `0.1.0`, `0.2.0`, `0.3.0`. Its work is
-  split into epic issues and their sub-issues, never into more milestones. Milestone `0.1.0` holds the epics M3.5,
-  M3.6, Memory (M4) and Always on (M5). A milestone whose title is not a version (`Native mobile app (later)`) is not
-  planned for a release yet.
+- The milestones of a version are declared, all of them and in order, in
+  [`.github/release-milestones.json`](../../.github/release-milestones.json). They are topics numbered from 01 and
+  titled `NN. <Topic> (<version>)`, such as `10. LINA | Live World and standalone acceptance (0.1.0)`, or for a small
+  release one milestone titled exactly with its version (`0.1.1`). Adding, renaming or dropping one on GitHub changes
+  the declaration in the same step, through a pull request: the release fails while the two differ. A milestone whose
+  title does not end in a version (`Native apps | Shared client, desktop and mobile (later)`, `Upkeep (rolling)`) is
+  not planned for a release and is never declared.
 - Work with no target version goes to a topic milestone titled `<Topic> (later)`, such as
-  `Security: vault and post-quantum (later)`; there is no catch-all milestone. When a topic gets a target version,
-  its issues move into that version's milestone together with the topic's epic issue. A topic milestone left empty
-  is closed, not deleted.
-- The alpha's milestones were named by stage (`M3.5 ...`, `M4 ...`). Once M3.5 is closed they are merged into
-  milestone `0.1.0` as its epics; the first alpha comes after that.
+  `Security: vault and post-quantum (later)`; there is no catch-all milestone. When a topic gets a target version, it
+  takes a number and the version replaces `(later)`; when only some of its issues do, they move into one of that
+  version's milestones. A topic milestone left empty is closed, not deleted.
+- The alpha's milestones were first named by stage (`M3.5 ...`, `M4 ...`), then merged into one milestone `0.1.0`,
+  whose epics the first two alphas shipped. Topics numbered from 01 replaced it. It stays closed as their record.
 - M0 and M1 shipped as `0.0.1-alpha.1`, followed by the fix `0.0.1-alpha.1.1`. Those two tags stay as the record of
   the first alpha; every new version sorts above them.
+- `Upkeep (rolling)` holds maintenance that never finishes as a whole. It is neither a version's milestone nor a
+  topic. [Delivery](delivery.md#issues-without-a-target-version) says how to review it and the `(later)` topics.
 
 Semantic Versioning orders them:
 
@@ -92,7 +97,7 @@ A change travels one road, and each step has a gate:
    `ci.yml` on the trunk runs the same checks and can stand in for the night before a release. Nothing is released
    while the trunk's last nightly or manual run is red.
 4. **Release tag.** With the owner's approval, a commit whose nightly or manual CI run passed is tagged: an alpha after an epic
-   closes, later a release when its milestone closes ([Making a release](#making-a-release)). The Release workflow
+   closes, later a release when its milestones close ([Making a release](#making-a-release)). The Release workflow
    checks the tag ([below](#what-the-release-workflow-checks)) and makes a draft the owner publishes.
 5. **The core.** The server the owner uses every day is upgraded to the published release, with a backup first
    ([the upgrade promise](#the-upgrade-promise)). Development and nightly builds never reach it.
@@ -107,14 +112,20 @@ Before it builds anything for a tag, the Release workflow fails it (`scripts/rel
   `1.0.0` or later are never tagged.
 - `v0.1.0-alpha.N`: the tagged commit is not on the trunk (`main`, or `dev` for a commit from before the switch); N is above 1 and
   `v0.1.0-alpha.(N-1)` is not tagged; or the `## Epics` table of `docs/releases/0.1.0-alpha.N.md` names no epic, or an
-  epic it names is not an issue of milestone `0.1.0`, is not closed, has no `Done: <evidence>` state or was already
-  named by an earlier alpha's notes.
+  epic it names is not an issue of milestone `0.1.0` or of a topic declared for `0.1.0`, is not closed, has no
+  `Done: <evidence>` state or was already named by an earlier alpha's notes.
 - `v0.M.0`: the tagged commit is not on the trunk. `v0.M.P` with P above 0: it is not on `release/0.M`, or
   `v0.M.(P-1)` is not tagged.
-- `v0.M.P`: the milestone titled exactly `0.M.P` is missing, still has open issues or is not closed, or has no row in
-  the `## Milestones` table of `docs/releases/<version>.md` whose state is `Done: <evidence>`. Another milestone the
-  table names must be closed too.
-- The milestones or the epics cannot be read.
+- `v0.M.P`: `.github/release-milestones.json` declares no milestones for `0.M.P`, or declares something other than one
+  milestone titled `0.M.P` or topics of `0.M.P` numbered from 01 without a gap or a repeat.
+- `v0.M.P`: a declared milestone is missing on GitHub, still has open issues or is not closed; or GitHub has another
+  milestone whose title ends in `(0.M.P)`, open or closed.
+- `v0.M.P`: the `## Milestones` table of `docs/releases/<version>.md` has no row whose state is `Done: <evidence>` for a
+  declared milestone, names one twice, or lists them out of order. Another version's milestone the table names must be
+  closed too, and it names no `(later)` topic or `Upkeep (rolling)`.
+- The `## Epics` table (alpha) or `## Milestones` table (`0.M.P`) has a line after its header that is not a row of two
+  cells, such as one whose title has a `|` that is not written `\|`.
+- The milestones, their declaration or the epics cannot be read.
 
 The tag must also equal the version the commit builds, and released store migrations must be unchanged
 (`scripts/ci/check_release_migrations.py`).
@@ -129,16 +140,19 @@ nightly or manual run passes.
 Every release needs the owner's approval. The steps for a release from the trunk; a fix release follows them on
 `release/0.M` ([After the alpha](#after-the-alpha)).
 
-1. When an epic of milestone `0.1.0` is closed (for an alpha) or the release's milestone is (for `0.M.P`), open the
-   release pull request to `main`:
+1. When an epic of `0.1.0` is closed (for an alpha) or every milestone declared for the release is (for `0.M.P`), open
+   the release pull request to `main`:
    - Run `python3 scripts/release/fold_changelog.py` from the repository root: it groups the
      [fragments](../../changelog.d/README.md) by heading in issue number order under `## [Unreleased]` in
      `CHANGELOG.md` and removes the fragment files. Insert `## [<version>] - <date>` between `## [Unreleased]` and the
      new entries.
    - Add `docs/releases/<version>.md` and a row in [docs/releases/README.md](../releases/README.md). An alpha's notes
      have an `## Epics` table: one row per epic it ships, `#<issue> <name>` and `Done: <evidence>` (where its exit
-     check ran and what it showed). A later release's notes have a `## Milestones` table with that row for its
-     milestone.
+     check ran and what it showed). A later release's notes have a `## Milestones` table with one such row for
+     each milestone `.github/release-milestones.json` declares for it, in that order and by its full title. A `|` in a
+     title is written `\|`: `| 01. Icarus \| Sessions, workers and recovery (0.1.0) | Done: <evidence> |`.
+     The core is built with the names of these files as its list of releases, which decides the nodes it works with
+     ([the upgrade promise](#the-upgrade-promise)).
    - Set the version in `Cargo.toml`, `Cargo.lock`, `apps/package.json` and `apps/package-lock.json` to the release.
 2. After it merges, audit the commit. Run the pre-release audit
    ([.agents/skills/release-upgrade-safety/SKILL.md](../../.agents/skills/release-upgrade-safety/SKILL.md)) on its
@@ -158,12 +172,13 @@ Every release needs the owner's approval. The steps for a release from the trunk
 
 ## After the alpha
 
-The alpha ends with `0.1.0`, when milestone `0.1.0` closes, and LINA is then in daily use. Versions are `0.M.P`: the
+The alpha ends with `0.1.0`, when its milestones close, and LINA is then in daily use. Versions are `0.M.P`: the
 minor M counts releases in order (`0.1.0`, `0.2.0`, ...), and the patch P counts the fix releases of one; each release
-closes the milestone titled with its version. `0.M.0` is still a tag on `main`. Only when `0.M.0` needs a fix is a
+closes the milestones declared for it. `0.M.0` is still a tag on `main`. Only when `0.M.0` needs a fix is a
 branch `release/0.M` cut from its tag; every `0.M.P` with P above 0 is built and tagged there. A fix merges into `main`
 first and is picked onto `release/0.M` by a pull request; a fix that only the release line needs goes to `release/0.M`
-with a matching change to `main`. `1.0.0` comes when the owner declares a stable release. Before the first fix
+with a matching change to `main`. The notes of a fix release also go to `main` before the next `0.M.0` is tagged, so that
+its core knows which release came before it. `1.0.0` comes when the owner declares a stable release. Before the first fix
 release, `scripts/ci/check_release_migrations.py` takes its baseline from the release line being fixed, not from a
 newer release of `main`.
 
@@ -171,8 +186,15 @@ newer release of `main`.
 
 - Each release is tested upgrading from the release just before it (`0.0.1-alpha.1.1` before `0.1.0-alpha.1`, then
   `0.1.0-alpha.1` before `0.1.0-alpha.2`), with a database backup first and the way back restored from it.
-- A node works with a core of its own release or one release ahead: upgrade the core first, then the nodes.
-- The app tells its user to update when the core it talks to runs a version it does not support.
+- A node works with a core of its own release or one release ahead: upgrade the core first, then the nodes. With a core
+  one release ahead a node finishes the work it has and gets no new work until it is upgraded. The core refuses any
+  other node and says which side to upgrade ([Versions a core works with](../core/nodes.md#versions-a-core-works-with)).
+  A build that is not a release counts as the last release it is built on, so every development build after
+  `0.1.0-alpha.2` counts as `0.1.0-alpha.2`. Development builds and candidates of `0.1.0` made after its alphas are
+  accepted by every alpha core, because they do not name the alpha they follow. The core counts the releases between the
+  two versions from the files of `docs/releases` it was built with, so `0.1.0` works with the last alpha only, and `0.2.0` with the last `0.1.P` only.
+- The app supports a core of its own release, whatever build of it runs: the two ship in one archive. It tells its
+  user to update when the core it talks to is of another release.
 - Store migrations only go forward. The way back from an upgrade is the backup taken right before the core upgrades;
   the upgrade takes it by itself (#2052), and until it does the [upgrade steps](../operations/install.md#upgrade)
   take it by hand. The release audit restores one such backup under the previous release before every release.

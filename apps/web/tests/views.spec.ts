@@ -2,9 +2,9 @@
 // Chromium and WebKit, used by keyboard on the Mac and by touch on the phone. Captures go to captures/view-*.png.
 import { mkdirSync } from "node:fs";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import { deskFilePath, viewPath } from "../../client/src/api/client";
+import { deskFilePath, VIEWS_PATH, viewPath } from "../../client/src/api/client";
 import { SyntheticViews, VIEW_EXAMPLES } from "../src/data/synthetic-views";
-import { gotoSynthetic, LIST_ROUTES, phoneViewport, serveCore, settledAnimations } from "./helpers";
+import { gotoSynthetic, LIST_ROUTES, phoneViewport, serveCore, settledAnimations, wav } from "./helpers";
 
 const QUEUE = "#/views/view_7c2e91a04b6d", COMPARE = "#/views/view_3f9a1c20b7de";
 const tag = (page: Page, info: TestInfo, dark = false) => `${phoneViewport(page) ? "390" : "1280"}${dark || info.project.name.includes("dark") ? "-dark" : ""}${info.project.name.includes("webkit") ? "-webkit" : ""}`;
@@ -83,31 +83,45 @@ test("by touch on the phone: every control is a full touch target, and a tap mov
   await shot(page, "compare-touch", info);
 });
 
-/** Two seconds of 8 kHz mono sound, silent in its second half. */
-function wav(): Buffer {
-  const rate = 8000, samples = rate * 2, file = Buffer.alloc(44 + samples, 128);
-  file.write("RIFF", 0); file.writeUInt32LE(36 + samples, 4); file.write("WAVEfmt ", 8); file.writeUInt32LE(16, 16); file.writeUInt16LE(1, 20); file.writeUInt16LE(1, 22);
-  file.writeUInt32LE(rate, 24); file.writeUInt32LE(rate, 28); file.writeUInt16LE(1, 32); file.writeUInt16LE(8, 34); file.write("data", 36); file.writeUInt32LE(samples, 40);
-  for (let i = 0; i < rate; i += 1) file[44 + i] = 128 + Math.round(100 * Math.sin((2 * Math.PI * 220 * i) / rate));
-  return file;
+async function serveView(page: Page, core: SyntheticViews, id: string): Promise<void> {
+  await serveCore(page, {
+    routes: [...LIST_ROUTES, ["desk"]],
+    onApi: async (route, url) => {
+      if (`${url.pathname}${url.search}` !== viewPath(id)) return false;
+      const read = await core.open(id);
+      if (read.ok) await route.fulfill({ json: read.view });
+      return read.ok;
+    },
+  });
 }
 
 test.describe("a comparison over HTTP", () => {
   test.use({ serviceWorkers: "block" });
+  test("a form offers the tool's files by name, each a full touch target with a long name inside it", async ({ page }, info) => {
+    const { mixes, notes } = VIEW_EXAMPLES.compare.sources, long = "가을발매앨범타이틀곡최종마스터링전믹스검토용파일".repeat(6);
+    if (mixes.kind !== "files" || notes.kind !== "records") throw new Error("the shared example compares files and keeps notes");
+    const def = { ...VIEW_EXAMPLES.compare,
+      sources: { ...VIEW_EXAMPLES.compare.sources, mixes: { ...mixes, files: mixes.files.map((f, i) => (i ? f : { ...f, path: `${long}.wav` })) }, notes: { ...notes, fields: { ...notes.fields, against: { type: "items" as const, of: "mixes" } } } },
+      layout: [...VIEW_EXAMPLES.compare.layout.map((p) => (p.id === "listen" ? { ...p, labels: "shown" as const } : p)), { id: "new_note", kind: "input" as const, source: "notes", fields: [{ key: "item", label: "Mix" }, { key: "against", label: "Against" }] }] };
+    await serveView(page, new SyntheticViews().put(def), def.id);
+    await page.goto(`/app/${COMPARE}`);
+    const form = part(page, "new_note"), rows = form.getByRole("group", { name: "Against" }).locator("label");
+    await expect(rows).toHaveText([long, "mix-b", "mix-c"]);
+    await form.getByRole("combobox", { name: "Mix" }).selectOption({ label: "mix-b" });
+    await form.getByRole("checkbox", { name: "mix-c" }).check();
+    await settledAnimations(page);
+    const frame = (await form.locator("form").boundingBox())!;
+    for (const box of await Promise.all((await rows.all()).map((r) => r.boundingBox()))) {
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(frame.x + frame.width);
+    }
+    await shot(page, "file-fields", info);
+  });
   test("a file name longer than the pane, without a space, wraps inside its choice", async ({ page }) => {
     const { mixes } = VIEW_EXAMPLES.compare.sources, long = "가을발매앨범타이틀곡최종마스터링전믹스검토용파일".repeat(6);
     if (mixes.kind !== "files") throw new Error("the shared example compares files");
     const named = { ...VIEW_EXAMPLES.compare, sources: { ...VIEW_EXAMPLES.compare.sources, mixes: { ...mixes, files: mixes.files.map((f, i) => ({ ...f, path: `${long}${i + 1}.wav` })) } }, layout: VIEW_EXAMPLES.compare.layout.map((p) => (p.id === "listen" ? { ...p, labels: "shown" as const } : p)) };
-    const core = new SyntheticViews().put(named);
-    await serveCore(page, {
-      routes: [...LIST_ROUTES, ["desk"]],
-      onApi: async (route, url) => {
-        if (`${url.pathname}${url.search}` !== viewPath(named.id)) return false;
-        const read = await core.open(named.id);
-        if (read.ok) await route.fulfill({ json: read.view });
-        return read.ok;
-      },
-    });
+    await serveView(page, new SyntheticViews().put(named), named.id);
     await page.goto(`/app/${COMPARE}`);
     const chips = part(page, "pick").getByRole("button");
     await expect(chips).toHaveText([1, 2, 3].map((n) => `${long}${n}`));
@@ -125,6 +139,80 @@ test.describe("a comparison over HTTP", () => {
       return [...text.getClientRects()].flatMap((line) => [line.left - box.left, box.right - line.right].flatMap((x) => [line.top - box.top, box.bottom - line.bottom].map((y) => (x < radius && y < radius ? Math.hypot(radius - x, radius - y) - radius : 0))));
     }));
     expect(Math.max(...past)).toBeLessThanOrEqual(0);
+  });
+
+  test("beside a goal in a narrow window the title stays readable and sharing stays inside the pane", async ({ page }, info) => {
+    test.skip(phoneViewport(page), "a phone shows one pane at a time");
+    const queue = { ...VIEW_EXAMPLES.queue, goal: "G1" }, core = new SyntheticViews().put(queue);
+    await serveCore(page, {
+      routes: [...LIST_ROUTES, ["desk"], ["item", "G1"]],
+      onApi: async (route, url) => {
+        if (url.pathname === VIEWS_PATH) { await route.fulfill({ json: { views: core.list() } }); return true; }
+        if (`${url.pathname}${url.search}` !== viewPath(queue.id)) return false;
+        const read = await core.open(queue.id);
+        if (read.ok) await route.fulfill({ json: read.view });
+        return read.ok;
+      },
+    });
+    await page.goto("/app/#/threads/ag-1/G1");
+    await page.getByTestId("thread-detail").click();
+    await page.getByRole("tab", { name: "결과물", exact: true }).click();
+    await page.getByTestId("goal-views").getByText(queue.title).click();
+    const sharing = page.getByTestId("view-sharing");
+    await sharing.locator("summary").click();
+    await expect(sharing.getByTestId("share-file").first()).toBeVisible();
+    await expect(page.getByTestId("goal-list")).toBeVisible();
+    for (const width of [900, 1024, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      await shot(page, `share-beside-goal-${width}`, info);
+      const pane = (await page.getByTestId("detail-pane").boundingBox())!, title = (await page.getByRole("heading", { name: queue.title }).boundingBox())!;
+      expect.soft(title.height, `title lines at ${width}`).toBeLessThan(30);
+      for (const control of await sharing.locator("select, input, button").all()) {
+        const box = (await control.boundingBox())!;
+        expect.soft(box.x, `left edge at ${width}`).toBeGreaterThanOrEqual(pane.x);
+        expect.soft(box.x + box.width, `right edge at ${width}`).toBeLessThanOrEqual(pane.x + pane.width);
+      }
+    }
+  });
+  test("beside a goal in a short window every sharing control can be reached under a long title", async ({ page }) => {
+    test.skip(phoneViewport(page), "a phone shows one pane at a time");
+    const queue = { ...VIEW_EXAMPLES.compare, goal: "G1", title: "가을 발매 앨범 타이틀곡 최종 마스터링 전 믹스 검토 목록" }, core = new SyntheticViews().put(queue);
+    await serveCore(page, {
+      routes: [...LIST_ROUTES, ["desk"], ["item", "G1"]],
+      onApi: async (route, url) => {
+        if (url.pathname === VIEWS_PATH) { await route.fulfill({ json: { views: core.list() } }); return true; }
+        if (`${url.pathname}${url.search}` !== viewPath(queue.id)) return false;
+        const read = await core.open(queue.id);
+        if (read.ok) await route.fulfill({ json: read.view });
+        return read.ok;
+      },
+    });
+    await page.goto("/app/#/threads/ag-1/G1");
+    await page.getByTestId("thread-detail").click();
+    await page.getByRole("tab", { name: "결과물", exact: true }).click();
+    await page.getByTestId("goal-views").getByText(queue.title).click();
+    const sharing = page.getByTestId("view-sharing");
+    await sharing.locator("summary").click();
+    await expect(sharing.getByTestId("share-file").first()).toBeVisible();
+    await expect(page.getByTestId("goal-list")).toBeVisible();
+    for (const [width, height] of [[900, 650], [900, 600], [1024, 600], [1280, 650]]) {
+      await page.setViewportSize({ width, height });
+      const reached = await sharing.evaluate((details) => {
+        const panel = details.querySelector(".view-share-panel")!, never = new Set(details.querySelectorAll("summary, select, input, button"));
+        let pane = details.parentElement!;
+        while (!/auto|scroll/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement!;
+        for (const paneAt of [0, 0.5, 1]) for (const panelAt of [0, 0.25, 0.5, 0.75, 1]) {
+          pane.scrollTop = paneAt * (pane.scrollHeight - pane.clientHeight);
+          panel.scrollTop = panelAt * (panel.scrollHeight - panel.clientHeight);
+          for (const control of never) {
+            const box = control.getBoundingClientRect(), hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+            if (hit && control.contains(hit)) never.delete(control);
+          }
+        }
+        return [...never].map((control) => control.textContent || control.tagName);
+      });
+      expect.soft(reached, `out of reach at ${width}x${height}`).toEqual([]);
+    }
   });
 
   test("a take plays from its file: its length, its place and its waveform come from the decoded sound", async ({ page }) => {

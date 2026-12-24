@@ -4,7 +4,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ReportImage } from "../../../client/src/data/source";
 import { docBlocks, type DocImage, type DocRules } from "../markdown";
 import { REPORT_WORD } from "../../../client/src/words";
+import { CodeBlock } from "../kit/code-block";
+import { CloseIcon } from "../ui/icons";
 import { blockFence } from "./blocks";
+import { PictureStage, usePictureKeys } from "./pictures";
 
 export function ownImage(reportId: string, src: string): number | null {
   const own = /^(?:\.\/)?images\/(\d{1,4})$/.exec(src) ?? new RegExp(`^/reports/${reportId}/images/(\\d{1,4})$`).exec(src);
@@ -59,32 +62,33 @@ export function ReportBody({ reportId, body, revision = "", loadImage }: { repor
     shown.push({ key: place, url, caption });
     return <span key={key} class="report-figure"><button type="button" class="report-image" onClick={() => setOpen(place)} aria-label={REPORT_WORD.imageOpen(caption || REPORT_WORD.image)}><img src={url} alt={image.alt} decoding="async" /></button>{caption ? <span class="report-caption">{caption}</span> : null}</span>;
   };
-  const rules: DocRules = { fence: blockFence((lines) => docBlocks(lines, rules)), image: imageNode, gallery: (imgs, key) => <div key={key} class="report-gallery" data-count={imgs.length}>{imgs}</div> };
+  const block = blockFence((lines) => docBlocks(lines, rules));
+  const rules: DocRules = { fence: (info, lines, key) => block(info, lines, key) ?? <CodeBlock key={key} lang={info.split(/\s/)[0]} lines={lines} />, image: imageNode, gallery: (imgs, key) => <div key={key} class="report-gallery" data-count={imgs.length}>{imgs}</div> };
   const blocks = docBlocks(body, rules), at = open === null ? -1 : shown.findIndex((e) => e.key === open);
   useEffect(() => { if (open !== null && at < 0) setOpen(null); }, [open, at]);
   return <><div class="md report-body">{blocks}</div>{at >= 0 ? <Lightbox images={shown} at={at} onMove={(i) => setOpen(shown[i].key)} onClose={() => setOpen(null)} /> : null}</>;
 }
 
 function Lightbox({ images, at, onMove, onClose }: { images: readonly Shown[]; at: number; onMove: (index: number) => void; onClose: () => void }) {
-  const close = useRef<HTMLButtonElement>(null), image = images[at], prev = at > 0 ? at - 1 : null, next = at < images.length - 1 ? at + 1 : null;
-  const current = useRef({ prev, next, onMove, onClose });
-  current.current = { prev, next, onMove, onClose };
+  const layer = useRef<HTMLDivElement>(null), close = useRef<HTMLButtonElement>(null), image = images[at];
   useLayoutEffect(() => { const opener = document.activeElement as HTMLElement | null; close.current?.focus(); return () => opener?.focus?.(); }, []);
-  useLayoutEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const now = current.current;
-      if (e.key === "Escape") now.onClose(); else if (e.key === "ArrowLeft" && now.prev !== null) now.onMove(now.prev); else if (e.key === "ArrowRight" && now.next !== null) now.onMove(now.next); else return;
-      e.preventDefault(); e.stopPropagation();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  // A step that reaches an end disables the control it came from, which would leave the keyboard with nothing in the layer.
+  useLayoutEffect(() => { const active = document.activeElement; if (active === document.body || active?.matches(":disabled")) close.current?.focus(); }, [at]);
+  usePictureKeys({ at, count: images.length, onMove, onClose });
+  const keepFocus = (e: KeyboardEvent) => {
+    if (e.key !== "Tab") return;
+    const controls = [...layer.current!.querySelectorAll<HTMLElement>("button:not(:disabled)")], [first, last] = [controls[0], controls[controls.length - 1]];
+    if (document.activeElement !== (e.shiftKey ? first : last)) return;
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+  };
   return createPortal(
-    <div class="report-lightbox" role="dialog" aria-modal="true" aria-label={image.caption || REPORT_WORD.image} data-testid="report-lightbox" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div class="report-lightbox-bar"><span class="report-lightbox-count" data-testid="report-lightbox-count">{REPORT_WORD.imageCount(at + 1, images.length)}</span><button type="button" class="text-button" ref={close} onClick={onClose}>{REPORT_WORD.close}</button></div>
-      <img class="report-lightbox-image" src={image.url} alt={image.caption} />
-      {image.caption ? <p class="report-lightbox-caption">{image.caption}</p> : null}
-      <div class="report-lightbox-steps"><button type="button" class="text-button" disabled={prev === null} onClick={() => prev !== null && onMove(prev)}>{REPORT_WORD.imagePrev}</button><button type="button" class="text-button" disabled={next === null} onClick={() => next !== null && onMove(next)}>{REPORT_WORD.imageNext}</button></div>
+    <div class="report-lightbox" role="dialog" aria-modal="true" aria-label={image.caption || REPORT_WORD.image} data-testid="report-lightbox" ref={layer} onKeyDown={keepFocus} onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <PictureStage at={at} onMove={onMove} countId="report-lightbox-count" pictures={images.map((each) => ({ name: each.caption || REPORT_WORD.image, thumb: <img class="result-thumb" src={each.url} alt="" /> }))}
+        caption={image.caption ? <p class="report-lightbox-caption">{image.caption}</p> : null}
+        close={<button type="button" class="picture-close" aria-label={REPORT_WORD.close} title={REPORT_WORD.close} ref={close} onClick={onClose}><CloseIcon /></button>}>
+        <img src={image.url} alt={image.caption} />
+      </PictureStage>
     </div>,
     document.body,
   );

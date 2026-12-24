@@ -13,3 +13,4 @@
 .file-link a { color: var(--label); overflow-wrap: anywhere; }
 .file-link a::after { content: ""; position: absolute; inset: 0; }
 .file-foot { margin: var(--inset) 0 0; padding-top: 10px; border-top: var(--line) solid var(--separator); }
+.is-framed .file-context-head { margin-top: 4px; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); color: var(--label); }

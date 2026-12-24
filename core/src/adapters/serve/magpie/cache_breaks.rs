@@ -13,6 +13,9 @@ use crate::outgoing::{self, NewOutgoing};
 use crate::settings;
 use crate::store::{AgentId, Store, StoreError};
 
+/// The item kind of the daily alert, whose item is the day.
+const ITEM_KIND: &str = "cache_breaks";
+
 /// Every agent's breaks of the turns with a request on `day`, each read in that agent's own scope.
 async fn owner_day(
     store: &Store,
@@ -103,7 +106,8 @@ fn dollars(micro: u64) -> String {
 }
 
 /// Sends the day's one alert when it is on and the known rewrite cost of the person's local day has passed the
-/// threshold. The `once_key` holds it to one a day whatever runs it: a replay, a restart, two checks at once.
+/// threshold. The `once_key` holds it to one a day whatever runs it: a replay, a restart, two checks at once. Nobody
+/// answers the alert and no screen opens it, so the icon stops counting it when its day is over.
 pub(in crate::adapters::serve) async fn alert(store: &Store) -> Result<bool, StoreError> {
     let (wanted, start_hour) = store
         .shared(async |tx| {
@@ -113,12 +117,18 @@ pub(in crate::adapters::serve) async fn alert(store: &Store) -> Result<bool, Sto
             ))
         })
         .await?;
-    if !wanted.enabled {
-        return Ok(false);
-    }
     let zone = zone(store).await?;
     let now = outgoing::now_utc();
     let day = cache::local_day(zone, start_hour, now.timestamp_millis());
+    let over = store
+        .shared(async |tx| outgoing::end_others(tx, ITEM_KIND, &day.to_string()).await)
+        .await?;
+    if over > 0 {
+        store.notify();
+    }
+    if !wanted.enabled {
+        return Ok(false);
+    }
     let once_key = format!("cache-break:owner:{day}");
     let sent = store
         .shared(async |tx| {
@@ -161,7 +171,7 @@ pub(in crate::adapters::serve) async fn alert(store: &Store) -> Result<bool, Sto
                     agent: &at.agent,
                     kind: outgoing::Kind::Monitor,
                     purpose: Some(outgoing::Purpose::Answer),
-                    item_kind: Some("cache_breaks"),
+                    item_kind: Some(ITEM_KIND),
                     item_id: Some(&day_text),
                     title: &title,
                     body: &body,

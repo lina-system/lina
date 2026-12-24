@@ -42,7 +42,7 @@ const FIVE_HOURS: &str = "5 hours";
 const REMOVED_RUNNER: &str = "omo";
 
 /// A call's tokens by purpose from `public.model_calls`, falling back to ended turns without call rows; and, per
-/// window, the calls the tokens leave out: those that answered with no token count, and those that failed.
+/// window, the calls whose tokens may be missing: those that answered with no token count, and those that failed.
 const AGENT_USAGE_SUMS: &str = "WITH edge AS (
         SELECT $1::timestamptz AS at,
             $2::timestamptz AS day,
@@ -735,8 +735,8 @@ impl Windows {
     }
 }
 
-/// Tokens counted from the usage the gateway sent, and the calls they leave out: `unmeasured` answered with no token count,
-/// `failed` did not answer. A sum is whole only when both are zero.
+/// Tokens counted from the usage the gateway sent, and the calls whose tokens may be missing: `unmeasured` answered with no
+/// token count, `failed` did not answer in full. A sum is whole only when both are zero.
 #[derive(Clone, Copy, Default)]
 struct Sums {
     tokens: Windows,

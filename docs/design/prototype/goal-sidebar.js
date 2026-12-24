@@ -8,8 +8,10 @@ const goalSidebar = (() => {
     prefs = JSON.parse(localStorage.getItem(storeKey)) || {}
   } catch {}
   const folded = new Set(Array.isArray(prefs.folded) ? prefs.folded : [])
-  // The list's own button is the only way to fold it. Folded, it stays as a strip of faces. Navigation never folds it.
-  let open = prefs.open ?? true
+  // The list's own button folds it to a strip of faces, and that choice is kept. In a window too narrow for the list, a chat
+  // and its agent's panel, the panel folds it until it closes; `held` is the person unfolding it meanwhile.
+  let open = prefs.open ?? true,
+    held = false
   const changeWidth = () => {
     linked = null
     if (!mobile.matches && current.page === 'home') open = true
@@ -22,6 +24,7 @@ const goalSidebar = (() => {
     railY = 0,
     treeY = 0,
     previousRoute,
+    mountedWidth,
     lastFocus
   const save = () => {
     try {
@@ -42,19 +45,25 @@ const goalSidebar = (() => {
       .join('')}</div>`
   // Home holds the conversations, the goals and the to-dos: the list stands beside these pages only.
   const atHome = () => ['talk', 'goal', 'todo'].includes(page)
+  const beside = () => page === 'talk' && besideChat.includes(current.sub)
+  const squeezed = () => beside() && innerWidth <= 1042
+  const listOpen = () => (squeezed() ? held : open)
+  const listWidth = () => {
+    if (!atHome()) return '0px'
+    if (!listOpen()) return 'var(--list-folded)'
+    if (beside() && innerWidth <= 1625) return 'var(--list-beside)'
+    return innerWidth > 1120 ? 'var(--list)' : 'var(--list-narrow)'
+  }
   const foldButton = () =>
-    control('width', icon('dock'), open ? '목표 목록 접기' : '목표 목록 펼치기', 'g-icon g-resize', `aria-expanded="${open}"`)
+    control('width', icon('dock'), listOpen() ? '목표 목록 접기' : '목표 목록 펼치기', 'g-icon g-resize', `aria-expanded="${listOpen()}"`)
   const mini = () => {
     const navButton = (k) =>
-      btn('go:' + k, icon(k), page === k || (k === 'home' && atHome()) ? 'active' : '', labels[k])
-    const entry = (what, i, text) =>
-      control('make:' + what, `${icon(i)}<span>${text}</span>`, '', '', 'role="menuitem" popovertarget="g-make" popovertargetaction="hide"')
-    const make = `<button type="button" class="g-new" popovertarget="g-make" aria-haspopup="menu" aria-label="새로 만들기" title="새로 만들기">${icon('plus')}</button><div id="g-make" class="g-make" role="menu" aria-label="새로 만들기" popover>${entry('message', 'chat', '새 메시지')}${entry('todo', 'todo', '새 할 일')}</div>`
+      btn('go:' + k, icon(k), page === k || (k === 'home' && atHome()) || (k === 'feed' && page === 'world') || (k === 'settings' && page === 'nodes') ? 'active' : '', labels[k])
     const pinned = pinnedTools()
     const pins = pinned.length
-      ? `<button type="button" popovertarget="g-pins" aria-haspopup="menu" aria-label="핀 고정" title="핀 고정">${icon('panel')}</button><div id="g-pins" class="g-make g-pins" role="menu" aria-label="핀 고정" popover>${pinned.map(([t, i]) => btn('tool:' + i, `${icon('panel')}<span>${esc(t.title)}</span>`)).join('')}</div>`
+      ? `<button type="button" popovertarget="g-pins" aria-haspopup="menu" aria-label="핀 고정" title="핀 고정">${icon('panel')}</button><div id="g-pins" class="g-pins" role="menu" aria-label="핀 고정" popover>${pinned.map(([t, i]) => btn('tool:' + i, `${icon('panel')}<span>${esc(t.title)}</span>`)).join('')}</div>`
       : ''
-    return `<div class="g-mini">${make}<nav>${['home', 'feed', 'world', 'scenario', 'desk', 'search', 'settings', 'nodes'].map(navButton).join('')}</nav>${pins}<div class="g-end">${profileButton('')}</div></div>`
+    return `<div class="g-mini">${btn('go:home', brandSymbol(), 'g-brand', 'LINA 홈')}<nav>${['home', 'feed', 'desk', 'search', 'settings'].map(navButton).join('')}${pins}</nav><div class="g-end">${profileButton('')}</div></div>`
   }
   const kept = (a) => goals.filter((g) => g.a === a)
   const tones = { '작업 중': 'online', 온라인: 'online', 오프라인: 'offline' }
@@ -98,7 +107,7 @@ const goalSidebar = (() => {
   function connections(id) {
     const set = relatives(id),
       assets = [...new Set(set.flatMap((g) => g.files))]
-    return `<h2>연결된 목표</h2>${set.map((g) => `<div class="g-connection ${g.id === id ? 'origin' : ''}">${portrait(g.a)}<span>${g.title}<small>${names[g.a]} · ${g.id === id ? '선택한 목표' : isAncestor(g.id, id) ? '상위 목표' : '하위 목표'}</small></span></div>`).join('')}<h3>연관 결과물</h3>${assets.map((i) => `<div class="g-step">${icon('desk')}${files[i].name}</div>`).join('')}`
+    return `<h2>연결된 목표</h2>${set.map((g) => btn('go:goal/' + g.id, `${portrait(g.a)}<span>${g.title}<small>${names[g.a]} · ${g.id === id ? '선택한 목표' : isAncestor(g.id, id) ? '상위 목표' : '하위 목표'}</small></span>`, 'g-connection' + (g.id === id ? ' origin' : ''))).join('')}<h3>연관 결과물</h3>${assets.map((i) => btn('go:desk/' + i, icon('desk') + files[i].name, 'g-step')).join('')}`
   }
   function showLinks(id) {
     clearMarks()
@@ -144,7 +153,7 @@ const goalSidebar = (() => {
     if (!treeBox) return
     treeY = treeBox.querySelector('.g-list')?.scrollTop ?? treeY
     railY = treeBox.querySelector('.g-mini')?.scrollTop ?? railY
-    const listed = atHome() && open
+    const listed = atHome() && listOpen()
     treeBox.innerHTML = mini() + (listed ? tree() : atHome() ? strip() : '')
     treeBox.querySelector('.g-mini').scrollTop = railY
     if (listed) treeBox.querySelector('.g-list').scrollTop = treeY
@@ -166,8 +175,9 @@ const goalSidebar = (() => {
           : ''
       return
     }
-    const list = !atHome() ? '0px' : !open ? 'var(--list-folded)' : innerWidth > 1120 ? 'var(--list)' : 'var(--list-narrow)'
-    const width = `calc(var(--rail-width) + 8px + ${list})`
+    if (!squeezed()) held = false
+    mountedWidth = listWidth()
+    const width = `calc(var(--rail-width) + 8px + ${mountedWidth})`
     host.style.paddingLeft = width
     layer.style.setProperty('--g-width', width)
     layer.innerHTML = `<div id="goal-board"${atHome() ? ' class="has-list"' : ''} role="complementary" aria-label="에이전트별 목표"></div><section class="g-detail" aria-label="관련 작업" hidden></section>`
@@ -179,6 +189,10 @@ const goalSidebar = (() => {
     else return
     updateTree(lastFocus)
   }
+  window.addEventListener('resize', () => {
+    if (!squeezed()) held = false
+    if (!mobile.matches && !m4 && layer.querySelector('#goal-board') && listWidth() !== mountedWidth) mount()
+  })
   document.addEventListener('click', (e) => {
     const src = e.target.closest('[data-g]')
     if (!src) return
@@ -190,14 +204,14 @@ const goalSidebar = (() => {
       return
     }
     if (k === 'width') {
-      open = !open
+      if (squeezed()) held = !held
+      else open = !open
       linked = null
       save()
       mount()
       layer.querySelector('[data-g="width"]').focus({ preventScroll: true })
       return
     }
-    if (k === 'make') return go(v === 'todo' ? 'todo' : 'talk/' + agent)
     if (k === 'dismiss') return dismiss()
     if (k === 'fold') {
       if (owner === i) soloFold = !soloFold
@@ -268,7 +282,7 @@ const goalSidebar = (() => {
     if (e.target.closest('.g-item button')) e.preventDefault()
   })
   document.addEventListener('keydown', (e) => {
-    if (m4 || (!mobile.matches && !open) || $('#share').open || $('#profile-menu').open || $('#g-make:popover-open') || e.isComposing) return
+    if (m4 || (!mobile.matches && !listOpen()) || $('#share').open || $('#profile-menu').open || e.isComposing) return
     if (e.key === 'Enter') suppress = null
     if (e.key === 'Escape') {
       e.preventDefault()

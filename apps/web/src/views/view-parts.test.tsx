@@ -1,6 +1,6 @@
 // lina#887: how each kind of part looks and behaves, on the synthetic core, for any definition: nothing here names a view.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { SyntheticViews, VIEW_EXAMPLE_DATA, VIEW_EXAMPLES } from "../data/synthetic-views";
 import { VIEW_WORD, W } from "../../../client/src/words";
 import { PLAYER_WORD } from "../../../client/src/views/view-words";
@@ -149,6 +149,105 @@ describe("a list and its form", () => {
   });
 });
 
+describe("a form field that points to files", () => {
+  test("one file and several are chosen by name, a file that is gone is not offered, and the save sends their ids", async () => {
+    const notes = COMPARE.sources.notes as Extract<ViewDefinition["sources"][string], { kind: "records" }>;
+    const def: ViewDefinition = {
+      ...COMPARE,
+      sources: { ...COMPARE.sources, notes: { ...notes, fields: { ...notes.fields, against: { type: "items", of: "mixes" } } } },
+      layout: [...COMPARE.layout.map((p) => (p.id === "listen" ? { ...p, labels: "shown" as const } : p)), { id: "new_note", kind: "input", source: "notes", fields: [{ key: "item", label: "Mix" }, { key: "against", label: "Against" }] }],
+    };
+    const core = new SyntheticViews().put(def, VIEW_EXAMPLE_DATA);
+    await open(def, host(core));
+    const form = within(part("new_note")), mix = form.getByRole<HTMLSelectElement>("combobox", { name: "Mix" }), against = within(form.getByRole("group", { name: "Against" }));
+    expect([...mix.options].map((o) => [o.textContent, o.disabled])).toEqual([["", false], ["mix-a", false], ["mix-b", false], ["mix-c", true]]);
+    fireEvent.change(mix, { target: { value: "f_a1" } });
+    for (const name of ["mix-a", "mix-b"]) fireEvent.click(against.getByRole("checkbox", { name }));
+    fireEvent.click(against.getByRole("checkbox", { name: "mix-a" }));
+    fireEvent.click(form.getByRole("button", { name: VIEW_WORD.add }));
+    await waitFor(() => expect(core.edits).toHaveLength(1));
+    expect(core.edits[0].change).toEqual({ add: { values: { item: "f_a1", against: ["f_b2"] } } });
+  });
+
+  test("a view that hides its files' names offers them by number", async () => {
+    const notes = COMPARE.sources.notes as Extract<ViewDefinition["sources"][string], { kind: "records" }>;
+    const def: ViewDefinition = {
+      ...COMPARE,
+      sources: { ...COMPARE.sources, notes: { ...notes, fields: { ...notes.fields, against: { type: "items", of: "mixes" } } } },
+      layout: [...COMPARE.layout, { id: "new_note", kind: "input", source: "notes", fields: [{ key: "item", label: "Mix" }, { key: "against", label: "Against" }] }],
+    };
+    await open(def, host(new SyntheticViews().put(def, VIEW_EXAMPLE_DATA)));
+    const form = within(part("new_note"));
+    expect([...form.getByRole<HTMLSelectElement>("combobox", { name: "Mix" }).options].map((o) => o.textContent)).toEqual(["", "1", "2", "3"]);
+    expect(within(form.getByRole("group", { name: "Against" })).getAllByRole("checkbox").map((box) => box.closest("label")!.textContent)).toEqual(["1", "2", "3"]);
+  });
+
+  /** A form with both file fields, whose files change under it as a refresh brings them. */
+  async function changing(id: string) {
+    const notes = COMPARE.sources.notes as Extract<ViewDefinition["sources"][string], { kind: "records" }>, mixes = COMPARE.sources.mixes as Extract<ViewDefinition["sources"][string], { kind: "files" }>;
+    const listing = (files: typeof mixes.files): ViewDefinition => ({
+      ...COMPARE, id,
+      sources: { ...COMPARE.sources, mixes: { ...mixes, files }, notes: { ...notes, fields: { ...notes.fields, against: { type: "items", of: "mixes" }, note: { type: "text" } } } },
+      layout: [...COMPARE.layout.map((p) => (p.id === "listen" ? { ...p, labels: "shown" as const } : p)), { id: "new_note", kind: "input", source: "notes", fields: [{ key: "against", label: "Against" }, { key: "item", label: "Mix" }, { key: "note", label: "Note" }] }],
+    });
+    const read = (gone: string[]) => ({ ...VIEW_EXAMPLE_DATA, mixes: { state: "ok" as const, files: mixes.files.map((f) => ({ ...f, version: gone.includes(f.id) ? null : "v1:0001" })) } });
+    const core = new SyntheticViews().put(listing(mixes.files), read([]));
+    let heard: (urgent: boolean) => void = () => {};
+    await open(listing(mixes.files), host(core, { watch: (listener) => { heard = listener; return () => {}; } }));
+    const form = () => within(part("new_note"));
+    return {
+      core, form, read, listing, files: mixes.files,
+      box: (name: string) => form().getByRole<HTMLInputElement>("checkbox", { name }), mix: () => form().getByRole<HTMLSelectElement>("combobox", { name: "Mix" }),
+      add: () => fireEvent.click(form().getByRole("button", { name: VIEW_WORD.add })),
+      change: async (def: ViewDefinition, data: Parameters<SyntheticViews["put"]>[1]) => { core.put(def, data); await act(async () => { heard(true); }); },
+    };
+  }
+
+  test("a picked file that is gone is no longer marked and is not sent", async () => {
+    const v = await changing("view_0000000000c1");
+    for (const name of ["mix-a", "mix-b"]) fireEvent.click(v.box(name));
+    fireEvent.change(v.mix(), { target: { value: "f_b2" } });
+    await v.change(v.listing(v.files), v.read(["f_b2"]));
+    await waitFor(() => expect(v.box("mix-b").disabled).toBe(true));
+    expect([v.box("mix-a").checked, v.box("mix-b").checked, v.mix().value]).toEqual([true, false, ""]);
+    v.add();
+    await waitFor(() => expect(v.core.edits).toHaveLength(1));
+    expect(v.core.edits[0].change).toEqual({ add: { values: { against: ["f_a1"] } } });
+  });
+
+  test("a picked file that left the view is not sent", async () => {
+    const v = await changing("view_0000000000c2");
+    for (const name of ["mix-a", "mix-b"]) fireEvent.click(v.box(name));
+    await v.change(v.listing(v.files.filter((f) => f.id !== "f_b2")), { ...VIEW_EXAMPLE_DATA, mixes: { state: "ok", files: v.read([]).mixes.files.filter((f) => f.id !== "f_b2") } });
+    await waitFor(() => expect(v.form().queryByRole("checkbox", { name: "mix-b" })).toBeNull());
+    v.add();
+    await waitFor(() => expect(v.core.edits).toHaveLength(1));
+    expect(v.core.edits[0].change).toEqual({ add: { values: { against: ["f_a1"] } } });
+  });
+
+  test("an empty Add leads past a file that is gone to the first field that can be filled", async () => {
+    const v = await changing("view_0000000000c3");
+    await v.change(v.listing(v.files), v.read(["f_a1"]));
+    await waitFor(() => expect(v.box("mix-a").disabled).toBe(true));
+    v.add();
+    expect(document.activeElement).toBe(v.box("mix-b"));
+    expect(v.core.edits).toHaveLength(0);
+  });
+
+  test.each([["denied", VIEW_WORD.noAccess], ["missing", VIEW_WORD.gone]] as const)("file fields say why there is nothing to choose when their files are %s", async (state, word) => {
+    const v = await changing(`view_0000000000d${state.length}`);
+    fireEvent.click(v.box("mix-a"));
+    await v.change(v.listing(v.files), { ...VIEW_EXAMPLE_DATA, mixes: { state } });
+    await waitFor(() => expect(v.form().queryByRole("checkbox")).toBeNull());
+    expect(v.form().getByRole("group", { name: "Against" }).textContent).toBe("Against" + word);
+    expect([v.mix().disabled, v.mix().selectedOptions[0].textContent]).toEqual([true, word]);
+    fireEvent.input(v.form().getByRole("textbox", { name: "Note" }), { target: { value: "typed" } });
+    v.add();
+    await waitFor(() => expect(v.core.edits).toHaveLength(1));
+    expect(v.core.edits[0].change).toEqual({ add: { values: { note: "typed" } } });
+  });
+});
+
 describe("audio takes", () => {
   test("takes are listed with who changed them when names show, and a view that hides names lists nothing", async () => {
     const shown = { ...COMPARE, layout: COMPARE.layout.map((p) => (p.id === "listen" ? { ...p, labels: "shown" as const } : p)) };
@@ -164,6 +263,24 @@ describe("audio takes", () => {
     await screen.findByTestId("view-player");
     expect(within(part("listen")).queryByRole("list")).toBeNull();
     expect(document.body.textContent).not.toContain("Alpha");
+  });
+
+  test("the end of a take is reached without a seek to its exact length, and Play there starts it over", async () => {
+    render(<AudioTake content="https://core.example/take.wav" name="Take" about={null} />);
+    const audio = document.querySelector("audio")!, play = vi.spyOn(audio, "play").mockResolvedValue();
+    Object.defineProperty(audio, "duration", { value: 2, configurable: true });
+    fireEvent(audio, new Event("loadedmetadata"));
+    fireEvent.input(screen.getByRole("slider"), { target: { value: "2" } });
+    fireEvent(audio, new Event("seeked"));
+    expect(audio.currentTime).toBeGreaterThan(1.9);
+    expect(audio.currentTime).toBeLessThan(2);
+    audio.currentTime -= 0.0001; // a browser may round the place down to a sample
+    fireEvent(audio, new Event("seeked"));
+    expect(screen.getByTestId("view-player-at").textContent).toBe("0:02");
+    expect(screen.getByTestId("view-player-left").textContent).toBe("-0:00");
+    fireEvent.click(screen.getByRole("button", { name: PLAYER_WORD.play }));
+    expect(audio.currentTime).toBe(0);
+    expect(play).toHaveBeenCalledOnce();
   });
 
   test("the player shows what the media element reports, and seeks and changes speed on it", async () => {

@@ -18,7 +18,7 @@ struct AXTreeArguments {
 enum AXTreeAction {
     static func make(probe: @escaping @Sendable () -> [String: JSONValue]) -> Action {
         Action { context in
-            try ActionArguments.grant("accessibility", probe: probe)
+            try ActionArguments.grants(for: "ax.tree", probe: probe)
             let args = try AXTreeArguments(context)
             let root = try SystemAccessibilityElement.application(args.app, context: context)
             let elements = try AccessibilityTree.read(root, depth: args.depth, maxNodes: args.maxNodes, context: context)

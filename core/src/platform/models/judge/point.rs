@@ -34,7 +34,6 @@ points! {
     Refusal "refusal",
     ConflictPick "conflict_pick",
     SourceTrust "source_trust",
-    NotifyOrWait "notify_or_wait",
     Routing "routing",
     Escalation "escalation",
     AskOrProceed "ask_or_proceed",
@@ -141,11 +140,6 @@ impl Point {
             Self::SourceTrust => (
                 Fixed(&["untrusted", "trusted"]),
                 Caller("the source rule"),
-                Free,
-            ),
-            Self::NotifyOrWait => (
-                Fixed(&["wait", "notify"]),
-                Caller("the quiet-hours rule"),
                 Free,
             ),
             Self::Routing => (

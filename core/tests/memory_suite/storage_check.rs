@@ -36,10 +36,7 @@ async fn fake_store(objs: Vec<(&'static str, String, u64)>) -> String {
 }
 
 fn large(bytes: &[u8]) -> (String, String) {
-    let hex: String = Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hex = base16ct::lower::encode_string(&Sha256::digest(bytes));
     (
         hex.clone(),
         format!("lina-large-file 1\nsha256 {hex}\nsize {}\n", bytes.len()),

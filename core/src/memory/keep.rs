@@ -1,11 +1,9 @@
 //! `lina-core keep <spool file>`: stores each external message of the collectors' append-only spool once in
 //! the message store with idempotent cursors and message digests.
 
-pub mod channels;
-pub mod passes;
-
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek};
+use std::sync::LazyLock;
 
 use chrono::{DateTime, FixedOffset, Timelike};
 use serde::Deserialize;
@@ -13,23 +11,16 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use tokio_postgres::{Client, Transaction};
 
+use crate::channels::backfill::Scan;
+use crate::channels::intake::Earlier;
 use crate::permissions::redact;
+use crate::store::{self, StoreError};
 use crate::talk::records;
 
 #[derive(Debug, thiserror::Error)]
 pub enum KeepError {
     #[error("the spool line at byte {offset} breaks a rule: {rule}")]
     Spool { offset: u64, rule: &'static str },
-    #[error("line {line} of the export breaks a rule: {rule}")]
-    Export { line: usize, rule: &'static str },
-    #[error("no stored room {room} is read through the account {account} of channel {channel}")]
-    NoRoom {
-        channel: String,
-        account: String,
-        room: String,
-    },
-    #[error("{0}")]
-    Pass(String),
     #[error(transparent)]
     Postgres(#[from] tokio_postgres::Error),
     #[error(transparent)]
@@ -49,6 +40,46 @@ const PUT_HEAD: &str = "INSERT INTO memory.external_message_heads (uid, current_
      WHERE NOT (external_message_heads.ingest_path = 'live' AND EXCLUDED.ingest_path = 'archive')
        AND (external_message_heads.current_uid, external_message_heads.ingest_path)
            IS DISTINCT FROM (EXCLUDED.current_uid, EXCLUDED.ingest_path)";
+
+/// The current version of each stored message, unless the collector saw it deleted.
+/// The head is looked up for each message: a join would read the whole history before `EARLIER` could stop at its limit.
+static CURRENT: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT m.message_id, m.content, m.ts, m.native, m.native->>'platform' AS source,
+            m.native->>'account' AS account
+        FROM ({}) AS m
+        WHERE m.uid = coalesce((SELECT h.current_uid FROM memory.external_message_heads AS h
+                WHERE h.uid = split_part(m.uid, '#', 1)), split_part(m.uid, '#', 1))
+            AND coalesce(m.native->>'deleted', '') NOT IN ('1', 'true')",
+        records::STORED
+    )
+});
+static EARLIER: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        // One ordered read per name, so each stops at the limit instead of sorting the whole history.
+        "SELECT e.* FROM unnest($2::text[]) AS own(name) CROSS JOIN LATERAL (
+            SELECT c.message_id, c.ts, to_char(c.ts AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS sent,
+            c.native->>'room_id' AS room, c.native->>'room_name' AS room_name, c.native->>'native_id' AS key,
+            c.native->>'author_id' AS author,
+            c.native->>'author_name' AS author_name, coalesce(c.content, '') AS body, c.native->'attachments' AS files
+        FROM ({}) AS c
+        WHERE c.source = $1 AND c.account = own.name AND c.ts <= $3 AND c.message_id > $4 AND c.message_id <= $5
+            AND ($6::timestamptz IS NULL OR (c.ts, c.message_id) < ($6, $7::bigint))
+        ORDER BY c.ts DESC, c.message_id DESC LIMIT $8) AS e
+        ORDER BY e.ts DESC, e.message_id DESC LIMIT $8",
+        *CURRENT
+    )
+});
+static UNCLAIMED: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT c.source, c.account, count(*) FROM ({}) AS c
+        WHERE c.source = ANY ($1) AND NOT EXISTS (
+            SELECT FROM unnest($1::text[], $2::text[]) AS own(source, account)
+            WHERE own.source = c.source AND own.account = c.account)
+        GROUP BY c.source, c.account ORDER BY c.source, c.account",
+        *CURRENT
+    )
+});
 
 const SOURCES: [&str; 6] = ["kakao", "discord", "line", "imessage", "mail", "slack"];
 const INGEST_PATHS: [&str; 3] = ["archive", "live", "export"];
@@ -131,6 +162,76 @@ pub async fn keep(client: &mut Client, path: &str) -> Result<(), KeepError> {
     transaction.commit().await?;
     println!("lina-core: read {} lines, stored {stored} rows", read.lines);
     Ok(())
+}
+
+/// The collector's name for an outside channel: the Mac's Messages are `imessage` there and `messages` in LINA Helper.
+fn source_of(channel: &str) -> &str {
+    match channel {
+        "messages" => "imessage",
+        other => other,
+    }
+}
+
+/// The newest stored id. Waits for a running `keep`, whose rows have lower ids than some already seen.
+pub(crate) async fn newest_stored(tx: &store::Transaction<'_>) -> Result<i64, StoreError> {
+    tx.execute(LOCK, &[]).await?;
+    Ok(tx.query_one(records::NEWEST_ID, &[]).await?.get(0))
+}
+
+/// The next stored messages of the scan's account from before it was connected, newest first.
+pub(crate) async fn earlier(
+    tx: &store::Transaction<'_>,
+    scan: &Scan,
+    take: i64,
+) -> Result<Vec<Earlier>, StoreError> {
+    let (at, id) = scan.place.unzip();
+    let rows = tx
+        .query(
+            EARLIER.as_str(),
+            &[
+                &source_of(&scan.channel),
+                &scan.names,
+                &scan.read_since,
+                &scan.through,
+                &scan.upto,
+                &at,
+                &id,
+                &take,
+            ],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| Earlier {
+            id: r.get(0),
+            at: r.get(1),
+            ts: r.get(2),
+            room: r.get(3),
+            room_name: r.get(4),
+            key: r.get(5),
+            sender: r.get(6),
+            sender_name: r.get(7),
+            text: r.get(8),
+            attachments: r.get(9),
+        })
+        .collect())
+}
+
+/// How many stored messages of connected channels name no account the owner connected, by the collector's source and the
+/// account they name, if any.
+pub(crate) async fn unclaimed(
+    tx: &store::Transaction<'_>,
+    connected: Vec<(String, String)>,
+) -> Result<Vec<(String, Option<String>, i64)>, StoreError> {
+    let (sources, accounts): (Vec<_>, Vec<_>) = connected
+        .iter()
+        .map(|(channel, name)| (source_of(channel), name.as_str()))
+        .unzip();
+    let rows = tx.query(UNCLAIMED.as_str(), &[&sources, &accounts]).await?;
+    Ok(rows
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect())
 }
 
 /// Complete lines after the cursor; rewinds to 0 if the prefix no longer matches.

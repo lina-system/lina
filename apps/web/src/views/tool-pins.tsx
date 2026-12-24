@@ -41,7 +41,7 @@ export function ToolPin({ view }: { view: ViewSummary }) {
 
 function RailTools({ pins }: { pins: readonly string[] }) {
   const tools = usePinnedTools(pins);
-  return tools.length ? <RailMenu kind="pinned-tools" icon={<PanelIcon />} label={W.pinned} testid="pinned-tools"
+  return tools.length ? <RailMenu icon={<PanelIcon />} label={W.pinned} testid="pinned-tools"
     entries={tools.map(({ id, title }) => ({ key: id, icon: <PanelIcon />, name: title, act: () => navigate({ name: "view", id }, { pick: "desk" }) }))} /> : null;
 }
 export function PinnedRailTools() {

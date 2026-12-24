@@ -1,7 +1,10 @@
 // lina#25 inside the app: the Desk lists views by name and opens them by id, a goal lists its own views among its
 // results, the original files open as they are, and the same view opens again with what was typed, on a phone too.
-import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test } from "vitest";
+import { App } from "../app";
+import { HttpSource } from "../../../client/src/data/http-source";
+import { Store } from "../../../client/src/data/store";
 import { SyntheticSource } from "../data/synthetic-source";
 import { VIEW_EXAMPLES } from "../data/synthetic-views";
 import { href, parse } from "../router";
@@ -30,6 +33,18 @@ test("the Desk lists views by name and opens one by its id; typed input is there
   await waitFor(() => expect(app.getByRole("heading", { name: "Mix comparison" })).toBeTruthy());
   fireEvent.click(within(app.getByTestId("desk-views")).getByText("Review queue"));
   expect(((await waitFor(() => app.getByLabelText("What to review"))) as HTMLInputElement).value).toBe("Lease");
+});
+
+test("text typed in a view is not there for the next person once a sign-in ends", async () => {
+  const field = async () => { const app = await openApp("#/views/view_7c2e91a04b6d"); return (await app.findByLabelText("What to review")) as HTMLInputElement; };
+  fireEvent.input(await field(), { target: { value: "Private lease" } });
+  cleanup();
+  expect((await field()).value).toBe("Private lease");
+  cleanup();
+  const ended = render(<App store={new Store(new HttpSource("web", { fetch: async () => new Response(null, { status: 401 }), token: () => null }))} />);
+  await ended.findByTestId("token-entry");
+  cleanup();
+  expect((await field()).value).toBe("");
 });
 
 test("a view's original files open as they are, unless the view hides their names", async () => {

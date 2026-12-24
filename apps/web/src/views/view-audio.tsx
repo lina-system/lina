@@ -8,6 +8,9 @@ import { PauseIcon, PlayIcon, RewindIcon, SoundIcon } from "./view-icons";
 
 const RATES = [1, 1.25, 1.5, 2, 0.75];
 const EVENTS = ["loadedmetadata", "durationchange", "timeupdate", "seeked", "play", "pause", "ended", "ratechange"];
+/** WebKit on Linux fails the whole file on a seek to its exact length, so the end is reached this many seconds before it. */
+const END = 0.01;
+const atEnd = (a: HTMLMediaElement) => a.currentTime >= a.duration - 2 * END;
 export const length = (seconds: number) => {
   const s = Math.floor(seconds), minutes = Math.floor(s / 60) % 60, hours = Math.floor(s / 3600);
   return `${hours ? `${hours}:${String(minutes).padStart(2, "0")}` : minutes}:${String(s % 60).padStart(2, "0")}`;
@@ -19,7 +22,7 @@ export function AudioTake({ content, name, about, onRead }: { content: Content; 
   const media = () => box.current?.querySelector("audio") ?? null;
   useEffect(() => {
     const el = box.current!;
-    const read = () => { const a = media(); if (a) setNow({ time: a.currentTime, duration: Number.isFinite(a.duration) ? a.duration : null, playing: !a.paused, rate: a.playbackRate }); };
+    const read = () => { const a = media(); if (a) setNow({ time: atEnd(a) ? a.duration : a.currentTime, duration: Number.isFinite(a.duration) ? a.duration : null, playing: !a.paused, rate: a.playbackRate }); };
     const fail = () => setBroken(true);
     // Media events do not bubble; the capture phase still passes the box.
     for (const event of EVENTS) el.addEventListener(event, read, true);
@@ -27,8 +30,8 @@ export function AudioTake({ content, name, about, onRead }: { content: Content; 
     return () => { for (const event of EVENTS) el.removeEventListener(event, read, true); el.removeEventListener("error", fail, true); };
   }, []);
   useEffect(() => { onRead?.({ duration: now.duration, playing: now.playing }); }, [now.duration, now.playing]);
-  const seek = (to: number) => { const a = media(); if (a) a.currentTime = Math.max(0, to); };
-  const toggle = () => { const a = media(); if (!a) return; if (a.paused) void a.play().catch(() => setNow((n) => ({ ...n, playing: false }))); else a.pause(); };
+  const seek = (to: number) => { const a = media(); if (a) a.currentTime = Math.max(0, Math.min(to, a.duration - END)); };
+  const toggle = () => { const a = media(); if (!a) return; if (a.paused && atEnd(a)) a.currentTime = 0; if (a.paused) void a.play().catch(() => setNow((n) => ({ ...n, playing: false }))); else a.pause(); };
   const faster = () => { const a = media(); if (a) a.playbackRate = RATES[(RATES.indexOf(a.playbackRate) + 1) % RATES.length]; };
   const { time, duration, playing, rate } = now;
   return (

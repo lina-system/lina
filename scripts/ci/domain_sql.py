@@ -9,7 +9,7 @@ from pathlib import Path
 from domain_sql_catalog import Catalog
 from domain_sql_relations import Relations
 
-DOMAINS = ("talk", "goals", "memory", "world", "permissions", "channels")
+DOMAINS = ("talk", "goals", "memory", "world", "permissions", "channels", "capture")
 MIGRATIONS = "storage/postgres/migrations"
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 SQL_WORDS = {"select", "insert", "update", "delete", "merge", "truncate", "copy", "from", "join", "into", "returning", "with",

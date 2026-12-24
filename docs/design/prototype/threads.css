@@ -53,8 +53,18 @@ body:has(#goal-board.has-list) .workspace {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
 }
-body:has(#goal-board) .workspace > header {
+body:has(#goal-board) :is(.workspace, .agent-panel, .set-side, .set-body) > header {
   min-height: var(--toolbar);
+  padding-block: 0;
+}
+/* The agent's panel ends the frame, so it takes the chat's right corners. */
+body:has(#goal-board) .workspace:has(+ .agent-panel) {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+body:has(#goal-board) .agent-panel {
+  overflow: hidden;
+  border-radius: 0 var(--r-frame) var(--r-frame) 0;
 }
 
 .g-mini,
@@ -67,7 +77,7 @@ body:has(#goal-board) .workspace > header {
 .g-mini {
   width: var(--rail-width);
   margin-right: 8px;
-  padding-block: 6px 0;
+  padding-block: 10px 0;
   flex: none;
   overflow-y: auto;
   scrollbar-width: none;
@@ -75,7 +85,7 @@ body:has(#goal-board) .workspace > header {
 }
 .g-mini button {
   padding: 0;
-  color: var(--label-2);
+  color: var(--label);
   width: 42px;
   height: 42px;
   min-height: 42px;
@@ -84,23 +94,19 @@ body:has(#goal-board) .workspace > header {
   justify-content: center;
   position: relative;
 }
-.g-mini .g-new {
+.g-mini .g-brand {
   align-self: center;
-  width: 36px;
   height: 36px;
   min-height: 36px;
-  margin-bottom: 18px;
-  border-radius: var(--r-ctl);
-  background: var(--accent-fill);
-  color: var(--on-accent);
+  margin-bottom: 20px;
 }
-#goal-board .g-mini .g-new:hover {
-  background: var(--accent-fill);
-  filter: brightness(0.92);
+.g-symbol {
+  width: 26px;
+  height: 26px;
 }
-.g-make:popover-open {
+.g-pins:popover-open {
   position: fixed;
-  inset: calc(var(--frame-inset) + 6px) auto auto calc(var(--rail-width) - 6px);
+  inset: 316px auto auto calc(var(--rail-width) - 6px);
   display: flex;
   flex-direction: column;
   width: 200px;
@@ -111,10 +117,7 @@ body:has(#goal-board) .workspace > header {
   background: var(--raised);
   box-shadow: var(--shadow-float);
 }
-.g-pins:popover-open {
-  inset: auto auto 72px calc(var(--rail-width) - 6px);
-}
-.g-mini .g-make button {
+.g-mini .g-pins button {
   justify-content: flex-start;
   gap: 10px;
   width: 100%;
@@ -135,6 +138,9 @@ body:has(#goal-board) .workspace > header {
 }
 .g-end {
   margin-top: auto;
+}
+.g-end button:last-child .face {
+  filter: grayscale(1);
 }
 .g-mini .face {
   width: 30px;
@@ -189,6 +195,9 @@ body:has(#goal-board) .workspace > header {
   flex: none;
   padding: 0;
   color: var(--label-2);
+}
+#goal-layer .g-resize {
+  color: var(--label);
 }
 /* Folded, the list leaves its to-dos and one face per agent. */
 .g-strip {
@@ -269,6 +278,11 @@ body:has(#goal-board) .workspace > header {
   width: 28px;
   min-height: 28px;
 }
+@media (min-width: 901px) {
+  #goal-board .g-all[aria-pressed='true'] {
+    box-shadow: var(--shadow-pressed);
+  }
+}
 .goal-people .face {
   width: 26px;
   height: 26px;
@@ -290,7 +304,7 @@ body:has(#goal-board) .workspace > header {
 #goal-layer .g-mine small,
 .g-mine small {
   background: none;
-  color: var(--label-2);
+  color: inherit;
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -299,7 +313,7 @@ body:has(#goal-board) .workspace > header {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 14px 6px 0;
+  margin: 18px 6px 0;
   padding: 9px 12px;
   border-radius: var(--r-box);
   background: var(--fill);
@@ -394,6 +408,7 @@ body:has(#goal-board) .workspace > header {
   display: flex;
   align-items: center;
   gap: 8px;
+  color: var(--label-2);
   font-style: normal;
   font-size: 13px;
   font-weight: 400;
@@ -418,7 +433,7 @@ body:has(#goal-board) .workspace > header {
   line-height: 1.45;
   color: var(--label-2);
 }
-.active .g-last {
+.active :is(.g-state, .g-last) {
   color: inherit;
 }
 .g-chat .face,
@@ -607,8 +622,8 @@ body:has(#goal-board) .workspace > header {
   background: var(--accent-fill);
   color: var(--on-accent);
 }
-/* The person's own state: a dot on their face, or the quiet mark in its place. */
-#goal-board .g-end button:not(:has(.quiet-mark))::after {
+/* The person's own state: a dot on their face. */
+#goal-board .g-end button::after {
   content: '';
   position: absolute;
   right: 5px;
@@ -617,12 +632,6 @@ body:has(#goal-board) .workspace > header {
   height: 8px;
   border-radius: 50%;
   background: var(--online);
-  box-shadow: 0 0 0 2px var(--sidebar);
-}
-#goal-board .g-mini .quiet-mark {
-  position: absolute;
-  right: 4px;
-  bottom: 4px;
   box-shadow: 0 0 0 2px var(--sidebar);
 }
 .g-detail.g-peek {
@@ -800,6 +809,9 @@ body:has(#goal-board) .workspace > header {
   }
 }
 @media (max-width: 900px) {
+  button:is(.g-step, .g-connection) {
+    min-height: 44px;
+  }
   .workspace header.gt-header {
     min-height: calc(62px + var(--safe-top));
     gap: 2px;

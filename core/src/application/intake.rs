@@ -36,7 +36,7 @@ use crate::goals::handoff::{self, Handed};
 use crate::goals::{self, GoalId, GoalTitle, NewTodo, OpenedBy, TodoId};
 use crate::model::Magpie;
 use crate::permissions::ask::todo::{APPROVE, REJECT};
-use crate::permissions::redact;
+use crate::permissions::{floor, redact};
 use crate::scheduler::{self, RoutineChange};
 use crate::settings;
 use crate::store::{AgentId, OwnerStore, Store, StoreError, Transaction};
@@ -152,6 +152,27 @@ pub async fn load_config(tx: &Transaction<'_>) -> Result<IntakeConfig, StoreErro
     settings::intake_config(tx).await
 }
 
+/// The configured model, if live intake may send items from `source` to it.
+///
+/// Its recorded evaluation must beat the rules on that source with the configured reasoning effort, in a sample
+/// with at least [`eval::MIN_LABELLED_ITEMS`] items of the source. A result for another source, model or effort
+/// does not count (lina#1247).
+pub(crate) async fn eligible_model(
+    tx: &Transaction<'_>,
+    source: Source,
+    config: &IntakeConfig,
+) -> Result<Option<String>, StoreError> {
+    let Some(model) = config
+        .model
+        .as_deref()
+        .filter(|m| config.model_enabled && !m.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    let passed = store::model_beat_rules(tx, source, model, &config.reasoning_effort).await?;
+    Ok(passed.then(|| model.to_owned()))
+}
+
 /// Receive one item using rule-first routing only (model disabled).
 pub async fn receive(
     store: &Store,
@@ -251,6 +272,7 @@ struct PreparedWrite {
     source: Source,
     reply_to: Option<Uuid>,
     owner_turn_id: Option<Uuid>,
+    owner_device: bool,
     speaker_kind: SpeakerKind,
     accept_mode: AcceptMode,
     pass_delivery: PassDelivery,
@@ -419,25 +441,15 @@ async fn prepare_inner(
             );
             return Ok(PreparedIntake::Done(Box::new(stored.decision)));
         }
-        let resolved = store
-            .shared(async |tx| responsibilities::resolve_for_text(tx, &raw_text, None).await)
-            .await?;
-        let Some(chosen) = resolved.agent_id else {
+        let Some((chosen, note)) = store
+            .shared(async |tx| recipient(tx, request, &raw_text).await)
+            .await?
+        else {
             return Err(IntakeError::Invalid(
                 "agent must not be empty when no eligible default or active lead is set".into(),
             ));
         };
-        let note = match (resolved.by, resolved.area.as_deref()) {
-            (ResolvedBy::AreaDefault, Some(area)) => {
-                Some(format!("routed to {chosen} (responsibility:{area})"))
-            }
-            (ResolvedBy::ActiveLead, Some(area)) => Some(format!(
-                "no eligible specialist for {area}; routed to active lead {chosen}"
-            )),
-            (ResolvedBy::ActiveLead, None) => Some(format!("routed to active lead {chosen}")),
-            (ResolvedBy::Unassigned, _) | (ResolvedBy::AreaDefault, None) => None,
-        };
-        (AgentId::new(&chosen), note, Some(chosen))
+        (AgentId::new(&chosen), Some(note), Some(chosen))
     } else {
         (AgentId::new(request.agent.trim()), None, None)
     };
@@ -511,7 +523,11 @@ async fn prepare_inner(
                 Some(target) if store::entity_exists(tx, target).await? => Some(target),
                 _ => None,
             };
-            let open_goals = if config.model_enabled && model.is_some() {
+            let live_model = match model {
+                Some(_) => eligible_model(tx, request.source, config).await?,
+                None => None,
+            };
+            let open_goals = if live_model.is_some() {
                 store::list_open_goals(tx, &agent, model::MAX_OPEN_GOAL_CANDIDATES).await?
             } else {
                 Vec::new()
@@ -526,6 +542,7 @@ async fn prepare_inner(
                 sender,
                 sender_on_roster,
                 explicit_valid,
+                live_model,
                 open_goals,
                 areas,
                 known_agents,
@@ -664,21 +681,10 @@ async fn prepare_inner(
             size.or(request.size),
         ),
         RuleOutcome::NeedsModel => {
-            let allow_model = config.model_enabled
-                && model.is_some()
-                && config
-                    .model
-                    .as_deref()
-                    .is_some_and(|m| !m.trim().is_empty())
-                && rules::passes_model_prefilter(
-                    request.source,
-                    ctx.sender_on_roster,
-                    is_bot,
-                    config,
-                );
-            if allow_model {
-                let magpie = model.expect("checked is_some");
-                let model_name = config.model.as_deref().expect("checked non-empty");
+            let classifier = model.zip(ctx.live_model.as_deref()).filter(|_| {
+                rules::passes_model_prefilter(request.source, ctx.sender_on_roster, is_bot, config)
+            });
+            if let Some((magpie, model_name)) = classifier {
                 match model::classify(
                     magpie,
                     &model::ClassifyInput {
@@ -779,13 +785,11 @@ async fn prepare_inner(
     let (work_kind, work_size, work_kit) =
         rules::select_work_plan(&text, kind_hint.as_deref(), size_hint, config);
     let todo_agent = if route == Route::OwnerTodo {
-        let from_resp = store
+        store
             .shared(async |tx| responsibilities::resolve_area_default(tx, &text, None).await)
-            .await?;
-        Some(match from_resp {
-            Some((resp_agent, _)) => resp_agent,
-            None => rules::select_todo_agent(&text, config),
-        })
+            .await?
+            .map(|(resp_agent, _)| resp_agent)
+            .or_else(|| rules::domain_todo_agent(&text, config))
     } else {
         None
     };
@@ -837,6 +841,7 @@ async fn prepare_inner(
             source: request.source,
             reply_to: request.reply_to,
             owner_turn_id,
+            owner_device,
             speaker_kind,
             accept_mode,
             pass_delivery,
@@ -866,6 +871,78 @@ async fn prepare_inner(
         })),
         standing_change,
     })))
+}
+
+/// Who an item that names no agent goes to, and why. The person's words that answer an item or follow a goal's thread
+/// go to the agent that keeps it, so a change of lead never moves them (lina#1634); words that open with a served
+/// agent's name go to that agent. A name that opens a reply, or words on an open goal's thread, can be the answer itself
+/// and calls nobody; on an ended goal's thread it does. Everything else goes to its area's default, else to the lead.
+async fn recipient(
+    tx: &Transaction<'_>,
+    request: &IntakeRequest,
+    text: &str,
+) -> Result<Option<(String, String)>, StoreError> {
+    if request.source == Source::Owner {
+        let served = responsibilities::served_agents(tx).await?;
+        let named = responsibilities::named_agent(text, &served);
+        let mut item = None;
+        if let Some(reply_to) = request.reply_to {
+            item = store::resolve_reply_target(tx, reply_to)
+                .await?
+                .map(|target| target.question_item.unwrap_or(target.target_id));
+        }
+        let replied = item.is_some();
+        if !replied && let Some(key) = effective_thread_key(request) {
+            item = store::find_thread_goal(tx, &key).await?;
+        }
+        if let Some(item) = item
+            && let Some(place) = goals::session::item_place(tx, item).await?
+            && (replied || named.is_none() || place.goal_state.as_deref() == Some("open"))
+        {
+            let keeper = place.agent.as_str().to_owned();
+            let note = format!("routed to {keeper}, which keeps {item}");
+            return Ok(Some((keeper, note)));
+        }
+        if let Some(named) = named {
+            return Ok(Some((named.to_owned(), format!("{named} was named"))));
+        }
+    }
+    let resolved = responsibilities::resolve_for_text(tx, text, None).await?;
+    let Some(chosen) = resolved.agent_id else {
+        return Ok(None);
+    };
+    let note = match (resolved.by, resolved.area) {
+        (ResolvedBy::AreaDefault, Some(area)) => {
+            format!("routed to {chosen} (responsibility:{area})")
+        }
+        (_, Some(area)) => {
+            format!("no eligible specialist for {area}; routed to active lead {chosen}")
+        }
+        (_, None) => format!("routed to active lead {chosen}"),
+    };
+    Ok(Some((chosen, note)))
+}
+
+/// Who prepares a to-do no area or domain rule places: the agent the person chose for their to-dos, `operations`, the
+/// agent that keeps the person's own things, the lead, and last the agent that was told.
+async fn default_todo_agent(tx: &Transaction<'_>, told: &AgentId) -> Result<String, StoreError> {
+    let person = goals::person(tx).await?;
+    if let Some(chosen) = person.todo_agent.as_deref()
+        && goals::agent_served(tx, &AgentId::new(chosen)).await?
+    {
+        return Ok(chosen.to_owned());
+    }
+    if store::agent_on_roster(tx, DEFAULT_OWNER_TODO_AGENT).await? {
+        return Ok(DEFAULT_OWNER_TODO_AGENT.to_owned());
+    }
+    if let Some(keeper) = person.keeper()
+        && goals::agent_served(tx, &AgentId::new(keeper)).await?
+    {
+        return Ok(keeper.to_owned());
+    }
+    Ok(responsibilities::active_lead(tx)
+        .await?
+        .unwrap_or_else(|| told.as_str().to_owned()))
 }
 
 /// Commit a prepared intake decision (or recover pending cross-agent delivery) and return any
@@ -935,6 +1012,7 @@ pub(crate) async fn commit_prepared_with_steers(
         source,
         reply_to,
         owner_turn_id,
+        owner_device,
         speaker_kind,
         accept_mode,
         pass_delivery,
@@ -1331,6 +1409,7 @@ pub(crate) async fn commit_prepared_with_steers(
                                     conv,
                                     Uuid::new_v4(),
                                     speaker_kind,
+                                    owner_device,
                                     &text,
                                     payload,
                                     question_item,
@@ -1373,6 +1452,7 @@ pub(crate) async fn commit_prepared_with_steers(
                                             conv,
                                             owner_turn_id.unwrap_or_else(Uuid::new_v4),
                                             speaker_kind,
+                                            owner_device,
                                             &text,
                                             payload,
                                             question_item,
@@ -1389,6 +1469,7 @@ pub(crate) async fn commit_prepared_with_steers(
                                             owner_text: text.clone(),
                                             quoted_payload: payload.to_owned(),
                                             target_item: question_item,
+                                            owner_device,
                                         });
                                 }
                             } else {
@@ -1401,6 +1482,7 @@ pub(crate) async fn commit_prepared_with_steers(
                                         conv,
                                         owner_turn_id.unwrap_or_else(Uuid::new_v4),
                                         speaker_kind,
+                                        owner_device,
                                         &text,
                                         payload,
                                         question_item,
@@ -1419,6 +1501,7 @@ pub(crate) async fn commit_prepared_with_steers(
                                     conv,
                                     owner_turn_id.unwrap_or_else(Uuid::new_v4),
                                     speaker_kind,
+                                    owner_device,
                                     &text,
                                     payload,
                                     target_id.or(question_item),
@@ -1430,18 +1513,9 @@ pub(crate) async fn commit_prepared_with_steers(
                     }
                 }
                 Route::OwnerTodo => {
-                    let desired = todo_agent
-                        .as_deref()
-                        .unwrap_or(DEFAULT_OWNER_TODO_AGENT)
-                        .to_owned();
-                    let resolved_agent = if store::agent_on_roster(tx, &desired).await? {
-                        desired
-                    } else if store::agent_on_roster(tx, DEFAULT_OWNER_TODO_AGENT).await? {
-                        DEFAULT_OWNER_TODO_AGENT.to_owned()
-                    } else if let Some(lead) = responsibilities::active_lead(tx).await? {
-                        lead
-                    } else {
-                        agent.as_str().to_owned()
+                    let resolved_agent = match todo_agent {
+                        Some(domain) if store::agent_on_roster(tx, &domain).await? => domain,
+                        _ => default_todo_agent(tx, &agent).await?,
                     };
                     let once_key = format!("intake:todo:{key}");
                     let new_todo = NewTodo {
@@ -1603,7 +1677,13 @@ pub(crate) async fn commit_prepared_with_steers(
                                     "prompt": text,
                                 }
                             });
-                            goals::todo_approval(tx, todo_id, &approval).await?;
+                            goals::todo_approval(
+                                tx,
+                                todo_id,
+                                floor::ROUTINE_PROPOSAL,
+                                &approval,
+                            )
+                            .await?;
                             todo_id.0
                         }
                         None => store::find_open_todo_by_once_key(tx, &once_key)
@@ -1688,6 +1768,7 @@ pub(crate) async fn commit_prepared_with_steers(
                                 conv,
                                 Uuid::new_v4(),
                                 speaker_kind,
+                                owner_device,
                                 &text,
                                 payload,
                                 reply_to,
@@ -2066,6 +2147,7 @@ async fn complete_pending_cross_agent(
             owner_text,
             quoted_payload,
             target_item,
+            owner_device,
         } => {
             let goal_agent_id = AgentId::new(&goal_agent);
             let turn_id = decision.decision_id;
@@ -2085,6 +2167,7 @@ async fn complete_pending_cross_agent(
                         conversation_id,
                         turn_id,
                         speaker_kind,
+                        owner_device,
                         &owner_text,
                         &quoted_payload,
                         target_item,
@@ -2116,13 +2199,15 @@ async fn deliver_to_conversation(
     conversation: Uuid,
     turn_id: Uuid,
     speaker_kind: SpeakerKind,
+    owner_device: bool,
     owner_text: &str,
     quoted_payload: &str,
     target_item: Option<Uuid>,
     native: Option<serde_json::Value>,
 ) -> Result<talk::Turn, StoreError> {
     if speaker_kind == SpeakerKind::Owner {
-        let input = talk::input::Input::from_words(talk::input::Client::Terminal, owner_text);
+        let mut input = talk::input::Input::from_words(talk::input::Client::Terminal, owner_text);
+        input.owner_device = owner_device;
         return talk::admit_owner_turn(
             tx,
             agent,
@@ -2132,6 +2217,7 @@ async fn deliver_to_conversation(
             turn_id,
             &input,
             native,
+            false,
         )
         .await;
     }
@@ -2593,6 +2679,7 @@ struct PreContext {
     sender: String,
     sender_on_roster: bool,
     explicit_valid: Option<ExplicitTarget>,
+    live_model: Option<String>,
     open_goals: Vec<model::OpenGoalCandidate>,
     areas: Vec<responsibilities::AreaView>,
     known_agents: Vec<responsibilities::ServedAgent>,

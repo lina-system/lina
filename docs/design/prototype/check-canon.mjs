@@ -8,7 +8,7 @@ const appCss = readFileSync(new URL('../../../apps/web/src/design/tokens.css', i
 assert(css.equals(appCss), 'Prototype tokens differ from the app')
 assert.match(read('index.html'), /<link [^>]*rel="stylesheet" href="tokens\.css"/)
 const shared = new Set([...css.toString().matchAll(/--([\w-]+):/g)].map((m) => m[1]))
-const styles = read('styles.css') + read('threads.css') + read('views.css')
+const styles = [...read('index.html').matchAll(/href="([\w.-]+\.css)"/g)].map((m) => m[1]).filter((name) => name !== 'tokens.css').map(read).join('')
 assert.doesNotMatch(styles, /url\s*\(/i, 'Use approved item images instead of CSS backgrounds')
 for (const [, name] of styles.matchAll(/--([\w-]+)\s*:/g))
   assert(!shared.has(name), 'Prototype overrides shared token --' + name)
@@ -49,11 +49,11 @@ for (const phone of [false, true]) {
   let maxActions = 0
   const approved = new Set(
     run(
-      `[...Object.keys(paths).map(icon),...names.map((_,i)=>portrait(i)),...files[4].versions.flatMap(v=>preview(files[4],v).match(/<svg[\\s\\S]*?<\\/svg>/g)),menu().match(/<svg[\\s\\S]*?<\\/svg>/)[0],...recipes.map(r=>illustration(r.art))]`,
+      `[brandSymbol(),...Object.keys(paths).map(icon),...names.map((_,i)=>portrait(i)),...files[4].versions.flatMap(v=>preview(files[4],v).match(/<svg[\\s\\S]*?<\\/svg>/g)),menu().match(/<svg[\\s\\S]*?<\\/svg>/)[0],...recipes.map(r=>illustration(r.art)),...files.map(f=>deskArt(f.preview))]`,
     ),
   )
   const paths = run(
-    `['menu','todo','search','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...machines.map((_,i)=>'nodes/'+i),'account',...tools.map((_,i)=>'view/'+i),'scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
+    `['menu','todo','search','compose','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...Object.keys(nodePages).map(k=>'nodes/'+k),'account',...tools.map((_,i)=>'view/'+i),'scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign','talk/'+i+'/state','talk/'+i+'/routines']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...monitors.map(m=>'talk/'+m.a+'/monitor'),...articles.map(a=>'original/'+a.id),...reports.map(r=>'report/'+r.id),...pictureRuns.flatMap(r=>r.files.map((_,i)=>'picture/'+r.id+'/'+i)),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
   )
   function check(path, html) {
     checked++
@@ -74,8 +74,10 @@ for (const phone of [false, true]) {
     if (path.startsWith('world')) assert(!/<img/.test(html), path)
     if (path.startsWith('desk') || path.startsWith('talk')) assert(!/studio\.jpg/.test(html), path)
     if (path.startsWith('feed') || path.startsWith('original')) {
-      const expected = ['original/0', 'feed/0', 'feed/0/share'].includes(path) || (!phone && path === 'feed')
-      assert.equal((html.match(/<img\b/g) || []).length, Number(expected), path)
+      // The shared article's card in the timeline has the photo, and so does the article itself.
+      const card = run('feedView') === 'timeline' && (path === 'feed' || (!phone && /^feed\/\d+$/.test(path)))
+      const own = ['original/0', 'feed/0', 'feed/0/share'].includes(path)
+      assert.equal((html.match(/<img\b/g) || []).length, Number(card) + Number(own), path)
     }
     if (path.startsWith('feed') || path.startsWith('original'))
       assert(
@@ -90,10 +92,10 @@ for (const phone of [false, true]) {
       )
     return s
   }
-  // Do-not-disturb and the scheme are set in the profile menu and nowhere else.
+  // The notification switch and the scheme are set in the profile menu and nowhere else.
   const onlyInProfile = (html, where) => {
     assert.equal((html.match(/data-do="profile"/g) || []).length, 1, where + ' profile button')
-    assert(!/data-do="(?:quiet|theme)/.test(html), where + ' sets do-not-disturb or the scheme outside the menu')
+    assert(!/data-do="(?:notifyAll|theme)/.test(html), where + ' sets notifications or the scheme outside the menu')
   }
   for (const m4 of [false, true]) {
     const path = phone ? 'menu' : 'desk'
@@ -119,7 +121,8 @@ for (const phone of [false, true]) {
       check('goals', tree)
       assert.deepEqual(
         [...rail.matchAll(/data-do="go:([^"]+)"/g)].map((m) => m[1]),
-        ['home', 'feed', 'world', 'scenario', 'desk', 'search', 'settings', 'nodes'],
+        // The brand symbol goes home too, above the five destinations.
+        ['home', 'home', 'feed', 'desk', 'search', 'settings'],
       )
       onlyInProfile(rail, 'rail')
       assert.equal((tree.match(/data-g="link:\d+"[^>]+aria-label="[^"]+ · 관련 작업 보기"/g) || []).length, 8)
@@ -161,11 +164,20 @@ for (const phone of [false, true]) {
   run('m4=false')
   const profile = run('profileRows()')
   check('profile', profile)
-  assert.match(profile, /data-do="go:account"[^]*role="switch" aria-checked="false" data-do="quiet"[^]*data-do="theme:light" aria-pressed="true"[^]*data-do="theme:dark" aria-pressed="false"[^]*data-do="go:settings"/)
-  assert.match(run(`quiet=true;profileButton('')`), /방해 금지 켜짐[^]*class="quiet-mark"/)
-  assert.doesNotMatch(run(`quiet=false;profileButton('')`), /quiet-mark|방해 금지/)
+  assert.match(profile, /data-do="go:account"[^]*role="switch" aria-checked="true" data-do="notifyAll"[^]*data-do="theme:light" aria-pressed="true"[^]*data-do="theme:dark" aria-pressed="false"[^]*data-do="go:settings"/)
+  assert.match(run(`notifyAll=false;profileRows()`), /aria-checked="false" data-do="notifyAll"[^]*꺼짐/)
+  assert.doesNotMatch(run(`notifyAll=null;notifyWhy='읽기 실패';profileRows()`), /role="switch"|aria-checked|켜짐|꺼짐/)
+  run(`notifyAll=true;notifyWhy=''`)
+  const unreadPush = run(`pushOn=null;settingPages.alerts[1]()+settingPages.alerts[2]()`)
+  assert.match(unreadPush, /알림 설정을 읽지 못함[^]*disabled[^]*class="switch unknown"/)
+  assert.doesNotMatch(unreadPush, /role="switch"|aria-checked|켜짐|꺼짐/)
+  run('pushOn=true')
   if (phone) {
     for (const path of ['home', 'related/1', 'profile']) check(path, run(`current=parse('${path}');screen(current)`))
+    // Every row of the connection page opens the goal or file it names.
+    const linked = run(`current=parse('related/1');screen(current)`)
+    const rows = [...linked.matchAll(/<button[^>]*data-do="go:(?:goal|desk)\/\d+"[^>]*class="g-(?:connection|step)/g)]
+    assert(rows.length > 1 && rows.length === (linked.match(/class="g-(?:connection|step)/g) || []).length, 'a connection row opens nothing')
     // Share and the profile menu are pages on a phone. Nothing is drawn from the bottom.
     const sharePage = run(`current=parse('feed/0/share');screen(current)`)
     check('feed/0/share', sharePage)
@@ -178,14 +190,36 @@ for (const phone of [false, true]) {
   // On a phone home is the root: conversations and goals sit under it, the menu's destinations under the menu.
   assert.deepEqual(up('talk/2'), phone ? ['home'] : [])
   assert.deepEqual(up('goal/1'), phone ? ['home'] : [])
+  // A monitor's card names it with the core's line and opens it above its conversation, which has no composer there.
+  assert.deepEqual(up('talk/4/monitor'), [...(phone ? ['home'] : []), 'talk/4'])
+  assert.match(run(`current=parse('talk/4');screen(current)`), /data-do="go:talk\/4\/monitor"[^]*?설문 응답 수[^]*?응답 86건 \(80건 이상\)[^]*?<\/button>/)
+  assert.match(run(`current=parse('talk/4/monitor');screen(current)`), /data-do="back"[^]*반복 작업<\/h1>[^]*<h2>설문 응답 수<\/h2>[^]*실행 기록/)
+  assert.doesNotMatch(run(`current=parse('talk/4/monitor');screen(current)`), /id="send"/)
+  assert.equal(run(`parse('talk/0/monitor').route`), 'talk/0')
   assert.deepEqual(up('menu'), phone ? ['home'] : [])
   assert.deepEqual(up('feed/0/share'), [...(phone ? ['home', 'menu'] : []), 'feed', 'feed/0'])
+  assert.deepEqual(up('compose'), [...(phone ? ['home', 'menu'] : []), 'feed'])
   const same = (a, b) => run(`parentOf(parse('${a}'))===parentOf(parse('${b}'))`)
   assert(same('talk/0', 'talk/3') && same('talk/0', 'goal/1') && same('desk/0', 'desk/2') && same('todo', 'feed'))
   assert(!same('desk', 'desk/0') && !same('feed/0', 'feed/0/comments'))
   if (phone) assert(!same('talk/0', 'todo'))
   // A desktop opens on a conversation, not on Desk.
   if (!phone) assert.equal(run(`parse('').route`), 'talk/0')
+  // Feed opens on the timeline with the shared articles in it. An article opens beside the chosen list on a desktop.
+  const feedPage = (path, view) => run(`feedView='${view}';current=parse('${path}');screen(current)`)
+  const opened = phone ? 0 : 1
+  assert.match(feedPage('feed', 'timeline'), /data-feed="write"[^]*data-feed="timeline" aria-pressed="true">타임라인<[^]*data-feed="articles" aria-pressed="false">아티클</)
+  for (const [view, row] of [['timeline', 'shared'], ['articles', 'story']]) {
+    const rows = (html, state) => (html.match(new RegExp(`class="${row} ${state}"`, 'g')) || []).length
+    const list = feedPage('feed', view), article = feedPage('feed/1', view)
+    assert.deepEqual([rows(list, ''), rows(list, 'active')], [6, 0], view)
+    assert.deepEqual([rows(article, ''), rows(article, 'active')], [5 * opened, opened], view + ' beside an article')
+    assert.equal((list.match(/class="reader"/g) || []).length, 0)
+  }
+  // The sweep above draws the timeline. The article list is held to the same rules.
+  for (const path of ['feed', ...run('articles.map(a=>`feed/${a.id}`)')]) check(path, feedPage(path, 'articles'))
+  run("feedView='timeline'")
+  assert.match(run("current=parse('compose');screen(current)"), /<h1[^>]*>글쓰기<\/h1>[^]*form="post" disabled>게시</)
   // A tool sits under Desk. Its parts come from its definition: the counts match the list and an empty list offers the form.
   assert.deepEqual(up('view/0').at(-1), 'desk')
   const tool = (id) => run(`current=parse('view/${id}');screen(current)`)
@@ -197,6 +231,33 @@ for (const phone of [false, true]) {
   // Reply is a small word directly after the time.
   assert.match(run(`current=parse('talk/0');screen(current)`), /<small>16:20<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)
   assert.match(run(`current=parse('goal/1');screen(current)`), /<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)
+  // The right panel holds one agent's state: beside the chat on a desktop, a page of its own on a phone.
+  const state = (a, sub = 'state') => run(`current=parse('talk/${a}/${sub}');screen(current)`)
+  const sections = (html) =>
+    Object.fromEntries([...html.matchAll(/<section class="state-group"><h3>(.*?)<\/h3>([^]*?)<\/section>/g)].map((m) => [m[1], m[2]]))
+  const full = state(0),
+    shown = sections(full)
+  assert.deepEqual(Object.keys(shown), ['오늘 World에서', '요즘 우리', '취향', '목표', '기록과 설정'])
+  assert.match(full, /class="person-card">[^]*진행 중 · /)
+  assert.equal(full.includes('id="send"'), !phone, 'the chat stays beside the panel on a desktop only')
+  assert.equal((full.match(/data-do="back"/g) || []).length, 1, 'the panel has one way out')
+  // The chat beside the panel is still the agent's conversation: its replies and reading place use that key.
+  for (const sub of ['state', 'routines']) assert.equal(run(`conversationKey(parse('talk/0/${sub}'))`), phone ? null : 'agent:0')
+  assert.deepEqual(up('talk/0/state'), [...(phone ? ['home'] : []), 'talk/0'])
+  for (const a of run('names.map((_,i)=>i)'))
+    for (const title of ['오늘 World에서', '요즘 우리', '취향'])
+      assert(!/\d|%|<(?:meter|progress)/.test((sections(state(a))[title] ?? '').replace(/<svg[^]*?<\/svg>|data-do="[^"]*"/g, '')), title + ' holds a number')
+  // Nothing is drawn for what an agent has no data for.
+  assert.deepEqual(Object.keys(sections(state(3))), ['목표', '기록과 설정'])
+  assert.match(state(3), /쉬는 중/)
+  // The routines are a page above the state. A pause there is the state its row on the first page shows.
+  assert.deepEqual(up('talk/0/routines'), [...(phone ? ['home'] : []), 'talk/0', 'talk/0/state'])
+  assert.match(state(0, 'routines'), /정기 실행[^]*만든 이 김서연[^]*모니터[^]*만든 이 리나/)
+  assert.match(shown['기록과 설정'], /사용 중 2/)
+  run('actions.pauseRoutine(0)')
+  assert.match(state(0, 'routines'), /aria-checked="false"[^]*aria-checked="true"/)
+  assert.match(state(0), /사용 중 1/)
+  run('actions.pauseRoutine(0)')
   for (const id of run('goals.map(g=>g.id)')) {
     const html = run(`current=parse('goal/${id}');screen(current)`)
     check('goal/' + id, html)
@@ -216,6 +277,28 @@ for (const phone of [false, true]) {
     }
   }
   assert(total <= 5, 'Too many conversation buttons: ' + total)
+  // A report states only what its data holds: no state badge, and a reading time counted from its own text.
+  for (const { id, a } of JSON.parse(run('JSON.stringify(reports)'))) {
+    const html = run(`screen(parse('report/${id}'))`)
+    assert.doesNotMatch(html, /게시됨|검토 중/, 'report/' + id + ' badge')
+    assert(html.includes(run(`'읽는 시간 '+Math.max(1,Math.ceil(chars(reports[${id}].versions.at(-1).body)/500))+'분'`)))
+    assert.equal((html.match(/<table>/g) || []).length, (html.match(/class="reportTable" tabindex="0"/g) || []).length)
+    assert.deepEqual(up('report/' + id), phone ? ['home', 'talk/' + a] : ['talk/' + a])
+    assert(run(`current=parse('talk/${a}');screen(current)`).includes(`data-do="go:report/${id}"`), 'report/' + id + ' card')
+  }
+  // A run's pictures: the counter, steps that stop at the ends, one thumbnail each, and a lost file without a picture.
+  for (const { id, a, files: pictures } of JSON.parse(run('JSON.stringify(pictureRuns)'))) {
+    assert(run(`current=parse('talk/${a}');screen(current)`).includes(`data-do="go:picture/${id}/0"`), 'picture/' + id + ' card')
+    for (const [at, file] of pictures.entries()) {
+      const html = run(`screen(parse('picture/${id}/${at}'))`), stage = html.match(/<div class="picturePaper">[^]*?<div class="pictureStrip">/)[0]
+      assert(html.includes(`<b>${at + 1} / ${pictures.length}</b>`))
+      assert.deepEqual([...html.matchAll(/data-step="(\w+)"[^>]*?( disabled)?>/g)].map((m) => Boolean(m[2])), [at === 0, at === pictures.length - 1])
+      assert.equal((html.match(/<div class="pictureStrip">([^]*?)<\/div>/)[1].match(/<button/g) || []).length, pictures.length)
+      assert.equal(/<img/.test(stage), Boolean(file.src), file.name)
+      assert.equal(/ download="/.test(html), Boolean(file.src), file.name)
+      if (!file.src) assert.match(stage, /그림을 찾을 수 없음[^]*다시 시도[^]*이전 그림 보기/)
+    }
+  }
   for (const i of [0, 1, 2])
     check(
       'scenario/studio',
