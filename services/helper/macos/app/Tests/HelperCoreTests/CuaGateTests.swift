@@ -43,6 +43,14 @@ final class CuaGateTests: XCTestCase {
         peer.identity = .init(valid: true, team: "YCK386LBJ7", identifier: "cua-driver")
         return peer
     }
+    /// 500 is an ordinary app that owns window 50; 600 is LINA Helper and owns window 60; 700 has no bundle id.
+    private let apps = AppLookup(
+        bundleID: { [500: "com.example.editor", 600: "app.lina-os.helper", 601: "com.1password.1password",
+                     602: "com.apple.systempreferences"][$0] },
+        windowOwner: { [50: 500, 60: 600, 70: 700][$0] })
+    private func json(_ data: Data) throws -> [String: JSONValue] {
+        try JSONDecoder().decode([String: JSONValue].self, from: data)
+    }
     private func home() throws -> String {
         try makeSocketHome(prefix: "cg-", privateDir: true)
     }
@@ -94,7 +102,7 @@ final class CuaGateTests: XCTestCase {
         _ = try lease.grant(holder: "lina-owner")
         let daemon = GateDaemon(reply: Data("{\"ok\":true}\n".utf8))
         let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), lease: lease,
-                           own: own, inspect: { _ in peer }, connect: { _ in try daemon.connect() })
+                           apps: apps, own: own, inspect: { _ in peer }, connect: { _ in try daemon.connect() })
         let inputs = "click double_click right_click drag scroll move_cursor type_text type_text_chars press_key hotkey set_value invoke_menu launch_app bring_to_front kill_app run_steps run_script set_window_frame clipboard_write browser_click browser_type browser_navigate browser_pointer browser_select browser_set_input_files browser_dialog browser_download page replay_trajectory".split(separator: " ")
         let args: JSONValue = .object(["session": .string("lina-other"), "text": .string("secret")])
         for name in inputs {
@@ -110,11 +118,12 @@ final class CuaGateTests: XCTestCase {
             XCTAssertEqual(record["error"], .string("lease held by lina-owner"))
             XCTAssertEqual(record["args"], .object(AuditLog.redact(args.object!)))
         }
-        // Unknown/new tools and all non-call methods remain open under operate.
+        // Reads and all non-call methods remain open while another holder has the lease.
+        let target: JSONValue = .object(args.object!.merging(["pid": .number(500)]) { _, new in new })
         for request: [String: JSONValue] in [
-            ["method": .string("call"), "name": .string("get_window_state"), "args": args],
-            ["method": .string("call"), "name": .string("clipboard_read")],
-            ["method": .string("call"), "name": .string("future_tool")],
+            ["method": .string("call"), "name": .string("get_window_state"), "args": target],
+            ["method": .string("call"), "name": .string("list_apps")],
+            ["method": .string("call"), "name": .string("list_windows")],
             ["method": .string("list"), "name": .string("click")],
             ["method": .string("session_begin")]] {
             XCTAssertEqual(try exchange(gate, request)["ok"], .bool(true))
@@ -127,8 +136,9 @@ final class CuaGateTests: XCTestCase {
         let lease = CuaInputLease(now: { clock.withLock { $0 } })
         let daemon = GateDaemon(reply: Data("{\"ok\":true}\n".utf8))
         let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), lease: lease,
-                           own: own, inspect: { _ in peer }, connect: { _ in try daemon.connect() })
-        let anonymous: [String: JSONValue] = ["method": .string("call"), "name": .string("click")]
+                           apps: apps, own: own, inspect: { _ in peer }, connect: { _ in try daemon.connect() })
+        let anonymous: [String: JSONValue] = ["method": .string("call"), "name": .string("click"),
+                                              "args": .object(["pid": .number(500)])]
         XCTAssertEqual(try exchange(gate, anonymous)["ok"], .bool(true))
         _ = try lease.grant(holder: "lina-owner", ttl: 10)
         XCTAssertEqual(try exchange(gate, anonymous)["exit_code"], .number(75))
@@ -136,12 +146,12 @@ final class CuaGateTests: XCTestCase {
         XCTAssertEqual(try exchange(gate, anonymous.merging(["session_id": .string("lina-owner")]) { _, v in v })["exit_code"], .number(75))
         clock.withLock { $0 = 9 }
         var ownRequest = anonymous
-        ownRequest["args"] = .object(["session": .string("lina-owner")])
+        ownRequest["args"] = .object(["session": .string("lina-owner"), "pid": .number(500)])
         XCTAssertEqual(try exchange(gate, ownRequest)["ok"], .bool(true))
         XCTAssertEqual(lease.status().object?["expires_in_s"], .number(1))
         clock.withLock { $0 = 10 }
         var other = anonymous
-        other["args"] = .object(["session": .string("lina-other")])
+        other["args"] = .object(["session": .string("lina-other"), "pid": .number(500)])
         XCTAssertEqual(try exchange(gate, other)["ok"], .bool(true))
         XCTAssertEqual(lease.status(), .null)
         XCTAssertEqual(daemon.requests.count, 3)
@@ -152,9 +162,10 @@ final class CuaGateTests: XCTestCase {
         let lease = CuaInputLease(now: { clock.withLock { $0 } })
         let daemon = GateDaemon(reply: Data("{\"ok\":true}\n".utf8))
         let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), lease: lease,
-                           own: own, now: { clock.withLock { $0 } }, inspect: { _ in currentPeer.withLock { $0 } },
+                           apps: apps, own: own, now: { clock.withLock { $0 } }, inspect: { _ in currentPeer.withLock { $0 } },
                            connect: { _ in try daemon.connect() })
-        let input: [String: JSONValue] = ["method": .string("call"), "name": .string("bring_to_front")]
+        let input: [String: JSONValue] = ["method": .string("call"), "name": .string("bring_to_front"),
+                                          "args": .object(["pid": .number(500)])]
         let read: [String: JSONValue] = ["method": .string("call"), "name": .string("list_apps"),
                                         "args": .object(["session": .string("lina-owner")])]
         XCTAssertEqual(try exchange(gate, read)["ok"], .bool(true))
@@ -162,7 +173,7 @@ final class CuaGateTests: XCTestCase {
         _ = try lease.grant(holder: "lina-owner")
         XCTAssertEqual(try exchange(gate, input)["ok"], .bool(true))
         for session: JSONValue in [.string(""), .null, .number(1)] {
-            XCTAssertEqual(try exchange(gate, input.merging(["args": .object(["session": session])]) { _, v in v })["ok"], .bool(true))
+            XCTAssertEqual(try exchange(gate, input.merging(["args": .object(["session": session, "pid": .number(500)])]) { _, v in v })["ok"], .bool(true))
         }
         // Same parent executable and PID, different proxy PID: no shared identity.
         currentPeer.withLock { $0.pid = 124 }
@@ -232,15 +243,15 @@ final class CuaGateTests: XCTestCase {
         let daemon = GateDaemon(reply: reply, beforeRequest: {
             XCTAssertEqual(try Self.readEntries(home).count, 1, "audit must precede forwarding")
         })
-        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), own: own,
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), apps: apps, own: own,
                            inspect: { _ in peer }, connect: { _ in try daemon.connect() })
-        let request = Data(#"{ "method":"call", "name":"type_text", "args":{"text":"private typed text","x":23},"session_id":"s-1" }"#.utf8) + Data([10])
+        let request = Data(#"{ "method":"call", "name":"type_text", "args":{"text":"private typed text","x":23,"pid":500},"session_id":"s-1" }"#.utf8) + Data([10])
         try pair(gate) { fd in
             try Transport.write(request.prefix(7), to: fd)
             try Transport.write(request.dropFirst(7), to: fd)
             XCTAssertEqual(try readAll(fd), reply)
         }
-        XCTAssertEqual(daemon.requests, [request])
+        XCTAssertEqual(try daemon.requests.map(json), [try json(request)])
         let records = try entries(home), entry = try XCTUnwrap(records.first)
         XCTAssertEqual(records.count, 1)
         XCTAssertNotNil(UUID(uuidString: try XCTUnwrap(entry["id"]?.string)))
@@ -249,7 +260,7 @@ final class CuaGateTests: XCTestCase {
         XCTAssertEqual(entry["ok"], .bool(true))
         XCTAssertNil(entry["error"])
         XCTAssertEqual(entry["session_id"], .string("s-1"))
-        XCTAssertEqual(entry["args"], .object(AuditLog.redact(["text": .string("private typed text"), "x": .number(23)])))
+        XCTAssertEqual(entry["args"], .object(AuditLog.redact(["text": .string("private typed text"), "x": .number(23), "pid": .number(500)])))
         XCTAssertEqual(entry["peer"], .object(["uid": .number(Double(getuid())), "pid": .number(123),
             "exe": .string("/test/proxy"), "team": .string("YCK386LBJ7"),
             "parent_pid": .number(42), "parent_exe": .string("/test/hermes")]))
@@ -259,20 +270,20 @@ final class CuaGateTests: XCTestCase {
     func testPipelinedLinesEachHaveAuditAndFreshDaemonConnection() throws {
         let home = try home(), peer = peer(), reply = Data("{\"ok\":true}\n".utf8)
         let daemon = GateDaemon(reply: reply)
-        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), own: own,
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"), apps: apps, own: own,
                            inspect: { _ in peer }, connect: { _ in try daemon.connect() })
         let requests = [#"{"method":"list"}"#, #"{"method":"metadata"}"#,
                         #"{"method":"session_begin","session_id":"abc"}"#,
-                        #"{"method":"call","name":"click","args":{"x":10}}"#,
-                        #"{"method":"future_opaque","anything":[1,2]}"#, #"{"method":"session_end"}"#]
+                        #"{"method":"call","name":"click","args":{"x":10,"pid":500}}"#,
+                        #"{"method":"describe","name":"click"}"#, #"{"method":"session_end"}"#]
             .map { Data(($0 + "\n").utf8) }
         try pair(gate) { fd in
             try Transport.write(requests.reduce(Data(), +), to: fd)
             XCTAssertEqual(try readAll(fd), requests.reduce(Data()) { result, _ in result + reply })
         }
-        XCTAssertEqual(daemon.requests, requests)
+        XCTAssertEqual(try daemon.requests.map(json), try requests.map(json))
         let records = try entries(home)
-        XCTAssertEqual(records.map { $0["action"]?.string }, ["cua.list", "cua.metadata", "cua.session_begin", "cua.call:click", "cua.future_opaque", "cua.session_end"])
+        XCTAssertEqual(records.map { $0["action"]?.string }, ["cua.list", "cua.metadata", "cua.session_begin", "cua.call:click", "cua.describe", "cua.session_end"])
         XCTAssertEqual(Set(records.compactMap { $0["id"]?.string }).count, requests.count)
         XCTAssertTrue(records.allSatisfy { $0["ok"] == .bool(true) })
     }
@@ -289,6 +300,86 @@ final class CuaGateTests: XCTestCase {
         XCTAssertEqual(records.count, 1)
         XCTAssertEqual(records.first?["ok"], .bool(false))
         XCTAssertEqual(records.first?["error"], .string("peer identity refused"))
+    }
+
+    private func assertRefused(_ requests: [String], _ reason: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        let home = try home(), peer = peer()
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"),
+                               apps: apps, own: own, inspect: { _ in peer },
+                               connect: { _ in XCTFail("refused request connected", file: file, line: line); return -1 })
+        for request in requests {
+            let response = try exchange(gate, json(Data(request.utf8)))
+            XCTAssertEqual(response["ok"], .bool(false), request, file: file, line: line)
+            XCTAssertTrue(response["error"]?.string?.contains(reason) == true, "\(request): \(response)", file: file, line: line)
+        }
+        let records = try entries(home)
+        XCTAssertEqual(records.count, requests.count, file: file, line: line)
+        XCTAssertTrue(records.allSatisfy { $0["ok"] == .bool(false) && $0["error"] != nil }, file: file, line: line)
+    }
+
+    func testUnlistedToolsAndStreamMethodsNeverReachDaemon() throws {
+        try assertRefused(["future_tool", "get_desktop_state", "run_script", "run_steps", "kill_app", "clipboard_read"].map {
+            #"{"method":"call","name":"\#($0)","args":{"pid":500}}"#
+        } + [#"{"method":"call"}"#], "tool is not allowed")
+        try assertRefused(["packed_mcp_stream", "mcp_envelope_stream", "trusted_session_call", "shutdown", "future_method"].map {
+            #"{"method":"\#($0)","name":"click","args":{"pid":500}}"#
+        }, "method is not allowed")
+    }
+
+    func testExcludedAppsAreRefusedHoweverTheyAreNamed() throws {
+        try assertRefused([
+            #"{"method":"call","name":"click","args":{"pid":600,"x":1,"y":1}}"#,
+            #"{"method":"call","name":"get_window_state","args":{"pid":601,"window_id":50}}"#,
+            #"{"method":"call","name":"type_text","args":{"pid":602,"text":"x"}}"#,
+            #"{"method":"call","name":"zoom","args":{"window_id":60}}"#,
+            #"{"method":"call","name":"click","args":{"pid":500,"window_id":60}}"#,
+            #"{"method":"call","name":"click","args":{"target":{"kind":"window","pid":500,"window_id":60}}}"#,
+            #"{"method":"call","name":"launch_app","args":{"bundle_id":"COM.Apple.SystemPreferences"}}"#,
+        ], "is excluded from screen control")
+    }
+
+    func testTargetsThatAreMissingOrUnresolvedAreRefused() throws {
+        try assertRefused([
+            #"{"method":"call","name":"click","args":{"pid":700}}"#,
+            #"{"method":"call","name":"click","args":{"pid":999}}"#,
+            #"{"method":"call","name":"zoom","args":{"window_id":70}}"#,
+            #"{"method":"call","name":"zoom","args":{"window_id":99}}"#,
+        ], "does not resolve")
+        try assertRefused([
+            #"{"method":"call","name":"get_window_state"}"#,
+            #"{"method":"call","name":"click","args":{"element_token":"s00000001:1"}}"#,
+            #"{"method":"call","name":"click","args":{"pid":null,"x":1,"y":1}}"#,
+        ], "name the target app")
+        try assertRefused([
+            #"{"method":"call","name":"click","args":{"scope":"desktop","x":1,"y":1}}"#,
+            #"{"method":"call","name":"click","args":{"target":{"kind":"desktop","display_id":"primary"}}}"#,
+        ], "whole display")
+        // The daemon turns "600" into 600 and wraps 2^32 + 600 to it, so neither may count as an app.
+        try assertRefused([#"{"method":"call","name":"click","args":{"pid":"600"}}"#,
+                           #"{"method":"call","name":"click","args":{"pid":4294967896}}"#], "pid")
+        try assertRefused([#"{"method":"call","name":"launch_app","args":{"name":"System Settings"}}"#], "bundle_id")
+    }
+
+    func testAllowedToolOnOrdinaryAppReachesDaemonWithTheCheckedTarget() throws {
+        let home = try home(), peer = peer(), daemon = GateDaemon(reply: Data("{\"ok\":true}\n".utf8))
+        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"),
+                               apps: apps, own: own, inspect: { _ in peer }, connect: { _ in try daemon.connect() })
+        // Rust's parser keeps the last of two equal keys and Swift's the first: only one may be forwarded.
+        for request in [#"{"method":"call","name":"click","args":{"pid":500,"window_id":50,"x":1}}"#,
+                        #"{"method":"call","name":"launch_app","args":{"bundle_id":"com.example.editor"}}"#,
+                        #"{"method":"call","name":"click","args":{"pid":500,"pid":600}}"#,
+                        #"{"method":"session_begin","args":{"version":1,"surface":"cli"}}"#] {
+            try pair(gate) { fd in
+                try Transport.write(Data((request + "\n").utf8), to: fd)
+                XCTAssertEqual(try json(readAll(fd))["ok"], .bool(true), request)
+            }
+        }
+        XCTAssertEqual(daemon.requests.map { String(decoding: $0, as: UTF8.self) }, [
+            #"{"args":{"pid":500,"window_id":50,"x":1},"method":"call","name":"click"}"#,
+            #"{"args":{"bundle_id":"com.example.editor"},"method":"call","name":"launch_app"}"#,
+            #"{"args":{"pid":500},"method":"call","name":"click"}"#,
+            #"{"method":"session_begin"}"#,
+        ].map { $0 + "\n" })
     }
 
     func testAuditFailureBlocksForwarding() throws {
