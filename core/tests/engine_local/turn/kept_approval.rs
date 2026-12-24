@@ -941,6 +941,42 @@ async fn a_kept_yes_lets_no_call_of_a_removed_server_run() {
     assert_eq!(kept.ran(REMOTE), 0);
 }
 
+/// The engine reports an error for both reads. Only the one that was sent says something about the server.
+#[tokio::test]
+async fn a_kept_read_that_is_refused_later_is_no_check_of_its_server() {
+    for (name, servers, checks) in [
+        ("kept_read_sent", &["fixture"][..], vec![false]),
+        ("kept_read_refused", &[][..], vec![]),
+    ] {
+        let kept = Kept::with_server(name).await;
+        let c = &kept.c;
+        let mut read = kept.remote("a1", "read");
+        read["tier"] = json!("read");
+        let failed = result_line("e1", "read", "mcp__fixture_move", true);
+        let then = [
+            json!({"type": "wait", "for": "verdict"}),
+            json!({"type": "line", "line": failed}),
+            answer_frame("done", Some(9), "Done."),
+        ];
+        let talking = kept.keep("Read the folder.", read, &then).await;
+        kept.servers(servers).await;
+        drop(kept.held.take());
+        talking.await.unwrap();
+        if servers.is_empty() {
+            assert_no_server(c, "a1");
+        } else {
+            assert_eq!(c.answer("a1")["verdict"], "allow");
+        }
+        let read: Vec<bool> = c
+            .col(
+                "SELECT ok FROM permissions.mcp_checks WHERE route = 'fixture' AND kind = 'read'",
+                &[],
+            )
+            .await;
+        assert_eq!(read, checks, "{name}");
+    }
+}
+
 /// A message that replaces the engine waits for a kept result, and the kept yes beside it goes out in that time.
 #[tokio::test]
 async fn a_kept_yes_beside_a_result_lets_no_call_of_a_removed_server_run() {

@@ -566,6 +566,10 @@ async fn a_request_that_waits_during_an_outage_shares_it_unless_a_sign_out_ended
             assert_eq!(reply["error"]["code"], code, "{signed_out}: {reply}");
         }
         assert_eq!(a.provider.asked(), ["refresh"], "{signed_out}");
+        if signed_out {
+            // The check that follows a sign-out writes into the folder that ends here.
+            soon(a.rt.proxy.checked.notified()).await;
+        }
         a.end();
     }
 }

@@ -102,7 +102,7 @@ A connection made in chat belongs to one agent. To use one account from several 
 
 `permissions.mcp_checks` keeps the last check of each kind. A check made before the current sign-in, or before the server's entry in `mcp.json` changed, is `null`. The table keeps a hash of the entry, not the entry. No result of a read is kept. The account is the owner's own label, since a provider does not say which account was used. The built-in web search entries that no turn connects to are left out. If `mcp.json` or a saved sign-in cannot be read, the answer is an error, not a list without them.
 
-After a provider refuses a refresh, `sign_in` is `needed`. It is also `needed` after a 401 or an expiry of a sign-in that cannot be refreshed, after a refresh that brought an expired token or tokens the core could not store, and after a sign-out that could not be stored. None of this is saved. After a core restart, the row says `signed_in` and shows that sign-in's last checks again. A provider that refused before refuses the next refresh again. A sign-out that could not be stored must be repeated.
+After a provider refuses a refresh, `sign_in` is `needed`. It is also `needed` after a 401 or an expiry of a sign-in that cannot be refreshed, after a refresh at a token address the core may not ask, after one that brought an expired token or tokens the core could not store, and after a sign-out that could not be stored. None of this is saved. After a core restart, the row says `signed_in` and shows that sign-in's last checks again. A provider that refused before refuses the next refresh again. A sign-out that could not be stored must be repeated.
 
 ### End access
 

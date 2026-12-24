@@ -436,6 +436,11 @@ impl Host<'_> {
         let Some(reason) = refusal else {
             return Verdict::Allow;
         };
+        // A read that was never sent is no check of its server.
+        self.settling
+            .lock()
+            .expect("settling is never poisoned")
+            .retain(|s| s.call != ask.call || !matches!(s.pending, Pending::Read { .. }));
         if let Some(record) = record {
             let stored = self
                 .scoped(async |tx| {
