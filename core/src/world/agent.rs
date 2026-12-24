@@ -384,6 +384,8 @@ pub(crate) async fn lists_mcp_server(
     agent: &str,
     route: &str,
 ) -> Result<bool, StoreError> {
-    let listed = tx.query_opt(allowed_mcp_agent!(), &[&agent, &route]);
-    Ok(listed.await?.is_some())
+    Ok(tx
+        .query_opt(allowed_mcp_agent!(), &[&agent, &route])
+        .await?
+        .is_some())
 }

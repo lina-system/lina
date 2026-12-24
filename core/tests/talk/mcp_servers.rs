@@ -1035,7 +1035,7 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 let answer = parsed(&m, "remove17");
                 if in_use {
                     let said = answer["error"].as_str().unwrap_or_default();
-                    assert!(said.contains("still active and was not removed"), "{answer}");
+                    assert!(said.contains("that entry was not removed"), "{answer}");
                     let open = "permissions.mcp_installs WHERE pending";
                     assert_eq!(db_cnt(&db, open).await, 0, "the approval is still open");
                     let listed = "world.agents WHERE 'fixture'=ANY(mcp_servers)";
