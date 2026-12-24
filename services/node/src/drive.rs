@@ -542,7 +542,7 @@ async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Option<Leak> {
     let before = checkout.pushed();
     let may = async |commit: &str| match gate
         .core
-        .may_push(gate.held, before.as_deref(), Some(commit))
+        .may_push(gate.held, checkout.pushed().as_deref(), Some(commit))
         .await
     {
         Ok(true) => true,
@@ -1888,6 +1888,8 @@ async fn watch(
             report.cause = Cause::Stopped;
             report.incomplete_checkout = true;
         }
+        // The look may have learned of a push whose answer was lost.
+        report.head = checkout.pushed().filter(|p| Some(p) != before.as_ref());
     }
     Some((report, updates))
 }

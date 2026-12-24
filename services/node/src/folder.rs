@@ -11,6 +11,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use lina_core::artifacts;
@@ -340,6 +341,7 @@ pub struct Checkout {
     /// Core-supplied URL; work/.git/config is tool-writable and untrusted.
     repo: String,
     excludes: Vec<u8>,
+    seen: Mutex<Seen>,
 }
 
 pub struct Prepared {
@@ -402,16 +404,26 @@ async fn git_bytes(git: &mut Command) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
-async fn ahead_of_origin(seal: &Seal, rev: &str) -> Option<bool> {
-    read_git(
-        seal,
-        &["rev-list", "--count", rev, "--not", "--remotes=origin"],
-    )
-    .await
-    .map(|count| count != "0")
+/// What the node knows of origin in this run. The checkout keeps such a record too, and the commits behind it, but its
+/// run can write both, so neither is asked.
+#[derive(Default)]
+struct Seen {
+    /// Where the task's branch was at the start, or the last commit of this run seen or pushed there.
+    branch: Option<String>,
+    /// Commits origin has: its branches whenever it was asked, where the clone started, and what the node pushed.
+    commits: BTreeSet<String>,
 }
 
-async fn origin_tips(seal: &Seal, log: &File) -> io::Result<String> {
+/// What origin itself says it has.
+struct Origin {
+    /// Every ref, as `rev-list --stdin` takes commits to leave out.
+    tips: String,
+    heads: Vec<String>,
+    /// Where the task's branch is.
+    branch: Option<String>,
+}
+
+async fn ask_origin(seal: &Seal, branch: &str, log: &File) -> io::Result<Origin> {
     let spawned = command(seal)
         .args(["ls-remote", "origin"])
         .stdout(Stdio::piped())
@@ -421,21 +433,30 @@ async fn origin_tips(seal: &Seal, log: &File) -> io::Result<String> {
     if !out.status.success() {
         return Err(io::Error::other("git ls-remote failed"));
     }
-    let mut lines = String::new();
+    let (mut tips, mut heads, mut at) = (String::new(), Vec::new(), None);
     for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let id = line
+        let (id, name) = line
             .split_once('\t')
-            .map(|(id, _)| id)
-            .filter(|id| seal::is_sha(id))
+            .filter(|(id, _)| seal::is_sha(id))
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
                     "git ls-remote line does not parse",
                 )
             })?;
-        lines.extend(["^", id, "\n"]);
+        tips.extend(["^", id, "\n"]);
+        if let Some(head) = name.strip_prefix("refs/heads/") {
+            heads.push(id.to_owned());
+            if head == branch {
+                at = Some(id.to_owned());
+            }
+        }
     }
-    Ok(lines)
+    Ok(Origin {
+        tips,
+        heads,
+        branch: at,
+    })
 }
 
 async fn scan_secrets(
@@ -687,6 +708,7 @@ impl Folder {
                         .clone()
                         .unwrap_or_else(|| format!("lina/{}", given.task)),
                     repo: repo.clone(),
+                    seen: Mutex::new(Seen::default()),
                 };
                 if continued && given.branch_at.is_some() {
                     note(
@@ -732,6 +754,23 @@ impl Folder {
                     })
                     .await
                     .map_err(io::Error::other)??;
+                }
+                if continued {
+                    // Nothing here is needed to start, so the run starts without an answer too.
+                    let look = async {
+                        if given.pinned.is_some() {
+                            let seal = sealed(&self.node, &self.work, repo, &self.log).await?;
+                            checkout.ask_first(&seal, &self.log).await?;
+                        }
+                        checkout.look_up_start(given.task, &self.log).await
+                    };
+                    match time::timeout(PUSH_LIMIT, look).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(_)) => note(&self.log, "origin did not say which commits it has"),
+                        Err(_) => {
+                            note(&self.log, "origin did not say in time which commits it has")
+                        }
+                    }
                 }
                 if let Some(pin) = &given.pinned {
                     let base = pin
@@ -840,6 +879,65 @@ async fn while_room(
 }
 
 impl Checkout {
+    fn seen(&self) -> MutexGuard<'_, Seen> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn ask(&self, seal: &Seal, log: &File) -> io::Result<Origin> {
+        let origin = ask_origin(seal, &self.branch, log).await?;
+        self.seen().commits.extend(origin.heads.iter().cloned());
+        Ok(origin)
+    }
+
+    /// Asks where the branch is before the run starts, so that only what comes later counts as the run's.
+    async fn ask_first(&self, seal: &Seal, log: &File) -> io::Result<Origin> {
+        let origin = self.ask(seal, log).await?;
+        self.seen().branch.clone_from(&origin.branch);
+        Ok(origin)
+    }
+
+    /// Asks again during the run. A commit that someone else put on the branch is not taken for the run's.
+    async fn ask_again(&self, seal: &Seal, log: &File) -> io::Result<Origin> {
+        let origin = self.ask(seal, log).await?;
+        if let Some(at) = &origin.branch {
+            let local = format!("refs/heads/{}", self.branch);
+            let mut held = command(seal);
+            held.args(["merge-base", "--is-ancestor", at, &local]);
+            if git_bytes(&mut held).await.is_some() {
+                self.seen().branch = Some(at.clone());
+            }
+        }
+        Ok(origin)
+    }
+
+    fn saw(&self, commit: &str) -> bool {
+        self.seen().commits.contains(commit)
+    }
+
+    /// For a folder of an earlier run: whether origin's branches hold the commit it is at, by origin's own history.
+    async fn look_up_start(&self, task: Uuid, log: &File) -> Result<(), SetUp> {
+        let Some(at) = seal::sha(&self.work.join(".git"), "HEAD").filter(|at| !self.saw(at)) else {
+            return Ok(());
+        };
+        let own = Seal::for_clone(&self.node, task)?;
+        let args = [
+            "--no-checkout",
+            "--no-tags",
+            "--filter=tree:0",
+            "--origin",
+            "origin",
+            "--",
+            &self.repo,
+            ".",
+        ];
+        git(&own, log, "clone", &args).await?;
+        let commits = read_git(&own, &["rev-list", "--remotes=origin"]).await;
+        if commits.is_some_and(|commits| commits.lines().any(|commit| commit == at)) {
+            self.seen().commits.insert(at);
+        }
+        Ok(())
+    }
+
     /// An error when it cannot be told, so that no caller takes that for another branch and removes the folder.
     fn on_branch(&self) -> Result<bool, SetUp> {
         seal::on_branch(&self.work.join(".git"), &self.branch)
@@ -854,6 +952,9 @@ impl Checkout {
             &["--origin", "origin", "--", &self.repo, "."],
         )
         .await?;
+        self.ask_first(into, log)
+            .await
+            .map_err(|e| SetUp::Git(e.to_string()))?;
         let pushed = format!("refs/remotes/origin/{}", self.branch);
         let has_pushed = read_git(into, &["rev-parse", "--verify", "--quiet", &pushed]).await;
         if let Some(at) = &given.branch_at
@@ -877,6 +978,9 @@ impl Checkout {
                 .map_or_else(|| "HEAD".to_owned(), |b| format!("origin/{b}"))
         };
         git(into, log, "checkout", &["-b", &self.branch, &start]).await?;
+        self.seen()
+            .commits
+            .extend(seal::sha(&into.git_dir(), "HEAD"));
         let info = into.git_dir().join("info");
         fs::create_dir_all(&info)?;
         OpenOptions::new()
@@ -889,11 +993,15 @@ impl Checkout {
 
     async fn follows(&self, log: &File) -> Result<bool, SetUp> {
         let seal = sealed(&self.node, &self.work, &self.repo, log).await?;
+        let origin = self
+            .ask_first(&seal, log)
+            .await
+            .map_err(|e| SetUp::Git(e.to_string()))?;
         git(&seal, log, "fetch", &["origin"]).await?;
         let remote = format!("refs/remotes/origin/{}", self.branch);
         seal.land_fetch(&self.work)
             .map_err(|e| step("landing the fetch", e))?;
-        if seal::sha(&seal.git_dir(), &remote).is_none() {
+        if origin.branch.is_none() {
             return Ok(true);
         }
         // Git opens the `.gitattributes` files of the work tree, and one that is a pipe holds it for good.
@@ -922,19 +1030,26 @@ impl Checkout {
             .map_err(|e| note(log, e))
             .ok()?;
         let local = format!("refs/heads/{}", self.branch);
-        if ahead_of_origin(&seal, &local).await != Some(true) {
+        let origin = match self.ask_again(&seal, log).await {
+            Ok(origin) => origin,
+            Err(e) => {
+                note(log, format_args!("the push was not made: {e}"));
+                return None;
+            }
+        };
+        let tip = format!("{local}^{{commit}}");
+        let Some(commit) = read_git(&seal, &["rev-parse", "--verify", "--quiet", &tip]).await
+        else {
+            note(log, "the push was not made: git rev-parse failed");
+            return None;
+        };
+        if self.saw(&commit) {
             return None;
         }
         let (commit, tags) = if secrets.is_empty() {
-            let tip = format!("{local}^{{commit}}");
-            let Some(commit) = read_git(&seal, &["rev-parse", "--verify", "--quiet", &tip]).await
-            else {
-                note(log, "the push was not made: git rev-parse failed");
-                return None;
-            };
             (commit, None)
         } else {
-            match check_secrets(&seal, &local, secrets, log).await {
+            match check_secrets(&seal, &local, secrets, &origin.tips).await {
                 Ok((_, Some(leak))) => return Some(leak),
                 // Push only the scanned commit and skip tags, which are not scanned.
                 Ok((commit, None)) => (commit, Some("--no-follow-tags")),
@@ -954,8 +1069,14 @@ impl Checkout {
         let args: Vec<&str> = tags.into_iter().chain(["origin", &pushed]).collect();
         if let Err(e) = git(&seal, log, "push", &args).await {
             note(log, e);
+            // Origin may have taken the commit although the answer was lost.
+            if let Err(e) = self.ask_again(&seal, log).await {
+                note(log, e);
+            }
             return None;
         }
+        self.seen().commits.insert(commit.clone());
+        self.seen().branch = Some(commit);
         if let Err(e) = seal.land_ref(&self.work, &format!("refs/remotes/origin/{}", self.branch)) {
             note(log, e);
         }
@@ -971,22 +1092,33 @@ impl Checkout {
         if seal::sha(&git_dir, &format!("refs/heads/{}", self.branch)).as_ref() != Some(&head) {
             return Ok(false);
         }
-        let on_origin = match seal::sha(&git_dir, &format!("refs/remotes/origin/{}", self.branch)) {
-            Some(pushed) => pushed == head,
-            None => ahead_of_origin(&seal, "HEAD").await == Some(false),
-        };
-        if !on_origin {
-            return Ok(false);
+        // The branch was at this commit when the node last saw or pushed it. Else origin is asked, and no answer means no.
+        if self.pushed().as_ref() != Some(&head) {
+            let origin = match self.ask_again(&seal, log).await {
+                Ok(origin) => origin,
+                Err(e) => {
+                    note(
+                        log,
+                        format_args!("whether origin has the commit is not known: {e}"),
+                    );
+                    return Ok(false);
+                }
+            };
+            if origin.branch.map_or(!self.saw(&head), |at| at != head) {
+                note(
+                    log,
+                    "origin does not have the checkout's commit on the task's branch",
+                );
+                return Ok(false);
+            }
         }
         fs::write(git_dir.join("info/exclude"), &self.excludes)?;
         clean(&self.node, &self.work, seal, log).await
     }
 
+    /// Where the task's branch was at the start, or the last commit of this run seen or pushed there.
     pub fn pushed(&self) -> Option<String> {
-        seal::sha(
-            &self.work.join(".git"),
-            &format!("refs/remotes/origin/{}", self.branch),
-        )
+        self.seen().branch.clone()
     }
 }
 
@@ -994,16 +1126,15 @@ async fn check_secrets(
     seal: &Seal,
     local: &str,
     secrets: &[Handed],
-    log: &File,
+    tips: &str,
 ) -> io::Result<(String, Option<Leak>)> {
     let ref_arg = format!("{local}^{{commit}}");
     let commit = read_git(seal, &["rev-parse", "--verify", "--quiet", &ref_arg])
         .await
         .ok_or_else(|| io::Error::other("git rev-parse failed"))?;
-    let tips = origin_tips(seal, log).await?;
     Ok((
         commit.clone(),
-        scan_secrets(seal, &commit, &tips, secrets).await?,
+        scan_secrets(seal, &commit, tips, secrets).await?,
     ))
 }
 
@@ -1955,6 +2086,159 @@ exec "$REAL_GIT" "$@"
             if unfinished(format!("{cut}\n").as_bytes()).is_none() { passed.push(case); }
         }
         assert!(passed.is_empty(), "a cut warning is taken for harmless: {passed:?}");
+    }
+
+    #[tokio::test]
+    async fn what_origin_has_does_not_rest_on_the_checkouts_own_record() {
+        let temp = TempDir::new("origin-record");
+        let mut wrong = Vec::new();
+        for case in ["branch", "other"] {
+            let origin = temp.path().join(case).join("origin");
+            write(&origin.join("a.md"), "one\n");
+            git_at(&origin, &["init", "-q", "-b", "main"]);
+            git_at(&origin, &["add", "."]);
+            git_at(&origin, &["commit", "-qm", "one"]);
+            let given: Given = serde_json::from_value(serde_json::json!({
+                "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "repo": origin, "base": "main",
+            }))
+            .unwrap();
+            let folder = Folder::open(&temp.path().join(case).join("node"), given.task).unwrap();
+            let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+            write(&folder.work.join("a.md"), "two\n");
+            git_at(&folder.work, &["commit", "-qam", "two"]);
+            assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "{case}: not pushed yet");
+            let named = if case == "branch" { checkout.branch.as_str() } else { "other" };
+            git_at(&folder.work, &["update-ref", &format!("refs/remotes/origin/{named}"), "HEAD"]);
+            if checkout.clean_at_push(&folder.log).await.unwrap() { wrong.push(format!("{case}: counted as pushed")); }
+            if checkout.pushed().is_some() { wrong.push(format!("{case}: named as pushed")); }
+            let leak = checkout.push(&folder.log, &[], async |_: &str| true).await;
+            assert!(leak.is_none());
+            let head = seal::sha(&folder.work.join(".git"), "HEAD");
+            assert!(head.is_some());
+            if checkout.pushed() == head {
+                assert!(checkout.clean_at_push(&folder.log).await.unwrap(), "{case}: clean once it is pushed");
+            }
+            if seal::sha(&origin.join(".git"), &format!("refs/heads/{}", checkout.branch)) != head {
+                wrong.push(format!("{case}: not pushed"));
+            }
+        }
+        assert!(wrong.is_empty(), "origin does not have the commit: {wrong:?}");
+    }
+
+    #[tokio::test]
+    async fn work_counts_as_not_pushed_when_origin_cannot_be_asked() {
+        let temp = TempDir::new("origin-away");
+        let origin = temp.path().join("origin");
+        write(&origin.join("a.md"), "one\n");
+        git_at(&origin, &["init", "-q", "-b", "main"]);
+        git_at(&origin, &["add", "."]);
+        git_at(&origin, &["commit", "-qm", "one"]);
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "repo": origin, "base": "main",
+        }))
+        .unwrap();
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        assert!(checkout.clean_at_push(&folder.log).await.unwrap(), "origin has the commit");
+        let away = temp.path().join("away");
+        fs::rename(&origin, &away).unwrap();
+        assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "origin did not answer");
+        fs::rename(&away, &origin).unwrap();
+        write(&folder.work.join("a.md"), "two\n");
+        git_at(&folder.work, &["commit", "-qam", "two"]);
+        assert!(checkout.push(&folder.log, &[], async |_: &str| true).await.is_none());
+        fs::rename(&origin, &away).unwrap();
+        assert!(checkout.clean_at_push(&folder.log).await.unwrap(), "the node pushed this commit itself");
+    }
+
+    /// An origin with one commit on `main`, and what a run in a new folder of its own is given.
+    fn origin_and_run(temp: &TempDir) -> (PathBuf, Given) {
+        let origin = temp.path().join("origin");
+        write(&origin.join("a.md"), "one\n");
+        git_at(&origin, &["init", "-q", "-b", "main"]);
+        git_at(&origin, &["add", "."]);
+        git_at(&origin, &["commit", "-qm", "one"]);
+        let given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "repo": origin, "base": "main",
+        }))
+        .unwrap();
+        (origin, given)
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_run_pushes_nothing_when_origins_base_moves() {
+        let temp = TempDir::new("origin-base-moves");
+        let (origin, given) = origin_and_run(&temp);
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let mut pushed = Vec::new();
+        for case in ["new", "continued"] {
+            let (continued, checkout) = folder.checkout(&given).await.unwrap();
+            assert_eq!(continued, case == "continued");
+            let checkout = checkout.unwrap();
+            write(&origin.join("a.md"), case);
+            git_at(&origin, &["commit", "-qam", case]);
+            assert!(checkout.push(&folder.log, &[], async |_: &str| true).await.is_none());
+            if seal::sha(&origin.join(".git"), &format!("refs/heads/{}", checkout.branch)).is_some() {
+                pushed.push(case);
+                git_at(&origin, &["branch", "-qD", &checkout.branch]);
+            }
+            assert!(checkout.clean_at_push(&folder.log).await.unwrap(), "{case}: origin has the commit");
+        }
+        assert!(pushed.is_empty(), "a branch without work was pushed: {pushed:?}");
+    }
+
+    #[tokio::test]
+    async fn a_commit_the_run_pushed_itself_counts_as_pushed() {
+        let temp = TempDir::new("origin-own-push");
+        let (_, given) = origin_and_run(&temp);
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        write(&folder.work.join("a.md"), "two\n");
+        git_at(&folder.work, &["commit", "-qam", "two"]);
+        git_at(&folder.work, &["push", "-q", "origin", &checkout.branch]);
+        assert!(checkout.clean_at_push(&folder.log).await.unwrap(), "origin's branch is at the commit");
+        assert_eq!(checkout.pushed(), seal::sha(&folder.work.join(".git"), "HEAD"));
+    }
+
+    #[tokio::test]
+    async fn a_commit_someone_else_pushed_is_not_the_runs() {
+        let temp = TempDir::new("origin-other-push");
+        let (origin, given) = origin_and_run(&temp);
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        write(&folder.work.join("a.md"), "two\n");
+        git_at(&folder.work, &["commit", "-qam", "two"]);
+        assert!(checkout.push(&folder.log, &[], async |_: &str| true).await.is_none());
+        let mine = seal::sha(&folder.work.join(".git"), "HEAD");
+        assert!(mine.is_some() && checkout.pushed() == mine);
+        git_at(&origin, &["checkout", "-q", &checkout.branch]);
+        write(&origin.join("a.md"), "theirs\n");
+        git_at(&origin, &["commit", "-qam", "theirs"]);
+        assert!(checkout.push(&folder.log, &[], async |_: &str| true).await.is_none());
+        assert_eq!(checkout.pushed(), mine, "the run neither made nor holds origin's new commit");
+        assert!(checkout.clean_at_push(&folder.log).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn what_origin_has_does_not_rest_on_the_checkouts_objects() {
+        let temp = TempDir::new("origin-objects");
+        let (origin, given) = origin_and_run(&temp);
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        write(&origin.join("a.md"), "moved\n");
+        git_at(&origin, &["commit", "-qam", "moved"]);
+        for text in ["two\n", "three\n"] {
+            write(&folder.work.join("a.md"), text);
+            git_at(&folder.work, &["commit", "-qam", "work"]);
+        }
+        let git = folder.work.join(".git");
+        let object = |id: &str| git.join("objects").join(&id[..2]).join(&id[2..]);
+        let made = object(&seal::sha(&git, "HEAD").unwrap());
+        let main = object(&seal::sha(&origin.join(".git"), "refs/heads/main").unwrap());
+        git_at(&folder.work, &["reset", "-q", "--hard", "HEAD^"]);
+        fs::create_dir_all(main.parent().unwrap()).unwrap();
+        fs::rename(made, main).unwrap();
+        assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "origin does not have the commit");
     }
 
     #[tokio::test]
