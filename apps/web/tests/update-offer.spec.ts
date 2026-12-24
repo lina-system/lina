@@ -369,3 +369,29 @@ test("forgetting the device removes every tab's kept drafts", async ({ page }) =
   await expect(page.getByTestId("token-entry")).toBeVisible();
   await expect.poll(() => keptKeys(page)).toEqual([]);
 });
+
+for (const disk of ["slow", "silent", "failing"] as const) {
+  test(`another account's token removes every tab's older drafts when the drafts' database is ${disk}`, async ({ page }) => {
+    await serveCore(page, { onApi: async (route) => { await route.fulfill({ status: 401, json: {} }); return true; } });
+    await page.goto("/app/#/talk/ag-1");
+    const entry = page.getByTestId("token-entry").locator("input");
+    await expect(entry).toBeVisible();
+    const later = `${Date.now() + 3_600_000}:next-person`;
+    expect(await keptKeys(page, { [`${Date.now()}:other-tab`]: "{}", [later]: "{}" })).toHaveLength(2);
+    // Only this page's database is out of order: the page that follows has the real one.
+    await page.evaluate((how) => {
+      const open = IDBFactory.prototype.open;
+      IDBFactory.prototype.open = function (...args) {
+        if (how === "failing") throw new DOMException("refused", "UnknownError");
+        const held = { result: null as unknown, onsuccess: () => {} };
+        if (how === "slow") { const real = open.apply(this, args); real.onsuccess = () => setTimeout(() => { held.result = real.result; held.onsuccess(); }, 300); }
+        return held as unknown as IDBOpenDBRequest;
+      };
+    }, disk);
+    const loaded = page.waitForEvent("load");
+    await entry.fill("token-b");
+    await entry.press("Enter");
+    await loaded;
+    await expect.poll(() => keptKeys(page)).toEqual([later]);
+  });
+}
