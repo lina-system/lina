@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 import stat
 from pathlib import Path
 
@@ -62,6 +63,12 @@ def test_the_pinned_image_is_the_db_services_line_with_its_digest():
     compose = (Path(test_image.ROOT) / "storage/postgres/compose.yaml").read_text(encoding="utf-8")
     assert f"image: {PINNED}" in compose
     assert DIGEST.startswith("sha256:") and LOCAL == "lina-test-postgres:" + DIGEST[7:23]
+
+
+def test_the_runners_postgres_gets_the_pgvector_version_of_the_pinned_image():
+    action = (Path(test_image.ROOT) / ".github/actions/runner-postgres/action.yml").read_text(encoding="utf-8")
+    [version] = re.findall(r"^ +PGVECTOR_VERSION: (\S+)$", action, re.MULTILINE)
+    assert PINNED.startswith(f"{test_image.REPOSITORY}:{version}-")
 
 
 def test_a_failed_pull_is_tried_again_after_a_wait_and_the_log_names_the_pull(

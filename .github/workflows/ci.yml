@@ -826,13 +826,28 @@ jobs:
         # of them can be told from another failure.
         run: |
           docker events --filter type=container --filter type=network > "$RUNNER_TEMP/docker-events.log" 2>&1 &
-          ip -o -t monitor link > "$RUNNER_TEMP/link-changes.log" 2>&1 &
+          ip -o -ts monitor link > "$RUNNER_TEMP/link-changes.log" 2>&1 &
+          # A network made and removed on purpose must show up in both lists, or an empty list proves nothing.
+          probe() {
+            for _ in 1 2 3 4 5; do
+              docker network create -o com.docker.network.bridge.name="$1" "$1" > /dev/null
+              docker network rm "$1" > /dev/null
+              sleep 1
+              if grep -q "network destroy.*$1" "$RUNNER_TEMP/docker-events.log" && grep -q "Deleted.*$1" "$RUNNER_TEMP/link-changes.log"; then
+                echo "$1 is in both lists"
+                return 0
+              fi
+            done
+            echo "::warning::$1 is missing from a list, so the lists below prove nothing."
+          }
+          probe lina-probe-0 || true
           status=0
           npx playwright test -c web/playwright.config.ts || status=$?
-          kill %1 %2 || echo "::warning::A monitor ended early, so the lists below are incomplete."
+          probe lina-probe-1 || true
+          kill %1 %2 || true
           for list in docker-events link-changes; do
-            echo "$list during the browser specs: $(wc -l < "$RUNNER_TEMP/$list.log") lines"
-            cat "$RUNNER_TEMP/$list.log"
+            echo "$list during the browser specs: $(grep -vc lina-probe "$RUNNER_TEMP/$list.log") lines"
+            grep -v lina-probe "$RUNNER_TEMP/$list.log" || true
           done
           exit "$status"
 

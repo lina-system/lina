@@ -16,7 +16,7 @@ runs:
         source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
         sudo apt-get update
         sudo apt-get install -y postgresql-server-dev-16
-        curl -fsSL --retry 3 -o "$RUNNER_TEMP/pgvector.tar.gz" "https://github.com/pgvector/pgvector/archive/refs/tags/v${PGVECTOR_VERSION}.tar.gz"
+        curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/pgvector.tar.gz" "https://github.com/pgvector/pgvector/archive/refs/tags/v${PGVECTOR_VERSION}.tar.gz"
         echo "${PGVECTOR_SHA256}  $RUNNER_TEMP/pgvector.tar.gz" | sha256sum -c -
         mkdir "$RUNNER_TEMP/pgvector"
         tar -xzf "$RUNNER_TEMP/pgvector.tar.gz" -C "$RUNNER_TEMP/pgvector" --strip-components=1
@@ -27,5 +27,9 @@ runs:
         SHAREDIR="$(pg_config --sharedir)"
         test -f "$SHAREDIR/extension/vector.control" || {
           echo "::error::pgvector is not visible to pg_config (sharedir=$SHAREDIR)"
+          exit 1
+        }
+        test -x "$(pg_config --bindir)/initdb" || {
+          echo "::error::initdb is missing beside pg_config ($(pg_config --bindir))"
           exit 1
         }
