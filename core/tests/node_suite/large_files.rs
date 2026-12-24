@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use axum::http::{Method, StatusCode};
 use lina_core::goals::{self, GoalId, RunId, TaskId};
-use lina_core::large_files::{Address, Bucket, For, LARGEST, LargeFiles, Object, POINTER_LIMIT};
+use lina_core::large_files::{Address, Bucket, For, LARGEST, LargeFiles, Object, Threshold};
 use lina_core::store::Store;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -22,7 +22,7 @@ use super::{
 };
 
 use super::support::s3::{DAY, Fake, KEY_ID, SECRET, base64_sha256, unix_now};
-pub(super) const BIG_SIZE: u64 = POINTER_LIMIT + 100;
+pub(super) const BIG_SIZE: u64 = 8 * 1024 * 1024 + 100;
 
 pub(super) async fn queued_task(store: &Store, brief: &str) -> (GoalId, TaskId, RunId) {
     let opts = TaskOpts {
@@ -354,7 +354,8 @@ async fn the_core_refuses_what_is_not_a_large_file_and_records_one_only_once_the
     let name = "film.mp4";
 
     refused(
-        m.ask(&run, &claim, name, &sha256, POINTER_LIMIT).await,
+        m.ask(&run, &claim, name, &sha256, Threshold::DEFAULT.bytes())
+            .await,
         StatusCode::UNPROCESSABLE_ENTITY,
         "small_file",
     )
@@ -412,7 +413,7 @@ async fn the_core_refuses_what_is_not_a_large_file_and_records_one_only_once_the
             &run,
             &claim,
             "big.bin",
-            vec![b'x'; POINTER_LIMIT as usize + 1],
+            vec![b'x'; Threshold::DEFAULT.bytes() as usize + 1],
         )
         .await,
         StatusCode::PAYLOAD_TOO_LARGE,
@@ -478,7 +479,7 @@ async fn a_desk_file_over_8_mib_goes_to_the_store_and_the_forge_holds_its_pointe
         .unwrap()
     };
     refused(
-        ask("inbox", POINTER_LIMIT).await,
+        ask("inbox", Threshold::DEFAULT.bytes()).await,
         StatusCode::UNPROCESSABLE_ENTITY,
         "small_file",
     )

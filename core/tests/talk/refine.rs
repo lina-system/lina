@@ -248,3 +248,93 @@ async fn summary_fallbacks_rollup_kill_recovery_and_nonblocking() {
         assert!(db_cnt(&db, "memory.summaries").await == 0);
     }
 }
+
+#[tokio::test]
+async fn one_expand_call_reads_a_summary_down_to_its_messages_without_a_model_call_or_a_copy() {
+    let (db, m, core) = start_alpha(
+        "talk_expand_sources",
+        rs! { says("The first answer."), says("The second answer.") },
+    );
+    for msg in ["The first question.", "The second question."] {
+        done(&say(&core, msg).await);
+    }
+    settled(&db, &m, 2).await;
+    drop(core);
+    // Two leaves of one turn each under a parent, and a summary whose only turn holds no message.
+    db_batch(
+        &db,
+        "INSERT INTO memory.summaries (agent_id, holder, conversation_id, depth, from_turn, to_turn, text)
+             SELECT agent_id, 'owner', conversation_id, 0, seq, seq, 'Leaf.' FROM talk.turns ORDER BY seq;
+         INSERT INTO memory.summaries (agent_id, holder, conversation_id, depth, from_turn, to_turn, text)
+             SELECT min(agent_id), 'owner', conversation_id, 1, min(seq), max(seq), 'Parent.'
+             FROM talk.turns GROUP BY conversation_id;
+         INSERT INTO memory.summaries (agent_id, holder, conversation_id, depth, from_turn, to_turn, text)
+             SELECT min(agent_id), 'owner', conversation_id, 0, max(seq) + 1000, max(seq) + 1000, 'Empty.'
+             FROM talk.turns GROUP BY conversation_id;
+         INSERT INTO memory.summary_inputs (summary_id, ordinal, agent_id, holder, source_kind, source_id, revision)
+             SELECT s.summary_id, row_number() OVER (PARTITION BY s.summary_id ORDER BY i.message_id) - 1,
+                 s.agent_id, s.holder, 'message', i.message_id::text, i.revision
+             FROM memory.summaries AS s, talk.summary_inputs(s.conversation_id, s.from_turn, s.to_turn) AS i
+             WHERE s.depth = 0;
+         INSERT INTO memory.summary_inputs (summary_id, ordinal, agent_id, holder, source_kind, source_id, revision)
+             SELECT p.summary_id, row_number() OVER (ORDER BY c.from_turn) - 1,
+                 p.agent_id, p.holder, 'summary', c.summary_id::text, c.summary_id::text || ':' || c.xmin::text
+             FROM memory.summaries AS p JOIN memory.summaries AS c ON c.depth = 0 AND c.to_turn <= p.to_turn
+             WHERE p.depth = 1;",
+    )
+    .await;
+    let id = "SELECT summary_id FROM memory.summaries WHERE text = ";
+    let parent: i64 = db_one(&db, &format!("{id}'Parent.'")).await;
+    let empty: i64 = db_one(&db, &format!("{id}'Empty.'")).await;
+    let said: Vec<(String, String)> = db_rows(
+        &db,
+        "SELECT 'msg:' || m.uid, m.content FROM talk.messages AS m JOIN talk.turns AS t USING (turn_id)
+         ORDER BY t.seq, m.message_id",
+    )
+    .await
+    .iter()
+    .map(|r| (r.get(0), r.get(1)))
+    .collect();
+    assert_eq!(said.len(), 4);
+    let copies = "memory.summaries AS s FULL JOIN memory.sources AS o ON false";
+    // Each start of the core checks the embedding model once, which is no call of a turn.
+    let calls = "public.model_calls WHERE purpose <> 'probe'";
+    let (before, calls_before) = (db_cnt(&db, copies).await, db_cnt(&db, calls).await);
+
+    let (m2, core) = run(
+        &db,
+        rs! {
+            rcalls! {
+                "call_expand" => expand {"ref": format!("sum:{parent}")};
+                "call_open" => open {"ref": format!("sum:{empty}")};
+            },
+            says("I read them."),
+        },
+    );
+    done(&say(&core, "What exactly did we say?").await);
+    settled(&db, &m2, 2).await;
+
+    let read = parsed(&m2, "call_expand");
+    assert_eq!(read["status"], "complete", "{read}");
+    let blocks: Vec<(String, String)> = arr(&read["blocks"])
+        .iter()
+        .map(|b| (vs(b, "ref").to_owned(), vs(b, "text").to_owned()))
+        .collect();
+    assert_eq!(blocks, said);
+    for block in arr(&read["blocks"]) {
+        let path = vs(block, "path");
+        assert!(
+            path.starts_with(&format!("sum:{parent} > sum:")) && path.ends_with(vs(block, "ref"))
+        );
+    }
+    let nothing = parsed(&m2, "call_open");
+    assert_eq!(
+        nothing["note"],
+        json!(lina_core::memory::expand::NO_SOURCE),
+        "{nothing}"
+    );
+    // The turn itself asks the model twice: once for the calls and once for the answer.
+    assert_eq!(m2.requests().len(), 2);
+    assert_eq!(db_cnt(&db, calls).await, calls_before + 2);
+    assert_eq!(db_cnt(&db, copies).await, before);
+}
