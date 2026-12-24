@@ -735,7 +735,9 @@ async fn run_pump(
     drop(awaiting_steers);
     reap(child, listed, writes, &end, stop_time, sigchld).await;
     drop(place);
-    drain(&mut lines, &reports).await;
+    if end != End::Replaced {
+        drain(&mut lines, &reports).await;
+    }
     let _ = time::timeout(DRAIN, errors).await;
     let _ = reports.send(Report::End(end));
 }
@@ -759,7 +761,7 @@ async fn exited_unreaped(pid: Option<Pid>, sigchld: &mut Option<UnixSignal>) {
     }
 }
 
-/// Close input (on `End::Closed` only, so an engine exiting early can finish draining before kill), kill its
+/// Close input (on `End::Closed` and `End::Replaced` only, so an engine exiting early can finish draining before kill), kill its
 /// process group/tree (lina#358), drop `listed` before reaping so the PID cannot be reused mid-kill, then reap.
 async fn reap(
     mut child: Child,
@@ -770,7 +772,7 @@ async fn reap(
     mut sigchld: Option<UnixSignal>,
 ) {
     let group = listed.as_ref().map(|l| l.0);
-    let exited = *end == End::Closed && {
+    let exited = matches!(end, End::Closed | End::Replaced) && {
         drop(writes);
         time::timeout(stop_time, exited_unreaped(group, &mut sigchld))
             .await

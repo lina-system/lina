@@ -38,6 +38,8 @@ held = False
 # A process of the engine's shell is alive, which puts a soft hold off.
 lingers = False
 says = 0
+# The session holds a message of the assistant.
+spoke = False
 unread = b""
 
 def waiting():
@@ -61,13 +63,21 @@ def send(frame):
 def drain():
     while readline():
         pass
+    leave()
+
+# As the real engine: closing its input is a normal end, which it records in the session.
+def leave():
+    if spoke:
+        data = {"reason": "dispose", "kind": "normal", "recordedAt": "2026-01-01T00:00:00.000Z"}
+        send({"type": "line", "line": json.dumps(
+            {"type": "custom", "id": f"exit-{attempt}", "customType": "session_exit", "data": data})})
     sys.exit(0)
 
 def receive():
     global held, says
     raw = readline()
     if not raw:
-        sys.exit(0)
+        leave()
     seen.write(raw.decode())
     seen.flush()
     frame = json.loads(raw)
@@ -82,6 +92,8 @@ def receive():
     return frame
 
 def line(name, message):
+    global spoke
+    spoke = spoke or message["role"] == "assistant"
     send({"type": "line", "line": json.dumps({"type": "message", "id": f"{name}-{attempt}", "message": message})})
 
 def text(words):
@@ -89,12 +101,15 @@ def text(words):
 
 send({"type": "hello", "version": 1})
 done = set()
-# The replayed session ends with a whole reply.
-replied = False
+# The replayed session ends with a whole reply, or with an engine's normal end.
+replied = exited = False
 while True:
     frame = receive()
     if frame["type"] == "line":
-        message = json.loads(frame["line"]).get("message") or {}
+        entry = json.loads(frame["line"])
+        message = entry.get("message") or {}
+        exited = entry.get("customType") == "session_exit" or (exited and not message)
+        spoke = spoke or message.get("role") == "assistant"
         if message:
             parts = message.get("content")
             calls = isinstance(parts, list) and any(p.get("type") == "toolCall" for p in parts)
@@ -108,8 +123,8 @@ while True:
     if frame["type"] == "say":
         notes = frame.get("notes")
         line("user", {"role": "user", "content": text(f"{notes}\n\n{frame['text']}" if notes else frame["text"])})
-    # As the real engine: there is nothing to run again after a whole reply.
-    if frame["type"] == "retry" and replied:
+    # As the real engine: there is nothing to run again after a whole reply or a normal end.
+    if frame["type"] == "retry" and (replied or exited):
         while waiting():
             receive()
         send({"type": "settled", "says": says, "outcome": "failed",

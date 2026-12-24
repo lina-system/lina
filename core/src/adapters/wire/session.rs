@@ -40,6 +40,9 @@ pub enum End {
     Closed, Malformed, UnknownFrame, Version, OutOfOrder, NoHello, Exited, Unsettled, Size, Store,
     /// Reopening on modified lines kills the engine without recording an exit so the next session sees the unfinished turn.
     Reopened,
+    /// An engine that paused or settled is closed for the one that goes on with its turn. Closing spares what its shell
+    /// started, and the exit it records then is not kept, for the reason of [`End::Reopened`].
+    Replaced,
     Engine { name: String, message: String },
 }
 
@@ -50,7 +53,8 @@ impl End {
             Self::Closed => "closed", Self::Malformed => "malformed", Self::UnknownFrame => "unknown_frame",
             Self::Version => "version", Self::OutOfOrder => "out_of_order", Self::NoHello => "no_hello",
             Self::Exited => "exited", Self::Unsettled => "unsettled", Self::Size => "size",
-            Self::Store => "store", Self::Reopened => "reopened", Self::Engine { .. } => "engine",
+            Self::Store => "store", Self::Reopened => "reopened", Self::Replaced => "replaced",
+            Self::Engine { .. } => "engine",
         }
     }
 }

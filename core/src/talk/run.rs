@@ -3866,7 +3866,7 @@ impl<'a> Conversing<'a, '_> {
     fn end_replaced(&mut self) {
         self.starts_over |= self.unsaid;
         let end = if self.starts_over {
-            End::Closed
+            End::Replaced
         } else {
             End::Reopened
         };
@@ -3993,7 +3993,7 @@ impl<'a> Conversing<'a, '_> {
             if stale_tools {
                 self.shorten().await?;
             } else {
-                self.handle.ender().end(End::Reopened);
+                self.end_replaced();
                 while let Some(kept) = self.reports.recv().await {
                     if let Report::End(end @ (End::Size | End::Store)) = kept.report {
                         self.discard_held_attempt();
