@@ -481,7 +481,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         (spool.is_none(), "no --spool: the keep job stores nothing"),
         (
             local,
-            "no --owner-login and --owner-devices: the app talks and reads, and every owner-only change is refused",
+            "no --owner-login and --owner-devices: the app talks and reads, and every owner-only change is refused, answers to approval requests included; set both to approve",
         ),
     ] {
         if absent {
