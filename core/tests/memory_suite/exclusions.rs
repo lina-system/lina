@@ -4656,6 +4656,78 @@ async fn texts_that_overlap_touch_or_hold_each_other_leave_nothing() {
 }
 
 /// The end of the turn lets the next one begin and the exclusion go on at the same moment. Both note the values for it.
+/// Both rules of `memory.add_line` hold in one store: what was replaced, ended or forgotten does not come back from the
+/// message that first said it, and no line states an excluded detail.
+#[tokio::test]
+async fn an_old_message_brings_no_closed_line_back_and_no_excluded_detail_in() {
+    const OSLO: &str = "The person lives in Oslo.";
+    const BOAT: &str = "The person owns a boat.";
+    const BEES: &str = "The person keeps bees.";
+    let db = db_init("exclusion_old_message", &["a"]);
+    let (c, s) = (owner(&db).await, store(&db, 2).await);
+    let conv = open_conv(&c, "a", "app").await;
+    let mut t = Turns {
+        c: &c,
+        store: &s,
+        said: 0,
+    };
+    let add = async |text: &str, message: i64| -> Option<i64> {
+        sc!(s, "a", |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT memory.add_line(memory.page_of('person:owner', false), NULL, current_date, $1, ARRAY[$2::bigint])",
+                    &[&text, &message],
+                )
+                .await?
+                .get(0))
+        })
+    };
+    let (turn, old) = t
+        .say("a", conv, "I live in Oslo, own a boat and keep bees.")
+        .await;
+    t.end(turn, "completed").await;
+    let oslo = add(OSLO, old).await.unwrap();
+    let boat = add(BOAT, old).await.unwrap();
+    let bees = add(BEES, old).await.unwrap();
+
+    let (turn, moved) = t
+        .say("a", conv, "I moved to Bergen and sold the boat.")
+        .await;
+    let closed: (String, bool) = sc!(s, "a", |tx| {
+        let row = tx
+            .query_one(
+                "SELECT kept.outcome, memory.end_line($3, 'outdated', ARRAY[$1::bigint])
+                 FROM memory.remember_line(memory.page_of('person:owner', false), current_date,
+                     'The person lives in Bergen.', $1, $2, NULL) AS kept",
+                &[&moved, &oslo, &boat],
+            )
+            .await?;
+        Ok((row.get(0), row.get(1)))
+    });
+    eq! { closed, ("added".to_owned(), true) };
+    t.end(turn, "completed").await;
+    let (turn, _) = t.say("a", conv, &format!("Forget line:{bees}")).await;
+    t.forget(turn, bees).await.unwrap();
+    t.end(turn, "completed").await;
+    let case = &CASES[0];
+    let (turn, asked) = t.say("a", conv, case.ask).await;
+    t.change("a", turn, Change::Exclude, case.detail)
+        .await
+        .unwrap();
+    t.end(turn, "completed").await;
+
+    for text in [OSLO, BOAT, BEES] {
+        eq! { add(text, old).await, None, "{text}" };
+    }
+    for message in [old, asked] {
+        eq! { add(case.fact, message).await, None, "{message}" };
+    }
+    ok! { add("The kiln is blue.", asked).await.is_some() };
+    let (turn, back) = t.say("a", conv, "I moved back to Oslo.").await;
+    ok! { add(OSLO, back).await.is_some(), "said again after the correction" };
+    t.end(turn, "completed").await;
+}
+
 #[tokio::test]
 async fn an_exclusion_and_the_opening_of_the_next_turn_both_finish() {
     let b = Beside::new("exclusion_beside_next").await;
