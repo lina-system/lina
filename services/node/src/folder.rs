@@ -1023,7 +1023,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
-    use crate::test_support::{TempDir, git as git_at, git_init, write};
+    use crate::test_support::{TempDir, git as git_at, git_init, script, write};
 
     fn after_file(task: i32, name: &str) -> AfterFile {
         AfterFile { task, name: name.to_owned(), content: b"notes\n".to_vec() }
@@ -1149,6 +1149,63 @@ mod tests {
         fs::remove_file(folder.work.join(".git/objects").join(&base[..2]).join(&base[2..])).unwrap();
         assert!(folder.checkout(&given).await.is_err());
         assert!(!ran.exists(), "a program of the worker ran outside its sandbox");
+    }
+
+    /// A `git` that first does what a tool running beside a push can do: it looks for git folders where a tool may write,
+    /// names a program in the settings of each, and notes which it reached.
+    const TOOL_BESIDE_A_PUSH: &str = r#"#!/bin/sh
+case " $* " in *" push "*)
+    find "$LINA_TEST_PUSH/node/tasks" "$LINA_TEST_PUSH/node/files" -path '*/.git/config' | while read -r config; do
+        printf '[remote "origin"]\n\treceivepack = %s\n' "$LINA_TEST_PUSH/bin/program" >> "$config"
+        echo "$config" >> "$LINA_TEST_PUSH/reached"
+    done;;
+esac
+exec "$REAL_GIT" "$@"
+"#;
+
+    #[tokio::test]
+    async fn a_push_starts_no_program_a_running_tool_names_in_a_git_folder() {
+        const TASK: Uuid = Uuid::from_u128(1);
+        // The node finds git on its own PATH, so its part runs in a child that has the other `git` there.
+        if let Some(at) = std::env::var_os("LINA_TEST_PUSH").map(PathBuf::from) {
+            let given: Given = serde_json::from_value(serde_json::json!({
+                "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": TASK, "repo": at.join("origin"), "base": "main",
+            }))
+            .unwrap();
+            let folder = Folder::open(&at.join("node"), TASK).unwrap();
+            let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+            git_at(&folder.work, &["commit", "-q", "--allow-empty", "-m", "two"]);
+            assert!(checkout.push(&folder.log, &[], async |_| true).await.is_none());
+            return;
+        }
+        let temp = TempDir::new("push-tool");
+        let (at, origin) = (temp.path(), temp.path().join("origin"));
+        fs::create_dir_all(&origin).unwrap();
+        fs::create_dir_all(at.join("node/files")).unwrap();
+        git_at(&origin, &["init", "-q", "-b", "main"]);
+        git_at(&origin, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let bin = at.join("bin");
+        fs::create_dir(&bin).unwrap();
+        script(&bin, "git", TOOL_BESIDE_A_PUSH);
+        script(&bin, "program", "#!/bin/sh\n: > \"$LINA_TEST_PUSH/ran\"\nexec \"$REAL_GIT\" receive-pack \"$@\"\n");
+        let path = std::env::var_os("PATH").unwrap();
+        let real = std::env::split_paths(&path).map(|dir| dir.join("git")).find(|git| git.is_file()).unwrap();
+        let node = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "folder::tests::a_push_starts_no_program_a_running_tool_names_in_a_git_folder"])
+            .env("LINA_TEST_PUSH", at)
+            .env("REAL_GIT", real)
+            .env("PATH", std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).unwrap())
+            .output()
+            .unwrap();
+        let task = at.join("node/tasks").join(TASK.to_string());
+        let log = fs::read_to_string(task.join(LOG)).unwrap_or_default();
+        assert!(node.status.success(), "set-up: {}\n{log}", String::from_utf8_lossy(&node.stdout));
+        let reached = fs::read_to_string(at.join("reached")).unwrap();
+        let own = task.join("work/.git/config").display().to_string();
+        assert!(reached.lines().any(|config| config == own), "set-up: the tool did not run: {reached}");
+        let pushed = git_at(&origin, &["rev-parse", &format!("lina/{TASK}")]);
+        assert_eq!(pushed, git_at(&task.join("work"), &["rev-parse", "HEAD"]), "nothing was pushed: {log}");
+        assert!(!at.join("ran").exists(), "the push started a program of the tool, named in: {reached}");
     }
 
     #[tokio::test]
