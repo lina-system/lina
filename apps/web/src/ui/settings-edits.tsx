@@ -1,10 +1,10 @@
 import { createContext } from "preact";
 import { useMemo, useState } from "preact/hooks";
-import type { Settings, SettingsPatch, SettingsView, SettingsWritten } from "../../../client/src/api/client";
+import type { Settings, SettingsPatch, SettingsView, SettingsWritten, SettingsChange } from "../../../client/src/api/client";
 import { SETTINGS_REVISED } from "../../../client/src/data/live";
 import type { WriteResult } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
-import { diffSettings, mergePatch } from "../../../client/src/model/settings";
+import { diffFields, diffSettings, mergePatch } from "../../../client/src/model/settings";
 import { W } from "../../../client/src/words";
 import type { Actions } from "./actions";
 import { needContext } from "./parts";
@@ -13,11 +13,20 @@ export const ROLLBACK_KEY = "rollback";
 export const settingsError = (result: Extract<WriteResult<unknown>, { ok: false }>) =>
   result.status === 429 ? W.errTooMany : (result.detail ?? W.writeFailed);
 
-interface Edit { readonly id: number; readonly key: string; readonly patch: SettingsPatch; }
-/** Why a save was refused, and the revisions it still speaks of: the one it was sent on and those written here after it. */
-interface Refusal { readonly text: string; readonly revisions: Set<string>; }
+/** A change that builds on the saved value is worked out again whenever that value is read again. */
+type Change = SettingsPatch | ((saved: Settings) => SettingsPatch);
+interface Edit { readonly id: number; readonly key: string; readonly patch: Change; readonly held?: boolean; }
+const patchOn = (saved: Settings, patch: Change) => (typeof patch === "function" ? patch(saved) : patch);
+const withEdits = (saved: Settings, edits: readonly Edit[]) => edits.reduce((s, { patch }) => mergePatch(s, patchOn(s, patch)), saved);
+
+/** Why a save was refused, the setting the core named, and the revisions it still speaks of: the one it was sent on and those written here after it. */
+interface Refusal { readonly text: string; readonly path?: string; readonly revisions: Set<string>; }
+
+/** Changes that lost to another window's save, kept until the person saves them again or takes what is saved. */
+export interface HeldEdits { readonly mine: readonly SettingsChange[]; readonly elsewhere: readonly SettingsChange[]; }
 
 export class SettingsEdits {
+  private lost: { readonly edits: readonly Edit[]; readonly before: Settings } | null = null;
   private edits: Edit[] = [];
   private readonly errors = new Map<string, Refusal>();
   private sending: Promise<void> = Promise.resolve();
@@ -25,6 +34,7 @@ export class SettingsEdits {
   private nextId = 1;
   private rolling = false;
   private basis: string | null = null;
+  private basisSettings: Settings = {};
   private pending = 0;
   version = 0;
 
@@ -32,32 +42,56 @@ export class SettingsEdits {
 
   get view(): SettingsView | undefined { return this.store.get("settings"); }
   get writable() { return this.view?.writable === true; }
+  get busy() { return this.edits.length > 0; }
   get rollingBack() { return this.rolling; }
 
-  settings(): Settings { return this.edits.reduce<Settings>((s, e) => mergePatch(s, e.patch), this.view?.settings ?? {}); }
-  /** A change made elsewhere is a newer state, so an older refusal says nothing about it. */
-  error(key: string) { const refusal = this.errors.get(key); return refusal && this.view && refusal.revisions.has(this.view.revision.id) ? refusal.text : undefined; }
-  saving(key: string) { return this.edits.some((e) => e.key === key); }
-
-  change(key: string, patch: SettingsPatch): void {
+  get held(): HeldEdits | null {
+    const saved = this.view?.settings;
+    if (!this.lost || !saved) return null;
+    const mine = diffFields(saved, withEdits(saved, this.lost.edits));
+    if (mine.length) return { mine, elsewhere: diffSettings(this.lost.before, saved) };
+    // Nothing differs any more: kept, it would come back with the next change made elsewhere.
+    if (this.store.status("settings") === "ok") this.lost = null;
+    return null;
+  }
+  saveHeld(): void {
     if (!this.writable) return;
-    const edit: Edit = { id: this.nextId++, key, patch };
+    const edits = this.lost?.edits ?? [];
+    this.dropHeld();
+    for (const { key, patch } of edits) this.change(key, patch, true);
+  }
+  dropHeld(): void { this.lost = null; this.notify(); }
+
+  settings(): Settings { return withEdits(this.view?.settings ?? {}, this.edits); }
+  /** A change made elsewhere is a newer state, so an older refusal says nothing about it. */
+  private refusal(key: string) { const refusal = this.errors.get(key); return refusal && this.view && refusal.revisions.has(this.view.revision.id) ? refusal : undefined; }
+  error(key: string) { return this.refusal(key)?.text; }
+  /** The setting the core named when it refused the value itself, as in `worker.default_runner: …`. */
+  refusedPath(key: string) { return this.refusal(key)?.path; }
+  saving(key: string) { return this.edits.some((e) => e.key === key); }
+  dismiss(key: string): void { this.errors.delete(key); this.notify(); }
+
+  change(key: string, patch: Change, held = false): void {
+    if (!this.writable) return;
+    const edit: Edit = { id: this.nextId++, key, patch, held };
+    if (this.lost) { const edits = this.lost.edits.filter((each) => each.key !== key); this.lost = edits.length ? { ...this.lost, edits } : null; }
     this.edits.push(edit); this.errors.delete(key); this.notify();
-    void this.inTurn(key, (rev) => this.store.write((s) => s.patchSettings(patch, rev), { refresh: false }), () => {
+    void this.inTurn(key, (rev) => this.store.write((s) => s.patchSettings(patchOn(this.view?.settings ?? {}, patch), rev), { refresh: false }), () => {
       this.edits = this.edits.filter((e) => e.id !== edit.id);
+      this.basisSettings = mergePatch(this.basisSettings, patchOn(this.basisSettings, patch));
     });
   }
 
   rollback(): Promise<void> {
     if (!this.writable || this.rolling) return Promise.resolve();
     this.rolling = true; this.errors.delete(ROLLBACK_KEY); this.notify();
-    return this.inTurn(ROLLBACK_KEY, (rev) => this.store.write((s) => s.rollbackSettings(rev), { refresh: false }), () => {}).then(() => {
+    return this.inTurn(ROLLBACK_KEY, (rev) => this.store.write((s) => s.rollbackSettings(rev), { refresh: false }), () => { this.basisSettings = this.view?.settings ?? {}; }).then(() => {
       this.rolling = false; this.notify();
     });
   }
 
   private inTurn(key: string, send: (revision: string) => Promise<WriteResult<SettingsWritten>>, sent: () => void): Promise<void> {
-    if (this.pending++ === 0) this.basis = this.view?.revision.id ?? null;
+    if (this.pending++ === 0) { this.basis = this.view?.revision.id ?? null; this.basisSettings = this.view?.settings ?? {}; }
     const generation = this.generation;
     const run = async () => {
       try {
@@ -80,18 +114,35 @@ export class SettingsEdits {
     else if (result.status === 412) await this.stale();
     else {
       const text = settingsError(result), asked = this.edits;
-      this.errors.set(key, { text, revisions: new Set([revision]) }); await this.dropQueued();
+      this.errors.set(key, { text, path: result.status === 422 ? result.detail?.split(":")[0] : undefined, revisions: new Set([revision]) }); await this.refused();
       // A newer state already hides the reason, so it is said once instead, unless that state holds every choice: the save may have landed.
       // A rollback has no choice to compare, so only one without an answer may have landed.
-      const now = this.view?.settings ?? {}, held = diffSettings(now, asked.reduce<Settings>((s, e) => mergePatch(s, e.patch), now)).length === 0;
-      if (!(held && (key !== ROLLBACK_KEY || result.status === 0)) && this.view && this.view.revision.id !== revision) this.actions.note(text);
+      const now = this.view?.settings ?? {}, landed = diffSettings(now, withEdits(now, asked)).length === 0;
+      if (!(landed && (key !== ROLLBACK_KEY || result.status === 0)) && this.view && this.view.revision.id !== revision) this.actions.note(text);
     }
   }
 
+  /** Kept choices were already offered once, so the ones this refusal leaves unsaved are offered again. */
+  private async refused(): Promise<void> {
+    const kept = this.edits.filter((edit, at) => edit.held && !this.edits.slice(at + 1).some((later) => later.key === edit.key)), before = this.basisSettings;
+    await this.dropQueued();
+    // Nor is a kept choice offered in place of a newer one for the same field, made while it was sent or while the settings were read again.
+    const edits = kept.filter(({ key }) => !this.edits.some((each) => each.key === key));
+    if (edits.length) this.lost = { edits, before };
+  }
+
   private async dropQueued(): Promise<void> { this.generation += 1; this.edits = []; await this.store.invalidate(SETTINGS_REVISED); }
-  private async stale(): Promise<void> { await this.dropQueued(); this.actions.note(W.settingsStale); }
-  /** Drops the changes still queued: they belong to the person who made them (lina#832). */
-  forget(): void { this.generation += 1; this.edits = []; this.errors.clear(); this.notify(); }
+  private async stale(): Promise<void> {
+    const lost = this.edits.length ? { edits: [...(this.lost?.edits ?? []), ...this.edits], before: this.lost?.before ?? this.basisSettings } : this.lost;
+    await this.dropQueued();
+    // Shown only once the saved copy is read again: saving it earlier would lose to the same revision a second time.
+    // A newer choice for the same field, made during that read, takes the place of the lost one.
+    const edits = lost?.edits.filter(({ key }) => !this.edits.some((each) => each.key === key)) ?? [];
+    this.lost = lost && edits.length ? { ...lost, edits } : null;
+    this.actions.note(W.settingsStale);
+  }
+  /** Drops the changes still queued or lost to another save: they belong to the person who made them (lina#832). */
+  forget(): void { this.generation += 1; this.edits = []; this.lost = null; this.errors.clear(); this.notify(); }
   private notify(): void { this.version += 1; this.onChange(); }
 }
 

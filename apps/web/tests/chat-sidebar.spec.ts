@@ -430,7 +430,7 @@ test("agent settings follow the shared radii on every corner", async ({ page }) 
   await follows("--r-block", entry, 1);
   await entry.click();
   const body = side(page).getByTestId("side-body");
-  await follows("--r-block", body.locator("input:not([type=radio], [type=color]), select, button[type=submit]"), 6);
+  await follows("--r-block", body.locator("input:not([type=radio], [type=color]), select, button[type=submit]"), 5);
   await follows("--r-ctl", body.getByRole("button", { name: "대화로 바꾸기" }), 1);
   await follows("--r-round", body.locator("label:has([type=radio], [type=color])"), 7);
 });

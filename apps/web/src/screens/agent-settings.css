@@ -1,13 +1,28 @@
-.agent-settings { --field: var(--control); display: grid; gap: var(--gap); padding: 14px var(--inset) var(--gap); }
+.agent-settings { --field: var(--control); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); padding: 14px var(--inset) var(--gap); }
 .settings .agent-settings { padding-inline: 0; }
 .stack .agent-settings { padding-top: 0; gap: var(--control-gap); }
 .stack .side-body > .agent-settings { padding-top: var(--control-gap); }
 .agent-settings-head { display: flex; align-items: center; gap: var(--gap); }
 .agent-settings .agent-settings-head .mark { width: 48px; height: 48px; font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); }
-.agent-settings-head button { margin-left: auto; min-height: var(--hit, 36px); }
+.agent-settings-head > .lines { flex: 1; min-width: 0; }
+.agent-settings-head strong { font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); }
+.agent-settings .agent-settings-head .mark { border-radius: var(--r-box); }
+.agent-settings-head .is-soft { display: inline-flex; align-items: center; gap: 6px; padding-inline: 12px; border-radius: var(--r-block); background: var(--flat-select); color: var(--flat-ink); }
+.agent-settings-head button { flex: none; margin-left: auto; min-height: var(--hit, 36px); }
 .agent-settings dl { display: grid; grid-template-columns: 5em minmax(0, 1fr); gap: var(--gap); align-items: center; margin: 0; padding-block: var(--gap); border-block: var(--line) solid var(--separator); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .agent-settings dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); color: var(--label); }
 .agent-settings > fieldset { margin: 0; padding-inline: 0; border: 0; }
+.settings .agent-settings > fieldset { padding: var(--group-inset); }
+.agent-settings > .settings-form { grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); }
+.stack .agent-settings > .settings-form { grid-template-columns: minmax(0, 1fr); }
+.agent-settings:not(.is-page) dl { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.agent-settings:not(.is-page) dt { color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); }
+.agent-settings:not(.is-page) dt:not(:first-child) { margin-top: var(--gap); padding-top: var(--gap); border-top: var(--line) solid var(--separator); }
+.agent-settings:not(.is-page) dd { color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); }
+.split .agent-settings:not(.is-page) :is(.settings-form > label, .agent-faces > legend) { color: var(--label); font-weight: var(--w-strong); }
+.settings-body .agent-settings { padding: 0; gap: 16px; }
+.settings-body .agent-settings > .settings-form { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 12px; padding: 24px; }
+.agent-settings-actions { display: flex; align-items: center; gap: var(--control-gap); }
 .agent-faces { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .agent-faces > legend { padding: 0 0 6px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-regular); }
 .agent-settings .agent-faces > label { position: relative; place-items: center; width: var(--touch-min); height: var(--touch-min); padding: 3px; border: 2px solid transparent; border-radius: var(--r-round); background: var(--face, var(--bg-2)) content-box; }
