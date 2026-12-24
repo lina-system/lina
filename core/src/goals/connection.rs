@@ -9,6 +9,7 @@ use uuid::Uuid;
 use super::{
     EndedBy, GoalId, Kind, NewTodo, OpenedBy, TaskId, TodoId, event, lock, todo_close, todo_open,
 };
+use crate::outgoing;
 use crate::permissions::mcp_oauth::{Version, checks};
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -138,7 +139,9 @@ pub(super) async fn goal_undone(
     done_at: SystemTime,
 ) -> Result<(), StoreError> {
     for row in tx.query(BACK, &[&goal.0, &done_at]).await? {
-        event(tx, Kind::Todo, row.get(0)).await?;
+        let todo: Uuid = row.get(0);
+        outgoing::reopen_for_item(tx, "todo", &todo.to_string()).await?;
+        event(tx, Kind::Todo, todo).await?;
     }
     Ok(())
 }
