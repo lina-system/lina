@@ -9,7 +9,8 @@ const machines = [
     tools: [['탐색', '정상 · 로그인됨', '로그인']],
     seen: '방금',
     room: '메모리 6 GB · 프로세서 2.5개 · GPU 0개',
-    facts: ['리눅스', 'x86_64', '없음'],
+    facts: ['리눅스', 'x86_64', '컨테이너 슬롯', '없음'],
+    grants: [null, null, null],
     space: '120 GB',
   },
   {
@@ -22,7 +23,8 @@ const machines = [
     keeper: 1,
     tools: [['탐색', '로그인 필요 · 2시간 전', '로그인']],
     seen: '방금',
-    facts: ['macOS', 'aarch64', 'macOS 작업만'],
+    facts: ['macOS', 'aarch64', '기기 전체', 'macOS 작업만'],
+    grants: [true, false, null],
   },
   {
     name: '녹음실',
@@ -35,7 +37,8 @@ const machines = [
     tools: [],
     seen: '3시간 전',
     room: '메모리 4 GB · 프로세서 2개 · GPU 0개',
-    facts: ['리눅스', 'x86_64', '없음'],
+    facts: ['리눅스', 'x86_64', '컨테이너 슬롯', '없음'],
+    grants: [null, null, null],
     space: '40 GB',
   },
 ]
@@ -90,7 +93,7 @@ const setPick = (label, options, chosen) =>
   `<label>${label}<select aria-label="${label}">${options.map((o) => `<option ${o === chosen ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`
 const setColumns = (main, aside) => `<div class="set-columns"><div>${main}</div><div>${aside}</div></div>`
 const setOffline = (m) => (m.on ? '' : setGroup('', [setRow(m.name + ' 연결 끊김', '새 작업을 받지 못함')]))
-// A disconnected node keeps its last values, each with the time it was read.
+// A disconnected node keeps the values of its last report, with that report's time.
 const lastValues = (m) => (m.on ? '' : '마지막 값 ' + m.seen)
 const nodeStatus = (m) =>
   setGroup('', [
@@ -105,19 +108,23 @@ const nodeFacts = (m) =>
   setGroup(
     '측정값',
     [
-      ...['운영체제', '아키텍처'].map((name, i) => setRow(name, '', setValue(m.facts[i]))),
-      setRow('할당 방식', '', setValue('확인 안 됨')),
-      setRow('작업 조건', '', setValue(m.facts[2])),
+      ...['운영체제', '아키텍처', '할당 방식', '작업 조건'].map((name, i) => setRow(name, '', setValue(m.facts[i]))),
       setRow('여유 공간', '', setValue(m.space || '측정 안 됨') + (m.on && m.space ? setPill('사용 가능') : '')),
     ],
     lastValues(m),
   )
+// A permission nobody checked is neither allowed nor denied.
+const grantWord = (granted) => (granted == null ? '확인 안 됨' : granted ? '허용됨' : '거부됨')
 const nodePermissions = (m) => {
   const tools = m.tools.length ? m.tools.map(([name, line]) => name + ' ' + line.split(' · ')[0]) : ['도구 없음']
-  return setGroup('앱 권한', [
-    ...['화면 기록', '화면 제어', '브라우저'].map((name) => setRow(name, '', setValue('확인 안 됨'))),
-    setRow('도구 접근', setParts([...tools, lastValues(m)].filter(Boolean).join(' · '))),
-  ])
+  return setGroup(
+    '앱 권한',
+    [
+      ...['화면 기록', '화면 제어', '브라우저'].map((name, i) => setRow(name, '', setValue(grantWord(m.grants[i])))),
+      setRow('도구 접근', setParts(tools.join(' · '))),
+    ],
+    lastValues(m),
+  )
 }
 const setCrumbs = (above, title) =>
   mobile.matches
