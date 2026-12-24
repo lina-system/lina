@@ -855,7 +855,10 @@ impl Folder {
         self.in_use.kind(holder(run)).is_ok_and(|at| at.is_some())
     }
 
+    /// Writes the marker [`holder`] for this claim. A node that was killed while it copied a clone here left a part of it,
+    /// which can take the last room of the disk. The task is locked, so nothing writes that copy any more.
     pub(crate) fn hold(&self, given: &Given) -> io::Result<()> {
+        self.in_use.remove("work.partial")?;
         let generation = given.claim_generation.to_string();
         self.in_use.write(holder(given.run), generation.as_bytes())
     }
