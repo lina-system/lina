@@ -16,7 +16,7 @@ use lina_core::permissions::secrets::{Account, Field, Op, Secret, Secrets as _, 
 use lina_core::settings::{SettingsEdit, SettingsWrite, settings_revision, settings_write};
 use lina_core::store::{OwnerStore, Store};
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio_postgres::Config;
 
 use crate::{owner, shared, store, support};
@@ -668,17 +668,13 @@ async fn only_a_sign_in_the_account_stopped_taking_is_an_alert() {
         mail: start_mock(mock.clone(), handle_mail).await,
         ..Endpoints::default()
     };
-    // It takes each connection and closes it without an answer.
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let silent = Endpoints {
-        mail: format!("http://{}", listener.local_addr().unwrap()),
+    // Bound and never listening: the port stays closed, and no other test can take it.
+    let unopened = TcpSocket::new_v4().unwrap();
+    unopened.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let closed = Endpoints {
+        mail: format!("http://{}", unopened.local_addr().unwrap()),
         ..Endpoints::default()
     };
-    tokio::spawn(async move {
-        loop {
-            drop(listener.accept().await.unwrap());
-        }
-    });
     let mut state = ReaderState::default();
     let mut now = ts("2026-12-01T10:00:00Z");
     let mut pass_at = async |vault: Option<&Vault>, endpoints: &Endpoints| {
@@ -739,7 +735,7 @@ async fn only_a_sign_in_the_account_stopped_taking_is_an_alert() {
     ));
     refuse(Some(StatusCode::SERVICE_UNAVAILABLE));
     for (vault, endpoints, code) in [
-        (&vault, &silent, "network_error"),
+        (&vault, &closed, "network_error"),
         (&vault, &answers, "http_error"),
         (&away, &answers, "vault_error"),
     ] {

@@ -247,7 +247,11 @@ async fn a_core_that_restarted_tells_of_a_node_only_once_it_has_missed_it_for_th
         Some(alerts(&h).await).filter(|a| !a.is_empty())
     })
     .await;
-    assert_eq!(told, [(key, true)]);
+    assert_eq!(told, [(key.clone(), true)]);
+    assert_eq!(contact(&h, id).await.1, key);
+    let shown = "SELECT count(*) FROM public.outgoing o, public.nodes n WHERE o.kind = 'risk'
+        AND o.title LIKE '%' || to_char(n.seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || ' UTC%'";
+    assert_eq!(count(&h, shown).await, 1);
 }
 
 #[tokio::test]
