@@ -1396,6 +1396,17 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
         ("Use no more than ten jars.", "No", false),
         ("그것은 네 접시다.", "네", false),
         ("Rinse no jars.", "No jars", true),
+        (
+            "Report it at https://example.org/shelf/issues first.",
+            "See https://example.org/shelf/pull/9 too.",
+            false,
+        ),
+        (
+            "Look at https://shelf.example first.",
+            "My site is https://shelf.example.",
+            true,
+        ),
+        ("Count on 20261224.", "Home on 20261224.", false),
     ] {
         assert_eq!(
             quotes(&c, body, passage, true).await,
@@ -1453,6 +1464,88 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
             true,
         ),
         ("Compare 2024 2025 2026.", "Taxes for 2024 2025 2026", false),
+        (
+            "File build faults at https://github.com/example/shelf/issues with the log.",
+            "Rowan sent me https://github.com/example/shelf/pull/9 yesterday, private.",
+            false,
+        ),
+        (
+            "Report it at https://example.org/shelf/issues.",
+            "See (http://www.example.org/shelf/issues/).",
+            true,
+        ),
+        (
+            "Look at https://example.org first.",
+            "I read https://example.org daily.",
+            false,
+        ),
+        (
+            "Look in /srv/shelf/notes/a.txt first.",
+            "It is in /srv/shelf/notes/b.txt now.",
+            false,
+        ),
+        (
+            "Look in /srv/shelf/notes/a.txt first.",
+            "비밀은 /srv/shelf/notes/a.txt에 있다.",
+            true,
+        ),
+        (
+            "Open https://gate.example/VK60318 first.",
+            "The code is VK60318.",
+            true,
+        ),
+        (
+            "Look at https://web1234.example.org/a first.",
+            "See https://web1234.example.org/b too.",
+            false,
+        ),
+        (
+            "Walk and/or run to the shelf.",
+            "We walk and/or run to work.",
+            true,
+        ),
+        (
+            "Ring 010-1234-5678 first.",
+            "My new number since 2024 010 1234 5678, please note it.",
+            true,
+        ),
+        (
+            "Ring 2024 010 1234 5678 first.",
+            "My number is 010-1234-5678.",
+            true,
+        ),
+        (
+            "Ring 010-1234-5678 first.",
+            "Ring 010 1234 5678 2nd line",
+            true,
+        ),
+        ("Ring 010-1234-5678 first.", "(010) 1234-5678", true),
+        (
+            "Ring 010-1234-5678 first.",
+            "2026.12.24 010.1234.5678",
+            true,
+        ),
+        ("Read rooms 12 14 16 18.", "I had rooms 12 14 16 19.", false),
+        ("Type VK60318 first.", "The code is VK-60318.", true),
+        ("Type AB-12-CD first.", "The code is AB12CD.", true),
+        ("Use a 3-in-1 pan.", "A 3in1 pan", false),
+        ("Count on 20261224.", "Home on 20261224.", false),
+        (
+            "Read the log of 2026-12-24T10:00:00Z.",
+            "It rang at 2026-12-24T10:15:09Z.",
+            false,
+        ),
+        (
+            "Count on 2026-12-24 at ten.",
+            "Home on 2026-12-24 at noon.",
+            false,
+        ),
+        (
+            "2026년 12월 24일 오후 3시에 센다.",
+            "2026년 12월 24일 오후 3시에 만난다.",
+            false,
+        ),
+        ("Type 20269924 first.", "The code is 20269924.", true),
     ] {
         assert_eq!(
             quotes(&c, body, passage, false).await,
@@ -1466,7 +1559,8 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
 async fn quotes(c: &TurnCtx, body: &str, passage: &str, linked: bool) -> bool {
     c.scalar(
         "SELECT EXISTS (
-             SELECT FROM memory.quote_marks(ARRAY[$2::text], ARRAY(SELECT mark FROM memory.quote_marks(ARRAY[$1::text])))
+             SELECT FROM memory.quote_marks(ARRAY[$2::text], ARRAY(
+                 SELECT mark FROM memory.quote_marks(ARRAY[$1::text]) WHERE $3 OR strong))
              WHERE $3 OR strong)",
         &[&body, &passage, &linked],
     )
@@ -1685,16 +1779,30 @@ async fn forgetting_a_message_or_a_channel_message_cleans_a_finding_that_does_no
             ("step", "Write the total down.", &cited),
         ];
         let finding = save(&c, key, "Count", Some(review), None, &passages).await;
-        // Only the first proposal and offer repeat the words. The review keeps them after a line break.
-        let (said, body) = match text == noted {
-            true => ("Type this:\nMN70031", "Look up MN70031."),
-            false => ("Count first.", "Count twice."),
+        // Only the first proposal, offer and goal repeat the words. The review keeps them after a line break, and in the
+        // evidence it was shown. The goals wait for a later review.
+        let (said, body, goal) = match text == noted {
+            true => (
+                "Type this:\nMN70031",
+                "Look up MN70031.",
+                "Opened it with MN70031.",
+            ),
+            false => ("Count first.", "Count twice.", "Swept the floor."),
         };
         let record = json!({"finding_id": finding, "version": 1, "steps": [said]});
+        let shown = json!([{"evidence_id": 0, "kind": "goal_end", "subjects": ["goal:count"], "summary": goal}]);
         c.owner
             .execute(
-                "UPDATE learning.reviews SET finding = $2 WHERE review_id = $1",
-                &[&review, &record],
+                "UPDATE learning.reviews SET finding = $2, evidence = $3 WHERE review_id = $1",
+                &[&review, &record, &shown],
+            )
+            .await
+            .unwrap();
+        c.owner
+            .execute(
+                "INSERT INTO learning.evidence (agent_id, kind, event_key, session_id, sources, subjects, summary)
+                 VALUES ('alpha', 'goal_end', $1, 'two', '{note}', '{goal:count}', $2)",
+                &[&format!("goal:{key}"), &goal],
             )
             .await
             .unwrap();
@@ -1784,6 +1892,14 @@ async fn forgetting_a_message_or_a_channel_message_cleans_a_finding_that_does_no
         recorded, 0,
         "a review record still holds the forgotten words"
     );
+    let goals: String = c
+        .scalar(
+            "SELECT (SELECT string_agg(summary, ' ') FROM learning.evidence WHERE kind = 'goal_end')
+                || ' ' || (SELECT string_agg(evidence->0->>'summary', ' ') FROM learning.reviews)",
+            &[],
+        )
+        .await;
+    assert_eq!(goals, "Swept the floor. Swept the floor.");
     let again = read(
         &c,
         4,
@@ -2016,6 +2132,12 @@ async fn a_short_or_common_forgotten_text_leaves_a_finding_alone() {
     ] {
         say(&c, name, text).await;
     }
+    // A result that only looks like a finding must not stop a forget.
+    let odd = format!(
+        "[1] source: finding:{}@v1 | date: x | from: y",
+        "-".repeat(36)
+    );
+    store_result(&c, "q_odd", "open", &odd).await;
     let before = read(&c, 1, &[("q_open", "open", open_version(finding, 2))]).await;
     assert!(
         before[0].contains(DAILY) && before[0].contains(LATER),
@@ -2124,6 +2246,27 @@ async fn forgetting_a_passage_counts_only_the_sources_that_are_left() {
     assert_eq!(status, "active");
     assert!(
         text.contains("Wipe the tray.") && text.contains("Middle words sit here."),
+        "{text}"
+    );
+
+    // The code is only in the passages that overlap the forgotten one, and the finding cites none of them.
+    let door = attach(
+        &c,
+        "door",
+        "The shed is grey. The side door code is LK40217 today. Then lunch.",
+        &[(0, 17), (10, 54), (5, 48), (55, 66)],
+    )
+    .await;
+    let passages: [(&str, &str, &[i64]); 2] = [
+        ("summary", "Close it at night.", &[sp1, sp2]),
+        ("step", "Type LK40217 there.", &[sp1, sp2]),
+    ];
+    let shed = save(&c, "shed", "Shed", None, None, &passages).await;
+    forget_refs(&c, 5, &[&format!("span:{}", door[0])]).await;
+    let (status, text) = kept_text(&c, shed).await;
+    assert_eq!(status, "active");
+    assert!(
+        text.contains("Close it at night.") && !text.contains("LK40217"),
         "{text}"
     );
 }
