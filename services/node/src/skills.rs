@@ -360,6 +360,7 @@ mod tests {
         let owned = w1.join(".claude/skills/lina-deploy/SKILL.md");
         write(&owned, "the repository's\n");
         git_init(&w1);
+        git(&w1, &["commit", "-q", "--allow-empty", "-m", "start"]);
         git(&w1, &["add", ".claude/skills/lina-deploy/SKILL.md"]);
         render(&w1, claude, &named(&["a"]), Some(t0.path())).unwrap();
         render(&w1, claude, &named(&["b"]), Some(t0.path())).unwrap();
@@ -401,6 +402,7 @@ mod tests {
         assert!(fs::symlink_metadata(w1.join(".agents/skills/lina-link")).is_ok());
 
         git_init(&w2);
+        git(&w2, &["commit", "-q", "--allow-empty", "-m", "start"]);
         render(&w2, claude, &named(&["a"]), Some(t0.path())).unwrap();
         let files = ["SKILL.md", "notes.md"].map(|f| format!(".claude/skills/lina-a/{f}"));
         for f in &files { write(&w2.join(f), "the repository's\n"); git(&w2, &["add", "--force", f]); }
@@ -410,11 +412,37 @@ mod tests {
         for f in &files { assert_eq!(fs::read_to_string(w2.join(f)).unwrap(), "the repository's\n"); }
 
         git_init(&w3);
+        git(&w3, &["commit", "-q", "--allow-empty", "-m", "start"]);
         let written = [".claude", ".agents"].map(|t| w3.join(t).join("skills/lina-new/SKILL.md"));
         for f in &written { write(f, "the tool's\n"); }
         for checkout in [Some(t0.path()), None] {
             render(&w3, claude, &named(&["a"]), checkout).unwrap();
             assert!(written.iter().all(|f| f.is_file()));
+        }
+    }
+
+    #[test]
+    fn a_skill_folder_of_the_commit_stays_whatever_the_index_lists() {
+        let claude = TOOLS.iter().find(|t| t.name == "claude").unwrap();
+        for left in ["unlisted", "no index", "no commit"] {
+            let (temp, node) = (TempDir::new("skill-commit"), TempDir::new("skill-node"));
+            let work = temp.path();
+            let own = work.join(".claude/skills/lina-deploy");
+            write(&own.join("SKILL.md"), "the repository's\n");
+            git_init(work);
+            git(work, &["add", ".claude"]);
+            git(work, &["commit", "-qm", "one"]);
+            write(&own.join(MARKER), "");
+            git(work, &["rm", "-rq", "--cached", ".claude"]);
+            match left {
+                "no index" => fs::remove_file(work.join(".git/index")).unwrap(),
+                "no commit" => write(&work.join(".git/HEAD"), "ref: refs/heads/none\n"),
+                _ => {}
+            }
+            let _ = render(work, claude, &named(&["a"]), Some(node.path()));
+            assert!(own.join("SKILL.md").is_file(), "{left}: a skill folder the commit holds was removed");
+            fs::remove_dir_all(&own).unwrap();
+            assert!(render(work, claude, &named(&["deploy"]), Some(node.path())).is_err(), "{left}: a skill took its place");
         }
     }
 
@@ -438,6 +466,7 @@ mod tests {
         let run = fs::canonicalize(t.path()).unwrap();
         let work = run.join("work");
         git_init(&work);
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "start"]);
         write(&work.join("AGENTS.md"), "Keep it small.\n");
         let alpha: &[u8] = b"---\nname: alpha\n---\nSee ../beta/SKILL.md\n";
         let mut beta = skill("beta", &[("SKILL.md", b"---\nname: beta\n---\nbody\n"), ("scripts/run.sh", b"#!/bin/sh\n")]);
@@ -522,6 +551,7 @@ mod tests {
         fs::remove_dir_all(run.join("skills-v1")).unwrap();
 
         git_init(&work);
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "start"]);
         let tools = folder(&TOOLS[0]);
         let tracked = work.join(tools).join("lina-old/SKILL.md");
         write(&tracked, "the repository's\n");

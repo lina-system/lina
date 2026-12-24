@@ -1186,6 +1186,7 @@ mod tests {
         write(&w1.join("after/plan.md"), "the repository's own\n");
         write(&w1.join("after/.lina-node"), "");
         git_init(w1);
+        git_at(w1, &["commit", "-q", "--allow-empty", "-m", "start"]);
         git_at(w1, &["add", "after"]);
         let log1 = File::create(w1.join(".git/log.txt")).unwrap();
         write_after(w1, &[], Some(t4.path()), &log1).unwrap();
@@ -1196,6 +1197,7 @@ mod tests {
         assert!(git_at(w1, &["status", "--porcelain", "--", "after"]).contains("after/new.md"));
 
         git_init(w2);
+        git_at(w2, &["commit", "-q", "--allow-empty", "-m", "start"]);
         let log2 = File::create(w2.join(".git/log.txt")).unwrap();
         write_after(w2, &[after_file(1, "notes.md")], Some(t4.path()), &log2).unwrap();
         assert_eq!(git_at(w2, &["status", "--porcelain", "--untracked-files=all"]), "");
@@ -1208,6 +1210,30 @@ mod tests {
         assert!(!old.exists() && w3.join("after/2/new.md").is_file());
         write_after(w3, &[], None, &log3).unwrap();
         assert!(!w3.join("after").exists());
+    }
+
+    #[test]
+    fn an_after_folder_of_the_commit_stays_whatever_the_index_lists() {
+        for left in ["unlisted", "no index", "no commit"] {
+            let (temp, node) = (TempDir::new("after-commit"), TempDir::new("after-node"));
+            let (work, plan) = (temp.path(), temp.path().join("after/plan.md"));
+            write(&plan, "the repository's own\n");
+            git_init(work);
+            git_at(work, &["add", "after"]);
+            git_at(work, &["commit", "-qm", "one"]);
+            write(&work.join("after").join(skills::MARKER), "");
+            let log = File::create(work.join(".git/log.txt")).unwrap();
+            git_at(work, &["rm", "-rq", "--cached", "after"]);
+            match left {
+                "no index" => fs::remove_file(work.join(".git/index")).unwrap(),
+                "no commit" => write(&work.join(".git/HEAD"), "ref: refs/heads/none\n"),
+                _ => {}
+            }
+            let _ = write_after(work, &[], Some(node.path()), &log);
+            assert!(plan.is_file(), "{left}: a folder the commit holds was removed");
+            fs::remove_dir_all(work.join("after")).unwrap();
+            assert!(write_after(work, &[after_file(1, "notes.md")], Some(node.path()), &log).is_err(), "{left}: written over it");
+        }
     }
 
     #[test]
