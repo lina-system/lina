@@ -14,17 +14,20 @@
 --       goals.step_skipped(uuid, boolean), goals.step_unmet(uuid, boolean), goals.step_reads(uuid, integer, boolean),
 --       goals.step_source(uuid, integer, boolean), goals.bind_step_inputs(uuid, uuid), goals.step_first_kind(uuid),
 --       goals.step_started(uuid), goals.plan_graph(uuid), goals.repo_address(text), goals.step_current(uuid, int),
---       goals.step_lineage(uuid);
+--       goals.step_lineage(uuid), goals.planned_kind(goals.tasks);
 --   DROP TABLE goals.run_inputs, goals.step_inputs, goals.plan_versions;
 --   ALTER TABLE goals.runs DROP COLUMN outputs, DROP COLUMN definition_why, DROP COLUMN definition,
 --       DROP COLUMN plan_version;
 
--- The kind the plan named. goals.tasks.kind holds only code and other, and needs.work_kit may come from the goal.
-UPDATE goals.tasks SET needs = coalesce(needs, '{}'::jsonb) || jsonb_build_object('planned_kind',
-    CASE WHEN kind = 'code' THEN 'code'
-         WHEN 'research-report' = ANY (skills) THEN 'research'
-         WHEN 'operations-change' = ANY (skills) THEN 'operations'
-         ELSE 'other' END);
+-- The kind the plan named. goals.tasks.kind holds only code and other, and needs.work_kit may come from the goal. A task
+-- saved before this migration names none: it is told from what the task holds, so no saved task is written again.
+CREATE FUNCTION goals.planned_kind(task goals.tasks) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+    SELECT coalesce(task.needs ->> 'planned_kind',
+        CASE WHEN task.kind = 'code' THEN 'code'
+             WHEN 'research-report' = ANY (task.skills) THEN 'research'
+             WHEN 'operations-change' = ANY (task.skills) THEN 'operations'
+             ELSE 'other' END)
+$$;
 
 CREATE TABLE goals.plan_versions (
     goal_id uuid NOT NULL REFERENCES goals.goals (goal_id),
@@ -106,7 +109,7 @@ $$;
 -- The steps of the goal's plan as they are saved. A vault item goes in by name alone.
 CREATE FUNCTION goals.plan_graph(goal uuid) RETURNS jsonb LANGUAGE sql STABLE AS $$
     SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
-        'n', t.n, 'task', t.task_id, 'title', t.title, 'purpose', t.purpose, 'kind', t.needs -> 'planned_kind',
+        'n', t.n, 'task', t.task_id, 'title', t.title, 'purpose', t.purpose, 'kind', goals.planned_kind(t),
         'after', to_jsonb(t.after), 'replaces', t.needs -> 'replaces', 'review_of', t.needs -> 'review_of',
         'done_when', t.done_when, 'brief_sha256', encode(sha256(convert_to(t.brief, 'UTF8')), 'hex'),
         'tool', t.tool, 'doer', t.doer,
@@ -136,7 +139,7 @@ END $$;
 CREATE FUNCTION goals.step_first_kind(step uuid) RETURNS text LANGUAGE plpgsql STABLE AS $$
 BEGIN
     RETURN (
-        SELECT t.needs ->> 'planned_kind' FROM goals.step_lineage(step) l JOIN goals.tasks t USING (task_id)
+        SELECT goals.planned_kind(t) FROM goals.step_lineage(step) l JOIN goals.tasks t USING (task_id)
         WHERE goals.step_started(l.task_id) ORDER BY l.n LIMIT 1);
 END $$;
 
@@ -217,9 +220,9 @@ RETURNS TABLE (after_n integer, kind text, why text) LANGUAGE plpgsql STABLE ROW
 BEGIN
     RETURN QUERY
     WITH t AS (
-        SELECT s.*, s.needs ->> 'planned_kind' AS planned_kind FROM goals.tasks s WHERE s.task_id = step
+        SELECT s.*, goals.planned_kind(s) AS planned_kind FROM goals.tasks s WHERE s.task_id = step
     ), source AS (
-        SELECT a.n, d.task_id, d.n AS current_n, d.title, d.state, d.state_why, d.needs ->> 'planned_kind' AS planned_kind,
+        SELECT a.n, d.task_id, d.n AS current_n, d.title, d.state, d.state_why, goals.planned_kind(d) AS planned_kind,
                goals.step_first_kind(d.task_id) AS first_kind, b.source_task,
                act.summary AS unknown, again.summary AS again,
                -- A step that declares the verdict of a check, one passing text, and last ended without being proven.
