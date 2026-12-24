@@ -230,11 +230,13 @@ test("a conflict found by the panel that was left shows in the one that is open"
   const source = new SyntheticSource({ deskVersions: true }), { props, opened, panel } = await edited(source, "my own line");
   let first = () => {}, second = () => {};
   vi.spyOn(source.deskVersions!, "save").mockResolvedValueOnce({ ok: false, status: 412, detail: null });
-  const read = vi.spyOn(source, "deskFile").mockImplementationOnce(() => new Promise((done) => { first = () => done({ ...opened, blob: new Blob(["their line"]), etag: "newer" }); }));
+  // Its text is there at once, so the panel that was left ends its read before the open one does.
+  const text = async () => new TextEncoder().encode("their line").buffer as ArrayBuffer, theirs = Object.assign(new Blob(["their line"]), { arrayBuffer: text });
+  const read = vi.spyOn(source, "deskFile").mockImplementationOnce(() => new Promise((done) => { first = () => done({ ...opened, blob: theirs, etag: "newer" }); }));
   fireEvent.click(panel.getByRole("button", button("저장")));
   await waitFor(() => expect(read).toHaveBeenCalledOnce());
   await act(async () => cleanup());
-  const slow = Object.assign(new Blob(["their line"]), { arrayBuffer: () => new Promise<ArrayBuffer>((done) => { second = () => done(new TextEncoder().encode("their line").buffer as ArrayBuffer); }) });
+  const slow = Object.assign(new Blob(["their line"]), { arrayBuffer: () => new Promise<ArrayBuffer>((done) => { second = () => done(text()); }) });
   const back = render(<VersionPanel {...props} file={{ ...opened, blob: slow }} etag="newer" />);
   await act(async () => first());
   await act(async () => second());
