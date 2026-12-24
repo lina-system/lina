@@ -133,11 +133,6 @@ pub fn held_command(
                 .ok_or_else(|| io::Error::other("HOME is not set"))?,
         )
     };
-    // Confinement rules require existing canonical paths.
-    let existing = |path: &Path| {
-        fs::create_dir_all(path)?;
-        fs::canonicalize(path)
-    };
     let mut writable = [env::temp_dir(), PathBuf::from("/tmp")]
         .into_iter()
         .chain(
@@ -145,10 +140,15 @@ pub fn held_command(
                 .iter()
                 .filter_map(|f| home.as_ref().map(|h| h.join(f))),
         )
-        .map(|d| existing(&d))
+        .map(|d| {
+            // Confinement rules require existing canonical paths.
+            fs::create_dir_all(&d)?;
+            fs::canonicalize(d)
+        })
         .collect::<io::Result<Vec<_>>>()?;
     for folder in folders {
-        if existing(folder)? != *folder {
+        // Nothing is made for it here: that would be made where a link leads.
+        if fs::canonicalize(folder)? != *folder {
             return Err(io::Error::other(format!(
                 "{} leads elsewhere through a link; the run is not let write there",
                 folder.display()
@@ -3037,6 +3037,12 @@ esac
             }
             if linked == "nothing" {
                 assert!(own.exists(), "set-up: a run cannot write its own work folder");
+            }
+            if linked == "task" {
+                fs::remove_dir_all(other.join("work")).unwrap();
+                assert!(held_command(Path::new("/bin/sh"), shell, Mode::Confined, &[&work], None, &[]).is_err());
+                assert!(!other.join("work").exists(), "the node made a folder where the link leads");
+                continue;
             }
             assert!(!reached.exists(), "a run wrote outside its task, with a link in the place of: {linked}");
         }

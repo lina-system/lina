@@ -8,6 +8,8 @@ use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
 
 use uuid::Uuid;
 
@@ -26,7 +28,15 @@ pub struct Seal {
 
 impl Drop for Seal {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
+        // A git that was killed just now can still finish a write, and a folder that is not empty stays.
+        for _ in 0..20 {
+            match fs::remove_dir_all(&self.dir) {
+                Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                _ => break,
+            }
+        }
     }
 }
 
@@ -429,7 +439,6 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::thread;
 
     use super::*;
     use crate::test_support::{TempDir, git, git_init, write};

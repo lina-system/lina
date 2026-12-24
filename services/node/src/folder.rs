@@ -1329,6 +1329,35 @@ exec "$REAL_GIT" "$@"
         assert_eq!(left.get(), CLONE_KEEPS_FREE);
     }
 
+    #[tokio::test]
+    async fn a_clone_that_is_given_up_ends_its_git_and_leaves_nothing() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let temp = TempDir::new("clone-given-up");
+        let (origin, alive, program) = (temp.path().join("origin"), temp.path().join("alive"), temp.path().join("program"));
+        git_init(&origin);
+        assert!(std::process::Command::new("mkfifo").arg(&alive).status().unwrap().success());
+        // The other end of the clone holds the pipe open and never answers, so the clone lasts until it is ended.
+        script(temp.path(), "program", &format!("#!/bin/sh\nexec 9> '{}'\nexec sleep 600\n", alive.display()));
+        let started = std::sync::Arc::new(AtomicBool::new(false));
+        let (seen, (send, ended)) = (std::sync::Arc::clone(&started), std::sync::mpsc::channel());
+        std::thread::spawn(move || {
+            let mut pipe = File::open(alive).unwrap();
+            seen.store(true, Ordering::SeqCst);
+            pipe.read_to_end(&mut Vec::new()).unwrap();
+            send.send(()).unwrap();
+        });
+        let log = File::create(temp.path().join("log.txt")).unwrap();
+        let seal = Seal::for_clone(&temp.path().join("node"), Uuid::new_v4()).unwrap();
+        let (dir, url) = (seal.dir().to_owned(), format!("file://{}", origin.display()));
+        let args = ["--upload-pack", program.to_str().unwrap(), "--", &url, "."];
+        let free = || Ok(if started.load(Ordering::SeqCst) { 0 } else { u64::MAX });
+        let done = while_room(free, git(&seal, &log, "clone", &args)).await;
+        assert!(matches!(done, Err(SetUp::Io(e)) if e.kind() == io::ErrorKind::StorageFull));
+        drop(seal);
+        assert!(!dir.exists(), "a part of the clone is left");
+        ended.recv_timeout(Duration::from_secs(60)).expect("the clone still runs");
+    }
+
     #[test]
     fn a_task_folder_that_is_a_link_is_not_opened() {
         let temp = TempDir::new("task-link");
