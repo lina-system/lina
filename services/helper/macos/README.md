@@ -33,6 +33,8 @@ In a sandbox that blocks SwiftPM sandboxing, pass `SWIFT_FLAGS=--disable-sandbox
   - `observe`: `status`, `permissions`, `cua.status`, `screenshot` (`timeout_s: 15`), `ax.tree` (`max_depth: 8`, `max_nodes: 2000`).
   - `operate`: adds `cua.restart`, `cua.lease`, and `cua.release` (`app/Resources/PolicyProfiles.json`) and supervises the bundled `cua-driver` child.
   - `channels.read` (explicit read-only permission): grants reading KakaoTalk and macOS Messages stores from a read-only local copy and handing only new messages to `POST /api/lina/channels/intake` every 10 minutes (KakaoTalk first, then Messages). Granting `{"actions": {"channels.read": {}}}` allows reading those stores and nothing else -- it does not enable `screenshot`, `ax.tree`, or `cua.*`. KakaoTalk SQLCipher keys are derived in memory only (PBKDF2-HMAC-SHA256, 100,000 rounds, from `IOPlatformUUID` and the account user ID), wiped after decryption, and never stored, logged, or sent to the core. Every SMS room is handed in, also one the owner never wrote in, so sign-in codes sent by SMS are too. Every pass (including empty passes and failures such as `key_mismatch` or `grant_refused`) is reported to the core.
+  - `screen.next`, `screen.outline`, `screen.values`, `screen.text` (explicit permission, in no built-in profile): grants [reading the window in front](#reading-the-window-in-front). Grant all four with `{"actions": {"screen.next": {}, "screen.outline": {}, "screen.values": {}, "screen.text": {}}}`; this allows nothing else.
+- **Secure fields.** No helper action returns the value or the label of a field with the secure role, `ax.tree` included. The value is not read, and nothing below such a field is read. An element whose role or subrole cannot be read is treated as such a field, except the application itself. The text that names another field is left out when it is below a secure field or when that cannot be checked.
 - **CLI usage.** `lina-helperctl ACTION [--arg k=v]... [--json ARGS] [--out PATH|-] [--caller NAME]`. Responses are JSON; `--out -` writes file bytes to stdout and the JSON response to stderr.
 
 ```sh
@@ -53,5 +55,43 @@ lina-helperctl cua.status
 lina-helperctl cua.lease --json '{"holder":"worker-1","ttl_s":300}'
 lina-helperctl cua.release --json '{"holder":"worker-1"}'
 ```
+
+### Reading the window in front
+
+The caller asks and the helper answers. The caller decides from the facts of `screen.next` whether a window may be read, before it asks for any content. The helper runs no timer that reads content.
+
+| Action | Arguments | Returns |
+| --- | --- | --- |
+| `screen.next` | none | Waits up to 25 s for a settle, then facts only: `settle`, `app` (`bundle_id`, `name`), `window` (`id`, `title`, `address`, `private`), `locked`, `secure_input`, `idle_s`, `types_hard` |
+| `screen.outline` | `window` (optional), `address` | `window`, `address`, `pages`, `truncated`, and the visible `nodes`: `id`, `role`, `subrole`, `label`, `frame`. No value is read except the static text that names a field. |
+| `screen.values` | `ids` | `values`: `id`, `value` (up to 20,000 characters), `truncated`, `protected`. A secure field, and anything below one, gives `value: null` and `protected: true`. |
+| `screen.text` | `window` (optional), `address` | `window`, `pages`, and the `text` recognised on the device (Korean and English) in a picture of that window. The picture stays in memory and is not returned. |
+
+- `settle` is `"window"` when another window came to the front, `"input"` when input paused for 2 s, and `null` when 25 s passed without either. A change between two requests settles the second one. Requests that wait at the same time get the same settle, and a settle that could not be reported waits for the next request. Waiting, and taking a picture (`screen.text`, `screenshot`), each have their own capacity of 4 and take none from the other actions.
+- `types_hard` is a key press in 8 of the last 10 seconds, seen while requests are made; several presses between two requests count as one second. Input is known only from the system's idle time and key press count. No key is seen, and no Input Monitoring grant is needed.
+- `private` is `null` when it cannot be told, as in Safari, or in Chrome when the title does not end as that of a normal window. Do not take `null` for a normal window.
+- `app` and `window` are `null` while the screen is locked. `window` alone is `null` when the app has no focused window, or when it has two windows with the same frame and the focused one cannot be told.
+- Pass the `id` and `address` from `screen.next` as `window` and `address`, so a window or page that came to the front since is refused. A page with an address is refused when `address` is left out. The content of a browser's window is refused when the address of its page cannot be read. Node ids are valid for the latest outline only.
+- `screen.outline` takes `max_depth` (64) and `max_nodes` (2000) from the policy. `truncated` says that nodes may be missing, because of a limit or because the app did not give them.
+- `pages` lists every page found in the window: its `address` (`null` when it gives no web address) and `embedded`, which is `true` for a frame inside another page. `screen.next` names one address only, so look at `pages` before you use the content: a second entry that is not `embedded` is a page beside the one you decided on. A truncated outline may lack pages. The ids for `screen.values` come from that outline, and are refused when the address of a page they are in has changed since. A page whose `address` is `null` cannot be told from another such page.
+- The checks are made before and after a read, not during it. `screen.values` checks what is above a node once per request, and `screen.text` does not see a page that came and went while the picture was taken.
+- The helper does not recognise payment fields, or a password field that lacks the secure role. The caller has to leave them out. Do not grant `screen.values` to a caller before a test shows that it does (lina#23, lina#49).
+- Labels are content: they hold the window title and visible text of the page. A label can include the text next to a field, so the caller can recognise a password field that lacks the secure role.
+
+A read that cannot be made fails with one of these codes, never with an empty result:
+
+| `error.code` | Reason |
+| --- | --- |
+| `permission_missing` | The grant in `detail` (`accessibility` or `screen_recording`) is missing. |
+| `reapproval_required` | Screen Recording is granted, but macOS declined the capture until the person approves it again. `status` estimates the date in `screen_recording.next_alert`. |
+| `window_changed` | Another window or page is in front, or a page in the window changed during the outline or, for the nodes asked for, after it. Start again from `screen.next`. |
+| `protected_content` | The address that names a browser's window cannot be read. For `screen.text` also: the window has a secure field, or one cannot be ruled out. |
+| `target_not_found` | No usable window is in front, the screen is locked, a node id is not from the latest outline, or a page or element went away during the read. Start again from `screen.next`. |
+| `timeout` | The answer did not come in time. For `screen.text`, macOS may be waiting for the person to approve Screen Recording again; `status` still answers. |
+| `busy` | Four requests of the same kind are still running, including pictures that macOS has not given. |
+| `bad_request` | An argument is unknown or not valid. |
+| `internal` | macOS or the app failed in another way. |
+
+The limits on restarting `cua-driver` do not affect these actions. `cua.status` names the one in force as `blocked_reason`: `restart_backoff` (waiting 1 to 60 s after a crash) or `restart_required` (signature refused; waits for `cua.restart` or a profile change).
 
 `tools/smoke.sh BUNDLE_ID` runs manual checks (`status`, `permissions`, `screenshot`, `ax.tree`, `cua.status`) against a running helper; CI does not run it.
