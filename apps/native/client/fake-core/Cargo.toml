@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+[package]
+name = "lina-native-fake-core"
+description = "A small core in the test's own process, for the tests of the client library and the app."
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+axum = { version = "0.8.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+futures-util = { version = "0.3.31", default-features = false }
+lina-native-client.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
