@@ -18,7 +18,7 @@
 --       talk.withheld_values(uuid), talk.withheld_turns(), talk.has_ended(uuid), talk.finish_withheld(uuid),
 --       talk.withhold_later(uuid), talk.later_without(uuid), talk.withhold_own(uuid, boolean),
 --       talk.withhold_at_start(), talk.withhold_again(uuid[]), talk.withhold_earlier(uuid[]),
---       talk.erase_in_text(text, text[], text[]), talk.erase_in_json(jsonb, text[], text[], text, text),
+--       talk.erase_in_digest(text, jsonb, text[], text[]), talk.erase_in_text(text, text[], text[]), talk.erase_in_json(jsonb, text[], text[], text, text),
 --       goals.erase_withheld_requests(uuid[], text[], text[], text[]), goals.without_withheld(text, text[], text[], text[]),
 --       memory.erase_withheld_sources(bigint[], text[]), memory.exclude(text, bigint, text),
 --       memory.release_exclusion(text, bigint, text), memory.states_excluded(text), memory.without_excluded(text, text),
@@ -610,6 +610,34 @@ BEGIN
     RETURN body;
 END $$;
 
+-- The same for a digest or note, which names each message it quotes by two distances from its end (0431). A changed one
+-- loses every quote whole, so that no later forget of such a message has to find it. A withheld sentence can begin before a
+-- quote or run past its end, so both are looked up in the text as it was: chr(57344) stands for each sign that goes.
+CREATE FUNCTION talk.erase_in_digest(body text, quoted jsonb, gone text[], marks text[]) RETURNS text
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    hole CONSTANT text := chr(57344);
+    untold text := body;
+    unquoted text := body;
+    quote record;
+BEGIN
+    IF talk.erase_in_text(body, gone, marks) = body THEN
+        RETURN body;
+    END IF;
+    FOR n IN 1 .. cardinality(gone) LOOP
+        IF marks[n] IS NOT NULL THEN
+            untold := replace(untold, gone[n], repeat(hole, char_length(gone[n])));
+        END IF;
+    END LOOP;
+    FOR quote IN SELECT q."from", q."to" FROM jsonb_to_recordset(quoted) AS q ("from" integer, "to" integer) LOOP
+        unquoted := overlay(unquoted PLACING repeat(hole, quote."from" - quote."to")
+            FROM char_length(body) - quote."from" + 1 FOR quote."from" - quote."to");
+    END LOOP;
+    SELECT string_agg(CASE WHEN t.a = hole THEN hole ELSE t.b END, '' ORDER BY t.n) INTO body
+    FROM unnest(string_to_array(untold, NULL), string_to_array(unquoted, NULL)) WITH ORDINALITY AS t (a, b, n);
+    RETURN talk.erase_in_text(regexp_replace(body, hole || '+', '[not kept]', 'g'), gone, marks);
+END $$;
+
 -- What may be kept of a text that serves no turn, such as a to-do or an idea. "Buy 3 brushes. My room is 3." keeps the
 -- brushes. "about" is a text whose values go too, such as the message a reason was written for.
 CREATE FUNCTION memory.without_excluded(content text, about text DEFAULT NULL) RETURNS text
@@ -1101,13 +1129,9 @@ BEGIN
     SET content = e.content,
         content_sha256 = encode(sha256(convert_to(e.content, 'UTF8')), 'hex'),
         tool_calls = e.tool_calls,
-        -- What a digest quotes is named by its distances from the end of the content (0431), and those move with the text.
-        native = CASE WHEN e.native ? 'quoted' AND m.content IS DISTINCT FROM e.content THEN jsonb_set(e.native, '{quoted}', (
-            SELECT coalesce(jsonb_agg(q || jsonb_build_object(
-                'from', char_length(talk.erase_in_text(right(m.content, (q ->> 'from')::integer), gone, marks)),
-                'to', char_length(talk.erase_in_text(right(m.content, (q ->> 'to')::integer), gone, marks)))), '[]')
-            FROM jsonb_array_elements(e.native -> 'quoted') AS q)) ELSE e.native END
-    FROM (SELECT o.message_id, talk.erase_in_text(coalesce(o.content, ''), gone, marks) AS content,
+        native = CASE WHEN e.native ? 'quoted' AND m.content IS DISTINCT FROM e.content THEN jsonb_set(e.native, '{quoted}', '[]') ELSE e.native END
+    FROM (SELECT o.message_id, CASE WHEN o.native ? 'quoted' THEN talk.erase_in_digest(o.content, o.native -> 'quoted', gone, marks)
+                  ELSE talk.erase_in_text(coalesce(o.content, ''), gone, marks) END AS content,
               talk.erase_in_json(o.tool_calls, gone, marks, '^[.]type$') AS tool_calls, talk.erase_in_json(o.native, gone, marks, native_fixed) AS native
           FROM talk.messages AS o WHERE o.turn_id = ended.turn_id AND o.forgotten_at IS NULL OFFSET 0) AS e
     WHERE m.message_id = e.message_id
@@ -1362,7 +1386,7 @@ REVOKE ALL ON FUNCTION memory.statements(text, text), memory.stated(text, text),
     memory.excluded_values(text, text), memory.states_excluded(text), memory.without_statements(text, text[]),
     memory.erase_withheld_sources(bigint[], text[]), goals.without_withheld(text, text[], text[], text[]),
     goals.erase_withheld_requests(uuid[], text[], text[], text[]), talk.erase_in_json(jsonb, text[], text[], text, text),
-    talk.erase_in_text(text, text[], text[]), talk.withhold_on_message(), talk.withhold_open_turns(),
+    talk.erase_in_digest(text, jsonb, text[], text[]), talk.erase_in_text(text, text[], text[]), talk.withhold_on_message(), talk.withhold_open_turns(),
     talk.erase_withheld(uuid, boolean), talk.later_without(uuid), talk.withhold_again(uuid[]), talk.withhold_earlier(uuid[]), talk.erase_withheld_on_settle(), talk.keep_from(bigint, text),
     talk.without_withheld(text, text[], text[], text[]), memory.says_nothing(text), talk.withholds_from(text),
     memory.erase_withheld_rules(text, timestamptz, text[], text[], text[], text[]),

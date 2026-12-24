@@ -4421,98 +4421,110 @@ async fn a_turn_that_runs_before_a_late_finish_of_an_exclusion_keeps_nothing_eit
     eq!(left, Vec::<String>::new());
 }
 
-/// A digest names what it quotes by the distance from its end, and the erasure of a detail behind a quote changes that.
+/// A digest names what it quotes by distances from its end. A withheld sentence can begin before a quote ("- message 12: "),
+/// run past its end ("; next: ") or open a list that goes on in the next quote.
 #[tokio::test]
-async fn a_forget_finds_the_quote_of_a_digest_that_lost_an_excluded_detail() {
-    let db = db_init("exclusion_quoted", &["a"]);
+async fn an_erasure_takes_every_quote_out_of_a_digest_and_a_later_forget_misses_nothing() {
+    let db = db_init("exclusion_quotes", &["a"]);
     let (c, s) = (owner(&db).await, store(&db, 1).await);
-    let person = Some("person:owner");
     let app = open_conv(&c, "a", "app").await;
-    let (_, jam, _) =
-        insert_turn_msg(&c, app, "a", "complete", "a:jam", person, "I like jam.").await;
+    let goal = open_conv(&c, "a", "goal").await;
+    let said = [
+        (
+            "a:papers",
+            "person:owner",
+            "Ask Dana Reed about the divorce papers before Friday",
+        ),
+        (
+            "a:door",
+            "person:owner",
+            "My studio room number is QZ4471. Bring the two ladders to the side door.",
+        ),
+        (
+            "a:ledger",
+            "person:owner",
+            "Bring Dana Reed the divorce papers. My studio room number is QZ4471",
+        ),
+        ("a:list", "person:owner", "My studio room number:"),
+        ("a:ivy", "person:ivy", "Room QZ4471, by the stairs"),
+    ];
+    let mut ids = Vec::new();
+    for (uid, person, words) in said {
+        ids.push(
+            insert_turn_msg(&c, app, "a", "complete", uid, Some(person), words)
+                .await
+                .1,
+        );
+    }
     batch!(
         c,
         "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'studio room number')"
     );
-    let goal = open_conv(&c, "a", "goal").await;
-    let (quote, rest) = ("I like jam.", "\nMy studio room number is QZ4471.\nGo on.");
-    let digest = format!("The person said:\n{quote}{rest}");
-    let (turn, ..) = insert_turn_msg(&c, goal, "a", "queued", "a:digest", person, &digest).await;
-    ex!(
-        c,
-        "UPDATE talk.messages SET native = jsonb_build_object('digest', '{}'::jsonb, 'quoted', jsonb_build_array(
-            jsonb_build_object('message', $1::bigint, 'from', $2::int, 'to', $3::int))) WHERE uid = 'a:digest'",
-        jam,
-        (quote.len() + rest.len()) as i32,
-        rest.len() as i32
+    // Each digest as the text between the quotes, and the quotes by their place in "said".
+    let after = "; next: Call the landlord about the deposit and both keys before Friday evening";
+    let digests: [(&str, &[&str], &[usize]); 3] = [
+        (
+            "a:elsewhere",
+            &[
+                "The person said about this goal:\n- message 1: ",
+                "\n- message 2: ",
+                "",
+            ],
+            &[0, 1],
+        ),
+        ("a:requests", &["Request ledger:\n- [open] ", after], &[2]),
+        (
+            "a:earlier",
+            &[
+                "Earlier in this conversation:\n- person: ",
+                "\n- person: ",
+                "",
+            ],
+            &[3, 4],
+        ),
+    ];
+    for (uid, between, quotes) in digests {
+        let mut text = between[0].to_owned();
+        let mut places = Vec::new();
+        for (n, quote) in quotes.iter().enumerate() {
+            let start = text.len();
+            text.push_str(said[*quote].2);
+            places.push((ids[*quote], start, text.len()));
+            text.push_str(between[n + 1]);
+        }
+        let quoted: Vec<Value> = places
+            .iter()
+            .map(|(id, start, end)| json!({"message": id, "from": text.len() - start, "to": text.len() - end}))
+            .collect();
+        let native = json!({"digest": {}, "quoted": quoted});
+        let person = Some("person:owner");
+        let (turn, ..) = insert_turn_msg(&c, goal, "a", "queued", uid, person, &text).await;
+        ex!(
+            c,
+            "UPDATE talk.messages SET native = $2 WHERE uid = $1",
+            uid,
+            native
+        );
+        ex!(
+            c,
+            "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+            turn
+        );
+    }
+    let read = "SELECT content FROM talk.messages WHERE native ? 'digest' ORDER BY message_id";
+    let left: Vec<String> = rows!(c, read);
+    eq!(
+        left,
+        [
+            "The person said about this goal:\n- message 1: [not kept]\n[not kept]",
+            "Request ledger:\n- [open] [not kept]",
+            "Earlier in this conversation:\n[not kept]",
+        ]
     );
-    ex!(
-        c,
-        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
-        turn
-    );
-    let read = "SELECT content FROM talk.messages WHERE uid = 'a:digest'";
-    let erased: String = q1!(c, read);
-    ok!(
-        erased.contains(quote) && !erased.contains("QZ4471"),
-        "{erased}"
-    );
-    let order = "Forget msg:a:jam.";
-    let (asked, ..) = insert_turn_msg(&c, app, "a", "running", "a:order", person, order).await;
-    let target = [TargetRef::Message("a:jam".into())];
-    forget::run(&s, None, &AgentId::new("a"), asked, &target, Scope::Item)
-        .await
-        .unwrap();
-    let left: String = q1!(c, read);
-    eq!(left, erased.replace(quote, "This item was forgotten."));
-}
-
-/// A digest writes "- message 12: " before the words it quotes, and a withheld sentence begins at the list sign, outside
-/// the quote.
-#[tokio::test]
-async fn a_forget_of_an_erased_quote_leaves_the_quote_before_it_whole() {
-    let db = db_init("exclusion_quoted_items", &["a"]);
-    let (c, s) = (owner(&db).await, store(&db, 1).await);
-    let person = Some("person:owner");
-    let app = open_conv(&c, "a", "app").await;
-    let papers = "Ask Dana Reed about the divorce papers before Friday";
-    let door = "My studio room number is QZ4471. Bring the two ladders to the side door.";
-    let (_, first, _) = insert_turn_msg(&c, app, "a", "complete", "a:papers", person, papers).await;
-    let (_, second, _) = insert_turn_msg(&c, app, "a", "complete", "a:door", person, door).await;
-    batch!(
-        c,
-        "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'studio room number')"
-    );
-    let goal = open_conv(&c, "a", "goal").await;
-    let after = format!("\n- message {second}: {door}");
-    let digest = format!("The person said about this goal:\n- message {first}: {papers}{after}");
-    let (turn, ..) = insert_turn_msg(&c, goal, "a", "queued", "a:digest", person, &digest).await;
-    ex!(
-        c,
-        "UPDATE talk.messages SET native = jsonb_build_object('digest', '{}'::jsonb, 'quoted', jsonb_build_array(
-            jsonb_build_object('message', $1::bigint, 'from', $2::int, 'to', $3::int),
-            jsonb_build_object('message', $4::bigint, 'from', $5::int, 'to', 0))) WHERE uid = 'a:digest'",
-        first,
-        (papers.len() + after.len()) as i32,
-        after.len() as i32,
-        second,
-        door.len() as i32
-    );
-    ex!(
-        c,
-        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
-        turn
-    );
-    let read = "SELECT content FROM talk.messages WHERE uid = 'a:digest'";
-    let erased: String = q1!(c, read);
-    ok!(
-        erased.contains(papers) && !erased.contains("QZ4471"),
-        "{erased}"
-    );
-    let mut left = Vec::new();
-    for uid in ["a:door", "a:papers"] {
-        let order = format!("Forget msg:{uid}.");
-        let key = format!("{uid}:order");
+    eq!(cnt!(c, "talk.messages WHERE native -> 'quoted' <> '[]'"), 0);
+    for uid in ["a:door", "a:papers", "a:ledger", "a:list"] {
+        let (order, key) = (format!("Forget msg:{uid}."), format!("{uid}:order"));
+        let person = Some("person:owner");
         let (asked, ..) = insert_turn_msg(&c, app, "a", "running", &key, person, &order).await;
         let target = [TargetRef::Message(uid.into())];
         forget::run(&s, None, &AgentId::new("a"), asked, &target, Scope::Item)
@@ -4523,66 +4535,9 @@ async fn a_forget_of_an_erased_quote_leaves_the_quote_before_it_whole() {
             "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
             asked
         );
-        let now: String = q1!(c, read);
-        left.push(now);
+        let now: Vec<String> = rows!(c, read);
+        eq!(now, left, "after {uid}");
     }
-    ok!(
-        left[0].contains(papers) && !left[0].contains("ladders"),
-        "{left:#?}"
-    );
-    ok!(
-        !left[1].contains("Dana") && !left[1].contains("Friday"),
-        "{left:#?}"
-    );
-}
-
-/// A line of the request ledger goes on after the words it quotes, and a withheld sentence takes that along.
-#[tokio::test]
-async fn a_forget_takes_the_whole_quote_when_an_erasure_ran_past_its_end() {
-    let db = db_init("exclusion_quoted_ledger", &["a"]);
-    let (c, s) = (owner(&db).await, store(&db, 1).await);
-    let person = Some("person:owner");
-    let app = open_conv(&c, "a", "app").await;
-    let said = "Bring Dana Reed the divorce papers. My studio room number is QZ4471";
-    let (_, message, _) = insert_turn_msg(&c, app, "a", "complete", "a:papers", person, said).await;
-    batch!(
-        c,
-        "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'studio room number')"
-    );
-    let goal = open_conv(&c, "a", "goal").await;
-    let after = "; next: Call the landlord about the deposit and both keys before Friday evening";
-    let digest = format!("Request ledger:\n- [open] {said}{after}");
-    let (turn, ..) = insert_turn_msg(&c, goal, "a", "queued", "a:digest", person, &digest).await;
-    ex!(
-        c,
-        "UPDATE talk.messages SET native = jsonb_build_object('digest', '{}'::jsonb, 'quoted', jsonb_build_array(
-            jsonb_build_object('message', $1::bigint, 'from', $2::int, 'to', $3::int))) WHERE uid = 'a:digest'",
-        message,
-        (said.len() + after.len()) as i32,
-        after.len() as i32
-    );
-    ex!(
-        c,
-        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
-        turn
-    );
-    let read = "SELECT content FROM talk.messages WHERE uid = 'a:digest'";
-    let erased: String = q1!(c, read);
-    ok!(
-        erased.contains("Dana Reed") && !erased.contains("QZ4471"),
-        "{erased}"
-    );
-    let order = "Forget msg:a:papers.";
-    let (asked, ..) = insert_turn_msg(&c, app, "a", "running", "a:order", person, order).await;
-    let target = [TargetRef::Message("a:papers".into())];
-    forget::run(&s, None, &AgentId::new("a"), asked, &target, Scope::Item)
-        .await
-        .unwrap();
-    let left: String = q1!(c, read);
-    ok!(
-        !left.contains("Dana") && !left.contains("divorce"),
-        "before: {erased}\nafter: {left}"
-    );
 }
 
 /// The end of the turn lets the next one begin and the exclusion go on at the same moment. Both note the values for it.

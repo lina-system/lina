@@ -407,6 +407,83 @@ async fn a_withdrawn_original_leaves_its_summary_line_page_and_digest_and_does_n
     );
 }
 
+/// An excluded detail leaves an old digest with all it quoted. The messages stay, so the next digest quotes them again.
+#[tokio::test]
+async fn an_erased_digest_loses_its_quotes_and_the_next_one_has_them() {
+    let db = db_init("withdraw_excluded", &["a"]);
+    let (c, s) = (owner(&db).await, store(&db, 1).await);
+    let agent = AgentId::new("a");
+    let kept = format!("The {KEPT} crate is in the cellar.");
+    let stated = "My studio room number is QZ4471.";
+    let mut goals_of = Vec::new();
+    for (name, words) in [
+        ("plain", vec![kept.as_str()]),
+        ("states", vec![kept.as_str(), stated]),
+    ] {
+        let conv = open_conv(&c, "a", "goal").await;
+        sh!(&s, |tx| goals::goal_open(
+            tx,
+            &agent,
+            conv,
+            "Move the crates",
+            "By Friday.",
+            None,
+            None
+        )
+        .await);
+        for (n, words) in words.into_iter().enumerate() {
+            said(
+                &c,
+                ("a", conv, "complete"),
+                &format!("a:{name}{n}"),
+                "owner",
+                words,
+            )
+            .await;
+        }
+        goals_of.push(conv);
+    }
+    batch!(
+        c,
+        "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'studio room number')"
+    );
+    let messages = "SELECT uid || content || native::text FROM talk.messages WHERE speaker = 'owner' ORDER BY uid";
+    let before: Vec<String> = rows!(c, messages);
+    let row = "SELECT turn_id, content, native FROM talk.messages WHERE content = $1";
+    for (conv, changes) in [(goals_of[0], false), (goals_of[1], true)] {
+        let digest = wake(&s, conv).await;
+        assert!(digest.contains(&kept), "{digest}");
+        let written = c.query_one(row, &[&digest]).await.unwrap();
+        let (turn, native): (Uuid, Value) = (written.get(0), written.get(2));
+        assert!(!native["quoted"].as_array().unwrap().is_empty(), "{native}");
+        // Something else the turn read is withheld as well.
+        ex!(
+            c,
+            "INSERT INTO talk.withheld (turn_id, scope, reach, value) VALUES ($1, 'studio room number', 'wide', 'KX2031')",
+            turn
+        );
+        ex!(
+            c,
+            "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+            turn
+        );
+        let left = "SELECT content, native FROM talk.messages WHERE turn_id = $1";
+        let left = c.query_one(left, &[&turn]).await.unwrap();
+        let (text, now): (String, Value) = (left.get(0), left.get(1));
+        if changes {
+            assert!(text.contains("Goal: Move the crates\n"), "{text}");
+            assert!(!text.contains(KEPT) && !text.contains("QZ4471"), "{text}");
+            eq!(now["quoted"], json!([]));
+            let next = wake(&s, conv).await;
+            assert!(next.contains(&kept), "{next}");
+        } else {
+            eq!((text, now), (digest, native));
+        }
+    }
+    let after: Vec<String> = rows!(c, messages);
+    eq!(after, before);
+}
+
 #[tokio::test]
 async fn a_withdrawn_message_leaves_only_its_quote_in_the_goal_digests() {
     const FORGOTTEN: &str = "This item was forgotten.";
