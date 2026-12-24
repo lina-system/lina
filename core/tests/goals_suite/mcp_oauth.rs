@@ -1098,7 +1098,8 @@ async fn removing_one_agent_leaves_the_others_signed_in_and_a_repeat_changes_not
 }
 
 /// Stands between the core and its connections to the database. Once `armed`, it holds back the next statement with
-/// `text` in it, tells `reached` and waits for `release`.
+/// `text` in it, tells `reached` and waits for `release`. Its test needs a second thread: `Core::launch` holds one until the
+/// core has started, and the core starts only once the gate lets it through to the database.
 #[derive(Clone)]
 struct Gate {
     text: &'static str,
@@ -1154,7 +1155,7 @@ impl Gate {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_sign_in_that_finishes_during_a_removal_is_ended_too() {
     let (db, dir) = signing_in("mcp_remove_during");
     let _provider = Provider::start(&dir).await;
@@ -1203,7 +1204,7 @@ fn assert_cleared(home: &Path, flow: &Value) {
     assert_eq!(grant["tokens"], json!({"access_token":""}));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_sign_out_clears_the_tokens_before_it_waits_for_the_database_and_outlives_its_page() {
     let (db, dir) = signing_in("mcp_sign_out_waits");
     let provider = Provider::start(&dir).await;
