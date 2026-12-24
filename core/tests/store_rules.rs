@@ -6,6 +6,8 @@
 mod agent_skills;
 #[path = "store_rules/ask_cache.rs"]
 mod ask_cache;
+#[path = "store_rules/capture.rs"]
+mod capture;
 #[path = "store_rules/channel_confirmation.rs"]
 mod channel_confirmation;
 #[path = "store_rules/channel_search.rs"]
