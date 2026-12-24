@@ -2896,7 +2896,7 @@ exec "$REAL_GIT" "$@"
         git_at(&work, &["fetch", "-q", "origin"]);
         let log = File::create(rel.join("log.txt")).unwrap();
         let seal = sealed(&rel.join("node"), &work, origin.to_str().unwrap(), &log).await.unwrap();
-        merge_into(&seal, &work, &log, "refs/remotes/origin/main").await.unwrap();
+        merge_into(&seal, &Dir::open(&work, "").unwrap(), &log, "refs/remotes/origin/main").await.unwrap();
         assert_eq!(fs::read_to_string(work.join("README.md")).unwrap(), "two\n");
 
         for (tag, extra, split) in [("split", None, true), ("sha256", Some("--object-format=sha256"), false)] {
