@@ -3971,7 +3971,7 @@ async fn a_message_that_intake_records_leaves_its_excluded_value_behind() {
             Route::Idea,
         ),
         (
-            "Keep checking the kiln every hour. My studio room number is QZ4471.",
+            "Remind me to check the kiln every hour. My studio room number is QZ4471.",
             Route::RoutineProposal,
         ),
         ("Aside: my studio room number is QZ4471.", Route::Aside),
