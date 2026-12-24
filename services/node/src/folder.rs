@@ -1449,7 +1449,8 @@ fn submodule_git(root: &Dir, at: &Path, folder: &Dir) -> io::Result<Option<Dir>>
 }
 
 /// Makes git stop, in this seal, when a filter program the person set up for it fails. Otherwise git leaves the file as
-/// the repository holds it and says that all is well. Gives each setting it wrote, with the value the seal had there before.
+/// the repository holds it and says that all is well. Gives each setting it wrote, with the value the seal had there
+/// before.
 async fn heed_filters(seal: &Seal, log: &File) -> Result<Vec<(String, Option<String>)>, SetUp> {
     let set = git_bytes(command(seal).args(["config", "--list", "-z"]))
         .await
