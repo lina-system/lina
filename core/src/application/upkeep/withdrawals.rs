@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use super::backup;
 use crate::channels::intake::{self, Room};
+use crate::goals::browser_profiles;
 use crate::memory::forget::ForgetError;
 pub use crate::memory::forget::withdrawn::Brain;
 use crate::memory::forget::withdrawn::{self, Forgotten};
@@ -324,6 +325,7 @@ impl Withdrawals {
         for (name, last) in &self.sequences {
             tx.execute(ADVANCE, &[name, last]).await?;
         }
+        browser_profiles::renumber(&tx).await?;
         let forgotten = withdrawn::replay(&tx, &self.forgotten, brain).await?;
         let mut left_out = 0;
         for room in &self.left_out {

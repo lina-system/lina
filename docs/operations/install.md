@@ -162,8 +162,14 @@ needs no app and no account:
    - You put a question on hold after the backup: it is not on hold any more and can be answered with its recommendation
      right after the start, so add `--goal-driver off`.
 
-   Then start `lina-server`. Switch the source off ([capture.md](../core/capture.md#another-tools-screen-summaries)) and put
-   the question on hold, give the flags back their old values, and restart.
+   If you switched an agent's self refiner off after the backup, it is on again: run
+   `lina-core agent set <agent> --self-refiner off` before the first start.
+
+   Then start `lina-server`. If you switched World off after the backup, switch it off again first
+   ([world.md](../core/world.md#world-switch)). That works only on the running server, so a first message that was waiting
+   at the backup can go out before it. In the two cases above, switch the source off
+   ([capture.md](../core/capture.md#another-tools-screen-summaries)) and put the question on hold, give the flags back
+   their old values, and restart.
 
    If the restore said that approvals need a passkey and the store has none, run `lina-core passkey off`, and later add a
    passkey and turn the check on again. Then open a conversation.
