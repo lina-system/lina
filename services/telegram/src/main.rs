@@ -763,7 +763,7 @@ impl Client {
     }
 
     /// Reads only rows already released by the core's single outgoing dispatcher (`state = 'sent'`),
-    /// so Telegram obeys the same do-not-disturb and pacing state as every other channel.
+    /// so Telegram obeys the same do-not-disturb and pacing state as every other delivery.
     /// Tracks and persists `(sent_at_rfc3339, id)` at microsecond precision after each delivery.
     async fn deliver_released(&self, cursor: &mut ReleasedCursor) -> Result<usize, Error> {
         let mut req = self.core_get("outgoing/released").query(&[

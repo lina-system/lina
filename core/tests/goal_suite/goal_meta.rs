@@ -232,9 +232,10 @@ async fn goal_open_names_the_done_goal_it_follows_and_refuses_one_that_is_not_do
         ("app", call_id("open", "goal_open", follows(running, LATER))),
         ("app", call_id("done", "goal_open", follows(old, LATER))),
         ("app", text("The goal is open.")),
-        ("goal", text("Nothing to plan yet.")),
     ]);
-    let core = driver(&db, &m);
+    // With the goal driver on, the end of `old` opens a turn of its own in this conversation, which takes the replies
+    // above and the person's message.
+    let core = Core::start(&db, &m);
     talk(&core, "Buy chairs again.").await;
     wait_asked(&m, "app", 3).await;
 
