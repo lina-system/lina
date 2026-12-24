@@ -2353,6 +2353,7 @@ async fn refresh_goal_tool_lines(
 async fn hear(services: &Services, turn: &Turn, timezone: Option<String>) -> Heard {
     let Some(tz) = timezone else { return Ok(None) };
     turn.scoped(&services.store, async |tx| {
+        crate::memory::forget::hold_off(tx).await?;
         session::hear(tx, turn, &tz).await
     })
     .await

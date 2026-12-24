@@ -1247,9 +1247,13 @@ async fn saving_goal_edit_while_a_forget_withdraws_a_quoted_summary_settles_both
         .await
         .unwrap()
         .get(0);
-    // An older turn searched the line, a summary retells the turn, and a queued digest quotes the summary.
+    // An older turn searched the line, a summary retells the turn, and a queued digest quotes the summary and a message.
+    let code = "The door code is 4711.";
+    let words = format!("[LINA app 2026-12-21 10:59 UTC]\n\n{code}");
+    let (_, coded, coded_uid) =
+        seed_turn_message(&store, "alpha", goal, "complete", "user", &words, json!({})).await;
     let hits = json!({"hits": [{"ref": format!("line:{line}"), "kind": "line", "excerpt": "Lives at a private address."}]});
-    let (_, searched, _) = seed_turn_message(
+    let (searching, searched, _) = seed_turn_message(
         &store,
         "alpha",
         goal,
@@ -1270,8 +1274,8 @@ async fn saving_goal_edit_while_a_forget_withdraws_a_quoted_summary_settles_both
         .query_one(
             "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
              SELECT 'alpha', conversation_id, 0, seq, seq, 'Named a private address.'
-             FROM talk.turns WHERE conversation_id = $1 RETURNING summary_id",
-            &[&goal],
+             FROM talk.turns WHERE turn_id = $1 RETURNING summary_id",
+            &[&searching],
         )
         .await
         .unwrap()
@@ -1286,14 +1290,16 @@ async fn saving_goal_edit_while_a_forget_withdraws_a_quoted_summary_settles_both
         json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Original A"}]}}),
     )
     .await;
+    let why = "\n\nWhy you are woken: The person sent a message.";
     let (_, digest, _) = seed_turn_message(
         &store,
         "alpha",
         goal,
         "queued",
         "user",
-        &format!("[LINA goal 2026-12-21 11:01 UTC]\n\nGoal: Vendors\n- [sum:{summary}] Named a private address.\n\nWhy you are woken: The person sent a message."),
-        json!({"note": {}, "digest": {}, "digest_summaries": [summary]}),
+        &format!("[LINA goal 2026-12-21 11:01 UTC]\n\nGoal: Vendors\n- [sum:{summary}] Named a private address.\nEarlier in this conversation:\n- person: {code}{why}"),
+        json!({"note": {}, "digest": {}, "digest_summaries": [summary],
+            "quoted": [{"message": coded, "from": code.len() + why.len(), "to": why.len()}]}),
     )
     .await;
     let (order, _, _) = seed_turn_message(
@@ -1302,7 +1308,7 @@ async fn saving_goal_edit_while_a_forget_withdraws_a_quoted_summary_settles_both
         app,
         "running",
         "user",
-        &format!("Forget line:{line}."),
+        &format!("Forget line:{line} and msg:{coded_uid}."),
         json!({}),
     )
     .await;
@@ -1343,7 +1349,7 @@ async fn saving_goal_edit_while_a_forget_withdraws_a_quoted_summary_settles_both
     let save =
         "query LIKE '%lock_shared%forget_quoted_results%' OR EXISTS (SELECT FROM pg_locks AS l
         WHERE l.pid = a.pid AND l.relation = 'talk.queued_edits'::regclass)";
-    let target = [TargetRef::Line(line)];
+    let target = [TargetRef::Line(line), TargetRef::Message(coded_uid)];
     let forgetting = forget::run(&store, None, &alpha, order, &target, Scope::Item);
     let saving = async {
         blocked(forget).await;
@@ -1356,7 +1362,10 @@ async fn saving_goal_edit_while_a_forget_withdraws_a_quoted_summary_settles_both
         events.batch_execute("COMMIT").await.unwrap();
     };
     let (forgotten, saved, ()) = tokio::join!(forgetting, saving, release);
-    assert_eq!(forgotten.unwrap().forgotten, [format!("line:{line}")]);
+    assert_eq!(
+        forgotten.unwrap().forgotten,
+        target.map(|target| target.display())
+    );
     assert_eq!(saved.status(), 200, "{}", saved.text().await.unwrap());
     let stored: String = owner
         .query_one(
@@ -1368,6 +1377,7 @@ async fn saving_goal_edit_while_a_forget_withdraws_a_quoted_summary_settles_both
         .get(0);
     assert!(stored.contains("Updated A"), "{stored}");
     assert!(!stored.contains("private address"), "{stored}");
+    assert!(!stored.contains(code), "{stored}");
 }
 
 #[tokio::test]

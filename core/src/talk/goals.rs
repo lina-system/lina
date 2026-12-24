@@ -39,7 +39,8 @@ const OPENING_MESSAGE: &str = "SELECT m.message_id FROM talk.messages m
       AND m.native -> 'opened' ? $2
     ORDER BY m.message_id DESC LIMIT 1";
 
-// A message told again keeps each turn it was told to before in `tried` (crate::talk::attempts).
+// A message told again keeps each turn it was told to before in `tried` (crate::talk::attempts). One that a forget or a
+// saved edit holds waits for a later turn: both take the message before the events lock, which a wake already holds.
 const TAKE_SAID: &str = "WITH told AS (UPDATE talk.messages SET native = native || jsonb_build_object('told', $4::uuid)
         || CASE WHEN native ? 'told' THEN jsonb_build_object('tried', coalesce(native -> 'tried', '[]') || jsonb_build_array(native -> 'told')) ELSE '{}' END
     WHERE message_id IN (SELECT message_id FROM talk.messages
@@ -48,7 +49,7 @@ const TAKE_SAID: &str = "WITH told AS (UPDATE talk.messages SET native = native 
           AND (NOT (messages.native ? 'told') OR EXISTS (SELECT FROM talk.turns
               WHERE turns.conversation_id = $3::uuid AND turns.turn_id::text = messages.native ->> 'told'
                 AND turns.state IN ('failed', 'interrupted')))
-        FOR NO KEY UPDATE)
+        FOR NO KEY UPDATE SKIP LOCKED)
     RETURNING message_id, content, turn_id)
     SELECT told.message_id, told.content, outside.message_id, outside.content
     FROM told LEFT JOIN LATERAL (SELECT o.message_id, o.content FROM talk.messages o
