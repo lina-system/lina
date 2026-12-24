@@ -1292,7 +1292,15 @@ pub(crate) async fn admit_owner_turn(
                 .and_then(|v| serde_json::from_value(v).ok()),
             _ => None,
         };
-        crate::permissions::ask::grant::grant_act(tx, &keeper, key.as_ref(), &answer, act).await?;
+        crate::permissions::ask::grant::grant_act(
+            tx,
+            &keeper,
+            key.as_ref(),
+            &answer,
+            act,
+            input.owner_device,
+        )
+        .await?;
     }
     let applied = match &input.numbered {
         Some(reply) => lists::heard(tx, agent, conversation, reply).await?,
