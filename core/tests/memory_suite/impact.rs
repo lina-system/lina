@@ -7,12 +7,12 @@ use crate::{cli_ok, db_init, lina_cli, open_conv, owner, store, tmp_dir};
 use chrono::TimeDelta;
 use futures_util::future::join_all;
 use lina_core::Tools;
+use lina_core::channels::intake;
 use lina_core::forge::{Author, BRAIN, Change, Forge};
 use lina_core::goals::{self, DeadlineError, DeadlineSpec, GoalId, NewTask, TaskKind};
 use lina_core::memory::briefing;
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::impact::{self, Input, Root, Scope as ImpactScope};
-use lina_core::memory::keep::channels;
 use lina_core::memory::milestones::{self, MilestoneId};
 use lina_core::memory::ontology::{Comparison, Consumer};
 use lina_core::memory::pages;
@@ -595,10 +595,10 @@ async fn leaving_a_room_out_never_deadlocks_with_a_correction_that_cites_one_of_
     let page = project(&c, false).await;
     batch!(
         c,
-        "INSERT INTO memory.channel_accounts(channel,key) VALUES ('mail','rin@example.test');
-         INSERT INTO memory.channel_rooms(account_id,key) SELECT account_id,'inbox' FROM memory.channel_accounts;
-         INSERT INTO memory.channel_messages(room_id,key,sender,ts,text,live)
-             SELECT room_id,n::text,account_id,now(),'Delivery',true FROM memory.channel_rooms, generate_series(1,2) n"
+        "INSERT INTO channels.accounts(channel,key) VALUES ('mail','rin@example.test');
+         INSERT INTO channels.rooms(account_id,key) SELECT account_id,'inbox' FROM channels.accounts;
+         INSERT INTO channels.messages(room_id,key,sender,ts,text,live)
+             SELECT room_id,n::text,account_id,now(),'Delivery',true FROM channels.rooms, generate_series(1,2) n"
     );
     let mut held = Vec::new();
     for key in ["1", "2"] {
@@ -606,7 +606,7 @@ async fn leaving_a_room_out_never_deadlocks_with_a_correction_that_cites_one_of_
         ex!(
             c,
             "INSERT INTO memory.line_channel_sources(line_id,message_id)
-             SELECT $1,message_id FROM memory.channel_messages WHERE key=$2",
+             SELECT $1,message_id FROM channels.messages WHERE key=$2",
             cited,
             key
         );
@@ -615,7 +615,7 @@ async fn leaving_a_room_out_never_deadlocks_with_a_correction_that_cites_one_of_
     }
     correct(&c, held[0].0, "2026-03-06", held[0].1, "start").await;
     let forget = async {
-        channels::leave_out(&mut operator, "mail", "rin@example.test", "inbox")
+        intake::leave_out(&mut operator, "mail", "rin@example.test", "inbox")
             .await
             .unwrap();
     };
@@ -691,14 +691,14 @@ async fn splitting_a_person_never_deadlocks_with_a_delete_of_its_page() {
     batch!(
         c,
         "INSERT INTO memory.people(name) VALUES ('Rin');
-         INSERT INTO memory.channel_accounts(channel,key) VALUES ('mail','rin'),('chat','rin');
+         INSERT INTO channels.accounts(channel,key) VALUES ('mail','rin'),('chat','rin');
          INSERT INTO memory.person_links(account_id,person_id)
-             SELECT account_id,person_id FROM memory.channel_accounts, memory.people WHERE people.name='Rin';
-         INSERT INTO memory.channel_rooms(account_id,key)
-             SELECT account_id,'inbox' FROM memory.channel_accounts WHERE channel='mail';
-         INSERT INTO memory.channel_messages(room_id,key,sender,ts,text,live)
+             SELECT account_id,person_id FROM channels.accounts, memory.people WHERE people.name='Rin';
+         INSERT INTO channels.rooms(account_id,key)
+             SELECT account_id,'inbox' FROM channels.accounts WHERE channel='mail';
+         INSERT INTO channels.messages(room_id,key,sender,ts,text,live)
              SELECT room_id,a.channel,a.account_id,now(),'Delivery',true
-             FROM memory.channel_rooms, memory.channel_accounts a;
+             FROM channels.rooms, channels.accounts a;
          INSERT INTO memory.pages(slug,agent_id,type,title,compiled_truth,person)
              SELECT 'rin','*','person','Rin','','roster:'||person_id FROM memory.people WHERE name='Rin'"
     );
@@ -707,7 +707,7 @@ async fn splitting_a_person_never_deadlocks_with_a_delete_of_its_page() {
     ex!(
         c,
         "INSERT INTO memory.line_channel_sources(line_id,message_id)
-         SELECT $1,message_id FROM memory.channel_messages",
+         SELECT $1,message_id FROM channels.messages",
         cross
     );
     let on_page: i64 = q1!(
@@ -1788,12 +1788,12 @@ async fn joining_two_people_never_deadlocks_with_a_forget_of_the_page_of_one() {
     batch!(
         c,
         "INSERT INTO memory.people(name) VALUES ('Kim'),('Kim K');
-         INSERT INTO memory.channel_accounts(channel,key) VALUES ('mail','kim'),('chat','kim');
+         INSERT INTO channels.accounts(channel,key) VALUES ('mail','kim'),('chat','kim');
          INSERT INTO memory.person_links(account_id,person_id)
-             SELECT account_id,person_id FROM memory.channel_accounts JOIN memory.people
+             SELECT account_id,person_id FROM channels.accounts JOIN memory.people
                  ON people.name = CASE channel WHEN 'mail' THEN 'Kim' ELSE 'Kim K' END;
          INSERT INTO memory.link_proposals(n,account_a,account_b,evidence)
-             SELECT 1,min(account_id),max(account_id),'{\"name\":\"Kim\"}' FROM memory.channel_accounts;
+             SELECT 1,min(account_id),max(account_id),'{\"name\":\"Kim\"}' FROM channels.accounts;
          INSERT INTO memory.pages(slug,agent_id,type,title,compiled_truth,person)
              SELECT 'kim','*','person','Kim','','roster:'||max(person_id) FROM memory.people WHERE name LIKE 'Kim%';
          INSERT INTO goals.todos(todo_id,keeper,what,once_key,opened_by)

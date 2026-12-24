@@ -1,9 +1,12 @@
 //! Linking proposals (lina#1845): propose, answer, and split channel account links.
 
+use std::sync::LazyLock;
+
 use deadpool_postgres::ClientWrapper;
 
 use super::impact::LOCK_GRAPH;
-use super::keep::channels::LOCK;
+use crate::channels::intake::LOCK;
+use crate::channels::records::{ACCOUNTS, MESSAGES, ROOMS};
 use crate::events;
 use crate::goals::cards;
 use crate::permissions::redact;
@@ -27,13 +30,15 @@ pub enum PeopleError {
 
 const CLEAR: &str = "DELETE FROM memory.link_proposals";
 /// Window ends at newest stored message (not now()) so late exports propose what they would have on the day.
-const PROPOSE: &str = "WITH since AS (SELECT max(ts) - interval '90 days' AS ts FROM memory.channel_messages),
+static PROPOSE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "WITH since AS (SELECT max(ts) - interval '90 days' AS ts FROM ({MESSAGES}) AS m),
      talked AS (
          SELECT m.sender AS account_id, count(*) AS n, max(m.ts) AS last
-         FROM memory.channel_messages AS m
-         JOIN memory.channel_rooms AS r ON r.room_id = m.room_id
+         FROM ({MESSAGES}) AS m
+         JOIN ({ROOMS}) AS r ON r.room_id = m.room_id
          WHERE m.ts >= (SELECT ts FROM since)
-             AND EXISTS (SELECT FROM memory.channel_messages AS own WHERE own.room_id = m.room_id
+             AND EXISTS (SELECT FROM ({MESSAGES}) AS own WHERE own.room_id = m.room_id
                          AND own.sender = r.account_id AND own.ts >= (SELECT ts FROM since))
          GROUP BY m.sender
      ),
@@ -41,8 +46,8 @@ const PROPOSE: &str = "WITH since AS (SELECT max(ts) - interval '90 days' AS ts 
          SELECT DISTINCT least(a.account_id, b.account_id) AS account_a,
              greatest(a.account_id, b.account_id) AS account_b
          FROM talked AS t
-         JOIN memory.channel_accounts AS a ON a.account_id = t.account_id
-         JOIN memory.channel_accounts AS b ON b.account_id <> a.account_id
+         JOIN ({ACCOUNTS}) AS a ON a.account_id = t.account_id
+         JOIN ({ACCOUNTS}) AS b ON b.account_id <> a.account_id
              AND (nullif(a.phone, '') = nullif(b.phone, '') OR nullif(a.mail, '') = nullif(b.mail, '')
                   OR nullif(a.name, '') = nullif(b.name, ''))
          WHERE a.read_since IS NULL AND b.read_since IS NULL
@@ -56,8 +61,8 @@ const PROPOSE: &str = "WITH since AS (SELECT max(ts) - interval '90 days' AS ts 
              'mail', CASE WHEN nullif(a.mail, '') = b.mail THEN a.mail END,
              'name', CASE WHEN nullif(a.name, '') = b.name THEN a.name END))
      FROM pairs AS p
-     JOIN memory.channel_accounts AS a ON a.account_id = p.account_a
-     JOIN memory.channel_accounts AS b ON b.account_id = p.account_b
+     JOIN ({ACCOUNTS}) AS a ON a.account_id = p.account_a
+     JOIN ({ACCOUNTS}) AS b ON b.account_id = p.account_b
      LEFT JOIN talked AS ta ON ta.account_id = p.account_a
      LEFT JOIN talked AS tb ON tb.account_id = p.account_b
      LEFT JOIN memory.link_answers AS answer ON answer.account_a = p.account_a AND answer.account_b = p.account_b
@@ -65,16 +70,21 @@ const PROPOSE: &str = "WITH since AS (SELECT max(ts) - interval '90 days' AS ts 
          AND NOT (EXISTS (SELECT FROM memory.person_links AS l WHERE l.account_id = p.account_a)
                   AND EXISTS (SELECT FROM memory.person_links AS l WHERE l.account_id = p.account_b))
      ORDER BY 1
-     LIMIT 20";
-const MATERIAL: &str =
-    "SELECT string_agg(p.n || '. ' || coalesce(nullif(a.name, ''), a.key) || ' (' || a.channel
+     LIMIT 20"
+    )
+});
+static MATERIAL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT string_agg(p.n || '. ' || coalesce(nullif(a.name, ''), a.key) || ' (' || a.channel
          || ') / ' || coalesce(nullif(b.name, ''), b.key) || ' (' || b.channel || '): '
          || concat_ws(', ', 'phone ' || (p.evidence->>'phone'), 'mail ' || (p.evidence->>'mail'),
                       'name ' || (p.evidence->>'name')),
          E'\\n' ORDER BY p.n)
      FROM memory.link_proposals AS p
-     JOIN memory.channel_accounts AS a ON a.account_id = p.account_a
-     JOIN memory.channel_accounts AS b ON b.account_id = p.account_b";
+     JOIN ({ACCOUNTS}) AS a ON a.account_id = p.account_a
+     JOIN ({ACCOUNTS}) AS b ON b.account_id = p.account_b"
+    )
+});
 const TAKE: &str = "DELETE FROM memory.link_proposals WHERE n = $1 RETURNING account_a, account_b";
 const ANSWER: &str =
     "INSERT INTO memory.link_answers (account_a, account_b, answer) VALUES ($1, $2, $3)
@@ -96,30 +106,40 @@ const APART_ALREADY: &str = "WITH side_a AS (
 const SETTLED: &str = "DELETE FROM memory.link_proposals AS p USING memory.person_links AS la, memory.person_links AS lb
      WHERE la.account_id = p.account_a AND lb.account_id = p.account_b AND la.person_id = lb.person_id";
 const PERSON: &str = "SELECT person_id FROM memory.person_links WHERE account_id = $1";
-const NEW_PERSON: &str = "INSERT INTO memory.people (name)
-     SELECT coalesce(nullif(name, ''), key) FROM memory.channel_accounts WHERE account_id = $1
-     RETURNING person_id";
+static NEW_PERSON: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "INSERT INTO memory.people (name)
+     SELECT coalesce(nullif(name, ''), key) FROM ({ACCOUNTS}) AS a WHERE account_id = $1
+     RETURNING person_id"
+    )
+});
 const LINK: &str = "INSERT INTO memory.person_links (account_id, person_id) VALUES ($1, $2)";
 const MOVE: &str = "UPDATE memory.person_links SET person_id = $1 WHERE person_id = $2";
 const JOIN: &str = "INSERT INTO memory.people_joined (person_id, kept) VALUES ($2, $1)";
 const JOINED_BEFORE: &str = "UPDATE memory.people_joined SET kept = $1 WHERE kept = $2";
 const PAGES: &str = "UPDATE memory.pages SET roster_person = $1 WHERE roster_person = $2";
 const DROP_PERSON: &str = "DELETE FROM memory.people WHERE person_id = $1";
-const LINKED: &str = "SELECT l.account_id, l.person_id FROM memory.person_links AS l
-     JOIN memory.channel_accounts AS a ON a.account_id = l.account_id
-     WHERE a.channel = $1 AND a.key = $2";
+static LINKED: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT l.account_id, l.person_id FROM memory.person_links AS l
+     JOIN ({ACCOUNTS}) AS a ON a.account_id = l.account_id
+     WHERE a.channel = $1 AND a.key = $2"
+    )
+});
 /// Drops any conclusion that cited both the split account and another account of the same person,
 /// and stales the compiled truth of any page that held one.
-const DROP_CROSS_LINES: &str = "WITH other AS (
+static DROP_CROSS_LINES: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "WITH other AS (
          SELECT account_id FROM memory.person_links WHERE person_id = $2 AND account_id <> $1
      ), cited AS (
          SELECT s.line_id, m.sender
          FROM memory.line_channel_sources AS s
-         JOIN memory.channel_messages AS m USING (message_id)
+         JOIN ({MESSAGES}) AS m USING (message_id)
          UNION ALL
          SELECT l.line_id, m.sender
          FROM memory.lines AS l
-         JOIN memory.channel_messages AS m ON m.message_id = l.confirmed_by_channel
+         JOIN ({MESSAGES}) AS m ON m.message_id = l.confirmed_by_channel
          WHERE l.confirmed_by_channel IS NOT NULL
      ), doomed AS (
          SELECT c1.line_id
@@ -132,7 +152,9 @@ const DROP_CROSS_LINES: &str = "WITH other AS (
          RETURNING page_slug
      )
      SELECT memory.stale_compiled(page_slug)
-     FROM (SELECT DISTINCT page_slug FROM gone WHERE page_slug IS NOT NULL) AS pages";
+     FROM (SELECT DISTINCT page_slug FROM gone WHERE page_slug IS NOT NULL) AS pages"
+    )
+});
 const APART: &str = "INSERT INTO memory.link_answers (account_a, account_b, answer)
      SELECT least($1, l.account_id), greatest($1, l.account_id), 'different' FROM memory.person_links AS l
      WHERE l.person_id = $2 AND l.account_id <> $1
@@ -141,11 +163,15 @@ const UNLINK: &str = "DELETE FROM memory.person_links WHERE account_id = $1";
 /// A person with <2 links is no longer a merged person; cascade drops its remaining link.
 const DROP_LONE: &str = "DELETE FROM memory.people
      WHERE person_id = $1 AND (SELECT count(*) FROM memory.person_links WHERE person_id = $1) < 2";
-const RENAME: &str = "UPDATE memory.people SET name = (
+static RENAME: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "UPDATE memory.people SET name = (
          SELECT coalesce(nullif(a.name, ''), a.key) FROM memory.person_links AS l
-         JOIN memory.channel_accounts AS a ON a.account_id = l.account_id
+         JOIN ({ACCOUNTS}) AS a ON a.account_id = l.account_id
          WHERE l.person_id = $1 ORDER BY l.confirmed_at, l.account_id LIMIT 1)
-     WHERE person_id = $1";
+     WHERE person_id = $1"
+    )
+});
 
 #[derive(Clone, Copy)]
 pub enum Answer {
@@ -180,7 +206,7 @@ pub async fn propose(owner: &mut ClientWrapper) -> Result<(), PeopleError> {
         return Ok(());
     }
     tx.execute(CLEAR, &[]).await?;
-    tx.execute(PROPOSE, &[]).await?;
+    tx.execute(PROPOSE.as_str(), &[]).await?;
     if let Some(material) = material(&tx).await? {
         cards::open_identity(&tx, &keeper, &material).await?;
     }
@@ -232,16 +258,16 @@ pub async fn split(
 ) -> Result<(), PeopleError> {
     let [channel, account] = [channel, account].map(redact::stored);
     let tx = locked(owner).await?;
-    let Some(row) = tx.query_opt(LINKED, &[&channel, &account]).await? else {
+    let Some(row) = tx.query_opt(LINKED.as_str(), &[&channel, &account]).await? else {
         return Err(PeopleError::NoLink { channel, account });
     };
     let (id, person): (i64, i64) = (row.get(0), row.get(1));
     tx.execute(LOCK_GRAPH, &[]).await?;
-    tx.query(DROP_CROSS_LINES, &[&id, &person]).await?;
+    tx.query(DROP_CROSS_LINES.as_str(), &[&id, &person]).await?;
     tx.execute(APART, &[&id, &person]).await?;
     tx.execute(UNLINK, &[&id]).await?;
     if tx.execute(DROP_LONE, &[&person]).await? == 0 {
-        tx.execute(RENAME, &[&person]).await?;
+        tx.execute(RENAME.as_str(), &[&person]).await?;
     }
     tx.commit().await?;
     println!("lina-core: split the account from its person");
@@ -249,7 +275,7 @@ pub async fn split(
 }
 
 async fn material(tx: &Transaction<'_>) -> Result<Option<String>, PeopleError> {
-    Ok(tx.query_one(MATERIAL, &[]).await?.get(0))
+    Ok(tx.query_one(MATERIAL.as_str(), &[]).await?.get(0))
 }
 
 async fn same(tx: &Transaction<'_>, a: i64, b: i64) -> Result<(), PeopleError> {
@@ -259,7 +285,7 @@ async fn same(tx: &Transaction<'_>, a: i64, b: i64) -> Result<(), PeopleError> {
     };
     match (person_of(a).await?, person_of(b).await?) {
         (None, None) => {
-            let person: i64 = tx.query_one(NEW_PERSON, &[&a]).await?.get(0);
+            let person: i64 = tx.query_one(NEW_PERSON.as_str(), &[&a]).await?.get(0);
             tx.execute(LINK, &[&a, &person]).await?;
             tx.execute(LINK, &[&b, &person]).await?;
         }

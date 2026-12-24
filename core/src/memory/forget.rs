@@ -423,7 +423,8 @@ async fn run_tx(
     // Serialize mutations before any target row or page lock so concurrent batch
     // forgets cannot deadlock against talk.forget_quoted_results' advisory lock.
     tx.execute(LOCK, &[]).await?;
-    // A binding takes the events lock and then the graph, and a saved edit its message and then the events lock.
+    // A binding takes the events lock and then the graph, and a saved edit its message and then the events lock. A line or
+    // page target locks its page. The promotion holds its messages when it asks for a page, so every message comes first.
     let uids: Vec<&str> = refs
         .iter()
         .filter_map(|target| match target {
@@ -431,7 +432,7 @@ async fn run_tx(
             _ => None,
         })
         .collect();
-    records::lock_for_forget(tx, &uids).await?;
+    records::lock_to_forget(tx, &uids).await?;
     tx.execute(events::LOCK, &[]).await?;
     tx.execute(impact::LOCK_GRAPH, &[]).await?;
 
