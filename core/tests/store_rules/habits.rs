@@ -855,6 +855,22 @@ async fn a_forgotten_deleted_or_rewritten_source_ends_a_habit_left_with_fewer_th
     }
 }
 
+/// Through the function the `forget` tool calls, which also scrubs earlier results before it withdraws the message.
+#[tokio::test]
+async fn a_source_forgotten_on_the_persons_order_ends_its_habit() {
+    let w = World::new("habit_forget_order").await;
+    let first = w.correction(1, "Put the total first.", any()).await;
+    let second = w.correction(2, "The total goes first.", any()).await;
+    w.kept(second, first).await;
+    assert_eq!(w.active().await.len(), 1);
+    w.correction(3, "Forget what I said first.", any()).await;
+    let turn = "UPDATE talk.turns SET state = 'running' WHERE turn_id = (SELECT turn_id FROM talk.messages WHERE uid = 'a:3')";
+    run(&w.owner, turn, &[]).await;
+    let forget = "SELECT outcome FROM talk.forget_message('a:1', (SELECT message_id FROM talk.messages WHERE uid = 'a:3'), 'owner')";
+    assert_eq!(one::<String>(&w.a, forget, &[]).await, "forgotten");
+    assert!(w.active().await.is_empty());
+}
+
 #[tokio::test]
 async fn a_withdrawn_source_ends_a_habit_that_would_reach_further_without_it() {
     for (at, change) in WITHDRAWALS.into_iter().enumerate() {
