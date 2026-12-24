@@ -1,4 +1,4 @@
-//! Capture rules (migration 0380, lina#1966): rows stay with their holder, `lina_app` writes originals and coverage only
+//! Capture rules (migration 0399, lina#1966): rows stay with their holder, `lina_app` writes originals and coverage only
 //! through the store's functions, and coverage and switches are append-only for the owner role too.
 
 use tokio_postgres::error::SqlState;
