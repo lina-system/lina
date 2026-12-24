@@ -1300,6 +1300,67 @@ exec "$REAL_GIT" "$@"
         assert_eq!(fs::read_to_string(&log).unwrap(), "lina-node: third run\n");
     }
 
+    #[test]
+    fn a_log_with_a_second_name_is_left_alone_and_begun_anew() {
+        let temp = TempDir::new("log-hard-link");
+        let (task, other) = (Uuid::new_v4(), temp.path().join("other"));
+        write(&other, "keep\n");
+        let log = Folder::open(temp.path(), task).unwrap().root.join(LOG);
+        fs::remove_file(&log).unwrap();
+        fs::hard_link(&other, &log).unwrap();
+        note(&Folder::open(temp.path(), task).unwrap().log, "a run");
+        assert_eq!(fs::read_to_string(&other).unwrap(), "keep\n", "the node wrote its log into another file");
+        assert_eq!(fs::read_to_string(&log).unwrap(), "lina-node: a run\n");
+    }
+
+    #[test]
+    fn a_log_without_rights_does_not_stop_its_task_for_good() {
+        let temp = TempDir::new("log-shut");
+        let task = Uuid::new_v4();
+        let log = Folder::open(temp.path(), task).unwrap().root.join(LOG);
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o000)).unwrap();
+        let opened = Folder::open(temp.path(), task).map(drop);
+        assert!(opened.is_ok(), "no run of the task can start: {opened:?}");
+    }
+
+    #[test]
+    fn a_second_run_waits_for_the_first_whatever_lies_in_place_of_the_log() {
+        let temp = TempDir::new("log-second");
+        let task = Uuid::new_v4();
+        let first = Folder::open(temp.path(), task).unwrap();
+        assert!(Folder::try_open(temp.path(), task).unwrap().is_err());
+        fs::remove_file(first.root.join(LOG)).unwrap();
+        assert!(Folder::try_open(temp.path(), task).unwrap().is_err(), "two runs of a task work in one folder");
+        drop(first);
+        assert!(Folder::try_open(temp.path(), task).unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_write_that_fails_leaves_no_file_behind() {
+        let temp = TempDir::new("put-fails");
+        write(&temp.path().join("taken/file"), "");
+        let dir = Dir::open(temp.path(), "").unwrap();
+        assert!(dir.write("taken", b"new").is_err());
+        assert_eq!(dir.names().unwrap(), ["taken"], "a file of the node is left behind");
+    }
+
+    #[tokio::test]
+    async fn a_folder_in_place_of_the_brief_does_not_stop_its_task_for_good() {
+        let temp = TempDir::new("brief-folder");
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "brief": "words",
+        }))
+        .unwrap();
+        let tool = lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == "codex").unwrap();
+        let answers = Answers::write(&temp.path().join("run"), Vec::new()).unwrap();
+        let folder = Folder::open(temp.path(), given.task).unwrap();
+        write(&folder.root.join("brief.md/file"), "");
+        let workspace = folder.checkout(&given).await.unwrap();
+        let prepared = folder.prepare(&given, workspace, tool, 1 << 30, Location::Host, &answers).await;
+        assert!(prepared.is_ok(), "no run of the task can start");
+        assert_eq!(fs::read_to_string(folder.root.join("brief.md")).unwrap(), prepared.unwrap().brief);
+    }
+
     #[tokio::test]
     async fn a_link_in_place_of_the_brief_leads_no_brief_out_of_the_task_folder() {
         let temp = TempDir::new("brief-link");

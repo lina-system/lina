@@ -2407,6 +2407,8 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
     use crate::folder::LOG;
     use crate::test_support::{TempDir, handed, script};
 
@@ -2873,11 +2875,15 @@ esac
                 std::os::unix::fs::symlink(&outside, &copy).unwrap();
             }
             let mut uploaded = Vec::new();
+            // The copy is made where no tool can write, so a task folder that takes no new file does not matter.
+            fs::set_permissions(&folder.root, fs::Permissions::from_mode(0o500)).unwrap();
             let leak = upload_artifacts(&core, held, &folder, text, &secrets, &mut uploaded).await;
+            fs::set_permissions(&folder.root, fs::Permissions::from_mode(0o700)).unwrap();
             assert_eq!(fs::read(&outside).unwrap(), b"keep\n", "the node wrote the copy through a link");
-            assert!(leak.is_none() && copy.symlink_metadata().is_err(), "left by {left_by}");
-            assert_eq!(uploaded, ["notes.md"], "left by {left_by}");
+            assert!(leak.is_none(), "left by {left_by}");
+            assert_eq!(uploaded, ["notes.md"], "the copy is made in the task folder, left by {left_by}");
             assert_eq!(stored.try_recv().unwrap(), "signed in\n", "left by {left_by}");
+            fs::remove_file(&copy).unwrap();
         }
         serving.abort();
     }
@@ -2906,12 +2912,14 @@ esac
         }))
         .unwrap();
         let folder = Folder::open(root, task).unwrap();
-        let (outside, brief) = (root.join("outside"), folder.root.join("brief.md"));
+        let (outside, brief, shut) = (root.join("outside"), folder.root.join("brief.md"), folder.root.clone());
         fs::write(&outside, "private\n").unwrap();
         // The node asks the core this question after it wrote the brief and before it starts the tool.
         let router = Router::new().fallback(async move || {
             fs::remove_file(&brief).unwrap();
             std::os::unix::fs::symlink(&outside, &brief).unwrap();
+            // The tool's input is made where no tool can write, so it needs no new file here.
+            fs::set_permissions(&shut, fs::Permissions::from_mode(0o500)).unwrap();
             StatusCode::NO_CONTENT
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2944,10 +2952,10 @@ esac
             build_cache: None,
         };
         let chosen = Some((tool, root.join("codex"), Mode::Confined));
-        let Ok((Running::External(mut process), _)) =
-            start(&core, workspace, dirs, &mut given, chosen, ties, None).await
-        else {
-            panic!("the tool did not start: {}", fs::read_to_string(folder.root.join(LOG)).unwrap());
+        let started = start(&core, workspace, dirs, &mut given, chosen, ties, None).await;
+        fs::set_permissions(&folder.root, fs::Permissions::from_mode(0o700)).unwrap();
+        let Ok((Running::External(mut process), _)) = started else {
+            panic!("the tool's input is made in the task folder: {}", fs::read_to_string(folder.root.join(LOG)).unwrap());
         };
         assert!(process.child.wait().await.unwrap().success());
         assert!(folder.root.join("brief.md").is_symlink(), "set-up: nothing swapped the brief");

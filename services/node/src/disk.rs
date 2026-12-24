@@ -342,6 +342,101 @@ mod tests {
         assert!(sweep(r3, 200, 0, true).unwrap() && !linked.exists() && running.exists());
     }
 
+    /// What a sweep gives, or `None` when it still waits at `pipe` after 10 seconds. It is let go then, so that it ends.
+    fn swept(root: &Path, limit: u64, pipe: &Path) -> Option<io::Result<bool>> {
+        let (done, ended) = mpsc::channel();
+        let folder = root.to_path_buf();
+        let sweeping = thread::spawn(move || done.send(sweep(&folder, limit, 0, true)).unwrap());
+        let swept = ended.recv_timeout(Duration::from_secs(10)).ok();
+        let _writer = swept.is_none().then(|| File::options().read(true).write(true).open(pipe).unwrap());
+        sweeping.join().unwrap();
+        swept
+    }
+
+    #[test]
+    fn a_pipe_in_place_of_a_log_does_not_stop_the_sweep() {
+        for linked in [false, true] {
+            let temp = TempDir::new("log-pipe");
+            let root = temp.path();
+            let (bad, idle) = (task(root, "bad", 3), task(root, "idle", 9));
+            let log = bad.join(LOG);
+            fs::remove_file(&log).unwrap();
+            let pipe = if linked { root.join("pipe") } else { log.clone() };
+            assert!(process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+            if linked { symlink(&pipe, &log).unwrap(); }
+            let swept = swept(root, 100, &pipe);
+            assert!(swept.is_some(), "the sweep waits at a pipe without an end, linked: {linked}");
+            assert!(swept.unwrap().unwrap() && !bad.exists() && idle.exists(), "linked: {linked}");
+        }
+    }
+
+    #[test]
+    fn a_log_that_links_to_itself_does_not_fail_the_sweep() {
+        let temp = TempDir::new("log-loop");
+        let root = temp.path();
+        let (bad, idle) = (task(root, "bad", 3), task(root, "idle", 9));
+        fs::remove_file(bad.join(LOG)).unwrap();
+        symlink(LOG, bad.join(LOG)).unwrap();
+        let swept = sweep(root, u64::MAX, 0, true);
+        assert!(matches!(swept, Ok(true)), "one task's log fails the sweep: {swept:?}");
+        assert!(sweep(root, 100, 0, true).unwrap() && !bad.exists() && idle.exists());
+    }
+
+    #[test]
+    fn a_lock_on_a_file_outside_keeps_no_task_whose_log_links_there() {
+        let temp = TempDir::new("log-outside");
+        let root = temp.path();
+        let (outside, bad) = (root.join("outside"), task(root, "bad", 3));
+        fs::write(&outside, "keep").unwrap();
+        fs::remove_file(bad.join(LOG)).unwrap();
+        symlink(&outside, bad.join(LOG)).unwrap();
+        let lock = File::open(&outside).unwrap();
+        lock.lock().unwrap();
+        assert!(sweep(root, 0, 0, true).unwrap() && !bad.exists(), "the sweep asks a file outside for the task's lock");
+        assert_eq!(fs::read(&outside).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn a_live_run_keeps_its_folder_whatever_a_tool_does_to_its_log() {
+        for left in ["nothing", "another file", "a link"] {
+            let temp = TempDir::new("log-live");
+            let root = temp.path();
+            let live = Folder::open(root, Uuid::nil()).unwrap();
+            let (made, log) = (live.work.join("made"), live.root.join(LOG));
+            write(&made, "made");
+            fs::remove_file(&log).unwrap();
+            match left {
+                "another file" => fs::write(&log, "").unwrap(),
+                "a link" => symlink("/dev/null", &log).unwrap(),
+                _ => {}
+            }
+            sweep(root, 0, 0, true).unwrap();
+            assert!(made.exists(), "the sweep removed the folder of a live run that left {left} at its log's name");
+            drop(live);
+            assert!(sweep(root, 0, 0, true).unwrap() && !made.exists(), "the folder stays after the run: {left}");
+        }
+    }
+
+    #[test]
+    fn a_folder_without_rights_in_one_task_does_not_fail_the_sweep() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for (shut, live) in [("work/shut", false), ("work/large", true)] {
+            let temp = TempDir::new("shut");
+            let root = temp.path();
+            let (id, idle) = (Uuid::nil(), task(root, "idle", 9));
+            let shut = task(root, &id.to_string(), 3).join(shut);
+            fs::create_dir(&shut).unwrap();
+            let run = live.then(|| Folder::open(root, id).unwrap());
+            let rights = |mode| fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
+            rights(0o000);
+            let swept = sweep(root, 150, 0, true);
+            rights(0o700);
+            assert!(matches!(swept, Ok(true)), "one folder fails the sweep, live: {live}: {swept:?}");
+            assert!(shut.exists() && !idle.exists(), "live: {live}");
+            drop(run);
+        }
+    }
+
     #[test]
     fn concurrent_open_and_process_spawns_preserve_running_tasks() {
         let temp = TempDir::new("disk-start");
