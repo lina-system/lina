@@ -64,6 +64,7 @@ pub(super) async fn compact(
             return Ok(None);
         };
         lines::replace(tx, &turn.session(), &image.lines).await?;
+        super::background::release_carried(tx, turn.conversation, turn.id).await?;
         Ok(Some((system, rules, image.lines)))
     })
     .await

@@ -681,8 +681,24 @@ pub(super) async fn mark_carried(
         .await
 }
 
+const RELEASE: &str = "UPDATE talk.background_jobs SET delivery_turn_id = NULL
+    WHERE conversation_id = $1 AND delivery_turn_id <> $2 AND state = 'queued'";
+
+/// Gives back the findings that earlier turns carried without completing, when the session is rebuilt before `turn_id`.
+/// The rebuilt session holds messages only, so a finding given during a turn is gone from it. One that opened a wake is
+/// still there and is given twice, which is better than losing one.
+pub(super) async fn release_carried(
+    tx: &Transaction<'_>,
+    conversation_id: Uuid,
+    turn_id: Uuid,
+) -> Result<(), StoreError> {
+    tx.execute(RELEASE, &[&conversation_id, &turn_id]).await?;
+    Ok(())
+}
+
 /// Takes over the findings that an earlier turn carried without completing. Its lines, also those of a wake whose
-/// engine never started, are in the session `turn_id` reads, so they are not sent again and count once it completes.
+/// engine never started, are in the session `turn_id` reads unless it was rebuilt (see [`release_carried`]), so they
+/// are not sent again and count once it completes.
 pub(super) async fn adopt_carried(
     store: &Store,
     agent: &AgentId,

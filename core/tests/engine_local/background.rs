@@ -679,7 +679,11 @@ async fn wake_turn_delivers_newly_queued_result_at_next_tool_boundary() {
     .await;
 
     wait_until("the wake turn's engine has its opening", async || {
-        (stand_in.of("say").len() == 2).then_some(())
+        stand_in
+            .of("say")
+            .iter()
+            .any(|say| say.to_string().contains("Finding one."))
+            .then_some(())
     })
     .await;
 
@@ -900,8 +904,17 @@ async fn a_wake_whose_engine_cannot_start_is_not_queued_again() {
 
 #[tokio::test]
 async fn a_finding_given_to_a_stopped_turn_waits_for_the_next_message() {
-    let stand_in = StandIn::new("engine-bg", "stopped-turn");
-    let (db, _magpie, core, store) = start_server("stopped_turn", &stand_in).await;
+    finding_of_a_stopped_turn("stopped_turn", false).await;
+}
+
+#[tokio::test]
+async fn a_finding_is_given_again_when_the_session_that_held_it_is_rebuilt() {
+    finding_of_a_stopped_turn("stopped_rebuilt", true).await;
+}
+
+async fn finding_of_a_stopped_turn(name: &str, rebuilt: bool) {
+    let stand_in = StandIn::new("engine-bg", name);
+    let (db, _magpie, core, store) = start_server(name, &stand_in).await;
     db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
     let owner = owner_client(&db).await;
     let (agent, other) = (AgentId::new("alpha"), AgentId::new("beta"));
@@ -941,8 +954,12 @@ async fn a_finding_given_to_a_stopped_turn_waits_for_the_next_message() {
         .unwrap();
     let job = found(&store, &agent, (row.get(0), row.get(1)), "c1").await;
     // The refused request shows that the core has read the receipt before it.
+    let given = json!({"type": "custom_message", "id": "f1", "customType": "background", "display": false,
+        "content": "Finding one."});
     let second = say(json!([
+        opening_line(),
         {"type": "wait", "for": "background_result"},
+        {"type": "line", "line": given.to_string()},
         {"type": "detach_task", "id": "d1", "call": "c2", "label": "x", "task": "", "context": ""},
         {"type": "wait", "for": "detach_accepted"},
         {"type": "wait", "for": "stop"},
@@ -996,7 +1013,25 @@ async fn a_finding_given_to_a_stopped_turn_waits_for_the_next_message() {
         assert_eq!(total, 2, "a stop is not followed by a wake, round {round}");
     }
 
-    let third = say(json!([answer_frame("a3", Some(1), "Here is the finding.")]));
+    assert_eq!(in_session(&owner, &agent).await, 1);
+    let answer = answer_frame("a3", Some(1), "Here is the finding.");
+    let third = if rebuilt {
+        // What forgetting a message of the conversation does to its session.
+        for sql in [
+            "UPDATE talk.conversations SET stale = true WHERE agent_id = 'alpha'",
+            "DELETE FROM talk.session_lines WHERE agent_id = 'alpha'",
+        ] {
+            owner.execute(sql, &[]).await.unwrap();
+        }
+        say(json!([{"type": "wait", "for": "background_result"}, answer]))
+    } else {
+        // The refused request ends after the core has sent what it had for the engine.
+        say(json!([
+            {"type": "detach_task", "id": "d2", "call": "c3", "label": "x", "task": "", "context": ""},
+            {"type": "wait", "for": "detach_accepted"},
+            answer,
+        ]))
+    };
     tokio::time::timeout(super::WAIT, third)
         .await
         .expect("the next message is answered")
@@ -1006,6 +1041,10 @@ async fn a_finding_given_to_a_stopped_turn_waits_for_the_next_message() {
         (rec.state == "delivered").then_some(())
     })
     .await;
+    assert_eq!(
+        stand_in.of("background_result").len(),
+        1 + usize::from(rebuilt)
+    );
 }
 
 #[tokio::test]
