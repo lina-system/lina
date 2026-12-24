@@ -224,6 +224,7 @@ impl Session {
             browser: dirs.browser.as_ref().map(|host| host.address.clone()),
             request_ids: true,
             async_jobs: false,
+            takes_over: false,
             models: config.models,
             model: config.model,
             effort: config.effort,

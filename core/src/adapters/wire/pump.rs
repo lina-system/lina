@@ -747,7 +747,9 @@ async fn run_pump(
     drop(awaiting_steers);
     reap(child, listed, writes, &end, stop_time, sigchld).await;
     drop(place);
-    drain(&mut lines, &reports).await;
+    if end != End::Replaced {
+        drain(&mut lines, &reports).await;
+    }
     let _ = time::timeout(DRAIN, errors).await;
     let _ = reports.send(Report::End(end));
 }
@@ -771,7 +773,7 @@ async fn exited_unreaped(pid: Option<Pid>, sigchld: &mut Option<UnixSignal>) {
     }
 }
 
-/// Close input (on `End::Closed` only, so an engine exiting early can finish draining before kill), kill its
+/// Close input (on `End::Closed` and `End::Replaced` only, so an engine exiting early can finish draining before kill), kill its
 /// process group/tree (lina#358), drop `listed` before reaping so the PID cannot be reused mid-kill, then reap.
 async fn reap(
     mut child: Child,
@@ -782,7 +784,7 @@ async fn reap(
     mut sigchld: Option<UnixSignal>,
 ) {
     let group = listed.as_ref().map(|l| l.0);
-    let exited = *end == End::Closed && {
+    let exited = matches!(end, End::Closed | End::Replaced) && {
         drop(writes);
         time::timeout(stop_time, exited_unreaped(group, &mut sigchld))
             .await
@@ -1007,7 +1009,7 @@ mod tests {
             system_prompt: String::new(), subagent_prompt: None, tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "worker-launch-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
-            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false,
+            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false, takes_over: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         cleanup.pids.push(i32::try_from(handle.pid().expect("engine pid")).unwrap());
@@ -1041,7 +1043,7 @@ mod tests {
             system_prompt: String::new(), subagent_prompt: None, tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "connection-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
-            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false,
+            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false, takes_over: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         cleanup.pids.push(i32::try_from(handle.pid().expect("engine pid")).unwrap());
@@ -1068,7 +1070,7 @@ mod tests {
             system_prompt: String::new(), subagent_prompt: None, tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
-            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false,
+            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false, takes_over: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_raw = i32::try_from(handle.pid().expect("engine pid")).unwrap();

@@ -40,6 +40,8 @@ export interface LeftoverProcess {
 	/** ms since the epoch */
 	startedAt: number;
 	kind: "&" | "nohup";
+	/** Another omp of the session, which is gone, started it. */
+	orphan: boolean;
 }
 
 /**
@@ -127,6 +129,11 @@ export function ownedTagged(
 	});
 }
 
+/** Whether an owned process carries the tag of another omp, which {@link ownedTagged} found gone. */
+function isOrphan(proc: TaggedProcess): boolean {
+	return proc.envValue?.endsWith(`@${process.pid}`) === false;
+}
+
 /**
  * Tagged roots of `tagged` neither in `excluded` nor descended (within `tagged`) from it; a
  * root is `nohup` when it ignores SIGHUP or is in `detached`. `realPpids` carries ppids for
@@ -151,6 +158,7 @@ export function leftoverRoots(
 				command: proc.command,
 				startedAt: proc.startedAt,
 				kind: proc.ignoresHangup || detached.has(proc.pid) ? "nohup" : "&",
+				orphan: isOrphan(proc),
 			});
 		}
 		return roots;
@@ -180,6 +188,7 @@ export function leftoverRoots(
 			command: proc.command,
 			startedAt: proc.startedAt,
 			kind: proc.ignoresHangup || detached.has(proc.pid) ? "nohup" : "&",
+			orphan: isOrphan(proc),
 		});
 	}
 	return roots;

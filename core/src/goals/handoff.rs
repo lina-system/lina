@@ -37,11 +37,12 @@ const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 const PART: &str = "SELECT FROM goals.tasks t JOIN goals.goals g USING (goal_id)
     WHERE t.task_id = $1 AND t.doer = $2 AND t.state = 'planned' AND g.state = 'open'
       AND NOT EXISTS (SELECT FROM goals.goals l WHERE l.task_id = t.task_id)";
+/// Names the kind of item for the reason `session::TASKS` does.
 const ENDED_PARTS: &str =
     "SELECT t.task_id, t.n, t.title, i.state, t.done_when, t.brief, t.doer, t.line,
         p.conversation_id, l.state, l.state_why
     FROM goals.tasks t
-    JOIN goals.items i ON i.item_id = t.task_id
+    JOIN goals.items i ON i.item_id = t.task_id AND i.kind = 'task'
     JOIN goals.goals p ON p.goal_id = t.goal_id
     JOIN goals.goals l ON l.task_id = t.task_id
     WHERE p.agent = $1

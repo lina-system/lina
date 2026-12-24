@@ -1985,7 +1985,7 @@ pub fn test_steer(
     services: &TestServices,
     turn: &Turn,
     words: &str,
-    item: Uuid,
+    item: impl Into<Option<Uuid>>,
 ) -> tokio::sync::broadcast::Sender<AgentId> {
     let (stopping, stopped) = tokio::sync::broadcast::channel(1);
     let stops = steer::Stops {
@@ -1994,7 +1994,7 @@ pub fn test_steer(
     };
     let target = Target {
         conversation: Some(turn.conversation),
-        item: Some(item),
+        item: item.into(),
         direct_goal: None,
         clarification: false,
     };

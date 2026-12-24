@@ -163,7 +163,7 @@ core/src/adapters/tools/todo_open.rs read goals.todos
 core/src/adapters/tools/verify.rs read goals.runs 3
 core/src/adapters/tools/verify.rs read goals.tasks
 core/src/adapters/tools/work_list.rs read goals.goals
-core/src/adapters/tools/work_list.rs read goals.items 2
+core/src/adapters/tools/work_list.rs read goals.items
 core/src/adapters/tools/work_list.rs read goals.tasks
 core/src/adapters/tools/work_list.rs read goals.todos
 core/src/adapters/tools/work_list.rs read world.agent_list

@@ -214,6 +214,7 @@ export class Engine {
 			// Shell auto-backgrounding stays off until shell jobs have durable ownership beyond the turn's engine process.
 			"bash.autoBackground.enabled": false,
 			"bash.remindBackground": false,
+			"bash.reapOrphans": open.takes_over !== true,
 			"compaction.enabled": open.compaction,
 			// One method, whose every request `#summarized` reports, and no summary made ahead of time, so a held turn has none in flight.
 			...(open.compaction && { "compaction.methodOrder": ["soft"], "compaction.asyncEnabled": false }),
