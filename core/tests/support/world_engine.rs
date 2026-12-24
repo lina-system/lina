@@ -141,7 +141,27 @@ for n, step in enumerate(plan["steps"]):
     if step.get("late") and attempt:
         returned(n, step, f"{name}_0", "Done.", False)
         continue
-    if step["do"] == "call":
+    if step["do"] == "calls":
+        # Several calls of one answer, with its words, as a model makes them in one step.
+        if f"{name}.0" in done:
+            continue
+        calls = [(f"{name}.{i}_{attempt}", made) for i, made in enumerate(step["calls"])]
+        send({"type": "piece", "answer": str(stamp(n)), "text": step["words"]})
+        line(f"asked-{n}", {"role": "assistant", "timestamp": stamp(n), "content": text(step["words"]) + [
+            {"type": "toolCall", "id": call, "name": made["tool"], "arguments": made["arguments"]} for call, made in calls]})
+        for call, made in calls:
+            send({"type": "tool_call", "id": call, "call": call, "tool": made["tool"], "arguments": made["arguments"]})
+        answers = {}
+        while len(answers) < len(calls):
+            reply = receive()
+            if reply["type"] == "tool_result":
+                answers[reply["id"]] = reply
+        for i, (call, made) in enumerate(calls):
+            returned(f"{n}-{i}", made, call, answers[call]["text"], answers[call]["is_error"])
+        if held:
+            send({"type": "held"})
+            drain()
+    elif step["do"] == "call":
         called(n, step, {"type": "tool_call", "id": f"c{n}", "call": call, "tool": step["tool"],
                          "arguments": step["arguments"]}, "tool_result",
                lambda reply: ({"text": reply["text"], "is_error": reply["is_error"]}, reply["text"], reply["is_error"]))
@@ -177,6 +197,8 @@ for n, step in enumerate(plan["steps"]):
             if not test.recv(1):
                 drain()
     elif step["do"] == "say":
+        if step.get("once") and attempt:
+            continue
         send({"type": "piece", "answer": str(stamp(n)), "text": step["text"]})
         line(f"answer-{n}", {"role": "assistant", "timestamp": stamp(n), "content": text(step["text"])})
     elif step["do"] == "fail":

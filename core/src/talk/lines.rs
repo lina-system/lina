@@ -228,6 +228,32 @@ pub(crate) fn triggers_hold(line: &str) -> bool {
     })
 }
 
+/// Whether an answer's line calls a tool.
+pub(crate) fn starts_work(line: &str) -> bool {
+    derive(line, None)
+        .iter()
+        .any(|row| matches!(row, Derived::Assistant { calls, .. } if !calls.is_empty()))
+}
+
+/// An answer's line without what it says: of one that calls tools the rest stays, of any other nothing.
+pub(crate) fn without_words(line: &str) -> String {
+    let Ok(mut entry) = serde_json::from_str::<Value>(line) else {
+        return line.to_owned();
+    };
+    let message = &mut entry["message"];
+    if message["role"] != "assistant" {
+        return line.to_owned();
+    }
+    let works = starts_work(line);
+    let parts = message["content"].as_array().cloned().unwrap_or_default();
+    let kept = parts
+        .into_iter()
+        .filter(|part| works && part["type"] != "text")
+        .collect();
+    message["content"] = Value::Array(kept);
+    entry.to_string()
+}
+
 pub(crate) fn is_tool_result(line: &str) -> bool {
     derive(line, None)
         .iter()

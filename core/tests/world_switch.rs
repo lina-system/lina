@@ -29,11 +29,13 @@ use lina_core::model::Magpie as Gateway;
 use lina_core::model::world::{WorldCallError, WorldClient, WorldRequest};
 use lina_core::outgoing::{self, Kind, NewOutgoing, OutgoingError, Purpose};
 use lina_core::store::{AgentId, OwnerStore, Store};
+use lina_core::talk::bond_guard::{BondReplyBoundary, EmptyInner};
 use lina_core::talk::presend::{self, Boundary, CheckOutcome, DraftReply, NeedsCheck, TurnContext};
 use lina_core::talk::{self, TestServices, Turn};
 use lina_core::world::bonds::{BondEventInput, EventKind};
 use lina_core::world::context::{
     self, FictionOrigin, PrivateFeeling, Provider, Snapshot, SnapshotFuture, WorldEventRecall,
+    system_clock,
 };
 use lina_core::world::events::{self, NewEvent, TrustGrade};
 use lina_core::world::friendships;
@@ -317,6 +319,171 @@ async fn turning_world_off_during_a_reply_takes_its_state_out_before_the_next_re
             .map(|r| r.get(0))
             .collect();
         assert_eq!(replies, ["It is 4."], "{label}");
+    }
+}
+
+/// What an agent does behind words that wait for the `bond_reply` check stands as with World off, and is done once. The
+/// words themselves reach nobody (lina#181, lina#1953).
+#[tokio::test(flavor = "multi_thread")]
+async fn work_behind_unchecked_words_stands_and_is_done_once_and_the_words_reach_nobody() {
+    const RUDE: &str = "Only a fool would need that.";
+    const REPLY: &str = "The ink is on your list.";
+    let call =
+        |tool: &str, arguments: Value| json!({"do": "call", "tool": tool, "arguments": arguments});
+    let rude = json!({"do": "say", "text": RUDE, "once": true});
+    let ink = call("todo_open", json!({"what": "Buy ink", "own": true}));
+    let kind = call("kind", json!({"how": "organize", "what": "record"}));
+    let sum = call("calculate", json!({"expression": "2 + 2"}));
+    let report = call(
+        "report",
+        json!({"title": "Ink", "summary": "Two shops.", "body": "Both sell it.", "line": "Read about the ink."}),
+    );
+    let meet = json!({"do": "meet"});
+    let cases = [
+        (
+            "one-step",
+            vec![
+                json!({"do": "calls", "words": RUDE, "calls": [kind, ink]}),
+                say(REPLY),
+            ],
+        ),
+        (
+            "pointed-at",
+            vec![rude.clone(), ink.clone(), meet.clone(), sum, say(REPLY)],
+        ),
+        (
+            "switched-off",
+            vec![rude.clone(), ink.clone(), meet.clone(), say(REPLY)],
+        ),
+        ("stopped", vec![rude, ink, report, meet]),
+    ];
+    for (case, steps) in cases {
+        let db = support::database(&format!("world_words_{}", case.replace('-', "_")));
+        let own = owner(&db).await;
+        seed_agent(&own, "alpha").await;
+        switch(&own, true).await;
+        own.batch_execute(
+            r#"INSERT INTO public.settings (rev, by, base, settings, changes) VALUES (1, '{"kind": "test"}', 0,
+                   '{"model_uses": {"judge": {"model": "test-judge", "reasoning_effort": "low"}}}', '[]')"#,
+        )
+        .await
+        .unwrap();
+        let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+        let turn = seed_turn(&own, "alpha", None, "Put ink on my list.", None).await;
+        // No judge answers here, so any words the check had to pass would be held back.
+        let boundary = Arc::new(BondReplyBoundary::new(
+            store.clone(),
+            Arc::new(Gateway::new("http://127.0.0.1:9/v1", "test-key").unwrap()),
+            Arc::new(EmptyInner),
+            system_clock(),
+        ));
+        let services = services(&store, &format!("words-{case}"), boundary);
+        let (meeting, port) = Meeting::open().await;
+        let engine = Engine::new(&format!("words-{case}"), &steps, port);
+        let runs = talk::test_engine(
+            engine.program(),
+            Engine::home(&format!("words-engine-{case}")),
+        );
+        let (frames, mut sent) = mpsc::unbounded_channel();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let person = async {
+            match case {
+                "pointed-at" => {
+                    let here = meeting.arrived().await;
+                    own.execute(
+                        "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role,
+                             speaker, scope, content, content_sha256, ts, native)
+                         VALUES ('alpha:item', 'agent', 'alpha', $1, $1, $2, 'user', 'owner', 'agent', 'This one.',
+                             'x', now(), '{\"ref\": {\"kind\": \"item\", \"id\": \"todo-1\"}}')",
+                        &[&turn.conversation.to_string(), &turn.id],
+                    )
+                    .await
+                    .unwrap();
+                    here.go().await;
+                    // The model starts over without World state and reaches the same step again.
+                    meeting.arrived().await.go().await;
+                }
+                "switched-off" => {
+                    let here = meeting.arrived().await;
+                    switch(&own, false).await;
+                    here.go().await;
+                }
+                "stopped" => {
+                    let _here = meeting.arrived().await;
+                    stop.send(()).unwrap();
+                    return std::future::pending().await;
+                }
+                _ => {}
+            }
+        };
+        let running = talk::test_run_turn(&services, &runs, turn.clone(), frames, async {
+            if stopped.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        });
+        let whole = async {
+            if case == "stopped" {
+                tokio::select! { () = running => {}, () = person => {} }
+            } else {
+                tokio::join!(running, person);
+            }
+        };
+        tokio::time::timeout(WAIT, whole)
+            .await
+            .expect("the turn ends in time");
+
+        assert_eq!(
+            count(&own, "SELECT count(*) FROM goals.todos").await,
+            1,
+            "{case}: to-dos"
+        );
+        let unsure =
+            "SELECT count(*) FROM talk.messages WHERE native ->> 'outcome_unknown' = 'true'";
+        assert_eq!(
+            count(&own, unsure).await,
+            0,
+            "{case}: every call has its result"
+        );
+        let reports = i64::from(case == "stopped");
+        assert_eq!(
+            count(&own, "SELECT count(*) FROM goals.reports").await,
+            reports,
+            "{case}: reports"
+        );
+        let told = format!(
+            "SELECT count(*) FROM talk.messages WHERE role = 'assistant' AND content = '{REPLY}'"
+        );
+        assert_eq!(
+            count(&own, &told).await,
+            i64::from(case != "stopped"),
+            "{case}: the reply"
+        );
+        let kept = format!(
+            "SELECT (SELECT count(*) FROM talk.messages WHERE content LIKE '%{RUDE}%')
+                 + (SELECT count(*) FROM talk.session_lines WHERE line LIKE '%{RUDE}%')"
+        );
+        assert_eq!(count(&own, &kept).await, 0, "{case}: the words are stored");
+        let mut shown = String::new();
+        while let Ok(frame) = sent.try_recv() {
+            match frame {
+                talk::TestFrame::AssistantDelta { delta: text, .. }
+                | talk::TestFrame::AssistantCompleted { content: text, .. } => {
+                    shown.push_str(&text)
+                }
+                _ => {}
+            }
+        }
+        assert!(!shown.contains("fool"), "{case}: {shown}");
+        let played = engine.played();
+        let later = serde_json::to_string(&played.frames[1..]).unwrap();
+        assert!(
+            played.frames.len() > 1 && !later.contains(RUDE),
+            "{case}: the next request holds the words"
+        );
+        assert!(
+            PRIVATE[..3].iter().all(|p| !later.contains(p)),
+            "{case}: private feeling"
+        );
     }
 }
 

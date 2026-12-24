@@ -550,6 +550,17 @@ impl Setup {
             attempt: self.presend_attempt,
         }
     }
+
+    /// Whether the reply no longer needs the check once the turn works (`world::context::reply_is_checked`). Then what
+    /// its tools do is never held back.
+    async fn work_ends_hold(&self, services: &Services, turn: &Turn) -> bool {
+        let worked = TurnContext {
+            eligible_social: false,
+            checked: false,
+            ..self.turn_context(turn)
+        };
+        !services.presend.needs_check(&worked).await
+    }
 }
 
 #[derive(Default)]
@@ -741,9 +752,13 @@ impl<'a> Stream<'a> {
 
     /// Keeps the label: the pair stays named on the person's message, and what the attempt's calls did stays done.
     fn discard_held(&mut self) {
+        self.discard_words();
+        self.calls.clear();
+    }
+
+    fn discard_words(&mut self) {
         self.answer = None;
         self.started.clear();
-        self.calls.clear();
         self.said.clear();
     }
 
@@ -1488,8 +1503,9 @@ async fn start(
         .needs_check(&setup.turn_context(turn))
         .await;
     setup.presend_held = needs_check;
-    let held = needs_check.then(kept::Held::new);
-    let held_outputs = needs_check.then(|| HeldOutputs::new(true));
+    let work_ends = needs_check && setup.work_ends_hold(services, turn).await;
+    let held = needs_check.then(|| kept::Held::new(work_ends));
+    let held_outputs = needs_check.then(|| HeldOutputs::new(!work_ends));
     let tools = if setup.final_record || setup.reset_reply || super::transfer_show::review(turn) {
         Tools::new(services.home.clone(), services.tool_limit)
     } else {
@@ -2896,6 +2912,7 @@ impl<'a> Conversing<'a, '_> {
                             }
                             Gate::Open(note) => {
                                 let hold_for_term = self.setup.term_slot_sent.is_some();
+                                let hold_for_work = !call.subagent && self.work_ends_hold();
                                 self.push_answer(answers, &mut length, async move {
                                     let (text, is_error) = host.tool_call(&call).await;
                                     // Hold after rule(end) or rule(correct) commits a scoped term
@@ -2903,6 +2920,7 @@ impl<'a> Conversing<'a, '_> {
                                     // querying the pool inside recheck_world_for_answer.
                                     let hard_hold = call.tool == "forget";
                                     let hold = hard_hold
+                                        || hold_for_work
                                         || (hold_for_term
                                             && changed_scoped_term(
                                                 &call.tool, is_error, &text,
@@ -2939,6 +2957,7 @@ impl<'a> Conversing<'a, '_> {
                         let hosted = host.tools.hosts(&ask.tool);
                         let gate = if ask.search && !self.setup.final_record && !self.setup.reset_reply { Gate::Open(None) } else { self.gate(&ask.tool, &ask.arguments, course) };
                         let (earlier, open) = (self.closed_asks.clone(), self.asks.subscribe());
+                        let hold = !ask.subagent && self.work_ends_hold();
                         match gate {
                             Gate::Open(note) => self.push_answer(answers, &mut length, async move {
                                 for asks in earlier {
@@ -2950,7 +2969,7 @@ impl<'a> Conversing<'a, '_> {
                                     None => host.ask(&ask).await,
                                 };
                                 let (verdict, note) = noted(verdict, note);
-                                Answer::Verdict { hold: false, hard_hold: false, id: ask.id.clone(), call: ask.call.clone(), verdict, note, again: host.can_lapse(&ask).then(|| Box::new(ask)), open }
+                                Answer::Verdict { hold, hard_hold: false, id: ask.id.clone(), call: ask.call.clone(), verdict, note, again: host.can_lapse(&ask).then(|| Box::new(ask)), open }
                             }),
                             Gate::Shut { rule, reason, ends } => {
                                 let verdict = Err(host.refuse(&ask, rule, &reason).await);
@@ -3034,7 +3053,22 @@ impl<'a> Conversing<'a, '_> {
                                 continue_id = Some(frame_id);
                             }
                         }
-                        self.setup.worked |= lines::is_tool_result(&line);
+                        let work_ends = !line_held && self.work_ends_hold();
+                        if work_ends && lines::starts_work(&line) {
+                            self.drop_words().await;
+                        }
+                        if lines::is_tool_result(&line) {
+                            self.setup.worked = true;
+                            // The turn is work now: the engine starts over from what is stored, without private feeling
+                            // and without the words that were dropped.
+                            if work_ends
+                                && course == Course::Running
+                                && matches!(length, Length::Idle | Length::Long)
+                            {
+                                self.handle.hold();
+                                length = Length::Holding;
+                            }
+                        }
                         self.stream.line(&line, &host.tools);
                         if line_held {
                             self.deferred_read_lines.push(line);
@@ -3515,6 +3549,7 @@ impl<'a> Conversing<'a, '_> {
         }
         let tz = (self.setup.kind == Kind::Goal).then(|| self.setup.timezone.clone());
         let world_recheck = self.world_recheck();
+        let hold_for_work = !call.subagent && self.work_ends_hold();
         let (services, turn) = (self.services, self.turn);
         answers.push(Box::pin(async move {
             let Ok(mut before) = load_forget_mark(&services.store, turn).await else {
@@ -3562,7 +3597,7 @@ impl<'a> Conversing<'a, '_> {
                         answer,
                         heard,
                         Ok(Some((digests, after))),
-                        last_stale_world,
+                        last_stale_world.map(|stale| stale || hold_for_work),
                         memory,
                     );
                 }
@@ -3660,6 +3695,30 @@ impl<'a> Conversing<'a, '_> {
         }))
     }
 
+    fn work_ends_hold(&self) -> bool {
+        self.held.as_ref().is_some_and(kept::Held::work_ends)
+    }
+
+    /// Forgets the held words before a tool call, which is stored without them. The findings of background jobs the
+    /// session was given stay in it.
+    async fn drop_words(&mut self) {
+        self.stream.discard_words();
+        self.deferred_read_lines.clear();
+        for (ids, delivered_at) in mem::take(&mut self.held_background) {
+            if let Err(err) = super::background::mark_carried(
+                &self.services.store,
+                &self.turn.agent,
+                self.turn.id,
+                &ids,
+            )
+            .await
+            {
+                crate::store::report(&err);
+            }
+            self.carried_background.push((ids, delivered_at));
+        }
+    }
+
     fn has_held_output(&self) -> bool {
         self.held.as_ref().is_some_and(kept::Held::is_holding)
             || self
@@ -3712,21 +3771,15 @@ impl<'a> Conversing<'a, '_> {
         } else if (self.setup.worked || self.setup.protected_work)
             && !self.services.presend.needs_check(&ctx).await
         {
-            // Work is delivered without the check. A reply written with private feeling is written again without it,
-            // unless that would run a tool a second time.
+            // Work is delivered without the check. A reply written with private feeling is written again without it.
+            // That runs no tool a second time: what the turn did is stored, and only words are held.
             let sent = self.world_recheck();
             let stale = sent.check(self.services, self.turn).await.unwrap_or(true);
             let unfelt = WorldRecheck {
                 feeling: FeelingScope::Unchecked,
                 ..sent
             };
-            let runs_again = self
-                .held
-                .as_ref()
-                .is_some_and(kept::Held::holds_tool_result);
-            if stale
-                || (!runs_again && unfelt.check(self.services, self.turn).await.unwrap_or(true))
-            {
+            if stale || unfelt.check(self.services, self.turn).await.unwrap_or(true) {
                 CheckOutcome::Retry
             } else {
                 CheckOutcome::Pass
@@ -4101,17 +4154,18 @@ impl<'a> Conversing<'a, '_> {
                 .presend
                 .needs_check(&self.setup.turn_context(self.turn))
                 .await;
+        let work_ends = needs_check && self.setup.work_ends_hold(self.services, self.turn).await;
         self.setup.presend_held = needs_check;
         self.stream.hold = needs_check;
         if let Some(outputs) = &self.held_outputs {
-            outputs.set_active(needs_check);
+            outputs.set_active(needs_check && !work_ends);
         }
-        let held = if needs_check {
-            Some(self.held.get_or_insert_with(kept::Held::new).clone())
-        } else {
+        if !needs_check {
             self.held = None;
-            None
-        };
+        } else if self.held.is_none() {
+            self.held = Some(kept::Held::new(work_ends));
+        }
+        let held = self.held.clone();
         (self.handle, self.reports) = launch(
             self.services,
             self.engine,
@@ -4984,7 +5038,11 @@ fn clear_held_state(
     if let Some(held) = held {
         held.discard();
         // Without one the stream sent what it holds, though the turn began as one to check.
-        stream.discard_held();
+        if held.work_ends() {
+            stream.discard_words();
+        } else {
+            stream.discard_held();
+        }
     }
     if let Some(outputs) = held_outputs {
         outputs.discard();
@@ -5112,7 +5170,7 @@ mod tests {
         );
         assert!(stream.started.contains("msg-1"));
 
-        let held = kept::Held::new();
+        let held = kept::Held::new(false);
         clear_held_state(
             Some(&held),
             None,

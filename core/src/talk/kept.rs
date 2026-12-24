@@ -26,6 +26,8 @@ pub(crate) struct KeptReport {
 
 #[derive(Default)]
 struct HeldState {
+    /// A tool call ends the hold: work is stored as it happens, and the words held before it are dropped.
+    work_ends: bool,
     holding: bool,
     events: Vec<Event>,
 }
@@ -37,8 +39,35 @@ struct HeldState {
 pub(crate) struct Held(Arc<Mutex<HeldState>>);
 
 impl Held {
-    pub(crate) fn new() -> Self {
-        Self::default()
+    pub(crate) fn new(work_ends: bool) -> Self {
+        let held = Self::default();
+        held.state().work_ends = work_ends;
+        held
+    }
+
+    pub(crate) fn work_ends(&self) -> bool {
+        self.state().work_ends
+    }
+
+    /// What is held, without its words, when `event` is the tool call that ends the hold. The size a rewrite names
+    /// would no longer fit, so one that is held keeps the hold.
+    fn take_work(&self, event: &Event) -> Option<Vec<Event>> {
+        let mut state = self.state();
+        let works = matches!(event, Event::Line(line) if lines::starts_work(line));
+        if !state.work_ends || !works {
+            return None;
+        }
+        let lines = state
+            .events
+            .iter()
+            .map(|event| match event {
+                Event::Line(line) => Some(Event::Line(lines::without_words(line))),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        state.holding = false;
+        state.events.clear();
+        Some(lines)
     }
 
     fn state(&self) -> MutexGuard<'_, HeldState> {
@@ -53,15 +82,6 @@ impl Held {
         let mut state = self.state();
         state.holding = false;
         state.events.clear();
-    }
-
-    /// Whether a tool's result is among what is held, so that discarding it would run the tool again.
-    pub(crate) fn holds_tool_result(&self) -> bool {
-        self.state().events.iter().any(|event| match event {
-            Event::Line(line) => lines::is_tool_result(line),
-            Event::Rewrite { lines, .. } => lines.iter().any(|line| lines::is_tool_result(line)),
-            _ => false,
-        })
     }
 
     pub(crate) fn assistant_texts(&self, cut: Cut) -> Vec<String> {
@@ -354,11 +374,19 @@ fn relay<T: Send + 'static>(
                 Report::End(end) => (Report::End(failed.take().unwrap_or(end)), false),
                 _ if failed.is_some() => continue,
                 Report::Event(event) => {
-                    let Some((event, is_held)) =
+                    let Some((mut event, mut is_held)) =
                         relay_event(after, &mut sent, held.as_ref(), event)
                     else {
                         continue;
                     };
+                    let mut stored = Vec::new();
+                    if is_held && let Some(work) = held.as_ref().and_then(|h| h.take_work(&event)) {
+                        is_held = false;
+                        stored = work;
+                        event = stored.last().cloned().unwrap_or(event);
+                    } else if !is_held {
+                        stored.push(event.clone());
+                    }
                     // The stream flushed its pending text at the stop, before it knew about calls.
                     let rows = rows.map(|mut rows| {
                         if after == Stop::ToSent {
@@ -370,7 +398,7 @@ fn relay<T: Send + 'static>(
                         Ok(Fit::Applied)
                     } else {
                         tokio::select! {
-                            kept = keep(&store, &session, rows, fresh, &event) => kept,
+                            kept = keep(&store, &session, rows, fresh, &stored) => kept,
                             // Dropping the write cancels it with its connection; drop trailing events so kept lines stay a prefix.
                             () = cut(&mut stopped) => {
                                 eprintln!("lina-core: a line the store held past a stop is not kept");
@@ -441,14 +469,27 @@ async fn keep(
     session: &Conversation,
     rows: Option<Rows>,
     fresh: bool,
-    event: &Event,
+    events: &[Event],
 ) -> Result<Fit, End> {
-    if !matches!(event, Event::Line(_) | Event::Rewrite { .. }) {
+    if !events
+        .iter()
+        .any(|event| matches!(event, Event::Line(_) | Event::Rewrite { .. }))
+    {
         return Ok(Fit::Applied);
     }
     store
         .scoped(&session.agent, async |tx| {
-            apply_event(tx, session, rows, fresh, event).await
+            if events.len() > 1 {
+                // As in `completed`: before the conversation's row, which each stored line locks.
+                tx.execute(crate::events::LOCK, &[]).await?;
+            }
+            for event in events {
+                let fit = apply_event(tx, session, rows, fresh, event).await?;
+                if fit != Fit::Applied {
+                    return Ok(fit);
+                }
+            }
+            Ok(Fit::Applied)
         })
         .await
         .map_err(|error| {
@@ -460,7 +501,7 @@ async fn keep(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     #[test]
     fn held_assistant_texts_keeps_earlier_messages_across_suffix_rewrite() {
@@ -484,7 +525,7 @@ mod tests {
             }
         })
         .to_string();
-        let held = Held::new();
+        let held = Held::new(false);
         let first_event = Event::Line(first.clone());
         let rewrite_event = Event::Rewrite {
             from: 1,
@@ -525,7 +566,7 @@ mod tests {
                 }
             })
             .to_string();
-            let held = Held::new();
+            let held = Held::new(false);
             let event = Event::Line(line);
             assert!(
                 buffer_if_held(Some(&held), &event, event_triggers_hold(&event)),
@@ -533,6 +574,44 @@ mod tests {
             );
             assert!(held.is_holding());
         }
+    }
+
+    #[test]
+    fn a_tool_call_ends_the_hold_and_the_words_before_it_are_dropped() {
+        let said = |id: &str, content: Value| {
+            Event::Line(json!({"type": "message", "id": id, "message": {"role": "assistant", "timestamp": 1, "content": content}}).to_string())
+        };
+        let held = Held::new(true);
+        let words = json!([{"type": "thinking", "thinking": "Hurt."}, {"type": "text", "text": "You fool."}]);
+        let call = json!({"type": "toolCall", "id": "c1", "name": "todo_open", "arguments": {}});
+        let (first, second) = (
+            said("a1", words),
+            said(
+                "a2",
+                json!([{"type": "text", "text": "One moment."}, call.clone()]),
+            ),
+        );
+        for event in [&first, &second] {
+            assert!(buffer_if_held(
+                Some(&held),
+                event,
+                event_triggers_hold(event)
+            ));
+        }
+        assert!(held.take_work(&first).is_none(), "words alone stay held");
+        let stored: Vec<Value> = held
+            .take_work(&second)
+            .unwrap()
+            .iter()
+            .map(|event| match event {
+                Event::Line(line) => {
+                    serde_json::from_str::<Value>(line).unwrap()["message"]["content"].clone()
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(stored, [json!([]), json!([call])]);
+        assert!(!held.is_holding());
     }
 
     #[test]
@@ -550,7 +629,7 @@ mod tests {
             }
         })
         .to_string();
-        let held = Held::new();
+        let held = Held::new(false);
         let mut sent = HashMap::new();
         let (_, is_held) = relay_event(
             Stop::ToSent,

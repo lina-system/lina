@@ -167,6 +167,9 @@ struct Work {
 }
 
 const ROUTINE: &str = "routine";
+/// Words before a tool call. With World on they are lost when they would have had to wait for a check, which lina#1955
+/// allows: what the turn did, found and answered is compared, these are not.
+const ASIDE: &str = "One moment.";
 const QUOTES: &str = "Harbor Print asks 420 and Mill Print asks 465 for the same run.";
 
 fn call(tool: &str, arguments: Value) -> Value {
@@ -200,7 +203,7 @@ fn works() -> Vec<Work> {
             kind: None,
             native: None,
             steps: vec![
-                json!({"do": "say", "text": "One moment."}),
+                json!({"do": "say", "text": ASIDE}),
                 call("todo_open", json!({"what": "Buy ink", "own": true})),
             ],
             reply: "The ink is on your list.",
@@ -729,6 +732,9 @@ async fn outcome(own: &Client, run: &Run, protected: bool) -> Outcome {
     for (part, sql) in ROWS {
         for row in own.query(sql, &[&agent]).await.unwrap() {
             let value: Value = row.get(0);
+            if value["content"] == ASIDE {
+                continue;
+            }
             if part == Part::Effects {
                 for (part, keys) in [
                     (Part::Deadlines, &DEADLINE_KEYS[..]),
