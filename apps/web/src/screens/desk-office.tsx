@@ -1,3 +1,4 @@
+import type { ECharts } from "echarts";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { fetchContent, PreviewStatus, readFailure, type Content, type PreviewState } from "./desk-media";
 
@@ -11,6 +12,10 @@ function keepSafeLinks(root: ParentNode) {
   }
 }
 
+// The slide library closes every chart on the page whenever it draws any deck, so a chart on the page ignores that
+// call until its own deck closes.
+const keepChart = (chart: ECharts) => { if (chart.getDom().isConnected) chart.dispose = () => {}; };
+
 const RENDER: Readonly<Record<Office, (bytes: ArrayBuffer, holder: HTMLElement) => Promise<(() => void) | void>>> = {
   async document(bytes, holder) {
     const { renderAsync } = await import("docx-preview");
@@ -23,10 +28,17 @@ const RENDER: Readonly<Record<Office, (bytes: ArrayBuffer, holder: HTMLElement) 
   csv: (bytes, holder) => renderSheets(bytes, holder, true),
   sheet: (bytes, holder) => renderSheets(bytes, holder, false),
   async slides(bytes, holder) {
-    const { init } = await import("pptx-preview"), width = holder.clientWidth;
+    const [{ init }, { getInstanceByDom, registerPostInit }] = await Promise.all([import("pptx-preview"), import("echarts")]);
+    registerPostInit(keepChart);
+    const width = holder.clientWidth;
     const slides = init(holder, { width, height: Math.round((width * 9) / 16), mode: "list" });
     await slides.preview(bytes);
-    return () => slides.destroy();
+    return () => {
+      for (const node of holder.querySelectorAll<HTMLElement>(".chart-node")) {
+        const chart = getInstanceByDom(node);
+        if (chart) { Reflect.deleteProperty(chart, "dispose"); chart.dispose(); }
+      }
+    };
   },
 };
 

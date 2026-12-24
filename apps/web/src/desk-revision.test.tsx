@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { getInstanceByDom } from "echarts";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Store } from "../../client/src/data/store";
 import type { DeskTree } from "../../client/src/api/client";
@@ -310,4 +312,29 @@ test("a retry of the history keeps its line and the focus while an unlisted comm
   await waitFor(() => expect(diff).toHaveBeenCalled());
   await file.findByRole("button", { name: /^v3/ });
   expect(document.activeElement).toBe(retry);
+});
+
+test("the charts of an opened slide deck stay while the current version is drawn beside it, and close with their deck", async () => {
+  const deck = { repo: "studio", path: "notes/mix/deck.pptx" }, source = new SyntheticSource({ deskVersions: true });
+  Object.assign(source, { deskVersions: new SyntheticVersions({ "studio/notes/mix/deck.pptx": ["old", "new"] }, () => 1_766_000_000) });
+  const [, first] = await commits(source, deck), bytes = readFileSync(import.meta.dirname + "/fixtures/chart-deck.pptx");
+  const body = { ok: true, kind: "bytes", size: bytes.length, blob: new Blob([new Uint8Array(bytes)]) } as const;
+  let current = () => {};
+  vi.spyOn(source, "deskFile").mockImplementation((_repo, _path, commit) => commit ? Promise.resolve(body) : new Promise((done) => { current = () => done(body); }));
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(480);
+  try {
+    const file = within(await (await openApp(href({ name: "file", ...deck, commit: first }), { source, wide: true })).findByTestId("screen-file"));
+    const drawn = () => [...document.querySelectorAll(".desk-slides")].map((one) => one.querySelector(".chart-node path[fill='rgb(170,51,34)']") !== null);
+    await waitFor(() => expect(drawn()).toEqual([true]));
+    fireEvent.click(await file.findByRole("button", button("현재 버전과 비교")));
+    const pair = await file.findByTestId("version-pair");
+    await waitFor(() => expect(drawn()).toEqual([true]));
+    const beside = pair.querySelector<HTMLElement>(".chart-node")!;
+    await act(async () => current());
+    await waitFor(() => expect(drawn()[1]).toBe(true));
+    expect(drawn()).toEqual([true, true]);
+    fireEvent.click(file.getByRole("button", button("비교 닫기")));
+    await waitFor(() => expect(drawn()).toEqual([true]));
+    expect(getInstanceByDom(beside)).toBeUndefined();
+  } finally { width.mockRestore(); }
 });
