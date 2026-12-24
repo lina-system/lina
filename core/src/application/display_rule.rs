@@ -188,8 +188,12 @@ pub async fn read(
         Some(now) if now.digest == asked.digest => {}
         _ => return Ok(Reading::Refused("the persona or a rule changed".to_owned())),
     }
-    store
+    let stored = store
         .scoped(agent, async |tx| {
+            // This holds the switch until the reading is stored.
+            if friendships::active_since(tx).await?.is_none() {
+                return Ok(false);
+            }
             bonds::set_reading(
                 tx,
                 &asked.digest,
@@ -198,8 +202,13 @@ pub async fn read(
                 read.minds_unanswered_first,
                 read.moods_start_stronger,
             )
-            .await
+            .await?;
+            Ok(true)
         })
         .await?;
-    Ok(Reading::Stored)
+    Ok(if stored {
+        Reading::Stored
+    } else {
+        Reading::Refused("World was turned off".to_owned())
+    })
 }
