@@ -1,6 +1,7 @@
 //! Isolated git directory for commands on a tool-writable checkout so checkout config, hooks,
 //! grafts, and replace refs are never read or run.
 
+use std::cell::OnceCell;
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Write as _};
@@ -292,30 +293,57 @@ fn resolve(git: &Dir, name: &str) -> Option<String> {
     None
 }
 
-/// Checks `git ls-files` in a seal so `core.fsmonitor` in the checkout never runs.
-pub fn tracks(node: &Path, work: &Path, path: &Path) -> io::Result<bool> {
-    let from = checkout_git(work)?;
-    let seal = Seal::init(node, from.as_ref())?;
-    if let Some(from) = from {
-        let to = Dir::open(seal.dir(), ".git")?;
-        copy_index(&from, &to, "index")?;
-        copy_shared_indexes(&from, &to)?;
+/// Answers which paths a checkout's commit or its index holds. All questions share one seal, made at the first.
+pub struct Held<'a> {
+    node: &'a Path,
+    work: &'a Path,
+    seal: OnceCell<Option<Seal>>,
+}
+
+impl<'a> Held<'a> {
+    pub fn new(node: &'a Path, work: &'a Path) -> Self {
+        Self {
+            node,
+            work,
+            seal: OnceCell::new(),
+        }
     }
-    let work_abs = fs::canonicalize(work).unwrap_or_else(|_| work.to_path_buf());
-    let out = seal
-        .git()
-        .arg("--work-tree")
-        .arg(work_abs)
-        .args(["ls-files", "-z", "--"])
-        .arg(path)
-        .output()?;
-    if !out.status.success() {
-        return Err(io::Error::other(format!(
-            "git ls-files failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
+
+    /// Whether the commit or the index holds `path`. A worker can take any path off its index, so the index alone cannot
+    /// say that a folder is not the repository's. What cannot be read counts as held, so no caller removes the folder or
+    /// writes in its place. Git runs in a seal, so nothing the checkout's config names is started.
+    pub fn holds(&self, path: &Path) -> io::Result<bool> {
+        let seal = match self.seal.get() {
+            Some(seal) => seal,
+            None => {
+                let seal = self.take()?;
+                self.seal.get_or_init(|| seal)
+            }
+        };
+        let Some(seal) = seal else {
+            return Ok(true);
+        };
+        for list in [
+            &["ls-tree", "-z", "--full-tree", "HEAD"][..],
+            &["ls-files", "-z", "--"],
+        ] {
+            let out = seal.git().args(list).arg(path).output()?;
+            if !out.status.success() || !out.stdout.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
-    Ok(!out.stdout.is_empty())
+
+    fn take(&self) -> io::Result<Option<Seal>> {
+        let Some(from) = checkout_git(self.work)? else {
+            return Ok(None);
+        };
+        if from.regular("index")?.is_none() {
+            return Ok(None);
+        }
+        Seal::of_git(self.node, Some(&from)).map(Some)
+    }
 }
 
 /// `name` may come from the worker's HEAD and lead anywhere.
@@ -389,7 +417,7 @@ fn copy_worktree_state(from: &Dir, to: &Dir) -> io::Result<()> {
 
 /// The copy keeps the time of the index file it was read from. Git reads a file again when its time is not before the
 /// index's, and may compare whole seconds only. In a copy with a new time, a change of equal size within the second in
-/// which git recorded the file is missed, and unsaved work counts as clean.
+/// which git recorded the file is missed by a command that compares files through the copy, such as a merge.
 fn copy_index(from: &Dir, to: &Dir, name: impl AsRef<OsStr>) -> io::Result<()> {
     let name = name.as_ref();
     let Some(index) = from.regular(name)? else {
