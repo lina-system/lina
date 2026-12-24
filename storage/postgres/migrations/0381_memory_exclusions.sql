@@ -67,12 +67,13 @@ $$;
 
 -- A pattern for the places a text writes "value", never inside a longer word or number. A number is also found with other
 -- separators, 1207 as 12-07, but not across the ", " of a list. A date or time counts as it stands or as one end of a span
--- of its kind, 10:30 in 10:30-11:30. In a value without a digit a capital letter counts as written: "US" is not "us". Both
+-- of its kind, 10:30 in 10:30-11:30. In a value without a digit, unless it is an address or a joined name such as dana_reed,
+-- a capital letter counts as written: "US" is not "us". Both
 -- apostrophes are one sign, and so are the hyphens and the spaces. In JSON a line break before it is written as "\n".
 -- as_written in core/src/memory/exclusion.rs is the same pattern.
 CREATE FUNCTION memory.value_pattern(value text) RETURNS text
     LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT CASE WHEN value ~ '[0-9]' THEN '(?i)' ELSE '' END
+    SELECT CASE WHEN value ~ '[0-9]|[A-Za-z][_.@/]+[A-Za-z]' THEN '(?i)' ELSE '' END
         || '(?:(?<![0-9A-Za-z' || CASE WHEN value ~ '^[가-힣]' THEN '가-힣' ELSE '' END || '])'
         || CASE WHEN is_when THEN '(?<![0-9][./:])(?:(?<![0-9][~–-])' || coalesce('|(?<=(?:^|[^0-9A-Za-z./:~–-])(?:(?:' || kinds
             || ')[~–-])+)', '') || ')' ELSE '' END || '|(?<=\\[nrt]))(?:' || string_agg(CASE
@@ -149,25 +150,45 @@ $$;
 -- A pattern for "word" of the scope in a folded text, or without "word" for a whole word that names the scope. Korean writes
 -- compounds closed as well as open, 방번호 and 방 번호. A Korean scope of several words or of three syllables counts at the
 -- start of a word whatever follows it, and a word of three syllables also inside one, 비밀번호 in 와이파이비밀번호. A shorter
--- scope is also the start of other words, 나이 of 나이키, so only the endings listed may follow it. In a Latin word a hyphen, an apostrophe and an "s" at the end make no difference.
+-- scope is also the start of other words, 나이 of 나이키, so only the endings listed may follow it. In a Latin word a hyphen, an
+-- apostrophe and an "s" at the end make no difference. A scope of three syllables or six letters is also found with a space
+-- inside, 전화 번호 for 전화번호 and "pass code" for "passcode". A single syllable cut off by that space must start or end a
+-- word: 치료 사진 is no 치료사.
 CREATE FUNCTION memory.scope_pattern(scope text, word text DEFAULT NULL) RETURNS text
     LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT CASE WHEN word ~ '[가-힣]{3}' THEN '' ELSE '(?<![0-9a-z가-힣])' END || '(?:우리|저희|내|제|새|현|옛)?(?:' || words || ')*' || coalesce(own, '(?:' || words || ')') || '(?:' || words || ')*'
+    SELECT '(?:' || CASE WHEN word ~ '[가-힣]{3}' THEN '' ELSE '(?<![0-9a-z가-힣])' END || own_start || '(?:' || words || ')*' || coalesce(own, '(?:' || words || ')') || '(?:' || words || ')*'
         || CASE WHEN word ~ '[가-힣]$' AND (several OR char_length(regexp_replace(scope, '[^가-힣]', '', 'g')) > 2) THEN ''
             WHEN word ~ '[가-힣]$' THEN endings || '(?![가-힣])'
             -- A code may follow at once: pin4471, 비밀번호는qz4471.
             WHEN word IS NOT NULL THEN '(?:[''‘’]s|e?s[''‘’]?)?(?:[가-힣]+|(?![0-9a-z])|(?=[a-z_-]{0,4}[0-9]))'
             ELSE '(?:[''‘’]s|e?s[''‘’]?)?' || endings || '(?![0-9a-z가-힣])' END
+        || coalesce((
+            SELECT string_agg('|' || CASE WHEN word IS NULL OR w ~ '\s' THEN '(?<![0-9a-z가-힣])' ELSE '' END
+                || '(?:(?<![0-9a-z가-힣])' || own_start || letters[1] || space || '|' || CASE WHEN w ~ '\s' THEN own_start ELSE '' END || letters[1] || ')'
+                || array_to_string(letters[2:cardinality(letters) - 1], '(?:' || space || ')?')
+                || '(?:' || letters[cardinality(letters)] || '|' || space || letters[cardinality(letters)] || '(?=' || cut_endings || '(?![가-힣])))'
+                || CASE WHEN word IS NULL THEN endings || '(?![0-9a-z가-힣])' ELSE '' END, '')
+            FROM (SELECT o AS w FROM regexp_split_to_table(memory.fold(scope), '\s+') AS o
+                      WHERE (word IS NULL OR o = memory.fold(word)) AND o ~ '[가-힣]{3}'
+                  UNION SELECT memory.fold(scope) WHERE several AND scope ~ '[가-힣]') AS a,
+                LATERAL (SELECT regexp_split_to_array(regexp_replace(w, '[^0-9a-z가-힣]', '', 'g'), '') AS letters) AS l
+            WHERE is_long), '') || ')'
     FROM (SELECT string_agg(p, '|' ORDER BY char_length(p) DESC) AS words, max(p) FILTER (WHERE w = memory.fold(word)) AS own,
-              count(*) > 1 AS several,
+              count(*) > 1 AS several, is_long, space, '(?:우리|저희|내|제|새|현|옛)?' AS own_start,
               '(?:님|들|분|날)?(?:(?:이|인|였|라|에|께|로|으로|입니|한테|까지|부터|처럼|보다|마다|밖에|조차|마저)[가-힣]*'
-              || '|(?:은|는|가|을|를|의|도|만|요|엔|론|와|과|랑|하고|나|든|뿐|대로|야|고|며|다|지|죠|네|란|니까|니깐|지만|거든|잖아|구나|래|셔|세요|십니다|예요|일까|임)(?:은|는|도|만|의|이|가|요)?)?' AS endings
-          FROM regexp_split_to_table(memory.fold(scope), '\s+') AS w,
+              || '|(?:은|는|가|을|를|의|도|만|요|엔|론|와|과|랑|하고|나|든|뿐|대로|야|고|며|다|지|죠|네|란|니까|니깐|지만|거든|잖아|구나|래|셔|세요|십니다|예요|일까|임)(?:은|는|도|만|의|이|가|요)?)?' AS endings,
+              '(?:님|들|분)?(?:(?:은|는|이|가|을|를|의|도|만|에|에게|께|께서|한테|로|으로|와|과|랑|이랑|하고)(?:는|도|만)?|(?:였|입니)[가-힣]*'
+              || '|야|이야|예요|이에요|이예요|고|이고|며|이며|지만|이지만|인데|지|이지|죠|이죠|네|이네|다|이다|란|이란)?' AS cut_endings
+          FROM (SELECT '[\s\u00a0\u2007\u202f]+' AS space,
+                    2 * char_length(regexp_replace(scope, '[^가-힣]', '', 'g')) + char_length(regexp_replace(memory.fold(scope), '[^a-z]', '', 'g')) >= 6 AS is_long) AS c,
+              regexp_split_to_table(memory.fold(scope), '\s+') AS w,
               LATERAL (SELECT string_agg(CASE WHEN c ~ '[\u2010\u2011-]' THEN '[\s\u00a0\u2010\u2011-]?' WHEN c ~ '[''‘’]' THEN '[''‘’]?'
                       WHEN c ~ '[!-/:-@[-`{-~]' THEN '\' || c ELSE c END
-                      || CASE WHEN c ~ '[a-z]' AND substr(bare, n::integer + 1, 1) ~ '[a-z]' THEN '[\u2010\u2011-]?' ELSE '' END, '' ORDER BY n) AS p
+                      || CASE WHEN c !~ '[a-z]' OR substr(bare, n::integer + 1, 1) !~ '[a-z]' THEN ''
+                          WHEN is_long THEN '(?:[\u2010\u2011-]|' || space || ')?' ELSE '[\u2010\u2011-]?' END, '' ORDER BY n) AS p
                   -- "drivers", "driver's" and "driver" are one word; "bus" and "address" are no plural.
-                  FROM (SELECT regexp_replace(w, '[''‘’]s?$|(?<=[a-z]{3}[^s''‘’])s$', '') AS bare) AS b, regexp_split_to_table(bare, '') WITH ORDINALITY AS t(c, n)) AS q) AS s;
+                  FROM (SELECT regexp_replace(w, '[''‘’]s?$|(?<=[a-z]{3}[^s''‘’])s$', '') AS bare) AS b, regexp_split_to_table(bare, '') WITH ORDINALITY AS t(c, n)) AS q
+          GROUP BY is_long, space) AS s;
 $$;
 
 -- Whether a sentence only asks for the detail: a question whose other words are all in one list of question and function
@@ -316,8 +337,9 @@ BEGIN
         before := '';
         rest := statement;
     ELSE
-        SELECT min(at), max(at) INTO named_from, named_to
-        FROM unnest(named) AS p, regexp_instr(memory.fold(statement), p) AS at;
+        -- Of a scope written with a space inside, the last part leads to the value.
+        SELECT min(at), max(till - char_length(substring(substr(folded, at, till - at) FROM '\S*$'))) INTO named_from, named_to
+        FROM memory.fold(statement) AS folded, unnest(named) AS p, regexp_instr(folded, p) AS at, regexp_instr(folded, p, 1, 1, 1) AS till;
         before := left(statement, named_from - 1);
         rest := substr(statement, named_to);
     END IF;
