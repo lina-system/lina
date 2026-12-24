@@ -31,7 +31,10 @@ fn reading(settings: &Value) -> BTreeMap<String, String> {
         .map(|(name, _)| {
             let reader = &settings["channel_readers"][name];
             let from = json!([reader["item"], reader["field"], reader["account"]]).to_string();
-            (name.clone(), format!("{:x}", Sha256::digest(from)))
+            (
+                name.clone(),
+                base16ct::lower::encode_string(&Sha256::digest(from)),
+            )
         })
         .collect()
 }
