@@ -13,6 +13,8 @@ pub mod reclaim;
 #[path = "../../services/node/src/slot.rs"]
 pub mod slot;
 use lina_mock_magpie as magpie;
+#[path = "support/releases.rs"]
+mod releases;
 mod runner;
 #[allow(dead_code)]
 mod server;

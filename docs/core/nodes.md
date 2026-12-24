@@ -25,7 +25,7 @@ The planning agent sets the task's `needs`. Each skill can supply `needs` in its
 
 For `memory` (RAM) and `gpu_memory` (one GPU), the core takes the highest minimum in MiB across all sources. It combines all named `permissions`, requires each of `steady` and `fast_link` requested by any source, and rejects conflicting `os` or `gpu_vendor` (`nvidia`, `amd`, or `apple`) values. A batch GPU tool always requires `steady`. Use `steady` for work that takes hours and `fast_link` for large transfers. These are hard requirements. A short task without them can start on an unsteady machine with a slow link without waiting for a better one.
 
-If no joined node offers both the proven tool and a matching allocation, the run stays queued. The [item read](../../contracts/openapi/goals.yaml) sets `no_node` and the goal shows `no machine can take this run`. Recheck on each change. Once a node qualifies, the message clears even if its matching slot is busy.
+If no joined node that takes new work offers both the proven tool and a matching allocation, the run stays queued. The [item read](../../contracts/openapi/goals.yaml) sets `no_node` and the goal shows `no machine can take this run`. Recheck on each change. Once a node qualifies, the message clears even if its matching slot is busy.
 
 ### Join proposal and fixed limits
 
@@ -195,6 +195,29 @@ in the same verdict is a separate failure of the check the core reruns on its ow
 
 A node polls when it starts, again as soon as a proof changes the tools it offers, and otherwise every third of the lease while idle. With work on a live node the interval is capped at one second.
 
+### Versions a core works with
+
+A node sends its version as `build` when it joins and on every regular poll. One rule (`core/src/platform/nodes/window.rs`) decides for joining, polling and handing out work, Forge checks included ([the upgrade promise](../development/versioning.md#the-upgrade-promise)). It counts releases by the notes in `docs/releases` that the core was built with.
+
+| Release of the node | Joins and polls | New runs and Forge checks |
+| --- | --- | --- |
+| The core's own | Yes | Yes |
+| The one before the core's | Yes | None until the node is upgraded |
+| Older, or ahead of the core | Refused with `426 node_version` | None |
+
+A node of the previous release finishes the runs and the check it has, and the core accepts its reports. It takes over no silent run. The owner's tool probe and sign-in still work on it.
+
+A started run resumes only on a node of the version it started on, not necessarily the same node. So a run that waits for a usage limit can still continue on a node of the previous release, but no longer once every node of that version is upgraded. The run then stays queued, without a reason shown, until a node of its version returns or a person stops it. A node two or more releases behind can no longer resume such a run either.
+
+A new run that only such nodes fit shows `no_node`. A run with an approved write waits for the one node the approval names, so it starts after that node's upgrade.
+
+A refused node that is two or more releases behind is told to upgrade the node, a node ahead of the core to upgrade the core.
+
+- **At the node.** `lina-node join` ends with the reason, and its code stays unused for a retry within its ten minutes. `lina-node run` prints the reason and asks again every five seconds, so it works again once the core is upgraded. Releases up to `0.1.0-alpha.2` print only `the core answered 426 Upgrade Required`. They join without sending a version, so their first poll decides.
+- **At the core.** The node's row in `GET /nodes` carries the reason as `refused`, and the core logs it once each time it changes. A node of the previous release has a reason there too, although its polls are answered as usual, so `lina-node` prints nothing about it.
+- **After a core restart.** The core knows a node's version again from its first poll. Until then it gives the node no Forge check.
+- **Runs it holds.** A node that falls out of the window while it works keeps its claims until those runs end. It gets no new work and no new Forge check, and the refusal follows on its first poll without a claim.
+
 ### Early polls
 
 That schedule is the fallback. The node also polls when a run finishes and keeps polling while it receives work and has room.
@@ -343,7 +366,7 @@ Every worker run routes outbound HTTP and HTTPS traffic through a per-run gate o
   - On Linux whole-device runs, the worker runs under Landlock ABI v4+ TCP connect rules allowing only `<gate_port>` combined with a seccomp filter blocking non-TCP IPv4/IPv6 sockets (UDP, raw), packet sockets, and `io_uring_setup`.
   - If the host lacks the required OS confinement (`/usr/bin/sandbox-exec` on macOS or Landlock ABI v4+ on Linux), whole-device runs fail closed instead of falling back to proxy environment variables alone. Ephemeral CA files live under `runs/<run>/outbound-ca.pem` and are reclaimed with the run's temporary folder.
 - **Reads vs sends.** Body-free `GET`, `HEAD`, and `OPTIONS` requests pass as reads without writing an audit line unless they target an unlisted host and carry potential outbound data in their URL or headers (a query string, a non-standard header such as `Authorization`/`Cookie`/`X-*`, a redactable secret pattern, or oversized target/header metadata), in which case they are gated as unlisted sends with the metadata byte count reported as `size`. Requests with a body or any other method are sends. The core, model gateway and configured file store accept listed sends. External destinations must resolve exclusively to public IP addresses.
-- **Kit writes.** The node advertises `x-lina-write-policy: 1` when accepting a run. Only a node that supports operation checks receives the queued kit's hosts. A host must match exactly over HTTPS on port 443 and belong to one bundled kit. The image kit permits ordinary `POST /upload`. `POST /mail`, `POST /messages` and `POST /orders` require a [single-use approval](permissions.md#outward-acts-of-a-run). These three operations take a fixed-length JSON object up to 32 KiB. The node binds the destination, draft and digest of the outgoing request to the card. Only `go` releases the request. Retry the same request under the same claim after approval. An unknown operation stays blocked even if a destination check allows the host.
+- **Kit writes.** The node advertises `x-lina-write-policy: 2` when accepting a run. Only a node that supports operation checks receives the queued kit's hosts. Releases up to `0.1.0-alpha.2` advertise `1`: they check the writes of bundled kits but not those a private kit declares, so a private kit's run gets no hosts there. A host must match exactly over HTTPS on port 443 and belong to one bundled kit. The image kit permits ordinary `POST /upload`. `POST /mail`, `POST /messages` and `POST /orders` require a [single-use approval](permissions.md#outward-acts-of-a-run). These three operations take a fixed-length JSON object up to 32 KiB. The node binds the destination, draft and digest of the outgoing request to the card. Only `go` releases the request. Retry the same request under the same claim after approval. An unknown operation stays blocked even if a destination check allows the host.
 - **Code.** The node pushes the selected commit through the existing branch check. The forge creates and merges pull requests under its existing checks. These three code kit operations require no delivery card and give the worker no general HTTP write access.
 - **Unlisted destinations.** A send to any other host stops before connecting and asks the core via `POST /api/lina/node/runs/{run}/sends` with the destination origin and body size (`null` when chunked and unknown before transfer). The gate waits for the answer and treats any timeout, error, or missing answer as `refuse`. The core validates the node token and live claim and routes the request to `permissions::send::decide`, recording a `refused` decision row in `permissions.decisions`.
 - **Audit log.** The gate appends one JSON line per send to `<node_root>/outbound.jsonl` with `run`, `host`, `size`, `outcome` (`listed`, `allowed`, or `refused`) and a refusal reason. An unsupported write opens a question for the person. Answering it cannot grant a send. Preview forwarding stays on its own dedicated loopback path and does not use the outbound send gate.

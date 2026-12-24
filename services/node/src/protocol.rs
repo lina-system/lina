@@ -261,6 +261,9 @@ pub enum CallError {
     Unreachable(#[from] reqwest::Error),
     #[error("the core answered {0}")]
     Status(StatusCode),
+    /// 426: the core does not work with this node's version, and says which side to upgrade.
+    #[error("the core refused this node: {0}")]
+    Refused(String),
     #[error("the core's address is not a URL: {0}")]
     Address(#[from] url::ParseError),
     #[error("the core does not take the end report under this claim now")]
@@ -280,7 +283,7 @@ impl CallError {
         match self {
             Self::Unreachable(_) | Self::Storage(_) => true,
             Self::Status(status) => status.is_server_error(),
-            Self::Address(_) | Self::StaleEnd => false,
+            Self::Refused(_) | Self::Address(_) | Self::StaleEnd => false,
         }
     }
 
@@ -343,14 +346,32 @@ async fn check_status(req: RequestBuilder, allow_4xx: bool) -> Result<Response, 
     let s = resp.status();
     if s.is_success() || (allow_4xx && s.is_client_error()) {
         Ok(resp)
+    } else if s == StatusCode::UPGRADE_REQUIRED {
+        let body: Value = resp.json().await?;
+        Err(body["error"]["message"]
+            .as_str()
+            .map_or(CallError::Status(s), |reason| {
+                CallError::Refused(reason.to_owned())
+            }))
     } else {
         Err(CallError::Status(s))
     }
 }
 
+/// The version this node reports to the core. A test build of the node can stand in for another release.
+pub fn build() -> String {
+    #[cfg(feature = "test-tools")]
+    if let Ok(build) = std::env::var("LINA_NODE_BUILD") {
+        return build;
+    }
+    lina_core::VERSION.to_owned()
+}
+
 pub async fn join(core: &str, code: &str) -> Result<Joined, CallError> {
     let url = format!("{}/join", base_url(core));
-    let req = client()?.post(url).json(&json!({"code": code}));
+    let req = client()?
+        .post(url)
+        .json(&json!({"code": code, "build": build()}));
     Ok(check_status(req, false).await?.json().await?)
 }
 
@@ -483,7 +504,7 @@ impl Core {
     ) -> Result<Answer, CallError> {
         let (free_gpus, live) = capacity;
         let mut body = json!({
-            "build": lina_core::VERSION, "facts": facts, "room": room, "free_gpus": free_gpus,
+            "build": build(), "facts": facts, "room": room, "free_gpus": free_gpus,
             "accepts_wait": room > 0,
             "tools": tools, "failing": failing, "claims": claims, "exited": exited,
             "accepts_sign_in": true, "accepts_device_sign_in":true,
@@ -526,7 +547,7 @@ impl Core {
         let url = Url::parse(&format!("{}/poll", self.base))?;
         let req = self
             .req(Method::POST, url)
-            .header("x-lina-write-policy", "1")
+            .header("x-lina-write-policy", "2")
             .timeout(POLL_TIMEOUT)
             .json(&body);
         Ok(check_status(req, false).await?.json::<Answer>().await?.run)
