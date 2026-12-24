@@ -167,6 +167,16 @@ macro_rules! item_select {
                             'last_observed_at', t.needs #> '{delivery_check,last_observed_at}',
                             'attempted_at', t.needs #> '{delivery_check,attempted_at}',
                             'reason', t.needs #> '{delivery_check,reason}') END,
+                    'forge_issue', (SELECT json_build_object('repo', f.repo, 'number', f.number,
+                            'state', CASE t.state WHEN 'planned' THEN 'open' ELSE 'closed' END,
+                            'external_ref', f.external_ref, 'milestone', f.milestone, 'labels', f.labels,
+                            'relationships', coalesce((SELECT json_agg(json_build_object(
+                                        'kind', CASE WHEN o.n::text = t.needs->>'replaces' THEN 'replaces' ELSE 'after' END,
+                                        'task', o.task_id, 'repo', other.repo, 'number', other.number) ORDER BY o.n)
+                                FROM goals.tasks o JOIN goals.forge_issues other USING (task_id)
+                                WHERE o.goal_id = t.goal_id
+                                    AND (o.n = ANY(t.after) OR o.n::text = t.needs->>'replaces')), '[]'))
+                        FROM goals.forge_issues f WHERE f.task_id = t.task_id),
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'mid_state', MID_STATE, 'cause', r.cause, 'line', RUN_LINE,
                                 'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name, 'started_runtime', r.started_runtime,
@@ -241,6 +251,10 @@ macro_rules! item_select {
                                   ELSE '{}'::jsonb END
                           || CASE WHEN w.approval IS NOT NULL THEN jsonb_build_object('approval', w.approval)
                                   ELSE '{}'::jsonb END
+                          || jsonb_strip_nulls(jsonb_build_object('once_key', w.import_key,
+                                 'external_ref', w.external_ref, 'external_state', w.external_state,
+                                 'external_revision', w.external_revision, 'milestone', w.milestone,
+                                 'labels', nullif(w.labels, '{}')))
                           || coalesce((SELECT jsonb_build_object('evidence',
                                            jsonb_build_object('kind', e.kind, 'line', e.line))
                                        FROM goals.todo_evidence_shown(w.todo_id) e), '{}'::jsonb))::json

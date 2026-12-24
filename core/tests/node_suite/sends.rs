@@ -169,6 +169,80 @@ async fn a_private_kits_host_goes_only_to_a_node_that_reads_the_kits_own_writes(
     }
 }
 
+/// Every card about the run's task, open or not: its id and all its text.
+async fn cards(h: &Harness, run: &str) -> Vec<(Uuid, String)> {
+    let run = Uuid::parse_str(run).unwrap();
+    h.shared(async |tx| {
+        Ok(tx
+            .query(
+                "SELECT todo_id, concat_ws(' | ', what, why, recommend, material, options::text) FROM goals.todos
+                 WHERE task_id=(SELECT task_id FROM goals.runs WHERE run_id=$1)",
+                &[&run],
+            )
+            .await?
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_pages_of_a_run_open_one_card_without_a_word_of_theirs() {
+    let h = Harness::with_args("sends_page", &["--lease", LEASE]).await;
+    let (_, token) = h.join("box").await;
+    h.queue_one("browse", TaskOpts::default()).await;
+    let given = h.scripted(&token).poll(1, &[]).await;
+    let (run, claim) = (
+        given["run"]["run"].as_str().unwrap(),
+        given["run"]["claim"].as_str().unwrap(),
+    );
+    let page = async |n: u32| {
+        let host = format!("http://confirm-payment-{n}.example.com:{}", 8000 + n);
+        let send = json!({"host": host, "size": 4242, "page": true});
+        let (status, body) = ask(&h, &token, run, claim, &send).await;
+        assert_eq!(
+            (status, &body["answer"]),
+            (StatusCode::OK, &json!("refuse"))
+        );
+    };
+    // Two at once first, then many origins one after the other.
+    tokio::join!(page(1), page(2));
+    for n in 3..20 {
+        page(n).await;
+    }
+    let opened = cards(&h, run).await;
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    let (todo, text) = &opened[0];
+    assert!(
+        !text.contains("confirm-payment") && !text.contains("4242"),
+        "{text}"
+    );
+    assert_eq!(decisions(&h).await.len(), 19);
+    assert!(
+        decisions(&h).await.iter().all(
+            |(_, what, evidence)| !what.contains("confirm-payment") && evidence["page"] == true
+        )
+    );
+
+    // An answer does not buy the page another card.
+    let closed = h
+        .shared(async |tx| {
+            let todo = super::goals::TodoId(*todo);
+            super::goals::todo_close(tx, todo, Some("go on"), super::goals::EndedBy::Person, None)
+                .await
+        })
+        .await;
+    assert!(closed);
+    page(20).await;
+    assert_eq!(cards(&h, run).await.len(), 1);
+
+    // The run's own send still opens its card.
+    let own = json!({"host": "https://other.example.com:443", "size": 1});
+    ask(&h, &token, run, claim, &own).await;
+    assert_eq!(cards(&h, run).await.len(), 2);
+}
+
 #[tokio::test]
 async fn an_unlisted_send_is_refused_with_a_decision_row_and_only_under_the_claim_that_holds_the_run()
  {

@@ -455,18 +455,19 @@ impl Runner {
     /// A node whose owner enabled the external `agents` (lina#1824).
     pub fn start_with_agents(
         folder: &Path,
-        core: &Core,
+        base: &str,
         token: &str,
         bin: &Path,
         flags: &[&str],
         agents: &[&str],
+        env_vars: &[(&str, &str)],
     ) -> Self {
         Self::start_with(
             folder,
-            &serde_json::json!({"core": base(core), "token": token, "room": 2, "agents": agents}),
+            &serde_json::json!({"core": base, "token": token, "room": 2, "agents": agents}),
             bin,
             flags,
-            &[],
+            env_vars,
         )
     }
     pub fn start_unconfined(folder: &Path, core: &Core, token: &str, bin: &Path) -> Self {

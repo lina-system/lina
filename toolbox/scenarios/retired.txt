@@ -1,0 +1,1 @@
+# IDs of official scenarios that were removed, one to a line. An ID stays here for good and is never used again.
