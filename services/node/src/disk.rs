@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use lina_core::large_files::Sha256;
+use rustix::io::Errno;
 use uuid::Uuid;
 
 use crate::folder::{Dir, LOG};
@@ -73,12 +74,13 @@ fn entries(folder: &Path) -> io::Result<Vec<PathBuf>> {
     read.map(|e| e.map(|e| e.path())).collect()
 }
 
-/// Whether the node cannot look into a folder for a reason a run can make: it took the rights away, or nested folders
-/// deeper than a path can be long. That must not stop the node. Any other error is the machine's.
+/// Whether the node cannot look into a folder for a reason a run can make: it took the rights away, nested folders
+/// deeper than a path can be long, or put a file or a link to itself in a folder's place. That must not stop the node.
+/// Any other error is the machine's.
 fn shut(error: &io::Error) -> bool {
     matches!(
-        error.kind(),
-        io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidFilename
+        Errno::from_io_error(error),
+        Some(Errno::ACCESS | Errno::PERM | Errno::NAMETOOLONG | Errno::NOTDIR | Errno::LOOP)
     )
 }
 
@@ -520,6 +522,19 @@ mod tests {
             assert!(matches!(swept, Ok(true)), "one task fails the sweep, live: {live}: {swept:?}");
             assert!(nested.exists() && !idle.exists(), "live: {live}");
             drop(run);
+        }
+    }
+
+    #[test]
+    fn what_a_live_run_puts_in_place_of_its_work_folder_does_not_fail_the_sweep() {
+        for left in ["a file", "a link to itself"] {
+            let temp = TempDir::new("work-replaced");
+            let (root, idle) = (temp.path(), task(temp.path(), "idle", 9));
+            let live = Folder::open(root, Uuid::nil()).unwrap();
+            if left == "a file" { write(&live.work, ""); } else { symlink("work", &live.work).unwrap(); }
+            let swept = sweep(root, 50, 0, true);
+            assert!(matches!(swept, Ok(true)), "one task fails the sweep with {left} at work: {swept:?}");
+            assert!(live.root.exists() && !idle.exists(), "{left}");
         }
     }
 
