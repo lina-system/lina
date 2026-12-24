@@ -29,7 +29,7 @@ N is the last alpha released (`alpha.0` before the first), `<next>` the next rel
 
 - The milestones of a version are declared, all of them and in order, in
   [`.github/release-milestones.json`](../../.github/release-milestones.json). They are topics numbered from 01 and
-  titled `NN. <Topic> (<version>)`, such as `08. LINA | Live World and standalone acceptance (0.1.0)`, or for a small
+  titled `NN. <Topic> (<version>)`, such as `10. LINA | Live World and standalone acceptance (0.1.0)`, or for a small
   release one milestone titled exactly with its version (`0.1.1`). Adding, renaming or dropping one on GitHub changes
   the declaration in the same step, through a pull request: the release fails while the two differ. A milestone whose
   title does not end in a version (`Native apps | Shared client, desktop and mobile (later)`, `Upkeep (rolling)`) is
@@ -39,7 +39,7 @@ N is the last alpha released (`alpha.0` before the first), `<next>` the next rel
   takes a number and the version replaces `(later)`; when only some of its issues do, they move into one of that
   version's milestones. A topic milestone left empty is closed, not deleted.
 - The alpha's milestones were first named by stage (`M3.5 ...`, `M4 ...`), then merged into one milestone `0.1.0`,
-  whose epics the first two alphas shipped. Topics 01 to 08 replaced it. It stays closed as their record.
+  whose epics the first two alphas shipped. Topics numbered from 01 replaced it. It stays closed as their record.
 - M0 and M1 shipped as `0.0.1-alpha.1`, followed by the fix `0.0.1-alpha.1.1`. Those two tags stay as the record of
   the first alpha; every new version sorts above them.
 
