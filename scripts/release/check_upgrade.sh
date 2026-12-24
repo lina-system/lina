@@ -120,6 +120,11 @@ engine_marks() {
     (cd "$root/engine/state" && find . -name check-upgrade | sort)
 }
 
+# age <folder of a backup>: as if the backup had been taken 31 days ago
+age() {
+    touch -d '31 days ago' "$1/names" "$1"
+}
+
 # rooms <text>: how many stored messages of a chat room say it
 rooms() {
     local messages=channels.messages
@@ -309,7 +314,8 @@ if install_from "$candidate" >"$tmp/failed-again.out" 2>&1; then
 fi
 old "after a killed run and a failed backup"
 systemctl --user stop lina-server
-rm -r "$root/repos"
+# The server may have been stopped before it made new ones.
+rm -rf "$root/repos"
 mv "$tmp/repos" "$root/repos"
 systemctl --user start lina-server
 # A killed run again, and then the documented command, which first asks GitHub, with no network.
@@ -491,7 +497,7 @@ again "$tmp/migrate-again.out" "a second failing run"
 
 # The backup of the last release that worked is 31 days old.
 worked=$(dirname "$(printed Backup "$tmp/migrate.out")")
-touch -d '31 days ago' "$worked"
+age "$worked"
 if install_from "$tmp/later" >"$tmp/later.out" 2>&1; then
     fail "the later release's upgrade went on after a failed migration"
 fi
@@ -511,7 +517,7 @@ mv "$worked" "$tmp/worked"
 bash "$newer" >"$tmp/restore.out" 2>&1 || fail "going back to the release that never finished failed without the older backup"
 [[ ! -e $root/backups/.unfinished ]] || fail "going back names a backup that is gone as the way back"
 mv "$tmp/worked" "$worked"
-touch -d '31 days ago' "$worked"
+age "$worked"
 bash "$newer" >"$tmp/restore.out" 2>&1 || fail "the restore command of the release that never finished failed: '$newer'"
 if install_from "$tmp/later" >"$tmp/later-restored.out" 2>&1; then
     fail "the run after that restore went on after a failed migration"
@@ -537,7 +543,7 @@ if PATH=$tmp/unstarted:$PATH install_from "$candidate" >"$tmp/stopped.out" 2>&1;
     fail "the run on the stopped server was not killed"
 fi
 [[ ! -e $root/backups/.was-running ]] || fail "a killed run would start a server that its owner had stopped"
-touch -d '31 days ago' "$(dirname "$(printed Backup "$tmp/killed.out")")"
+age "$(dirname "$(printed Backup "$tmp/killed.out")")"
 install_from "$candidate" >"$tmp/last.out" 2>&1 || fail "a run on the upgraded server failed"
 [[ -z $(printed Backup "$tmp/last.out") ]] || fail "a run after the upgrade finished still prints its way back"
 [[ -s $backup/db.dump && $(find "$root/backups" -name db.dump | wc -l) == 8 ]] || fail "the backups left are not those of the last 30 days"
@@ -546,26 +552,31 @@ expect "runs after a failed migration print its backup and restore command until
 # --- what was forgotten after an upgrade ------------------------------------------------------------------------
 
 old_restore=$(printed "Restore it" "$tmp/once-more.out")
-remove_device
-refused "$old_restore" "cannot repeat that" "after a device was removed"
-[[ $(devices) == 0 ]] || fail "a refused restore brought the device back"
-db "UPDATE permissions.pairings SET removed_at = NULL, token_sha256 = sha256('check') WHERE name = 'check-upgrade'" >/dev/null
-db "INSERT INTO memory.forgotten (kind, target_key, agent_id, person_ref, order_message_id) SELECT 'msg', uid, 'lina', 'person:owner', message_id FROM talk.messages ORDER BY message_id LIMIT 1" >/dev/null
-[[ $(db "SELECT count(*) FROM memory.forgotten") == 1 ]] || fail "no message is recorded as forgotten"
-refused "$old_restore" "cannot repeat that" "after a message was forgotten"
-db "DELETE FROM memory.forgotten" >/dev/null
-owner_core keep channels leave-out talk t-check r-one >/dev/null
-[[ $(rooms heron) == 0 ]] || fail "the room is still there after it was left out"
-refused "$old_restore" "cannot repeat that" "after a room was left out"
-[[ $(rooms heron) == 0 ]] || fail "a refused restore brought the room back"
-# The previous release would read a room it does not know, so its store must not open without the choice either.
-db "UPDATE channels.rooms SET left_out = false WHERE key = 'r-one'" >/dev/null
-sed -n 1p "$tmp/rooms.jsonl" | sed 's/r-one/r-new/' >"$tmp/new-room.jsonl"
-owner_core keep channels "$tmp/new-room.jsonl" >/dev/null
-owner_core keep channels leave-out talk t-check r-new >/dev/null
-refused "$old_restore" "cannot repeat that" "after a room it never had was left out"
-owner_core keep channels leave-out talk t-check r-one >/dev/null
-expect "a way back to $old_version, which cannot repeat what was withdrawn since, is refused"
+# A previous release that keeps the list goes back without what was withdrawn, as the next part shows for the candidate.
+if [[ $("$(dirname "${old_restore#bash }")/release/lina-core" 2>&1 || true) != *"lina-core storage reapply "* ]]; then
+    remove_device
+    refused "$old_restore" "cannot repeat that" "after a device was removed"
+    [[ $(devices) == 0 ]] || fail "a refused restore brought the device back"
+    db "UPDATE permissions.pairings SET removed_at = NULL, token_sha256 = sha256('check') WHERE name = 'check-upgrade'" >/dev/null
+    db "INSERT INTO memory.forgotten (kind, target_key, agent_id, person_ref, order_message_id) SELECT 'msg', uid, 'lina', 'person:owner', message_id FROM talk.messages ORDER BY message_id LIMIT 1" >/dev/null
+    [[ $(db "SELECT count(*) FROM memory.forgotten") == 1 ]] || fail "no message is recorded as forgotten"
+    refused "$old_restore" "cannot repeat that" "after a message was forgotten"
+    db "DELETE FROM memory.forgotten" >/dev/null
+    owner_core keep channels leave-out talk t-check r-one >/dev/null
+    [[ $(rooms heron) == 0 ]] || fail "the room is still there after it was left out"
+    refused "$old_restore" "cannot repeat that" "after a room was left out"
+    [[ $(rooms heron) == 0 ]] || fail "a refused restore brought the room back"
+    # The previous release would read a room it does not know, so its store must not open without the choice either.
+    db "UPDATE channels.rooms SET left_out = false WHERE key = 'r-one'" >/dev/null
+    sed -n 1p "$tmp/rooms.jsonl" | sed 's/r-one/r-new/' >"$tmp/new-room.jsonl"
+    owner_core keep channels "$tmp/new-room.jsonl" >/dev/null
+    owner_core keep channels leave-out talk t-check r-new >/dev/null
+    refused "$old_restore" "cannot repeat that" "after a room it never had was left out"
+    owner_core keep channels leave-out talk t-check r-one >/dev/null
+    expect "a way back to $old_version, which cannot repeat what was withdrawn since, is refused"
+else
+    owner_core keep channels leave-out talk t-check r-one >/dev/null
+fi
 
 install_from "$tmp/later" >"$tmp/list.out" 2>&1 || fail "the upgrade from a release that keeps the list failed"
 list_restore=$(printed "Restore it" "$tmp/list.out")

@@ -213,13 +213,20 @@ name_backup() {
     restore=$folder/restore.sh
 }
 
+# The backups of upgrades more than 30 days ago. A way back writes into their folders, so the age is that of the names file,
+# which only the backup wrote. One that was cut short before it has the folder's.
+old_backups() {
+    find "$root/backups" -mindepth 1 -maxdepth 2 -mtime +30 \( -path "$root/backups/*-from-*/names" -o \
+        -path "$root/backups/*-from-*" ! -path "$root/backups/*-from-*/*" \) | sed 's#/names$##' | sort -u
+}
+
 way_back() {
     echo "Backup:        $(echo "$worked"/????-??-??)"
     echo "Restore it:    bash $worked/restore.sh"
     if [[ $folder != "$worked" ]]; then
         echo "That is the last release whose set-up finished. The one after it, with what was written since: bash $restore"
     fi
-    if [[ -n $(find "$root/backups" -mindepth 1 -maxdepth 1 -name '*-from-*' -mtime +30) ]]; then
+    if [[ -n $(old_backups) ]]; then
         echo "Backups of upgrades more than 30 days ago are removed as soon as this upgrade has finished."
     fi
 }
@@ -337,22 +344,18 @@ lists() {
 can_apply() {
     lists "$1" && [[ -n $(sql "$2" "SELECT to_regclass('public.installation')") ]]
 }
-# The chat rooms of a store, those it reads or those left out.
-rooms() {
+# What was forgotten, and the chat rooms left out. An older store reads a room it does not know, so one left out since counts also when that store never had it.
+forgotten() {
     local rooms=channels.rooms accounts=channels.accounts
     if [[ -z $(sql "$1" "SELECT to_regclass('$rooms')") ]]; then
         rooms=memory.channel_rooms accounts=memory.channel_accounts
     fi
-    echo "SELECT 'room', own.channel, own.key, r.key FROM $rooms AS r JOIN $accounts AS own USING (account_id) WHERE $2"
+    sql "$1" "SELECT 'room', own.channel, own.key, r.key FROM $rooms AS r JOIN $accounts AS own USING (account_id) WHERE r.left_out
+        UNION ALL SELECT kind, target_key, forgotten_at::text, '' FROM memory.forgotten" | LC_ALL=C sort
 }
-# An older store reads a room it does not know, so one left out since counts also when that store never had it.
-forgotten() {
-    sql "$1" "$(rooms "$1" r.left_out) UNION ALL SELECT kind, target_key, forgotten_at::text, '' FROM memory.forgotten" | LC_ALL=C sort
-}
-# The access a store gives and the chat rooms it reads. A used approval gives none.
+# The access a store gives. A used approval gives none.
 in_force() {
-    sql "$1" "$(rooms "$1" 'NOT r.left_out')
-        UNION ALL SELECT 'device', pairing_id::text, encode(token_sha256, 'hex'), '' FROM permissions.pairings
+    sql "$1" "SELECT 'device', pairing_id::text, encode(token_sha256, 'hex'), '' FROM permissions.pairings
             WHERE removed_at IS NULL AND token_sha256 IS NOT NULL
         UNION ALL SELECT 'node', node_id::text, encode(token_sha256, 'hex'), '' FROM public.nodes
             WHERE removed_at IS NULL AND token_sha256 IS NOT NULL
@@ -364,13 +367,13 @@ in_force() {
         UNION ALL SELECT 'write', todo_id::text, granted_at::text, '' FROM permissions.write_grants
             WHERE granted_at IS NOT NULL AND run_id IS NULL" | LC_ALL=C sort
 }
-# Whether the store put back holds nothing that the store set aside has withdrawn.
-nothing_withdrawn() {
+# What the store set aside has withdrawn and the store put back has not. Fails when one of them cannot be read.
+withdrawn() {
     local was_forgotten now_forgotten was_in_force now_in_force
     was_forgotten=$(forgotten lina) && now_forgotten=$(forgotten lina_aside) || return 1
     was_in_force=$(in_force lina) && now_in_force=$(in_force lina_aside) || return 1
-    [[ -z $(LC_ALL=C comm -13 <(echo "$was_forgotten") <(echo "$now_forgotten")) &&
-        -z $(LC_ALL=C comm -23 <(echo "$was_in_force") <(echo "$now_in_force")) ]]
+    LC_ALL=C comm -13 <(echo "$was_forgotten") <(echo "$now_forgotten")
+    LC_ALL=C comm -23 <(echo "$was_in_force") <(echo "$now_in_force")
 }
 # Brings the list beside a backup up to the store in place. Before its migrations that store fits the older release only.
 bring_up_to_date() {
@@ -417,10 +420,14 @@ refuse() {
 
 databases=$(sql postgres "SELECT datname FROM pg_database") ||
     { echo "restore: the store does not answer, so this run changed nothing. Run it again once it does. After a run that was cut short, lina-server is stopped until then" >&2; exit 1; }
-docker exec -i "$container" pg_restore --list <"$backup/db.dump" >/dev/null
 load_env
 begun='' other='' before=''
 [[ ! -e $unfinished ]] || read -r begun other _ <"$unfinished"
+stopped() {
+    echo "restore: did not finish, and lina-server is stopped until it has. Run it again: bash $folder/restore.sh" >&2
+}
+[[ $begun != restore || $other != "$folder" ]] || trap stopped EXIT
+docker exec -i "$container" pg_restore --list <"$backup/db.dump" >/dev/null
 if [[ $begun != restore ]]; then
     [[ -z $begun ]] || before=$(<"$unfinished")
     if [[ -e $folder/.incomplete ]]; then
@@ -428,6 +435,7 @@ if [[ $begun != restore ]]; then
         exit 1
     fi
     was=$(systemctl --user is-active lina-server || true)
+    [[ -n $was ]] || { echo "restore: there is no systemd user session here: nothing was changed. Log in on the machine itself or over ssh, and run it again" >&2; exit 1; }
     note begun
     echo "restore $folder $folder" >"$unfinished.new"
     mv "$unfinished.new" "$unfinished"
@@ -437,7 +445,7 @@ elif [[ $other != "$folder" ]]; then
 else
     read -r phase was before <"$folder/.going-back"
 fi
-trap 'echo "restore: did not finish, and lina-server is stopped until it has. Run it again: bash $folder/restore.sh" >&2' EXIT
+trap stopped EXIT
 systemctl --user stop lina-server
 # Without its unit nothing starts the server on a store that is not ready, not even a restart of the machine.
 [[ ! -e $unit ]] || mv "$unit" "$folder/unit"
@@ -465,13 +473,18 @@ if [[ $phase != ready ]]; then
     if ! docker exec -i "$container" pg_restore -U lina --create --dbname postgres <"$backup/db.dump"; then
         why="the store of the backup could not be put back"
     elif can_apply "$folder/release/lina-core" lina; then
-        "$folder/release/lina-core" storage reapply "$folder" ||
-            why="lina-server $installed could not apply the list of what was forgotten since the backup"
+        if ! "$folder/release/lina-core" storage reapply "$folder"; then
+            # A release whose set-up never finished can have a store of before its migrations, which it cannot apply the list to.
+            [[ $folder != "$worked" ]] ||
+                why="lina-server $installed could not apply the list of what was forgotten since the backup"
+            phase=compare
+        fi
     else
         phase=compare
     fi
-    if [[ -z $why && $phase == compare ]] && ! nothing_withdrawn; then
-        why="something was forgotten, left out, revoked or used up since the backup, or the store in place never had it, and lina-server $installed cannot repeat that"
+    if [[ -z $why && $phase == compare ]]; then
+        since=$(withdrawn) || why="the store of the backup and the store in place could not be compared"
+        [[ -z $since ]] || why="something was forgotten, left out, revoked or used up since the backup, or the store in place never had it, and lina-server $installed cannot repeat that"
     fi
     if [[ -z $why ]] && ! owed_by_brain; then
         why="what the Brain still has to remove could not be kept"
@@ -875,7 +888,7 @@ step_answer() {
 step_old_backups() {
     local old
     [[ -d $root/backups ]] || return 0
-    old=$(find "$root/backups" -mindepth 1 -maxdepth 1 -name '*-from-*' ! -path "$folder" ! -path "$worked" -mtime +30)
+    old=$(old_backups | grep -vxF -e "$folder" -e "$worked" || true)
     [[ -n $old ]] || return 0
     xargs -d '\n' rm -rf <<<"$old"
     acted "old backups" "removed those of upgrades more than 30 days ago"
