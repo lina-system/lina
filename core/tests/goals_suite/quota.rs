@@ -200,6 +200,7 @@ async fn the_core_samples_every_window_and_keeps_fourteen_days() {
             {"name": "5 hours", "used": 12, "resetsAt": "2027-01-01T05:00:00Z"},
             {"name": "7 days", "remaining": 60},
             {"name": "30 days", "used": 0, "notReadSince": "2026-01-01T05:00:00Z"},
+            {"name": "Odd", "used": 0, "notReadSince": "soon"},
             {"name": "Told", "used": 0, "text": true},
             {"name": "Free", "used": 0, "unlimited": true},
         ]},
@@ -247,9 +248,15 @@ async fn the_core_samples_every_window_and_keeps_fourteen_days() {
     );
     // The read shows the window without a sample too, and marks its 0 percent as no reading.
     let view = quota(&core).await;
-    let windows = &view["quota"][1]["accounts"][0]["windows"];
+    let windows = view["quota"][1]["accounts"][0]["windows"]
+        .as_array()
+        .unwrap();
+    let marks: Vec<(&Value, &Value)> = windows
+        .iter()
+        .map(|w| (&w["key"], &w["notReadSince"]))
+        .collect();
     assert_eq!(
-        [0, 1].map(|w| (&windows[w]["key"], &windows[w]["notReadSince"])),
+        marks,
         [
             (&json!("weekly"), &Value::Null),
             (&json!("monthly"), &json!(1_767_243_600.0))

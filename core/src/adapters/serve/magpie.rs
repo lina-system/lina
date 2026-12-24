@@ -417,6 +417,11 @@ fn account(card: &Value) -> Account {
         else {
             continue;
         };
+        let not_read_since = unix_time(&w["notReadSince"]);
+        // Its percent is no reading, and without a time nothing would say so.
+        if not_read_since.is_none() && !w["notReadSince"].is_null() {
+            continue;
+        }
         let field = match name.trim().to_lowercase().as_str() {
             FIVE_HOURS => Some("fiveHour"),
             "7 days" => Some("weekly"),
@@ -435,7 +440,7 @@ fn account(card: &Value) -> Account {
             key,
             percent,
             reset: unix_time(&w["resetsAt"]),
-            not_read_since: unix_time(&w["notReadSince"]),
+            not_read_since,
         });
     }
     windows.sort_by_key(|w| match w.key.as_str() {
