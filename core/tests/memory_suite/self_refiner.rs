@@ -28,6 +28,7 @@ use crate::support::Database;
 use crate::{db_init, open_conv, owner, store, tmp_dir};
 
 const ENDED: &str = "lina-core: the self refiner ended: ";
+const BATCH_ENDED: &str = "lina-core: the nightly batch ended: ";
 const EXTRACT: &str = "You read one agent's own episodes";
 const CHECK: &str = "You check findings drawn from one agent's own episodes";
 const PERSONA: &str = "You read one agent's persona";
@@ -270,7 +271,7 @@ impl Life {
         (uids.pop().unwrap(), reply)
     }
 
-    /// Runs the nightly wake once and waits until the self refiner says it ended.
+    /// Runs the nightly wake once and waits until the self refiner and the other refiners say they ended.
     async fn night(&self) {
         let before = self.core.stderr().len();
         batch!(
@@ -278,6 +279,7 @@ impl Life {
             "UPDATE public.routines SET state = 'on', next_due = now() WHERE job = 'nightly'"
         );
         self.core.logged_after(before, ENDED).await;
+        self.core.logged_after(before, BATCH_ENDED).await;
         batch!(
             self.owner,
             "UPDATE public.routines SET state = 'off' WHERE job = 'nightly'"
@@ -930,11 +932,7 @@ async fn a_finished_goal_and_a_world_event_are_episodes_and_world_ones_stay_mark
     let sorted = "I sorted the index myself this morning";
     life.turn("alpha", "2026-12-09T20:00:00Z", sorted, "Good.")
         .await;
-    let before = life.core.stderr().len();
     life.night().await;
-    life.core
-        .logged_after(before, "lina-core: the nightly batch ended: ")
-        .await;
     let detail = life.taste("alpha", "kites").await.unwrap();
     eq!(
         (detail.record.status, detail.record.origin_kind),
@@ -1406,6 +1404,54 @@ async fn world_turned_off_while_an_event_is_read_sends_nothing_more_of_it() {
 }
 
 #[tokio::test]
+async fn a_stop_that_names_nothing_holds_for_a_world_liking_the_agent_just_named() {
+    let kites = "The kites over the pier made my day";
+    let that = "Enough about that";
+    let life = Life::start(
+        "self_refiner_off_stop",
+        &["alpha"],
+        vec![
+            likes(kites, "topic", "kites", "own"),
+            about(that, "kites", "stop"),
+        ],
+    )
+    .await;
+    life.switch("alpha", "on");
+    life.world(true, "2026-11-30T00:00:00Z").await;
+    let owner = OwnerStore::connect(life.db.owner_dsn().parse().unwrap(), 1)
+        .await
+        .unwrap();
+    let mut client = owner.client().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    world_day(&tx, "2026-12-01", &format!("{kites}.")).await;
+    tx.commit().await.unwrap();
+    life.night().await;
+    let before = life.taste("alpha", "kites").await.unwrap();
+    eq!(before.record.origin_kind, OriginKind::World);
+    ok!(!before.record.topic_stopped);
+
+    life.world(false, "2026-12-02T00:00:00Z").await;
+    for (hour, said, reply) in [
+        ("20", "Well?", "The kites were lovely."),
+        ("21", that, "Fine."),
+    ] {
+        let at = format!("2026-12-02T{hour}:00:00Z");
+        life.turn("alpha", &at, said, reply).await;
+    }
+    life.night().await;
+    let read = life.asked(EXTRACT);
+    ok!(!input(read.last().unwrap())["known"]
+        .to_string()
+        .contains("kites"));
+    ok!(life
+        .taste("alpha", "kites")
+        .await
+        .unwrap()
+        .record
+        .topic_stopped);
+}
+
+#[tokio::test]
 async fn world_turned_off_between_the_two_calls_keeps_a_world_label_out_of_the_second() {
     let kites = "The kites over the pier made my day";
     let that = "Enough about that";
@@ -1584,6 +1630,40 @@ async fn a_stop_outlives_the_message_of_the_liking_it_stopped() {
     // With the stop forgotten too, nothing that stands names the topic any more.
     life.forget("alpha", &[&stopped]).await;
     ok!(life.taste("alpha", "kites").await.is_none());
+}
+
+#[tokio::test]
+async fn a_stop_holds_when_its_liking_is_forgotten_while_the_model_reads_it() {
+    let kites = "I do love kites";
+    let stop = "Not another word about kites";
+    let rules = vec![
+        likes(kites, "topic", "kites", "own"),
+        about(stop, "kites", "stop"),
+    ];
+    let liked = std::sync::OnceLock::new();
+    let life = while_reading(
+        "self_refiner_stop_midway",
+        stop,
+        rules,
+        async |life| {
+            let (_, uid) = life
+                .turn("alpha", "2026-12-01T20:00:00Z", "Well?", kites)
+                .await;
+            liked.set(uid).unwrap();
+            life.night().await;
+            ok!(life.taste("alpha", "kites").await.is_some());
+            life.turn("alpha", "2026-12-02T20:00:00Z", stop, "Fine.")
+                .await;
+        },
+        async |life| {
+            life.forget("alpha", &[liked.get().unwrap()]).await;
+            ok!(life.taste("alpha", "kites").await.is_none());
+        },
+    )
+    .await;
+    let kept = life.taste("alpha", "kites").await.unwrap();
+    ok!(kept.record.topic_stopped);
+    ok!(kept.evidence.iter().all(|e| !e.eligible));
 }
 
 #[tokio::test]

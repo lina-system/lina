@@ -2104,12 +2104,6 @@ async fn a_world_visit_has_the_company_its_event_names_and_is_as_old_as_its_root
 
     let mut client = owner_store.client().await.unwrap();
     let tx = client.transaction().await.unwrap();
-    tx.execute(
-        "SELECT world.set_enabled(true, '2026-11-30T00:00:00Z')",
-        &[],
-    )
-    .await
-    .unwrap();
     let alone = world_visit(&tx, "2026-12-01", &["alpha"], Vec::new()).await;
     let both = world_visit(&tx, "2026-12-01", &["alpha", "beta"], Vec::new()).await;
     let theirs = world_visit(&tx, "2026-12-01", &["beta", "gamma"], Vec::new()).await;

@@ -375,11 +375,11 @@ impl Batch {
         row.origin_kind == OriginKind::World || self.world_label(&row.label)
     }
 
-    /// Whether a finding names a record from the agent's World that its own message does not name.
+    /// Whether a finding names a record from the agent's World that no message of the reading names. The check is sent
+    /// all of them.
     fn brings_in_world(&self, finding: &Finding) -> bool {
         let label = finding.what.label();
-        let text = squeezed(self.read.said()[finding.line].text).to_lowercase();
-        self.world_label(label) && !text.contains(&label.to_lowercase())
+        self.world_label(label) && !self.read.said().iter().any(|s| holds(s.text, label))
     }
 
     fn messages(&self) -> Vec<Value> {
@@ -625,6 +625,13 @@ fn states(said: &[Said<'_>], quote: &str) -> bool {
         && !before
             .iter()
             .any(|s| s.own && plain(s.text).contains(quote.trim_end_matches(ends)))
+}
+
+/// Whether `text` holds `label` word for word.
+fn holds(text: &str, label: &str) -> bool {
+    squeezed(text)
+        .to_lowercase()
+        .contains(&label.to_lowercase())
 }
 
 fn same(label: &str, other: &str) -> bool {
@@ -887,8 +894,11 @@ async fn record(
                     .map(|t| t.id)
                     .collect();
                 // A stop with nothing on record yet is kept on a record of its own, where a later liking finds it. The
-                // person's words are no evidence for a taste.
-                if subjects.is_empty() && taste.is_none() && *act == Act::Stop {
+                // person's words are no evidence for a taste. A record that went meanwhile, with its forgotten message,
+                // is made again only from words that this message holds itself.
+                let nameable =
+                    taste.is_none() || holds(batch.read.said()[finding.line].text, label);
+                if subjects.is_empty() && nameable && *act == Act::Stop {
                     let row = evidence(batch, &finding, &verdict, at);
                     subjects.push(tastes::record_evidence(tx, &row).await?.taste_id);
                 }
