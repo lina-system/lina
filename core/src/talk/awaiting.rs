@@ -36,10 +36,12 @@ pub(crate) async fn cancel(
     agent: &AgentId,
     message: Option<&str>,
 ) -> Result<(), StoreError> {
+    // With both `reset_passed` and `reset_turn` the reset's own wake never started, and the message was handed back.
     let cancelled = tx.execute(
         "UPDATE talk.messages SET native = native || jsonb_build_object('carried', turn_id, 'reset_stopped', true)
          WHERE agent_id = $1 AND ($2::text IS NULL OR uid = $2)
-           AND native ?| array['await_reset','reset_passed'] AND NOT native ? 'carried' AND NOT native ? 'reset_turn'",
+           AND native ?| array['await_reset','reset_passed'] AND NOT native ? 'carried'
+           AND (native ? 'reset_passed' OR NOT native ? 'reset_turn')",
         &[&agent.as_str(), &message],
     )
     .await?;
