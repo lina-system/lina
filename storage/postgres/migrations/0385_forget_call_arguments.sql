@@ -232,6 +232,12 @@ CREATE FUNCTION talk.emptied_result(tool text, content text, gone text[]) RETURN
         WHERE tool = 'rule' AND coalesce('rule:' || (r.doc ->> 'id') <> ALL (gone), true)
             AND f.key IN ('id', 'version', 'status', 'scope', 'goal', 'corrected', 'about', 'style_id', 'term_id', 'explained')
         HAVING count(*) > 0
+    ), (
+        -- The one refusal of remember that never quotes anything (NO_MESSAGE in core/src/adapters/tools/remember.rs).
+        -- Without it the agent would not learn that nothing was written.
+        SELECT jsonb_build_object('error', r.doc -> 'error', 'words', 'This item was forgotten.')::text
+        FROM (SELECT talk.call_result(content) AS doc) AS r
+        WHERE tool = 'remember' AND r.doc ->> 'error' = 'This turn holds no message of the person''s to keep a line from.'
     ), 'This item was forgotten.');
 $$;
 REVOKE ALL ON FUNCTION talk.emptied_result(text, text, text[]) FROM PUBLIC;
