@@ -650,7 +650,7 @@ async fn a_silence_after_the_agents_own_first_message_counts_once_and_only_for_o
         };
 
         let first = t0 + TimeDelta::hours(1);
-        let mark = || json!({"spoke_first": {}});
+        let mark = || json!({"awaiting": {}, "chance": {"slot": "synthetic"}});
         unprompted(
             &owner,
             conversation,
@@ -774,7 +774,7 @@ async fn a_first_message_after_a_long_absence_adds_no_second_count_to_the_silenc
         }
 
         let first = absent + TimeDelta::days(1);
-        let mark = json!({"spoke_first": {}});
+        let mark = json!({"awaiting": {}, "chance": {"slot": "synthetic"}});
         let text = "The shelf is up.";
         unprompted(&owner, conversation, "first", text, mark, first).await;
         for later in [0, 3, 4] {
@@ -810,7 +810,7 @@ async fn an_answered_first_message_and_a_report_after_work_are_no_unanswered_fir
             .unwrap()
     };
     let first = t0 + TimeDelta::hours(1);
-    let mark = json!({"spoke_first": {}});
+    let mark = json!({"awaiting": {}, "chance": {"slot": "synthetic"}});
     unprompted(
         &owner,
         conversation,

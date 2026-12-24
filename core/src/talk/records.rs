@@ -337,7 +337,7 @@ pub(crate) async fn last_message_before(
 }
 
 /// When the agent first wrote of its own accord after the person's message `last_from_person`, outside work. The turn
-/// says so itself, by the `spoke_first` mark on its opening message; a report or a routine carries none.
+/// says so itself, by the `chance` mark on its opening message; a report or a routine carries none.
 pub(crate) async fn first_message_after(
     tx: &Transaction<'_>,
     last_from_person: i64,
@@ -355,7 +355,7 @@ pub(crate) async fn first_message_after(
                AND EXISTS (
                    SELECT FROM talk.messages AS o
                    WHERE o.turn_id = m.turn_id AND o.role = 'user' AND o.speaker = 'gateway'
-                     AND o.native ? 'spoke_first')
+                     AND o.native ? 'chance')
              ORDER BY m.message_id LIMIT 1",
             &[&last_from_person],
         )

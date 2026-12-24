@@ -210,7 +210,9 @@ BEGIN
                     v_down_count := 0;
                     v_down_days := '{}'::date[];
                 END IF;
-            ELSIF v_ev.direction = 'down' THEN
+            -- Silence never counts toward the lowest step, where an agent stops writing first.
+            ELSIF v_ev.direction = 'down'
+                  AND NOT (v_affection = 'guarded' AND v_ev.kind IN ('long_absence', 'first_message_unanswered')) THEN
                 v_down_count := v_down_count + 1;
                 IF NOT (v_ev.observed_on = ANY(v_down_days)) THEN
                     v_down_days := array_append(v_down_days, v_ev.observed_on);
