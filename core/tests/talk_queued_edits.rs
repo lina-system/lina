@@ -1416,6 +1416,86 @@ async fn holding_goal_edit_while_a_wake_is_queued_settles_both() {
     assert_eq!(held.status(), 200, "{}", held.text().await.unwrap());
 }
 
+/// The edit locks the message and then waits for the events lock. The wake holds that lock and would tell the message.
+#[tokio::test]
+async fn holding_an_app_message_while_a_wake_tells_it_settles_both_and_the_next_wake_tells_it() {
+    let (db, store, _magpie, core) = setup("talk_queued_hold_told").await;
+    let alpha = AgentId::new("alpha");
+    let app = seed_app_conversation(&store, "alpha").await;
+    let session = Uuid::new_v4();
+    let goal = store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, 'alpha', 'goal', 'sys')",
+                &[&session],
+            )
+            .await?;
+            lina_core::goals::goal_open(tx, &alpha, session, "Vendors", "Find five", None, None)
+                .await
+        })
+        .await
+        .unwrap();
+    let words = "Skip the vendor in Busan";
+    let (_, _, edited) = seed_turn_message(
+        &store,
+        "alpha",
+        app,
+        "queued",
+        "user",
+        &format!("[LINA app 2026-12-21 11:00 UTC]\n\n{words}"),
+        json!({"ref": {"kind": "goal", "id": goal.0}, "input": {"client": "web", "parts": [{"type": "text", "text": words}]}}),
+    )
+    .await;
+    let connect = async || {
+        let (client, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        client
+    };
+    let (owner, row) = (connect().await, connect().await);
+    // Stops the wake at the goal's conversation, where it has the events lock and has yet to reach the message.
+    row.batch_execute(&format!(
+        "BEGIN; SELECT FROM talk.conversations WHERE conversation_id = '{session}' FOR KEY SHARE"
+    ))
+    .await
+    .unwrap();
+    let pid: i32 = row
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let wake = || {
+        store.scoped(&alpha, async |tx| {
+            lina_core::goals::test_admit_wake(tx, &alpha, session).await
+        })
+    };
+    let holding = async {
+        blocked(&owner, &format!("{pid} = ANY(pg_blocking_pids(a.pid))")).await;
+        post_edit(&core, "alpha", &edited, "hold", json!({"edit_id": "told"})).await
+    };
+    let release = async {
+        blocked(&owner, EDIT).await;
+        row.batch_execute("COMMIT").await.unwrap();
+    };
+    let (woken, held, ()) = tokio::join!(wake(), holding, release);
+    let woken = woken.unwrap();
+    assert_eq!(held.status(), 200, "{}", held.text().await.unwrap());
+    assert!(!woken.contains(words), "{woken}");
+    let cancelled = post_edit(
+        &core,
+        "alpha",
+        &edited,
+        "cancel",
+        json!({"edit_id": "told"}),
+    )
+    .await;
+    assert_eq!(cancelled.status(), 200);
+    let next = wake().await.unwrap();
+    assert!(next.contains(words), "{next}");
+}
+
 #[tokio::test]
 async fn saving_goal_edit_while_a_forget_withdraws_a_quoted_summary_settles_both() {
     let (db, store, _magpie, core) = setup("talk_queued_goal_forget").await;
