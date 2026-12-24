@@ -360,6 +360,11 @@ async fn an_approval_removed_before_its_registration_is_not_saved_by_a_later_sta
 }
 
 #[tokio::test]
+async fn ending_an_unsaved_approval_does_not_claim_to_remove_another_connection_of_that_name() {
+    registration_chat("mcp_unsaved_shared", RegistrationCase::RemovedUnsavedNameInUse).await;
+}
+
+#[tokio::test]
 async fn an_approved_connection_is_saved_when_the_device_disconnects() {
     registration_chat("mcp_disconnected", RegistrationCase::Disconnected).await;
 }
@@ -430,6 +435,7 @@ enum RegistrationCase {
     StoppedThenTaken,
     StoppedThenRemoved,
     RemovedUnsaved,
+    RemovedUnsavedNameInUse,
     Disconnected,
 }
 
@@ -583,7 +589,10 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             says("Removed."),
         ]);
     }
-    if matches!(reply, RegistrationCase::RemovedUnsaved) {
+    if matches!(
+        reply,
+        RegistrationCase::RemovedUnsaved | RegistrationCase::RemovedUnsavedNameInUse
+    ) {
         replies.truncate(16);
         replies.extend([remove("remove17"), says("Removed.")]);
     }
@@ -931,6 +940,7 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                     | RegistrationCase::StoppedThenTaken
                     | RegistrationCase::StoppedThenRemoved
                     | RegistrationCase::RemovedUnsaved
+                    | RegistrationCase::RemovedUnsavedNameInUse
                     | RegistrationCase::Disconnected
             )
         {
@@ -977,7 +987,9 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             assert_eq!(db_cnt(&db, active).await, 0);
             if matches!(
                 reply,
-                RegistrationCase::StoppedThenRemoved | RegistrationCase::RemovedUnsaved
+                RegistrationCase::StoppedThenRemoved
+                    | RegistrationCase::RemovedUnsaved
+                    | RegistrationCase::RemovedUnsavedNameInUse
             ) {
                 // The next start can neither save nor report the approval.
                 own.batch_execute(
@@ -988,6 +1000,16 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 )
                 .await
                 .unwrap();
+                let in_use = matches!(reply, RegistrationCase::RemovedUnsavedNameInUse);
+                if in_use {
+                    let mut taken = existing.clone();
+                    taken["mcpServers"]["fixture"] =
+                        json!({"url":format!("{base}/mcp"), "account":"other", "auth":"oauth"});
+                    fs::write(&config, taken.to_string()).unwrap();
+                    let list = "UPDATE world.agents
+                        SET mcp_servers=array_append(mcp_servers,'fixture') WHERE agent_id='alpha'";
+                    assert_eq!(own.execute(list, &[]).await.unwrap(), 1);
+                }
                 let restored = launch();
                 on_person(&restored).await;
                 own.batch_execute("DROP TRIGGER refuse ON permissions.mcp_installs")
@@ -1010,7 +1032,17 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                     assert_eq!(db_cnt(&db, active).await, 1);
                 }
                 talk(&typed("Remove fixture")).await;
-                assert_eq!(parsed(&m, "remove17"), json!({"removed": true}));
+                let answer = parsed(&m, "remove17");
+                if in_use {
+                    let said = answer["error"].as_str().unwrap_or_default();
+                    assert!(said.contains("still active and was not removed"), "{answer}");
+                    let open = "permissions.mcp_installs WHERE pending";
+                    assert_eq!(db_cnt(&db, open).await, 0, "the approval is still open");
+                    let listed = "world.agents WHERE 'fixture'=ANY(mcp_servers)";
+                    assert_eq!(db_cnt(&db, listed).await, 1);
+                } else {
+                    assert_eq!(answer, json!({"removed": true}));
+                }
                 drop(restored);
                 let restarted = launch();
                 on_person(&restarted).await;

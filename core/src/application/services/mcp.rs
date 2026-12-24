@@ -119,6 +119,8 @@ impl McpOAuthRuntime {
     ) -> Result<(), &'static str> {
         const DENIED: &str =
             "Give a direct instruction naming the connection to remove on an owner device.";
+        const STILL_ACTIVE: &str = "The unsaved approval has ended. \
+            Another connection with this name is still active and was not removed.";
         let mut db = self
             .removal
             .as_ref()
@@ -136,8 +138,12 @@ impl McpOAuthRuntime {
             .map_err(|_| FAILED)?
             .ok_or(DENIED)?;
         let Revoked::Registration(approval) = revoked else {
-            // Never registered: the agent's list and the saved sign-ins have nothing of it.
-            return tx.commit().await.map_err(|_| FAILED);
+            // The approval left nothing else behind, but another connection can hold its name.
+            let taken = agent::lists_mcp_server(&tx, &key.agent, &key.route)
+                .await
+                .map_err(|_| FAILED)?;
+            tx.commit().await.map_err(|_| FAILED)?;
+            return if taken { Err(STILL_ACTIVE) } else { Ok(()) };
         };
         if !agent::remove_mcp_server(&tx, &key.agent, &key.route)
             .await
