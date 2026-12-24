@@ -159,8 +159,10 @@ needs no app and no account:
    again: take the flag out, start the server, switch the source off
    ([capture.md](../core/capture.md#another-tools-screen-summaries)), then put the flag back and
    restart the server. If the restore said that approvals need a passkey and the store has none, run `lina-core passkey off`,
-   and later add a passkey and turn the check on again. A question you put on hold after the backup is not on hold any more:
-   put it on hold again. Otherwise start `lina-server` now. Then open a conversation.
+   and later add a passkey and turn the check on again. A question you put on hold after the backup is not on hold any more
+   and can be answered with its recommendation right after the start: add `--goal-driver off` to `LINA_SERVE_FLAGS`, start the
+   server, put the question on hold, take the flag out and restart. Then start `lina-server` if it does not run yet, and open
+   a conversation.
    [Renew](../core/nodes.md#removing-a-node-or-replacing-its-token) each node whose token you replaced after the backup, and
    invite each node that joined after it.
 5. When the old server is gone for good, run `lina-core storage backup` once with the same folder and

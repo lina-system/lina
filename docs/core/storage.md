@@ -242,10 +242,12 @@ Uses `LINA_STORE_OWNER_DSN` (`PGPASSWORD` via env, never argv) to write `<folder
 2. `<repo>.bundle` for every ref in each Desk area repo, `inbox`, and `brain`. A missing `inbox` or repository of a current goal's area
    fails the backup. Any other repository that the last set with a `manifest.json` had and that is gone is printed as
    `lost`, and the backup goes on. A `brain` that was never there is not mentioned.
-3. With `LINA_HOME` set, `files/`: the installation and the person's files of `LINA_HOME` (`env` included), `artifacts/` and the built-in large-file store. A file the previous set already holds is a
+3. With `LINA_HOME` set, `files/`: the installation and the person's files of `LINA_HOME` (`env` included), the default agent's `assets/` and Markdown files directly in `LINA_HOME`, `artifacts/` and the built-in large-file store. A file the previous set already holds is a
    hard link, once its copy there was read and is still good. A top folder or a large-file bucket that is a link to
    another disk is copied as what it leads to. Another link that leads out of these folders stays a link, and the
-   backup names it. Without `LINA_HOME` the backup says that it holds the database and the repositories only.
+   backup names it, as does a Markdown file there that is a link to nothing readable. A folder in `LINA_HOME` that you gave
+   an agent with `--workdir` is not in the set: `storage backup` names it, a scheduled backup does not, so copy it yourself.
+   Without `LINA_HOME` the backup says that it holds the database and the repositories only.
 4. `manifest.json`, last: the size and SHA-256 of every payload, every table's row count and digest, the refs of each
    repository, every role, grant and row-level security rule, and the settings of the roles and the database.
 
