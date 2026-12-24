@@ -1273,26 +1273,9 @@ pub(crate) async fn admit_owner_turn(
         native.get_or_insert_with(|| json!({}))["admission_effect"] = json!(true);
     }
     for (keeper, key, answer) in answered {
-        let act = match &key {
-            Some(crate::permissions::ask::todo::Key::Question {
-                kind: crate::permissions::ask::todo::Kind::Clarify,
-                conversation,
-                content_version,
-                secret: None,
-            }) => tool_calls::act_json(tx, *conversation, content_version)
-                .await?
-                .and_then(|v| serde_json::from_value(v).ok()),
-            _ => None,
-        };
-        crate::permissions::ask::grant::grant_act(
-            tx,
-            &keeper,
-            key.as_ref(),
-            &answer,
-            act,
-            input.owner_device,
-        )
-        .await?;
+        let act = tool_calls::named_act(tx, key.as_ref()).await?;
+        crate::permissions::ask::grant::grant_act(tx, &keeper, &answer, act, input.owner_device)
+            .await?;
     }
     let applied = match &input.numbered {
         Some(reply) => lists::heard(tx, agent, conversation, reply).await?,
