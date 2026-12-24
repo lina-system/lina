@@ -22,6 +22,8 @@ mod dated_checks;
 mod decision_feedback;
 #[path = "store_rules/feed.rs"]
 mod feed;
+#[path = "store_rules/feed_cards.rs"]
+mod feed_cards;
 #[path = "store_rules/feed_preferences.rs"]
 mod feed_preferences;
 #[path = "store_rules/figure_checks.rs"]

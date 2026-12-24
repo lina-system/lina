@@ -1,5 +1,6 @@
 //! Entries of a feed as contributions (migration 0404, lina#816), what the person excluded, and how a turn's reading ended.
 
+use lina_core::memory::feed::cards;
 use lina_core::memory::feed::preferences::{Signal, Target, signal, undo};
 use lina_core::memory::feed::{Coverage, Outcome};
 
@@ -1030,4 +1031,97 @@ async fn a_page_reached_by_two_redirects_comes_from_both() {
         assert_eq!(w.ids("owner").await, Vec::<i64>::new(), "{site}");
         w.include(id).await;
     }
+}
+
+/// The reports on each of the owner's cards that are not hidden, the latest card first.
+async fn shown(w: &World) -> Vec<Vec<i64>> {
+    let read = w
+        .store
+        .shared(async |tx| cards::cards(tx, None, 200, false).await)
+        .await
+        .unwrap();
+    let ids = |c: &cards::Card| c.reports.iter().map(|r| r.id).collect();
+    read.cards.iter().map(ids).collect()
+}
+
+async fn hide_all(w: &World) {
+    w.store
+        .shared(async |tx| {
+            for card in cards::cards(tx, None, 200, false).await?.cards {
+                let done = signal(tx, Uuid::new_v4(), Signal::Hide, Target::Item, &card.id).await?;
+                assert!(done.unwrap().state.hidden);
+            }
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(shown(w).await, Vec::<Vec<i64>>::new());
+}
+
+#[tokio::test]
+async fn an_entry_and_a_page_share_a_card_and_a_changed_entry_is_shown_again() {
+    let w = World::new("feed_entry_cards").await;
+    let (turn, source) = w.new_feed("alpha", &[FESTIVAL]).await;
+    let entry = w.added("alpha", turn, source, &opening()).await;
+    hide_all(&w).await;
+    let words = "On March 5, 2027 at 7 pm the Harbor Festival begins; tickets are 55,000 won.";
+    let turn = w.turn("beta", "owner").await;
+    let page = w
+        .keep(Read {
+            agent: "beta",
+            holder: "owner",
+            turn,
+            tool: "read",
+            kind: "web_page",
+            origin: "https://news.example.org/harbor",
+            body: Some(words),
+            published: None,
+        })
+        .await;
+    let quoted = Proposal {
+        passage: words,
+        ..opening()
+    };
+    let page = w.added("beta", turn, page, &quoted).await;
+    assert_eq!(shown(&w).await, Vec::<Vec<i64>>::new());
+
+    // The feed has other words for the entry now, and is read at another of its addresses.
+    let moved = Entry {
+        words: "Harbor Festival opens on 5 March 2027 at 19:00 in the east hall.",
+        ..FESTIVAL
+    };
+    let turn = w.turn("beta", "owner").await;
+    let source = w
+        .feed("beta", turn, "https://example.com/news.xml", None, &[moved])
+        .await;
+    let quoted = Proposal {
+        passage: moved.words,
+        ..opening()
+    };
+    let changed = w.added("beta", turn, source, &quoted).await;
+    assert_eq!(shown(&w).await, [[changed, page, entry]]);
+}
+
+#[tokio::test]
+async fn another_entry_of_the_feed_does_not_say_what_this_one_does_not() {
+    let w = World::new("feed_entry_neighbours").await;
+    let more = "Harbor Festival opens on 5 March 2027 at 19:00. An extra show starts at 21:00.";
+    let extra = Entry {
+        key: "urn:extra",
+        words: more,
+        ..FESTIVAL
+    };
+    let (turn, source) = w.new_feed("alpha", &[FESTIVAL, extra]).await;
+    let first = Proposal {
+        entry: Some(0),
+        ..opening()
+    };
+    w.added("alpha", turn, source, &first).await;
+    hide_all(&w).await;
+    let second = Proposal {
+        passage: more,
+        ..opening()
+    };
+    let second = w.added("alpha", turn, source, &second).await;
+    assert_eq!(shown(&w).await, [[second]]);
 }

@@ -421,3 +421,28 @@ async fn the_rename_of_0212_once_reported_is_no_excuse_for_a_later_one() {
     );
     eq! { (code, &cmp["changed"], &cmp["rewritten"]), (Some(1), &json!([{"table": "public.events", "before_rows": 5, "rows": 5}]), &Value::Null) };
 }
+
+#[tokio::test]
+async fn the_report_counts_what_feed_cards_keep_of_a_page() {
+    let (db, _) = seeded("data_report_feed_figures").await;
+    let c = connect_pg(&db.owner_dsn()).await;
+    batch! { c, "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+        SELECT '00000000-0000-0000-0000-000000000d88', agent_id, conversation_id, 'complete', 'test-model', 'medium'
+        FROM talk.conversations WHERE agent_id = 'ada';
+    INSERT INTO talk.messages (uid, source, agent_id, role, content, content_sha256, turn_id)
+        VALUES ('m88', 'agent', 'ada', 'tool', 'result', 'x88', '00000000-0000-0000-0000-000000000d88');
+    INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+        SELECT 'ada', turn_id, message_id, 'web_page', 'https://example.com/news', encode(sha256('At 7.'), 'hex'), 5, 'At 7.' FROM talk.messages WHERE uid = 'm88';
+    INSERT INTO memory.feed_page_figures (source_id, entry, agent_id, holder, figures)
+        SELECT source_id, -1, agent_id, holder, ARRAY['7'] FROM memory.sources WHERE origin = 'https://example.com/news'" };
+    let taken = file("feed_figures");
+    cli_ok(&report(&db.owner_dsn(), &taken, None));
+    let read = read_json(&taken);
+    let table = read["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["table"] == "feed_page_figures")
+        .unwrap();
+    eq! { (&table["schema"], &table["rows"]), (&json!("memory"), &json!(1)) };
+}
