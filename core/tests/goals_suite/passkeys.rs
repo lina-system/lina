@@ -170,7 +170,7 @@ async fn an_approval_needs_a_signed_passkey_only_while_the_owner_turned_the_chec
     assert_eq!(status, 200, "{said}");
     assert_eq!(o.state(card).await, "done|t");
     let named = format!("approve|passkey|{}", passkey.credential());
-    assert_eq!(o.recorded(card).await, [named.clone()]);
+    assert_eq!(o.recorded(card).await, std::slice::from_ref(&named));
 
     let path = format!("/goals/items/{other}/answer");
     let reject = json!({"option": "reject"});
