@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Store } from "../../client/src/data/store";
 import type { DeskTree } from "../../client/src/api/client";
@@ -97,13 +97,19 @@ test("a version the reader may no longer open shows no content and never the cur
   refused.mockRestore();
 });
 
-test("a result card in chat names its version and a newer one, and opens the version its run delivered", async () => {
+// A run's one commit covers all its files, so for a file it left unchanged the commit is in no history of that file.
+test.each([
+  ["its own commit", null, 1, true, null], ["a commit that left the file unchanged", 1, 1, true, null],
+  ["a commit with the file as it is now", 0, 2, false, null], ["a commit that can be compared with the newest version only", 1, null, true, 1],
+] as const)("a result card in chat and its page name the version of %s, and a newer one", async (_, same, number, older, unread) => {
   const source = new SyntheticSource({ deskVersions: true, cards: true }), file = { repo: "inbox", path: "G9/changes.md" };
   const versions = new SyntheticVersions({ "inbox/G9/changes.md": ["delivered text", "newer text"] }, () => Math.floor(Date.now() / 1000));
   const task = source.scene.rows.find((row) => row.id === "k-204");
   if (task?.kind !== "task") throw new Error("the fixture task is missing");
   task.task.runs[0].artifacts = ["changes.md"];
-  const { run } = task.task.runs[0], delivered = versions.first(file.repo, file.path)!.commit, read = source.read.bind(source);
+  const listed = (await versions.history(file)) as { data: { versions: { commit: string }[] } }, known = listed.data.versions.map((version) => version.commit);
+  const { run } = task.task.runs[0], delivered = same === null ? versions.first(file.repo, file.path)!.commit : "elsewhere", read = source.read.bind(source), diff = versions.diff.bind(versions);
+  versions.diff = async (at, from, to) => unread !== null && to === known[unread] ? { kind: "failed", offline: false, at: 1 } : diff(at, from === "elsewhere" ? known[same!] : from, to);
   Object.assign(source, { deskVersions: versions });
   source.read = (async (name, id) => {
     const answer = await read(name, id);
@@ -116,10 +122,13 @@ test("a result card in chat names its version and a newer one, and opens the ver
   source.runFile = async () => { const blob = new Blob(["delivered text"], { type: "text/markdown" }); return { ok: true, kind: "bytes", size: blob.size, blob }; };
   const app = await openApp("#/talk/ag-1", { source, wide: false });
   const card = () => app.container.querySelector<HTMLButtonElement>("[data-testid=item-card][data-item=G9] .item-card-file")!;
-  await waitFor(() => expect(card().textContent).toMatch(/changes\.md.*v1.*새 버전 있음/));
+  const words = [number && `v${number}`, older && "새 버전 있음"].filter(Boolean).join(" · ");
+  await waitFor(() => expect(card().textContent).toBe(`changes.md${words}`));
   fireEvent.click(card());
   const opened = within(await app.findByTestId("screen-file"));
-  expect((await opened.findByTestId("version-line")).textContent).toMatch(/^v1 · /);
+  if (number) expect((await opened.findByTestId("version-line")).textContent).toMatch(new RegExp(`^v${number} · `));
+  if (older) await opened.findByRole("link", button("최신 보기"));
+  else expect(opened.queryByRole("link", button("최신 보기"))).toBeNull();
   await opened.findByText("delivered text");
   expect(opened.queryByText("newer text")).toBeNull();
 });
@@ -159,7 +168,7 @@ test("a delivered version leads through its sources to the correction and the ne
   cleanup();
 
   expect(await source.deskVersions!.save(file, texts.get("run-second")!, { kind: "edit", etag: newer })).toMatchObject({ ok: true });
-  expect(await commits(source, file)).toEqual([expect.any(String), newer, delivered]);
+  expect(await commits(source, file)).toEqual([newer, delivered]);
   await original();
 });
 
@@ -175,4 +184,54 @@ test("an earlier version's page and the history name a version by its run's titl
   cleanup();
   const file = within(await (await openApp(href({ name: "file", ...take }), { source })).findByTestId("screen-file"));
   expect((await file.findByText(/^월간 보고서/)).textContent).toBe("월간 보고서 (run 2)");
+});
+
+/** A take opened at a commit its history lacks, whose compares wait until each is answered. */
+async function unlisted() {
+  const source = new SyntheticSource({ deskVersions: true }), api = source.deskVersions!, known = await commits(source), text = new Blob(["take text"], { type: "text/plain" });
+  const asked: { to: string; answer: (result: Awaited<ReturnType<typeof api.diff>>) => void }[] = [];
+  vi.spyOn(source, "deskFile").mockResolvedValue({ ok: true, kind: "bytes", size: text.size, blob: text });
+  vi.spyOn(api, "diff").mockImplementation((_file, _from, to) => new Promise((answer) => { asked.push({ to, answer }); }));
+  const app = await openApp(address("elsewhere"), { source }), file = within(await app.findByTestId("screen-file"));
+  await waitFor(() => expect(asked).toHaveLength(1));
+  return { source, known, asked, file };
+}
+const data = (diff: string) => ({ kind: "data", at: 1, data: { diff } }) as const;
+
+test("the versions show while an unlisted commit is compared, and leaving the page ends the compares", async () => {
+  const { known, asked, file } = await unlisted();
+  expect(asked[0].to).toBe(known[0]);
+  await file.findByRole("button", { name: /^v3/ });
+  await act(async () => cleanup());
+  await act(async () => asked[0].answer(data("changed")));
+  expect(asked).toHaveLength(1);
+});
+
+test("a compare that failed says so and is tried again, and a refused one ends the access", async () => {
+  const refused = vi.spyOn(Store.prototype, "credentialRefused").mockImplementation(() => {});
+  const { asked, file } = await unlisted();
+  await act(async () => asked[0].answer({ kind: "failed", offline: false, at: 1 }));
+  fireEvent.click(await file.findByRole("button", button("다시 시도")));
+  await waitFor(() => expect(asked).toHaveLength(2));
+  await act(async () => asked[1].answer(data("")));
+  expect((await file.findByTestId("version-line")).textContent).toMatch(/^v3 · /);
+  expect(refused).not.toHaveBeenCalled();
+  cleanup();
+  const again = await unlisted();
+  await act(async () => again.asked[0].answer({ kind: "failed", offline: false, at: 1, denied: true }));
+  expect(refused).toHaveBeenCalled();
+  refused.mockRestore();
+});
+
+test("an earlier image stands beside the current one to compare, each under its version", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), image = { repo: "studio", path: "notes/mix/cover.png" };
+  Object.assign(source, { deskVersions: new SyntheticVersions({ "studio/notes/mix/cover.png": ["old", "new"] }, () => Math.floor(Date.now() / 1000)) });
+  const [, first] = await commits(source, image), reads = vi.spyOn(source, "deskFile").mockImplementation(async (_repo, _path, commit) => ({ ok: true, kind: "large", size: 9, url: `/pictures/${commit ? "old" : "new"}.png` }));
+  const app = await openApp(href({ name: "file", ...image, commit: first }), { source }), file = within(await app.findByTestId("screen-file"));
+  fireEvent.click(await file.findByRole("button", button("현재 버전과 비교")));
+  const [older, newer] = [...(await file.findByTestId("version-pair")).querySelectorAll("figure")];
+  await waitFor(() => expect(newer.querySelector("img")?.getAttribute("src")).toContain("new.png"));
+  expect(older.querySelector("img")?.getAttribute("src")).toContain("old.png");
+  expect([older, newer].map((el) => el.querySelector("figcaption")!.textContent)).toEqual(["v1", "v2 현재"]);
+  expect(reads.mock.calls).toEqual([[image.repo, image.path, first], [image.repo, image.path]]);
 });

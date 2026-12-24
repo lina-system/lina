@@ -11,51 +11,72 @@ import { useResultSource } from "./file-context";
 
 export type Saved = Address & { readonly commit: string };
 type History = readonly Version[] | ReadFailure | null;
+/** Where a commit stands among a file's versions, newest first (-1: not known), whether a newer version exists, and why it could not be found out. */
+interface Place { readonly at: number; readonly older: boolean; readonly failure?: ReadFailure }
+const NO_PLACE: Place = { at: -1, older: false };
 
-/** The versions of the file `saved` belongs to, newest first, how to read them again and whether that is under way; null until they are read or where there are none to read. */
-export function useHistory(saved: Saved | null): readonly [History, () => void, boolean] {
-  const { store } = useApp(), api = store.source.deskVersions, [read, setRead] = useState<{ saved: Saved; versions: History } | null>(null), [reads, setReads] = useState(0), [again, setAgain] = useState(false);
+/** The versions of the file `saved` belongs to, newest first, how to read them again, whether that is under way, and the place of `saved`; null until they are read or where there are none to read. */
+export function useHistory(saved: Saved | null): readonly [History, () => void, boolean, Place] {
+  const { store } = useApp(), api = store.source.deskVersions, [read, setRead] = useState<{ saved: Saved; versions: History; place: Place } | null>(null), [reads, setReads] = useState(0), [again, setAgain] = useState(false);
   useEffect(() => {
     if (!api || !saved) return;
     let live = true;
-    void api.history({ repo: saved.repo, path: saved.path }).then((result) => {
+    const { repo, path, commit } = saved;
+    void (async () => {
+      const result = await api.history({ repo, path });
       if (!live) return;
-      setAgain(false);
-      if (result.kind === "failed" && result.denied) return store.credentialRefused();
-      setRead({ saved, versions: result.kind === "data" && result.data.versions.length ? result.data.versions : failureOf(result) });
-    });
+      if (result.kind === "failed" && result.denied) { setAgain(false); return store.credentialRefused(); }
+      const versions = result.kind === "data" && result.data.versions.length ? result.data.versions : failureOf(result);
+      const place = (now: Place) => { setAgain(false); setRead({ saved, versions, place: now }); };
+      if (typeof versions === "string") return place(NO_PLACE);
+      const listed = versions.findIndex((v) => v.commit === commit);
+      if (listed >= 0) return place({ at: listed, older: listed > 0 });
+      // A run's one commit covers all its files, so the history of a file it left unchanged lacks it: it holds the version with the same content.
+      setRead((was) => ({ saved, versions, place: was?.saved === saved ? was.place : NO_PLACE }));
+      for (const [at, version] of versions.entries()) {
+        const compared = await api.diff({ repo, path }, commit, version.commit);
+        if (!live) return;
+        if (compared.kind === "failed" && compared.denied) { setAgain(false); return store.credentialRefused(); }
+        if (compared.kind !== "data") return place({ at: -1, older: at > 0, failure: failureOf(compared) });
+        if (!compared.data.diff) return place({ at, older: at > 0 });
+        if (!at) setRead({ saved, versions, place: { at: -1, older: true } });
+      }
+      place({ at: -1, older: true });
+    })();
     return () => { live = false; };
   }, [store, api, saved, reads]);
-  return [read && read.saved === saved ? read.versions : null, () => { setAgain(true); setReads(reads + 1); }, again];
+  const now = read?.saved === saved ? read : null;
+  return [now?.versions ?? null, () => { setAgain(true); setReads(reads + 1); }, again, now?.place ?? NO_PLACE];
 }
 
-/** A commit that saved the same bytes again is in no history: its place is unknown, so nothing says it is earlier. */
-export const isOlder = (versions: History, { commit }: Saved) => Array.isArray(versions) && versions.findIndex((v) => v.commit === commit) > 0;
-
 /** One version read on its own. `saved` may come after the preview, which stays mounted so that a reading or a playing file goes on. */
-export function RevisionPanel({ saved, versions, readAgain, reading, download, frame, preview, toCurrent }: {
-  saved: Saved | null; versions: History; readAgain: () => void; reading: boolean; download?: (label: ComponentChildren) => ComponentChildren; frame?: Frame; preview: ComponentChildren; toCurrent: boolean;
+export function RevisionPanel({ saved, versions, place: { at, failure }, readAgain, reading, download, frame, preview, newest, toCurrent }: {
+  saved: Saved | null; versions: History; place: Place; readAgain: () => void; reading: boolean; download?: (label: ComponentChildren) => ComponentChildren; frame?: Frame; preview: ComponentChildren; newest: ComponentChildren; toCurrent: boolean;
 }) {
   const { store } = useApp(), api = store.source.deskVersions, [comparing, setComparing] = useState(false);
   if (!saved) return frame ? <>{frame.bar(null)}{frame.body(<>{null}{preview}</>)}</> : <>{null}{preview}</>;
-  const { repo, path, commit } = saved, listed = Array.isArray(versions) ? versions : [], at = listed.findIndex((v) => v.commit === commit);
+  const { repo, path, commit } = saved, listed = Array.isArray(versions) ? versions : [];
   const shown = listed[at], number = listed.length - at, message = shown && ownMessage(shown, path);
   const kind = previewOf(path), text = kind === "text" || kind === "markdown", current = { name: "file", repo, path } as const;
   const actions = <div class="file-actions">
     {toCurrent && <a class="is-main" href={href(current)} onClick={linkClick}>{REPORT_WORD.newest}</a>}
-    {api && text && listed.length > 0 && at !== 0 && <button type="button" aria-expanded={comparing} onClick={() => setComparing(!comparing)}>{comparing ? V.closeCompare : V.compareCurrent}</button>}
+    {api && listed.length > 0 && at !== 0 && <button type="button" aria-expanded={comparing} onClick={() => setComparing(!comparing)}>{comparing ? V.closeCompare : V.compareCurrent}</button>}
     {download?.(<>{frame && <DownloadIcon />}{shown ? V.downloadOf(number) : V.downloadShown}</>)}
   </div>;
   const section = <section class="desk-versions" aria-label={V.label}>
     <div class="version-head">
       <VersionRow versions={listed} shown={shown} pick={(v) => navigate(v === listed[0] ? current : { ...current, commit: v.commit })} />
-      {shown ? <VersionLine version={shown} number={number} /> : typeof versions === "string" ? <FailedLine failure={versions} what={REPORT_WORD.history} busy={reading} retry={readAgain} /> : null}
+      {shown ? <VersionLine version={shown} number={number} /> : typeof versions === "string" || failure ? <FailedLine failure={typeof versions === "string" ? versions : failure!} what={REPORT_WORD.history} busy={reading} retry={readAgain} /> : null}
     </div>
     {message && <p class="version-note">{message}</p>}
     {!frame && actions}
-    {api && comparing && listed.length > 0 && <Diff key={`${commit} ${listed[0].commit}`} api={api} file={{ repo, path }} from={commit} to={listed[0].commit} label={`${shown ? REPORT_WORD.version(number) : V.shown} → ${REPORT_WORD.version(listed.length)}`} head={frame && path.slice(path.lastIndexOf("/") + 1)} />}
+    {api && comparing && text && listed.length > 0 && <Diff key={`${commit} ${listed[0].commit}`} api={api} file={{ repo, path }} from={commit} to={listed[0].commit} label={`${shown ? REPORT_WORD.version(number) : V.shown} → ${REPORT_WORD.version(listed.length)}`} head={frame && path.slice(path.lastIndexOf("/") + 1)} />}
   </section>;
-  const body = <>{section}{!comparing && preview}</>;
+  // What has no lines to compare stands beside the file as it is now.
+  const pair = comparing && !text && <div class="version-pair" data-testid="version-pair">
+    <figure><figcaption>{shown ? REPORT_WORD.version(number) : V.shown}</figcaption>{preview}</figure><figure><figcaption>{REPORT_WORD.currentVersion(listed.length)}</figcaption>{newest}</figure>
+  </div>;
+  const body = <>{section}{pair || (!comparing && preview)}</>;
   return frame ? <>{frame.bar(actions)}{frame.body(body)}</> : body;
 }
 
@@ -74,10 +95,9 @@ export function useSeen<T extends Element>() {
 }
 
 function ResultVersion({ run, name }: { run: string; name: string }) {
-  const origin = useResultSource(run, name), [versions] = useHistory(origin?.saved ?? null);
+  const origin = useResultSource(run, name), [versions, , , { at, older }] = useHistory(origin?.saved ?? null);
   if (!origin || !Array.isArray(versions)) return null;
-  const at = versions.findIndex((v) => v.commit === origin.saved.commit);
-  const words = [at >= 0 && REPORT_WORD.version(versions.length - at), isOlder(versions, origin.saved) && V.changed].filter(Boolean);
+  const words = [at >= 0 && REPORT_WORD.version(versions.length - at), older && V.changed].filter(Boolean);
   return <>{words.join(SEP)}</>;
 }
 

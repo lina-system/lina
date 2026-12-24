@@ -16,7 +16,7 @@ import { OfficePreview } from "./desk-office";
 import { PdfPages } from "./desk-pdf";
 import { DeskVersions, FailedLine, failureOf, fileState } from "./desk-versions";
 import { FrameClose, Header } from "./details";
-import { isOlder, RevisionPanel, useHistory } from "./desk-revision";
+import { RevisionPanel, useHistory } from "./desk-revision";
 import { FileContext, useResultSource } from "./file-context";
 import { GoalSourceLinks } from "./goal-sources";
 import { useFileLookup } from "./use-file-lookup";
@@ -33,13 +33,29 @@ export function DeskFileScreen(props: FileProps) {
   return <FileView key={JSON.stringify([props.repo, props.run, props.path, props.commit, revision])} {...props} reload={reload} notice={notice} />;
 }
 
+/** The file as it is now, beside an earlier version of it. */
+function NewestPreview({ repo, path, name }: { repo: string; path: string; name: string }) {
+  const { store } = useApp(), [file, setFile] = useState<DeskFile | null>(null), [reads, setReads] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setFile(null);
+    void store.source.deskFile(repo, path).then((result) => {
+      if (!live) return;
+      if (!result.ok && (result.status === 401 || result.status === 403)) store.credentialRefused();
+      setFile(result);
+    });
+    return () => { live = false; };
+  }, [store, repo, path, reads]);
+  return <div class="desk-preview"><RetryPreview.Provider value={() => setReads(reads + 1)}><FilePreview file={file} name={name} /></RetryPreview.Provider></div>;
+}
+
 function FileView({ repo, run, path, commit, read, head = true, reload, notice }: FileProps & { reload: (notice?: string) => void; notice: string }) {
   const { store, wide } = useApp(), [file, setFile] = useState<DeskFile | null>(null);
   const { lookup, again, retry } = useFileLookup(repo, path, file), origin = useResultSource(run, path);
   const data = lookup?.kind === "data" ? lookup.data : undefined;
   // A file at a commit and a run's result are both one version; the file as it is now has them all.
   const named = useMemo(() => repo !== undefined && commit !== undefined ? { repo, path, commit } : null, [repo, path, commit]);
-  const saved = named ?? origin?.saved ?? null, [history, readAgain, reading] = useHistory(file?.ok ? saved : null), older = saved !== null && isOlder(history, saved);
+  const saved = named ?? origin?.saved ?? null, [history, readAgain, reading, place] = useHistory(file?.ok ? saved : null), { older } = place;
   useEffect(() => {
     let live = true;
     void read(store.source).then((result) => {
@@ -68,7 +84,7 @@ function FileView({ repo, run, path, commit, read, head = true, reload, notice }
   const source = origin && file?.ok && !older && <footer class="file-actions file-foot">
     <a href={href({ name: "file", repo: origin.lookup.repo, path: origin.lookup.path })} title={`${origin.lookup.repo}/${origin.lookup.path}`} onClick={linkClick} data-testid="file-open-desk">{FILE_WORDS.openInDesk}</a>
   </footer>;
-  const revision = { saved: file?.ok && (named || history) ? saved : null, versions: history, readAgain, reading, download, preview, toCurrent: Boolean(named) || older };
+  const revision = { saved: file?.ok && (named || history) ? saved : null, versions: history, place, readAgain, reading, download, preview, newest: saved && <NewestPreview repo={saved.repo} path={saved.path} name={name} />, toCurrent: Boolean(named) || older };
   if (framed) {
     const bar = (actions: ComponentChildren) => <header class="desk-file-bar">
       {above}<h1 class="detail-title">{name}</h1>{line && <p class="head-line" data-testid="head-line">{line}</p>}{actions}<FrameClose />
