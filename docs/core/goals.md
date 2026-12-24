@@ -89,7 +89,7 @@ A task goes to its run by one handoff contract (lina#167, `core/src/goals/handof
 | `paths` | The files and folders, from the repository root, a code task's branch may change. | Optional, any file when left out. Only on `code`; each is relative, with no `.` or `..` part. Kept in the task's `needs`. |
 | `outputs` | Fields the run records in `outputs.json`, each with a name, a type and optional values. | Optional. Refused on a part handed to an agent. |
 | `after` | Numbers of the tasks that must be done first. | Optional. Each one also stands in `uses` or in `order_only`, in one of the two. |
-| `uses` | What the result takes from a task in `after`: `{task, output or file, field}`. | `field` is one of the task's own `outputs`. It has the type of the output it repeats, or is a string for a file's SHA-256. Refused on a part handed to an agent, and of its result. |
+| `uses` | What the result takes from a task in `after`: `{task, output or file, field}`. | `field` is one of the task's own `outputs`. It has the type of the output it repeats, or is a string for a file's SHA-256. When both fields list values, the lists share at least one. Refused on a part handed to an agent, and of its result. |
 | `order_only` | The tasks in `after` it only waits for. | Optional. The run is given none of their files. Refused on a part handed to an agent, like `after`: its goal opens at once. |
 | `run_when` | The condition the task starts on: `{task, field, equals}`, over an output of a task in `after`. | Optional. Refused when that task does not declare the field or the field can never hold the value. |
 
