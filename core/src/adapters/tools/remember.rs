@@ -2,7 +2,7 @@
 
 use super::{Ctx, Needs, Step, ToolErr, Tools, arg_str, err, parse_args, refuse, refuse_unserved};
 use crate::goals;
-use crate::memory::admission;
+use crate::memory::{admission, trust};
 use crate::permissions::redact;
 use crate::store::{AgentId, Transaction};
 use serde::Deserialize;
@@ -202,14 +202,18 @@ async fn remember(
         "missing" => refuse(format!(
             "line:{line} is not a line of that page that you can read. Nothing was written."
         )),
-        "closed" => match replaces {
-            Some(old) if old != line => refuse(format!(
-                "line:{old} was already replaced by line:{line}. Nothing was written. Call again with replaces set to line:{line} if the new text supersedes it."
-            )),
-            _ => refuse(format!(
-                "line:{line} is already ended or replaced. Nothing was written."
-            )),
-        },
+        "closed" => {
+            let old = replaces.unwrap_or(line);
+            // The line that took its place can be another agent's own.
+            if old != line && trust::readable(tx, line).await? {
+                return refuse(format!(
+                    "line:{old} was already replaced by line:{line}. Nothing was written. Call again with replaces set to line:{line} if the new text supersedes it."
+                ));
+            }
+            refuse(format!(
+                "line:{old} is already ended or replaced. Nothing was written."
+            ))
+        }
         "refused" => refuse(format!(
             "line:{line} is the person's own line: it is changed only by what the person says. Nothing was written."
         )),
