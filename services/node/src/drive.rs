@@ -2251,16 +2251,20 @@ pub async fn drive(
                 .inspect_err(|e| note(&folder.log, format_args!("no port for a preview: {e}")))
         }
     });
-    let volume = if let (Some(store), Some(cfg), Some(repo)) =
-        (ties.warm, container, given.repo.as_deref())
-    {
+    let volume = if let (Some(store), Some(cfg), Some(repo), Some(checkout)) = (
+        ties.warm,
+        container,
+        given.repo.as_deref(),
+        workspace.1.as_ref(),
+    ) {
         let base = (repo, given.base.as_deref().unwrap_or("HEAD"));
         if !workspace.0
             && let Err(err) = store.enqueue(&folder.work, base, owner.goal).await
         {
             eprintln!("lina-node: cannot queue prebuild: {err}");
         }
-        store.layer(&owner, cfg, base).await
+        let checkout = (workspace.0, checkout);
+        store.attach(&owner, cfg, base, checkout, &folder).await
     } else {
         None
     };
