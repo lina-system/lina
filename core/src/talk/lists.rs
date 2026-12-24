@@ -517,11 +517,7 @@ async fn kept(
         }
     };
     Ok(match goals::todo_check_off(tx, todo, words).await? {
-        Answered::Ended(ended) => {
-            // `heard` applies numbers only from an owner device.
-            goals::todos_answered_from(tx, &ended, true).await?;
-            said
-        }
+        Answered::Ended(_) => said,
         Answered::NotOpen => "already ended, so nothing was changed",
         _ => "it ends only on its own card, so nothing was changed",
     })

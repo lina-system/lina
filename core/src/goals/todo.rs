@@ -103,9 +103,7 @@ const PREPARE: &str = "UPDATE goals.todos
     WHERE todo_id = $1 AND assigned_agent = $2 AND state = 'open'";
 // A person's answer can start waiting for the events lock before the turn that misses it
 // gets its timestamp. Stamp the answer under the lock so the driver sees it as newer.
-// Every end starts as from no owner device: `todos_answered_from` says otherwise, never an earlier end of the same to-do.
 const CLOSE: &str = "UPDATE goals.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, answer_source = $5,
-        owner_device = false,
         state_at = CASE WHEN $3 = 'person' THEN clock_timestamp() ELSE now() END
     WHERE todo_id = $1 AND state = 'open'
         AND (NOT starts_with(coalesce(once_key, ''), 'spend:') OR ($3 = 'person' AND public.lina_current_agent() IS NULL))
@@ -1276,22 +1274,6 @@ pub async fn todo_ask_again(
     let promote_blocking = !new.held || new.judgement || new.goal.is_some();
     revise_with_outgoing(tx, todo, rev, true, promote_blocking).await?;
     Ok(Some(todo))
-}
-
-/// Keeps whether the person ended these to-dos from an owner device.
-pub async fn todos_answered_from(
-    tx: &Transaction<'_>,
-    todos: &[TodoId],
-    owner_device: bool,
-) -> Result<(), StoreError> {
-    let ids: Vec<Uuid> = todos.iter().map(|todo| todo.0).collect();
-    exec(
-        tx,
-        "UPDATE goals.todos SET owner_device = $2 WHERE todo_id = ANY($1)",
-        &[&ids, &owner_device],
-    )
-    .await?;
-    Ok(())
 }
 
 pub async fn todo_answer(
