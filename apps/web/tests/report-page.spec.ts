@@ -28,6 +28,30 @@ test("a report sets a column of numbers right, heading and cells, unless its wri
   expect(await numbers.evaluateAll((cells) => [...new Set(cells.map((cell) => `${cell.tagName} ${getComputedStyle(cell).textAlign}`))].sort())).toEqual(["TD right", "TH right"]);
 });
 
+test("a row copied from a report's table keeps its columns", async ({ page }) => {
+  test.skip(phoneViewport(page), "a phone selects by touch");
+  await gotoSynthetic(page, "#/reports/rep_5e1f0a7c2b90", "&reports=demo");
+  const row = page.getByTestId("report").locator(".report-table:has(th:nth-child(5)) tbody tr").first();
+  const [copied, cells] = await row.evaluate((tr) => {
+    getSelection()!.selectAllChildren(tr);
+    return [getSelection()!.toString().trim().split("\t").length, tr.children.length];
+  });
+  expect(copied).toBe(cells);
+});
+
+test("nothing shows between a phone's header and the report's bar while the report scrolls", async ({ page }) => {
+  test.skip(!phoneViewport(page), "a phone's page");
+  await gotoSynthetic(page, "#/reports/rep_5e1f0a7c2b90", "&reports=demo");
+  const bar = page.getByTestId("report").locator(".report-tools");
+  await expect(bar).toBeVisible();
+  const gap = await bar.evaluate((el) => {
+    const pane = el.closest(".phone-main")!;
+    pane.scrollTop = 600;
+    return [pane.scrollTop, el.getBoundingClientRect().top - pane.getBoundingClientRect().top];
+  });
+  expect(gap).toEqual([600, 0]);
+});
+
 test.describe("a report with many versions and long unbroken values", () => {
   test.beforeEach(async ({ page }) => {
     if (!phoneViewport(page)) await page.setViewportSize({ width: 1024, height: 900 });

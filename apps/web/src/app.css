@@ -638,7 +638,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .stack .detail { padding-top: 0; }
 .phone-main:not(:has(> .agent-talk)) { padding-top: var(--control-gap); }
 /* The first transparent control includes the gap inside its touch area. */
-:is(.phone-main, .list-pane):has(> .feed-list) { padding-top: 0; }
+:is(.phone-main, .list-pane):has(> .feed-list), .phone-main:has(> .report) { padding-top: 0; }
 .feed-tools .underline-tabs button[role=radio] {
   display: flex; align-items: flex-start; padding-top: calc(var(--control-gap) - var(--heading-after) - var(--leading));
 }
