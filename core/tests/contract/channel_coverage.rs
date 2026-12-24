@@ -77,7 +77,7 @@ async fn configure(store: &lina_core::store::Store, enabled: bool) {
 async fn progress_requires_a_matching_mail_read_on_this_server() {
     use axum::{Json, Router, http::StatusCode, response::IntoResponse};
     use lina_core::{
-        memory::readers::{self, Endpoints, ReaderState},
+        channels::readers::{self, Endpoints, ReaderState},
         permissions::secrets::{Field, Secret, Secrets as _, StandIn, Vault},
         serve,
         store::OwnerStore,

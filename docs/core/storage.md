@@ -30,6 +30,7 @@ The same pointer and size rules apply to both backends. The built-in store ignor
   - `merges`: the commit merges into the base without a conflict.
 
   Each result is kept with the run, the full commit id it checked, and the commit the base was at (`goals.pull_request_checks`, `base_tip`), so no result is read for another run, another commit, or another base. A run that passes all three is `unverified` and waits for the goal session's verdict: the checks say the branch is there and merges, not that the task's done condition is met. A failed check rejects it with `required check red: <name>: <what is red>`, and the goal follows up as on any rejection by the core ([goals.md](goals.md#run-verification-resultmd)). The core keeps the checks even if the report is missing or says `blocked`. A failed exit takes precedence over the report. A clean exit with a missing or blocked report requires review. A missing or invalid commit ID creates no pull request. The [code run rules](goals.md#run-verification-resultmd) also set the deadline for recording a result. The checks read the repository in its own object format, so a SHA-1 and a SHA-256 repository are checked alike. These verdicts are the pull request's reviews: each names its run, the commit, who gave it (the core or an agent), and the reason. The core records a result only while the run still waits in `checking` on the commit it checked. A result worked out for a run that was stopped or ended again meanwhile is dropped whole. `goals.runs.pull_request` holds the path `/forge/pulls/<id>`, and `GET /api/lina/forge/pulls/{id}` and `GET /api/lina/forge/repos/{repo}/branches` read the pull request and a repository's branches ([goals.yaml](../../contracts/openapi/goals.yaml)). The core reads a task's branch and never writes to it. Code runs outside Forge areas and tasks that hand in files keep `pull_request` set to `null`. The core commits verified files itself.
+- **Issue numbers (`core/src/goals/forge_issue.rs`, lina#1138).** A code task has one issue number in its area repository (`goals.forge_issues`), apart from its number in the goal. Its first pull request gives it one, or an owner device does earlier with `POST /api/lina/goals/items/{id}/forge-issue`, which also sets the issue's `milestone`, `labels` and `external_ref`. Retries, other branches and a change of agent keep the number, every pull request of the task names it as `issue`, and a number is never given out again. The task stays the only record of the work: `task.forge_issue` on the goals API reads the issue as `open` while the task is planned and lists as `relationships` the numbered tasks it comes after or replaces. `external_ref` links to earlier history elsewhere and its state there changes nothing here.
 - **Merge gate (`core/src/forge/pulls.rs`).** The core merges a pull request into its base by itself, on the commit pass after a verdict approves a run (`accepted` by the goal's agent or `proven` by the core), and only when all of these hold:
   - Approval issues one ticket in `goals.forge_queue`. The core visits tickets in approval order. A newer attempt, a change to the task's criteria or policy, or a cancellation invalidates the ticket.
   - `goals.forge_decisions` keeps the reviewed revision and the four decisions. Automated review starts with the run verdict. An unresolved P0 or P1 blocks it. A finding marked `already_present` must name the same failure at the merge base (matching check failure output or matching quoted lines verified in both commits); without that proof it is marked `unsure` and stays unresolved, and dispositions never carry over from an earlier head by file and line. Linked issue checks the task, repository and current attempt. Dev green covers the local checks on the fetched base. External checks are tracked in #1701. Manifesto freeze requires an owner grant for every changed `docs/MANIFESTO*.md` and `docs/ARCHITECTURE*.md` path, including both sides of a rename, at this head and base tip.
@@ -124,6 +125,54 @@ A disconnected node can finish locally and submit when it reconnects during the 
 In either case, the old run shows `lost` in its history after reassignment. The core rejects late uploads and results with `409 stale_claim` and sends `stop` on the next poll that includes the old claim. Only the replacement run can supply the result.
 
 The daily sweep protects reachable Forge pointers, pending runs, and message pointers from `talk.stored_files()`. If only rejected or cancelled runs refer to an object, deletion waits seven days after both the last modification and the last such run's end. An abandoned upload with no references becomes eligible seven days after its last modification. Incomplete reference lists block deletion in the affected bucket. Incomplete Forge scans also block staging cleanup.
+
+## Large inputs for node work
+
+This section is the target design, except [Until originals move](#until-originals-move), which applies until then. The size limit, chunked transfer, input cache and measurements are tracked in [#2128](https://github.com/lina-system/lina/issues/2128). Today one file is limited to 5 GiB. [Where a step runs](machines.md#where-a-step-runs) decides which machine does the work.
+
+### Read path and input cache
+
+One canonical store managed by the core holds the versioned originals. A node never mounts the original share. It reads a pinned version through a signed URL in one of two ways.
+
+- **Stream** for one sequential pass.
+- **Stage** for repeated or random access: copy the version into the input cache and check its hash before use.
+
+The input cache is a [declared cache](machines.md#fixed-host-disposable-work) with a path, a size cap and least-recently-used eviction. An input larger than the cap is never cached. Losing the cache loses no data.
+
+Measure before choosing the default between the two and the limit on concurrent media runs:
+
+- sustained read and write between the store and each node, separately, together, and with all nodes contending;
+- seek latency;
+- the peak bitrate of the source multiplied by the processing speed.
+
+On 2.5 GbE, moving 50 GB one way takes at least 160 seconds.
+
+### Output commits and conflicts
+
+- A node writes each attempt to a new path. It never overwrites an original or an earlier attempt.
+- Only the core commits an output. It verifies the output against the expected version and the current claim.
+- A stale claim is rejected.
+- The first commit that matches the expected version wins. A later one stays as a candidate for the owner.
+
+### Backup unit
+
+The store, its commits and the database pointers form one recovery point and are backed up together, as [Recovery and forgetting](#recovery-and-forgetting-design) describes. Node caches are not backed up.
+
+### Until originals move
+
+While an original exists only on the owner's computer:
+
+1. Keep it where it is.
+2. Run the work locally, or copy only the chosen inputs to a folder for that run and check their size and hash.
+3. Return outputs as new files.
+4. Delete the node's copy after the output is confirmed.
+
+### Acceptance checks
+
+- Two outputs for the same expected version: the first commit wins, and the second stays as a candidate.
+- An output from a stale claim is rejected.
+- An interrupted transfer resumes, or fails without leaving a partial input that a run can read.
+- A restore succeeds with every node cache empty.
 
 ## Reads from another address
 

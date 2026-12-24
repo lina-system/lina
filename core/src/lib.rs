@@ -23,7 +23,7 @@ pub use application::evaluation::{grade, review, voice};
 pub use application::intake;
 pub(crate) use application::services;
 pub(crate) use application::sessions::{host, prompt};
-pub use application::upkeep::removal;
+pub use application::upkeep::{self, removal};
 pub use lina_storage::large_files;
 pub(crate) use platform::assets::playbook;
 pub use platform::assets::{kits, skills};

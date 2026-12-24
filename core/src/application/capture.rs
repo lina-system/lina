@@ -8,8 +8,8 @@ use tokio_postgres::Client;
 use crate::capture::CaptureError;
 use crate::capture::coverage::{State, rfc3339};
 use crate::capture::sources::{self, Kind, Listed, Source};
-use crate::memory::keep::passes::{self, Reader};
-use crate::memory::readers::PASS_INTERVAL;
+use crate::channels::passes::{self, Reader};
+use crate::channels::readers::PASS_INTERVAL;
 use crate::store::Store;
 use crate::talk::queries;
 

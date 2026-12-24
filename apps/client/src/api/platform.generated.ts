@@ -128,7 +128,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Owner-device intake for LINA Helper channel passes. Stores new messages idempotently and records good (including 0-message) or failed passes in memory.channel_passes. */
+        /** @description Owner-device intake for LINA Helper channel passes. Stores new messages idempotently and records good (including 0-message) or failed passes in channels.passes. */
         post: operations["ingestChannelPass"];
         delete?: never;
         options?: never;
@@ -376,7 +376,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description List outgoing notifications released by the single dispatcher for channel bridges. */
+        /** @description List outgoing notifications released by the single dispatcher for messenger bridges. */
         get: operations["listReleasedOutgoing"];
         put?: never;
         post?: never;
@@ -490,7 +490,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Read the single do-not-disturb state shared by every notification channel. */
+        /** @description Read the single do-not-disturb state that every notification delivery follows. */
         get: operations["getDnd"];
         /** @description Update the single do-not-disturb state and append one settings event on change. */
         put: operations["putDnd"];
@@ -1187,6 +1187,10 @@ export interface components {
         MailReader: {
             field?: string;
             item: string;
+            /**
+             * @deprecated
+             * @description Accepted for settings saved by earlier releases. It has no effect.
+             */
             shared_mailboxes?: string[];
         };
         Model: {

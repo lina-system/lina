@@ -26,7 +26,7 @@ The owner chose a new domain on 2026-12-18 (D1 in #1965).
 
 | Alternative | Why it loses |
 | --- | --- |
-| Widen `channels` and change the naming rule of [#1916](https://github.com/lina-system/lina/issues/1916) | A messenger has accounts, rooms, senders and delivery. A screen or a microphone has none of them, and needs sessions, never-capture rules and an expiry. "Channel" would stop naming one thing. |
+| Widen `channels` and change the naming rule of [#1916](https://github.com/lina-system/lina/issues/1916) | A messenger has accounts, rooms, senders and delivery. A screen or a microphone has none of them, and needs sessions, never-capture rules and an expiry. The word `channel` would stop naming one thing. |
 | Keep the originals in `memory` | `memory` would own both the source and what is refined from it. Its role is refined data only, and a withdrawal has to start with the owner of the original. |
 | Make everything a `talk` turn | A turn is something said to an agent. A screen read or overheard speech is addressed to nobody, would fill the conversation, and must expire while the conversation stays. |
 
@@ -56,7 +56,7 @@ A trigger appends every value of `enabled` with its time to `capture.switches`, 
 
 The switch has the core's clock and an observation has the device's, so a device whose clock is wrong is judged by the wrong times. With a clock ten minutes slow, what it observed in the first ten minutes after a switch-off is kept once the source is on again, and what it observed in the first ten minutes after a switch-on is refused.
 
-`GET /capture/sources` lists capture sources beside the messenger readers and conversations. The application layer (`core/src/application/capture.rs`) composes it: `memory` and `talk` each project their own state, and `capture` calls neither. Their entries have no `id`, so no capture route can name one.
+`GET /capture/sources` lists capture sources beside the messenger readers and conversations. The application layer (`core/src/application/capture.rs`) composes it: `channels` and `talk` each project their own state, and `capture` calls neither. Their entries have no `id`, so no capture route can name one.
 
 ### One writer for each kind
 
@@ -286,13 +286,13 @@ No other domain call to or from `capture` is allowed.
 
 | Part of the contract | Current behavior |
 | --- | --- |
-| Messenger originals | The `channels` module and schema are empty. Reader messages are in `memory.channel_messages`, and spool messages are in `talk.messages` ([channels.md](channels.md)). |
+| Messenger originals | Reader messages are in `channels.messages`, and spool messages are in `talk.messages` ([channels.md](channels.md)). |
 | Owner messages from Telegram | The bridge posts to the `talk` route, so the only original is the `talk` row. Question 1 above holds after #1912. |
 | Reference | Capture originals have the shape above. `talk` and `channels` originals do not yet. A spool message has a `uid` hashed from source, room and native id, and an edit adds a digest suffix. A reader message is unique by room and key. |
 | Holder | `talk.messages` and `memory` rows carry `holder`. |
 | Grades | The store allows `owner`, `agent` and `external`. A trigger on `talk.messages` sets the grade from the speaker, and a writer can only lower it. |
 | Masking | `permissions::redact` masks credentials in the text of owner input and imported messages. Captured text goes through `redact::captured`, which also masks the common forms of card, account and national ID numbers. Owner input and messages keep those numbers. Run activity has its own rules for card and IBAN numbers, and for labelled account and national ID numbers (`core/src/goals/activity/privacy.rs`). Pictures and files that are not text are not masked. |
-| Coverage | Capture sources have [intervals](#coverage). For messengers, `memory.channel_passes` keeps the last good and the last failed pass for each messenger and machine. It keeps no history. |
+| Coverage | Capture sources have [intervals](#coverage). For messengers, `channels.passes` keeps the last good and the last failed pass for each messenger and machine. It keeps no history. |
 | Quoted block | `core/src/platform/quoted.rs` treats only the kinds `msg`, `line` and `chan` as external. A capture kind has to be added. |
 | Bytes | The large-file store names objects by SHA-256. The app's upload route refuses a file of 8 MiB or less, and a picture in a conversation is stored in its message row. |
 | Cleanup and backup | The daily sweep knows Forge pointers, run artifacts and conversation files, so it would remove an object that only a capture original names. `storage backup` does not copy the large-file store ([storage.md](storage.md)). |

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use axum::response::IntoResponse;
-use lina_core::memory::readers::{Endpoints, ReaderState};
+use lina_core::channels::readers::{Endpoints, ReaderState};
 use lina_core::serve;
 use lina_core::store::{OwnerStore, Store};
 use serde_json::{Value, json};
@@ -257,7 +257,7 @@ async fn scheduled_reads_survive_process_restart() {
             release.notify_one();
         }
         let (read_at, state) = until("calendar pass and saved cursor", || async {
-            let row = c.query_opt("SELECT good_at, good_messages, failed_at > good_at AS failed, failed_code FROM memory.channel_passes WHERE channel='calendar' AND node='core'",&[]).await.unwrap()?;
+            let row = c.query_opt("SELECT good_at, good_messages, failed_at > good_at AS failed, failed_code FROM channels.passes WHERE channel='calendar' AND node='core'",&[]).await.unwrap()?;
             let at = row.get::<_,SystemTime>(0);
             let state = ReaderState::load(&path);
             if pass == 1 {
@@ -311,10 +311,7 @@ async fn scheduled_reads_survive_process_restart() {
         }
         if pass == 2 || pass == 3 {
             let row = c
-                .query_one(
-                    "SELECT 'chan:' || message_id FROM memory.channel_messages",
-                    &[],
-                )
+                .query_one("SELECT 'chan:' || message_id FROM channels.messages", &[])
                 .await
                 .unwrap();
             let reference = row.get::<_, String>(0);
@@ -351,8 +348,7 @@ async fn scheduled_reads_survive_process_restart() {
             stored = Some(reference);
         }
         if pass == 4 {
-            let rows: i64 =
-                harness::db_cnt(&db, "memory.channel_messages WHERE key='shared1'").await;
+            let rows: i64 = harness::db_cnt(&db, "channels.messages WHERE key='shared1'").await;
             assert_eq!(rows, 2);
             db.lina_core(&["keep", "channels", "leave-out", "calendar", OTHER, OTHER]);
             assert_eq!(coverage(&core).await, json!({}));
@@ -362,7 +358,7 @@ async fn scheduled_reads_survive_process_restart() {
     assert_eq!(previous.calendar.coverage(CAL), None);
     let count: i64 = c
         .query_one(
-            "SELECT count(*) FROM memory.channel_messages WHERE key='shared1'",
+            "SELECT count(*) FROM channels.messages WHERE key='shared1'",
             &[],
         )
         .await
@@ -448,7 +444,7 @@ async fn absent_and_excluded_calendars_give_the_same_empty_result_and_denial() {
 #[tokio::test]
 async fn expiry_on_the_last_call_starts_a_fresh_scan_after_restart() {
     use axum::http::StatusCode;
-    use lina_core::memory::readers::MAX_CALLS_PER_PASS;
+    use lina_core::channels::readers::MAX_CALLS_PER_PASS;
 
     let db = harness::alpha_db("calendar_last_call");
     let store = Store::connect(&db.app_dsn(), 2).await.unwrap();
@@ -461,7 +457,7 @@ async fn expiry_on_the_last_call_starts_a_fresh_scan_after_restart() {
     ));
     let model = harness::scripted_turns(vec![]);
     let rows = async || {
-        c.query("SELECT text FROM memory.channel_messages ORDER BY key", &[])
+        c.query("SELECT text FROM channels.messages ORDER BY key", &[])
             .await
             .unwrap()
             .iter()
@@ -544,7 +540,7 @@ async fn expiry_on_the_last_call_starts_a_fresh_scan_after_restart() {
         let state = until("saved calendar progress or rejected pass", || async {
             let current = ReaderState::load(&path);
             let failed = c.query_opt(
-                "SELECT FROM memory.channel_passes WHERE channel='calendar' AND node='core' AND failed_at > good_at",
+                "SELECT FROM channels.passes WHERE channel='calendar' AND node='core' AND failed_at > good_at",
                 &[],
             ).await.unwrap().is_some();
             (current != prior || failed).then_some(current)

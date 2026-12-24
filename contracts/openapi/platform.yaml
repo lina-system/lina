@@ -70,7 +70,7 @@ paths:
   /channels/intake:
     post:
       operationId: ingestChannelPass
-      description: Owner-device intake for LINA Helper channel passes. Stores new messages idempotently and records good (including 0-message) or failed passes in memory.channel_passes.
+      description: Owner-device intake for LINA Helper channel passes. Stores new messages idempotently and records good (including 0-message) or failed passes in channels.passes.
       requestBody:
         required: true
         content:
@@ -246,7 +246,7 @@ paths:
   /settings/dnd:
     get:
       operationId: getDnd
-      description: Read the single do-not-disturb state shared by every notification channel.
+      description: Read the single do-not-disturb state that every notification delivery follows.
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DndStatus'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
     put:
       operationId: putDnd
@@ -256,7 +256,7 @@ paths:
   /outgoing/released:
     get:
       operationId: listReleasedOutgoing
-      description: List outgoing notifications released by the single dispatcher for channel bridges.
+      description: List outgoing notifications released by the single dispatcher for messenger bridges.
       parameters:
         - {name: after, in: query, required: false, schema: {type: string, format: date-time}}
         - {name: after_id, in: query, required: false, schema: {type: string, format: uuid}}
@@ -836,7 +836,7 @@ components:
       properties:
         item: {type: string, minLength: 1, pattern: \S}
         field: {type: string, minLength: 1, pattern: \S}
-        shared_mailboxes: {type: array, maxItems: 128, items: {type: string, minLength: 1, pattern: \S}}
+        shared_mailboxes: {type: array, deprecated: true, description: 'Accepted for settings saved by earlier releases. It has no effect.', maxItems: 128, items: {type: string, minLength: 1, pattern: \S}}
     Device:
       type: object
       properties:

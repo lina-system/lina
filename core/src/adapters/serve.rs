@@ -130,6 +130,8 @@ pub(crate) struct App {
     /// Random id made in memory at each core start so event cursors from before a restart resync.
     events_boot: String,
     hold: Duration,
+    /// Held while an import of earlier channel messages runs.
+    importing: Mutex<()>,
     pub(crate) large_files: LargeFiles,
     lease: Duration,
     activity: Arc<Notify>,
@@ -261,13 +263,18 @@ impl IntoResponse for Refusal {
 }
 
 pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
-    serve_with_readers(listener, core, crate::memory::readers::Endpoints::default()).await
+    serve_with_readers(
+        listener,
+        core,
+        crate::channels::readers::Endpoints::default(),
+    )
+    .await
 }
 
 pub async fn serve_with_readers(
     listener: TcpListener,
     core: Core,
-    endpoints: crate::memory::readers::Endpoints,
+    endpoints: crate::channels::readers::Endpoints,
 ) -> io::Result<()> {
     serve_with_routine_clock(listener, core, endpoints, SystemTime::now).await
 }
@@ -275,7 +282,7 @@ pub async fn serve_with_readers(
 pub async fn serve_with_routine_clock(
     listener: TcpListener,
     mut core: Core,
-    endpoints: crate::memory::readers::Endpoints,
+    endpoints: crate::channels::readers::Endpoints,
     routine_now: impl Fn() -> SystemTime + Send + Sync + 'static,
 ) -> io::Result<()> {
     for agent in crate::world::folders::adopt(&core.home)? {
@@ -325,6 +332,7 @@ pub async fn serve_with_routine_clock(
         large_files: core.large_files,
         lease: core.lease,
         activity: Arc::default(),
+        importing: Mutex::default(),
         night: Notify::new(),
         mail_recovery: Mutex::default(),
         mail_periods: Mutex::default(),
@@ -463,16 +471,16 @@ pub async fn serve_with_routine_clock(
     tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });
     let reading = Arc::clone(&app);
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(crate::memory::readers::PASS_INTERVAL);
+        let mut interval = tokio::time::interval(crate::channels::readers::PASS_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let state_path = reading.services.home.join("channel-readers-state.json");
-        let mut state = crate::memory::readers::ReaderState::load(&state_path);
+        let mut state = crate::channels::readers::ReaderState::load(&state_path);
         let mut imported = chrono::DateTime::<chrono::Utc>::from(SystemTime::now());
         loop {
             interval.tick().await;
             let now = chrono::DateTime::<chrono::Utc>::from(SystemTime::now());
             let before = state.clone();
-            let reports = crate::memory::readers::run_once(
+            let reports = crate::channels::readers::run_once(
                 &reading.services.store,
                 &reading.owner_store,
                 reading.services.secrets.as_deref(),
@@ -506,7 +514,7 @@ pub async fn serve_with_routine_clock(
                     &reading.services.store,
                     program,
                     crate::capture::outside::LIMIT,
-                    crate::memory::readers::NODE,
+                    crate::channels::readers::NODE,
                     imported,
                     now,
                 )
