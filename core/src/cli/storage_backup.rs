@@ -55,7 +55,7 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
             );
         }
     }
-    finish_replacements(folder)?;
+    finish_replacements(folder, &lock)?;
     let partial = folder.join(format!("{today}.partial"));
     absent_is_removed(fs::remove_dir_all(&partial))?;
     // A default ACL on the folder replaces the umask, so the mode is asked for as well.
@@ -73,35 +73,38 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
 
     // The new backup is on the disk before the earlier one goes, so a power loss cannot take both.
     for file in fs::read_dir(&partial)? {
-        fs::File::open(file?.path())?.sync_all()?;
+        sync(&fs::File::open(file?.path())?)?;
     }
-    sync_folder(&fs::File::open(&partial)?)?;
+    sync(&fs::File::open(&partial)?)?;
     let day = folder.join(today.to_string());
     let old = folder.join(format!("{today}{REPLACED}"));
     absent_is_removed(fs::rename(&day, &old))?;
     fs::rename(&partial, &day)?;
-    sync_folder(&lock)?;
+    sync(&lock)?;
     absent_is_removed(fs::remove_dir_all(&old))?;
     Ok(prune(folder, today, keep)?)
 }
 
-fn sync_folder(folder: &fs::File) -> io::Result<()> {
-    match folder.sync_all() {
-        // Some network filesystems cannot sync a folder.
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
-            ) =>
-        {
-            Ok(())
-        }
+/// Writes a file or folder through to the disk. Some network filesystems refuse that for a folder, and on a Mac for a
+/// file too, where a plain `fsync` may still work: a backup that is not synced is better than none.
+fn sync(file: &fs::File) -> io::Result<()> {
+    let refused = |e: &io::Error| {
+        matches!(
+            e.kind(),
+            io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+        )
+    };
+    match file.sync_all() {
+        Err(e) if refused(&e) => match rustix::fs::fsync(file).map_err(io::Error::from) {
+            Err(e) if refused(&e) => Ok(()),
+            synced => synced,
+        },
         synced => synced,
     }
 }
 
 /// A run stopped while it replaced a day's folder: the earlier backup goes back unless the new one took its place.
-fn finish_replacements(folder: &Path) -> io::Result<()> {
+fn finish_replacements(folder: &Path, opened: &fs::File) -> io::Result<()> {
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -117,6 +120,7 @@ fn finish_replacements(folder: &Path) -> io::Result<()> {
         };
         let day = folder.join(day);
         if day.exists() {
+            sync(opened)?;
             fs::remove_dir_all(entry.path())?;
         } else {
             fs::rename(entry.path(), day)?;
