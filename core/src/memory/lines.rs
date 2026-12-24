@@ -19,7 +19,8 @@ const OPEN: &str = "SELECT l.at::text, l.grade, 'page:' || l.page_slug, substr(l
         to_char(l.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at, l.end_reason,
         rival.line_id AS contested_with,
         ARRAY(SELECT s.message_id FROM memory.line_sources AS s WHERE s.line_id = l.line_id AND s.message_id IS NOT NULL ORDER BY s.message_id) AS message_ids
-    FROM memory.lines AS l LEFT JOIN memory.lines AS successor ON successor.line_id = l.replaced_by
+    FROM memory.lines AS l LEFT JOIN memory.lines AS successor
+        ON successor.line_id = l.replaced_by AND memory.line_readable(successor.line_id)
     {rival}
     LEFT JOIN LATERAL (
         WITH RECURSIVE chain AS (

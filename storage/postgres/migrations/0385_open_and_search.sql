@@ -6,7 +6,8 @@
 -- immediate successor `replaced_by`; `current` names the line that text belongs to (lina#2322). Forgetting that line
 -- scrubs `now` from earlier results, and forgetting a line between the two leaves it. Results stored before this have
 -- no `current`: their `now` is the text of `replaced_by`.
--- Rollback: restore talk.redact_tool_json and talk.collect_redaction_spans from 0351_forget_quoted_results.sql.
+-- Rollback: restore talk.redact_tool_json and talk.collect_redaction_spans from 0351_forget_quoted_results.sql. They do
+-- not know `current`: forgetting a later line then leaves its text in the `now` of results stored since this migration.
 
 CREATE OR REPLACE FUNCTION talk.redact_tool_json(
     raw text,
