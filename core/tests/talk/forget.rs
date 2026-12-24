@@ -5323,3 +5323,130 @@ async fn forget_line_reaches_a_long_ask_result_without_citations() {
     let next = m.requests().last().unwrap().clone();
     assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
 }
+
+/// Keeps a line through a remember call, and returns the turn's summary, its message and the line.
+async fn remembered_turn(db: &Database, said: &str, kept: &str) -> (String, String, String) {
+    page(db, PAGE, "*", "").await;
+    let (_, core) = run(
+        db,
+        rs! { rcall!("call_keep", remember {"text": kept}), says("Noted.") },
+    );
+    say_ok(&core, said).await;
+    drop(core);
+    let line: i64 = q1(db, "SELECT line_id FROM memory.lines WHERE text = $1", &[&kept]).await;
+    let uid: String = q1(
+        db,
+        "SELECT uid FROM talk.messages WHERE role = 'user' AND strpos(content, $1) > 0",
+        &[&said],
+    )
+    .await;
+    let sum = summarize_turn_of(db, said, "A note was kept.").await;
+    (sum, format!("msg:{uid}"), format!("line:{line}"))
+}
+
+/// The `next` after the first page of sum, which ends before the turn's tool call. A call is only cut inside when it comes
+/// first on its page.
+async fn next_before_the_call(db: &Database, sum: &str) -> String {
+    let (m, core) = run(
+        db,
+        rs! { rcall!("call_expand_first", expand {"ref": sum, "budget_tokens": 25}), says("Read.") },
+    );
+    say_ok(&core, "Read the start of it.").await;
+    let req = m.requests().last().unwrap().clone();
+    let text = vs(paired_tool_result(&req, "call_expand_first"), "content");
+    let first: Value = serde_json::from_str(text).unwrap();
+    assert!(!text.contains("call remember"), "the first page must end before the call: {text}");
+    first["next"].as_str().unwrap().to_owned()
+}
+
+/// Copies of text in the saved result of one call: its message, and its session line.
+async fn result_copies(db: &Database, call: &str, text: &str) -> (i64, i64) {
+    let row = qrow(
+        db,
+        "SELECT (SELECT count(*) FROM talk.messages WHERE role = 'tool' AND tool_call_id = $1 AND strpos(content, $2) > 0),
+                (SELECT count(*) FROM talk.session_lines WHERE strpos(line, $1) > 0 AND strpos(line, 'toolResult') > 0 AND strpos(line, $2) > 0)",
+        &[&call, &text],
+    )
+    .await;
+    (row.get(0), row.get(1))
+}
+
+#[tokio::test]
+async fn forget_message_clears_an_expand_result_that_shows_its_calls() {
+    const MARK: &str = "violet-9931";
+    let db = alpha_db("talk_forget_expand_calls_message");
+    let (sum, msg, _) = remembered_turn(&db, "Keep this.", "violet-9931 opens the shed door at the far end of the yard.").await;
+    let (_, core) = run(&db, rs! { says("Fine.") });
+    say_ok(&core, "The ferry leaves at noon.").await;
+    drop(core);
+    let other = summarize_turn_of(&db, "The ferry leaves at noon.", "A timetable.").await;
+    let next = next_before_the_call(&db, &sum).await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_expand_calls", expand {"ref": &sum}),
+            rcall!("call_expand_cut", expand {"ref": &sum, "budget_tokens": 20, "next": &next}),
+            rcall!("call_expand_other", expand {"ref": &other}),
+            says("Read."),
+            rcall!("call_forget_it", forget {"refs": [&msg]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Read the earlier talk again.").await;
+    let before = m.requests().last().unwrap().clone();
+    for call in ["call_expand_calls", "call_expand_cut"] {
+        has! { vs(paired_tool_result(&before, call), "content"); "call remember", MARK };
+        assert_eq!(result_copies(&db, call, MARK).await, (1, 1), "{call}");
+    }
+    say_ok(&core, &format!("Forget {msg}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    for call in ["call_expand_calls", "call_expand_cut"] {
+        assert_eq!(vs(paired_tool_result(&next, call), "content"), "This item was forgotten.", "{call}");
+        assert_eq!(result_copies(&db, call, MARK).await, (0, 0), "{call}");
+    }
+    assert_eq!(
+        vs(paired_tool_result(&next, "call_expand_other"), "content"),
+        vs(paired_tool_result(&before, "call_expand_other"), "content")
+    );
+}
+
+#[tokio::test]
+async fn forget_line_clears_an_expand_result_cut_inside_its_remember_call() {
+    forget_line_after_expands("talk_forget_expand_calls_line", false).await;
+}
+
+/// The summary that both results came from is gone before the forget, so only the message whose call they show links them.
+#[tokio::test]
+async fn forget_line_clears_a_cut_expand_result_whose_summary_was_withdrawn_before() {
+    forget_line_after_expands("talk_forget_expand_calls_withdrawn", true).await;
+}
+
+async fn forget_line_after_expands(name: &str, withdrawn: bool) {
+    const MARK: &str = "violet-9931";
+    let db = alpha_db(name);
+    let (sum, _, line) = remembered_turn(&db, "Keep this.", "violet-9931 opens the shed door at the far end of the yard.").await;
+    let next = next_before_the_call(&db, &sum).await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_expand_calls", expand {"ref": &sum}),
+            rcall!("call_expand_cut", expand {"ref": &sum, "budget_tokens": 20, "next": &next}),
+            says("Read."),
+            rcall!("call_forget_it", forget {"refs": [&line]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Read the earlier talk again.").await;
+    let before = m.requests().last().unwrap().clone();
+    has! { vs(paired_tool_result(&before, "call_expand_calls"), "content"); "call remember", MARK, &line };
+    let cut = vs(paired_tool_result(&before, "call_expand_cut"), "content");
+    has! { cut; "call remember", MARK };
+    assert!(!cut.contains(&line), "the cut result must not name the line: {cut}");
+    if withdrawn {
+        db_batch(&db, "DELETE FROM memory.summaries").await;
+    }
+    say_ok(&core, &format!("Forget {line}.")).await;
+    let whole = result_copies(&db, "call_expand_calls", MARK).await;
+    let cut = result_copies(&db, "call_expand_cut", MARK).await;
+    assert_eq!((whole, cut), ((0, 0), (0, 0)), "(whole result, cut result)");
+}
