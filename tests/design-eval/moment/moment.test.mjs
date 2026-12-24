@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -544,6 +545,31 @@ test('a lock file that can be neither emptied nor deleted hides no error and sto
   // A folder has taken the place of the lock file.
   assert.throws(() => replace(file, () => { rmSync(next); mkdirSync(next); throw new Error('no'); }, () => { undone = true; }), /^Error: no; .*\.next is left: /);
   assert.equal(undone, true);
+});
+
+test('an undo that fails is named beside the first error, and the file is unlocked', () => {
+  const file = decided();
+  assert.throws(() => replace(file, () => { throw new Error('no'); }, () => { throw new Error('worse'); }), /^Error: no; not undone: worse$/);
+  assert.equal(existsSync(`${file}.next`), false);
+});
+
+test('a removal that cannot unlock a case is refused, names the lock and changes nothing', () => {
+  const file = decided();
+  const { correction } = handOver(file, nell, 'reed-jumped', shelf, request);
+  const before = [file, correction].map((path) => readFileSync(path, 'utf8'));
+  const real = fs.rmSync;
+  fs.rmSync = (path, ...rest) => {
+    if (path === `${correction}.next`) throw new Error('the disk said no');
+    return real(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => remove(file, nell, 'shelf-session'), /could not be released; .*correction\.json\.next is left: the disk said no/);
+  } finally {
+    fs.rmSync = real;
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual([file, correction].map((path) => readFileSync(path, 'utf8')), before);
 });
 
 test('a case that a failed hand-over cannot delete is named beside the first error', () => {

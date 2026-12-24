@@ -179,14 +179,16 @@ function buildCase(file, project, id, dir, request) {
 /** Runs `act` while it holds the lock of every file. `replace` unlocks a file and leaves it as it was when its callback throws. */
 function holding([file, ...others], act) {
   if (!file) return act();
-  const finished = new Error('finished');
+  // `replace` adds to this message what went wrong while it unlocked the file.
+  const released = 'a case could not be released';
+  const finished = new Error(released);
   try {
     replace(file, () => {
       holding(others, act);
       throw finished;
     });
   } catch (error) {
-    if (error !== finished) throw error;
+    if (error !== finished || error.message !== released) throw error;
   }
 }
 
