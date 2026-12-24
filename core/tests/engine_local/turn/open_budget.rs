@@ -190,12 +190,12 @@ async fn no_cut_splits_a_secret() {
     let block = [
         "\n-----BEGIN ",
         "PRIVATE KEY-----\n",
-        &format!("{}\n", body.repeat(8)).repeat(40),
+        &format!("{0}+{0}/{1}\n", body.repeat(3), &body.repeat(2)[2..]).repeat(50),
         "-----END ",
         "PRIVATE KEY-----",
     ]
     .concat();
-    let (key_mask, block_mask) = (" «redacted:sk-…»", "\n[REDACTED PRIVATE KEY]".repeat(42));
+    let (key_mask, block_mask) = (" «redacted:sk-…»", "\n[REDACTED PRIVATE KEY]".repeat(52));
     let block_mask = block_mask.as_str();
 
     // The first of each pair crosses the cut of `now`, the second the end of a page.
@@ -206,6 +206,7 @@ async fn no_cut_splits_a_secret() {
         (7_992, &key, key_mask),
         (1_500, &block, block_mask),
         (7_000, &block, block_mask),
+        (4_800, &block, block_mask),
     ] {
         let start = "a".repeat(before);
         let (old, new) = replaced(&c, "short", &format!("{start}{secret}\nend")).await;
@@ -229,6 +230,16 @@ async fn no_cut_splits_a_secret() {
         );
     }
 
+    // Quoted text has a mark in front of each line, so a page may not start at the name of a form field.
+    let form = format!(
+        "{}\na=1&accessToken={body}{body}&b=2\nend",
+        "a".repeat(7_975)
+    );
+    let notice = line(&c, "external", &form).await;
+    let (_, whole) = read_whole(&c, "form", &format!("line:{notice}"), 0).await;
+    assert!(whole.contains("a=1&accessToken="), "{}", &whole[7_900..]);
+    assert!(!whole.contains(body), "{}", &whole[7_900..]);
+
     let title = format!("{}{key}", "a".repeat(995));
     c.owner
         .execute(
@@ -245,7 +256,7 @@ async fn no_cut_splits_a_secret() {
     );
 }
 
-/// The page that starts at such a line puts the line's reference in front of it.
+/// The page that starts at such a line puts the line's reference in front of it, and a forget still finds the next line.
 #[tokio::test]
 async fn a_named_secret_at_the_start_of_a_page_stays_masked() {
     let c = budget_ctx("open_budget_named").await;
@@ -266,6 +277,51 @@ async fn a_named_secret_at_the_start_of_a_page_stays_masked() {
     assert!(first["next"].is_number(), "one page holds it all: {first}");
     assert!(whole.contains("API_KEY="), "{whole}");
     assert!(!whole.contains(body), "{}", &whole[7_900..]);
+
+    let kept: i64 = c
+        .scalar(
+            "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+             VALUES ('*', 'shed', '2026-11-21', 'agent', 'The spare handle is under the blue pot.') RETURNING line_id",
+            &[],
+        )
+        .await;
+    let (_, whole) = read_whole(&c, "pot", "page:shed", 0).await;
+    assert!(whole.contains("blue pot"), "{}", &whole[7_900..]);
+    let forgotten = format!("line:{kept}");
+    let calls = [("forget-pot", "forget", json!({"refs": [forgotten]}))];
+    let got = turn(
+        &c.core,
+        &c.stand_in,
+        "alpha",
+        &format!("Forget {forgotten}."),
+        &calls,
+    )
+    .await;
+    assert_eq!(got[0]["forgotten"], json!([forgotten]), "{}", got[0]);
+    let left: Vec<String> = c
+        .owner
+        .query(
+            "SELECT content FROM talk.messages WHERE role = 'tool' AND tool_name = 'open' ORDER BY message_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(
+        left.iter()
+            .any(|text| text.contains("This item was forgotten.")),
+        "{left:?}"
+    );
+    assert!(
+        left.iter().any(|text| text.contains("API_KEY=")),
+        "{left:?}"
+    );
+    assert!(
+        !left.iter().any(|text| text.contains("blue pot")),
+        "{left:?}"
+    );
 }
 
 #[tokio::test]

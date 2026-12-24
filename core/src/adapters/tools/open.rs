@@ -24,8 +24,9 @@ const OPEN_MAX_BYTES: usize = 24 * 1024;
 /// Text on each side of a cut that is looked at so the cut does not split a secret: more than a 4096-bit RSA key block.
 const MASK_CHARS: i32 = 4_000;
 const READ_CHARS: i32 = PAGE_CHARS + MASK_CHARS;
-/// Places a cut tries, each of which masks the text again. A private key block of `MASK_CHARS` has fewer.
-const CUT_TRIES: usize = 256;
+/// Places a cut tries, each of which masks the text again. A 4096-bit RSA key block has about 300, one for each line
+/// break and each side of a `+` or `/`.
+const CUT_TRIES: usize = 400;
 /// Characters of the line that holds today shown beside a replaced one: enough for any remembered fact, and small enough
 /// to leave the page to the replaced line's own text. The rest is behind that line's own ref.
 const NOW_CHARS: usize = 2_000;
@@ -345,7 +346,7 @@ pub(super) async fn open(
         }
         let full_text: String = row.get("text");
         let total_len: i32 = row.get("length");
-        type PageBound<'a> = (&'a str, String, i32, Vec<i32>);
+        type PageBound<'a> = (&'a str, &'a str, String, i32, Vec<i32>);
         let line_meta = match target {
             Target::Line(id) => {
                 let verdict = if row.get::<_, &str>("state") == "contested"
@@ -367,12 +368,9 @@ pub(super) async fn open(
         let page_meta = match target {
             Target::Page(slug) => {
                 let leading_line: Option<String> = row.get("leading_line");
-                let leading_len = leading_line
-                    .as_ref()
-                    .map_or(0, |prefix| prefix.chars().count() as i32);
                 let compiled_len: i32 = row.get("compiled_len");
                 let entry_starts: Vec<i32> = row.get("entry_starts");
-                Some((slug, leading_line, leading_len, compiled_len, entry_starts))
+                Some((slug, leading_line, compiled_len, entry_starts))
             }
             _ => None,
         };
@@ -391,25 +389,23 @@ pub(super) async fn open(
                 Target::Span(_) => json!({"ref": reference, "kind": "span", "date": row.get::<_, String>(0), "grade": row.get::<_, String>(1), "text": slice, "next": next}),
                 Target::Page(_) => {
                     // Repeat the originating [line:<id>] header on mid-line continuation slices so forget can identify it without touching kept lines.
-                    let (slug, leading_line, leading_len, compiled_len, entry_starts) =
+                    let (slug, leading_line, compiled_len, entry_starts) =
                         page_meta.as_ref().expect("page meta loaded");
-                    let shown = leading_line.as_ref().map(|prefix| format!("{prefix}{slice}"));
-                    let shown_text = shown.as_deref().unwrap_or(slice);
-                    let shown_len = shown_text.chars().count() as i32;
+                    let header = leading_line.as_deref().unwrap_or_default();
+                    let slice_len = slice.chars().count() as i32;
                     let raw_compiled = if leading_line.is_some() {
                         0
                     } else {
-                        (*compiled_len - at).clamp(0, shown_len)
+                        (*compiled_len - at).clamp(0, slice_len)
                     };
                     let raw_entry_starts: Vec<i32> = entry_starts
                         .iter()
                         .copied()
-                        .map(|off| if off == 0 { 0 } else { off + *leading_len })
-                        .filter(|&off| off < shown_len)
+                        .filter(|&off| off < slice_len)
                         .collect();
-                    page_bound = Some((*slug, shown_text.to_owned(), raw_compiled, raw_entry_starts));
+                    page_bound = Some((*slug, header, slice.to_owned(), raw_compiled, raw_entry_starts));
                     // Masked before the header goes in front of it: a `NAME=value` is known only at the start of its line.
-                    let text = format!("{}{}", leading_line.as_deref().unwrap_or_default(), stored(slice));
+                    let text = format!("{header}{}", stored(slice));
                     let mut p = json!({"ref": reference, "kind": "page", "title": label(row.get(0)), "text": text, "next": next});
                     if let Some(other) = row.get::<_, Option<String>>("other") {
                         p[if row.get::<_, bool>("is_shared") { "own" } else { "shared" }] = json!(other);
@@ -436,12 +432,18 @@ pub(super) async fn open(
         if let (
             Some((conv, call_id)),
             reads::Target::Turn(turn_id),
-            Some((slug, raw_text, raw_compiled, raw_entry_starts)),
+            Some((slug, header, raw_text, raw_compiled, raw_entry_starts)),
         ) = (call, receipt, page_bound)
         {
+            // Mapped without the header, as the text was masked, then moved behind it.
             let delivered = masked["text"].as_str().unwrap_or_default();
-            let (compiled_chars, entry_starts) =
+            let delivered = delivered.strip_prefix(header).unwrap_or(delivered);
+            let (compiled_chars, mut entry_starts) =
                 masked_page_bounds(&raw_text, raw_compiled, &raw_entry_starts, delivered);
+            let header_len = header.chars().count() as i32;
+            for start in entry_starts.iter_mut().filter(|start| **start > 0) {
+                *start += header_len;
+            }
             crate::talk::record_page_open_bound(
                 tx,
                 conv,
@@ -618,23 +620,33 @@ fn paged<T>(text: &str, build: impl Fn(&str) -> (Value, T)) -> Result<(Value, T)
             n => ends[n - 1],
         },
     };
-    Ok(build(match clean_cut(text, end) {
+    let quoted = build(&text[..end]).0["external"].is_string();
+    Ok(build(match clean_cut(text, end, quoted) {
         0 => &text[..end],
         cut => &text[..cut],
     }))
 }
 
 /// The last place up to `end` that splits no secret: both parts, masked alone, read as the masked whole does.
-/// 0 when the last `MASK_CHARS` bytes before `end` have no such place among the first `CUT_TRIES` tried.
-fn clean_cut(text: &str, end: usize) -> usize {
+/// 0 when the last `MASK_CHARS` bytes before `end` have no such place among the first `CUT_TRIES` tried. `quoted` text is
+/// judged as `quoted::block` shows it, because its marks decide what is at the start of a line.
+fn clean_cut(text: &str, end: usize, quoted: bool) -> usize {
     if end == text.len() {
         return end;
     }
-    let whole = stored(text);
+    let mark = if quoted { "> " } else { "" };
+    let shown = |part: &str| {
+        stored(&format!(
+            "{mark}{}",
+            part.replace('\n', &format!("\n{mark}"))
+        ))
+    };
+    let whole = shown(text);
     let clean = |cut: &usize| {
-        whole
-            .strip_suffix(stored(&text[*cut..]).as_str())
-            .is_some_and(|head| head == stored(&text[..*cut]))
+        shown(&text[*cut..])
+            .strip_prefix(mark)
+            .and_then(|rest| whole.strip_suffix(rest))
+            .is_some_and(|head| head == shown(&text[..*cut]))
     };
     // A place inside a word is passed over unless it is `end`: a long key would otherwise be masked once per character.
     let in_word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
@@ -653,7 +665,7 @@ fn clean_cut(text: &str, end: usize) -> usize {
 fn now(text: &str) -> (String, Option<usize>) {
     match text.char_indices().nth(NOW_CHARS) {
         Some((end, _)) => {
-            let shown = &text[..clean_cut(text, end)];
+            let shown = &text[..clean_cut(text, end, false)];
             (shown.to_owned(), Some(shown.chars().count()))
         }
         None => (text.to_owned(), None),
