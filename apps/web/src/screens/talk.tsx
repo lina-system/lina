@@ -347,7 +347,7 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
     if (!list.current) return;
     const observer = new MutationObserver(() => {
       const scroller = list.current && scrollerOf(list.current);
-      if (!scroller || !seen.current.lines.length || !atEnd.current) return;
+      if (!scroller || !(seen.current.lines.length || waiting.current) || !atEnd.current) return;
       if (scroller.scrollTop < lastTop.current && atBottom(scroller)) moved(scroller);
     });
     observer.observe(list.current.closest(".agent-talk") ?? list.current, { subtree: true, childList: true, characterData: true, attributes: true });
