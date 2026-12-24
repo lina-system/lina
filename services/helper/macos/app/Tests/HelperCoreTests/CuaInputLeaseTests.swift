@@ -31,6 +31,15 @@ final class CuaInputLeaseTests: XCTestCase {
         XCTAssertEqual(lease.status(), .null)
     }
 
+    func testEveryGrantIsCountedSoAShortLeaseStillShows() throws {
+        let lease = CuaInputLease()
+        XCTAssertEqual(lease.grants, 0)
+        _ = try lease.grant(holder: "hermes-a")
+        assertHelperError(.busy) { _ = try lease.grant(holder: "hermes-b") }
+        try lease.release(holder: "hermes-a")
+        XCTAssertEqual(lease.grants, 1)
+    }
+
     func testHolderAndTTLValidation() throws {
         let lease = CuaInputLease()
         for holder in ["a", "A_z-0.9:@", String(repeating: "a", count: 64)] {

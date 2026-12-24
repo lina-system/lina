@@ -40,22 +40,29 @@ do {
         )
     }()
     defer { channels?.stop() }
-    let dispatcher = ActionDispatcher(actions: SystemActions.registry(home: configuration.home, outbox: outbox, cua: cua, channels: channels))
+    // The core's capture transport supplies the decisions and the sink (lina#1966, lina#1969).
+    let capture = CaptureService(home: configuration.home, policyPath: configuration.policyPath, cua: cua,
+                                 decisions: nil, sink: nil)
+    defer { capture.stop() }
+    let dispatcher = ActionDispatcher(actions: SystemActions.registry(home: configuration.home, outbox: outbox, cua: cua,
+                                                                      channels: channels, capture: capture))
     let server = HelperServer(configuration: configuration, dispatcher: dispatcher, audit: audit, outbox: outbox, cua: cua)
     try server.start()
-    let delegate = LifecycleDelegate { server.stop(); channels?.stop(); cua.shutdown() }
+    let delegate = LifecycleDelegate { capture.stop(); server.stop(); channels?.stop(); cua.shutdown() }
     app.delegate = delegate
     signal(SIGTERM, SIG_IGN)
     signal(SIGINT, SIG_IGN)
     let signals = [SIGTERM, SIGINT].map { number in
         let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-        source.setEventHandler { server.stop(); channels?.stop(); cua.shutdown(); app.terminate(nil) }
+        source.setEventHandler { capture.stop(); server.stop(); channels?.stop(); cua.shutdown(); app.terminate(nil) }
         source.resume()
         return source
     }
     cua.startMonitoring()
     channels?.start()
-    withExtendedLifetime((server, signals, cua, channels, delegate)) { app.run() }
+    capture.start()
+    let statusItem = CaptureStatusItem(capture: capture)
+    withExtendedLifetime((server, signals, cua, channels, capture, statusItem, delegate)) { app.run() }
     server.stop()
 } catch {
     Logger(subsystem: "app.lina-os.helper", category: "startup").error("helper startup failed")
