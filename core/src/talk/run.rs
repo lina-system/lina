@@ -4283,6 +4283,7 @@ impl<'a> Conversing<'a, '_> {
         // subject into or out of a scoped term correction, or arrive after World is disabled or a
         // source changes, so reopen without the stale slot before delivery.
         let world_changed = self.world_recheck().hold(self.services, self.turn).await;
+        let for_world = matches!(world_changed, Ok(Some(_)));
         let reopen = match world_changed {
             Ok(Some(hold)) => Ok(Some(hold)),
             Ok(None) => term_slot_changed(
@@ -4312,11 +4313,11 @@ impl<'a> Conversing<'a, '_> {
                 self.steered.push(words);
                 pending.push(steer);
             }
-            // Never replace the runtime while tool/approval futures still hold its `c`/`a` IDs, while a tool of its own runs, or
-            // before it has read the result of a call that ran.
+            // Never replace the runtime while tool/approval futures still hold its `c`/`a` IDs, or before it has read the
+            // result of a call that ran. World state must not cut off a tool of its own either; a changed term does.
             let unread = matches!(&*length, Length::Covering { kept, .. }
                 if kept.iter().any(|a| matches!(a, Answer::Result { .. })));
-            let runs_a_call = engine_runs && self.stream.runs_a_call();
+            let runs_a_call = for_world && engine_runs && self.stream.runs_a_call();
             if should_defer_world_reopen(
                 answers_in_flight || unread || runs_a_call,
                 matches!(*length, Length::Holding),
