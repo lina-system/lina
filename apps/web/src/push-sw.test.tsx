@@ -2,24 +2,27 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { PushMessage, PushShowMessage, PushSubscriptionRequest, PushSubscriptionResult } from "../../client/src/api/client";
+import type { OutgoingBadge, PushMessage, PushShowMessage, PushSubscriptionRequest, PushSubscriptionResult } from "../../client/src/api/client";
 import { App } from "./app";
 import { BOARD_BASE } from "../../client/src/api/client";
-import type { WriteResult } from "../../client/src/data/source";
+import { HttpSource } from "../../client/src/data/http-source";
+import type { ReadResult, WriteResult } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
 import { SYNTHETIC_PUSH_KEY, SyntheticPushManager, SyntheticSource } from "./data/synthetic-source";
 import { foldReason } from "../../client/src/model/fold";
 import { APP_NAME, stampManifest, WORK_ONLY } from "./mode";
-import { base64UrlBytes, subscriptionBody, type CloseMatch, type OpenRequest, type PushHost, type PushManagerLike, type Shown } from "./push";
+import { base64UrlBytes, browserPushHost, Outgoing, subscriptionBody, type CloseMatch, type OpenRequest, type PushHost, type PushManagerLike } from "./push";
 import { openProfile } from "./test/helpers";
 import { clock } from "../../client/src/time";
 import { Actions } from "./ui/actions";
 import { approvalOf } from "./fixtures/approvals";
+import { REPORT_IDS } from "./fixtures/reports";
 import { PUSH_LINE, PUSH_RECOMMEND, SEP } from "../../client/src/words";
 
 afterEach(async () => {
   await act(async () => cleanup());
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   document.body.innerHTML = "";
 });
@@ -29,7 +32,6 @@ function browser(options: { ios?: boolean; standalone?: boolean; permission?: No
   const manager = options.manager === undefined ? new SyntheticPushManager() : options.manager;
   const asked: NotificationPermission[] = [];
   const closed: CloseMatch[] = [];
-  const shown: Shown[] = [];
   const listeners = new Set<(open: OpenRequest) => void>();
   const host: PushHost = {
     ios: options.ios ?? false,
@@ -37,20 +39,37 @@ function browser(options: { ios?: boolean; standalone?: boolean; permission?: No
     permission: () => permission,
     async requestPermission() { permission = options.answer ?? "granted"; asked.push(permission); return permission; },
     manager: async () => manager,
+    badge: null,
     close: (m) => closed.push(m),
-    show: (e) => shown.push(e),
     onOpen(l) { listeners.add(l); return () => listeners.delete(l); },
   };
-  return { host, manager, asked, closed, shown, open: (req: OpenRequest) => listeners.forEach((l) => l(req)) };
+  return { host, manager, asked, closed, open: (req: OpenRequest) => listeners.forEach((l) => l(req)) };
+}
+
+/** The real host over a browser with a service worker and, unless `badge` is false, an app icon that holds a number. */
+function device(options: { badge?: boolean } = {}) {
+  const icon = { number: 9 }, showNotification = vi.fn(async () => {}), raised = vi.fn(), manager = new SyntheticPushManager();
+  const ready = Promise.resolve({ scope: "https://hub.example/app/", showNotification, active: null });
+  const badging = { setAppBadge: async (count: number) => { icon.number = count; }, clearAppBadge: async () => { icon.number = 0; } };
+  const navigator = { userAgent: "", platform: "", maxTouchPoints: 0, serviceWorker: { ready, addEventListener() {}, removeEventListener() {} }, ...(options.badge === false ? {} : badging) };
+  const host = browserPushHost({ matchMedia: () => ({ matches: false }), navigator, Notification: Object.assign(raised, { permission: "granted" }), PushManager: class {} } as never, manager);
+  return { host, manager, icon, ready, showNotification, raised };
 }
 
 async function open(source: SyntheticSource, host: PushHost, hash = "#/todos") {
   vi.stubGlobal("matchMedia", (q: string) => ({ matches: true, media: q, addEventListener() {}, removeEventListener() {} }));
   window.history.replaceState(null, "", `/app/${hash}`);
-  const view = render(<App store={new Store(source)} pushHost={host} />);
+  const store = new Store(source), view = render(<App store={store} pushHost={host} />);
   await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
-  return view;
+  return Object.assign(view, { store });
 }
+
+/** Moves to the address and returns once the browser has told the app, which it does a moment later. */
+const go = (hash: string) => act(async () => {
+  const told = new Promise((done) => window.addEventListener("hashchange", done, { once: true }));
+  window.location.hash = hash;
+  await told;
+});
 
 const ALERTS = "#/settings/alerts";
 const pushRow = (view: ReturnType<typeof render>) => within(view.getByTestId("setting-page")).getByTestId("push-row");
@@ -183,7 +202,186 @@ describe("push notifications and bell notices", () => {
     }
   });
 
-  test("bell notices list, live arrival, pagination, retry, mark-read, sentence update and push forwarding", async () => {
+  test("a new unread notice in an open page with push on raises no notification from the page (lina#177)", async () => {
+    vi.stubEnv("PROD", true);
+    const { host, manager, ready, showNotification, raised } = device(), source = new SyntheticSource();
+    await manager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlBytes(SYNTHETIC_PUSH_KEY) });
+    const { view, row } = await openPush(source, host);
+    await waitFor(() => expect(row().dataset.state).toBe("on"));
+    const id = "6f1d2c3a-0000-4000-8000-0000000000c1";
+    source.noticeArrives({ id, agent: "a-1", kind: "word", sentence: "회의록 요약을 목표에 붙였어요.", data: null, item_id: "G1", at: Math.floor(Date.now() / 1000) });
+    await act(async () => { await view.store.refresh(); });
+    await act(async () => { await ready; });
+    expect(view.store.get("notices")?.notices[0]).toMatchObject({ id, read: false });
+    expect(showNotification).not.toHaveBeenCalled();
+    expect(raised).not.toHaveBeenCalled();
+  });
+
+  test("the app icon holds the number of open now items, loses it at zero, and is left alone where unsupported (lina#177)", async () => {
+    const source = new SyntheticSource(), { host, icon } = device();
+    source.outgoing.now = 2;
+    const view = await open(source, host);
+    await waitFor(() => expect(icon.number).toBe(2));
+    source.outgoing.now = 0;
+    act(() => source.noticeArrives({ id: "6f1d2c3a-0000-4000-8000-0000000000c2", agent: "a-1", kind: "word", sentence: "끝났어요.", data: null, item_id: "G1", at: Math.floor(Date.now() / 1000) }));
+    await waitFor(() => expect(icon.number).toBe(0));
+    view.unmount();
+
+    const plain = new SyntheticSource(), asked = vi.spyOn(plain, "outgoingBadge"), without = device({ badge: false });
+    const bare = await open(plain, without.host);
+    await act(async () => { await bare.store.refresh(); });
+    expect(asked).not.toHaveBeenCalled();
+    expect(without.icon.number).toBe(9);
+  });
+
+  test("the app icon's number is read again when the core sends and on a resync, and is cleared on the token screen (lina#177)", async () => {
+    const source = new SyntheticSource(), { host, icon } = device();
+    source.outgoing.now = 2;
+    const view = await open(source, host);
+    await waitFor(() => expect([icon.number, source.stream.at(-1)?.open]).toEqual([2, true]));
+    // Everything is read before each step, so only the count is new and no data change can stand in for the step.
+    await act(async () => { await view.store.refresh(); });
+    source.outgoingDispatched(3);
+    await waitFor(() => expect(icon.number).toBe(3));
+    await act(async () => { await view.store.refresh(); });
+    source.outgoing.now = 5;
+    source.resyncStreams();
+    await waitFor(() => expect(icon.number).toBe(5));
+    view.unmount();
+
+    const signedOut = device(), http = new HttpSource("web", { fetch: async () => new Response("{}", { status: 401 }), token: () => null });
+    render(<App store={new Store(http)} pushHost={signedOut.host} />);
+    await waitFor(() => expect(signedOut.icon.number).toBe(0));
+  });
+
+  test("a count read under way gives way to a later change and to signing out; a seen call reads the count (lina#177)", async () => {
+    const source = new SyntheticSource(), { host, icon } = device(), answers: ((count: number) => void)[] = [];
+    vi.spyOn(source, "outgoingBadge").mockImplementation(() => new Promise<ReadResult<OutgoingBadge>>((resolve) => answers.push((count) => resolve({ kind: "data", data: { count }, at: 0 }))));
+    const outgoing = new Outgoing(source, host), first = outgoing.update();
+    void outgoing.update();
+    expect(answers).toHaveLength(1);
+    answers[0](1);
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1](3);
+    await first;
+    expect(icon.number).toBe(3);
+
+    const late = outgoing.update();
+    outgoing.clear();
+    answers[2](3);
+    await late;
+    expect(icon.number).toBe(0);
+
+    outgoing.opened({ item_kind: "report", item_id: REPORT_IDS.long });
+    await vi.waitFor(() => expect(answers).toHaveLength(4));
+    answers[3](1);
+    await vi.waitFor(() => expect(icon.number).toBe(1));
+  });
+
+  test("opening a report or a listed card in the to-do list's chat marks it seen once; what the core marks itself is not sent (lina#177)", async () => {
+    const source = new SyntheticSource({ reports: true }), todo = source.scene.rows.find((row) => row.id === "T2")!;
+    const report = { item_kind: "report", item_id: REPORT_IDS.long };
+    const view = await open(source, browser().host, `#/reports/${REPORT_IDS.long}`);
+    await view.findByTestId("report-lead");
+    await act(async () => { await view.store.refresh(); });
+    expect(source.outgoing.seen).toEqual([report]);
+    await go(`#/todos?chat=${todo.agent}&card=T2`);
+    await waitFor(() => expect(source.outgoing.seen).toEqual([report, { item_kind: "todo", item_id: "T2" }]));
+    // The core drops the rows of an item whose detail it serves.
+    await go("#/items/T11");
+    await waitFor(() => expect(view.store.status("item", "T11")).toBe("ok"));
+    await go(`#/reports/${REPORT_IDS.long}`);
+    await waitFor(() => expect(source.outgoing.seen).toEqual([report, { item_kind: "todo", item_id: "T2" }, report]));
+  });
+
+  test("expanding a to-do in the list, a goal's card in its chat and a report beside a chat are marked seen (lina#177)", async () => {
+    const source = new SyntheticSource({ reports: true }), goal = source.scene.rows.find((row) => row.id === "G1")!;
+    const view = await open(source, browser().host);
+    const row = view.getAllByTestId("todo-row").find((each) => each.dataset.id === "T2")!;
+    fireEvent.click(row.querySelector<HTMLElement>(".todo-decision")!);
+    expect(view.getByTestId("todo-open")).toBeTruthy();
+    await waitFor(() => expect(source.outgoing.seen).toEqual([{ item_kind: "todo", item_id: "T2" }]));
+    await go(`#/todos?chat=${goal.agent}&card=G1`);
+    await waitFor(() => expect(source.outgoing.seen).toContainEqual({ item_kind: "goal", item_id: "G1" }));
+    await go(`#/talk/${goal.agent}/reports/${REPORT_IDS.long}`);
+    await waitFor(() => expect(source.outgoing.seen).toContainEqual({ item_kind: "report", item_id: REPORT_IDS.long }));
+  });
+
+  test("an item opened again is read again, which is what drops its rows in the core (lina#177)", async () => {
+    const source = new SyntheticSource(), view = await open(source, browser().host, "#/items/T2");
+    await waitFor(() => expect(view.store.status("item", "T2")).toBe("ok"));
+    await go("#/todos");
+    await act(async () => { await view.store.refresh(); });
+    const read = vi.spyOn(source, "read");
+    await go("#/items/T2");
+    await waitFor(() => expect(read).toHaveBeenCalledWith("item", "T2"));
+  });
+
+  test("an item asked again behind another screen is not read by id, which would mark it seen, until it is opened (lina#177)", async () => {
+    class Asking extends SyntheticSource {
+      askAgain(id: string, title: string) { this.scene.rows.find((row) => row.id === id)!.title = title; this.changed({ source: "goals", kind: "todo", id }); }
+    }
+    const source = new Asking(), view = await open(source, browser().host, "#/items/T2");
+    await waitFor(() => expect(view.store.status("item", "T2")).toBe("ok"));
+    await go("#/todos");
+    // A card outside the lists asks the store to keep its item, which every refresh then brings up to date.
+    view.store.ensure([["item", "T2"]]);
+    await waitFor(() => expect(source.stream.at(-1)?.open).toBe(true));
+    const read = vi.spyOn(source, "read");
+    act(() => source.askAgain("T2", "다시 묻는 말"));
+    await waitFor(() => expect(view.store.get("item", "T2")?.title).toBe("다시 묻는 말"));
+    await act(async () => { await view.store.refresh(); });
+    expect(read).toHaveBeenCalledWith("items", undefined);
+    expect(read).not.toHaveBeenCalledWith("item", "T2");
+    await go("#/items/T2");
+    await waitFor(() => expect(read).toHaveBeenCalledWith("item", "T2"));
+  });
+
+  test("a report that fails to load is marked seen only once it is shown (lina#177)", async () => {
+    const source = new SyntheticSource({ reports: true }), read = source.read.bind(source);
+    let failing = true;
+    source.read = ((name, id) => (failing && name === "report" ? Promise.resolve({ kind: "failed", offline: false, at: 0 }) : read(name, id))) as typeof source.read;
+    const view = await open(source, browser().host, `#/reports/${REPORT_IDS.long}`);
+    await waitFor(() => expect(view.store.status("report", REPORT_IDS.long)).toBe("failed"));
+    await act(async () => { await view.store.refresh(); });
+    expect(source.outgoing.seen).toEqual([]);
+    failing = false;
+    await act(async () => { await view.store.refresh(); });
+    expect(await view.findByTestId("report-lead")).toBeTruthy();
+    await waitFor(() => expect(source.outgoing.seen).toEqual([{ item_kind: "report", item_id: REPORT_IDS.long }]));
+  });
+
+  test("a refused seen call is logged, leaves the report on the screen, and goes again at the next change while it is open (lina#177)", async () => {
+    const source = new SyntheticSource({ reports: true }), warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const mark = vi.spyOn(source, "markOutgoingSeen").mockResolvedValue({ ok: false, status: 500, detail: "store" });
+    const view = await open(source, browser().host, `#/reports/${REPORT_IDS.long}`);
+    await waitFor(() => expect(warn).toHaveBeenCalled());
+    expect(await view.findByTestId("report-lead")).toBeTruthy();
+    mark.mockRestore();
+    const arrives = async (id: string) => {
+      source.noticeArrives({ id, agent: "a-1", kind: "word", sentence: "끝났어요.", data: null, item_id: "G1", at: Math.floor(Date.now() / 1000) });
+      await act(async () => { await view.store.refresh(); });
+    };
+    await arrives("6f1d2c3a-0000-4000-8000-0000000000c3");
+    const report = { item_kind: "report", item_id: REPORT_IDS.long };
+    await waitFor(() => expect(source.outgoing.seen).toEqual([report]));
+    await arrives("6f1d2c3a-0000-4000-8000-0000000000c4");
+    expect(source.outgoing.seen).toEqual([report]);
+  });
+
+  test("a seen call refused after the person has left the item is not sent again, or it would drop a newer row (lina#177)", async () => {
+    const source = new SyntheticSource(), warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let refuse = () => {};
+    const mark = vi.spyOn(source, "markOutgoingSeen").mockImplementation(() => new Promise((resolve) => { refuse = () => resolve({ ok: false, status: 500, detail: "store" }); }));
+    const outgoing = new Outgoing(source, device().host), leave = outgoing.opened({ item_kind: "todo", item_id: "T2" });
+    leave();
+    refuse();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+    await outgoing.update();
+    expect(mark).toHaveBeenCalledTimes(1);
+  });
+
+  test("bell notices list, live arrival, pagination, retry, mark-read and sentence update", async () => {
     const word = (id: string, sentence: string, at: number) => ({ id, agent: "a-1", kind: "word" as const, sentence, data: null, item_id: "G1", at });
     const many = (n: number, now: number) => Array.from({ length: n }, (_, i) => ({ ...word(`6f1d2c3a-0000-4000-8000-${String(n - i).padStart(12, "0")}`, `기록 ${n - i}`, now - i), read: false }));
     const atEnd = (el: HTMLElement) => {
@@ -275,13 +473,9 @@ describe("push notifications and bell notices", () => {
     fireEvent.click(within(pushRow(vMany)).getByRole("switch", { name: "알림 받기" }));
     await waitFor(() => expect(pushRow(vMany).dataset.state).toBe("on"));
     act(() => sMany.noticeArrives({ id: "6f1d2c3a-0000-4000-8000-00000000000b", agent: "a-2", kind: "secret_write", sentence: "", data: { action: "change", title: "배포 토큰", vault: "작업" }, item_id: "G2", at: Math.floor(Date.now() / 1000) }));
-    await waitFor(() => expect(devPush.shown).toHaveLength(1));
     fireEvent.click(vMany.getByTestId("nav-settings"));
     fireEvent.click(within(openProfile(vMany)).getByTestId("bell"));
     await waitFor(() => expect(linesM()[0]).toBe("비밀 정보 변경 · 배포 토큰"));
-    const firstLine = within(vMany.getByTestId("notices")).getAllByTestId("notice-line")[0];
-    await waitFor(() => expect(firstLine.textContent).toBe("비밀 정보 변경 · 배포 토큰"));
-    expect(devPush.shown[0]).toEqual({ tag: "notice:G2:6f1d2c3a-0000-4000-8000-00000000000b", body: firstLine.textContent, kind: "notice", target: "G2", navigate: "#/talk?card=G2" });
   });
 });
 
@@ -296,6 +490,7 @@ describe("service worker & PWA manifest", () => {
     const posted: unknown[] = [];
     const focused: string[] = [];
     let shows = 0;
+    const badges: number[] = [];
     const registration = {
       scope,
       async showNotification(title: string, opts: { tag: string; body: string; silent?: boolean; navigate?: string; data: SwShown["data"] }) {
@@ -310,10 +505,10 @@ describe("service worker & PWA manifest", () => {
       async openWindow(u: string) { opened.push(u); return null; },
       async claim() {},
     };
-    const self = { registration, clients, skipWaiting() {}, addEventListener: (t: string, l: (ev: object) => void) => listeners.set(t, l) };
+    const self = { registration, clients, navigator: { setAppBadge: async (count: number) => { badges.push(count); } }, skipWaiting() {}, addEventListener: (t: string, l: (ev: object) => void) => listeners.set(t, l) };
     runInNewContext(readFileSync("web/public/sw.js", "utf8"), { self, URL, console, fetch });
     const dispatch = async (t: string, ev: object) => { let w: Promise<unknown> = Promise.resolve(); listeners.get(t)?.({ ...ev, waitUntil: (p: Promise<unknown>) => (w = p) }); await w; };
-    return { push: (m: PushMessage | string) => dispatch("push", { data: { json: () => (typeof m === "string" ? JSON.parse(m) : m) } }), click: (n: SwShown) => dispatch("notificationclick", { notification: n }), message: (d: unknown) => dispatch("message", { data: d, source: { postMessage: (m: unknown) => posted.push(m) } }), shown: () => shown, shows: () => shows, opened, posted, focused };
+    return { push: (m: PushMessage | string) => dispatch("push", { data: { json: () => (typeof m === "string" ? JSON.parse(m) : m) } }), click: (n: SwShown) => dispatch("notificationclick", { notification: n }), message: (d: unknown) => dispatch("message", { data: d, source: { postMessage: (m: unknown) => posted.push(m) } }), shown: () => shown, shows: () => shows, badges, opened, posted, focused };
   }
   const show = (o: Partial<PushShowMessage> = {}): PushShowMessage => ({ v: 1, type: "show", tag: "ask:T2:1700000000", kind: "ask", target: "T2", at: 1700000000, title: "배포 순서 정하기", body: "오늘 저녁에 배포할까요?", navigate: "#/talk/ag-1?card=T2", ...o });
 
@@ -408,7 +603,7 @@ describe("service worker & PWA manifest", () => {
     expect(swWin.focused).toEqual([`${SCOPE}?source=synthetic#/running`]);
     expect(swWin.posted).toEqual([{ type: "lina-open", kind: "blocked", target: "k-101", hash: "#/talk/ag-1?card=k-101", tag: "blocked:k-101" }]);
 
-    // Passive interruptionLevel (later digests and DND summaries) sets silent: true; urgent notifications stay audible.
+    // Passive interruptionLevel (later digests) sets silent: true; urgent notifications stay audible.
     const swSilent = worker();
     await swSilent.push(show({ tag: "later-digest:1", interruptionLevel: "passive" }));
     await swSilent.push(show({ tag: "todo:urgent", interruptionLevel: "time-sensitive" }));
@@ -417,11 +612,10 @@ describe("service worker & PWA manifest", () => {
       ["todo:urgent", undefined],
     ]);
 
-    // LaterDigest and DndSummary keep their title and all item lines (including English agent IDs mixed with Korean
-    // titles or resolved display names) while staying silent (passive).
+    // LaterDigest keeps its title and all item lines (including English agent IDs mixed with Korean titles or resolved
+    // display names) while staying silent (passive).
     const swDigest = worker();
     const mixedDigestBody = "alpha - \uC608\uC0B0\uC744 \uC2B9\uC778\uD574 \uC8FC\uC138\uC694\n\uBBFC\uC218 - \uC77C\uC815\uC744 \uD655\uC778\uD574 \uC8FC\uC138\uC694";
-    const summaryBody = "Pick next week venue\n\uC608\uC0B0\uC744 \uC2B9\uC778\uD574 \uC8FC\uC138\uC694";
     await swDigest.push(
       show({
         tag: "later-digest:1700000000",
@@ -431,18 +625,8 @@ describe("service worker & PWA manifest", () => {
         interruptionLevel: "passive",
       }),
     );
-    await swDigest.push(
-      show({
-        tag: "dnd-summary:1700000001",
-        title: "While quiet",
-        worded: true,
-        body: summaryBody,
-        interruptionLevel: "passive",
-      }),
-    );
     expect(swDigest.shown().map((n) => [n.title, n.body, n.silent])).toEqual([
       ["Waiting items", `${PUSH_LINE.ask}\n${mixedDigestBody}`, true],
-      ["While quiet", `${PUSH_LINE.ask}\n${summaryBody}`, true],
     ]);
   });
 
@@ -456,17 +640,23 @@ describe("service worker & PWA manifest", () => {
     // A message from a core that sends no address yet: its item's card in whichever chat holds it, or the list.
     const { navigate: _drop, ...bare } = show({ tag: "todo:T6", target: "T6" });
     await sw.push(bare as PushShowMessage);
-    await sw.push({ ...bare, tag: "dnd-summary:1", target: "" } as PushShowMessage);
+    await sw.push({ ...bare, tag: "later-digest:2", target: "" } as PushShowMessage);
     const at = (hash: string) => `${SCOPE}?source=synthetic${hash}`;
     const want = [at("#/talk/ag-3?card=T5"), at("#/todos?at=first"), at("#/talk/ag-1/reports/rep-1"), at("#/talk?card=T6"), at("#/todos?at=first")];
     expect(sw.shown().map((n) => [n.navigate, n.data.navigate])).toEqual(want.map((w) => [w, w]));
     for (const note of sw.shown()) await sw.click(note);
     expect(sw.opened).toEqual(want);
+  });
 
-    // A notification the page showed itself (a notice) carries the same kind of address.
-    const page = worker([{ url: `${SCOPE}#/talk/ag-1`, focused: true }]);
-    await page.click({ title: "LINA", tag: "notice:G2:n1", body: "", navigate: `${SCOPE}#/talk?card=G2`, data: { kind: "notice", target: "G2", navigate: `${SCOPE}#/talk?card=G2` }, close() {} });
-    expect(page.posted).toEqual([{ type: "lina-open", kind: "notice", target: "G2", hash: "#/talk?card=G2", tag: "notice:G2:n1" }]);
+  test("a shown or closed message's count goes on the app icon, zero included, and a message without one leaves it (lina#177)", async () => {
+    const sw = worker();
+    await sw.push(show({ tag: "todo:T5", badge: 3 }));
+    await sw.push(show({ tag: "todo:T6" }));
+    await sw.push({ v: 1, type: "close", tag: "todo:T5" });
+    expect(sw.badges).toEqual([3]);
+    await sw.push({ v: 1, type: "close", tag: "todo:T6", badge: 1 });
+    await sw.push(show({ tag: "later-digest:1", target: "", badge: 0 }));
+    expect(sw.badges).toEqual([3, 1, 0]);
   });
 
   test("manifest & icons install as PWA and stampManifest updates only for work mode", () => {

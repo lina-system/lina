@@ -251,8 +251,8 @@ async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -
             )
             .await?;
             if found.is_some() {
-                crate::outgoing::drop_for_item(tx, "todo", &id_str).await?;
-                crate::outgoing::drop_for_item(tx, "goal", &id_str).await?;
+                crate::outgoing::seen_for_items(tx, "todo", &[&id_str]).await?;
+                crate::outgoing::seen_for_items(tx, "goal", &[&id_str]).await?;
             }
             Ok(found)
         })

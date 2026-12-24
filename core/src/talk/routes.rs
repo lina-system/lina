@@ -215,8 +215,8 @@ async fn item_talk(
     let item_str = item.to_string();
     let _ = app
         .shared(async |tx| {
-            crate::outgoing::drop_for_item(tx, "todo", &item_str).await?;
-            crate::outgoing::drop_for_item(tx, "goal", &item_str).await?;
+            crate::outgoing::seen_for_items(tx, "todo", &[&item_str]).await?;
+            crate::outgoing::seen_for_items(tx, "goal", &[&item_str]).await?;
             Ok(())
         })
         .await;

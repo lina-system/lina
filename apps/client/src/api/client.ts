@@ -74,6 +74,7 @@ export const SETTINGS_HISTORY = { recent: "5", all: "500" } as const;
 export const EVENTS_PATH = `${BOARD_BASE}/events`, EVENTS_TICKET_PATH = `${BOARD_BASE}/events/ticket`;
 export const NOTICES_READ_PATH = `${BOARD_BASE}/notices/read`;
 export const PUSH_KEY_PATH = `${BOARD_BASE}/push/key`, PUSH_SUBSCRIPTIONS_PATH = `${BOARD_BASE}/push/subscriptions`, PUSH_REMOVE_PATH = `${PUSH_SUBSCRIPTIONS_PATH}/remove`;
+export const OUTGOING_BADGE_PATH = `${BOARD_BASE}/outgoing/badge`, OUTGOING_SEEN_PATH = `${BOARD_BASE}/outgoing/seen`;
 const itemAction = (id: string, action: string) => `${ITEMS_PATH}/${encodeURIComponent(id)}/${action}`;
 export const finalItems = (limit: number = FINAL_LIMIT) => `final:${limit}`, conversationItems = (id: string) => `conversation:${id}`;
 const AGENT_FINAL = "final:agent:";
@@ -106,6 +107,7 @@ export type TalkSource = Talk["schemas"]["TalkSource"]; export type TalkSources 
 export type MessagePart = Talk["schemas"]["MessagePart"]; export type TalkReferences = Talk["schemas"]["TalkReferences"]; export type PushKey = Platform["schemas"]["PushKey"];
 export type PushSubscriptionRequest = Platform["schemas"]["SubscriptionRequest"]; export type PushSubscriptionResult = Platform["schemas"]["SubscriptionResult"];
 export type PushRemoveRequest = Platform["schemas"]["RemoveRequest"]; export type PushRemoveResult = Platform["schemas"]["RemoveResult"];
+export type OutgoingBadge = Platform["schemas"]["OutgoingBadge"]; export type SeenRequest = Platform["schemas"]["SeenRequest"]; export type SeenResult = Platform["schemas"]["SeenResult"];
 export type PushMessage = Platform["schemas"]["PushMessage"]; export type PushShowMessage = Platform["schemas"]["ShowMessage"];
 export const talkPath = (itemId: string) => `${BOARD_BASE}/goals/items/${encodeURIComponent(itemId)}/talk`;
 export const agentPath = (agent: string) => `${BOARD_BASE}/agents/${encodeURIComponent(agent)}`;

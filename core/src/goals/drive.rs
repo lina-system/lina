@@ -608,8 +608,17 @@ pub(crate) async fn person_zone(store: &Store) -> Result<String, StoreError> {
         .await
 }
 
-/// Best-effort timezone lookup inside an existing transaction: person's LINA agent, then `keeper`,
-/// then `settings.dnd.zone`, falling back to UTC.
+/// [`person_zone`] inside an existing transaction of any scope.
+pub(crate) async fn person_zone_in_tx(tx: &Transaction<'_>) -> Result<String, StoreError> {
+    let zone = match goals::person(tx).await?.lina_agent {
+        Some(lina) => crate::world::agent::timezone(tx, &lina).await?,
+        None => None,
+    };
+    Ok(zone.unwrap_or_else(|| "UTC".to_owned()))
+}
+
+/// Best-effort timezone lookup inside an existing transaction: person's LINA agent, then `keeper`, falling back to UTC.
+/// The rows this scope can read come first; a shared transaction reads none and asks for the zone by name.
 pub(crate) async fn zone_in_tx(
     tx: &Transaction<'_>,
     keeper: &AgentId,
@@ -623,12 +632,11 @@ pub(crate) async fn zone_in_tx(
     if let Some(row) = tx.query_opt(ZONE, &[&keeper.as_str()]).await? {
         return Ok(row.get(0));
     }
-    if let Some(rev) = crate::settings::settings_revision(tx, None).await?
-        && let Some(z) = crate::outgoing::DndState::from_settings(&rev.settings).zone
-    {
-        return Ok(z);
+    if person.lina_agent.is_some() {
+        return person_zone_in_tx(tx).await;
     }
-    Ok("UTC".to_owned())
+    let zone = crate::world::agent::timezone(tx, keeper.as_str()).await?;
+    Ok(zone.unwrap_or_else(|| "UTC".to_owned()))
 }
 
 /// Ends each question whose wait for the person is over with its recommendation (lina#112), and gives the turns that
