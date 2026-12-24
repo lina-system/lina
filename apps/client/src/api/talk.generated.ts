@@ -303,7 +303,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description The first of two steps to send a file of more than 8 MiB. Ask with the file's sha256 and size. The answer is 202 with a signed address to PUT the bytes to, or 204 when the large-file store already holds the file. Then name the file in a talk message by its sha256 and size. The bytes go to the signed address and never in a message. */
+        /** @description The first of two steps to send a file above the core's large-file threshold (GET /large-files, 8 MiB by default). Ask with the file's sha256 and size. The answer is 202 with a signed address to PUT the bytes to, or 204 when the large-file store already holds the file. Then name the file in a talk message by its sha256 and size. The bytes go to the signed address and never in a message. */
         post: operations["askTalkFileUpload"];
         delete?: never;
         options?: never;
@@ -642,18 +642,18 @@ export interface components {
         };
         /** @description The id the history gives the message. A message sent with a client-made id has the message id agent:<agent>:<the id as 32 lowercase hex digits, no hyphens>, and that is the id of its history entry, so a client that made the id knows the entry without asking. A message sent without an id gets a message id the client learns from talk.started. */
         SentMessageId: string;
-        /** @description A file has one of two bodies, never both and never neither (400 invalid_file). An inline file above 8 MiB is refused with 413 file_too_large. A stored file the large-file store does not hold is refused with 422 file_not_uploaded. The core never reads a stored file: the model is told its name, media type and size, and the row keeps the pointer. A message that holds a stored file is never steered into a running turn: it is queued, and its talk.started frame says delivery queued. */
+        /** @description A file has one of two bodies, never both and never neither (400 invalid_file). An inline file above the large-file threshold is refused with 413 file_too_large. A stored file the large-file store does not hold is refused with 422 file_not_uploaded. The core never reads a stored file: the model is told its name, media type and size, and the row keeps the pointer. A message that holds a stored file is never steered into a running turn: it is queued, and its talk.started frame says delivery queued. */
         TalkFile: components["schemas"]["TalkFileInline"] | components["schemas"]["TalkFileStored"];
         TalkFileAsk: {
             sha256: string;
             /**
              * Format: int64
-             * @description Above 8 MiB and at most 5 GiB.
+             * @description Above the large-file threshold of GET /large-files and at most 5 GiB.
              */
             size: number;
         };
         TalkFileInline: {
-            /** @description The file's bytes in base64, at most 8 MiB decoded. */
+            /** @description The file's bytes in base64, decoded at most the large-file threshold of GET /large-files. */
             data: string;
             media_type: string;
             name: string;
@@ -667,7 +667,7 @@ export interface components {
             sha256: string;
             /**
              * Format: int64
-             * @description The file's size in bytes: above 8 MiB and at most 5 GiB.
+             * @description The file's size in bytes: above the large-file threshold of GET /large-files and at most 5 GiB.
              */
             size: number;
             /** @enum {string} */
@@ -1506,7 +1506,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Code small_file (a file of 8 MiB or less goes in the message) or size_mismatch (the store holds an object with that sha256 and another size). */
+            /** @description Code small_file (a file at or below the large-file threshold goes in the message) or size_mismatch (the store holds an object with that sha256 and another size). */
             422: {
                 headers: {
                     [name: string]: unknown;

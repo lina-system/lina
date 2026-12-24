@@ -555,34 +555,6 @@ async fn goal_stop_inner(
     Ok(true)
 }
 
-pub struct ResumeGate {
-    pub conversation: Uuid,
-    pub stopped_at: SystemTime,
-    pub person_answered_since: bool,
-}
-
-/// Returns the stop timestamp, goal conversation, and whether the person answered a to-do of this goal since it stopped.
-pub(crate) async fn goal_resume_gate(
-    tx: &Transaction<'_>,
-    goal: GoalId,
-) -> Result<Option<ResumeGate>, StoreError> {
-    const SQL: &str = "SELECT g.conversation_id, g.state_at,
-            EXISTS (
-                SELECT 1 FROM goals.todos w
-                WHERE w.goal_id = g.goal_id
-                  AND w.state = 'done'
-                  AND w.ended_by = 'person'
-                  AND w.state_at >= g.state_at
-            )
-        FROM goals.goals g
-        WHERE g.goal_id = $1 AND g.state = 'stopped'";
-    Ok(tx.query_opt(SQL, &[&goal.0]).await?.map(|row| ResumeGate {
-        conversation: row.get(0),
-        stopped_at: row.get(1),
-        person_answered_since: row.get(2),
-    }))
-}
-
 pub(crate) async fn goal_resume_checked(
     tx: &Transaction<'_>,
     goal: GoalId,
@@ -590,6 +562,7 @@ pub(crate) async fn goal_resume_checked(
     let resumed = lock_exec_event(tx, RESUME, &[&goal.0], Kind::Goal, goal.0).await?;
     if resumed {
         super::ledger::clear_blocker_for_goal(tx, goal).await?;
+        super::resume_card::close(tx, goal).await?;
     }
     Ok(resumed)
 }
