@@ -92,13 +92,22 @@ async fn held_nowhere(db: &Database, m: &Magpie, core: &Core) {
     assert!(found.is_empty(), "{found:?}");
 }
 
+const IN_THE_COMMAND_ALONE: &str = if cfg!(target_os = "linux") {
+    "21 closed"
+} else {
+    "21 0"
+};
+
 /// Prints the length of `VAR` in the command's shell, then how many times `VAR` is in the
 /// environment of the engine process above it: the answer must reach the command and nothing else.
+/// On Linux the engine closes its environment to every command, which prints `closed`.
 fn len_cmd() -> String {
     let (name, environ, parent) = if cfg!(target_os = "linux") {
         (
             r#"readlink /proc/$p/exe"#,
-            format!(r#"tr '\0' '\n' < /proc/$p/environ | grep -c '^{VAR}='"#),
+            format!(
+                r#"cat /proc/$p/environ > /dev/null 2>&1 && tr '\0' '\n' < /proc/$p/environ | grep -c '^{VAR}=' || echo closed"#
+            ),
             r#"cut -d' ' -f4 /proc/$p/stat"#,
         )
     } else {
@@ -127,11 +136,11 @@ async fn an_answer_to_a_secret_todo_reaches_later_commands_and_nothing_else() {
     let r = rs! { says("Hi."), bash("call_len", &len_cmd()), says("The token is set."), bash("call_again", &len_cmd()), says("Still set.") };
     let m = Magpie::start(r);
     let core = answered_with(&db, &m, 3, SECRET).await;
-    assert!(printed(&m, "call_len") == "21 0");
+    assert!(printed(&m, "call_len") == IN_THE_COMMAND_ALONE);
     let frames = say(&core, "Deploy again.").await;
     settled(&db, &m, 5).await;
     lacks! { &format!("{frames:?}"); SECRET };
-    assert!(printed(&m, "call_again") == "21 0");
+    assert!(printed(&m, "call_again") == IN_THE_COMMAND_ALONE);
     held_nowhere(&db, &m, &core).await;
 }
 
@@ -154,7 +163,7 @@ async fn a_skipped_variable_is_asked_again_when_the_view_names_it() {
     say(&core, "Here is the value now.").await;
     carded(&m, "call_ask");
     answer_settled(&db, &core, &m, json!({"text": SECRET}), 8).await;
-    assert!(printed(&m, "call_len") == "21 0");
+    assert!(printed(&m, "call_len") == IN_THE_COMMAND_ALONE);
     held_nowhere(&db, &m, &core).await;
 }
 
