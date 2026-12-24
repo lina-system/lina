@@ -181,12 +181,16 @@ async fn remembered(s: &Store, uid: &str, text: &str) -> i64 {
     })
 }
 
-/// Reads the next conversation with a model that states `facts`, all from its first message, and returns the request.
-async fn read_with(s: &Store, facts: &[&str]) -> String {
+/// Reads the next conversation with a model that states `facts`, each from the messages named beside it, and returns the
+/// request. With no messages named the model left them out.
+async fn read_with(s: &Store, facts: &[(&str, &[u8])]) -> String {
     let batch = sc!(s, "a", |tx| Person::NIGHT.next(tx).await).expect("batch");
     let drawn: Vec<_> = facts
         .iter()
-        .map(|text| json!({"text": text, "messages": [1], "about": "person"}))
+        .map(|(text, cited)| match cited {
+            [] => json!({"text": text, "about": "person"}),
+            _ => json!({"text": text, "messages": cited, "about": "person"}),
+        })
         .collect();
     let supported: Vec<usize> = (1..=facts.len()).collect();
     let mock = Magpie::start(vec![
@@ -205,93 +209,132 @@ async fn read_with(s: &Store, facts: &[&str]) -> String {
 const LIVE: &str =
     "SELECT text FROM memory.lines WHERE state IN ('current', 'contested') ORDER BY line_id";
 
+/// Every way a model can name the first of two messages, or both, as the source of a fact.
+const CITED: [(&str, &[u8]); 4] = [
+    ("one", &[1]),
+    ("two", &[2]),
+    ("both", &[1, 2]),
+    ("none", &[]),
+];
+
 #[tokio::test]
 async fn an_old_message_does_not_bring_back_a_replaced_or_ended_fact() {
     const OSLO: &str = "The person lives in Oslo.";
     const BOAT: &str = "The person owns a boat.";
     const BERGEN: &str = "The person lives in Bergen.";
-    let db = db_init("person_replaced_fact", &["a"]);
-    let o = owner(&db).await;
-    let s = crate::store(&db, 1).await;
-    let unread = open_conv(&o, "a", "app").await;
-    let read = open_conv(&o, "a", "app").await;
-    owner_says(&o, unread, "oslo", "I live in Oslo and own a boat.").await;
-    owner_says(&o, read, "bergen", "I moved to Bergen.").await;
-    ex!(
-        o,
-        "INSERT INTO memory.refine_marks (refiner, subject, mark)
-         SELECT 'person', conversation_id::text, seq::text FROM talk.turns WHERE conversation_id = $1",
-        read
-    );
-    let old = remembered(&s, "oslo", OSLO).await;
-    let boat = remembered(&s, "oslo", BOAT).await;
-    let new = remembered(&s, "bergen", BERGEN).await;
-    ex!(
-        o,
-        "UPDATE memory.lines SET state = 'replaced', replaced_by = $2 WHERE line_id = $1",
-        old,
-        new
-    );
-    ex!(
-        o,
-        "UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'outdated' WHERE line_id = $1",
-        boat
-    );
+    for (name, cited) in CITED {
+        let db = db_init(&format!("person_replaced_fact_{name}"), &["a"]);
+        let o = owner(&db).await;
+        let s = crate::store(&db, 1).await;
+        let unread = open_conv(&o, "a", "app").await;
+        let read = open_conv(&o, "a", "app").await;
+        owner_says(&o, unread, "oslo", "I live in Oslo and own a boat.").await;
+        // The line does not cite this message, which is older than the correction too.
+        owner_says(
+            &o,
+            unread,
+            "dark",
+            "I live in Oslo with my boat, so evenings are dark.",
+        )
+        .await;
+        owner_says(&o, read, "bergen", "I moved to Bergen and sold the boat.").await;
+        // Sent after the correction, but stored before the agent acts on it.
+        let later = open_conv(&o, "a", "app").await;
+        owner_says(&o, later, "back", "I moved back to Oslo.").await;
+        for conv in [read, later] {
+            ex!(
+                o,
+                "INSERT INTO memory.refine_marks (refiner, subject, mark)
+                 SELECT 'person', conversation_id::text, seq::text FROM talk.turns WHERE conversation_id = $1",
+                conv
+            );
+        }
+        let old = remembered(&s, "oslo", OSLO).await;
+        let boat = remembered(&s, "oslo", BOAT).await;
+        let closed: (String, bool) = sc!(&s, "a", |tx| {
+            let row = tx
+                .query_one(
+                    "WITH said AS (SELECT array_agg(message_id) AS ids FROM talk.messages WHERE uid = 'bergen')
+                     SELECT (memory.write_line(memory.page_of('person:owner', false), NULL, current_date, $1, said.ids,
+                                 NULL, '{}', 'used', $2, NULL)).outcome,
+                         memory.end_line($3, 'outdated', said.ids)
+                     FROM said",
+                    &[&BERGEN, &old, &boat],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1)))
+        });
+        assert_eq!(closed, ("added".to_owned(), true));
 
-    let asked = read_with(&s, &[OSLO, BOAT]).await;
-    for past in [OSLO, BOAT] {
-        assert!(asked.contains(&format!("(message 1) {past}")), "{asked}");
+        let asked = read_with(&s, &[(OSLO, cited), (BOAT, cited)]).await;
+        for past in [OSLO, BOAT] {
+            assert!(asked.contains(&format!("(message 1) {past}")), "{asked}");
+        }
+        let live: Vec<String> = rows! { o, LIVE };
+        assert_eq!(live, [BERGEN], "{name}");
+
+        // The person said it again after the correction: that message is news.
+        ex!(
+            o,
+            "DELETE FROM memory.refine_marks WHERE refiner = 'person' AND subject = $1",
+            later.to_string()
+        );
+        read_with(&s, &[(OSLO, &[1])]).await;
+        let live: Vec<String> = rows! { o, LIVE };
+        assert_eq!(live, [BERGEN, OSLO], "{name}");
     }
-    let live: Vec<String> = rows! { o, LIVE };
-    assert_eq!(live, [BERGEN]);
-
-    // The person says it again later: that message is news.
-    owner_says(&o, unread, "back", "I moved back to Oslo.").await;
-    read_with(&s, &[OSLO]).await;
-    let live: Vec<String> = rows! { o, LIVE };
-    assert_eq!(live, [BERGEN, OSLO]);
 }
 
 #[tokio::test]
 async fn a_forgotten_line_does_not_stop_the_facts_beside_it() {
     const BEES: &str = "The person keeps bees.";
     const TEA: &str = "The person likes green tea.";
-    let db = db_init("person_forgotten_line", &["a"]);
-    let o = owner(&db).await;
-    let s = crate::store(&db, 1).await;
-    let conv = open_conv(&o, "a", "app").await;
-    owner_says(&o, conv, "facts", "I keep bees and I like green tea.").await;
-    let line = remembered(&s, "facts", BEES).await;
-    let elsewhere = open_conv(&o, "a", "app").await;
-    let (order, _, _) = crate::forget::insert_turn_msg(
-        &o,
-        elsewhere,
-        "a",
-        "running",
-        "order",
-        None,
-        &format!("Forget line:{line}"),
-    )
-    .await;
-    forget::run(
-        &s,
-        None,
-        &AgentId::new("a"),
-        order,
-        &[TargetRef::Line(line)],
-        Scope::Item,
-    )
-    .await
-    .unwrap();
+    const STORED: &str = "SELECT text FROM memory.lines ORDER BY line_id";
+    // A message that alone never was the line's source is not in the ledger.
+    for (name, cited) in CITED.into_iter().filter(|(name, _)| *name != "two") {
+        let db = db_init(&format!("person_forgotten_line_{name}"), &["a"]);
+        let o = owner(&db).await;
+        let s = crate::store(&db, 1).await;
+        let conv = open_conv(&o, "a", "app").await;
+        owner_says(&o, conv, "facts", "I keep bees and I like green tea.").await;
+        owner_says(&o, conv, "honey", "They gave a lot of honey this year.").await;
+        let line = remembered(&s, "facts", BEES).await;
+        let elsewhere = open_conv(&o, "a", "app").await;
+        let (order, _, _) = crate::forget::insert_turn_msg(
+            &o,
+            elsewhere,
+            "a",
+            "running",
+            "order",
+            None,
+            &format!("Forget line:{line}"),
+        )
+        .await;
+        forget::run(
+            &s,
+            None,
+            &AgentId::new("a"),
+            order,
+            &[TargetRef::Line(line)],
+            Scope::Item,
+        )
+        .await
+        .unwrap();
 
-    let asked = read_with(&s, &[BEES, TEA]).await;
-    assert!(!asked.contains(BEES), "{asked}");
-    let stored: Vec<String> = rows! { o, "SELECT text FROM memory.lines ORDER BY line_id" };
-    assert_eq!(stored, [TEA]);
-    let marked: i64 = q1!(
-        o,
-        "SELECT count(*) FROM memory.refine_marks WHERE refiner = 'person' AND subject = $1",
-        conv.to_string()
-    );
-    assert_eq!(marked, 1, "the conversation is read");
+        let asked = read_with(&s, &[(BEES, cited), (TEA, &[1])]).await;
+        assert!(!asked.contains(BEES), "{asked}");
+        let stored: Vec<String> = rows! { o, STORED };
+        assert_eq!(stored, [TEA], "{name}");
+        let marked: i64 = q1!(
+            o,
+            "SELECT count(*) FROM memory.refine_marks WHERE refiner = 'person' AND subject = $1",
+            conv.to_string()
+        );
+        assert_eq!(marked, 1, "the conversation is read");
+
+        owner_says(&o, conv, "again", "I keep bees.").await;
+        read_with(&s, &[(BEES, &[1])]).await;
+        let stored: Vec<String> = rows! { o, STORED };
+        assert_eq!(stored, [TEA, BEES], "{name}");
+    }
 }
