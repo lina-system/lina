@@ -434,6 +434,7 @@ mod tests {
         "goal_tell",
         "run_note",
         "work_list",
+        "recorded_failure",
         "routine_set",
         "checklist",
         "update_goal",

@@ -6,7 +6,7 @@ Run the viewer from the repository root with Git and Bun 1.4.5. It uses Bun's bu
 bun scripts/docs-viewer/build.mjs
 ```
 
-Open `docs-viewer/index.html` in a browser. Search by path, file name, or title. Paired editions open in Korean. Use **English** for the other edition and **Markdown** for the source. Use **문단 링크** to copy a passage link into the conversation. The recipient needs access to the same output. A link to an unchanged passage survives insertions above it. Identical passages use their order within the document.
+Open `docs-viewer/index.html` in a browser. Search by path, file name, or title. Paired editions open in Korean. Use **English** for the other edition and **Markdown** for the source. Use **문단 링크** to copy a passage link into the conversation. The recipient needs access to the same output. A link to an unchanged passage survives insertions above it. Identical passages use their order within the document. A link to a comparison follows its edit by the old and new text, also when a neighbouring edit joins it. Repeated text is told apart by its place in the base, except for an added passage whose text was unique when its link was copied: that link can open a later edit that adds the same text. The link reports a missing target when no edit holds that text. A joined edit has one link, which follows its longest old and its longest new passage. If those belong to two edits, the link reports a missing target once either is withdrawn or reworded, even while the other remains.
 
 ## Compare versions
 
@@ -42,7 +42,7 @@ bun scripts/docs-viewer/build.mjs --input review.json --out review-site
 | `aliases` | Map a selected path to a unique HTML file name to preserve an existing URL. |
 | `notes` | Explicit supplementary pages with `path`, `file`, and `text`. Their contents appear in the output. |
 
-Use lowercase SHA-256 hex over the UTF-8 file bytes, including the final newline. For a curated comparison, supply `hunks` on a review. Each item has one-based `oldStart` and `newStart` lines, exact `before` and `after` excerpts, and an optional `group`. Use an empty string for an absent side. The excerpts must cover every edit in order.
+Use lowercase SHA-256 hex over the UTF-8 file bytes, including the final newline. For a curated comparison, supply `hunks` on a review. Each item has one-based `oldStart` and `newStart` lines, exact `before` and `after` excerpts, and an optional `group`. Use an empty string for an absent side. The excerpts must cover every edit in order, including changes to indentation.
 
 Keep the input and output outside version control. The output includes all selected editions and their source text. External references and excluded files appear as text. Diagrams appear as code. The viewer runs no translation service and makes no browser requests to external sites.
 

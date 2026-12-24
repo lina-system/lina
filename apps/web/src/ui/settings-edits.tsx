@@ -90,6 +90,8 @@ export class SettingsEdits {
 
   private async dropQueued(): Promise<void> { this.generation += 1; this.edits = []; await this.store.invalidate(SETTINGS_REVISED); }
   private async stale(): Promise<void> { await this.dropQueued(); this.actions.note(W.settingsStale); }
+  /** Drops the changes still queued: they belong to the person who made them (lina#832). */
+  forget(): void { this.generation += 1; this.edits = []; this.errors.clear(); this.notify(); }
   private notify(): void { this.version += 1; this.onChange(); }
 }
 

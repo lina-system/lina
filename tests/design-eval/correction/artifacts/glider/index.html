@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Paper glider</title>
+<style>
+  body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto 1fr; font: 16px/1.5 system-ui, sans-serif; color: #17303a; }
+  header { padding: 16px; }
+  p { margin: 0; }
+  #sky { display: grid; place-items: center; overflow: hidden; touch-action: none; cursor: grab; }
+  #glider { width: 96px; }
+</style>
+<header>
+  <p>Drag the glider. Turn it with the left and right arrow keys while it moves, then let go with its nose up.</p>
+  <p>Credit <output id="credit">0</output>, resets <output id="resets">0</output></p>
+</header>
+<main id="sky">
+  <svg id="glider" viewBox="0 0 96 96" role="img" aria-label="Paper glider"><path d="M48 6 86 88 48 70 10 88Z"/></svg>
+</main>
+<script type="module">
+  import { create, LOOK } from './artifact.mjs';
+
+  const byId = (id) => document.getElementById(id);
+  const artifact = create();
+  byId('sky').style.background = LOOK.sky;
+  byId('glider').style.fill = LOOK.glider;
+
+  function send(type, t, input) {
+    artifact.send({ type, t, ...input });
+    const { feedback, heading, credit, resets } = artifact.observe();
+    byId('glider').style.transform = `translate(${feedback.x}px, ${feedback.y}px) rotate(${heading}deg)`;
+    byId('credit').value = credit;
+    byId('resets').value = resets;
+  }
+
+  const sky = byId('sky');
+  let last;
+  sky.addEventListener('pointerdown', (event) => {
+    sky.setPointerCapture(event.pointerId);
+    last = event;
+    send('down', performance.now());
+  });
+  sky.addEventListener('pointermove', (event) => {
+    if (!last) return;
+    send('move', performance.now(), { dx: event.clientX - last.clientX, dy: event.clientY - last.clientY });
+    last = event;
+  });
+  sky.addEventListener('lostpointercapture', () => {
+    last = undefined;
+    send('up', performance.now());
+  });
+  addEventListener('keydown', ({ key }) => {
+    if (key === 'ArrowLeft' || key === 'ArrowRight') send('turn', performance.now(), { degrees: key === 'ArrowLeft' ? -45 : 45 });
+  });
+  requestAnimationFrame(function frame() {
+    send('frame', performance.now());
+    requestAnimationFrame(frame);
+  });
+</script>
+</html>
