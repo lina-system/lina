@@ -43,6 +43,22 @@ test.describe("a report with many versions and long unbroken values", () => {
     expect(past).toBe(0);
   });
 
+  test("a sentence with code, bold and a link stays one text, and no word of it is cut", async ({ page }) => {
+    const cell = page.getByTestId("report").locator(".report-table td", { hasText: "config.toml" });
+    await expect(cell).toHaveCount(1);
+    const cut = await cell.evaluate((td) => {
+      const texts = document.createTreeWalker(td, NodeFilter.SHOW_TEXT), out: string[] = [];
+      for (let node = texts.nextNode(); node; node = texts.nextNode()) for (const word of node.textContent!.matchAll(/\S+/g)) {
+        const range = document.createRange();
+        range.setStart(node, word.index);
+        range.setEnd(node, word.index + word[0].length);
+        if (new Set([...range.getClientRects()].map((box) => Math.round(box.top))).size > 1) out.push(word[0]);
+      }
+      return out;
+    });
+    expect(cut).toEqual([]);
+  });
+
   test("the bar stays inside the pane and shows the current version", async ({ page }) => {
     const report = page.getByTestId("report");
     const seen = await report.evaluate((el) => {

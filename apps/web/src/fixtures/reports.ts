@@ -54,7 +54,7 @@ const SLOW_BODY = ["첫째 그림이 늦게 옵니다. 그 전에 셋째 그림�
 const NEGATIVE_BODY = ["비율 차트는 음수를 받지 않고 원문과 이유를 보여 줍니다. 막대와 선 차트는 음수를 그립니다.", chart("share 가상 손익 비율", "항목 | 값", "--- | ---:", "가 | -10", "나 | 20"), chart("stacked 가상 월별 비율", "달 | 가 | 나", "--- | ---: | ---:", "1월 | 3 | 4", "2월 | 5 | −2"), chart("bar 가상 손익", "달 | 손익", "--- | ---:", "1월 | 12", "2월 | -8", "3월 | 5"), chart("line 가상 기온", "날 | 기온", "--- | ---:", "월 | -3", "화 | 1", "수 | -1")].join("\n\n");
 
 const HASH = "a1b2c3d4e5f6".repeat(20);
-const CROWDED_BODY = ["칸 하나에 끊기지 않는 긴 값이 든 작은 표입니다.", tbl("이름 | 값", "--- | ---", [`가상 해시 | ${HASH}`, `가상 코드 | \`${HASH}\``, `가상 글 | ${"가나다라마바사".repeat(20)}`])].join("\n\n");
+const CROWDED_BODY = ["칸 하나에 끊기지 않는 긴 값이 든 작은 표입니다.", tbl("이름 | 값", "--- | ---", [`가상 해시 | ${HASH}`, `가상 코드 | \`${HASH}\``, `가상 글 | ${"가나다라마바사".repeat(20)}`, "가상 설명 | 기본 설정은 `config.toml` 파일에서 읽고 **두 번째 값**은 [가상 안내](https://example.invalid/guide)를 따릅니다"])].join("\n\n");
 
 const singleReport = (id: string, agent: string, at: number, title: string, summary: string, body: string): SceneReport => ({ summary: { private: false, id, agent, item_id: null, createdAt: at }, versions: [{ version: 1, at, title, summary, body }] });
 export function syntheticReports(now: number, agents: readonly string[], options: { item: string }): Record<string, SceneReport> {
