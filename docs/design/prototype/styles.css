@@ -694,6 +694,12 @@ button.set-row:hover {
   gap: 14px 12px;
   padding-block: 12px !important;
 }
+.set-form.set-spending {
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+}
+.set-spending > .set-save {
+  grid-column: 1 / -1;
+}
 :is(.set-form, .set-card) label {
   display: grid;
   gap: 6px;

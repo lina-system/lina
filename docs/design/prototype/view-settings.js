@@ -61,6 +61,14 @@ const setFacts = (title, facts) =>
   `<section class="set-group"><div class="set-facts"><h3>${title}</h3>${facts.map(([name, value]) => setRow(name, '', setValue(value))).join('')}</div></section>`
 const setPick = (label, options, chosen) =>
   `<label>${label}<select aria-label="${label}">${options.map((o) => `<option ${o === chosen ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`
+const setSpending = () =>
+  `<section class="set-group"><h3>지출 상한</h3><div class="set-form set-spending">${[
+    ['하루 지출 상한', 120],
+    ['월 지출 상한', 600],
+    ['지출 초과 허용 (%)', 50],
+  ]
+    .map(([label, value]) => `<label>${label}<input inputmode="decimal" value="${value}"></label>`)
+    .join('')}<button type="button" class="set-save" disabled>저장</button></div></section>`
 const setColumns = (main, aside) => `<div class="set-columns"><div>${main}</div><div>${aside}</div></div>`
 const setOffline = (m) => (m.on ? '' : setGroup('', [setRow(m.name + ' 연결 끊김', '새 작업을 받지 못함')]))
 const setCrumbs = (above, title) =>
@@ -207,7 +215,7 @@ const settingPages = {
           setRow('그 외 → 도구 가'),
         ]) +
           setGroup('기본값', [setLink('settings/default-runner', '기본 실행 도구', toolNames[0])]),
-        `<section class="set-group"><h3>접근 권한</h3><div class="set-form">${toolNames.map((m, i) => setPick(m, accessWords, accessWords[i])).join('')}</div></section>`,
+        `<section class="set-group"><h3>접근 권한</h3><div class="set-form">${toolNames.map((m, i) => setPick(m, accessWords, accessWords[i])).join('')}</div></section>` + setSpending(),
       ),
   ],
 }
@@ -226,6 +234,7 @@ const settingPlaces = () => [
     keys.map((key) => [settingTitle(key), group, '모든 에이전트', settingWords[key] || '', settingRoute(key)]),
   ),
   ['배정 규칙', '고급', '모든 에이전트', '작업 라벨', 'settings/advanced'],
+  ['지출 상한', '고급', '계정 전체', '비용 예산 한도', 'settings/advanced'],
   ...names.map((name, i) => [name, '에이전트', name + '만', '에이전트 담당', 'talk/' + i]),
   ...machines.map((m, i) => [m.name, '기기', m.name + '만', '기기 노드 컴퓨터', 'nodes/' + i]),
 ]
