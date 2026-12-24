@@ -369,6 +369,7 @@ this list of settings to look at again:
 
 If `withdrawals.json` does not hold the reading and the accept modes, the restore says so: switch them off again. Do that also
 after you put a dump back by hand, before you change any other setting: the list follows the newest settings.
+A newer `lina-core` that migrates such a store can write settings too, and then the list no longer knows the later ones.
 
 What you only said goes back too. If you told LINA after the backup not to use an item of the vault any more, the restored
 server does not know it: say it again. The same holds for a capture source you switched off, a feed item you took back, an

@@ -586,6 +586,7 @@ impl Restore<'_> {
     async fn reconcile(&self, files: &Path) -> Result<(), Error> {
         let (client, task) = pg_connect(self.at(&self.staging)).await?;
         let mut client = ClientWrapper::new(client, task);
+        let settings_at = withdrawals::settings_at(&client).await?;
         migrate_run(&mut client).await?;
         // Its scheduled backups must not replace the ones of the server it was copied from.
         let sql = "UPDATE public.installation SET copy_id = gen_random_uuid()";
@@ -607,7 +608,7 @@ impl Restore<'_> {
             let sql = "UPDATE public.installation SET installation_id = $1";
             client.execute(sql, &[&withdrawals.installation]).await?;
         }
-        let applied = withdrawals.apply(&mut client).await?;
+        let applied = withdrawals.apply(&mut client, settings_at).await?;
         let signed_out = withdrawals.sign_out(files)?;
         if self
             .manifest
