@@ -33,6 +33,8 @@ The core reads explicit ISO dates from the masked text it keeps. It recognizes p
 
 A figure check in `talk.figure_checks` keeps the three times of each source it rests on in `source_times`, and each input of a calculation keeps them in its `sources`. A research report lists every source with its publication date, covered period and read day, with `unknown` for a date the document does not state. The [research kit's check](nodes.md#placement-skills-and-secrets) refuses a report without that row.
 
+An agent can cite a kept web page and its dates in a proposal for the [information feed](feed.md).
+
 Read these fields under the same agent scope as the source. For a passage, join `memory.spans` to `memory.sources` on `source_id` and check the passage with `memory.read_span` before citing it.
 
 ## What `remember` accepts
@@ -41,13 +43,24 @@ The tool checks the size, secret mask, arguments and source message first. It re
 
 1. Refuse a command to a future agent (`instruction`).
 2. Hold an unresolved date (`relative_time`). Give the event an absolute date and try again.
-3. Hold an existing current or contested line on the same page (`duplicate`). The `kept` reference names the original. The attempt adds no source or event.
-4. Hold a calculated result (`derived`).
-5. Apply the store's existing checks for similar lines, replacements and protected lines.
+3. Refuse a line the person's own words do not state (`acknowledgement`, `forwarded`, `suggestion`; see [Whose words a line rests on](#whose-words-a-line-rests-on)).
+4. Hold an existing current or contested line on the same page (`duplicate`). The `kept` reference names the original. The attempt adds no source or event.
+5. Hold a calculated result (`derived`).
+6. Apply the store's existing checks for similar lines, replacements and protected lines.
 
 Setting `about` to another served agent's exact ID writes the line to `agent:<id>` in the same turn, using the same source, duplicate, `similar`, `replaces`, and `keeps` rules; naming the calling agent or an unserved ID is refused with the served agent IDs.
 
 The local checks recognize common English and Korean command and date forms. They catch arithmetic equations and a new total that sums the whole numbers in the source message. They cannot establish the meaning of every paraphrase or trace calculations across earlier messages.
+
+### Whose words a line rests on
+
+`core/src/memory/admission.rs` applies the same check to `remember` and to the person refiner. A word that appears only in forwarded text or in the agent's preceding reply is refused, and a bare acknowledgement states nothing.
+
+A paraphrase also counts as the person's: after "I reside in Paris", a line may say "lives in Paris" even if forwarded text says "I live in Lyon". It counts only in one plain form: a sentence that starts with "I" and the verb, or ends in the Korean verb, and a line that says the same of "the person" in the same tense. Beside the verb both must read the same, word for word: "I live in Paris from June" gives no credit to "resides in Paris", and "before 2020" none to "after 2020". Only now, still, currently, just, recently or already before the verb may be left out. A line in the person's own verb is not held to this and may still leave the date out. "I lived in Paris", "I want to buy a car" and "I bought a car. Just kidding!" support nothing, and "I reside in Paris" does not support "used to live in Paris". `core/src/memory/admission/senses.rs` lists the few English and Korean verbs, and the denials, guesses and quotes that end it. Any other paraphrase whose word also appears in the outside text is refused, and the agent can keep the fact in the person's own words.
+
+A bare yes or no is an answer, not an acknowledgement, when the preceding reply closes on its only question and that question asks for a listed fact about the person ("Do you have a dog?", "강아지 키우세요?"). The short English and Korean lists in `core/src/memory/admission/answers.rs` cover pets and family, home, work or school, marriage, smoking and places visited. A yes to any other question stays an acknowledgement, because it may be an offer, a proposal, a request for consent or the agent's own reading ("So you love pottery?"). A Korean question must also be the whole reply, because Korean leaves out whom it is about; the check does not see what the person said before. A yes after a reply that shows signs of a quote or a draft, or one that goes on ("Yes, sounds good."), stays an acknowledgement too.
+
+The line must restate the whole question in its tense, affirmed after a yes and denied after a no: "Were you married?" does not support "is married", and "more than two kids" does not support "two kids". A verb in the answer must fit the question as well: "Yes, I was." does not answer "Are you married?". A Korean question may ask with 도 (also), as in "고양이도 키우세요?"; the line then states the fact without 도. `remember` checks the whole preceding reply. The person refiner checks it too, while its model reads at most 2,000 characters of that reply: a longer one is sent as its start and its end, with a marker for the cut.
 
 ## Forgetting the past and excluding the future
 
@@ -157,7 +170,7 @@ flowchart LR
 ## Frozen session briefing
 
 Every conversation and goal session keeps a fixed leading prompt for prompt-cache hit rates:
-1. **Per-turn head** (`core/src/prompt.rs`, dynamic): calendar date, model, effort, owner name, and the Desk inbox folder when `--forge` is set.
+1. **Per-turn head** (`core/src/prompt.rs`, dynamic): calendar date, owner name, and the Desk inbox folder when `--forge` is set.
 2. **Stored system prompt** (`talk.conversations.system_prompt`, rendered at session creation and refreshed on compaction, after 1 hour of idle in an app conversation, or when fixed rules change in a goal session):
    - Base rules (`agents/prompts/base/*.md`)
    - Active `conduct` rows in `memory.standing_rules` except `harmful` and `encoded` versions (`<= 4,000` chars)
@@ -283,17 +296,21 @@ Each request that goes out leaves one row in `public.model_calls` with its purpo
   4. count of distinct independent sources.
 - **Briefing, search, and answers:** `briefing`, `search`, and `open` carry the trusted side and its reason for every contested line. They name only a line the reading agent may read; a line whose other sides are all unreadable reads as `current`. An answer that uses a contested fact states both versions and names the trusted one with its reason. A disagreement opens no to-do in `goals.todos`, whether on the person's own ground or elsewhere.
 
+A replaced line opens with its own text, date and sources. `replaced_by` names its immediate successor, if the caller may read it. `open` follows up to 64 corrections. When the last line is current, `current` names it and `now` gives its text (at most 2,000 characters, then `now_next` is the position to read on from in `current`), which is left out when the line is `external`. Otherwise `current` is null, and `last` with `last_state` name the last line reached, if any (`ended`, `contested`, or `replaced` when the next one is missing, not readable, or past the limit). No earlier value takes its place. Forgetting the `current` line also removes `now` from earlier results.
+
+Every `open` result stays within 24 KiB. Titles and origins are cut at 1,000 characters and end in `...`. A source list stops at 4 KiB, and `sources_omitted` counts the rest. The text takes what is left, and `next` is always past the requested position. A cut moves back to before a secret that it would split, so the secret is masked whole on the next page. Quoted text is judged with the mark in front of each line, as it is shown. When there is no such place shortly before the cut, as inside one very long line, the cut stays. Files are shown as they are, without masking. An item whose references alone fill the limit is refused.
+
 ## Search
 
 `search` returns up to six matching memory records per call. A message, page or line can take up to 2,400 characters and a summary up to 500. The complete JSON result, including quotes, references and any partial search notice, fits in 9,000 characters and stays below the tool output limit of 32,000 UTF-8 bytes. Records that do not fit are skipped.
 
-A memory needs a matching term or positive cosine similarity with the query. No match gives an empty list. The tool considers up to 50 ranked candidates from `memory.search`. It skips memories already shown and records that do not fit before counting results against `limit` (default 10). Quoted items, goals, to-dos and decisions count toward that limit.
+A memory needs a matching term or positive cosine similarity with the query; for `comsat-embed-ko-8b-preview` at 2,048 values, a cosine distance below 0.72. No match gives an empty list. The tool considers up to 50 ranked candidates from `memory.search`. It skips memories already shown and records that do not fit before counting results against `limit` (default 10). Quoted items, goals, to-dos and decisions count toward that limit.
 
 An app conversation skips memory references that `search` has already returned. When compaction commits a replacement context, even during a turn, search keeps skipping only the references still present in the stored system prompt, summary or carried messages. It can find the others again under the usual access checks. A failed or skipped replacement changes nothing. A search from the previous context cannot mark a memory as seen in the new one. Restarting the core clears the conversation's search history.
 
 Each goal wake starts with fresh context and tracks only the references returned during that wake. A memory appears at most once in that context, even across different queries. `open` can still read a known reference. Goals, to-dos and decisions can appear again.
 
-`memory.search` fuses a term leg and a vector leg over messages, summaries, lines, pages and the work record. Both legs return only `current` and `contested` lines. A line is left out when any of its source messages is forgotten (`forgotten_at`), as it is removed when any of them is deleted. The `search` tool marks each line hit with its `state`. A contested hit names the other line as `contested_with`, carries `trusted` and `trust_reason`, and a hit that cites passages lists them as `spans` (`span:<span_id>`). An `external` line is a quoted item, so its origin carries the same state, trusted side with reason, and passages.
+`memory.search` fuses a term leg and a vector leg over messages, summaries, lines, pages and the work record. For `comsat-embed-ko-8b-preview` at 2,048 values, the vector leg drops rows at a cosine distance of 0.72 or more before the two are fused (`0411`): its relevant Korean text measured up to 0.7123 and unrelated text from 0.6909. Other models have no measured limit. Both legs return only `current` and `contested` lines. A line is left out when any of its source messages is forgotten (`forgotten_at`), as it is removed when any of them is deleted. The `search` tool marks each line hit with its `state`. A contested hit names the other line as `contested_with`, carries `trusted` and `trust_reason`, and a hit that cites passages lists them as `spans` (`span:<span_id>`). An `external` line is a quoted item, so its origin carries the same state, trusted side with reason, and passages.
 
 `expand` descends from a `sum:<id>` summary to its originals by following `memory.summary_inputs` with no model call. Each returned block carries its path (`sum:a > sum:b > msg:c`), pictures in an original are named by their part reference (`msg:<uid>/pictures/<position>`), its tool calls follow its text as `call <name> <arguments>` lines, and `external` messages are wrapped in the quoted block. Expansion stays within a depth bound (default 8, max 16), a token budget at 3 characters per token (default 4,000, max 8,000), and a node-visit cap (default 64, max 256). The complete serialized JSON result fits in 24 KiB and stays below the tool output limit of 32,000 UTF-8 bytes. It ends with `status: "complete"`, or with the single generic marker `status: "partly omitted"` (with no reason, identical for a budget cut, depth cut, visit cap, forgotten input, and unreadable input) plus `next` when resumable work remains; continuing with the same `ref` and `next` returns the rest without repeating or skipping blocks. `next` names only summaries and messages the caller could already read, and an unreadable input neither counts as a visit nor changes a page that has more to read, so only the last page shows that something is missing. That page judges the tree as it is then: an input that was skipped as unreadable and has become readable since is not reported. `note` says how to go on: with `next`, or by expanding a summary block returned at the depth limit. When nothing can be read, `note` says so in the same words for a missing, withdrawn, or foreign summary and for one whose inputs are all unreadable. Forgetting a source withdraws its summaries, so an earlier `next` then reads nothing, and a rebuilt summary has a new reference to start from. `open` shows one level of a summary, points to `expand` for the originals, and carries the same `note` when that level is empty.
 

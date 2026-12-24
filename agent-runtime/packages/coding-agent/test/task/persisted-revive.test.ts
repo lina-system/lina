@@ -1004,9 +1004,10 @@ describe("persisted subagent revival", () => {
 				contains: ["# full table\n\n| tool | file |\n|---|---|\n| read | read.ts |"],
 			},
 			{
-				name: "the attributed provider error",
+				name: "the provider error without its provider and model",
 				stop: providerError,
-				contains: ["[some-provider/some-model]", "402 usage balance exhausted", "history://"],
+				contains: ["402 usage balance exhausted", "history://"],
+				excludes: ["some-provider", "some-model"],
 			},
 			{ name: "a cancellation notice", stop: { stopReason: "aborted" }, contains: ["cancel", "history://"] },
 			{ name: "a no-output notice", contains: ["no output", "history://"] },
@@ -1505,14 +1506,14 @@ describe("buildWakeRelayBody", () => {
 			yielded: true,
 			result,
 			turnText: "",
-			error: "[some-provider/some-model] 402 usage balance exhausted",
+			error: "402 usage balance exhausted",
 			aborted: false,
 			abortReason: undefined,
 			finalizeError: undefined,
 			alreadyMessaged: false,
 		});
 
-		expect(body).toContain("Wake turn failed: [some-provider/some-model] 402 usage balance exhausted");
+		expect(body).toContain("Wake turn failed: 402 usage balance exhausted");
 		expect(body).not.toContain("No answer was produced");
 		expect(body).toContain("# Partial report");
 		expect(body).toContain("history://SmokeKid");

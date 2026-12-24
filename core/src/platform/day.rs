@@ -1,5 +1,5 @@
 //! The person's day: one canonical definition shared by due checks, daily limits, usage by day, and daily alerts.
-//! Clock times (routine schedules, notice set times, quiet hours, message timestamps, and memory dates) do not move.
+//! Clock times (routine schedules, notice set times, message timestamps, and memory dates) do not move.
 
 use std::time::SystemTime;
 

@@ -5,12 +5,13 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::permissions::outward::shown;
+use crate::permissions::policy::{AllowRule, BlockRule};
 use crate::wire::recipients::{is_envelope, recipient_rank};
 
 const SEP: &str = " · ";
 
-/// Every rule code an approval names (`contracts/openapi/talk.yaml`), in words.
-const RULES: [(&str, &str); 58] = [
+/// Every code an approval in a chat names (`contracts/openapi/talk.yaml`), in words.
+const RULES: [(&str, &str); 64] = [
     ("delete_in_root", "루트 경로 삭제"),
     ("recursive_delete", "폴더째 삭제"),
     ("world_writable", "모두에게 쓰기 권한"),
@@ -69,6 +70,12 @@ const RULES: [(&str, &str); 58] = [
     ("order_place", "주문하기"),
     ("payment", "결제"),
     ("delete_for_good", "되돌릴 수 없게 삭제"),
+    ("mcp_connect", "MCP 서버 연결"),
+    ("mcp_write", "MCP 도구 실행"),
+    ("unkept", "되돌릴 수 없는 명령"),
+    ("write_unkept", "되돌릴 수 없는 파일 쓰기"),
+    ("git_config_write", "Git 설정 파일 쓰기"),
+    ("private_read", "내부 네트워크 주소 읽기"),
 ];
 
 /// The fields that say where a draft goes, for its `about`.
@@ -146,6 +153,62 @@ pub struct Words {
 
 pub fn rule(code: &str) -> Option<&'static str> {
     RULES.iter().find(|(c, _)| *c == code).map(|(_, w)| *w)
+}
+
+/// The short label of the rule a call's verdict names, by its stored id (lina#586).
+pub fn verdict(id: &str) -> Option<&'static str> {
+    AllowRule::parse(id)
+        .map(allowed)
+        .or_else(|| BlockRule::parse(id).map(blocked))
+}
+
+fn allowed(rule: AllowRule) -> &'static str {
+    match rule {
+        AllowRule::FreeTool => "승인이 필요 없는 도구",
+        AllowRule::BashAllowed => "위험 규칙에 걸리지 않은 명령",
+        AllowRule::BashReadOnly => "읽기만 하는 명령",
+        AllowRule::BashScratchHeld => "임시 폴더 안에서만 실행",
+        AllowRule::CopyOwnHost => "내 기계로 복사",
+        AllowRule::ReadAllowed => "허용된 읽기",
+        AllowRule::WriteAllowed => "허용된 쓰기",
+        AllowRule::McpRead => "MCP 읽기 도구",
+        AllowRule::KeptCopy => "사본을 남기고 실행",
+        AllowRule::KeptOnNode => "노드에 사본을 남기고 실행",
+        AllowRule::NothingToKeep => "사본이 필요 없는 명령",
+        AllowRule::HostTool => "LINA 기본 도구",
+        AllowRule::ApprovalGrant => "카드에서 승인함",
+        AllowRule::ApprovalActGrant => "질문에 동의함",
+    }
+}
+
+fn blocked(rule: BlockRule) -> &'static str {
+    match rule {
+        BlockRule::KeptStore => "되돌리기용 사본 보호",
+        BlockRule::EngineState => "엔진 상태 보호",
+        BlockRule::NoCommand => "명령이 없는 호출",
+        BlockRule::NoTargets => "대상 파일을 알 수 없는 도구",
+        BlockRule::RunsProgram => "파일로 프로그램을 실행하는 호출",
+        BlockRule::McpNotGiven => "이 턴에 없는 MCP 서버",
+        BlockRule::McpRemoved => "담당에게서 뺀 MCP 서버",
+        BlockRule::McpUnread => "MCP 서버 권한을 확인하지 못함",
+        BlockRule::NodeStore => "노드의 사본 보호",
+        BlockRule::HardLine => "항상 막는 명령",
+        BlockRule::ReadRefused => "읽을 수 없는 대상",
+        BlockRule::WriteRefused => "쓸 수 없는 대상",
+        BlockRule::UnknownTarget => "판단할 수 없는 대상",
+        BlockRule::OutsideScratch => "임시 폴더 밖 쓰기",
+        BlockRule::TurnLimits => "이 턴에서 쓸 수 없는 도구",
+        BlockRule::Repeated => "같은 호출을 너무 많이 반복함",
+        BlockRule::InterruptedReport => "중단된 보고서",
+        BlockRule::MemoryUnverified => "기억이 최신인지 확인하지 못함",
+        BlockRule::ReusedCall => "이미 쓴 호출 번호",
+        BlockRule::Excluded => "남기지 않기로 한 내용",
+        BlockRule::UnsavedResult => "앞선 호출의 결과를 저장하지 못함",
+        BlockRule::Unrecorded => "기록을 남기지 못해 실행하지 않음",
+        BlockRule::TakenBack => "실행 전에 승인을 거둠",
+        BlockRule::UnreadYes => "승인이 아직 유효한지 확인하지 못함",
+        BlockRule::AwaitsApproval => "승인이 필요한 호출",
+    }
 }
 
 /// The words of an approval to-do's `approval` (`{target, code?, data?}`), or of a history entry's same fields.
@@ -246,7 +309,9 @@ pub fn words(code: Option<&str>, target: &str, data: &Value) -> Words {
         }
         None => rule.map(|_| title.unwrap_or(target).to_owned()),
     };
-    let command = draft.is_none() && about.is_some() && title.is_none();
+    // An MCP card is about a server, whose name is no command.
+    let command =
+        draft.is_none() && about.is_some() && title.is_none() && code != Some("mcp_write");
     let mut beside: Vec<String> = text("vault").map(str::to_owned).into_iter().collect();
     if let Some(fields) = &draft {
         let rest = fields.iter().enumerate().filter(|(at, _)| !to.contains(at));
@@ -310,6 +375,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::{RULES, of_approval, rule};
+    use crate::permissions::floor;
     use crate::permissions::outward::{Card, KINDS};
 
     #[test]
@@ -339,6 +405,16 @@ mod tests {
         assert_eq!(
             of_approval(&ssh).unwrap().text,
             "폴더째 삭제 · ssh box 'rm -rf /srv/old'"
+        );
+    }
+
+    #[test]
+    fn an_mcp_tool_card_names_the_act_and_the_server_which_is_no_command() {
+        let asked = json!({"target": "MCP server 'shut'", "code": "mcp_write", "data": {"action": "mcp__shut_send"}});
+        let w = of_approval(&asked).unwrap();
+        assert_eq!(
+            (w.text.as_str(), w.command),
+            ("MCP 도구 실행 · MCP server 'shut'", false)
         );
     }
 
@@ -613,5 +689,20 @@ mod tests {
             .collect();
         assert_eq!(codes.len(), RULES.len());
         assert!(codes.iter().all(|c| rule(c).is_some()), "{codes:?}");
+        // Cards of a goal, which no chat shows.
+        let goal_only = [
+            "spend_budget",
+            "spend_standing",
+            "spend_limits",
+            "spend_call",
+            "spend_review",
+            "goal_resume",
+            "run_write",
+            "routine_proposal",
+        ];
+        let floor = floor::FLOOR.iter().flat_map(|(_, codes)| codes.iter());
+        for code in floor.chain(floor::RESERVED).chain(floor::PENDING) {
+            assert_eq!(rule(code).is_none(), goal_only.contains(code), "{code}");
+        }
     }
 }

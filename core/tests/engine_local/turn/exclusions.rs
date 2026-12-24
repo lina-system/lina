@@ -89,14 +89,13 @@ async fn an_excluded_value_serves_its_turn_and_reaches_no_store_file_or_later_co
         "rule",
         json!({"action": "add", "text": format!("Always go to {VALUE}.")}),
     ));
-    frames.push(ask(
-        "sh",
-        "bash",
-        json!({"command": format!("echo {VALUE} > note.txt")}),
-        "exec",
-        None,
-    ));
-    frames.push(json!({"type": "wait", "for": "verdict"}));
+    // The fourth is refused for the repeats, before anything looks at what the command holds.
+    let commands = ["sh", "sh-2", "sh-3", "sh-4"];
+    for id in commands {
+        let command = json!({"command": format!("echo {VALUE} > note.txt")});
+        frames.push(ask(id, "bash", command, "exec", None));
+        frames.push(json!({"type": "wait", "for": "verdict"}));
+    }
     frames.push(line_frame(json!({"type": "message", "id": "t1", "message": {"role": "assistant", "timestamp": 1,
         "content": [{"type": "thinking", "thinking": format!("They are in {VALUE}.")},
                     {"type": "toolCall", "id": "look", "name": "search", "arguments": {"query": "room QZ4471"}}]}})));
@@ -132,7 +131,21 @@ async fn an_excluded_value_serves_its_turn_and_reaches_no_store_file_or_later_co
             "{refused}: {answer}"
         );
     }
-    assert_eq!(c.answer("sh")["verdict"], "block");
+    for id in commands {
+        assert_eq!(c.answer(id)["verdict"], "block", "{id}");
+    }
+    let refusals: Vec<String> = c
+        .col(
+            "SELECT what || ' ' || (evidence ->> 'rule') FROM permissions.decisions
+             WHERE evidence ->> 'tool' = 'bash' ORDER BY decision_id",
+            &[],
+        )
+        .await;
+    let excluded = "bash policy.block.excluded";
+    assert_eq!(
+        refusals,
+        [excluded, excluded, excluded, "bash policy.block.repeated"]
+    );
     let history = c.history().await.to_string();
     assert!(
         history.contains("The kiln is blue. [not kept: studio room number]. Use it for directions")

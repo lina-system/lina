@@ -120,6 +120,18 @@ describe("item and goal details, runs, purpose and rename", () => {
     expect([...view.container.querySelectorAll(".item-card-reason")].map((line) => line.textContent).sort()).toEqual(asked.sort());
   });
 
+  test("a held question opened in its own detail gives its reason once", async () => {
+    const source = new SyntheticSource({ cards: true });
+    const question = source.scene.rows.find((row) => row.id === "c-ask-1");
+    if (question?.kind !== "todo") throw new Error("Missing question");
+    question.todo.shown = false;
+    question.on_person = false;
+    const view = await openApp("#/items/c-ask-1", { source });
+    fireEvent.click(await view.findByTestId("open-question"));
+    await view.findByRole("button", { name: /^가족만/ });
+    expect(view.getAllByText(question.todo.reason)).toHaveLength(1);
+  });
+
   test("held questions stay out of lists and history until the owner opens the decision and corrects it", async () => {
     const source = new SyntheticSource({ cards: true });
     const goal = source.scene.rows.find((row) => row.id === "G7");

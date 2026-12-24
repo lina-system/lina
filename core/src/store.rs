@@ -1,7 +1,7 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
-use tokio::sync::watch;
+use tokio::sync::{Mutex, watch};
 use tokio_postgres::Row;
 
 pub use lina_storage::store::{
@@ -13,6 +13,8 @@ pub use lina_storage::store::{
 pub struct Store {
     inner: lina_storage::store::Store,
     pub(crate) copies: Arc<crate::nodes::copies::Exchange>,
+    /// Held by the one `events::announce` that may use a connection.
+    pub(crate) announcing: Arc<Mutex<()>>,
 }
 
 impl Store {
@@ -21,6 +23,7 @@ impl Store {
         Self {
             inner: lina_storage::store::Store::unconnected(),
             copies: Arc::default(),
+            announcing: Arc::default(),
         }
     }
 
@@ -28,6 +31,7 @@ impl Store {
         Ok(Self {
             inner: lina_storage::store::Store::connect(app_dsn, pool_size).await?,
             copies: Arc::default(),
+            announcing: Arc::default(),
         })
     }
 

@@ -1453,8 +1453,10 @@ async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
     );
 
     let agent = AgentId::new("a");
+    let timezone = sc! { &s, "a", |tx| lina_core::world::read::timezone(tx, &agent).await };
+    let timezone = timezone.as_deref();
     let stored = sc! { &s, "a", |tx| {
-        let b = briefing::render(tx, &agent).await?;
+        let b = briefing::render(tx, &agent, timezone).await?;
         let body = b
             .sections()
             .into_iter()
@@ -1465,7 +1467,7 @@ async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
     } };
 
     // 1. Unchanged -> fresh.
-    let fresh_same = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await };
+    let fresh_same = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, timezone, &stored).await };
     ok!(fresh_same);
 
     // 2. Additive new line -> still fresh (cache preserved).
@@ -1474,7 +1476,7 @@ async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
         "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
          VALUES ('*', 'person:owner', current_date, 'agent', 'Rowan likes tea.')"
     );
-    let fresh_add = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await };
+    let fresh_add = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, timezone, &stored).await };
     ok!(fresh_add);
 
     // 3. Withdrawing a line rendered in stored -> stale (false).
@@ -1483,7 +1485,8 @@ async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
         "UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'forgotten' WHERE line_id = $1",
         line_id
     );
-    let fresh_after_withdraw = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await };
+    let fresh_after_withdraw =
+        sc! { &s, "a", |tx| briefing::fresh(tx, &agent, timezone, &stored).await };
     ok!(!fresh_after_withdraw);
 
     // Restore line and check compiled-text-only change -> stale (false).
@@ -1492,12 +1495,13 @@ async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
         "UPDATE memory.lines SET state = 'current', ended_at = NULL, end_reason = NULL WHERE line_id = $1",
         line_id
     );
-    ok!(sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await });
+    ok!(sc! { &s, "a", |tx| briefing::fresh(tx, &agent, timezone, &stored).await });
     ex!(
         c,
         "UPDATE memory.pages SET compiled_truth = '' WHERE slug = 'people/rowan'"
     );
-    let fresh_after_compiled = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await };
+    let fresh_after_compiled =
+        sc! { &s, "a", |tx| briefing::fresh(tx, &agent, timezone, &stored).await };
     ok!(!fresh_after_compiled);
 }
 
@@ -1563,7 +1567,8 @@ async fn forgetting_the_message_that_confirmed_a_line_withdraws_the_line_until_c
         for name in ["a", "b"] {
             let agent = AgentId::new(name);
             texts.push(sc! { &s, name, |tx| {
-                Ok(briefing::render(tx, &agent).await?.sections().join("\n"))
+                let timezone = lina_core::world::read::timezone(tx, &agent).await?;
+                Ok(briefing::render(tx, &agent, timezone.as_deref()).await?.sections().join("\n"))
             } });
         }
         texts
@@ -3339,4 +3344,120 @@ async fn pending_summary(name: &str, depth: i32) {
         ),
         1
     );
+}
+
+/// The nightly promotion confirms a line by a channel message that is forgotten meanwhile.
+async fn promotion_beside_a_forgotten_channel_message(name: &str, promotion_first: bool) {
+    use lina_core::memory::{Promote, Refiner};
+    let db = db_init(name, &["a"]);
+    let c = owner(&db).await;
+    let gate = owner(&db).await;
+    let (promoter, forgetter) = (store(&db, 1).await, store(&db, 1).await);
+    let agent = AgentId::new("a");
+    batch!(c, include_str!("../fixtures/channels/confirmation.sql"));
+    let line: i64 = sc!(&promoter, "a", |tx| {
+        let page: String = tx
+            .query_one("SELECT memory.page_of('person:owner', false)", &[])
+            .await?
+            .get(0);
+        let add = "SELECT channels.add_line($1, NULL, current_date, $2, $3)";
+        let id = tx
+            .query_one(add, &[&page, &"Nine AM sailing", &1_i64])
+            .await?
+            .get(0);
+        tx.execute(add, &[&page, &"Morning departure at nine", &3_i64])
+            .await?;
+        Ok(id)
+    });
+    let conv = open_conv(&c, "a", "app").await;
+    let (turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:chan-order",
+        Some("person:owner"),
+        "Forget chan:3",
+    )
+    .await;
+    let mock = crate::magpie::Magpie::start(vec![crate::magpie::Reply::Stream(
+        vec![serde_json::json!({"confirm": [{"line": 1, "by": [2]}]}).to_string()],
+        None,
+    )]);
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let job = Promote::default();
+    let batch = sc!(&promoter, "a", |tx| job.next(tx).await).unwrap();
+    let confirms = job.refine(&gateway, &agent, &batch).await.unwrap();
+    assert_eq!(confirms.as_ref().map(Vec::len), Some(1));
+
+    let pid = async |s: &Store| -> i32 {
+        sh!(s, |tx| Ok(tx
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await?
+            .get(0)))
+    };
+    let (promoting, forgetting) = (pid(&promoter).await, pid(&forgetter).await);
+    batch!(
+        gate,
+        "BEGIN; SELECT FROM memory.pages WHERE slug = 'person:owner' FOR UPDATE"
+    );
+    let waits = async |pid: i32| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let waiting: bool = q1!(c, "SELECT cardinality(pg_blocking_pids($1)) > 0", pid);
+            if waiting {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{pid} did not wait");
+            tokio::task::yield_now().await;
+        }
+    };
+    let targets = [TargetRef::Channel(3)];
+    let promotion = promoter.scoped(&agent, async |tx| job.store(tx, batch, confirms).await);
+    let forget = forget::run(&forgetter, None, &agent, turn, &targets, Scope::Item);
+    let release = async |second: i32| {
+        waits(second).await;
+        batch!(gate, "ROLLBACK");
+    };
+    let (promoted, forgotten) = if promotion_first {
+        tokio::join!(promotion, async {
+            waits(promoting).await;
+            tokio::join!(forget, release(forgetting)).0
+        })
+    } else {
+        let (forgotten, promoted) = tokio::join!(forget, async {
+            waits(forgetting).await;
+            tokio::join!(promotion, release(promoting)).0
+        });
+        (promoted, forgotten)
+    };
+    ok!(
+        promoted.is_ok() && forgotten.is_ok(),
+        "promotion {promoted:?}, forget {forgotten:?}"
+    );
+    eq!(cnt!(c, "channels.messages WHERE message_id = 3"), 0);
+    eq!(
+        cnt!(c, "memory.line_channel_sources WHERE message_id = 3"),
+        0
+    );
+    eq!(
+        cnt!(c, "memory.lines WHERE line_id = $1 AND NOT confirmed", line),
+        1,
+        "a forgotten message still confirms the line"
+    );
+    eq!(
+        cnt!(c, "memory.refine_marks WHERE refiner = 'promote'"),
+        1,
+        "the promotion did not end"
+    );
+}
+
+#[tokio::test]
+async fn a_promotion_and_a_later_forget_of_its_channel_message_both_go_through() {
+    promotion_beside_a_forgotten_channel_message("promote_before_forget", true).await;
+}
+
+#[tokio::test]
+async fn a_promotion_after_a_forget_of_its_channel_message_confirms_nothing() {
+    promotion_beside_a_forgotten_channel_message("promote_after_forget", false).await;
 }

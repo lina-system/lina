@@ -50,12 +50,14 @@ const ALLOWED_APP_TOOLS: &[&str] = &[
     "day_start",
     "exclude",
     "expand",
+    "feed_propose",
     "forget",
     "goal_open",
     "goal_tell",
     "kind",
     "mcp_connection",
     "notebook",
+    "notifications_set",
     "open",
     "recorded_failure",
     "remember",
@@ -82,6 +84,7 @@ const ALLOWED_GOAL_TOOLS: &[&str] = &[
     "calculate",
     "check_review",
     "expand",
+    "feed_propose",
     "goal_set",
     "notebook",
     "notice",
@@ -220,7 +223,7 @@ const BUDGETS: &[(PartKind, usize)] = &[
     (PartKind::AgentIdentity, 1_000),
     (PartKind::OtherAgents, 4_000),
     (PartKind::Persona, 8_000),
-    // core/src/goals/session.md is ~8,754 chars
+    // core/src/goals/session.md is ~9,984 chars
     (PartKind::GoalInstructions, 10_000),
     (PartKind::FinalRecordPrompt, 500),
     (PartKind::SubagentBlock, 2_000),
@@ -771,6 +774,7 @@ fn facts() -> Facts {
         fast_link: true,
         hostname: String::new(),
         os_only: false,
+        beside_server: false,
     }
 }
 

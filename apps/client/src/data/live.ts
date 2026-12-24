@@ -6,8 +6,8 @@ export const BACKOFF_BASE_MS = 1_000, BACKOFF_MAX_MS = 30_000, LIVE_SETTLE_MS = 
 export const backoffMs = (attempt: number, random: () => number) =>
   Math.round(Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** attempt) * (0.5 + random() / 2));
 
-export const SETTINGS_ROUTES: Want = [["settings"], ["modelUses"], ["settingsHistory", SETTINGS_HISTORY.recent], ["settingsHistory", SETTINGS_HISTORY.all]];
-export const SETTINGS_REVISED: Want = [...SETTINGS_ROUTES, ["settingsModels"]];
+export const SETTINGS_ROUTES: Want = [["settings"], ["settingsHistory", SETTINGS_HISTORY.recent], ["settingsHistory", SETTINGS_HISTORY.all]];
+export const SETTINGS_REVISED: Want = [...SETTINGS_ROUTES, ["settingsModels"], ["quota"]];
 
 export function routesFor(events: readonly ChangeEvent[], store: Pick<Store, "readIds" | "wantedIds">): Want {
   const routes: (readonly [Parameters<Store["get"]>[0], string?])[] = [];
@@ -146,6 +146,8 @@ export class Live {
     this.cursor = message.cursor;
     // Desk writes have no event of their own. Even an idle batch can follow a save.
     this.store.refreshViews(opened || "resync" in message);
+    if (opened || "resync" in message) this.store.talksDoubted();
+    if (opened || "resync" in message || message.events.some((e) => e.source === "outgoing")) this.store.outgoingChanged();
     if ("resync" in message) { this.store.talkChanged(); this.store.reportsChanged(); }
     else if (fromTail || opened) this.store.talkTailed();
     if (opened || "resync" in message) this.store.runsChanged();
@@ -161,7 +163,7 @@ export class Live {
       const routes = routesFor(message.events, this.store), agents = talkAgents(message.events);
       const reports = [...new Set(message.events.filter((e) => e.source === "reports").map((e) => e.id))];
       if (routes.length) void this.store.invalidate(routes);
-      if (agents.length) this.store.talkChanged(agents);
+      if (agents.length) { if (!opened) this.store.talksDoubted(agents); this.store.talkChanged(agents); }
       if (reports.length) this.store.reportsChanged(reports);
       if (opened) this.healNow();
     }

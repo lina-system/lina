@@ -467,6 +467,17 @@ pub(crate) async fn summary_original_by_id(
     }))
 }
 
+/// Takes no lock, so a list may leave these out without holding up a forget.
+pub(crate) async fn forgotten_messages(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<Vec<i64>, StoreError> {
+    let sql =
+        "SELECT message_id FROM talk.messages WHERE agent_id = $1 AND forgotten_at IS NOT NULL";
+    let rows = tx.query(sql, &[&agent.as_str()]).await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
 /// Locks the messages `uids` of the calling agent and holder in ascending id order, the order of
 /// [`lock_context_messages`]. `FOR UPDATE`, because [`forget`] rewrites the row and would otherwise upgrade a shared
 /// lock. A row that is missing or out of scope is left to [`forget`], which answers for it.
@@ -509,7 +520,8 @@ const OUTSIDE: &str = "SELECT part ->> 'text'
     WHERE m.turn_id = $1 AND m.role = 'user' AND m.speaker = 'outside'
         AND m.forgotten_at IS NULL
         AND part ->> 'text' IS NOT NULL";
-const PREV_REPLY: &str = "SELECT left(a.content, 2000)
+// Whole, because a bare answer belongs to the question that closes the reply. No model reads it.
+const PREV_REPLY: &str = "SELECT a.content
     FROM talk.messages AS a
     JOIN talk.turns AS at ON at.turn_id = a.turn_id
     JOIN talk.messages AS s ON s.message_id = $1

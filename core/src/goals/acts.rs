@@ -46,31 +46,10 @@ macro_rules! retried {
 }
 pub(super) use retried;
 
-/// Walks the task's replacement chain (`goals.tasks.needs->>'replaces'`) within the same goal starting at `$1`
-/// (`depth = 0` is the task itself, `1` is the task it replaces, and so on). Guards against malformed values and cycles.
+/// The task `$1` (`depth = 0`), the task it replaces (`1`), and so on within its goal.
 macro_rules! lineage {
     () => {
-        "WITH RECURSIVE lineage(task_id, goal_id, replaces_n, depth, path) AS (
-            SELECT t.task_id, t.goal_id,
-                   CASE WHEN t.needs->>'replaces' ~ '^[1-9][0-9]{0,8}$'
-                        THEN (t.needs->>'replaces')::int END,
-                   0,
-                   ARRAY[t.task_id]
-            FROM goals.tasks t
-            WHERE t.task_id = $1
-            UNION ALL
-            SELECT prev.task_id, prev.goal_id,
-                   CASE WHEN prev.needs->>'replaces' ~ '^[1-9][0-9]{0,8}$'
-                        THEN (prev.needs->>'replaces')::int END,
-                   l.depth + 1,
-                   l.path || prev.task_id
-            FROM lineage l
-            JOIN goals.tasks prev
-              ON prev.goal_id = l.goal_id
-             AND prev.n = l.replaces_n
-            WHERE l.replaces_n IS NOT NULL
-              AND NOT (prev.task_id = ANY(l.path))
-        )"
+        "WITH lineage AS (SELECT task_id, depth FROM goals.step_lineage($1))"
     };
 }
 pub(super) use lineage;
@@ -259,7 +238,7 @@ const UNSETTLED: &str = "SELECT a.act_id, a.task_id, a.run_id, a.key, a.kind, a.
             AND ((a.read_count >= a.read_limit
                   AND (a.next_read_at IS NULL OR a.next_read_at <= now()))
                  OR (a.read_deadline IS NOT NULL AND now() >= a.read_deadline)) AS read_exhausted,
-        g.agent
+        g.agent, a.floor OR goals.step_waited_for(a.task_id) AS asks
     FROM goals.acts a JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
     WHERE a.state = 'outcome_unknown'
       AND (
@@ -271,9 +250,10 @@ const UNSETTLED: &str = "SELECT a.act_id, a.task_id, a.run_id, a.key, a.kind, a.
                   AND (a.next_read_at IS NULL OR a.next_read_at <= now()))
               OR (a.read_deadline IS NOT NULL AND now() >= a.read_deadline)
           ))
-          OR (a.read_at IS NOT NULL AND a.floor AND NOT EXISTS (
+          OR (a.read_at IS NOT NULL AND NOT EXISTS (
               SELECT FROM goals.todos w WHERE w.once_key = 'act:' || a.act_id || ':' || a.attempt
-                AND w.state = 'open'))
+                AND w.state = 'open')
+              AND (a.floor OR goals.step_waited_for(a.task_id)))
       )
     ORDER BY coalesce(a.next_read_at, a.state_at), a.act_id";
 const PRIOR_RECEIPTS: &str = concat!(
@@ -1078,6 +1058,8 @@ pub(super) struct Unsettled {
     pub unknown: Unknown,
     pub agent: AgentId,
     pub floor: bool,
+    /// The person is asked how it ended: it is on the approval floor, or a planned step waits on it (lina#675).
+    pub asks: bool,
     pub read_due: bool,
     pub read_exhausted: bool,
     read_deadline: Option<SystemTime>,
@@ -1102,6 +1084,7 @@ pub(super) async fn unsettled(tx: &Transaction<'_>) -> Result<Vec<Unsettled>, St
         },
         agent: AgentId::new(row.get::<_, String>("agent")),
         floor: row.get("floor"),
+        asks: row.get("asks"),
         read_due: row.get("read_due"),
         read_exhausted: row.get("read_exhausted"),
         read_deadline: row.get("read_deadline"),

@@ -101,7 +101,7 @@ test.describe("accent fill contrast", () => {
 test.describe("drawn design", () => {
   test.use({ serviceWorkers: "block" });
   const monitor = "#/talk/ag-1/automations/00000000-0000-4000-8000-0000000a0003";
-  for (const hash of ["#/talk/ag-1", monitor, "#/todos", "#/goals/G2", "#/items/T3", "#/settings", "#/settings/alerts", "#/settings/models", "#/settings/advanced", "#/nodes"]) {
+  for (const hash of ["#/talk/ag-1", monitor, "#/todos", "#/goals/G2", "#/items/T3", "#/settings", "#/settings/alerts", "#/settings/advanced", "#/nodes"]) {
     test(`every corner on ${hash} is square or one of the radii`, async ({ page }) => {
       await gotoSynthetic(page, hash, hash === monitor ? "&cards=demo" : "");
       if (hash === monitor) {
@@ -111,7 +111,7 @@ test.describe("drawn design", () => {
       const report = await page.evaluate(() => {
         const probe = document.body.appendChild(document.createElement("div"));
         const allowed = new Set(["0px"]);
-        for (const name of ["row", "ctl", "block", "box", "bubble", "item", "frame", "menu", "card", "round", "pill"]) { probe.style.borderTopLeftRadius = `var(--r-${name})`; allowed.add(getComputedStyle(probe).borderTopLeftRadius); }
+        for (const name of ["row", "ctl", "block", "box", "bubble", "item", "frame", "menu", "card", "face", "round", "pill"]) { probe.style.borderTopLeftRadius = `var(--r-${name})`; allowed.add(getComputedStyle(probe).borderTopLeftRadius); }
         probe.remove();
         const corners = ["borderTopLeftRadius", "borderTopRightRadius", "borderBottomRightRadius", "borderBottomLeftRadius"] as const;
         const bad = new Set<string>();
@@ -119,36 +119,59 @@ test.describe("drawn design", () => {
         for (const el of document.querySelectorAll<HTMLElement>("#app *:not(svg *)")) { const s = getComputedStyle(el); seen += 1; for (const c of corners) if (!allowed.has(s[c])) bad.add(`${el.tagName.toLowerCase()}.${el.className}: ${s[c]}`); }
         return { allowed: allowed.size, seen, bad: [...bad] };
       });
-      expect(report.allowed).toBe(12);
+      expect(report.allowed).toBe(13);
       expect(report.seen).toBeGreaterThan(20);
       expect(report.bad).toEqual([]);
     });
   }
 
-  // Each page waits for the rows that arrive with a later read; the model rows hold the selects the app draws itself.
-  for (const [hash, late, count] of [["#/settings", "index-history", 8], ["#/settings/models", "model-use-goal", 6], ["#/settings/devices", "row", 5], ["#/settings/history", "history-row", 4], ["#/settings/advanced", "runner-access", 6]] as const) {
-    test(`a settings row is at least 52 px tall on ${hash}, and one with a second line about 54 px`, async ({ page }) => {
+  // Each page waits for the rows that arrive with a later read; the access rows hold the selects the app draws itself.
+  // Beside the settings menu a second line stands 3px under the title, between 12px of padding; a row of selects keeps 60px.
+  for (const [hash, late, count] of [["#/settings", "index-history", 8], ["#/settings/devices", "row", 5], ["#/settings/history", "history-row", 4], ["#/settings/advanced", "runner-access", 6]] as const) {
+    test(`a settings row is at least 52 px tall on ${hash}, and one with a second line about 60 px`, async ({ page }) => {
       await gotoSynthetic(page, hash);
       await expect(page.getByTestId(late).first()).toBeVisible();
       const rows = await page.locator(".settings .rows > .row").evaluateAll((all) => all.filter((row) => row.getClientRects().length > 0).map((row) => {
         const lines = row.querySelector(".lines"), sub = lines?.querySelector(".sub");
         const single = [lines?.querySelector(".title"), sub].every((line) => line && line.getBoundingClientRect().height < 30);
-        return { height: row.getBoundingClientRect().height, two: Boolean(sub) && single };
+        return { height: row.getBoundingClientRect().height, two: Boolean(sub) && single, selects: row.querySelector("select") !== null };
       }));
+      const beside = await page.locator(".settings-side").count() > 0;
       expect(rows.length).toBeGreaterThanOrEqual(count);
       expect(Math.min(...rows.map((row) => row.height))).toBeGreaterThanOrEqual(52);
-      for (const { height } of rows.filter((row) => row.two)) expect(Math.abs(height - 54)).toBeLessThanOrEqual(2);
+      for (const { height, selects } of rows.filter((row) => row.two)) expect(Math.abs(height - (beside && !selects ? 63 : 60))).toBeLessThanOrEqual(1);
     });
   }
 
-  for (const [hash, first] of [["#/settings", ".settings-head"], ["#/nodes", ".node-head"]] as const) {
-    test(`at 900 px ${hash} starts at its title's left edge`, async ({ page }) => {
+  for (const [hash, first] of [["#/settings", ".settings-head"], ["#/nodes", ".nodes .group-card"]] as const) {
+    test(`at 900 px ${hash} starts 24 px after the 280 px settings menu`, async ({ page }) => {
       await page.setViewportSize({ width: 900, height: 800 });
       await gotoSynthetic(page, hash);
-      const title = await page.getByTestId("screen-title").evaluate((el) => el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).paddingLeft));
-      expect(Math.abs((await page.locator(first).first().boundingBox())!.x - title)).toBeLessThanOrEqual(1);
+      const menu = (await page.locator(".settings-side").boundingBox())!;
+      expect(menu.width).toBe(280);
+      expect(Math.abs((await page.locator(first).first().boundingBox())!.x - menu.x - menu.width - 24)).toBeLessThanOrEqual(1);
     });
   }
+
+  test("the first cards of two settings columns share one top line, with or without a title above", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    for (const hash of ["#/settings/connections", "#/settings/devices", "#/settings/default-runner", "#/settings/advanced"]) {
+      await gotoSynthetic(page, hash);
+      const columns = page.locator(".settings-column");
+      await expect(columns).toHaveCount(2);
+      const card = ":is(.group-card, .settings-card, .settings-facts, .settings-notice)";
+      const tops = await Promise.all([0, 1].map(async (at) => (await columns.nth(at).locator(card).first().boundingBox())!.y));
+      expect(Math.abs(tops[0] - tops[1]), hash).toBeLessThanOrEqual(0.5);
+    }
+  });
+
+  test("the totals beside the nodes start level with the title of the list", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await gotoSynthetic(page, "#/nodes");
+    const title = (await page.locator(".nodes .settings-head").boundingBox())!, total = (await page.getByTestId("nodes-summary").locator("> div").first().boundingBox())!;
+    expect(total.x).toBeGreaterThan(title.x + title.width);
+    expect(Math.abs(total.y - title.y)).toBeLessThanOrEqual(0.5);
+  });
 
   test("the page links its manifest and touch icon and asks to open as an app", async ({ page, request }) => {
     await page.goto(APP);
@@ -343,13 +366,13 @@ for (const [width, hash, details] of [[320, "#/todos", 0], [1152, "#/todos?detai
   });
 }
 
-test("on a 900 px window a goal's tabs run the whole width of its page", async ({ page }) => {
+test("on a 900 px window a goal's tabs run the whole width of its panel", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 844 });
   await gotoSynthetic(page, "#/talk/ag-1/items/G9", "&cards=demo");
   const sheet = page.getByTestId("side-panel");
-  await expect(sheet).toHaveAttribute("data-form", "page");
-  const [outer, tabs] = [(await sheet.boundingBox())!, (await sheet.getByRole("tablist").boundingBox())!];
-  expect([tabs.x, tabs.width]).toEqual([outer.x, outer.width]);
+  await expect(sheet).toHaveAttribute("data-form", "aside");
+  const tabs = (await sheet.getByRole("tablist").boundingBox())!;
+  expect([tabs.x, tabs.width]).toEqual(await sheet.evaluate(el => [el.getBoundingClientRect().x + el.clientLeft, el.clientWidth]));
 });
 
 for (const colorScheme of ["light", "dark"] as const) {

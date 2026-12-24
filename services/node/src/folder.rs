@@ -194,7 +194,7 @@ impl Dir {
         self.put(name, mode, |file| file.write_all(bytes))
     }
 
-    fn put(
+    pub fn put(
         &self,
         name: impl AsRef<OsStr>,
         mode: Mode,
@@ -823,19 +823,18 @@ impl Checkout {
         if ahead_of_origin(&seal, &local).await != Some(true) {
             return None;
         }
-        let (commit, tags) = if secrets.is_empty() {
+        let commit = if secrets.is_empty() {
             let tip = format!("{local}^{{commit}}");
             let Some(commit) = read_git(&seal, &["rev-parse", "--verify", "--quiet", &tip]).await
             else {
                 note(log, "the push was not made: git rev-parse failed");
                 return None;
             };
-            (commit, None)
+            commit
         } else {
             match check_secrets(&seal, &local, secrets, log).await {
                 Ok((_, Some(leak))) => return Some(leak),
-                // Push only the scanned commit and skip tags, which are not scanned.
-                Ok((commit, None)) => (commit, Some("--no-follow-tags")),
+                Ok((commit, None)) => commit,
                 Err(e) => {
                     note(
                         log,
@@ -848,9 +847,9 @@ impl Checkout {
         if !may(commit.as_str()).await {
             return None;
         }
-        let pushed = format!("{commit}:{local}");
-        let args: Vec<&str> = tags.into_iter().chain(["origin", &pushed]).collect();
-        if let Err(e) = git(&seal, log, "push", &args).await {
+        // `^0` names the commit itself and nothing else. Tags are neither searched nor asked about, so none goes along.
+        let pushed = format!("{commit}^0:{local}");
+        if let Err(e) = git(&seal, log, "push", &["--no-follow-tags", "origin", &pushed]).await {
             note(log, e);
             return None;
         }
@@ -1023,7 +1022,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
-    use crate::test_support::{TempDir, git as git_at, git_init, write};
+    use crate::test_support::{TempDir, git as git_at, git_init, handed, write};
 
     fn after_file(task: i32, name: &str) -> AfterFile {
         AfterFile { task, name: name.to_owned(), content: b"notes\n".to_vec() }
@@ -1294,6 +1293,150 @@ mod tests {
         assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "another commit in the submodule is seen");
         git_at(&folder.work, &["add", "part"]);
         assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "a staged commit of the submodule is seen");
+    }
+
+    /// Changes `name` from "one" to "two" as if within the second in which git put it in the index: its time and size
+    /// are those the index has, and only the index's own time tells git to read the file.
+    fn change_in_the_second_of_the_index(dir: &Path, name: &str) {
+        let (path, index) = (dir.join(name), dir.join(".git/index"));
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let at_that_time = |path: &Path| File::options().write(true).open(path).unwrap().set_modified(then).unwrap();
+        let [one, two] = ["one\n", "two\n"].map(|text| {
+            write(&path, text);
+            let id = crate::test_support::git(dir, &["hash-object", name]);
+            (0..id.len()).step_by(2).map(|i| u8::from_str_radix(&id[i..i + 2], 16).unwrap()).collect::<Vec<_>>()
+        });
+        at_that_time(&path);
+        git_at(dir, &["add", name]);
+        let mut bytes = fs::read(&index).unwrap();
+        let at = bytes.windows(two.len()).position(|part| part == two).unwrap();
+        bytes[at..at + one.len()].copy_from_slice(&one);
+        write(&index, bytes);
+        at_that_time(&index);
+        let seen = crate::test_support::git(dir, &["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain"]);
+        assert_eq!(seen, format!("M {name}"), "git itself sees the change");
+    }
+
+    #[tokio::test]
+    async fn a_change_in_the_second_of_the_index_is_unsaved_work() {
+        same_second_change_is_seen("").await;
+    }
+
+    #[tokio::test]
+    async fn a_change_in_the_second_of_a_submodules_index_is_unsaved_work() {
+        same_second_change_is_seen("part").await;
+    }
+
+    async fn same_second_change_is_seen(changed: &str) {
+        let temp = TempDir::new("same-second");
+        let root = temp.path();
+        let (origin, part) = (root.join("origin"), root.join("origin/part"));
+        for (dir, all) in [(&part, &["a.md"][..]), (&origin, &["a.md", "part"])] {
+            write(&dir.join("a.md"), "one\n");
+            git_at(dir, &["init", "-q", "-b", "main"]);
+            git_at(dir, &[&["add"][..], all].concat());
+            git_at(dir, &["commit", "-qm", "one"]);
+        }
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "repo": origin, "base": "main",
+        }))
+        .unwrap();
+        let folder = Folder::open(&root.join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        git_at(&folder.work, &["clone", "-q", part.to_str().unwrap(), "part"]);
+        assert!(checkout.clean_at_push(&folder.log).await.unwrap());
+        change_in_the_second_of_the_index(&folder.work.join(changed), "a.md");
+        assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "unsaved work in {changed:?} is taken for clean");
+    }
+
+    const MADE_UP: &str = "made-up-secret-value-0001";
+
+    /// One push of a task's checkout, which holds another commit too, under `refs/<beside>/` if given. Returns the commit
+    /// the push asked about, the one origin has then, and the one the checkout names as pushed.
+    async fn pushed_once(format: &str, secrets: &[Handed], beside: Option<&str>) -> [Option<String>; 3] {
+        let temp = TempDir::new("push-commit");
+        let origin = temp.path().join("origin");
+        fs::create_dir_all(&origin).unwrap();
+        git_at(&origin, &["init", "-q", "-b", "main", &format!("--object-format={format}")]);
+        git_at(&origin, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "repo": origin, "base": "main",
+        }))
+        .unwrap();
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let (work, branch) = (&folder.work, format!("lina/{}", given.task));
+        git_at(work, &["checkout", "-q", "--detach"]);
+        write(&work.join("other.md"), MADE_UP);
+        git_at(work, &["add", "other.md"]);
+        git_at(work, &["commit", "-qm", "other"]);
+        let other = git_at(work, &["rev-parse", "HEAD"]);
+        git_at(work, &["checkout", "-q", &branch]);
+        git_at(work, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        let commit = git_at(work, &["rev-parse", "HEAD"]);
+        git_at(work, &["tag", "-a", "-m", "one", "v1"]);
+        if let Some(kind) = beside {
+            git_at(work, &["update-ref", &format!("refs/{kind}/{commit}"), &other]);
+        }
+        let mut asked = None;
+        let leak = checkout.push(&folder.log, secrets, async |commit: &str| { asked = Some(commit.to_owned()); true }).await;
+        assert!(leak.is_none(), "set-up: the pushed commit holds no secret");
+        assert_eq!(asked.as_ref(), Some(&commit), "set-up: the push asked about another commit");
+        assert_eq!(git_at(&origin, &["tag"]), "", "a tag left with the push: {format}");
+        let there = git_at(&origin, &["for-each-ref", "--format=%(objectname)", &format!("refs/heads/{branch}")]);
+        [asked, Some(there).filter(|id| !id.is_empty()), checkout.pushed()]
+    }
+
+    async fn origin_gets_the_commit_asked_about(secrets: &[Handed]) {
+        for format in ["sha1", "sha256"] {
+            for kind in ["heads", "tags", "remotes"] {
+                let [asked, origin, _] = pushed_once(format, secrets, Some(kind)).await;
+                assert_eq!(origin, asked, "origin does not have exactly the commit asked about: {format}, {kind}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_push_sends_exactly_the_commit_it_asked_about() {
+        origin_gets_the_commit_asked_about(&[]).await;
+    }
+
+    #[tokio::test]
+    async fn a_push_lands_on_origin_and_in_the_checkout() {
+        for format in ["sha1", "sha256"] {
+            for secrets in [vec![], vec![handed("API", MADE_UP.as_bytes())]] {
+                let [asked, origin, landed] = pushed_once(format, &secrets, None).await;
+                assert_eq!((&origin, &landed), (&asked, &asked), "{format}, {} secrets", secrets.len());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_push_sends_no_tag_with_the_settings_of_the_nodes_user() {
+        const CHILD: &str = "LINA_TEST_PUSH_SETTINGS_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            for format in ["sha1", "sha256"] {
+                let [asked, origin, _] = pushed_once(format, &[], None).await;
+                assert_eq!(origin, asked, "{format}");
+            }
+            return;
+        }
+        // Git reads its settings from the environment, so the push runs in a process of its own.
+        let temp = TempDir::new("push-settings");
+        let settings = temp.path().join("gitconfig");
+        write(&settings, "[push]\n\tfollowTags = true\n");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "folder::tests::a_push_sends_no_tag_with_the_settings_of_the_nodes_user", "--nocapture"])
+            .envs([(CHILD, "1".as_ref()), ("GIT_CONFIG_GLOBAL", settings.as_os_str()), ("GIT_CONFIG_NOSYSTEM", "1".as_ref())])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"), "the push did not run");
+    }
+
+    #[tokio::test]
+    async fn a_push_with_secrets_sends_exactly_the_commit_that_was_searched() {
+        origin_gets_the_commit_asked_about(&[handed("API", MADE_UP.as_bytes())]).await;
     }
 
     #[tokio::test]

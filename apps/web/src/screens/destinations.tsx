@@ -9,6 +9,7 @@ import { Group, SettingRow } from "./settings-parts";
 function MeIcon() {
   const { store } = useApp();
   return <span class="tab-face"><PersonMark />
+    <span class="state-dot" data-tone={store.live === "open" && !store.offline ? "online" : undefined} data-testid="tab-presence" aria-hidden="true" />
     {!!store.get("notices")?.unread && <span class="person-unread" aria-label={W.bell} data-testid="bell-dot" />}
   </span>;
 }

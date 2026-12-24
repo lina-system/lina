@@ -39,14 +39,15 @@ use uuid::Uuid;
 use crate::answers::{self, Answers};
 use crate::build_cache::{BuildCacheConfig, PreparedBuildCache};
 use crate::fetch::FetchServer;
-use crate::folder::{Checkout, Folder, LOG, SetUp, note, written};
+use crate::folder::{Checkout, Dir, Folder, LOG, SetUp, note};
 use crate::mac_slot::{AccountSpec, MacAccountConfig, MacAccountSlot, append_git_safe_directories};
 use crate::measure::Samples;
 use crate::outbound::{self, AUDIT_LOG_FILE, OutboundGate};
 use crate::owner::{Ledger, LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
 use crate::preview;
 use crate::protocol::{
-    Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Release, Report, from_start,
+    CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Release, Report,
+    from_start,
 };
 use crate::reclaim::{ResourcePhase, capture_process_identity};
 use crate::secrets::{self, Search};
@@ -504,8 +505,10 @@ const ASK_AGAIN: Duration = Duration::from_secs(1);
 /// Pushes only while the core answers that the run holds its branch (lina#600): not after the person took it over,
 /// and not while the core cannot be asked. The core is told each commit before it is pushed, so it knows what origin
 /// may hold when the person takes the branch before the node reported the push, and the commit origin is at after it.
-async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Option<Leak> {
+/// The error is that of a core that was away when asked; nothing was pushed then.
+async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Result<Option<Leak>, CallError> {
     let before = checkout.pushed();
+    let mut away = None;
     let may = async |commit: &str| match gate
         .core
         .may_push(gate.held, before.as_deref(), Some(commit))
@@ -521,10 +524,14 @@ async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Option<Leak> {
         }
         Err(e) => {
             note(log, format_args!("the push was not made: {e}"));
+            away = Some(e).filter(CallError::away);
             false
         }
     };
     let leak = checkout.push(log, gate.secrets, may).await;
+    if let Some(e) = away {
+        return Err(e);
+    }
     let after = checkout.pushed();
     if after != before
         && let Err(e) = gate.core.may_push(gate.held, after.as_deref(), None).await
@@ -534,7 +541,22 @@ async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Option<Leak> {
             format_args!("the core was not told the commit pushed: {e}"),
         );
     }
-    leak
+    Ok(leak)
+}
+
+/// The push after the tool ended, asked for again while the core is away: a report without it says that the run pushed
+/// nothing, and the run is rejected. Only a try that hangs is given up, not the wait for the core.
+async fn last_push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Option<Leak> {
+    loop {
+        match time::timeout(PUSH_LIMIT, push(gate, checkout, log)).await {
+            Ok(Ok(leak)) => return leak,
+            Ok(Err(_)) => time::sleep(PAUSE).await,
+            Err(_) => {
+                note(log, "the last push did not end; it is given up");
+                return None;
+            }
+        }
+    }
 }
 
 /// What a run's pushes need: the core that lets each one through, the claim it asks with, and the secrets every pushed
@@ -554,7 +576,7 @@ async fn pushes(gate: Gate<'_>, checkout: Option<&Checkout>, log: &File, every: 
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
-        if let Some(leak) = push(gate, checkout, log).await {
+        if let Ok(Some(leak)) = push(gate, checkout, log).await {
             return leak;
         }
     }
@@ -567,8 +589,30 @@ fn leak(handed: &Handed, file: &str) -> Leak {
     }
 }
 
+/// The work folder of an ended run, opened. A tool can leave a link in its place, which could lead to files of another
+/// task, so anything but a folder gives `None` and a line in the log.
+fn own_work(folder: &Folder) -> Option<Dir> {
+    match Dir::open(&folder.root, "").and_then(|root| root.folder("work")) {
+        Ok(Some(work)) => return Some(work),
+        Ok(None) => note(
+            &folder.log,
+            "work/ is no folder any more; no result or artifact was taken from it",
+        ),
+        Err(error) => note(
+            &folder.log,
+            format_args!(
+                "work/ could not be opened; no result or artifact was taken from it: {error}"
+            ),
+        ),
+    }
+    None
+}
+
 fn run_result(folder: &Folder, secrets: &[Handed]) -> Result<Option<String>, Leak> {
-    let Ok(Some(file)) = written(&folder.work, "RESULT.md") else {
+    let Some(work) = own_work(folder) else {
+        return Ok(None);
+    };
+    let Ok(Some(file)) = work.written("RESULT.md") else {
         if fs::symlink_metadata(folder.work.join("RESULT.md")).is_ok() {
             note(&folder.log, "RESULT.md is no regular file; it was not read");
         }
@@ -683,13 +727,14 @@ async fn upload_artifacts(
     uploaded: &mut Vec<String>,
 ) -> Option<Leak> {
     let parsed = RunResult::parse(text)?;
+    let work = own_work(folder)?;
     let same = |file: &File| file.metadata().ok().map(|m| (m.dev(), m.ino()));
-    let result = written(&folder.work, "RESULT.md").ok().flatten();
+    let result = work.written("RESULT.md").ok().flatten();
     let result = result.as_ref().and_then(same);
     for name in &parsed.artifacts {
         let path = Path::new(name);
         let path = path.strip_prefix(&folder.work).unwrap_or(path);
-        let Some(file) = written(&folder.work, path).ok().flatten() else {
+        let Some(file) = work.written(path).ok().flatten() else {
             note(
                 &folder.log,
                 format_args!("{name} is not a file of work/; not uploaded"),
@@ -1797,8 +1842,7 @@ async fn watch(
     if let Some(checkout) = &checkout {
         if report.leak.is_none() {
             tokio::select! {
-                leak = push(gate, checkout, &folder.log) => report.leak = leak,
-                () = time::sleep(PUSH_LIMIT) => note(&folder.log, "the last push did not end; it is given up"),
+                leak = last_push(gate, checkout, &folder.log) => report.leak = leak,
                 _ = &mut *stop => return None,
             }
         }
@@ -1900,7 +1944,8 @@ pub async fn drive(
         }
     };
     // Cover preparation, start, watch, final push, and post-run checking so the node's own
-    // sweep does not kill a live short-wall run or reclaim its warm volume/temp dir early.
+    // sweep does not kill a live short-wall run or reclaim its warm volume/temp dir early. The final push counts with one
+    // `PUSH_LIMIT`: a core that is away for longer can outlast this time.
     let owner_ttl = limits
         .wall
         .saturating_mul(3)
@@ -2846,6 +2891,116 @@ esac
         assert!(body.iter().all(|b| *b == b'w'), "the file outside was sent");
         assert_eq!((body.len(), uploaded), (size, vec!["own.bin".to_owned()]));
         serving.abort();
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Linked {
+        Never,
+        ByTheTool,
+        AfterTheResult,
+    }
+
+    /// The end of a run whose tool may have left its work folder as a link to the work folder of another task, in the
+    /// order of [`drive`]: the last push, the result, the look at the checkout, then the artifacts. Gives the result, the
+    /// names handed on, the bytes the core got and the number of the node's notes in the log.
+    ///
+    /// The swap by the tool changes only its own task folder, as one in a container can. The swap after the result
+    /// stands for another process on the host.
+    async fn end_of_run(repository: bool, linked: Linked) -> (Option<String>, Vec<String>, Vec<String>, usize) {
+        use crate::test_support::{git, git_init};
+        let temp = TempDir::new("end-link");
+        let (node, origin) = (temp.path().join("node"), temp.path().join("origin"));
+        let mut given: Given = serde_json::from_value(json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "goal": Uuid::new_v4(),
+        }))
+        .unwrap();
+        if repository {
+            git_init(&origin);
+            git(&origin, &["commit", "-q", "--allow-empty", "-m", "one"]);
+            given.repo = Some(origin.to_str().unwrap().to_owned());
+        }
+        let other = Folder::open(&node, Uuid::new_v4()).unwrap();
+        let folder = Folder::open(&node, given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1;
+        assert_eq!(checkout.is_some(), repository);
+        fs::create_dir_all(&other.work).unwrap();
+        for (work, whose) in [(&other.work, "another task's"), (&folder.work, "own")] {
+            let result = format!("result: done\nstands: {whose}\nnext: none\nartifacts: notes.md\n");
+            fs::write(work.join("RESULT.md"), result).unwrap();
+            fs::write(work.join("notes.md"), whose).unwrap();
+        }
+        // This core has no route for the threshold, so the default holds.
+        let (send, mut got) = mpsc::unbounded_channel();
+        let router = Router::new().route(
+            "/api/lina/node/runs/{run}/artifacts/{name}",
+            axum::routing::put(async move |body: String| send.send(body).unwrap()),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let core = Core::new(&format!("http://{}", listener.local_addr().unwrap()), "fixture".into()).unwrap();
+        let serving = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let held = Held { run: given.run, claim: given.claim };
+
+        let swap = "mv work aside && ln -s \"$1\" work";
+        let tool = if linked == Linked::ByTheTool { swap } else { ":" };
+        let process = Process {
+            child: Command::new("/bin/sh").args(["-c", tool, "sh"]).arg(&other.work).current_dir(&folder.root).spawn().unwrap(),
+            group: None,
+            log_from: 0,
+            copy: None,
+            events: false,
+            read: Arc::default(),
+            slot: None,
+            mac_slot: None,
+            build_cache: None,
+        };
+        let (_keep, mut stop) = oneshot::channel();
+        let hour = Duration::from_secs(3600);
+        let limits = Limits { push_every: hour, wall: hour, disk: 1 << 30 };
+        let gate = Gate { core: &core, held, secrets: &[] };
+        let running = (Running::External(Box::new(process)), None);
+        let (report, _) =
+            watch(gate, &folder, running, checkout, limits, Instant::now() + hour, &mut stop).await.unwrap();
+        assert_eq!(report.exit_code, Some(0), "set-up: the tool failed");
+        if linked == Linked::AfterTheResult {
+            let args = ["-c", swap, "sh", other.work.to_str().unwrap()];
+            let swapped = Command::new("/bin/sh").args(args).current_dir(&folder.root).status().await.unwrap();
+            assert!(swapped.success(), "set-up: the swap");
+        }
+        assert_eq!(folder.work.is_symlink(), linked != Linked::Never, "set-up: the work folder");
+        let mut names = Vec::new();
+        if let Some(text) = &report.result {
+            assert!(upload_artifacts(&core, held, &folder, text, &[], &mut names).await.is_none());
+        }
+        serving.abort();
+        let notes = fs::read_to_string(folder.root.join(LOG)).unwrap().matches("lina-node: ").count();
+        (report.result, names, std::iter::from_fn(|| got.try_recv().ok()).collect(), notes)
+    }
+
+    async fn hands_on_its_own_files_only(repository: bool) {
+        let (result, names, got, notes) = end_of_run(repository, Linked::Never).await;
+        assert!(result.is_some_and(|text| text.contains("stands: own")), "set-up: the run's own result is not read");
+        assert_eq!((names, got, notes), (vec!["notes.md".to_owned()], vec!["own".to_owned()], 0), "set-up");
+        let (result, names, got, linked) = end_of_run(repository, Linked::ByTheTool).await;
+        assert_eq!((result, names, got), (None, vec![], vec![]), "the node handed on another task's files");
+        assert!(linked > 0, "the log does not say why nothing was handed on");
+    }
+
+    #[tokio::test]
+    async fn a_run_that_left_its_work_folder_as_a_link_hands_on_nothing_from_where_it_leads() {
+        hands_on_its_own_files_only(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_code_run_that_left_its_checkout_as_a_link_hands_on_nothing_from_where_it_leads() {
+        hands_on_its_own_files_only(true).await;
+    }
+
+    #[tokio::test]
+    async fn a_work_folder_that_became_a_link_after_the_result_was_read_hands_on_no_artifact() {
+        let (result, names, got, notes) = end_of_run(false, Linked::AfterTheResult).await;
+        assert!(result.is_some_and(|text| text.contains("stands: own")), "set-up: the run's own result is not read");
+        assert_eq!((names, got), (vec![], vec![]), "the node handed on another task's file");
+        assert!(notes > 0, "the log does not say why nothing was handed on");
     }
 
     #[test]
