@@ -1027,7 +1027,8 @@ pub(crate) async fn pass(
 }
 
 /// Taken before the events' lock by a transaction that may wake a goal: a wake marks the messages it quotes, and a forget
-/// holds this lock and such a message when it asks for the events' lock.
+/// holds this lock and such a message when it asks for the events' lock. A transaction that ends a turn takes it first too:
+/// `talk.erase_withheld` rewrites the turn's messages at its commit, when it already holds the events' lock.
 pub(crate) async fn lock_quotes(tx: &Transaction<'_>) -> Result<(), StoreError> {
     tx.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",

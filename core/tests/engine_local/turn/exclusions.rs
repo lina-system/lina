@@ -1,5 +1,9 @@
 //! An excluded detail through the served core (lina#2323): what its own turn may do with it, and what is left after.
 
+use lina_core::memory::forget::{self, Scope, TargetRef};
+use lina_core::store::{AgentId, Store};
+
+use super::forgotten_reads::{blocks, pid};
 use super::*;
 
 const VALUE: &str = "QZ4471";
@@ -447,4 +451,129 @@ async fn a_typed_reply_to_a_card_leaves_no_copy_of_an_excluded_sentence() {
     assert_eq!(calls, vec![Some(mark.to_owned()); 2]);
     let decided: Vec<String> = c.col("SELECT sentence FROM goals.decisions", &[]).await;
     assert_eq!(decided, [format!("And after that? -> {mark}")]);
+}
+
+/// The end of a turn erases the excluded value from the turn's message while it holds the events' lock, and a forget of
+/// that message from another conversation holds the message when it asks for that lock.
+#[tokio::test]
+async fn the_end_of_an_excluding_turn_and_a_forget_of_its_message_both_finish() {
+    /// The advisory lock the end of a turn waits for before it erases.
+    const HOLD: i64 = 7302;
+    for (state, last) in [
+        ("complete", vec![answer_frame("t1", Some(2), "Noted.")]),
+        (
+            "failed",
+            vec![
+                json!({"type": "settled", "says": 1, "outcome": "failed", "error": {"message": "no key", "model_call": false}}),
+            ],
+        ),
+        (
+            "interrupted",
+            vec![
+                json!({"type": "wait", "for": "stop"}),
+                json!({"type": "settled", "says": 1, "outcome": "stopped"}),
+            ],
+        ),
+    ] {
+        let c = TurnCtx::new(&format!("exclusion_end_{state}")).await;
+        let holder = owner_client(&c.database).await;
+        // Triggers of one event fire in the order of their names, so this one runs before turns_erase_withheld.
+        holder
+            .batch_execute(&format!(
+                "CREATE FUNCTION talk.hold_end() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN PERFORM pg_advisory_xact_lock({HOLD}); RETURN NULL; END $$;
+                CREATE CONSTRAINT TRIGGER a_hold_end AFTER UPDATE OF state ON talk.turns
+                    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+                    WHEN (OLD.state = 'running' AND NEW.state <> 'running') EXECUTE FUNCTION talk.hold_end();
+                SELECT pg_advisory_lock({HOLD})"
+            ))
+            .await
+            .unwrap();
+        let mut frames = step(
+            "ex",
+            "exclude",
+            json!({"action": "exclude", "detail": "studio room number", "values": [VALUE]}),
+        )
+        .to_vec();
+        frames.extend(last);
+        c.stand_in.next(&frames);
+
+        let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+        let alpha = AgentId::new("alpha");
+        let person = async {
+            wait_until("the value was never withheld", async || {
+                let sql = "SELECT EXISTS (SELECT FROM talk.withheld WHERE reach = 'wide')";
+                c.scalar::<bool>(sql, &[]).await.then_some(())
+            })
+            .await;
+            if state == "interrupted" {
+                let stop = client()
+                    .post(format!("{}/alpha/talk/stop", c.core.agents))
+                    .header("x-lina-token", TOKEN)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(stop.status(), 204);
+            }
+            blocks(&c, pid(&holder).await).await;
+            let said: String = c
+                .scalar("SELECT uid FROM talk.messages WHERE speaker = 'owner'", &[])
+                .await;
+            let order: Uuid = c
+                .scalar(
+                    "WITH conversation AS (
+                        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                        VALUES (gen_random_uuid(), 'alpha', 'agent', '') RETURNING conversation_id)
+                     INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state, model, reasoning_effort)
+                     SELECT gen_random_uuid(), conversation_id, 'alpha', 'running', 'test-model', 'medium'
+                     FROM conversation RETURNING turn_id",
+                    &[],
+                )
+                .await;
+            c.owner
+                .execute(
+                    "INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, speaker, scope, content, content_sha256, ts)
+                     VALUES ('order', 'agent', 'alpha', $1, 'user', 'owner', 'agent', $2, md5($2), now())",
+                    &[&order, &format!("Forget msg:{said}.")],
+                )
+                .await
+                .unwrap();
+            // The pool has one connection, so the forget runs on this one.
+            let forgetting: i32 = store
+                .scoped(&alpha, async |tx| {
+                    Ok(tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0))
+                })
+                .await
+                .unwrap();
+            let target = [TargetRef::Message(said)];
+            let forget = forget::run(&store, None, &alpha, order, &target, Scope::Item);
+            let release = async {
+                wait_until("the forget never met the end of the turn", async || {
+                    let sql = "SELECT cardinality(pg_blocking_pids($1)) > 0";
+                    c.scalar::<bool>(sql, &[&forgetting]).await.then_some(())
+                })
+                .await;
+                holder
+                    .batch_execute(&format!("SELECT pg_advisory_unlock({HOLD})"))
+                    .await
+                    .unwrap();
+            };
+            tokio::join!(forget, release).0.map(|_| ())
+        };
+        let (_, forgot) = tokio::join!(
+            c.post("My studio room number is QZ4471. Don't keep it."),
+            person
+        );
+        let ended: String = c
+            .scalar(
+                "SELECT state FROM talk.turns WHERE turn_id <> (SELECT turn_id FROM talk.messages WHERE uid = 'order')",
+                &[],
+            )
+            .await;
+        assert_eq!(
+            (forgot.map_err(|e| format!("{e:?}")), ended.as_str()),
+            (Ok(()), state)
+        );
+        assert_eq!(copies(&c, VALUE).await, Vec::<String>::new(), "{state}");
+    }
 }

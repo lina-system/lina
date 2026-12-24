@@ -602,7 +602,8 @@ const MESSAGE_WORDS: &str = "SELECT CASE WHEN m.native -> 'input' IS NULL THEN m
          WHERE part->>'type' = 'text') END
     FROM talk.messages AS m
     WHERE m.uid = $1 AND m.agent_id = public.lina_current_agent()
-      AND m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL";
+      AND m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
+      AND NOT coalesce(m.native ? 'answers', false)";
 
 const MESSAGE_LIVE: &str = "SELECT EXISTS (
     SELECT FROM talk.messages
@@ -687,7 +688,7 @@ pub(crate) async fn withhold_named(
         .get(0))
 }
 
-/// The person's own words in a live message of the caller.
+/// The person's own words in a live message of the caller. The answer to a card quotes the agent's title, so it is none.
 pub(crate) async fn message_words(
     tx: &Transaction<'_>,
     uid: &str,

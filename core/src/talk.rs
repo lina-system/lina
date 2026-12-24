@@ -1517,6 +1517,7 @@ pub(crate) async fn settle_turn_calls(tx: &Transaction<'_>, turn: Uuid) -> Resul
 pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure, follow_up: bool) {
     let res = turn
         .scoped(store, async |tx| {
+            crate::goals::drive::lock_quotes(tx).await?;
             if turn.routine {
                 tx.execute(events::LOCK, &[]).await?;
                 let active = tx
