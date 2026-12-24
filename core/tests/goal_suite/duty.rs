@@ -301,6 +301,45 @@ async fn an_ok_recovers_the_incident_and_leaves_its_running_goal_open() {
     assert!(now["receipt"].is_null(), "{now}");
 }
 
+#[tokio::test]
+async fn an_ok_for_a_new_target_leaves_the_old_targets_incident_open() {
+    let (_db, s) = store("duty_target").await;
+    let id = duty(&s).await;
+    let aim = async |target: &str, now| {
+        set_as(&s, "alpha", Some(id), json!({"target": target}), now)
+            .await
+            .unwrap()
+    };
+    assert!(check(&s, day(0), broken("failed", "Run 8 failed.")).await);
+    aim("the release branch", day(0) + TimeDelta::hours(1)).await;
+    assert!(check(&s, day(1), fine()).await);
+    let now = read(&s, id).await;
+    assert!(now["incidents"][0]["recovered_at"].is_null(), "{now}");
+
+    // Another incident of the new target recovers, which moves the sequence on. The old one is still found.
+    assert!(check(&s, day(2), broken("failed", "Release run 3 failed.")).await);
+    assert!(check(&s, day(3), fine()).await);
+    aim("the default branch", day(3) + TimeDelta::hours(1)).await;
+    assert!(check(&s, day(4), broken("failed", "Run 12 failed.")).await);
+    let now = read(&s, id).await;
+    let old: Vec<_> = now["incidents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["target"] == "the default branch")
+        .collect();
+    assert_eq!(old.len(), 1, "{now}");
+    assert_eq!(old[0]["violations"], 2);
+    assert!(old[0]["recovered_at"].is_null(), "{now}");
+    assert_eq!(count(&s, "goals.goals").await, 2);
+
+    assert!(check(&s, day(5), fine()).await);
+    let now = read(&s, id).await;
+    for incident in now["incidents"].as_array().unwrap() {
+        assert!(!incident["recovered_at"].is_null(), "{now}");
+    }
+}
+
 /// What lina#2116 tells the person about: an open incident whose goal ended before the latest violation.
 #[tokio::test]
 async fn the_records_show_a_violation_found_after_the_goal_ended() {
@@ -776,6 +815,11 @@ async fn a_shell_check_on_a_node_opens_no_goal_a_person_or_a_model_sees() {
     let seen =
         one(json!({"cause": "timeout", "exit_code": null, "result": OK, "head": null})).await;
     assert_eq!(seen["result"], "unknown", "{seen}");
+    // A node that cuts before a three-byte character hands over up to three bytes less than its limit.
+    for (length, result) in [(64 * 1024 - 4, "ok"), (64 * 1024 - 3, "unknown")] {
+        let seen = one(exit(0, &format!("{OK:<length$}"))).await;
+        assert_eq!(seen["result"], result, "{length}");
+    }
 
     let open = "SELECT count(*) FROM goals.goals WHERE state = 'open'";
     until("a goal that carried a check stays open", async || {
@@ -977,30 +1021,42 @@ async fn the_owner_sets_changes_pauses_resumes_and_ends_a_duty_over_http() {
         json!([])
     );
 
-    let patch = async |body: Value| {
+    let patch = async |body: Value, owner: bool| {
         let url = format!("{}{path}", api(&core));
-        let sent = http()
-            .patch(url)
-            .header("x-lina-token", TOKEN)
-            .header("x-forwarded-for", OWNER_ADDRESS);
+        let mut sent = http().patch(url).header("x-lina-token", TOKEN);
+        if owner {
+            sent = sent.header("x-forwarded-for", OWNER_ADDRESS);
+        }
         let answer = sent.json(&body).send().await.unwrap();
         (
             answer.status().as_u16(),
             answer.json::<Value>().await.unwrap(),
         )
     };
-    let (status, changed) = patch(json!({"target": "the release branch"})).await;
+    let why = json!({"why": "The CI moves."});
+    let mut denied = vec![patch(json!({"target": "the release branch"}), false).await];
+    for (to, body) in [("pause", Some(&why)), ("resume", None), ("end", Some(&why))] {
+        denied.push(post_json(&core, &format!("{path}/{to}"), body, false).await);
+    }
+    for (status, denied) in denied {
+        assert_eq!(
+            (status, &denied["error"]["code"]),
+            (403, &json!("not_owner_device"))
+        );
+    }
+    assert_eq!(get_json(&core, &path).await, set);
+
+    let (status, changed) = patch(json!({"target": "the release branch"}), true).await;
     assert_eq!(
         (status, &changed["target"], &changed["revision"]),
         (200, &json!("the release branch"), &json!(2))
     );
-    let (status, bad) = patch(json!({"cron": "often"})).await;
+    let (status, bad) = patch(json!({"cron": "often"}), true).await;
     assert_eq!(
         (status, &bad["error"]["code"]),
         (400, &json!("invalid_duty"))
     );
 
-    let why = json!({"why": "The CI moves."});
     let go = async |to: &str, body: Option<&Value>| {
         post_json(&core, &format!("{path}/{to}"), body, true).await
     };

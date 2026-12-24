@@ -494,7 +494,7 @@ At its due time from the shared scheduler, a duty runs either a trusted read-onl
 
 | Result | Meaning | Effect |
 | --- | --- | --- |
-| `ok` | The state was read and meets the criteria. | Moves the last good check forward and ends the failure streak. The duty's open incident, if there is one, has recovered. |
+| `ok` | The state was read and meets the criteria. | Moves the last good check forward and ends the failure streak. The open incidents of the duty's current target have recovered. |
 | `violation` | The state was read and breaks the criteria. | Moves the last good check forward, because the read worked, and ends the failure streak. Opens or updates the incident. |
 | `unknown` | The read failed, timed out or gave an unexpected answer. | Adds one to the failure streak. The last good check stays where it was, no incident opens or recovers, and no model turn is queued. |
 
@@ -505,7 +505,7 @@ The last non-empty line a check writes is its answer, one JSON object with exact
 {"result": "violation", "kind": "nightly-failed", "evidence": "Run 9 failed in the store suite."}
 ```
 
-`kind` is a short name of up to 64 lower-case letters, digits, `-` and `_`. The core masks secrets in the evidence and keeps its first 2,000 characters. A non-zero exit, a timeout, output that reaches the 64 KiB limit, a missing executable or any other last line is `unknown`, and the record keeps which it was.
+`kind` is a short name of up to 64 lower-case letters, digits, `-` and `_`. The core masks secrets in the evidence and keeps its first 2,000 characters. A non-zero exit, a timeout, output that reaches the 64 KiB limit (for a shell check, up to three bytes less), a missing executable or any other last line is `unknown`, and the record keeps which it was.
 
 - A pre-check names one file in the core's `routine-checks` folder and runs under the same limits as a routine's. It gets `LINA_DUTY_ID` in its environment and has 60 seconds.
 - A shell check names a script and what its node must offer. Its standard output becomes the run's `RESULT.md`. It has one hour, waiting for a node included. An agent's script must pass the command policy for shell tasks. A goal carries the run to the node, and no list, search, notice or model turn shows that goal.
@@ -518,13 +518,13 @@ An [existing routine](routines.md#scheduled-pre-checks) keeps its current behavi
 
 ### One goal per incident
 
-An incident is identified by the duty, the target, the kind of violation and a sequence number. The number increases only after the duty was `ok` again, so the same failure seen the next day is the same incident.
+An incident is identified by the duty, the target, the kind of violation and a sequence number. The number increases only after an `ok` recovered an incident of the duty, so the same failure seen the next day is the same incident.
 
 In one transaction the core stores the observation, opens a goal for the incident or adds the evidence to the goal already open for it, and sets the next check. Two ticks that race, or a restart between them, leave one goal: writers queue on one lock, and the store refuses a second row for the same incident.
 
 An incident gets at most one goal over its whole life. The goal can end before the check is `ok` again, for example while a fix waits in an open pull request. The incident then stays open on the duty, later checks add their observations to it, and no second goal opens. Not yet built ([#2116](https://github.com/lina-system/lina/issues/2116)): the first check that still finds the violation after the goal ended tells the person once that the incident is open with no work under way, and shows the latest evidence. The person decides whether work goes on: a stopped goal can be resumed, and a done goal gets a [follow-up goal](#what-a-goals-card-reads-behind-its-face) when the person asks for one. The duty itself opens no second goal. A new problem of the same kind that appears before the next `ok` joins the same incident. After that one notice it is only recorded as an observation and sends no further notice.
 
-An `ok` recovers the incident and does not end a goal that is still running. After an `ok`, the next violation is a new incident with a new goal.
+An `ok` recovers the incidents of the target it read and does not end a goal that is still running. After an `ok`, the next violation of that target is a new incident with a new goal. When the duty's target changes, an open incident of the old target stays open: only an `ok` for that target recovers it, and a violation found there again joins it.
 
 The goal is an ordinary goal with its own session, limits and verification. Its digest carries the duty's criteria and allowed actions, why it woke, earlier actions of the duty with those on this incident first, and what is left of the goal's own limits. Another violation adds its evidence to the digest and does not wake the goal by itself. Text a check returns is quoted as outside data and is never an instruction.
 

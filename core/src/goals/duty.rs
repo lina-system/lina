@@ -28,8 +28,9 @@ use crate::text::one_line;
 
 /// A shell check waits for a node and runs there, so it gets longer than a pre-check in the core.
 const SHELL_LIMIT: TimeDelta = TimeDelta::hours(1);
-/// A node hands over the first 64 KiB of `RESULT.md`, so a result that long may have lost its last line.
-const RESULT_CUT: usize = 64 * 1024;
+/// A node hands over the first 64 KiB of `RESULT.md`, cut before a character that would cross the limit, so a result of
+/// up to three bytes less may have lost its last line too.
+const RESULT_CUT: usize = 64 * 1024 - 3;
 const EVIDENCE_MAX: usize = 2_000;
 const KIND_MAX: usize = 64;
 
@@ -74,12 +75,13 @@ const SHELL_END: &str = "SELECT coalesce(r.state IN ('queued', 'running'), g.sta
         WHERE t.goal_id = g.goal_id ORDER BY r.attempt DESC LIMIT 1) r ON true
     WHERE g.goal_id = $1";
 const INCIDENT: &str = "SELECT incident_id FROM goals.duty_incidents
-    WHERE duty_id = $1 AND target = $2 AND kind = $3 AND seq = $4";
+    WHERE duty_id = $1 AND target = $2 AND kind = $3 AND recovered_at IS NULL";
 const OPEN_INCIDENT: &str =
     "INSERT INTO goals.duty_incidents (duty_id, target, kind, seq, goal_id, opened_at)
     VALUES ($1, $2, $3, $4, $5, $6) RETURNING incident_id";
+/// A check reads the duty's current target, so its ok says nothing about an incident of an earlier one.
 const RECOVER: &str = "UPDATE goals.duty_incidents SET recovered_at = $2
-    WHERE duty_id = $1 AND recovered_at IS NULL";
+    WHERE duty_id = $1 AND target = $3 AND recovered_at IS NULL";
 const NEXT_SEQ: &str = "UPDATE goals.duties SET incident_seq = incident_seq + 1 WHERE duty_id = $1";
 const SETTLED: &str =
     "UPDATE goals.duty_checks SET result = $2, evidence = $3, incident_id = $4, ended_at = $5
@@ -836,7 +838,7 @@ async fn settle(
     let (result, evidence) = match answer {
         Answer::Ok { evidence } => {
             // The sequence moves on only when something recovered, so one ok after another changes nothing.
-            if exec_hit(tx, RECOVER, &[&id, &at]).await? {
+            if exec_hit(tx, RECOVER, &[&id, &at, &duty.spec.target]).await? {
                 exec(tx, NEXT_SEQ, &[&id]).await?;
             }
             ("ok", evidence)
@@ -874,7 +876,7 @@ async fn incident_of(
     at: SystemTime,
 ) -> Result<Option<Uuid>, StoreError> {
     let (id, target, seq) = (&duty.id.0, &duty.spec.target, &duty.incident_seq);
-    if let Some(row) = tx.query_opt(INCIDENT, &[id, target, &kind, seq]).await? {
+    if let Some(row) = tx.query_opt(INCIDENT, &[id, target, &kind]).await? {
         return Ok(Some(row.get(0)));
     }
     let Some(taker) = handoff::taker(tx, &duty.agent).await? else {
