@@ -1065,7 +1065,8 @@ async fn naming_another_agents_message_never_deadlocks_with_a_change_of_it() {
         let (forgotten, changed) = tokio::join!(
             async {
                 let result = forget::run(&s, None, &agent, order, &targets, Scope::Item).await;
-                ended.send(()).unwrap();
+                // Nobody listens any more if the forget had to wait.
+                let _ = ended.send(());
                 result
             },
             async {
@@ -1081,7 +1082,7 @@ async fn naming_another_agents_message_never_deadlocks_with_a_change_of_it() {
             }
         );
         changed.unwrap();
-        let refused = forgotten.unwrap_err().to_string();
+        let refused = format!("{:?}", forgotten.unwrap_err());
         assert!(
             refused.contains("Cannot forget msg:theirs"),
             "{first}: {refused}"
