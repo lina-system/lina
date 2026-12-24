@@ -17,7 +17,9 @@ export function NotificationSwitch() {
   // The keyboard stays on this setting when the switch is disabled under it and when the retry it stood on goes away.
   useLayoutEffect(() => {
     if (failed) { if (document.activeElement === toggle.current) retry.current?.focus({ preventScroll: true }); return; }
-    if (asked.current && document.activeElement === document.body) toggle.current?.focus({ preventScroll: true });
+    // WebKit leaves the focus of a pointer press on the dialog. A control the person has moved to keeps it.
+    const stands = document.activeElement;
+    if (asked.current && (stands === document.body || stands === toggle.current?.closest("dialog"))) toggle.current?.focus({ preventScroll: true });
     asked.current = false;
   }, [failed]);
   return <>

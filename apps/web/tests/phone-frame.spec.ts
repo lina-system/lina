@@ -642,4 +642,5 @@ test("a notification setting that failed says why in red and keeps its name and 
   unreadable = false;
   await menu.getByRole("button", { name: "다시 시도" }).click();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(toggle).toBeFocused();
 });

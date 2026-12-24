@@ -251,6 +251,21 @@ test("a saved choice whose new setting cannot be read shows neither on nor off, 
   expect(write).toHaveBeenCalledTimes(1);
 });
 
+test.each([["the menu itself, as WebKit does on a pointer press", "profile-menu", "notification-switch"], ["another control", "bell", "bell"]])("after a retry the focus on %s ends on the right control", async (_, stands, ends) => {
+  const source = new SyntheticSource(), read = source.read.bind(source), { view, toggle } = await openSwitch(source), menu = view.getByTestId("profile-menu");
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  let down = true;
+  source.read = (async (name, id) => name === "settings" && down ? { kind: "failed", offline: false, at: 1 } : read(name, id)) as SyntheticSource["read"];
+  await act(() => view.store.invalidate([["settings"]]));
+  // A browser can focus an open dialog; jsdom needs the attribute for it.
+  menu.tabIndex = -1;
+  down = false;
+  fireEvent.click(within(menu).getByRole("button", { name: W.retry }));
+  view.getByTestId(stands).focus();
+  await waitFor(() => expect(toggle.getAttribute("role")).toBe("switch"));
+  expect(document.activeElement).toBe(view.getByTestId(ends));
+});
+
 test("a press after a refused save sends the choice again, also when the read after the refusal failed", async () => {
   const source = new SyntheticSource(), read = source.read.bind(source);
   const write = vi.spyOn(source, "patchSettings").mockResolvedValueOnce({ ok: false, status: 0, detail: null });
