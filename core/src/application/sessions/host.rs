@@ -1314,8 +1314,10 @@ impl Host<'_> {
             // A yes to a question carries no passkey, so one given before the check was on lets no act run (lina#84). It
             // is taken back here, or it would count again once the check is off, whatever the act's own card said.
             let acts: &[(String, String)] = if settings::passkey_approvals(tx).await? {
-                // Before the row, as every writer does: the act's card takes this lock next.
-                tx.execute(crate::events::LOCK, &[]).await?;
+                if !acts.is_empty() {
+                    // Before the row, as every writer does: the act's card takes this lock next.
+                    tx.execute(crate::events::LOCK, &[]).await?;
+                }
                 for (key, _) in &acts {
                     grant::revoke_act(tx, self.conversation, key).await?;
                 }
