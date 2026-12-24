@@ -72,6 +72,7 @@ excluded core/src/memory/sources/dates.rs: originals an agent read
 excluded core/src/memory/style.rs: talking style: the person's own sentences and signals from reply length
 excluded core/src/memory/terms.rs: term corrections of one person
 excluded core/src/world/agent.rs: agent identity, needed with World off
+excluded core/src/world/assignments.rs: who leads, prepares to-dos and watches progress, the same with World on or off
 excluded core/src/world/folders.rs: one-time move of agent state folders
 excluded core/src/world/others.rs: agent identity, needed with World off
 excluded core/src/world/responsibilities.rs: who handles new work, the same with World on or off
