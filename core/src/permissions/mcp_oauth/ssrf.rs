@@ -48,8 +48,10 @@ impl DnsResolver for SystemDnsResolver {
         port: u16,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<SocketAddr>, String>> + Send + 'a>> {
         Box::pin(async move {
-            let addrs = tokio::net::lookup_host((host, port))
+            let lookup = tokio::net::lookup_host((host, port));
+            let addrs = tokio::time::timeout(OAUTH_HTTP_TIMEOUT, lookup)
                 .await
+                .map_err(|_| "address lookup timed out".to_owned())?
                 .map_err(|e| e.to_string())?;
             Ok(addrs.collect())
         })

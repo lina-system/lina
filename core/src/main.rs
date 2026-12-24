@@ -30,7 +30,7 @@ use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, Secrets
 use lina_core::review::{self, ReviewError};
 use lina_core::scheduler::RoutineChange;
 use lina_core::scheduler::cron::{self as routine, RoutineError};
-use lina_core::serve::{Core, Origin, Owner};
+use lina_core::serve::{Core, Origin, Owner, PublicUrl};
 use lina_core::settings::{self, SettingsWrite};
 use lina_core::store::{AgentId, CoreLock, OwnerStore, Store, StoreError};
 use lina_core::talk::{before, lines};
@@ -115,6 +115,7 @@ const USAGE: &str = "usage: lina-core --version
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--large-files-threshold <bytes>] [--lease <seconds>]
                        [--local-proxy <user id>]
                        [--owner-devices <a,b>] [--owner-login <login>] [--passkey-origin <origin>]
+                       [--public-url <https origin>]
                        [--screen-summaries <program>] [--secrets <vault>] [--spool <spool file>] [--stall-wake <seconds>] [--stall-stop <seconds>]
                        [--tailscale <command>]
                        [--ticket-life <seconds>] [--tool-limit <seconds>] [--cache-life <model>=<seconds>]...
@@ -456,6 +457,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let mut engine_limit = lina_core::serve::DEFAULT_ENGINE_LIMIT;
     let mut store_pool = None;
     let mut preview_life = Duration::from_secs(30 * 60);
+    let mut public_url = None;
     let mut stall = lina_core::goals::STALL;
     let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
     let mut tailscale = "tailscale".to_owned();
@@ -505,6 +507,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "--owner-login" => value.clone_into(&mut owner_login),
             "--passkey-origin" => passkey_site = Some(Site::parse(value).ok_or(Error::Usage)?),
             "--preview-life" => preview_life = secs(value)?,
+            "--public-url" => public_url = Some(PublicUrl::parse(value).ok_or(Error::Usage)?),
             "--screen-summaries" => screen_summaries = Some(value),
             "--secrets" => secrets = Some(value),
             "--spool" => spool = Some(value),
@@ -686,6 +689,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         owner,
         owner_store,
         preview_life,
+        public_url,
         screen_summaries: screen_summaries.map(PathBuf::from),
         secrets,
         spool: spool.map(PathBuf::from),
