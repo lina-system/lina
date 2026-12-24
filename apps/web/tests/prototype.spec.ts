@@ -483,3 +483,24 @@ test("Feed opens on its timeline, keeps the chosen list beside an article and pu
   await expect(page.locator("#app .post").first()).toContainText("창가의 기타");
   await expect(page.locator("#app .shared")).toHaveCount(6);
 });
+
+test("the chat keeps 360 px beside the agent's panel, and a narrow window folds the goal list until the panel closes", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop layout");
+  await page.goto(origin + "#talk/0/state");
+  const chat = page.locator("#app .workspace"), panel = page.locator(".agent-panel"), list = page.locator("#goal-board .g-tree"), strip = page.locator("#goal-board .g-strip");
+  for (const width of [901, 1042, 1043, 1100, 1121, 1161, 1440, 1626]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(width > 1042 ? list : strip, String(width)).toBeVisible();
+    expect((await chat.boundingBox())!.width, String(width)).toBeGreaterThanOrEqual(360);
+    expect((await panel.boundingBox())!.width, String(width)).toBeGreaterThanOrEqual(320);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), String(width)).toBe(0);
+  }
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await button(page, "목표 목록 펼치기").click();
+  await expect(list).toBeVisible();
+  await expect(panel).toBeVisible();
+  await button(page, "목표 목록 접기").click();
+  await expect(strip).toBeVisible();
+  await page.goto(origin + "#talk/0");
+  await expect(list).toBeVisible();
+});

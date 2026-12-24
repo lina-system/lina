@@ -177,7 +177,6 @@ function screen(route) {
     return goalTalk.conversation(route.id)
   }
   const { page: p, id, sub, pick, key } = route
-  // On desktop the Timeline is a tab of the Feed. The phone menu still lists both.
   const talkPick = pick || (['assign', 'attach'].includes(sub) ? sub : undefined)
   page = p
   if (p === 'talk') agent = id

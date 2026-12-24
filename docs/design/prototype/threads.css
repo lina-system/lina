@@ -53,8 +53,17 @@ body:has(#goal-board.has-list) .workspace {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
 }
-body:has(#goal-board) .workspace > header {
+body:has(#goal-board) :is(.workspace, .agent-panel) > header {
   min-height: var(--toolbar);
+}
+/* The agent's panel ends the frame, so it takes the chat's right corners. */
+body:has(#goal-board) .workspace:has(+ .agent-panel) {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+body:has(#goal-board) .agent-panel {
+  overflow: hidden;
+  border-radius: 0 var(--r-frame) var(--r-frame) 0;
 }
 
 .g-mini,

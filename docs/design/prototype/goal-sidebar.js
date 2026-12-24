@@ -8,8 +8,10 @@ const goalSidebar = (() => {
     prefs = JSON.parse(localStorage.getItem(storeKey)) || {}
   } catch {}
   const folded = new Set(Array.isArray(prefs.folded) ? prefs.folded : [])
-  // The list's own button is the only way to fold it. Folded, it stays as a strip of faces. Navigation never folds it.
-  let open = prefs.open ?? true
+  // The list's own button folds it to a strip of faces, and that choice is kept. In a window too narrow for the list, a chat
+  // and its agent's panel, the panel folds it until it closes; `held` is the person unfolding it meanwhile.
+  let open = prefs.open ?? true,
+    held = false
   const changeWidth = () => {
     linked = null
     if (!mobile.matches && current.page === 'home') open = true
@@ -22,6 +24,7 @@ const goalSidebar = (() => {
     railY = 0,
     treeY = 0,
     previousRoute,
+    mountedWidth,
     lastFocus
   const save = () => {
     try {
@@ -42,8 +45,17 @@ const goalSidebar = (() => {
       .join('')}</div>`
   // Home holds the conversations, the goals and the to-dos: the list stands beside these pages only.
   const atHome = () => ['talk', 'goal', 'todo'].includes(page)
+  const beside = () => page === 'talk' && besideChat.includes(current.sub)
+  const squeezed = () => beside() && innerWidth <= 1042
+  const listOpen = () => (squeezed() ? held : open)
+  const listWidth = () => {
+    if (!atHome()) return '0px'
+    if (!listOpen()) return 'var(--list-folded)'
+    if (beside() && innerWidth <= 1625) return 'var(--list-beside)'
+    return innerWidth > 1120 ? 'var(--list)' : 'var(--list-narrow)'
+  }
   const foldButton = () =>
-    control('width', icon('dock'), open ? '목표 목록 접기' : '목표 목록 펼치기', 'g-icon g-resize', `aria-expanded="${open}"`)
+    control('width', icon('dock'), listOpen() ? '목표 목록 접기' : '목표 목록 펼치기', 'g-icon g-resize', `aria-expanded="${listOpen()}"`)
   const mini = () => {
     const navButton = (k) =>
       btn('go:' + k, icon(k), page === k || (k === 'home' && atHome()) || (k === 'feed' && page === 'world') ? 'active' : '', labels[k])
@@ -137,7 +149,7 @@ const goalSidebar = (() => {
     if (!treeBox) return
     treeY = treeBox.querySelector('.g-list')?.scrollTop ?? treeY
     railY = treeBox.querySelector('.g-mini')?.scrollTop ?? railY
-    const listed = atHome() && open
+    const listed = atHome() && listOpen()
     treeBox.innerHTML = mini() + (listed ? tree() : atHome() ? strip() : '')
     treeBox.querySelector('.g-mini').scrollTop = railY
     if (listed) treeBox.querySelector('.g-list').scrollTop = treeY
@@ -159,8 +171,9 @@ const goalSidebar = (() => {
           : ''
       return
     }
-    const list = !atHome() ? '0px' : !open ? 'var(--list-folded)' : innerWidth > 1120 ? 'var(--list)' : 'var(--list-narrow)'
-    const width = `calc(var(--rail-width) + 8px + ${list})`
+    if (!squeezed()) held = false
+    mountedWidth = listWidth()
+    const width = `calc(var(--rail-width) + 8px + ${mountedWidth})`
     host.style.paddingLeft = width
     layer.style.setProperty('--g-width', width)
     layer.innerHTML = `<div id="goal-board"${atHome() ? ' class="has-list"' : ''} role="complementary" aria-label="에이전트별 목표"></div><section class="g-detail" aria-label="관련 작업" hidden></section>`
@@ -172,6 +185,9 @@ const goalSidebar = (() => {
     else return
     updateTree(lastFocus)
   }
+  window.addEventListener('resize', () => {
+    if (!mobile.matches && !m4 && layer.querySelector('#goal-board') && listWidth() !== mountedWidth) mount()
+  })
   document.addEventListener('click', (e) => {
     const src = e.target.closest('[data-g]')
     if (!src) return
@@ -183,7 +199,8 @@ const goalSidebar = (() => {
       return
     }
     if (k === 'width') {
-      open = !open
+      if (squeezed()) held = !held
+      else open = !open
       linked = null
       save()
       mount()
