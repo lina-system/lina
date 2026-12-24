@@ -13,7 +13,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
          (default {}, max {}), and the serialized JSON result always stays at or under {} bytes and below the {} UTF-8 byte tool \
          output limit. Ends with status \"complete\" or with the single generic marker status \"partly omitted\" (carrying no reason, \
          identical for a budget cut, depth cut, visit cap, forgotten input, or unreadable input). When 'next' is returned, call again \
-         with the same ref and next to read the rest without repeating blocks.",
+         with the same ref and next to read the rest with nothing repeated or skipped. A block of kind sum was reached at the depth \
+         limit: expand its own ref to read below it. When no source can be read, 'note' says so.",
         expand::DEFAULT_MAX_DEPTH,
         expand::MAX_DEPTH,
         expand::CHARS_PER_TOKEN,

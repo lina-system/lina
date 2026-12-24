@@ -57,8 +57,8 @@ async fn report(db: &support::Database, b: &'static str) {
         tokio::time::advance(Duration::from_secs(605)).await;
         tokio::time::resume();
         f.id=tokio::time::timeout(Duration::from_secs(10),async{loop{
-            lina_core::memory::channel_notices(&store,DateTime::from(SystemTime::now())).await;
-            if let Some(row)=client.query_opt("SELECT notice_id::text,p.failed_code FROM talk.notices n JOIN memory.channel_passes p ON p.channel='mail' AND p.node='core' AND n.at>=p.held_at WHERE n.kind='channel_failing' AND n.data->>'machine'='core' ORDER BY n.at DESC LIMIT 1",&[]).await.unwrap(){println!("CASE held {}",row.get::<_,String>(1));break row.get(0);}
+            lina_core::upkeep::channel_notices(&store,DateTime::from(SystemTime::now())).await;
+            if let Some(row)=client.query_opt("SELECT notice_id::text,p.failed_code FROM talk.notices n JOIN channels.passes p ON p.channel='mail' AND p.node='core' AND n.at>=p.held_at WHERE n.kind='channel_failing' AND n.data->>'machine'='core' ORDER BY n.at DESC LIMIT 1",&[]).await.unwrap(){println!("CASE held {}",row.get::<_,String>(1));break row.get(0);}
             tokio::time::sleep(Duration::from_millis(80)).await;
         }}).await.unwrap();
     };

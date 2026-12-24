@@ -73,6 +73,7 @@ describe("item and goal details, runs, purpose and rename", () => {
     if (question?.kind !== "todo") throw new Error("Missing question");
     question.task_id = "k-101";
     question.todo.judgement = true;
+    // Older records: before lina#114 a judgement could go ahead on its recommendation.
     const pending = { ...question, on_person: false, todo: { ...question.todo, went_ahead: true } };
     const legacy = { ...pending, id: "legacy", title: "이전 응답", todo: { ...pending.todo } };
     Reflect.deleteProperty(legacy.todo, "shown");
@@ -111,6 +112,14 @@ describe("item and goal details, runs, purpose and rename", () => {
     ]);
   });
 
+  test("a goal's open questions show why they are asked (lina#1670)", async () => {
+    const view = await openApp("#/goals/G7", { source: new SyntheticSource({ cards: true }) });
+    await openGoalTab(view, "decisions");
+    const asked = view.source.scene.rows.flatMap((row) => row.kind === "todo" && row.goal_id === "G7" && row.state === "waiting" && row.todo.reason ? [row.todo.reason] : []);
+    expect(asked).not.toEqual([]);
+    expect([...view.container.querySelectorAll(".item-card-reason")].map((line) => line.textContent).sort()).toEqual(asked.sort());
+  });
+
   test("held questions stay out of lists and history until the owner opens the decision and corrects it", async () => {
     const source = new SyntheticSource({ cards: true });
     const goal = source.scene.rows.find((row) => row.id === "G7");
@@ -120,6 +129,7 @@ describe("item and goal details, runs, purpose and rename", () => {
     question.todo.shown = false;
     expect(buildRecordLists([question], []).todos).toEqual([]);
     question.on_person = false;
+    // An older record: before lina#114 a judgement could go ahead on its recommendation.
     Object.assign(question.todo, { went_ahead: true, judgement: true, recommend: "Oak", options: ["Oak", "Pine"] });
     const ordinary = { origin: "default", sentence: "Keep the shelf", data: null, tier: null } as const;
     goal.goal.decisions = [ordinary, ...["Which wood?", "Change the wood", "Restore the wood"].map((sentence) => ({ ...ordinary, sentence, held_todo: question.id }))];
