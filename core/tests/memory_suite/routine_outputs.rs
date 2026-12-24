@@ -16,7 +16,7 @@ async fn only_the_bound_periods_live_owner_evidence_can_fill_a_gap() {
     let turn = Uuid::new_v4();
     let account: i64 = q1!(
         c,
-        "INSERT INTO memory.channel_accounts(channel,key,read_since) VALUES ('mail','fixture',now()) RETURNING account_id"
+        "INSERT INTO channels.accounts(channel,key,read_since) VALUES ('mail','fixture',now()) RETURNING account_id"
     );
     ex!(c,"INSERT INTO public.routines(routine_id,keeper,conversation_id,name,cron,zone,prompt,next_due)
         VALUES ($1,'alpha',$2,'daily','0 0 * * *','America/New_York','daily','2026-03-09 04:00Z')",routine,conv);
@@ -72,8 +72,8 @@ async fn only_the_bound_periods_live_owner_evidence_can_fill_a_gap() {
         turn
     );
     missing().await;
-    ex!(c,"WITH room AS (INSERT INTO memory.channel_rooms(account_id,key) VALUES ($1,'inbox') RETURNING room_id)
-        INSERT INTO memory.channel_messages(room_id,key,sender,ts,text,live) SELECT room_id,'m',$1,'2026-03-08 12:00Z','0',true FROM room",account);
+    ex!(c,"WITH room AS (INSERT INTO channels.rooms(account_id,key) VALUES ($1,'inbox') RETURNING room_id)
+        INSERT INTO channels.messages(room_id,key,sender,ts,text,live) SELECT room_id,'m',$1,'2026-03-08 12:00Z','0',true FROM room",account);
     missing().await;
     let source:i64=q1!(c,"WITH msg AS (INSERT INTO talk.messages(uid,source,agent_id,role,content,content_sha256,turn_id)
         VALUES ('alpha:result','agent','alpha','tool','0','x',$1) RETURNING message_id)
