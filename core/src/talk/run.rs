@@ -907,7 +907,7 @@ pub async fn run(
             .scoped(&services.store, async |tx| {
                 super::figures::uncarry(tx, &turn).await?;
                 if startup_failed {
-                    super::request_parts::uncarry(tx, &turn).await?;
+                    super::awaiting::uncarry(tx, &turn).await?;
                 }
                 Ok(())
             })
