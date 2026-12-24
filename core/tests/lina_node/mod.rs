@@ -373,9 +373,12 @@ async fn pass(
     let mut request = p
         .client
         .post(format!("{}{}", p.core, uri.path()))
-        .header(AUTHORIZATION, &headers[AUTHORIZATION])
         .header(CONTENT_TYPE, "application/json")
         .body(body);
+    // A join has no token yet.
+    if let Some(token) = headers.get(AUTHORIZATION) {
+        request = request.header(AUTHORIZATION, token);
+    }
     if let Some(claim) = headers.get("x-lina-claim") {
         request = request.header("x-lina-claim", claim);
     }

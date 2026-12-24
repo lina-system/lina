@@ -13,6 +13,8 @@ pub mod reclaim;
 #[path = "../../services/node/src/slot.rs"]
 pub mod slot;
 use lina_mock_magpie as magpie;
+#[path = "support/releases.rs"]
+mod releases;
 mod runner;
 #[allow(dead_code)]
 mod server;
@@ -546,6 +548,11 @@ impl Drop for JoinedChild {
 }
 
 fn spawn_joined(h: &Harness, name: &str, home: &Path, extra: &[&str]) -> JoinedChild {
+    JoinedChild(joined_command(h, name, home, extra).spawn().unwrap())
+}
+
+/// The command that joins `name` with a fresh invite and keeps running as its node.
+fn joined_command(h: &Harness, name: &str, home: &Path, extra: &[&str]) -> Command {
     let base = lina_node::base(&h.core);
     let out = Command::new(env!("CARGO_BIN_EXE_lina-core"))
         .args(["node", "invite", name, "--keeper", "alpha", "--core", base])
@@ -563,26 +570,27 @@ fn spawn_joined(h: &Harness, name: &str, home: &Path, extra: &[&str]) -> JoinedC
         panic!("no command printed: {printed:?}")
     };
     assert_eq!(*program, "lina-node", "{printed:?}");
-    spawn_node(h, args, home, extra)
+    node_command(h, args, home, extra)
 }
 
 /// Starts `lina-node` with the arguments of a printed or composed join command, after `lina-node`.
 fn spawn_node(h: &Harness, args: &[&str], home: &Path, extra: &[&str]) -> JoinedChild {
+    JoinedChild(node_command(h, args, home, extra).spawn().unwrap())
+}
+
+fn node_command(h: &Harness, args: &[&str], home: &Path, extra: &[&str]) -> Command {
     assert_eq!(args.first(), Some(&"join"), "{args:?}");
     fs::create_dir_all(home).unwrap();
     let path =
         std_env::join_paths([h.bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
-    JoinedChild(
-        Command::new(support::sibling_bin("lina-node"))
-            .args(args)
-            .args(extra)
-            .env("HOME", home)
-            .env("PATH", path)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .spawn()
-            .unwrap(),
-    )
+    let mut node = Command::new(support::sibling_bin("lina-node"));
+    node.args(args)
+        .args(extra)
+        .env("HOME", home)
+        .env("PATH", path)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    node
 }
 
 #[tokio::test]

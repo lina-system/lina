@@ -431,7 +431,7 @@ async fn only_the_dispatched_node_can_finish_an_open_sign_in_once() {
     };
     let poll = async |token: &str| {
         api_req(Method::POST, &s.core, "/node/poll", None, None)
-        .bearer_auth(token).json(&json!({"room":0,"tools":["codex"],"claims":[],"accepts_sign_in":true,
+        .bearer_auth(token).json(&json!({"build":lina_core::VERSION,"room":0,"tools":["codex"],"claims":[],"accepts_sign_in":true,
         "facts":{"os":"linux","arch":"x86_64","cpus":1,"memory":1,"slots":1,"steady":true,"fast_link":true}}))
         .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap()
     };
@@ -494,7 +494,7 @@ async fn runner_evidence_and_owner_cancellation_are_bound_to_one_request() {
     };
     let poll = async || {
         api_req(Method::POST, &s.core, "/node/poll", None, None)
-        .bearer_auth("fixture-node").json(&json!({"room":0,"tools":["codex"],"claims":[],"accepts_sign_in":true,
+        .bearer_auth("fixture-node").json(&json!({"build":lina_core::VERSION,"room":0,"tools":["codex"],"claims":[],"accepts_sign_in":true,
         "facts":{"os":"linux","arch":"x86_64","cpus":1,"memory":1,"slots":1,"steady":true,"fast_link":true}}))
         .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap()
     };

@@ -550,4 +550,7 @@ async fn editing_a_node_keeps_its_token_and_running_claim_and_publishes_each_cha
 mod ledger_proof;
 
 #[path = "probe.rs"]
-mod probe;
+pub(super) mod probe;
+
+#[path = "version_window.rs"]
+mod version_window;

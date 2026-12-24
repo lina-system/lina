@@ -198,7 +198,32 @@ the question.
    release binaries, `skills/`, and `apps/`, and start the previous build. A dump taken before store migration `0204` names a
    database role that the migration drops: run `CREATE ROLE honcho NOLOGIN` in the database server before restoring it
    ([docs/store.md](../store.md)). Otherwise start `lina-server` and upgrade `lina-node` and `lina-agent-runtime` on each
-   node. Then [move memory search to 2,048 dimensions](#move-memory-search-to-2048-dimensions).
+   node. A Linux node that does not run from `/usr/local/bin/lina-node` first
+   [moves onto the installed layout](#move-a-node-onto-the-installed-layout). Then
+   [move memory search to 2,048 dimensions](#move-memory-search-to-2048-dimensions).
+
+### Move a node onto the installed layout
+
+On Linux, `install-node.sh` puts `lina-node` in `/usr/local/bin` and, where
+`kernel.apparmor_restrict_unprivileged_userns` is `1`, loads an AppArmor profile for that path only. A node set up
+before the script existed may run from a user's folder. Replacing its binary there leaves it without the permission, and
+its result checks run without a network. Do not point the profile at that folder: anyone who can write the file would get
+the permission. Move the node once instead:
+
+1. Wait until the node has no active run, then stop its service as the user who runs it, for example
+   `systemctl --user stop <node service>`.
+2. If you loaded a profile for the old path by hand from another file than `/etc/apparmor.d/lina-node`, remove it as
+   administrator: `apparmor_parser -R <file>`, then delete the file.
+3. Unpack the verified `lina-server` archive into a directory only the administrator can change, and run
+   `./install-node.sh install` there as administrator.
+4. In the service, change only the program path: `ExecStart=/usr/local/bin/lina-node run`, followed by the arguments it
+   had. Keep its user, its `PATH` and its node folder. The node keeps its `state.json`, so it does not join again.
+   `lina-agent-runtime` stays where the service's `PATH` finds it.
+5. Run `systemctl --user daemon-reload`, start the service, and check its log. It must not say
+   `result checks cannot get their private network`.
+6. On the server, run `lina-core node probe <name>`. A node that checks results on the host and still lacks the permission
+   fails with [`check_network`](../core/nodes.md#proving-a-node).
+7. Delete the old `lina-node` file.
 
 ### Move memory search to 2,048 dimensions
 
