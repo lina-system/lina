@@ -401,6 +401,61 @@ async fn a_kind_named_for_an_ended_goal_is_refused() {
     assert_eq!(jobs(&owner).await[0].1, "queued", "it is asked again");
 }
 
+/// The store keeps no record of a warning that came true or of a promise whose day passed (moved from lina#179). So the
+/// two kinds that need one are never written, not even when the words sound like it and the model names them.
+#[tokio::test]
+async fn advice_passed_over_and_a_promise_put_off_are_never_written_from_words() {
+    let (db, owner) = open_owner("inner_events_no_record").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    set_models(&owner).await;
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    let next_day = t0 + TimeDelta::hours(24);
+    let named = |kind: &str| answer(json!({"kind": kind, "about": "the backup"}));
+
+    for (uid, text, said_at, kind) in [
+        (
+            "promise",
+            "I promise I will make the backup today.",
+            t0,
+            "promise_put_off",
+        ),
+        (
+            "lost",
+            "You warned me, and now the files are gone.",
+            next_day,
+            "advice_passed_over",
+        ),
+    ] {
+        let (_, turn) = say(&owner, conversation, uid, text, said_at).await;
+        let warning = "Make a backup before you update.";
+        reply(
+            &owner,
+            conversation,
+            turn,
+            &format!("{uid}-reply"),
+            warning,
+            said_at,
+        )
+        .await;
+        let magpie = Magpie::start((0..3).map(|_| named(kind)).collect());
+        let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
+        // Every try the message has, and one pass more.
+        for minutes in [1, 5, 10, 15] {
+            let now = said_at + TimeDelta::minutes(minutes);
+            inner_events::pass(&store, &gateway, &alpha, now, CONFIG())
+                .await
+                .unwrap();
+        }
+        assert_eq!(magpie.requests().len(), 3, "{uid}: tries");
+    }
+    let written = kinds(&owner).await;
+    assert!(written.is_empty(), "{written:?}");
+}
+
 #[tokio::test]
 async fn an_answer_before_the_bound_cancels_the_question() {
     let (db, owner) = open_owner("inner_events_answered").await;

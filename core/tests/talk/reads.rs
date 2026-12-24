@@ -20,8 +20,8 @@ use crate::awaiting::{FEELING_LIVE, judged};
 mod desk;
 
 /// One word of each private thing [`feel`] stores: what the mood is about, the note's three texts, how the agent shows a
-/// feeling, and how much of this one shows.
-pub(crate) const PRIVATE: [&str; 7] = [
+/// feeling, how much of this one shows, and the note's two facts.
+pub(crate) const PRIVATE: [&str; 9] = [
     "sentinelmood",
     "sentinelfelt",
     "sentinelunsaid",
@@ -29,6 +29,8 @@ pub(crate) const PRIVATE: [&str; 7] = [
     "Usually reveals",
     "display_reveal",
     "current feeling shows",
+    "just shared heavy news",
+    "goes against what feels welcome",
 ];
 
 async fn note(db: &Database, key: &str, felt: &str, held: &str) -> Uuid {
@@ -73,13 +75,21 @@ pub(crate) async fn feel(db: &Database) -> Uuid {
         })
         .await
         .unwrap();
-    note(
+    let first = note(
         db,
         "reads-first",
         "quietly sentinelfelt",
         "a sentinelheld evening",
     )
-    .await
+    .await;
+    store(db)
+        .await
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            inner::set_facts(tx, first, true, true).await
+        })
+        .await
+        .unwrap();
+    first
 }
 
 #[tokio::test]
@@ -579,7 +589,7 @@ async fn a_money_card_the_turn_of_its_answer_and_the_other_judge_question_get_no
     done(&say(&core, "Book the hall.").await);
 
     let sent = turn_requests(&m, 2).await;
-    has! { sys(&sent[0]); "sentinelmood", "sentinelfelt", "sentinelheld", "Usually reveals", "current feeling shows" };
+    has! { sys(&sent[0]); "sentinelmood", "sentinelfelt", "sentinelheld", "Usually reveals", "current feeling shows", "just shared heavy news", "goes against what feels welcome" };
 
     let cards = on_person(&core).await;
     assert_eq!(cards.len(), 1, "{cards:?}");
