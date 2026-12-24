@@ -475,6 +475,47 @@ async fn an_object_only_the_workers_branch_needs_does_not_stop_a_build() {
     );
 }
 
+/// Builds from a checkout with a tag that has the base commit's name and leads to another commit with another recipe.
+/// Returns the commit of the build's branch, the base commit, and whether the cache was built by the base's recipe.
+async fn built_beside_a_tag_named_like_the_base_commit() -> (String, String, bool) {
+    let (_temp, store, cfg, job) = fixture();
+    let (work, base) = (job.source.clone(), job.base.clone());
+    let recipe = fs::read(work.join(".lina/warm.json")).unwrap();
+    // Without a common commit, the tag does not bring the base along.
+    git(&work, &["checkout", "-q", "--orphan", "mine"]);
+    write(
+        &work.join(".lina/warm.json"),
+        r#"{"version":1,"commands":[["mine"]]}"#,
+    );
+    git(&work, &["add", "-f", ".lina/warm.json"]);
+    git(&work, &["commit", "-qm", "mine"]);
+    let tag = format!("refs/tags/{}", base.commit);
+    git(&work, &["update-ref", &tag, "HEAD"]);
+    let run = Uuid::new_v4();
+    let image = cfg.image.clone();
+    let built = store.build(job, cfg, core(), run).await;
+    assert!(built.is_ok(), "the tag stopped the build: {built:?}");
+    let source = store.root.join(format!("runs/warm-{run}/source"));
+    let branch = git(&source, &["rev-parse", "refs/heads/lina-warm"]);
+    // The key of a generation names the recipe it was built by.
+    let key = (&image, &base, hash(&recipe), std::env::consts::ARCH);
+    let key = hash(&serde_json::to_vec(&key).unwrap());
+    let by_base = store.root.join("gen").join(key).exists();
+    (branch, base.commit, by_base)
+}
+
+#[tokio::test]
+async fn a_tag_named_like_the_base_commit_does_not_move_the_builds_branch() {
+    let (branch, base, _) = built_beside_a_tag_named_like_the_base_commit().await;
+    assert_eq!(branch, base, "the build stands on the tag's commit");
+}
+
+#[tokio::test]
+async fn a_tag_named_like_the_base_commit_does_not_choose_the_recipe() {
+    let (_, _, by_base) = built_beside_a_tag_named_like_the_base_commit().await;
+    assert!(by_base, "the cache was built by the tag's recipe");
+}
+
 /// What the recipe or a worker leaves in its folder starts no program of the node's git. The test runs itself again with
 /// a `git` in front of the real one that leaves it in every folder the recipe can write by then, before each call.
 #[tokio::test]
