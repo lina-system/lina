@@ -1530,7 +1530,8 @@ exec "$REAL_GIT" "$@"
 "#;
 
     /// Takes a code task whose work folder, or with `whole` its task folder, is swapped right before the git call `at`
-    /// through its next set-up, or, for `push`, through a push. With `apart` the branch also went apart from the one of
+    /// through its next set-up, or, for `push`, through a push. For `HEAD <folder>`, git's question whether the commit
+    /// holds a folder that an earlier run left, it goes through the part of the set-up that asks. With `apart` the branch also went apart from the one of
     /// origin, so the update fails. Gives the folder of the test.
     async fn swapped_at(at: &str, whole: bool, apart: bool, test: &str) -> Option<TempDir> {
         const TASK: Uuid = Uuid::from_u128(1);
@@ -1542,8 +1543,24 @@ exec "$REAL_GIT" "$@"
             }))
             .unwrap();
             let folder = Folder::open(&dir.join("node"), TASK).unwrap();
-            let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
-            if at == "push" {
+            let workspace = folder.checkout(&given).await.unwrap();
+            if let Some(left) = at.strip_prefix("HEAD ") {
+                use lina_core::goals::contract::run_skills::{Skill, SkillFile, Skills};
+                let mut given = given;
+                write(&folder.work.join(left).join(skills::MARKER), "");
+                if left == "after" {
+                    given.after.push(after_file(1, "notes.md"));
+                } else {
+                    let file = SkillFile { path: "SKILL.md".to_owned(), executable: false, content: b"body\n".to_vec() };
+                    let skill = Skill { name: "new".to_owned(), files: vec![file] };
+                    given.skills = Some(Skills { version: "v1".to_owned(), skills: vec![skill] });
+                }
+                let tool = lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == "claude").unwrap();
+                let answers = Answers::write(&dir.join("run"), Vec::new()).unwrap();
+                // Set-up may refuse the swapped folder; it may not write through it.
+                let _ = folder.prepare(&given, workspace, tool, 1 << 30, Location::Host, &answers).await;
+            } else if at == "push" {
+                let checkout = workspace.1.unwrap();
                 git_at(&folder.work, &["commit", "-q", "--allow-empty", "-m", "two"]);
                 assert!(checkout.push(&folder.log, &[], async |_| true).await.is_none());
             } else {
@@ -1569,6 +1586,9 @@ exec "$REAL_GIT" "$@"
         git_at(&origin, &["commit", "-qm", "one"]);
         write(&dir.join("other/keep.md"), "keep\n");
         write(&dir.join("other/work/keep.md"), "keep\n");
+        if let Some(left) = at.strip_prefix("HEAD ") {
+            write(&dir.join("other").join(left).join("keep.md"), "keep\n");
+        }
         fs::create_dir(&bin).unwrap();
         script(&bin, "git", TOOL_BESIDE_GIT);
         let path = std::env::var_os("PATH").unwrap();
@@ -1643,6 +1663,27 @@ exec "$REAL_GIT" "$@"
     }
 
     #[tokio::test]
+    async fn files_handed_over_change_nothing_where_a_work_folder_swapped_meanwhile_leads() {
+        let test = "files_handed_over_change_nothing_where_a_work_folder_swapped_meanwhile_leads";
+        let Some(temp) = swapped_at("HEAD after", false, false, test).await else { return };
+        assert_eq!(found(&temp.path().join("other/after")), ["keep.md"], "the node changed the folder after/ there");
+        let task = temp.path().join("node/tasks").join(Uuid::from_u128(1).to_string());
+        assert!(task.join("aside/after/1/notes.md").is_file(), "the opened folder did not get the file");
+    }
+
+    #[tokio::test]
+    async fn skills_change_nothing_where_a_work_folder_swapped_meanwhile_leads() {
+        let test = "skills_change_nothing_where_a_work_folder_swapped_meanwhile_leads";
+        let Some(temp) = swapped_at("HEAD .claude/skills/lina-old", false, false, test).await else { return };
+        let other = temp.path().join("other");
+        assert!(!other.join(".git").exists(), "the node made a git folder there");
+        assert_eq!(found(&other.join(".claude/skills")), ["lina-old"], "the node changed the skills there");
+        assert_eq!(found(&other.join(".claude/skills/lina-old")), ["keep.md"]);
+        let task = temp.path().join("node/tasks").join(Uuid::from_u128(1).to_string());
+        assert_eq!(found(&task.join("aside/.claude/skills")), ["lina-new"], "the opened folder did not get the skill");
+    }
+
+    #[tokio::test]
     async fn a_push_lands_no_ref_where_a_swapped_work_folder_leads() {
         let test = "a_push_lands_no_ref_where_a_swapped_work_folder_leads";
         let Some(temp) = swapped_at("push", false, false, test).await else { return };
@@ -1677,7 +1718,7 @@ exec "$REAL_GIT" "$@"
         (folder, given, origin)
     }
 
-    /// Adds a commit to the task's branch. Origin itself stands on `main` again after it, as a real one does.
+    /// Adds a commit to the task's branch. Origin itself stands on `main` again after it.
     fn moves_on(origin: &Path, text: &str) {
         let branch = git_at(origin, &["branch", "--list", "--format=%(refname:short)", "lina/*"]);
         git_at(origin, &["checkout", "-q", &branch]);
@@ -1784,6 +1825,43 @@ exec "$REAL_GIT" "$@"
         git_at(&folder.work, &["checkout", "-q", "-b", &format!("lina/{}-2", given.task)]);
         let commit = commits(&folder.work, "mine\n");
         survives(&folder, &given, &commit).await;
+    }
+
+    #[tokio::test]
+    async fn work_on_the_older_branch_in_a_clone_made_after_a_take_over_survives_the_next_set_up() {
+        let temp = TempDir::new("older-branch");
+        let (folder, mut given, _) = behind(temp.path()).await;
+        given.branch = Some(format!("lina/{}-2", given.task));
+        assert!(!folder.checkout(&given).await.unwrap().0, "set-up: no new clone after the take-over");
+        git_at(&folder.work, &["checkout", "-q", &format!("lina/{}", given.task)]);
+        let commit = commits(&folder.work, "mine\n");
+        survives(&folder, &given, &commit).await;
+    }
+
+    #[tokio::test]
+    async fn a_checkout_whose_branch_has_no_ref_is_kept_and_not_updated() {
+        let temp = TempDir::new("no-ref");
+        let (folder, given, origin) = behind(temp.path()).await;
+        assert!(folder.checkout(&given).await.unwrap().0, "set-up: the first update was refused");
+        write(&folder.work.join(".gitignore"), "/plan.md\n");
+        write(&folder.work.join("plan.md"), "unsaved\n");
+        git_at(&folder.work, &["update-ref", "-d", &format!("refs/heads/lina/{}", given.task)]);
+        write(&origin.join("plan.md"), "origin's\n");
+        moves_on(&origin, "two\n");
+        assert!(!folder.checkout(&given).await.unwrap().0, "a checkout without its branch was updated");
+        assert_eq!(fs::read_to_string(copies(&folder)[0].join("plan.md")).unwrap(), "unsaved\n");
+    }
+
+    #[tokio::test]
+    async fn a_new_clone_is_made_while_origin_stands_on_the_tasks_branch() {
+        let temp = TempDir::new("origin-on-branch");
+        let (folder, given, origin) = behind(temp.path()).await;
+        git_at(&origin, &["checkout", "-q", &format!("lina/{}", given.task)]);
+        write(&folder.work.join("README.md"), "unsaved\n");
+        let made = folder.checkout(&given).await;
+        assert!(made.is_ok(), "the task gets no new clone: {:?}", made.err());
+        assert_eq!(fs::read_to_string(folder.work.join("README.md")).unwrap(), "two\n");
+        assert_eq!(set_aside(&folder), texts(&["unsaved\n"]));
     }
 
     #[tokio::test]
@@ -1907,7 +1985,7 @@ exec "$REAL_GIT" "$@"
     #[tokio::test]
     async fn an_update_leaves_no_file_unfiltered_when_a_filter_of_the_person_fails() {
         let test = "an_update_leaves_no_file_unfiltered_when_a_filter_of_the_person_fails";
-        let settings = "[filter \"f\"]\n\tsmudge = false\n\tclean = cat\n";
+        let settings = "[filter \"f\"]\n\tsmudge = grep 1\n\tclean = cat\n";
         let Some(dir) = with_git_settings(test, settings) else { return };
         a_filter_that_fails_stops_the_update(&dir, "f").await;
     }
@@ -1915,7 +1993,7 @@ exec "$REAL_GIT" "$@"
     #[tokio::test]
     async fn a_filter_whose_name_holds_an_equals_sign_is_heeded_too() {
         let test = "a_filter_whose_name_holds_an_equals_sign_is_heeded_too";
-        let settings = "[filter \"a=b\"]\n\tsmudge = false\n\tclean = cat\n";
+        let settings = "[filter \"a=b\"]\n\tsmudge = grep 1\n\tclean = cat\n";
         let Some(dir) = with_git_settings(test, settings) else { return };
         a_filter_that_fails_stops_the_update(&dir, "a=b").await;
     }
@@ -1923,8 +2001,22 @@ exec "$REAL_GIT" "$@"
     async fn a_filter_that_fails_stops_the_update(dir: &Path, filter: &str) {
         let (folder, given, _) = behind_with(dir, filter).await;
         write(&folder.work.join("notes.md"), "unsaved\n");
-        assert!(!folder.checkout(&given).await.unwrap().0, "the update went on past the filter");
+        // The filter can fail in the new clone too. The old folder is kept by then.
+        let made = folder.checkout(&given).await;
+        assert!(!matches!(made, Ok((true, _))), "the update went on past the filter");
         assert_eq!(fs::read_to_string(copies(&folder)[0].join("notes.md")).unwrap(), "unsaved\n");
+    }
+
+    #[tokio::test]
+    async fn no_run_starts_in_a_new_clone_that_a_filter_of_the_person_left_unfiltered() {
+        let test = "no_run_starts_in_a_new_clone_that_a_filter_of_the_person_left_unfiltered";
+        let settings = "[filter \"f\"]\n\tsmudge = grep 1\n\tclean = cat\n";
+        let Some(dir) = with_git_settings(test, settings) else { return };
+        let (folder, given, _) = behind(&dir).await;
+        write(&folder.work.join("README.md"), "unsaved\n");
+        assert!(folder.checkout(&given).await.is_err(), "the run starts with an unfiltered file");
+        assert_eq!(set_aside(&folder), texts(&["unsaved\n"]));
+        assert!(!folder.work.exists(), "the clone took the place of the work folder");
     }
 
     #[tokio::test]
