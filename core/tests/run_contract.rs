@@ -715,6 +715,19 @@ fn steer_one_run_and_cancel_others_during_output_approval_and_tool_execution() {
                 ..
             })]
         ));
+        run.on_frame(
+            call("tc-late", "call-late-tool", "run_tool"),
+            &mut authority,
+        )
+        .unwrap();
+        // Each refusal after the cancel is reported, though the session answers it.
+        let events = authority.events_for(run.id().run);
+        for late in ["call-late", "call-late-tool"] {
+            let blocked = events.iter().filter(
+                |e| matches!(&e.event, RunEvent::ToolBlocked { call_id, reason, .. } if call_id == late && reason == "The turn was stopped."),
+            );
+            assert_eq!(blocked.count(), 1, "{late}");
+        }
         // Usage arriving before settled is still counted once; settled emits single terminal.
         let req = Uuid::new_v4();
         run.on_frame(usage(req, 5, 2), &mut authority).unwrap();

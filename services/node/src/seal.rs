@@ -3,20 +3,22 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File};
-use std::io;
+use std::io::{self, Write as _};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
 
 use uuid::Uuid;
 
 use crate::disk::{UnlockOnDrop, present};
-use crate::folder::{Dir, FILE_MAX, whole};
+use crate::folder::{Dir, FILE, FILE_MAX, whole};
 
 /// The folder of the seals in the node's own folder. It lies beside `tasks`, `files` and `runs`: no run gets it, and
 /// only the node's user can open it.
-const SEALS: &str = "seals";
+pub const SEALS: &str = "seals";
 
 pub struct Seal {
     dir: PathBuf,
@@ -26,15 +28,30 @@ pub struct Seal {
 
 impl Drop for Seal {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
+        // A git that was killed just now can still finish a write, and a folder that is not empty stays.
+        for _ in 0..20 {
+            if fs::remove_dir_all(&self.dir).is_ok() || !self.dir.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
 impl Seal {
     /// Creates an empty seal in the folder `node` of the node.
     pub fn create(node: &Path) -> io::Result<Self> {
+        Self::named(node, Uuid::new_v4().to_string())
+    }
+
+    /// An empty seal to clone `task` in. Its name lets the disk checks count it for the task ([`crate::disk::clones`]).
+    pub fn for_clone(node: &Path, task: Uuid) -> io::Result<Self> {
+        Self::named(node, format!("{task}.{}", Uuid::new_v4()))
+    }
+
+    fn named(node: &Path, name: String) -> io::Result<Self> {
         let (seals, _gate) = open_seals(node)?;
-        Self::at(seals.join(Uuid::new_v4().to_string()))
+        Self::at(seals.join(name))
     }
 
     /// Creates an empty seal at `dir` in the place of what an earlier start left there. No run may be able to write
@@ -179,14 +196,20 @@ fn open_seals(node: &Path) -> io::Result<(PathBuf, UnlockOnDrop)> {
 
 /// Removes the seals a crash left in the folder `node` of the node. One that a live process uses stays.
 pub fn sweep(node: &Path) -> io::Result<()> {
+    let remove = |dir: &Path| -> io::Result<()> {
+        // A live seal can go at any time.
+        if let Some(in_use) = present(File::open(dir))?
+            && crate::try_lock(&in_use)?
+        {
+            present(fs::remove_dir_all(dir))?;
+        }
+        Ok(())
+    };
     let (seals, _gate) = open_seals(node)?;
     for seal in fs::read_dir(&seals)? {
         let dir = seal?.path();
-        // A live seal can go at any time.
-        if let Some(in_use) = present(File::open(&dir))?
-            && crate::try_lock(&in_use)?
-        {
-            present(fs::remove_dir_all(&dir))?;
+        if let Err(error) = remove(&dir) {
+            eprintln!("lina-node: could not remove {}: {error}", dir.display());
         }
     }
     Ok(())
@@ -259,7 +282,7 @@ pub fn tracks(node: &Path, work: &Path, path: &Path) -> io::Result<bool> {
     let seal = Seal::init(node, from.as_ref())?;
     if let Some(from) = from {
         let to = Dir::open(seal.dir(), ".git")?;
-        copy_file(&from, &to, "index")?;
+        copy_index(&from, &to, "index")?;
         copy_shared_indexes(&from, &to)?;
     }
     let work_abs = fs::canonicalize(work).unwrap_or_else(|_| work.to_path_buf());
@@ -344,14 +367,30 @@ fn copy_refs(from: &Dir, to: &Dir) -> io::Result<()> {
 
 fn copy_worktree_state(from: &Dir, to: &Dir) -> io::Result<()> {
     copy_file(from, to, "HEAD")?;
-    copy_file(from, to, "index")?;
+    copy_index(from, to, "index")?;
     copy_shared_indexes(from, to)
+}
+
+/// The copy keeps the time of the index file it was read from. Git reads a file again when its time is not before the
+/// index's, and may compare whole seconds only. In a copy with a new time, a change of equal size within the second in
+/// which git recorded the file is missed, and unsaved work counts as clean.
+fn copy_index(from: &Dir, to: &Dir, name: impl AsRef<OsStr>) -> io::Result<()> {
+    let name = name.as_ref();
+    let Some(index) = from.regular(name)? else {
+        return Ok(());
+    };
+    let modified = index.metadata()?.modified()?;
+    let bytes = whole(index, FILE_MAX)?;
+    to.put(name, FILE, |copy| {
+        copy.write_all(&bytes)?;
+        copy.set_modified(modified)
+    })
 }
 
 fn copy_shared_indexes(from: &Dir, to: &Dir) -> io::Result<()> {
     for name in from.names()? {
         if name.to_str().is_some_and(|n| n.starts_with("sharedindex.")) {
-            copy_file(from, to, &name)?;
+            copy_index(from, to, &name)?;
         }
     }
     Ok(())
@@ -414,7 +453,6 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::thread;
 
     use super::*;
     use crate::test_support::{TempDir, git, git_init, write};
@@ -482,6 +520,24 @@ mod tests {
     }
 
     #[test]
+    fn a_copied_index_keeps_its_time() {
+        let temp = TempDir::new("seal-index-time");
+        let work = temp.path().join("work");
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let names = ["index", "sharedindex.a"];
+        for name in names {
+            write(&work.join(".git").join(name), "entries");
+            File::options().write(true).open(work.join(".git").join(name)).unwrap().set_modified(then).unwrap();
+        }
+        let seal = Seal::create(temp.path()).unwrap();
+        seal.take(&checkout_git(&work).unwrap().unwrap()).unwrap();
+        for name in names {
+            let copied = fs::metadata(seal.git_dir().join(name)).unwrap().modified().unwrap();
+            assert_eq!(copied, then, "{name} has a new time");
+        }
+    }
+
+    #[test]
     fn a_seal_a_crash_left_goes_at_the_next_sweep_and_one_in_use_stays() {
         const CHILD: &str = "LINA_TEST_SEAL_CRASH";
         if let Some(node) = std::env::var_os(CHILD) {
@@ -507,6 +563,17 @@ mod tests {
     }
 
     #[test]
+    fn a_sweep_goes_on_past_what_it_cannot_remove() {
+        let temp = TempDir::new("seal-odd");
+        let seals = temp.path().join(SEALS);
+        for left in 0..20 { fs::create_dir_all(seals.join(left.to_string())).unwrap(); }
+        write(&seals.join("file"), "no seal");
+        sweep(temp.path()).unwrap();
+        let left: Vec<_> = fs::read_dir(&seals).unwrap().map(|seal| seal.unwrap().file_name()).collect();
+        assert_eq!(left, ["file"]);
+    }
+
+    #[test]
     fn a_checkout_copied_to_another_file_system_is_the_same() {
         let temp = TempDir::new("seal-copy");
         let seal = Seal::create(temp.path()).unwrap();
@@ -519,11 +586,27 @@ mod tests {
         git(seal.dir(), &["commit", "-qm", "one"]);
         let work = temp.path().join("task/work");
         write(&temp.path().join("task/work.partial/left"), "by an earlier copy");
+        let then = std::time::SystemTime::now() - Duration::from_secs(3600);
+        File::options().write(true).open(seal.git_dir().join("index")).unwrap().set_modified(then).unwrap();
         seal.copy_out(&work).unwrap();
+        let copied = fs::metadata(work.join(".git/index")).unwrap().modified().unwrap();
+        assert_eq!(copied, then, "the index has a new time");
         assert_eq!(git(&work, &["status", "--porcelain"]), "");
         assert_eq!(git(&work, &["rev-parse", "HEAD"]), git(seal.dir(), &["rev-parse", "HEAD"]));
         assert_eq!(fs::read_link(work.join("dangling")).unwrap(), Path::new("nowhere"));
         assert!(!temp.path().join("task/work.partial").exists());
+    }
+
+    #[test]
+    fn an_index_that_lands_in_the_checkout_keeps_its_time() {
+        let temp = TempDir::new("seal-land-time");
+        let (seal, work) = (Seal::create(temp.path()).unwrap(), temp.path().join("work"));
+        fs::create_dir_all(work.join(".git")).unwrap();
+        let then = std::time::SystemTime::now() - Duration::from_secs(3600);
+        write(&seal.git_dir().join("index"), "entries");
+        File::options().write(true).open(seal.git_dir().join("index")).unwrap().set_modified(then).unwrap();
+        seal.land_branch(&work).unwrap();
+        assert_eq!(fs::metadata(work.join(".git/index")).unwrap().modified().unwrap(), then, "the landed index has a new time");
     }
 
     fn sha_of(work: &Path) -> Option<String> {

@@ -28,6 +28,39 @@ fn unsealed() -> bool {
 }
 
 #[tokio::test]
+async fn a_check_looks_in_no_folder_a_linked_task_folder_leads_to() {
+    let temp = crate::test_support::TempDir::new("check-link");
+    let (task, other) = (temp.path().join("tasks/one"), temp.path().join("other"));
+    crate::test_support::write(&task.join("work/result"), "own");
+    crate::test_support::write(&other.join("work/result"), "other");
+    let read = || file(&task.join("work"), Path::new("result"));
+    let work = task.join("work");
+    let run = || {
+        check(
+            &work,
+            json!({"command": {"argv": ["grep", "-q", ".", "result"], "timeout_secs": 5}}),
+        )
+    };
+    assert_eq!(read(), Ok(Some(b"own".to_vec())));
+    if !unsealed() {
+        assert!(matches!(
+            run().await,
+            Reading::Command {
+                exit_code: Some(0),
+                ..
+            }
+        ));
+    }
+    fs::remove_dir_all(&task).unwrap();
+    std::os::unix::fs::symlink(&other, &task).unwrap();
+    assert!(
+        matches!(run().await, Reading::Unavailable { .. }),
+        "the check ran where the link leads"
+    );
+    assert!(read().is_err(), "the check read what the link leads to");
+}
+
+#[tokio::test]
 async fn command_runs_in_work_with_literal_arguments_and_a_clean_environment() {
     let work = TempDir::new("check-command");
     write(&work.path().join("input"), "$(echo expanded)\n");
@@ -416,7 +449,7 @@ async fn assert_listener_check(work: &Path, probe: &str, stdout: &str) {
     }
     if let Some(reason) = failure {
         let diagnostic = regex::Regex::new(
-            r"^sockets denied: (unshare|lo socket|lo SIOCGIFFLAGS|lo SIOCSIFFLAGS|uid_map|setgroups|gid_map|Landlock bind) failed \(errno [1-9][0-9]*\)$",
+            r"^sockets denied: (the node could not create the check's private user and network namespace: (unshare|lo socket|lo SIOCGIFFLAGS|lo SIOCSIFFLAGS|uid_map|setgroups|gid_map)|Landlock bind) failed \(errno [1-9][0-9]*\)$",
         )
         .unwrap();
         assert!(diagnostic.is_match(&reason), "{reason}");
@@ -592,14 +625,56 @@ async fn refused_unshare_denies_all_sockets_and_explains_the_verdict() {
     assert_eq!(
         evaluate(&condition, &Observation::Node(&submitted)),
         Outcome::Failed(
-            "the checked command exited with code 23. sockets denied: unshare failed (errno 1)"
+            "the checked command exited with code 23. sockets denied: the node could not create the check's private user and network namespace: unshare failed (errno 1)"
                 .into()
         )
     );
 }
 
+/// The start and probe reports are only true when they match what a check meets on the same machine.
+#[tokio::test]
 #[cfg(target_os = "linux")]
-fn refuse_unshare() {
+async fn the_node_reports_a_private_network_exactly_when_a_check_gets_one() {
+    let work = TempDir::new("check-network-ready");
+    let spec = json!({"command": {"argv": ["ls"], "timeout_secs": 5}});
+    let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
+    let (reading, failure) = observe(
+        work.path(),
+        &[],
+        &Runtimes::default(),
+        &condition,
+        &Target::Host,
+    )
+    .await;
+    let ready = network_ready().await;
+    match failure {
+        Some(reason) => assert!(ready.unwrap_err().starts_with(&reason)),
+        None if unsealed() => assert!(matches!(reading, Reading::Unavailable { .. })),
+        None => assert_eq!(ready, Ok(())),
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn the_path_is_blamed_only_for_the_step_apparmor_refuses() {
+    let advice = |step: &str, exe: &str| {
+        let reason = format!("{step} failed (errno 1)");
+        let full = with_advice(reason.clone(), Path::new(exe));
+        full.strip_prefix(&reason).unwrap().to_owned()
+    };
+    let elsewhere = advice("lo SIOCSIFFLAGS", "/home/a/lina-node");
+    assert!(elsewhere.contains("/home/a/lina-node"), "{elsewhere}");
+    assert!(elsewhere.contains("install-node.sh"), "{elsewhere}");
+    let replaced = advice("lo SIOCSIFFLAGS", "/usr/local/bin/lina-node (deleted)");
+    assert!(replaced.contains("restart"), "{replaced}");
+    assert!(!replaced.contains("install-node.sh"), "{replaced}");
+    // A container's policy refuses `unshare`, wherever the node runs from.
+    assert_eq!(advice("unshare", "/home/a/lina-node"), "");
+    assert_eq!(advice("lo SIOCSIFFLAGS", "/usr/local/bin/lina-node"), "");
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn refuse_unshare() {
     // Apply only to this test thread and its children, including on userns-capable CI.
     let filter = [
         libc::sock_filter {
@@ -690,7 +765,9 @@ with open('results', 'w') as out:
     println!("parent, peer, PID 0, VM read, VM write (return, errno): {results:?}");
     assert_eq!(
         failure.as_deref(),
-        Some("sockets denied: unshare failed (errno 1)")
+        Some(
+            "sockets denied: the node could not create the check's private user and network namespace: unshare failed (errno 1)"
+        )
     );
     assert_eq!(
         reading,

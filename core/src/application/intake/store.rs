@@ -770,6 +770,7 @@ fn choose_placement_sql() -> &'static str {
             "NULL::text",
             "'{}'::jsonb",
         );
+        let takes = crate::nodes::takes_new_work_sql("m.facts");
         format!(
             "SELECT m.node_id, m.name
              FROM public.nodes m
@@ -777,6 +778,7 @@ fn choose_placement_sql() -> &'static str {
                AND m.token_sha256 IS NOT NULL
                AND m.seen_at IS NOT NULL
                AND m.seen_at > now() - interval '5 minutes'
+               AND {takes}
                AND {fit}
                AND greatest(coalesce((m.facts->>'slots')::bigint, 1) - (
                    SELECT count(*) FROM goals.runs r

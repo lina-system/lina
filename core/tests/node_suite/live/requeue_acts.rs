@@ -227,10 +227,7 @@ async fn upload_file(
     name: &str,
     bytes: &[u8],
 ) -> StatusCode {
-    let digest: String = artifacts::sha256(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let digest = base16ct::lower::encode_string(&artifacts::sha256(bytes));
     node.client
         .put(format!("{}/runs/{}/artifacts/{name}", node.base, run.0))
         .bearer_auth(&node.token)

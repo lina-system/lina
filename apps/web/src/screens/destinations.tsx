@@ -1,16 +1,14 @@
 import { href } from "../router";
-import { FeedIcon, FolderIcon, HomeIcon, QuietIcon } from "../ui/icons";
+import { FeedIcon, FolderIcon, HomeIcon } from "../ui/icons";
 import { PersonMark, useApp } from "../ui/parts";
 import { W } from "../../../client/src/words";
-import { useDndStatus } from "./dnd";
 import { ProfileMenu } from "./profile-menu";
 import { ScenarioRow } from "./scenarios";
 import { Group, SettingRow } from "./settings-parts";
 
 function MeIcon() {
-  const { store } = useApp(), quiet = useDndStatus().value?.active;
+  const { store } = useApp();
   return <span class="tab-face"><PersonMark />
-    {quiet && <span class="person-quiet" aria-label={`${W.dnd} ${W.dndOn}`} data-testid="tab-quiet"><QuietIcon /></span>}
     {!!store.get("notices")?.unread && <span class="person-unread" aria-label={W.bell} data-testid="bell-dot" />}
   </span>;
 }

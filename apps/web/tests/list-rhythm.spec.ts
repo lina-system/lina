@@ -14,10 +14,10 @@ async function open(page: Page, route: string, width: number) {
 test("both Me cards use one uninterrupted row rhythm and inset the mode selector", async ({ page }) => {
   await open(page, "me", 390);
   const rows = await page.locator(".me-screen .group-card > *").evaluateAll(all => all.map(el => {
-    const rect = el.getBoundingClientRect();
-    return [rect.height, el.previousElementSibling ? rect.top - el.previousElementSibling.getBoundingClientRect().bottom : 0];
+    const rect = el.getBoundingClientRect(), named = el.matches("[data-testid]") ? el : el.querySelector("[data-testid]");
+    return [named?.getAttribute("data-testid"), rect.height, el.previousElementSibling ? rect.top - el.previousElementSibling.getBoundingClientRect().bottom : 0];
   }));
-  expect.soft(rows).toEqual(Array(6).fill([68, 0]));
+  expect.soft(rows).toEqual(["person", "theme-light", "me-settings", "nav-nodes", "nav-scenarios"].map(row => [row, 68, 0]));
   const insets = await page.locator(".profile-mode").evaluate(el => {
     const row = el.getBoundingClientRect(), tabs = el.querySelector(".underline-tabs")!.getBoundingClientRect();
     return [tabs.top - row.top, row.bottom - tabs.bottom];

@@ -101,7 +101,7 @@ impl Store {
         let root = root.canonicalize()?;
         if root.parent().is_none()
             || node.starts_with(&root)
-            || ["tasks", "files", "runs"]
+            || ["tasks", "files", "runs", seal::SEALS]
                 .iter()
                 .any(|dir| root.starts_with(node.join(dir)))
             || root
