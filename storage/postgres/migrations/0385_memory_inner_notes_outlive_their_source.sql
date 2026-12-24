@@ -8,7 +8,8 @@
 --         RENAME TO inner_deriver_withdraw_on_message_correction;
 --     DROP TRIGGER inner_notes_remove_quotes_on_message_forget ON talk.messages;
 --     DROP TRIGGER inner_notes_remove_quotes_on_message_delete ON talk.messages;
---     DROP FUNCTION talk.inner_notes_on_message_gone(), memory.remove_inner_note_quotes(text, text);
+--     DROP FUNCTION talk.inner_notes_on_message_gone(), memory.remove_inner_note_quotes(text, text, text),
+--         memory.inner_quote_keys(text, boolean);
 --     then run the statements of 0370 and 0376 that made the dropped objects, and put its check back in place of
 --     inner_notes_lifecycle once no kept note has an empty felt or plain_unsaid.
 
@@ -70,10 +71,38 @@ ALTER TABLE memory.inner_notes ADD CONSTRAINT inner_notes_lifecycle CHECK (
     )
 );
 
--- Looks at every note of the agent, not only one that rests on this message: a note may quote an earlier message of the
--- conversation. What a quote is, is decided in one place (0384).
-CREATE FUNCTION memory.remove_inner_note_quotes(p_agent_id text, p_source text) RETURNS void
+-- What two texts must have in common before one can quote the other by the rule of 0384: a number, two words with Korean,
+-- three words, or the last two words said. It may name more than that rule, never less, so world.bond_without_quotes, which
+-- reads the whole message each time, has to run only for the few texts that share a key with it.
+CREATE FUNCTION memory.inner_quote_keys(p_text text, p_said boolean) RETURNS text[]
+    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT array_agg(DISTINCT k.key)
+    FROM (
+        SELECT s.word, lead(s.word) OVER o AS next, lead(s.word, 2) OVER o AS third
+        FROM regexp_split_to_table(
+            regexp_replace(lower(normalize(p_text, NFKC)), '[].,!?;:''"()[{}<>*_`~…·–—“”‘’「」『』《》、。-]', ' ', 'g'),
+            '[[:space:]]+'
+        ) WITH ORDINALITY AS s (word, n)
+        WHERE s.word <> ''
+        WINDOW o AS (ORDER BY s.n)
+    ) AS w, LATERAL (VALUES
+        (CASE WHEN w.word ~ '[0-9]{3}' THEN w.word END),
+        (CASE WHEN NOT p_said OR w.third IS NULL OR w.word || w.next ~ '[가-힣]' THEN w.word || ' ' || w.next END),
+        (CASE WHEN w.next ~ '^[가-힣]{2}' THEN w.word || ' ' || left(w.next, 2) END),
+        (w.word || ' ' || w.next || ' ' || w.third)
+    ) AS k (key)
+    WHERE k.key IS NOT NULL;
+$$;
+REVOKE ALL ON FUNCTION memory.inner_quote_keys(text, boolean) FROM PUBLIC, lina_app;
+
+-- Looks at every note the agent has for the message's holder, not only one that rests on this message: a note may quote an
+-- earlier message of the conversation. Another holder's are about another person. What a quote is, is decided in one place (0384).
+CREATE FUNCTION memory.remove_inner_note_quotes(p_agent_id text, p_holder text, p_source text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_said constant jsonb := (
+        SELECT jsonb_object_agg(k.key, NULL) FROM unnest(memory.inner_quote_keys(p_source, true)) AS k (key)
+    );
 BEGIN
     -- The new revision makes an appraisal that has read the old words start again.
     UPDATE memory.inner_notes AS n
@@ -87,7 +116,8 @@ BEGIN
                coalesce(world.bond_without_quotes(o.plain_unsaid, p_source), '') AS plain_unsaid,
                coalesce(world.bond_without_quotes(o.held, p_source), '') AS held
         FROM memory.inner_notes AS o
-        WHERE o.agent_id = p_agent_id AND o.state <> 'withdrawn'
+        WHERE o.agent_id = p_agent_id AND o.holder = p_holder AND o.state <> 'withdrawn'
+          AND v_said ?| memory.inner_quote_keys(concat_ws(E'\n', o.felt, o.plain_unsaid, o.held), false)
     ) AS q
     WHERE n.note_id = q.note_id
       AND (n.felt, n.plain_unsaid, n.held) IS DISTINCT FROM (q.felt, q.plain_unsaid, q.held);
@@ -103,7 +133,8 @@ BEGIN
             WHERE l.line <> ''
         ) AS words
         FROM memory.reads AS r
-        WHERE r.agent_id = p_agent_id AND r.via = 'inner'
+        WHERE r.agent_id = p_agent_id AND r.holder = p_holder AND r.via = 'inner'
+          AND v_said ?| memory.inner_quote_keys(r.words, false)
     ), emptied AS (
         DELETE FROM memory.reads AS r USING kept AS k
         WHERE r.via = 'inner' AND r.turn_id = k.turn_id AND r.inner_id = k.inner_id AND k.words IS NULL
@@ -113,12 +144,12 @@ BEGIN
     FROM kept AS k
     WHERE r.via = 'inner' AND r.turn_id = k.turn_id AND r.inner_id = k.inner_id AND k.words <> k.before;
 END $$;
-REVOKE ALL ON FUNCTION memory.remove_inner_note_quotes(text, text) FROM PUBLIC, lina_app;
+REVOKE ALL ON FUNCTION memory.remove_inner_note_quotes(text, text, text) FROM PUBLIC, lina_app;
 
 CREATE FUNCTION talk.inner_notes_on_message_gone() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    PERFORM memory.remove_inner_note_quotes(OLD.agent_id, OLD.content);
+    PERFORM memory.remove_inner_note_quotes(OLD.agent_id, OLD.holder, OLD.content);
     RETURN NULL;
 END $$;
 REVOKE ALL ON FUNCTION talk.inner_notes_on_message_gone() FROM PUBLIC, lina_app;

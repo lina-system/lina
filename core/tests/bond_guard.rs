@@ -56,7 +56,13 @@ impl InnerStateReader for MockInner {
 struct MockJudgeState {
     replies: Arc<Mutex<Vec<(String, String)>>>,
     seen: Arc<Mutex<Vec<Value>>>,
+    /// The person has the message `quoted` forgotten while the judge reads the reply.
+    forgets: Option<Arc<Client>>,
 }
+
+/// The lock every forget takes first (`core/src/memory/forget.rs`).
+const FORGET_LOCK: &str = "hashtextextended('talk.forget_quoted_results', 0)";
+const FORGET_QUOTED: &str = "UPDATE talk.messages SET forgotten_at = now() WHERE uid = 'quoted'";
 
 async fn mock_chat(
     State(state): State<MockJudgeState>,
@@ -65,6 +71,9 @@ async fn mock_chat(
     let input_str = body["messages"][1]["content"].as_str().unwrap_or("{}");
     let parsed: Value = serde_json::from_str(input_str).unwrap_or(Value::Null);
     state.seen.lock().unwrap().push(parsed);
+    if let Some(own) = &state.forgets {
+        own.execute(FORGET_QUOTED, &[]).await.unwrap();
+    }
     let (answer, reason) = {
         let mut q = state.replies.lock().unwrap();
         if q.is_empty() {
@@ -104,6 +113,13 @@ async fn mock_chat(
 }
 
 async fn spawn_mock_judge(replies: Vec<(&str, &str)>) -> (Arc<Magpie>, Arc<Mutex<Vec<Value>>>) {
+    spawn_judge(replies, None).await
+}
+
+async fn spawn_judge(
+    replies: Vec<(&str, &str)>,
+    forgets: Option<Client>,
+) -> (Arc<Magpie>, Arc<Mutex<Vec<Value>>>) {
     let state = MockJudgeState {
         replies: Arc::new(Mutex::new(
             replies
@@ -112,6 +128,7 @@ async fn spawn_mock_judge(replies: Vec<(&str, &str)>) -> (Arc<Magpie>, Arc<Mutex
                 .collect(),
         )),
         seen: Arc::new(Mutex::new(Vec::new())),
+        forgets: forgets.map(Arc::new),
     };
     let seen = Arc::clone(&state.seen);
     let app = Router::new()
@@ -531,6 +548,105 @@ async fn an_inner_note_leaves_one_receipt_with_the_reply_it_shaped_and_none_othe
         let gone = world.snapshot(&alpha).await.unwrap();
         assert_eq!(gone.private_feeling.unwrap().inner_text, kept, "{name}");
         assert!(stored().await.is_empty(), "{name}");
+    }
+}
+
+/// A message forgotten after the request was written takes its words out of the receipt too, whether the forget has
+/// ended before the reply is stored or is still open then.
+#[tokio::test]
+async fn a_receipt_holds_no_words_of_a_message_forgotten_while_the_reply_was_checked() {
+    let at = ts("2026-12-21T00:00:00Z");
+    for (name, on_message, while_judged) in [
+        ("bond_guard_forgot_timer", false, true),
+        ("bond_guard_forgot_live_source", true, true),
+        ("bond_guard_forgot_still_open", false, false),
+    ] {
+        let db = support::database(name);
+        let own = owner(&db).await;
+        let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+        let (turn, _conv, turn_id) = seed_turn(&own).await;
+        turn_world_on(&own).await;
+        set_judge_model(&own).await;
+        let rows = own
+            .query(
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, role, speaker, grade, scope, content, content_sha256, ts)
+                 VALUES ('source', 'agent', $1, 's', 'user', 'owner', 'owner', 'agent', 'Not now.', 'x', now()),
+                     ('quoted', 'agent', $1, 's', 'user', 'owner', 'owner', 'agent', 'You ruined the whole plan.', 'y', now())
+                 RETURNING message_id, message_id::text || ':' || xmin::text",
+                &[&AGENT],
+            )
+            .await
+            .unwrap();
+        let source = if on_message {
+            InnerSource::Message {
+                message_id: rows[0].get(0),
+                revision: rows[0].get(1),
+            }
+        } else {
+            InnerSource::Timer("bg-night".to_owned())
+        };
+        let note = NewInnerNote {
+            person_id: "owner".to_owned(),
+            source,
+            felt: "stung again".to_owned(),
+            plain_unsaid: "I tried my best".to_owned(),
+            held: "you ruined the whole plan by accident".to_owned(),
+            written_at: Some(at),
+        };
+        store
+            .scoped(&AgentId::new(AGENT), async |tx| {
+                Ok(inner::record(tx, &note).await.unwrap())
+            })
+            .await
+            .unwrap();
+
+        let forgetter = owner(&db).await;
+        let engine = ScriptedEngine::new(name, &["Morning."]);
+        if while_judged {
+            let (gateway, _) = spawn_judge(vec![("ok", "scripted")], Some(forgetter)).await;
+            run_live(store, gateway, &engine, &turn, at).await;
+        } else {
+            forgetter
+                .batch_execute(&format!(
+                    "BEGIN; SELECT pg_advisory_xact_lock({FORGET_LOCK}); {FORGET_QUOTED};"
+                ))
+                .await
+                .unwrap();
+            let (gateway, _) = spawn_mock_judge(vec![("ok", "scripted")]).await;
+            // The forget ends once the reply waits for it, or once the turn is over because nothing waited.
+            let waits = format!(
+                "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+                     AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                     AND (classid::bigint << 32) | objid::bigint = {FORGET_LOCK})
+                 OR EXISTS (SELECT FROM talk.turns WHERE state NOT IN ('queued', 'running'))"
+            );
+            let commit = async {
+                while !own.query_one(&waits, &[]).await.unwrap().get::<_, bool>(0) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                forgetter.batch_execute("COMMIT").await.unwrap();
+            };
+            tokio::time::timeout(WAIT, async {
+                tokio::join!(run_live(store, gateway, &engine, &turn, at), commit)
+            })
+            .await
+            .unwrap();
+        }
+
+        let prompt = engine.open_prompt(0);
+        assert!(
+            prompt.contains("- you ruined the whole plan by accident"),
+            "{name}: {prompt}"
+        );
+        assert_eq!(stored_replies(&own, turn_id).await, ["Morning."], "{name}");
+        let receipts: Vec<String> = own
+            .query("SELECT words FROM memory.reads WHERE via = 'inner'", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        assert_eq!(receipts, ["stung again\nby accident"], "{name}");
     }
 }
 

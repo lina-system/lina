@@ -6,6 +6,7 @@
 //! in schema `memory` mutate rows. A note outlives its message: forgetting or deleting one takes only
 //! the words quoted from it out of the notes, in the same transaction, so a stored note never needs its source checked again.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::SystemTime;
 
@@ -82,8 +83,8 @@ pub enum InnerSource {
 
 /// Lifecycle state of a stored note row.
 ///
-/// The fifth lifecycle outcome (`forgotten`) is enacted by deleting rows resting on a forgotten or
-/// deleted `talk.messages` record so no content or metadata remains.
+/// Forgetting or deleting a message is no state of its own: the note stays and loses only the words quoted from that
+/// message (`0385`), so any of its texts can become empty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InnerState {
     Held,
@@ -229,8 +230,8 @@ pub async fn list_for_person(
     Ok(rows.iter().map(note_of).collect())
 }
 
-/// The notes one request needs, newest first: the latest one, the latest still-held lines and the
-/// latest admitted lines.
+/// The notes one request needs, newest first: the latest one that still has a feeling, the latest still-held lines and
+/// the latest admitted lines.
 pub async fn list_current(
     tx: &Transaction<'_>,
     person_id: &str,
@@ -244,7 +245,7 @@ pub async fn list_current(
              FROM memory.inner_notes
              WHERE note_id IN (
                  (SELECT note_id FROM memory.inner_notes
-                  WHERE person_id = $1 AND state <> 'withdrawn'
+                  WHERE person_id = $1 AND state <> 'withdrawn' AND felt <> ''
                   ORDER BY written_at DESC, note_id DESC LIMIT 1)
                  UNION ALL
                  (SELECT note_id FROM memory.inner_notes
@@ -259,6 +260,28 @@ pub async fn list_current(
         )
         .await?;
     Ok(rows.iter().map(note_of).collect())
+}
+
+/// The lines [`render_block`] can take from each of `note_ids` as the notes are now, by note.
+pub async fn current_lines(
+    tx: &Transaction<'_>,
+    note_ids: &[&str],
+) -> Result<HashMap<String, Vec<String>>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT note_id::text, felt, held FROM memory.inner_notes
+             WHERE note_id = ANY($1::text[]::uuid[])",
+            &[&note_ids],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let texts: [&str; 2] = [row.get(1), row.get(2)];
+            let lines = texts.into_iter().filter_map(clean_clause);
+            (row.get(0), lines.map(str::to_owned).collect())
+        })
+        .collect())
 }
 
 fn note_of(row: &Row) -> InnerNoteRecord {

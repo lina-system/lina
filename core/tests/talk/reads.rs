@@ -18,7 +18,7 @@ use crate::awaiting::{FEELING_LIVE, judged};
 mod desk;
 
 /// One word of each private thing [`feel`] stores: what the mood is about, and the note's three texts.
-const PRIVATE: [&str; 4] = [
+pub(crate) const PRIVATE: [&str; 4] = [
     "sentinelmood",
     "sentinelfelt",
     "sentinelunsaid",
@@ -44,7 +44,7 @@ async fn note(db: &Database, key: &str, felt: &str, held: &str) -> Uuid {
 }
 
 /// World on with a judge set, and alpha holding a mood and the inner note this returns.
-async fn feel(db: &Database) -> Uuid {
+pub(crate) async fn feel(db: &Database) -> Uuid {
     db_batch(db, FEELING_LIVE).await;
     let now = system_clock()();
     let mut event =

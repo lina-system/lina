@@ -1782,8 +1782,19 @@ async fn the_kept_notes_migration_keeps_every_row_and_lets_an_old_note_outlive_i
         FROM talk.messages AS m, (VALUES
             ('', '', '', 'withdrawn', now()),
             ('ruined the whole plan', 'I tried my best', 'you ruined the whole plan by accident', 'held', NULL)
-        ) AS k (felt, unsaid, held, state, at);" };
-    let notes = "SELECT jsonb_agg(to_jsonb(n) ORDER BY state) FROM memory.inner_notes AS n";
+        ) AS k (felt, unsaid, held, state, at);
+    INSERT INTO memory.inner_notes (agent_id, person_id, holder, source_kind, source_timer_key, felt, plain_unsaid, held, state, let_go,
+        released_at, admitted_at, admitted_turn_id, admission_claim_token, admission_claim_turn_id, admission_claimed_at)
+        SELECT 'alpha', 'owner', 'owner', 'timer', k.key, 'ruined the whole plan', 'I tried my best', 'you ruined the whole plan by accident',
+            k.state, k.state = 'released', k.released, k.admitted, k.reply, k.claim, k.claim, k.claimed
+        FROM (VALUES
+            ('let-go', 'released', now(), NULL::timestamptz, NULL::uuid, NULL::uuid, NULL::timestamptz),
+            ('said', 'admitted', NULL, now(), gen_random_uuid(), NULL, NULL),
+            ('claimed', 'held', NULL, NULL, NULL, gen_random_uuid(), now())
+        ) AS k (key, state, released, admitted, reply, claim, claimed);" };
+    // Admitted, held, held and claimed, released, withdrawn.
+    let notes =
+        "SELECT jsonb_agg(to_jsonb(n) ORDER BY state, source_kind) FROM memory.inner_notes AS n";
     let before: Value = q1! { c, notes };
 
     store.migrate("lina");
@@ -1792,9 +1803,11 @@ async fn the_kept_notes_migration_keeps_every_row_and_lets_an_old_note_outlive_i
     eq! { after, before };
     batch! { c, "DELETE FROM talk.messages WHERE uid = 'm85'" };
     let mut expected = before;
-    expected[0]["felt"] = "".into();
-    expected[0]["held"] = "by accident".into();
-    expected[0]["revision"] = 2.into();
+    for note in &mut expected.as_array_mut().unwrap()[..4] {
+        note["felt"] = "".into();
+        note["held"] = "by accident".into();
+        note["revision"] = 2.into();
+    }
     let gone: Value = q1! { c, notes };
     eq! { gone, expected };
 }

@@ -6,8 +6,9 @@
 //!   (`WorldStep::InnerJudgment`), strict `deny_unknown_fields` answer validation against the
 //!   single `world::bonds::KINDS` table, code-only record-fact updates, no-model fallback,
 //!   active-hours `no_answer` scheduling, and atomic commit/correction/forget/delete safety.
-//! - Deferred to Moirai research & `#1954`: prompt and intensity tuning, experience-dependent
-//!   reading (`#2166`), and live conversation wiring (`serve.rs` stays `Disabled`).
+//! - Deferred to Moirai research: prompt and intensity tuning, and experience-dependent reading
+//!   (`#2166`). Live conversation reads the notes through `application::inner_layer`; no server
+//!   path runs this job yet.
 
 use std::collections::{BTreeMap, BTreeSet};
 
