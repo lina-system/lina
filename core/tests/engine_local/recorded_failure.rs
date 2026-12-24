@@ -885,6 +885,55 @@ async fn a_run_that_could_not_start_is_a_recorded_failure() {
     assert_eq!((json!(refs), read), (json!(expected), failed));
 }
 
+/// The cause of a failed run can hold the worker's own words, such as the last line of its log or what it says it needs.
+/// Whatever they say, the run failed.
+#[tokio::test]
+async fn the_words_of_a_worker_do_not_hide_that_its_run_failed() {
+    let s = Setup::new("recorded_failure_words").await;
+    let core = s.start();
+    let node = s.node().await;
+    let mut expected = Vec::new();
+    for (code, cause) in [
+        (
+            1,
+            "exit 1: error: the pull request needs review: RESULT.md is missing or does not parse",
+        ),
+        (
+            0,
+            "exit: the run says it is blocked, needs review of the contract by the person",
+        ),
+    ] {
+        let run = s.run(node, s.task("alpha", "The contract").await).await;
+        let end = goals::End {
+            cause: "exit",
+            exit_code: Some(code),
+            result: None,
+            head: None,
+        };
+        s.store
+            .shared(async |tx| {
+                assert!(goals::run_end(tx, run.run, run.claim, end).await?);
+                goals::run_check(tx, run.run, Check::Unverified(cause)).await
+            })
+            .await
+            .unwrap();
+        expected.push(format!("run:{}", run.run.0));
+    }
+    expected.sort_unstable();
+
+    let listed = s.look(&core, json!({})).await;
+    let mut refs = listed_refs(&listed);
+    refs.sort_unstable();
+    let mut starts = Vec::new();
+    for reference in &expected {
+        starts.push(s.look_up(&core, reference).await["start"].clone());
+    }
+    assert_eq!(
+        (json!(refs), json!(starts)),
+        (json!(expected), json!(expected))
+    );
+}
+
 /// The rows hold words in many places. The tool returns none of them, and no row of another agent or of a conversation
 /// with another person, by reference or in the list. Looking changes nothing it reads.
 #[tokio::test]

@@ -10,14 +10,14 @@ use uuid::Uuid;
 use super::{query_map, run};
 use crate::store::{AgentId, StoreError, Transaction};
 
-/// Whether run `r` failed or was stopped. One that waits for its review is unverified too, and has not failed: its program
-/// ended, so it has an exit code. A run the core could not start has none. `$3` is [`run::EXECUTION_FAILURES`] and `$4` is
-/// [`run::AWAITS_REVIEW`].
+/// Whether run `r` failed or was stopped. One that waits for its review is unverified too, and has not failed: it has an
+/// exit code and its cause none of [`run::EXECUTION_FAILURES`], which is `$3`. A run the core could not start, or whose end
+/// it could not take, has no exit code. The cause can also hold the worker's own words, so nothing in it rules a failure out.
 macro_rules! failed {
     () => {
         "(r.state IN ('rejected', 'cancelled') OR r.state = 'unverified' AND (r.failure_kind IS NOT NULL
             OR r.exit_code IS NULL OR EXISTS (SELECT FROM unnest($3::text[]) AS w
-                WHERE strpos(r.unverified_cause, w) > 0 AND strpos(r.unverified_cause, $4) = 0)))"
+                WHERE strpos(r.unverified_cause, w) > 0)))"
     };
 }
 /// Stopping a goal and dropping a task cancel the live run in the same transaction and keep the reason on their own row,
@@ -56,7 +56,7 @@ const RECENT_RUNS: &str = concat!(
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
     WHERE g.agent = $1 AND r.state_at > now() - make_interval(days => $2) AND ",
     failed!(),
-    " ORDER BY r.state_at DESC LIMIT $5"
+    " ORDER BY r.state_at DESC LIMIT $4"
 );
 const RECENT_ACTS: &str = "SELECT a.act_id, a.state_at
     FROM goals.acts a JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
@@ -111,12 +111,7 @@ pub(crate) async fn run(
     agent: &AgentId,
     id: Uuid,
 ) -> Result<Option<RecordedRun>, StoreError> {
-    let params: super::Params<'_> = &[
-        &id,
-        &agent.as_str(),
-        &run::EXECUTION_FAILURES.as_slice(),
-        &run::AWAITS_REVIEW,
-    ];
+    let params: super::Params<'_> = &[&id, &agent.as_str(), &run::EXECUTION_FAILURES.as_slice()];
     let Some(row) = tx.query_opt(RUN, params).await? else {
         return Ok(None);
     };
@@ -182,7 +177,6 @@ pub(crate) async fn recent_runs(
         &agent.as_str(),
         &days,
         &run::EXECUTION_FAILURES.as_slice(),
-        &run::AWAITS_REVIEW,
         &limit,
     ];
     query_map(tx, RECENT_RUNS, params, |r| (r.get(0), r.get(1))).await

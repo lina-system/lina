@@ -659,8 +659,7 @@ pub(super) fn by_person(cause: &str) -> bool {
     matches!(cause, STOPPED_BY_PERSON | BRANCH_TAKEN | outward::REFUSED)
 }
 
-/// What the cause of an unverified run holds when its execution failed, and what it holds when the run only waits for the
-/// session's review.
+/// What the cause of an unverified run holds when its execution failed.
 pub(super) const EXECUTION_FAILURES: [&str; 6] = [
     "the run exited with code ",
     "the run did not exit cleanly",
@@ -669,11 +668,11 @@ pub(super) const EXECUTION_FAILURES: [&str; 6] = [
     "RESULT.md is missing or does not parse",
     "RESULT.md names no files",
 ];
-pub(super) const AWAITS_REVIEW: &str = "needs review";
 
 fn is_unverified_execution_failure(cause: Option<&str>) -> bool {
     let Some(c) = cause else { return false };
-    !c.contains(AWAITS_REVIEW) && EXECUTION_FAILURES.iter().any(|needle| c.contains(needle))
+    // Never count normal session-review waits ("... needs review ...") as execution failures.
+    !c.contains("needs review") && EXECUTION_FAILURES.iter().any(|needle| c.contains(needle))
 }
 
 /// Every move of a run goes through here. A run that ends with an answer of the person it has not read is not
