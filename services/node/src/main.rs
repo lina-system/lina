@@ -577,13 +577,13 @@ impl Runner {
     async fn fits(&mut self) -> bool {
         let (folder, gib) = (self.folder.clone(), self.limits.disk);
         let swept = tokio::task::spawn_blocking(move || {
-            let gate = disk::gate(&folder)?;
-            if !try_lock(&gate)? {
+            const BY: &str = "disk sweep";
+            let Ok(_gate) = disk::Lock::Gate.try_hold(&folder, BY)? else {
                 return Ok(None);
-            }
+            };
             // Take after `gate` to avoid deadlocking with fetch (`downloads` then `gate`).
-            let downloads = disk::downloads(&folder)?;
-            disk::sweep(&folder, disk::bytes(gib), 0, try_lock(&downloads)?).map(Some)
+            let downloads = disk::Lock::Downloads.try_hold(&folder, BY)?;
+            disk::sweep(&folder, disk::bytes(gib), 0, downloads.is_ok()).map(Some)
         })
         .await;
         let fits = match swept.map_err(io::Error::other).and_then(|r| r) {

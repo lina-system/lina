@@ -9,9 +9,12 @@ impl Host for Reading {
     fn available(&self) -> Option<u64> {
         self.0
     }
-    fn disk(&self, _: &[Charge]) -> io::Result<(disk::UnlockOnDrop, u64)> {
+    fn disk(&self, _: &[Charge]) -> io::Result<(disk::Held, u64)> {
         Ok((
-            disk::UnlockOnDrop(File::open("/dev/null")?),
+            disk::Held {
+                _record: None,
+                _lock: disk::UnlockOnDrop(File::open("/dev/null")?),
+            },
             self.1.ok_or(io::ErrorKind::NotFound)?,
         ))
     }
@@ -243,10 +246,9 @@ fn competing_extractions_cannot_spend_the_same_disk_and_growth_is_charged_once()
     assert_eq!(space, 6);
     std::thread::scope(|s| {
         let contender = s.spawn(|| volume.disk(&[]));
-        assert_eq!(
-            contender.join().unwrap().unwrap_err().kind(),
-            io::ErrorKind::WouldBlock
-        );
+        let busy = contender.join().unwrap().unwrap_err();
+        assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+        assert!(busy.to_string().contains("by disk capacity check (pid"));
     });
     let held = [first];
     drop(gate);

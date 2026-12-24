@@ -1,7 +1,11 @@
 use super::*;
 use crate::owner::{Ledger, ObjectKind, Owner, Runtime};
+use disk::{Busy, Held, Lock};
 use lina_core::goals::contract::repository;
-use std::collections::HashSet;
+use std::{collections::HashSet, thread, time::Instant};
+
+// Each retry can take the gate for a moment, so keep them rare enough for the capacity check.
+const RETRY: Duration = Duration::from_millis(50);
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Ready {
@@ -34,6 +38,7 @@ pub(crate) fn reclaim_volume(node: &Path, target: &Path, required: u64) -> io::R
             cap: u64::MAX,
             floor: 0,
             available: disk::free,
+            wait: Duration::ZERO,
         }
         .reclaim(0, None, required)?;
     }
@@ -53,11 +58,7 @@ impl Store {
     }
 
     pub(super) fn scan(&self, image: &str, idle: bool) -> io::Result<(Vec<Warm>, Option<Job>)> {
-        let gate = disk::gate(&self.node)?;
-        if !crate::try_lock(&gate)? {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        let _gate = disk::UnlockOnDrop(gate);
+        let _gate = Lock::Gate.try_hold(&self.node, "warm catalog scan")??;
         self.reclaim(0, None, disk::bytes(20))?;
         let mut ready = Vec::new();
         for file in entries(&self.root.join("current"))? {
@@ -171,6 +172,33 @@ impl Store {
         Ok(total <= self.cap)
     }
 
+    fn matching(&self, image: &str, (repo, branch): (&str, &str)) -> io::Result<String> {
+        if let Some(key) = self.current(&identity(repo, branch))?
+            && let Some(ready) = disk::present(self.ready(&key))?
+            && ready.image == image
+            && ready.base.repo == repo
+            && ready.base.base == branch
+        {
+            return Ok(key);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no warm generation matches {repo} {branch} and the slot image"),
+        ))
+    }
+
+    // Fetch takes the gate while it holds downloads, so never wait for one while holding the other.
+    fn try_locks(&self) -> io::Result<Result<(Held, Held), Busy>> {
+        const BY: &str = "warm layer reservation";
+        let gate = match Lock::Gate.try_hold(&self.node, BY)? {
+            Ok(gate) => gate,
+            Err(busy) => return Ok(Err(busy)),
+        };
+        Ok(Lock::Downloads
+            .try_hold(&self.node, BY)?
+            .map(|downloads| (downloads, gate)))
+    }
+
     pub(super) fn reserve(
         &self,
         owner: &Owner,
@@ -178,28 +206,39 @@ impl Store {
         image: &str,
         base: Option<(&str, &str)>,
     ) -> io::Result<PathBuf> {
-        let gate = disk::gate(&self.node)?;
-        let downloads = disk::downloads(&self.node)?;
-        if !crate::try_lock(&gate)? {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        let _gate = disk::UnlockOnDrop(gate);
-        if !crate::try_lock(&downloads)? {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        let _downloads = disk::UnlockOnDrop(downloads);
-        let pin = if let Some((repo, branch)) = base {
-            let key = self
-                .current(&identity(repo, branch))?
-                .ok_or(io::ErrorKind::NotFound)?;
-            let ready = self.ready(&key)?;
-            if ready.image != image || ready.base.repo != repo || ready.base.base != branch {
-                return Err(io::ErrorKind::NotFound.into());
+        self.reserve_noting(owner, rt, image, base, |busy| {
+            eprintln!("lina-node: waiting for a warm layer: {busy}");
+        })
+    }
+
+    /// Calls `waiting` once if a matching generation is worth waiting for.
+    pub(super) fn reserve_noting(
+        &self,
+        owner: &Owner,
+        rt: &Runtime,
+        image: &str,
+        base: Option<(&str, &str)>,
+        waiting: impl FnOnce(&Busy),
+    ) -> io::Result<PathBuf> {
+        let _locks = match (self.try_locks()?, base) {
+            (Ok(locks), _) => locks,
+            (Err(busy), None) => return Err(busy.into()),
+            (Err(busy), Some(base)) => {
+                // Publication is atomic, so this read needs no lock. The pin below checks again.
+                self.matching(image, base)?;
+                waiting(&busy);
+                let deadline = Instant::now() + self.wait;
+                loop {
+                    thread::sleep(RETRY);
+                    match self.try_locks()? {
+                        Ok(locks) => break locks,
+                        Err(busy) if Instant::now() >= deadline => return Err(busy.into()),
+                        Err(_) => {}
+                    }
+                }
             }
-            Some(key)
-        } else {
-            None
         };
+        let pin = base.map(|base| self.matching(image, base)).transpose()?;
         let need = disk::bytes(16);
         if !self.reclaim(need, pin.as_deref(), 0)?
             || !disk::Budget::load(&self.node, u64::MAX, self.floor)?.warm(
@@ -237,9 +276,7 @@ impl Store {
         image: &str,
         key: &str,
     ) -> io::Result<()> {
-        let gate = disk::gate(&self.node)?;
-        gate.lock()?;
-        let _gate = disk::UnlockOnDrop(gate);
+        let _gate = Lock::Gate.hold(&self.node, "warm generation publish")?;
         let id = identity(&job.base.repo, &job.base.base);
         let dir = self.root.join("gen").join(key);
         if disk::present(self.ready(key))?.is_none() {
