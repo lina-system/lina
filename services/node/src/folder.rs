@@ -1800,6 +1800,43 @@ exec "$REAL_GIT" "$@"
     }
 
     #[tokio::test]
+    async fn a_warning_about_attribute_or_ignore_files_leaves_a_checkout_clean() {
+        let temp = TempDir::new("look-warnings");
+        let mut refused = Vec::new();
+        for (case, file, text) in [
+            ("linked-ignore", ".gitignore", None),
+            ("linked-attributes", ".gitattributes", None),
+            ("negative", ".gitattributes", Some("!a text\n")),
+            ("name", ".gitattributes", Some("a -b@d\n")),
+            ("macro", "d/.gitattributes", Some("[attr]foo text\n")),
+        ] {
+            let origin = temp.path().join(case).join("origin");
+            write(&origin.join("d/a.md"), "one\n");
+            match text {
+                Some(text) => write(&origin.join(file), text),
+                None => std::os::unix::fs::symlink("d/a.md", origin.join(file)).unwrap(),
+            }
+            git_at(&origin, &["init", "-q", "-b", "main"]);
+            git_at(&origin, &["add", "."]);
+            git_at(&origin, &["commit", "-qm", "one"]);
+            let given: Given = serde_json::from_value(serde_json::json!({
+                "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "repo": origin, "base": "main",
+            }))
+            .unwrap();
+            let folder = Folder::open(&temp.path().join(case).join("node"), given.task).unwrap();
+            let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+            if !checkout.clean_at_push(&folder.log).await.unwrap() { refused.push(case); }
+            let closed = folder.work.join("d");
+            write(&closed.join("a.md"), "one, and more\n");
+            fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+            let clean = checkout.clean_at_push(&folder.log).await;
+            fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(!matches!(clean, Ok(true)), "{case}: a closed folder is still refused beside the warning");
+        }
+        assert!(refused.is_empty(), "a clean checkout is refused for a warning: {refused:?}");
+    }
+
+    #[tokio::test]
     async fn a_checkout_whose_index_cannot_be_read_is_not_clean() {
         let temp = TempDir::new("index-unreadable");
         let origin = temp.path().join("origin");
