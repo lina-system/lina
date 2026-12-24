@@ -448,6 +448,11 @@ async fn an_approval_removed_before_its_registration_is_not_saved_by_a_later_sta
 }
 
 #[tokio::test]
+async fn an_unsaved_approval_removed_through_the_api_is_not_saved_by_a_later_start() {
+    registration_chat("mcp_unsaved_api", RegistrationCase::RemovedUnsavedByApi).await;
+}
+
+#[tokio::test]
 async fn ending_an_unsaved_approval_does_not_claim_to_remove_another_connection_of_that_name() {
     registration_chat("mcp_unsaved_shared", RegistrationCase::RemovedUnsavedNameInUse).await;
 }
@@ -523,6 +528,7 @@ enum RegistrationCase {
     StoppedThenTaken,
     StoppedThenRemoved,
     RemovedUnsaved,
+    RemovedUnsavedByApi,
     RemovedUnsavedNameInUse,
     Disconnected,
     SecondDevice,
@@ -1265,6 +1271,7 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                     | RegistrationCase::StoppedThenTaken
                     | RegistrationCase::StoppedThenRemoved
                     | RegistrationCase::RemovedUnsaved
+                    | RegistrationCase::RemovedUnsavedByApi
                     | RegistrationCase::RemovedUnsavedNameInUse
                     | RegistrationCase::Disconnected
             )
@@ -1314,6 +1321,7 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 reply,
                 RegistrationCase::StoppedThenRemoved
                     | RegistrationCase::RemovedUnsaved
+                    | RegistrationCase::RemovedUnsavedByApi
                     | RegistrationCase::RemovedUnsavedNameInUse
             ) {
                 // The next start can neither save nor report the approval.
@@ -1356,8 +1364,15 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                     ended_turns(&db, turns + 1).await;
                     assert_eq!(db_cnt(&db, active).await, 1);
                 }
-                talk(&typed("Remove fixture")).await;
-                let answer = parsed(&m, "remove17");
+                let answer = if matches!(reply, RegistrationCase::RemovedUnsavedByApi) {
+                    let sent = auth(&restored, "/mcp/connections/remove")
+                        .json(&json!({"agent":"alpha","route":"fixture"}))
+                        .send();
+                    sent.await.unwrap().json::<Value>().await.unwrap()
+                } else {
+                    talk(&typed("Remove fixture")).await;
+                    parsed(&m, "remove17")
+                };
                 if in_use {
                     let said = answer["error"].as_str().unwrap_or_default();
                     assert!(said.contains("that entry was not removed"), "{answer}");
@@ -1365,8 +1380,6 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                     assert_eq!(db_cnt(&db, open).await, 0, "the approval is still open");
                     let listed = "world.agents WHERE 'fixture'=ANY(mcp_servers)";
                     assert_eq!(db_cnt(&db, listed).await, 1);
-                } else {
-                    assert_eq!(answer, json!({"removed": true}));
                 }
                 drop(restored);
                 let restarted = launch();
@@ -1376,6 +1389,9 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                     0,
                     "a removed connection came back"
                 );
+                if !in_use {
+                    assert_eq!(answer["removed"], true, "{answer}");
+                }
                 server.abort();
                 return;
             }

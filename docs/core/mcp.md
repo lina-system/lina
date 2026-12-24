@@ -110,7 +110,7 @@ There are separate acts, so that ending one thing never hides that another is st
 
 | Act | It ends | It leaves |
 |---|---|---|
-| Remove one agent: `POST /mcp/connections/remove` | this agent's sign-ins to the server and its place on the agent's list; for a connection made in chat also its registration | other agents, `mcp.json` |
+| Remove one agent: `POST /mcp/connections/remove` | this agent's sign-ins to the server and its place on the agent's list; for a connection made in chat also its registration, or its approval if it was not saved yet | other agents, `mcp.json` |
 | Disconnect an account: `POST /mcp/connections/disconnect` | the sign-in of every agent to one account of the server, also one that has not finished | the agents' lists, the other accounts, `mcp.json`; a new sign-in connects again |
 | Revoke at the provider: `POST /mcp/ended/{id}/revoke`, after one of the first two | the old access at the provider, if it offers a revocation | the consent, if the provider keeps it apart; everything the first two acts leave |
 | End the consent on the provider's own page | what the provider still allows | what LINA stores |

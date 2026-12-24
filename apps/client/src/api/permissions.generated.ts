@@ -197,7 +197,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Takes a server from one agent, from an owner device: its sign-ins and its place on the agent's list, and the registration of a connection made in chat (lina#856). Other agents, `mcp.json`, the consent at the provider and everything the agent already received stay. The next request through the connection is refused. One that was already sent can still take effect at the server, and only its answer is dropped. A repeat changes nothing. Codes: unknown_connection (404); grant_not_cleared (500), when the access is closed but old tokens may still be on disk and could work after a restart: try again. */
+        /** @description Takes a server from one agent, from an owner device: its sign-ins and its place on the agent's list, and the registration of a connection made in chat, or its approval if it was not saved yet (lina#856). Other agents, `mcp.json`, the consent at the provider and everything the agent already received stay. The next request through the connection is refused. One that was already sent can still take effect at the server, and only its answer is dropped. A repeat changes nothing. Codes: unknown_connection (404); grant_not_cleared (500), when the access is closed but old tokens may still be on disk and could work after a restart: try again. */
         post: operations["removeMcpConnection"];
         delete?: never;
         options?: never;
