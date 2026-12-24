@@ -22,8 +22,8 @@ use crate::channels::intake::{self, Room};
 use crate::memory::forget::ForgetError;
 pub use crate::memory::forget::withdrawn::Brain;
 use crate::memory::forget::withdrawn::{self, Forgotten};
-use crate::permissions::PairingId;
 use crate::permissions::withdrawn::{self as access, Revoked, SignedOut, revoke_again, revoked};
+use crate::permissions::{PairingId, passkey};
 use crate::platform::nodes::withdrawn::{self as nodes, Nodes};
 use crate::store::{StoreError, Transaction};
 
@@ -110,12 +110,17 @@ mod rfc3339 {
     }
 }
 
+/// What to do about [`Applied::no_passkey_left`].
+pub const NO_PASSKEY_LEFT: &str = "approvals need a passkey and this store has none, so none can be given: run `lina-core passkey off`, then add a passkey and turn the check on again";
+
 /// How many withdrawals a restored store lacked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Applied {
     pub forgotten: usize,
     pub left_out: usize,
     pub revoked: u64,
+    /// Approvals need a passkey and the store has none.
+    pub no_passkey_left: bool,
 }
 
 pub fn read(folder: &Path) -> Result<Option<Withdrawals>, Error> {
@@ -330,11 +335,13 @@ impl Withdrawals {
         for pairing in &self.revoked.pairings {
             crate::push::push_remove_pairing(&tx, PairingId(*pairing)).await?;
         }
+        let no_passkey_left = passkey::none_left(&tx).await?;
         tx.commit().await?;
         Ok(Applied {
             forgotten,
             left_out,
             revoked,
+            no_passkey_left,
         })
     }
 }

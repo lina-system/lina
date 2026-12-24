@@ -2212,6 +2212,9 @@ async fn storage_reapply(folder: &Path) -> Result<(), Error> {
         applied.revoked,
         kept.through.format("%F %H:%M:%S UTC")
     );
+    if applied.no_passkey_left {
+        println!("{}", withdrawals::NO_PASSKEY_LEFT);
+    }
     Ok(())
 }
 
