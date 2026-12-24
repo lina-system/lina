@@ -8,6 +8,13 @@ header, the routes and API fields, the settings key, the module paths, engines o
 engine program's names before lina-agent-runtime. The engine's stored tool name stays lina-engine and is no old name.
 Migrations that already ran, the changelog, release notes, the frozen ARCHITECTURE and MANIFESTO and the map itself
 keep the old names. A file that must name one (the one-time moves and their tests) is listed in ALLOWED with why.
+
+The word "channel" is held the same way: in docs, API descriptions and comments it names only an outside messenger of
+the `channels` domain. The check reads words, not meaning. A known misuse (CHANNEL_MISUSE) fails everywhere it reads;
+any other use must match a form of CHANNEL_FORMS, or be in a file of the domain itself (CHANNEL_HOMES) or a listed
+exception (CHANNEL_EXCEPTIONS). So it cannot see a misuse in a listed form ("a channel message" about a queue), a bare
+"channel" about something else in one of the domain's files, a name in code, a code span or a code fence, or text in
+a string literal. Comments are found with one regular expression per language, not a parser.
 """
 
 from __future__ import annotations
@@ -81,6 +88,72 @@ RULES = [
          "say proxy judgment for tier 2 and the approval floor for tier 3",
          ("agent-runtime/",)),
 ]
+CHANNEL_USE = ("\"channel\" names only an outside messenger of the channels domain (docs/core/channels.md); name the thing "
+               "itself, or say which messenger or \"outside channel\"")
+# What the channels domain holds of a channel: "channel messages", "channel readers".
+_HELD = (r"(?:accounts?|domain|exclusions?|exports?|extract\w*|handling|imports?|intake|items?|lines?|messages?|notices?"
+         r"|pass(?:es)?|readers?|rooms?|rows?|search|sources?|stores?|tables?|text)\b")
+# Other things the word gets used for. These fail in the domain's own files too. A word that is also a verb counts only
+# before the singular: "update channels" may be an instruction.
+CHANNEL_MISUSE = re.compile(
+    r"(?i)\b(?:(?:notification|delivery|steering|side|event|control|data|ipc|frame|mpsc|oneshot|colou?r|alpha|rgb|audio)"
+    r"[\s-]+channels?|(?:notice|push|release|update|note|steer|broadcast|watch)[\s-]+channel)\b(?![\s-]+" + _HELD + ")"
+    r"|\bchannel[\s-]+(?:bridges?|release|presentation)\b"
+)
+# What the word may stand in outside the domain's files: what the domain holds, or which messenger is meant.
+CHANNEL_FORMS = re.compile(
+    r"(?i)\bchannels?[\s-]+" + _HELD +
+    r"|\b(?:outside|external|public|connected|messenger|chat|discord|slack|telegram|kakaotalk|mail)[\s-]+channels?\b"
+    r"|\bconversations?\s+or\s+(?:an?\s+)?channels?\b|\bhold\s+on\s+(?:its|the|a|that)\s+channel\b"
+    r"|\bchannels?\s+(?:is|are|was|were)\s+held\b"
+)
+CHANNEL_WORD = re.compile(r"(?i)[\w./:<>{}$-]*channel[\w./:<>{}-]*")
+# A name in code: a path, a file, a flag, a field, a type.
+CHANNEL_NAME = re.compile(r"[_<{$]|::|^-|^/|\w\.\w|/.*/|[a-z]Channel|Channels?[A-Z]")
+# The domain's own files, where the bare word is the messenger: a path that names it, and the readers of each messenger.
+CHANNEL_HOMES = re.compile(r"(?i)channel|^core/src/memory/readers\b")
+# Path prefixes that use the word otherwise on purpose, and why.
+CHANNEL_EXCEPTIONS = {
+    "agent-runtime/": "a forked tree with terms of its own: stream, IPC, event-bus, colour and model-output channels",
+    "apps/web/tests/chat-layout.spec.ts": "the channels of a CSS colour",
+    "toolbox/skills/recall/SKILL.md": "the chat and issue channels of whichever team the skill is used in",
+}
+# The last migration written before this rule. An applied migration never changes; a later one is checked.
+LAST_MIGRATION_BEFORE_CHANNEL = 379
+
+_C = r"//[^\n]*|/\*.*?\*/"
+_LINE_STRINGS = r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'"""
+# Per language, strings (skipped) and comments (the group). The first to start wins, so neither is read inside the other.
+_RUST = re.compile(r"""b?r(#*)".*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.[^'\n]*|[^'\\\n])'|(?P<comment>""" + _C + ")", re.S)
+_SCRIPT = re.compile(_LINE_STRINGS + r"|`(?:\\.|[^`\\])*`|(?P<comment>" + _C + ")", re.S)
+_CODE = re.compile(_LINE_STRINGS + r"|(?P<comment>" + _C + ")", re.S)
+_HASH = re.compile(_LINE_STRINGS + r"|(?P<comment>(?:(?<=\s)|^)#[^\n]*)", re.S | re.M)
+_PYTHON = re.compile(r'(?P<comment>^[ \t]*[rR]?""".*?"""|#[^\n]*)|""".*?"""|\'\'\'.*?\'\'\'|' + _LINE_STRINGS, re.S | re.M)
+_SQL = re.compile(r"'[^']*'|(?P<comment>--[^\n]*|/\*.*?\*/)", re.S)
+_MARKUP = re.compile(r"(?P<comment><!--.*?-->)", re.S)
+COMMENTS = {
+    ".rs": _RUST, ".py": _PYTHON, ".sql": _SQL,
+    **dict.fromkeys((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"), _SCRIPT),
+    **dict.fromkeys((".swift", ".kt", ".kts", ".css", ".c", ".h", ".m"), _CODE),
+    **dict.fromkeys((".sh", ".yml", ".yaml", ".toml", ".service", ".conf", "Dockerfile", "Makefile"), _HASH),
+    **dict.fromkeys((".html", ".svg", ".xml", ".plist"), _MARKUP),
+}
+API = "contracts/openapi/"
+# A description in an API file: quoted, inside a flow mapping, or the rest of the line and the deeper lines under it.
+# A mapping or a list there is the schema of a property with that name, not text.
+API_TEXT = re.compile(
+    r"""(?:(?P<indent>^[ \t]*)(?P<dash>-[ ])?)?\b(?:description|summary|title):[ \t]*(?![ \t{\[]|\n[ \t]*[\w$"'-]+:\s)"""
+    r"""(?P<text>'(?:[^']|'')*'|"(?:\\.|[^"\\])*"|"""
+    r"""(?(indent)[^\n]*(?:\n(?:(?P=indent)(?(dash)[ ]{2})[ \t]+[^\n]*|[ \t]*(?=\n)))*|[^,}\n]*))""",
+    re.M,
+)
+# The marks at the start of a comment's lines. They become spaces, so a phrase that wraps still reads as one.
+LEADER = re.compile(r"(?m)^[ \t]*(?://[/!]?|/\*+!?|\*+(?!/)|#+|--|>)")
+
+# Code in prose: a fence to its closing marks or the end, then a span inside one paragraph, and the target of a link.
+FENCE = re.compile(r"^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(?P<marks>`{3,}(?=[^`\n]*$)|~{3,})[^\n]*(?:\n.*?^[ \t]*(?P=marks)[`~]*[ \t]*$|.*\Z)", re.M | re.S)
+SPAN = re.compile(r"(?<!`)(?P<marks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=marks)(?!`)|(?<=\])\([^()\s]*\)", re.S)
+
 STORE_USE = "the store name is the one in the third column of " + MAP
 
 # Paths no rule reads.
@@ -176,6 +249,57 @@ def skipped(path: str) -> bool:
     return False
 
 
+def prose(path: str, text: str) -> list[tuple[int, str]]:
+    """The offset and text of what a reader reads in *path*: a doc whole, else its comments and API descriptions."""
+    if path.endswith((".md", ".mdx")):
+        return [(0, text)]
+    name = path.rsplit("/", 1)[-1]
+    pattern = COMMENTS.get(name[name.rfind("."):] if "." in name else name)
+    if not pattern:
+        return []
+    parts = [(m.start("comment"), m.group("comment")) for m in pattern.finditer(text) if m.group("comment")]
+    if path.startswith(API):
+        parts += [(m.start("text"), m.group("text")) for m in API_TEXT.finditer(text)]
+    # Line comments that follow each other are one text.
+    joined: list[tuple[int, str]] = []
+    for start, part in sorted(parts):
+        if joined:
+            end = joined[-1][0] + len(joined[-1][1])
+            if start >= end and not text[end:start].strip() and text.count("\n", end, start) == 1:
+                joined[-1] = (joined[-1][0], joined[-1][1] + text[end:start] + part)
+                continue
+        joined.append((start, part))
+    return joined
+
+
+def channel_misuses(path: str, text: str) -> list[tuple[int, str]]:
+    """The line and words of each "channel" in *path*'s prose that no form, home or exception covers."""
+    if path.startswith(tuple(CHANNEL_EXCEPTIONS)):
+        return []
+    if path.startswith(MIGRATIONS):
+        number = path[len(MIGRATIONS):][:4]
+        if number.isdigit() and int(number) <= LAST_MIGRATION_BEFORE_CHANNEL:
+            return []
+    home = CHANNEL_HOMES.search(path)
+    found = {}
+    for offset, part in prose(path, text):
+        # Same length, so an offset still finds its line.
+        part = LEADER.sub(lambda m: " " * len(m.group()), part)
+        for code in (FENCE, SPAN):
+            part = code.sub(lambda m: re.sub(r"[^\n]", "\0", m.group()), part)
+        misuses = [m.span() for m in CHANNEL_MISUSE.finditer(part)]
+        forms = [m.span() for m in CHANNEL_FORMS.finditer(part)]
+        for word in CHANNEL_WORD.finditer(part):
+            at = word.start() + word.group().lower().index("channel")
+            misuse = next((span for span in misuses if span[0] <= at < span[1]), None)
+            if not misuse and (home or CHANNEL_NAME.search(word.group().rstrip(".:"))
+                               or any(start <= at < end for start, end in forms)):
+                continue
+            start, end = misuse or word.span()
+            found[text.count("\n", 0, offset + at) + 1, " ".join(part[start:end].split())] = None
+    return sorted(found)
+
+
 def check(root: Path) -> list[str]:
     tracked = [p for p in subprocess.run(
         ["git", "ls-files", "-z"], cwd=root, capture_output=True, text=True, encoding="utf-8", check=True
@@ -204,6 +328,7 @@ def check(root: Path) -> list[str]:
                 found = rule.pattern.search(line)
                 if found:
                     errors.append(f"{path}:{number}: old {rule.kind} name {found.group(0)!r}: {rule.use}")
+        errors += [f"{path}:{number}: misused word {words!r}: {CHANNEL_USE}" for number, words in channel_misuses(path, text)]
     return errors
 
 
@@ -215,8 +340,9 @@ def main() -> int:
         print(error, file=sys.stderr)
     if errors:
         print(
-            f"\n{len(errors)} old name(s). Use the new name. A file that must hold an old one (a one-time move or its "
-            "test) goes in ALLOWED of scripts/ci/check_old_names.py with the reason.",
+            f"\n{len(errors)} old name(s) or misused word(s). Use the new name. A file that must hold an old one (a one-time move or its "
+            "test) goes in ALLOWED of scripts/ci/check_old_names.py with the reason, and one that needs \"channel\" for "
+            "something else in CHANNEL_EXCEPTIONS.",
             file=sys.stderr,
         )
     return 1 if errors else 0

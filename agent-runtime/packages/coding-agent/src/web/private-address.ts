@@ -27,7 +27,10 @@ export function bareHost(hostname: string): string {
 		.replace(/\.+$/, "");
 }
 
-/** Whether an IP address is loopback, private, shared, link-local, unspecified or reserved. */
+/**
+ * Whether an IP address is loopback, private, shared, link-local, unspecified or reserved. An IPv6 address that carries an
+ * IPv4 address (compatible, NAT64, 6to4) is also judged by the one it carries, where a gateway would take it.
+ */
 export function isPrivateIp(ip: string): boolean {
 	const v4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(ip);
 	if (v4) {
@@ -35,10 +38,23 @@ export function isPrivateIp(ip: string): boolean {
 		const b = Number(v4[2]);
 		return a >= 224 || PRIVATE_IPV4.some(([first, low, high]) => a === first && b >= low && b <= high);
 	}
-	// The URL parser writes an IPv6 address in its one compressed form, so the first group is read off its text.
+	// The URL parser writes an IPv6 address in its one compressed form.
 	const canonical = bareHost(new URL(`http://[${ip}]`).hostname);
-	if (canonical === "::" || canonical === "::1" || canonical.startsWith("::ffff:")) return true;
-	const first = canonical.startsWith("::") ? 0 : Number.parseInt(canonical.split(":", 1)[0] ?? "0", 16);
+	if (canonical.startsWith("::ffff:")) return true;
+	const [head = [], tail = []] = canonical
+		.split("::")
+		.map(part => part.split(":").flatMap(group => (group ? [Number.parseInt(group, 16)] : [])));
+	const groups = [...head, ...Array.from({ length: 8 - head.length - tail.length }, () => 0), ...tail];
+	const carries = (at: number): boolean =>
+		isPrivateIp([groups[at]!, groups[at + 1]!].flatMap(group => [group >> 8, group & 0xff]).join("."));
+	const first = groups[0]!;
+	if (first === 0x2002) return carries(1);
+	if (first === 0x64 && groups[1] === 0xff9b) {
+		// The NAT64 prefix for use inside one network (RFC 8215).
+		if (groups[2] === 1) return true;
+		if (groups.slice(2, 6).every(group => group === 0)) return carries(6);
+	}
+	if (groups.slice(0, 6).every(group => group === 0)) return carries(6);
 	return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80;
 }
 
