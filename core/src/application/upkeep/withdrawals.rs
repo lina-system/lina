@@ -240,7 +240,9 @@ impl Beside {
             .open(&partial)?;
         file.write_all(&json)?;
         file.sync_all()?;
-        Ok(fs::rename(&partial, self.folder.join(FILE))?)
+        fs::rename(&partial, self.folder.join(FILE))?;
+        // Without this a power loss can bring the earlier list back.
+        Ok(File::open(&self.folder)?.sync_all()?)
     }
 }
 

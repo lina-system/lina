@@ -331,10 +331,14 @@ async fn levels() -> agent::Levels {
         .map_or_else(|_| agent::Levels::default(), |l| agent::Levels::read(&l))
 }
 
-fn home() -> Result<PathBuf, Error> {
+fn set_home() -> Option<PathBuf> {
     env::var_os("LINA_HOME")
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
+}
+
+fn home() -> Result<PathBuf, Error> {
+    set_home()
         .or_else(|| env::home_dir().map(|h| h.join(".lina")))
         .ok_or(Error::Unset("LINA_HOME"))
 }
@@ -1924,7 +1928,9 @@ async fn intake_eval(flags: &[&str]) -> Result<(), Error> {
 }
 
 async fn storage_withdrawals(folder: &Path) -> Result<(), Error> {
-    let kept = withdrawals::sync(&mut owner_store().await?, folder, &home()?).await?;
+    // The sign-ins that were ended are known from there only, and the default folder can be another server's.
+    let home = set_home().ok_or(Error::Unset("LINA_HOME"))?;
+    let kept = withdrawals::sync(&mut owner_store().await?, folder, &home).await?;
     println!(
         "{} forgotten and {} rooms left out, known through {}",
         kept.forgotten.len(),

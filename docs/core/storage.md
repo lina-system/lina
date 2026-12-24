@@ -277,7 +277,8 @@ runs in Docker also needs `--store-container <name>` among the flags of `lina-co
 ## `lina-core storage withdrawals`
 
 `lina-core storage withdrawals <folder>` updates `withdrawals.json` from the running store (`LINA_STORE_OWNER_DSN`) and the
-sign-ins in its `LINA_HOME`. Run it with both set before you give up a store that still answers and has no schedule.
+sign-ins in its `LINA_HOME`. It needs both set, and says so when one
+is not. Run it before you give up a store that still answers and has no schedule.
 
 ## `lina-core storage restore`
 

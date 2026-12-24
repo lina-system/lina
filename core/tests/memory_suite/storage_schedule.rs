@@ -14,9 +14,7 @@ use lina_core::store::{OwnerStore, Store};
 
 use crate::magpie::Magpie;
 use crate::server::{Core, TOKEN};
-use crate::{
-    cli_err, cli_ok, db_init, lina_cli, owner, owner_cli, read_json, store, support, tmp_dir,
-};
+use crate::{cli_err, cli_ok, db_init, lina_cli, owner, read_json, store, support, tmp_dir};
 
 fn schedule(db: &support::Database, args: &[&str]) -> std::process::Output {
     lina_cli(
@@ -355,7 +353,12 @@ async fn the_advice_of_the_open_notice_follows_the_cause_of_the_outage() {
     let (target, away) = (t.target.to_str().unwrap(), t.dir.join("away"));
     cli_ok(&schedule(&t.db, &[target]));
     // The folder is another copy's.
-    cli_ok(&owner_cli(&t.db, &["storage", "withdrawals", target]));
+    let dsn = t.db.owner_dsn();
+    let at = [
+        ("LINA_STORE_OWNER_DSN", dsn.as_str()),
+        ("LINA_HOME", t.dir.to_str().unwrap()),
+    ];
+    cli_ok(&lina_cli(&at, &["storage", "withdrawals", target]));
     let list = t.target.join("withdrawals.json");
     let mut kept = read_json(&list);
     kept["copy"] = uuid::Uuid::new_v4().to_string().into();
@@ -390,14 +393,19 @@ fn the_lock_beside_the_withdrawals_is_open_to_its_owner_only() {
         db_init("schedule_lock", &["alpha"]),
         tmp_dir("schedule_lock"),
     );
-    let out = Command::new("sh")
+    let mut command = Command::new("sh");
+    command
         .args(["-c", "umask 000; exec \"$@\"", "sh"])
         .args([env!("CARGO_BIN_EXE_lina-core"), "storage", "withdrawals"])
         .arg(&folder)
         .env("LINA_STORE_OWNER_DSN", db.owner_dsn())
-        .output()
-        .unwrap();
-    cli_ok(&out);
+        .env("HOME", &folder)
+        .env_remove("LINA_HOME");
+    // Without it nobody could tell which sign-ins were ended.
+    let out = command.output().unwrap();
+    ok! { !out.status.success(), "a list without LINA_HOME" };
+    ok! { cli_err(&out).contains("LINA_HOME must be set") };
+    cli_ok(&command.env("LINA_HOME", &folder).output().unwrap());
     let mode = |name: &str| {
         fs::metadata(folder.join(name))
             .unwrap()
