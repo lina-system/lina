@@ -304,14 +304,16 @@ impl Kept {
         .await;
     }
 
-    /// Waits until these are the locks the core's sessions wait for, in alphabetical order.
+    /// Waits until these are the locks the core's sessions wait for, in alphabetical order. The dispatcher of
+    /// notifications passes on its own clock, so its wait is left out.
     async fn blocked(&self, locks: &[&str]) {
         wait_until("the core never waited for these locks", async || {
             let waiting: Vec<String> = self
                 .c
                 .col(
                     "SELECT wait_event FROM pg_stat_activity
-                     WHERE datname = current_database() AND wait_event_type = 'Lock' ORDER BY wait_event",
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'
+                       AND query NOT LIKE '%/* dispatch */%' ORDER BY wait_event",
                     &[],
                 )
                 .await;

@@ -14,10 +14,12 @@ use uuid::Uuid;
 use super::classify::interruption_level;
 use super::clock::{format_rfc3339_micros, parse_clock};
 use super::{Class, InterruptionLevel, OutgoingId, OutgoingRow, State, row_from_pg};
-use crate::events;
 use crate::scheduler::{self, FollowUpGate};
 use crate::settings;
 use crate::store::{StoreError, Transaction};
+
+/// The events lock, tagged so that `pg_stat_activity` tells a waiting dispatcher from the core's other writers.
+const LOCK: &str = "SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0)) /* dispatch */";
 
 /// Periodic sweep interval for the single dispatcher (in addition to immediate commit wakeups).
 pub const DISPATCH_TICK: Duration = Duration::from_secs(10);
@@ -165,7 +167,7 @@ pub async fn dispatch_due(
     zone: &str,
 ) -> Result<DispatchBatch, StoreError> {
     // A settings write holds the same lock, so a pass never sends on a switch that is being turned off.
-    tx.execute(events::LOCK, &[]).await?;
+    tx.execute(LOCK, &[]).await?;
     super::end_closed_todos(tx).await?;
     let settings = settings::settings_revision(tx, None)
         .await?
