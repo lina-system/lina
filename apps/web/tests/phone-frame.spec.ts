@@ -353,7 +353,7 @@ test("the four tabs and pushed screens share a header surface and keep their bod
     const layered = ["me", "todos", "settings", "settings/alerts", "nodes", "scenarios"].includes(route);
     const ground = await page.locator("body").evaluate(el => getComputedStyle(el).backgroundColor);
     expect.soft(colors.header, route).toBe(ground);
-    expect.soft([...new Set(colors.body)], route).toEqual([layered ? "rgb(243, 246, 244)" : ground]);
+    expect.soft([...new Set(colors.body)], route).toEqual([layered ? "rgb(244, 246, 252)" : ground]);
   }
 });
 
