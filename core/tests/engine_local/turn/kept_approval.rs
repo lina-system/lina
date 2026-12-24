@@ -92,6 +92,38 @@ impl Kept {
         kept
     }
 
+    /// [`Self::new`] with the owner's yes to a question about running [`APPROVED`], not used yet. Returns the cards of
+    /// that question and of a later one about the same command, which is still open.
+    async fn act_approved(name: &str) -> (Self, [String; 2]) {
+        let kept = Self::new(name).await;
+        let c = &kept.c;
+        let first = json!({"question": "May I run it?", "choices": ["Yes", "No"], "recommend": "No",
+            "reason": "The task may not need it.", "act": {"command": APPROVED}, "yes": "Yes"});
+        // The person's next message does not answer a judgement for them.
+        let second = json!({"question": "Shall I still run it?", "choices": ["Yes", "No"], "judgement": true,
+            "reason": "It cannot be undone.", "act": {"command": APPROVED}, "yes": "Yes"});
+        c.post(&awaiting(&json!([
+            tool_call("q1", "clarify", first),
+            tool_call("q2", "clarify", second)
+        ])))
+        .await;
+        let card = async |title: &str| {
+            let cards = c.on_person().await;
+            let card = cards.iter().find(|card| card["title"] == title);
+            card.unwrap_or_else(|| panic!("{cards:?}"))["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let first = card("May I run it?").await;
+        c.stand_in.next(&[answer_frame("t4", Some(4), "Noted.")]);
+        assert_eq!(kept.choose(&first, "answer", "Yes").await, 200);
+        c.settled(4).await;
+        assert_eq!(unused(&kept).await, 1);
+        let second = card("Shall I still run it?").await;
+        (kept, [first, second])
+    }
+
     /// The MCP servers the person lets the agent use.
     async fn servers(&self, names: &[&str]) {
         self.c
@@ -123,10 +155,14 @@ impl Kept {
     }
 
     async fn on_card(&self, card: &str, action: &str) -> u16 {
+        self.choose(card, action, "approve").await
+    }
+
+    async fn choose(&self, card: &str, action: &str, option: &str) -> u16 {
         let request = client()
             .post(format!("{}/goals/items/{card}/{action}", api(&self.c.core)))
             .header("x-forwarded-for", crate::server::OWNER_ADDRESS)
-            .json(&json!({"option": "approve"}));
+            .json(&json!({"option": option}));
         exchange(request).await.0
     }
 
@@ -1039,6 +1075,57 @@ async fn a_kept_yes_whose_card_is_reopened_lets_nothing_run() {
             .await;
         c.assert_one_card("a2").await;
         assert_eq!(kept.ran(APPROVED), usize::from(!reopened), "{name}");
+    }
+}
+
+/// Takes the yes of [`Kept::act_approved`] back: a no to the later question, or the first one asked again.
+async fn take_back(kept: &Kept, [first, second]: &[String; 2], reopen: bool) {
+    let status = match reopen {
+        true => kept.on_card(first, "reopen").await,
+        false => kept.choose(second, "answer", "No").await,
+    };
+    assert_eq!(status, 200);
+}
+
+/// The engine that asked is still there when the summary ends.
+#[tokio::test]
+async fn a_kept_yes_to_an_act_that_is_taken_back_lets_nothing_run() {
+    for (name, reopen) in [
+        ("kept_act", None),
+        ("kept_act_no", Some(false)),
+        ("kept_act_reopened", Some(true)),
+    ] {
+        let (kept, cards) = Kept::act_approved(name).await;
+        let done = [answer_frame("done", Some(9), "Done.")];
+        let act = kept.act("a1", "kept", APPROVED);
+        let talking = kept.keep("Open the folder.", act, &done).await;
+        if let Some(reopen) = reopen {
+            take_back(&kept, &cards, reopen).await;
+        }
+        drop(kept.held.take());
+        talking.await.unwrap();
+        assert_eq!(kept.ran(APPROVED), usize::from(reopen.is_none()), "{name}");
+        let answer = kept.c.answer("a1");
+        if reopen.is_some() {
+            let reason = answer["reason"].as_str().unwrap();
+            assert!(reason.contains("took back their yes"), "{reason}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_kept_yes_to_an_act_that_is_taken_back_does_not_return_with_a_new_engine() {
+    for (name, reopen) in [("kept_act_new_no", false), ("kept_act_new_reopened", true)] {
+        let (kept, cards) = Kept::act_approved(name).await;
+        kept.add_term().await;
+        let act = kept.act("a1", "kept", APPROVED);
+        let talking = kept.keep("Open the folder.", act, &[]).await;
+        take_back(&kept, &cards, reopen).await;
+        kept.replace(&[kept.act("a1", "again", APPROVED)]).await;
+        talking.await.unwrap();
+        assert_eq!(kept.ran(APPROVED), 0, "{name}");
+        assert_card(&kept.c.stand_in, "a1");
+        kept.assert_never_started("kept").await;
     }
 }
 
