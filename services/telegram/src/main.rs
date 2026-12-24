@@ -1058,7 +1058,7 @@ mod tests {
         let dir = env::temp_dir().join(format!("lina-tg-{name}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let client = Client {
-            http: reqwest::Client::new(),
+            http: lina_core::http_client::new(),
             bot: format!("{origin}/bottest"),
             files: String::new(),
             app_token: "test".to_owned(),
