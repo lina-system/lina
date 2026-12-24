@@ -138,6 +138,16 @@ pub struct Monitor {
 }
 
 impl Monitor {
+    /// Whether the last reading found the LINA server on this machine, and so also read whether the person is active.
+    pub fn beside_server(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.host.beside_server();
+        #[cfg(target_os = "macos")]
+        return mac::beside_server();
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        return false;
+    }
+
     pub fn latency(&mut self, elapsed: Duration) {
         #[cfg(target_os = "linux")]
         self.host.latency(elapsed);

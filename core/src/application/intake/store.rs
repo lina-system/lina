@@ -780,6 +780,7 @@ fn choose_placement_sql() -> &'static str {
                AND m.seen_at IS NOT NULL
                AND m.seen_at > now() - interval '5 minutes'
                AND {takes}
+               AND {takes_runs}
                AND {fit}
                AND greatest(coalesce((m.facts->>'slots')::bigint, 1) - (
                    SELECT count(*) FROM goals.runs r
@@ -789,7 +790,8 @@ fn choose_placement_sql() -> &'static str {
                    SELECT count(*) FROM goals.runs r
                    WHERE r.node_id = m.node_id AND r.state IN ('queued', 'running')
                ), 0) ASC, m.name ASC
-             LIMIT 1"
+             LIMIT 1",
+            takes_runs = crate::nodes::M_TAKES_RUNS
         )
     });
     SQL.as_str()

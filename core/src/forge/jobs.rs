@@ -135,6 +135,10 @@ pub async fn exchange(
             memory,
             cpus,
         } => {
+            // An offer also tells a publication that a machine of this platform can check it.
+            if !crate::nodes::takes_runs(tx, machine).await? {
+                return Ok(None);
+            }
             tx.execute(
                 "INSERT INTO goals.forge_offers(node_id,platform) VALUES ($1,$2)
                 ON CONFLICT(node_id) DO UPDATE SET platform=$2,seen_at=now()",

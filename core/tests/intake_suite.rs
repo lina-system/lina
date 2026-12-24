@@ -21,9 +21,11 @@ use lina_core::intake::{
     self, AcceptMode, GroundStrength, GroundsCheck, IntakeConfig, IntakeError, IntakeRequest,
     KitRule, OutsideNotice, OutsideRule, Route, Source, SpeakerKind, WorkSize,
 };
+use lina_core::nodes::roster::{self, Edit, Written};
 use lina_core::nodes::{MachineId, Os};
-use lina_core::store::{AgentId, Store};
+use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use lina_core::talk::{self, Notice};
+use serde_json::json;
 
 use intake_measure::{Against, measure, measure_items};
 
@@ -1208,6 +1210,18 @@ async fn concurrent_pending_cross_agent_prep_goal_creates_one_goal() {
     assert_eq!(total_goals, 2);
 }
 
+/// The roster entries of nodes a test writes straight to the store: a machine takes work only by its roles (lina#1020).
+async fn build_machines(tx: &Transaction<'_>, names: &[&str]) -> Result<(), StoreError> {
+    let entries: Vec<_> = names
+        .iter()
+        .map(|name| json!({"name": name, "roles": ["linux_build_server"], "lifecycle": "joined"}))
+        .collect();
+    let (machines, by) = (json!(entries), json!({"kind": "cli"}));
+    let written = roster::edit(tx, 0, Edit::Replace(&machines), &by, "Synthetic").await?;
+    assert!(matches!(written, Written::Written(_)), "{written:?}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn intake_work_plan_applies_kit_size_and_node_pin_to_runnable_work() {
     let db = support::database(&support::store_name());
@@ -1227,7 +1241,7 @@ async fn intake_work_plan_applies_kit_size_and_node_pin_to_runnable_work() {
                 &[&node_fit, &node_other, &node_behind],
             )
             .await?;
-            Ok(())
+            build_machines(tx, &["slot-fit", "slot-other", "slot-behind"]).await
         })
         .await
         .unwrap();
@@ -1408,7 +1422,7 @@ async fn intake_pinned_task_claims_immediately_on_only_node_with_required_tool()
                 &[&node_small, &node_large],
             )
             .await?;
-            Ok(())
+            build_machines(tx, &["slot-small", "slot-large"]).await
         })
         .await
         .unwrap();
@@ -1568,7 +1582,7 @@ async fn intake_pin_to_a_node_without_new_work_holds_only_a_started_run() {
                 &[&node_small, &node_large],
             )
             .await?;
-            Ok(())
+            build_machines(tx, &["slot-small", "slot-large"]).await
         })
         .await
         .unwrap();
@@ -1733,7 +1747,7 @@ async fn intake_pinned_task_claims_immediately_on_only_node_with_required_os() {
                 &[&node_os_only, &node_linux, &node_macos],
             )
             .await?;
-            Ok(())
+            build_machines(tx, &["slot-a-os-only", "slot-linux", "slot-macos"]).await
         })
         .await
         .unwrap();
