@@ -3,8 +3,10 @@
 //! constraints while dropping bare acknowledgements, unagreed details, lasting tastes, and
 //! approval to act.
 
+use crate::forget::insert_turn_msg;
 use crate::magpie::{Magpie, Reply};
 use crate::{db_init, open_conv, owner};
+use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::{Person, Refiner};
 use lina_core::store::AgentId;
 use serde_json::json;
@@ -159,4 +161,63 @@ async fn suggestion_reply_keeps_only_chosen_part_and_new_constraint() {
             "The person wants Sunday afternoon instead of Saturday morning.",
         ]
     );
+}
+
+#[tokio::test]
+async fn a_forgotten_line_drawn_again_does_not_keep_its_conversation_unread() {
+    let db = db_init("person_forgotten_line", &["a"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 2).await;
+    let agent = AgentId::new("a");
+    let who = Some("person:owner");
+    let conv = open_conv(&o, "a", "app").await;
+    let words = "My sister Ann lives in Oslo, and I grow tomatoes on the balcony of my flat.";
+    let (_, said, _) = insert_turn_msg(&o, conv, "a", "complete", "said", who, words).await;
+    let (forgotten, kept) = (
+        "The person's sister Ann lives in Oslo.",
+        "The person grows tomatoes on the balcony of their flat.",
+    );
+    // The agent wrote this line itself, before the refiner read the conversation.
+    batch!(o, "SET lina.agent_id = 'a'");
+    let line: i64 = q1!(
+        o,
+        "SELECT line_id FROM memory.remember_line(memory.page_of('person:owner', false), '2026-12-20', $1, $2, NULL, NULL, NULL)",
+        forgotten,
+        said
+    );
+    let ordering = open_conv(&o, "a", "goal").await;
+    let order = format!("Forget line:{line}.");
+    let (order, _, _) = insert_turn_msg(&o, ordering, "a", "running", "order", who, &order).await;
+    forget::run(
+        &s,
+        None,
+        &agent,
+        order,
+        &[TargetRef::Line(line)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    let batch = sc!(&s, "a", |tx| Person::NIGHT.next(tx).await).expect("batch");
+    let extract = json!({"conclusions": [
+        {"text": forgotten, "messages": [1], "about": "person"},
+        {"text": kept, "messages": [1], "about": "person"}
+    ]});
+    let mock = Magpie::start(vec![
+        Reply::Stream(vec![extract.to_string()], None),
+        Reply::Stream(vec![json!({"supported": [1, 2]}).to_string()], None),
+    ]);
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let outcome = Person::NIGHT.refine(&gateway, &agent, &batch).await;
+    let outcome = outcome.expect("outcome");
+    let stored = s
+        .scoped(&agent, async |tx| {
+            Person::NIGHT.store(tx, batch, outcome).await
+        })
+        .await;
+    assert!(stored.is_ok(), "the conversation stays unread: {stored:?}");
+    let lines: Vec<String> = rows! { o, "SELECT text FROM memory.lines ORDER BY line_id" };
+    assert_eq!(lines, [kept]);
+    assert!(sc!(&s, "a", |tx| Person::NIGHT.next(tx).await).is_none());
 }
