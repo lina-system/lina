@@ -20,18 +20,9 @@ async fn post_to(core: &Core, agent: &str, message: &str) {
         .unwrap();
 }
 
-/// The tables of the whole store and the files under the home that hold `text`.
+/// The columns of the whole store and the files under the home that hold `text`.
 async fn copies(c: &TurnCtx, text: &str) -> Vec<String> {
-    let mut found: Vec<String> = c
-        .col(
-            "SELECT table_schema || '.' || table_name FROM information_schema.tables
-             WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog', 'information_schema')
-                 AND (xpath('/row/n/text()', query_to_xml(format(
-                     'SELECT count(*) AS n FROM %I.%I AS x WHERE strpos(x::text, %L) > 0', table_schema, table_name,
-                     $1::text), false, true, '')))[1]::text <> '0'",
-            &[&text],
-        )
-        .await;
+    let mut found: Vec<String> = c.col(support::HOLDERS, &[&text]).await;
     let mut folders = vec![c.stand_in.home.clone()];
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()) {
@@ -220,4 +211,162 @@ async fn a_stopped_turn_leaves_no_copy_of_an_excluded_value() {
     c.assert_stopped_after("My studio room number is QZ4471.", Duration::ZERO)
         .await;
     assert_eq!(copies(&c, VALUE).await, Vec::<String>::new());
+}
+
+/// The tools take the person's words from the message, not from their arguments, so no check of a call sees the value.
+#[tokio::test]
+async fn a_correction_and_a_rule_keep_nothing_of_an_excluded_sentence() {
+    let c = TurnCtx::new("exclusion_rules").await;
+    let mut frames = Vec::new();
+    for (id, tool, arguments) in [
+        ("add", "rule", json!({"action": "add"})),
+        ("correct", "rule", json!({"action": "correct"})),
+        ("kind", "kind", json!({"how": "organize", "corrects": true})),
+        (
+            "ex",
+            "exclude",
+            json!({"action": "exclude", "detail": "studio room number", "values": [VALUE]}),
+        ),
+    ] {
+        frames.extend(step(id, tool, arguments));
+    }
+    frames.push(answer_frame("t1", Some(2), "Two lines from now on."));
+    c.stand_in.next(&frames);
+    c.post("Always answer in two lines. My studio room number is QZ4471. Don't keep it.")
+        .await;
+    assert_eq!(result(&c, "correct")["corrected"], true);
+    assert_eq!(result(&c, "ex")["values_withheld"], 1);
+    assert_eq!(copies(&c, VALUE).await, Vec::<String>::new());
+    let left = "Always answer in two lines. [not kept: studio room number]. Don't keep it.";
+    let said: Vec<String> = c
+        .col("SELECT said FROM memory.corrections ORDER BY about", &[])
+        .await;
+    assert_eq!(said, [left, left]);
+
+    // Ending a rule stores the message as well. A rule that would say nothing else is refused.
+    let rule = result(&c, "add")["id"].clone();
+    let mut frames = step("end", "rule", json!({"action": "end", "id": rule})).to_vec();
+    frames.push(answer_frame("t2", Some(3), "Ended."));
+    c.stand_in.next(&frames);
+    c.post("Stop the two-line rule. My studio room number is QZ4471, how do I get there?")
+        .await;
+    assert_eq!(result(&c, "end")["status"], "ended");
+    let mut frames = step("only", "rule", json!({"action": "add"})).to_vec();
+    frames.push(answer_frame("t3", Some(4), "I do not keep that."));
+    c.stand_in.next(&frames);
+    c.post("My studio room number is QZ4471.").await;
+    let refused = result(&c, "only");
+    assert!(
+        refused["error"].as_str().unwrap().contains("not to keep"),
+        "{refused}"
+    );
+    assert_eq!(copies(&c, VALUE).await, Vec::<String>::new());
+    let rules: Vec<String> = c
+        .col(
+            "SELECT status || ': ' || statement FROM memory.standing_rules ORDER BY version",
+            &[],
+        )
+        .await;
+    assert_eq!(
+        rules,
+        [
+            format!("replaced: {left}"),
+            "ended: Stop the two-line rule. [not kept: studio room number]?".to_owned()
+        ]
+    );
+}
+
+/// The answer of a card is stored on the to-do, on the call of the earlier turn that asked and as a decision of its goal.
+#[tokio::test]
+async fn a_typed_reply_to_a_card_leaves_no_copy_of_an_excluded_sentence() {
+    let c = TurnCtx::new("exclusion_card").await;
+    let question = |id: &str, what: &str| {
+        step(
+            id,
+            "clarify",
+            json!({"question": what, "choices": ["The kiln", "The lift"], "recommend": "The kiln", "reason": "It is near."}),
+        )
+    };
+    let card = async || c.on_person().await[0]["id"].as_str().unwrap().to_owned();
+    let mut frames = question("q1", "Which room should I guide you to?").to_vec();
+    frames.push(answer_frame("t1", Some(2), "I asked."));
+    c.stand_in.next(&frames);
+    c.post("Guide me.").await;
+
+    // A reply in the chat. Its turn excludes the detail and asks again.
+    let mut frames = step(
+        "ex",
+        "exclude",
+        json!({"action": "exclude", "detail": "studio room number", "values": [VALUE]}),
+    )
+    .to_vec();
+    frames.extend(question("q2", "And after that?"));
+    frames.push(answer_frame("t2", Some(3), "Go up."));
+    c.stand_in.next(&frames);
+    let words = "My studio room number is QZ4471. Don't keep it.";
+    let url = format!("{}/goals/items/{}/talk", api(&c.core), card().await);
+    let said = client()
+        .post(url)
+        .header("x-lina-token", TOKEN)
+        .json(&json!({"parts": [{"type": "text", "text": words}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(said.status(), 200);
+    tokio::time::timeout(WAIT, said.text())
+        .await
+        .expect("the stream ended")
+        .unwrap();
+    c.settled(2).await;
+    assert_eq!(copies(&c, VALUE).await, Vec::<String>::new());
+
+    // Text typed on the card of a goal, whose turn quotes the question. A done goal starts no turn of its own.
+    let second = card().await;
+    c.owner
+        .execute(
+            "WITH work AS (INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES (gen_random_uuid(), 'alpha', 'goal', '') RETURNING conversation_id),
+             goal AS (INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state)
+                 SELECT gen_random_uuid(), 'alpha', conversation_id, 'Guide', 'Guide them', 'done' FROM work RETURNING goal_id)
+             UPDATE goals.todos SET goal_id = goal.goal_id FROM goal WHERE todo_id::text = $1",
+            &[&second],
+        )
+        .await
+        .unwrap();
+    c.stand_in
+        .next(&[answer_frame("t3", Some(4), "Go to QZ4471.")]);
+    let answer = async |id: &str| {
+        let url = format!("{}/goals/items/{id}/answer", api(&c.core));
+        exchange(client().post(url).json(&json!({"text": words})))
+            .await
+            .0
+    };
+    assert_eq!(answer(&second).await, 200);
+    c.settled(3).await;
+    assert_eq!(copies(&c, VALUE).await, Vec::<String>::new());
+
+    // The core's own card starts no turn, so nothing would erase its answer later.
+    let own = Uuid::new_v4();
+    c.owner
+        .execute(
+            "INSERT INTO goals.todos (todo_id, keeper, what, opened_by, once_key) VALUES ($1, 'alpha', 'Did it arrive?', 'agent', 'letter:1')",
+            &[&own],
+        )
+        .await
+        .unwrap();
+    assert_eq!(answer(&own.to_string()).await, 200);
+    assert_eq!(copies(&c, VALUE).await, Vec::<String>::new());
+
+    let mark = "[not kept: studio room number]. Don't keep it.";
+    let answers: Vec<Option<String>> = c.col("SELECT answer FROM goals.todos", &[]).await;
+    assert_eq!(answers, vec![Some(mark.to_owned()); 3]);
+    let calls: Vec<Option<String>> = c
+        .col(
+            "SELECT answer FROM talk.tool_calls WHERE tool_name = 'clarify'",
+            &[],
+        )
+        .await;
+    assert_eq!(calls, vec![Some(mark.to_owned()); 2]);
+    let decided: Vec<String> = c.col("SELECT sentence FROM goals.decisions", &[]).await;
+    assert_eq!(decided, [format!("And after that? -> {mark}")]);
 }

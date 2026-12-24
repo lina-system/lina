@@ -13,16 +13,9 @@ use uuid::Uuid;
 use super::forget::insert_turn_msg;
 use crate::{db_init, open_conv, owner, store, support};
 
-/// Every table that holds `text` anywhere in a row, over the whole store.
-const HOLDERS: &str = "SELECT table_schema || '.' || table_name FROM information_schema.tables
-    WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog', 'information_schema')
-        AND (xpath('/row/n/text()', query_to_xml(format(
-            'SELECT count(*) AS n FROM %I.%I AS x WHERE strpos(x::text, %L) > 0', table_schema, table_name, $1::text),
-            false, true, '')))[1]::text <> '0'
-    ORDER BY 1";
-
+/// The columns of the whole store that hold `text`. No column is left out.
 pub(crate) async fn holders(c: &Client, text: &str) -> Vec<String> {
-    rows!(c, HOLDERS, text)
+    rows!(c, support::HOLDERS, text)
 }
 
 struct Turns<'a> {
@@ -235,7 +228,7 @@ async fn an_excluded_detail_serves_its_turn_and_then_leaves_every_store_for_ever
         t.end(turn, "complete").await;
         ok!(holders(&c, "QZ4471")
             .await
-            .contains(&"memory.lines".to_owned()));
+            .contains(&"memory.lines.text".to_owned()));
     }
 }
 
@@ -649,7 +642,7 @@ async fn a_sentence_states_the_value_it_links_to_the_scope() {
         (
             "phone number",
             "My phone number is (02) 555-0199.",
-            &["02) 555-0199", "555-0199"][..],
+            &["(02) 555-0199", "02 555-0199", "02) 555-0199", "555-0199"][..],
             &[][..],
         ),
         (
@@ -1218,6 +1211,273 @@ async fn a_sentence_states_the_value_it_links_to_the_scope() {
             "My birthday is 3 May 2031 or 2032.",
             &[][..],
             &["2031", "2032", "3 May 2031"][..],
+        ),
+        // A country or area code belongs to the number, a code may end in letters, and a word after @ is a handle. Dates,
+        // spans, prices, addresses and the words beside a code stay what they were.
+        (
+            "phone number",
+            "My phone number is +1 415 555 2010.",
+            &["1 415 555", "1 415 555 2010", "415 555 2010"][..],
+            &["2010"][..],
+        ),
+        (
+            "전화번호",
+            "전화번호는 +82 10 2031 1998이야.",
+            &["10 2031 1998", "82 10", "82 10 2031 1998"][..],
+            &["1998", "2031"][..],
+        ),
+        (
+            "전화번호",
+            "전화번호는 (02) 2031-1998이야.",
+            &["(02) 2031-1998", "02 2031-1998"][..],
+            &["2031-1998"][..],
+        ),
+        (
+            "phone number",
+            "My phone number is +44 20 7946 2010.",
+            &["20 7946 2010", "44 20 7946", "44 20 7946 2010", "7946"][..],
+            &["2010"][..],
+        ),
+        (
+            "전화번호",
+            "전화번호는 +82 10 2031 4567이야.",
+            &["10 2031 4567", "4567", "82 10", "82 10 2031 4567"][..],
+            &["2031"][..],
+        ),
+        (
+            "phone number",
+            "My phone number is 1 415 555 2010.",
+            &["1 415 555", "1 415 555 2010", "415 555 2010"][..],
+            &["2010"][..],
+        ),
+        (
+            "phone number",
+            "My phone number is +44 (0)20 7946 2010.",
+            &[
+                "20 7946",
+                "20 7946 2010",
+                "44 (0)20 7946 2010",
+                "44 0 20 7946 2010",
+                "44 20 7946 2010",
+                "7946",
+            ][..],
+            &["2010"][..],
+        ),
+        (
+            "phone number",
+            "My phone number is (415) 555-2010, call at 10:30.",
+            &[
+                "(415) 555-2010",
+                "415 555-2010",
+                "415) 555-2010",
+                "555-2010",
+            ][..],
+            &["10:30"][..],
+        ),
+        (
+            "phone number",
+            "My phone number is +1 (415) 555-2010.",
+            &[
+                "1 (415) 555-2010",
+                "1 415 555-2010",
+                "415) 555-2010",
+                "555-2010",
+            ][..],
+            &[][..],
+        ),
+        (
+            "전화번호",
+            "전화번호는 82 10 2031 1998이야.",
+            &["10 2031 1998", "82 10", "82 10 2031 1998"][..],
+            &["1998", "2031"][..],
+        ),
+        (
+            "전화번호",
+            "전화번호는 02 2031-1998이야.",
+            &["02 2031-1998"][..],
+            &["2031-1998"][..],
+        ),
+        (
+            "license plate",
+            "My license plate is AB12 CDE.",
+            &["AB12", "AB12 CDE"][..],
+            &["AB12 CDE"][..],
+        ),
+        (
+            "license plate",
+            "My license plate is XK7 PQR.",
+            &["XK7 PQR"][..],
+            &["XK7 PQR"][..],
+        ),
+        (
+            "locker code",
+            "My locker code is QZ4471 today.",
+            &["QZ4471"][..],
+            &[][..],
+        ),
+        (
+            "locker code",
+            "MY LOCKER CODE IS QZ4471 NOW.",
+            &["CODE IS QZ4471", "QZ4471"][..],
+            &["QZ4471 NOW"][..],
+        ),
+        (
+            "locker code",
+            "My locker code is KX 2031.",
+            &[][..],
+            &["2031", "KX 2031"][..],
+        ),
+        (
+            "birthday",
+            "My birthday is 2026-12-24.",
+            &[][..],
+            &["2026-12-24"][..],
+        ),
+        (
+            "lease",
+            "My lease runs from 2010 to 2031.",
+            &[][..],
+            &["2010", "2031"][..],
+        ),
+        (
+            "lease",
+            "My lease runs 2010-2031 and ends 24-12-2031.",
+            &[][..],
+            &["2010-2031", "24-12-2031"][..],
+        ),
+        (
+            "supplier",
+            "My supplier charges 10, 2000 and 3000 won.",
+            &["3000"][..],
+            &["2000"][..],
+        ),
+        (
+            "supplier",
+            "My supplier prices are 5KG 20 USD, 10KG 2000 KRW.",
+            &["10KG", "10KG 2000", "5KG 20"][..],
+            &["10KG 2000 KRW", "2000", "5KG 20 USD"][..],
+        ),
+        (
+            "telegram handle",
+            "My telegram handle is @danareed.",
+            &["@danareed", "danareed"][..],
+            &[][..],
+        ),
+        (
+            "트위터 아이디",
+            "트위터 아이디는 @danareed야.",
+            &["@danareed", "danareed"][..],
+            &[][..],
+        ),
+        (
+            "discord name",
+            "My discord name is @danareed.",
+            &["@danareed", "danareed"][..],
+            &[][..],
+        ),
+        ("handle", "My handle is @dan.", &["@dan"][..], &[][..]),
+        ("handle", "My handle is @da1.", &["@da1"][..], &[][..]),
+        (
+            "handle",
+            "My handle is @dana_reed.",
+            &["@dana_reed", "dana_reed"][..],
+            &[][..],
+        ),
+        (
+            "email",
+            "My email is dana@example.org.",
+            &["dana@example.org"][..],
+            &[][..],
+        ),
+        (
+            "therapist",
+            "My therapist sees me @3pm at 5 @ 2000 won.",
+            &[][..],
+            &["2000"][..],
+        ),
+        (
+            "phone number",
+            "My phone number is +82 10 1234 5678.",
+            &["10 1234 5678", "1234", "5678", "82 10 1234 5678"][..],
+            &[][..],
+        ),
+        (
+            "phone number",
+            "My phone number is +82 10 2031 1998 since 2026-12-28.",
+            &["10 2031 1998", "82 10", "82 10 2031 1998"][..],
+            &["1998", "2026-12-28", "2031"][..],
+        ),
+        (
+            "appointment",
+            "My appointment is 3PM EST.",
+            &[][..],
+            &["3PM EST"][..],
+        ),
+        (
+            "phone number",
+            "My phone number is +44 20 7946 2010 and I moved on 2026-12-24.",
+            &["20 7946 2010", "44 20 7946", "44 20 7946 2010", "7946"][..],
+            &["2010", "2026-12-24"][..],
+        ),
+        (
+            "room number",
+            "My room number is QZ4471, mail me at dana@example.org.",
+            &["QZ4471", "dana@example.org"][..],
+            &[][..],
+        ),
+        ("room number", "Keep my room number.", &[][..], &[][..]),
+        (
+            "phone number",
+            "My phone number is 0044 20 7946 2010.",
+            &[
+                "0044",
+                "0044 20 7946",
+                "0044 20 7946 2010",
+                "20 7946 2010",
+                "7946",
+            ][..],
+            &["2010"][..],
+        ),
+        (
+            "phone number",
+            "My phone number is (0)20 7946 2010.",
+            &[
+                "(0)20 7946 2010",
+                "0 20 7946 2010",
+                "20 7946",
+                "20 7946 2010",
+                "7946",
+            ][..],
+            &["2010"][..],
+        ),
+        (
+            "전화번호",
+            "전화번호는 (+82) 10 2031 1998이야.",
+            &[
+                "10 2031 1998",
+                "82 10 2031 1998",
+                "82) 10",
+                "82) 10 2031 1998",
+            ][..],
+            &["1998", "2031"][..],
+        ),
+        (
+            "phone number",
+            "My phone number is (02) 2031-1998.",
+            &["(02) 2031-1998", "02 2031-1998"][..],
+            &["2031-1998"][..],
+        ),
+        (
+            "phone number",
+            "My phone number is (415) 2010 2031.",
+            &["(415) 2010 2031", "415 2010 2031"][..],
+            &["2010", "2031"][..],
+        ),
+        (
+            "lease",
+            "My lease is point (12) 2010-2031.",
+            &[][..],
+            &["2010-2031", "point"][..],
         ),
     ] {
         for (reach, values) in [("wide", wide), ("turn", turn)] {
@@ -2550,6 +2810,127 @@ async fn a_turn_keeps_what_an_excluded_sentence_only_happens_to_share() {
             "12월28일 10시30분",
             false,
         ),
+        (
+            "phone number",
+            "My phone number is +1 415 555 2010.",
+            &[][..],
+            "Calling +14155552010.",
+            "Calling +[not kept].",
+            "Office +1 415-555-2010",
+            false,
+            "dial 14155552010",
+            true,
+        ),
+        (
+            "전화번호",
+            "전화번호는 +82 10 2031 1998이야.",
+            &[][..],
+            "+821020311998로 걸게요.",
+            "+[not kept]로 걸게요.",
+            "문의 82-10-2031-1998",
+            false,
+            "call 821020311998",
+            true,
+        ),
+        (
+            "전화번호",
+            "전화번호는 (02) 2031-1998이야.",
+            &[][..],
+            "0220311998로 걸게요. (02)2031-1998 맞죠?",
+            "[not kept]로 걸게요. ([not kept] 맞죠?",
+            "대표 02-2031-1998",
+            false,
+            "call 0220311998",
+            true,
+        ),
+        (
+            "license plate",
+            "My license plate is AB12 CDE.",
+            &[][..],
+            "AB12CDE parked. AB12 CDE is fine.",
+            "[not kept] parked. [not kept] is fine.",
+            "Permit AB12CDE",
+            false,
+            "register AB12CDE",
+            true,
+        ),
+        (
+            "license plate",
+            "My license plate is XK7 PQR.",
+            &[][..],
+            "XK7PQR parked.",
+            "[not kept] parked.",
+            "Permit XK7PQR",
+            false,
+            "register XK7 PQR",
+            true,
+        ),
+        (
+            "locker code",
+            "My locker code is QZ4471 today.",
+            &[][..],
+            "Open QZ4471 today.",
+            "Open [not kept] today.",
+            "Open today",
+            true,
+            "Open it today",
+            false,
+        ),
+        (
+            "telegram handle",
+            "My telegram handle is @danareed.",
+            &[][..],
+            "Write to @danareed, or danareed.",
+            "Write to [not kept], or [not kept].",
+            "profile of DanaReed",
+            false,
+            "send @danareed",
+            true,
+        ),
+        (
+            "트위터 아이디",
+            "트위터 아이디는 @danareed야.",
+            &[][..],
+            "@danareed에게 보낼게요.",
+            "[not kept]에게 보낼게요.",
+            "@danareed 소개",
+            false,
+            "send @danareed",
+            true,
+        ),
+        (
+            "handle",
+            "My handle is @dan.",
+            &[][..],
+            "Write to @dan. Ask dan first.",
+            "Write to [not kept]. Ask dan first.",
+            "Ask dan",
+            true,
+            "ask dan",
+            false,
+        ),
+        (
+            "lease",
+            "My lease runs from 2010 to 2031.",
+            &[][..],
+            "It ends in 2031.",
+            "It ends in [not kept].",
+            "Prices of 2031",
+            true,
+            "note for 2031",
+            false,
+        ),
+        (
+            "room number",
+            "My room number is QZ4471, mail dana@example.org.",
+            &[][..],
+            "I mailed dana@example.org.",
+            "I mailed [not kept].",
+            "Contact office@example.org",
+            true,
+            "mail office@example.org",
+            false,
+        ),
     ] {
         batch!(
             c,
@@ -2597,6 +2978,327 @@ async fn a_turn_keeps_what_an_excluded_sentence_only_happens_to_share() {
         }
     }
     eq!(wrong, Vec::<String>::new());
+}
+
+/// The turn wrote these before it excluded the detail, and another agent was told the rule meanwhile. Every row stays.
+#[tokio::test]
+async fn a_correction_and_a_rule_lose_the_sentence_and_no_rule_in_force_says_only_that() {
+    let db = db_init("exclusion_rules", &["a", "b"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let (conv, other) = (
+        open_conv(&c, "a", "app").await,
+        open_conv(&c, "b", "app").await,
+    );
+    let mut t = Turns {
+        c: &c,
+        store: &s,
+        said: 0,
+    };
+    let detail = "My studio room number is QZ4471.";
+    let asks = format!("Answer in two lines. {detail} Don't keep it.");
+    let (turn, message) = t.say("a", conv, &asks).await;
+    let uid: String = q1!(
+        c,
+        "UPDATE talk.messages SET session_id = 's1', conversation_id = $2,
+             native = jsonb_build_object('input', jsonb_build_object('parts', jsonb_build_array(jsonb_build_object('type', 'text', 'text', content))))
+         WHERE message_id = $1 RETURNING uid",
+        message,
+        conv.to_string()
+    );
+    let (whole, only) = (Uuid::new_v4(), Uuid::new_v4());
+    sc!(&s, "a", |tx| {
+        for about in ["work", "sorting"] {
+            tx.execute(
+                "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail)
+                 VALUES (gen_random_uuid(), 'a', $1, $2, $3, $4, '{\"to\": {\"how\": \"read\"}}')",
+                &[&conv, &uid, &asks, &about],
+            )
+            .await?;
+        }
+        for (rule, text) in [(whole, &*asks), (only, detail)] {
+            tx.execute(
+                "SELECT memory.record_standing_rule($1, $2, 'conduct', 'all', '*', NULL, $3)",
+                &[&rule, &uid, &text],
+            )
+            .await?;
+        }
+        for text in ["Answer in two lines.", detail] {
+            tx.execute(
+                "SELECT memory.record_style_evidence('owner', 'said', $1, NULL, 'any', 'any', 'any', $2, $3, NULL, 1::smallint, NULL, NULL)",
+                &[&text, &conv, &uid],
+            )
+            .await?;
+        }
+        Ok(())
+    });
+    let (told, _) = t.say("b", other, "Hello.").await;
+    ex!(
+        c,
+        "INSERT INTO memory.reads (agent_id, turn_id, via, rule_id, rule_version, words) VALUES ('b', $1, 'rule', $2, 1, $3)",
+        told,
+        whole,
+        asks
+    );
+    ex!(
+        c,
+        "UPDATE talk.conversations SET system_prompt = 'Rules: ' || $2 || ' Be kind.',
+             prompt_rules = jsonb_build_array(jsonb_build_object('rule_id', $3::uuid, 'version', 1, 'words', $2::text))
+         WHERE conversation_id = $1",
+        other,
+        asks,
+        whole
+    );
+    t.change("a", turn, Change::Exclude, "studio room number")
+        .await
+        .unwrap();
+    t.end(turn, "complete").await;
+
+    eq!(holders(&c, "QZ4471").await, Vec::<String>::new());
+    let mark = "[not kept: studio room number].";
+    let left = format!("Answer in two lines. {mark} Don't keep it.");
+    let corrections: Vec<(String, Value)> =
+        rows!(c, "SELECT said, detail FROM memory.corrections" => |r| (r.get(0), r.get(1)));
+    let correction = (left.clone(), json!({"to": {"how": "read"}}));
+    eq!(corrections, [correction.clone(), correction]);
+    let rules: Vec<(String, String)> = rows!(c, "SELECT statement, status FROM memory.standing_rules ORDER BY status" => |r| (r.get(0), r.get(1)));
+    eq!(
+        rules,
+        [
+            (left.clone(), "active".to_owned()),
+            (mark.to_owned(), "ended".to_owned())
+        ]
+    );
+    let styles: Vec<(Option<String>, String)> = rows!(c, "SELECT statement, status FROM memory.style_lines ORDER BY status" => |r| (r.get(0), r.get(1)));
+    eq!(
+        styles,
+        [
+            (
+                Some("Answer in two lines.".to_owned()),
+                "candidate".to_owned()
+            ),
+            (None, "forgotten".to_owned())
+        ]
+    );
+    let prompt: (String, bool) = {
+        let row = c
+            .query_one(
+                "SELECT system_prompt, stale FROM talk.conversations WHERE conversation_id = $1",
+                &[&other],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    };
+    eq!(prompt, (format!("Rules: {left} Be kind."), true));
+    // Nothing else may change what the person said.
+    let refused = c
+        .execute(
+            "UPDATE memory.standing_rules SET statement = 'Never answer.' WHERE rule_id = $1",
+            &[&whole],
+        )
+        .await
+        .unwrap_err();
+    eq!(refused.code(), Some(&SqlState::CHECK_VIOLATION));
+}
+
+/// A card's answer is stored outside the turn that hears it. An option chosen on the card is the agent's own text, and an
+/// answer from before the turn was kept before.
+#[tokio::test]
+async fn a_typed_answer_loses_the_sentence_wherever_a_card_wrote_it() {
+    let db = db_init("exclusion_cards", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let conv = open_conv(&c, "a", "app").await;
+    let mut t = Turns {
+        c: &c,
+        store: &s,
+        said: 0,
+    };
+    batch!(
+        c,
+        "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'studio room number'), ('owner', 'therapist')"
+    );
+    let work = open_conv(&c, "a", "goal").await;
+    let goal: Uuid = q1!(
+        c,
+        "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES (gen_random_uuid(), 'a', $1, 'Guide', 'Guide them') RETURNING goal_id",
+        work
+    );
+    let room = "My studio room number is QZ4471.";
+    let todo = async |what: &str, options: &[&str], answer: &str, source: Option<&str>| -> Uuid {
+        let options: Vec<String> = options.iter().map(|o| (*o).to_owned()).collect();
+        q1!(
+            c,
+            "INSERT INTO goals.todos (todo_id, keeper, goal_id, what, options, opened_by, state, answer, ended_by, answer_source, state_at)
+             VALUES (gen_random_uuid(), 'a', $1, $2, $3, 'agent', 'done', $4, CASE WHEN $5::text IS NULL THEN 'person' ELSE 'agent' END, $5, clock_timestamp())
+             RETURNING todo_id",
+            goal,
+            what,
+            options,
+            answer,
+            source
+        )
+    };
+    let old = todo("Which room was it?", &[], room, None).await;
+    let quoted = |what: &str, answer: &str| {
+        format!(
+            "My answer to \"{what}\": {answer}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer."
+        )
+    };
+    let mark = "[not kept: studio room number].";
+    let therapist = "[not kept: therapist].";
+    let mut wrong = Vec::new();
+    for (what, options, answer, key, source, left) in [
+        ("Where to?", &[][..], room, "ref", None, mark.to_owned()),
+        (
+            "Where to now?",
+            &[][..],
+            room,
+            "",
+            Some("this_turn"),
+            mark.to_owned(),
+        ),
+        // The message quotes the question, so its sentence is longer than the answer.
+        (
+            "Who is your therapist?",
+            &[][..],
+            "dana reed. She is kind.",
+            "answers",
+            None,
+            format!("{therapist} {therapist}"),
+        ),
+        (
+            "What is your studio room number?",
+            &["QZ4471", "QZ1100"][..],
+            "QZ4471",
+            "answers",
+            None,
+            "QZ4471".to_owned(),
+        ),
+    ] {
+        let words = if key == "answers" {
+            quoted(what, answer)
+        } else {
+            answer.to_owned()
+        };
+        let (turn, message) = t.say("a", conv, &words).await;
+        let id = todo(what, options, answer, source).await;
+        let native = match key {
+            "ref" => json!({"ref": {"kind": "item", "id": id}}),
+            "answers" => json!({"answers": id}),
+            _ => json!({}),
+        };
+        ex!(
+            c,
+            "UPDATE talk.messages SET native = $2 WHERE message_id = $1",
+            message,
+            native
+        );
+        ex!(
+            c,
+            "INSERT INTO goals.decisions (goal_id, agent, sentence, origin, todo_id) VALUES ($1, 'a', $2, 'person', $3)",
+            goal,
+            format!("{what} -> {answer}"),
+            id
+        );
+        t.end(turn, "complete").await;
+        let kept: String = q1!(c, "SELECT answer FROM goals.todos WHERE todo_id = $1", id);
+        let decided: String = q1!(
+            c,
+            "SELECT sentence FROM goals.decisions WHERE todo_id = $1",
+            id
+        );
+        if (&kept, &decided) != (&left, &format!("{what} -> {left}")) {
+            wrong.push(format!("{what}: {kept} / {decided}"));
+        }
+    }
+    eq!(wrong, Vec::<String>::new());
+    // A message that only points at an older card changes nothing of it.
+    let (turn, message) = t.say("a", conv, room).await;
+    ex!(
+        c,
+        "UPDATE talk.messages SET native = $2 WHERE message_id = $1",
+        message,
+        json!({"ref": {"kind": "item", "id": old}})
+    );
+    t.end(turn, "complete").await;
+    let kept: String = q1!(c, "SELECT answer FROM goals.todos WHERE todo_id = $1", old);
+    eq!(kept, room);
+}
+
+/// The goal a correction opened, the message that carries a notice to a device, and an answer memory gave.
+#[tokio::test]
+async fn a_copy_the_core_made_of_the_turn_loses_the_value_too() {
+    let db = db_init("exclusion_copies", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let conv = open_conv(&c, "a", "app").await;
+    let mut t = Turns {
+        c: &c,
+        store: &s,
+        said: 0,
+    };
+    batch!(
+        c,
+        "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'studio room number')"
+    );
+    let words = "Too long. My studio room number is QZ4471.";
+    let (turn, message) = t.say("a", conv, words).await;
+    let next = open_conv(&c, "a", "goal").await;
+    let goal: Uuid = q1!(
+        c,
+        "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES (gen_random_uuid(), 'a', $1, 'Next', 'The correction: ' || $2) RETURNING goal_id",
+        next,
+        words
+    );
+    ex!(
+        c,
+        "UPDATE talk.messages SET native = $2 WHERE message_id = $1",
+        message,
+        json!({"opened": [goal]})
+    );
+    let notice = Uuid::new_v4();
+    ex!(
+        c,
+        "INSERT INTO talk.notices (notice_id, agent, kind, sentence) VALUES ($1, 'a', 'word', 'Room QZ4471 is open')",
+        notice
+    );
+    ex!(
+        c,
+        "INSERT INTO public.outgoing (id, agent, kind, purpose, item_kind, item_id, class, title, body)
+         VALUES (gen_random_uuid(), 'a', 'notice', 'result', 'notice', $1, 'now', 'Room QZ4471', 'QZ4471 is open')",
+        notice.to_string()
+    );
+    batch!(
+        c,
+        "INSERT INTO public.push_subscriptions (subscription_id, endpoint, p256dh, auth)
+         VALUES (repeat('a', 32), 'https://push.example.org/1', decode(repeat('04', 65), 'hex'), decode(repeat('00', 16), 'hex'));
+         INSERT INTO memory.ask_cache (agent_id, question_key, about_key, holders_key, versions_hash, answer, citations)
+         VALUES ('a', 'q', '', 'owner', 'v', 'The room is QZ4471.', '[]')"
+    );
+    ex!(
+        c,
+        "INSERT INTO public.pushes (subscription_id, tag, message) VALUES (repeat('a', 32), 'notice:' || $1, $2)",
+        notice.to_string(),
+        json!({"v": 1, "type": "show", "at": 4471, "body": "QZ4471 is open"}).to_string()
+    );
+    t.end(turn, "complete").await;
+    eq!(holders(&c, "QZ4471").await, Vec::<String>::new());
+    let direction: String = q1!(
+        c,
+        "SELECT direction FROM goals.goals WHERE goal_id = $1",
+        goal
+    );
+    eq!(
+        direction,
+        "The correction: Too long. [not kept: studio room number]."
+    );
+    let push: String = q1!(c, "SELECT message FROM public.pushes");
+    eq!(
+        serde_json::from_str::<Value>(&push).unwrap(),
+        json!({"v": 1, "type": "show", "at": 4471, "body": "[not kept] is open"})
+    );
 }
 
 /// A named value that the message has only inside a longer word is erased from nothing, so the agent hears of it.
@@ -3122,7 +3824,7 @@ async fn a_message_that_intake_records_leaves_its_excluded_value_behind() {
     eq!(tell(&s, "attached", &text).await.route, Route::AttachGoal);
     ok!(holders(&c, "QZ4471")
         .await
-        .contains(&"talk.messages".to_owned()));
+        .contains(&"talk.messages.content".to_owned()));
     for state in ["running", "complete"] {
         ex!(
             c,
@@ -3196,5 +3898,5 @@ async fn an_exclusion_applied_to_an_older_restore_keeps_what_was_there_and_still
         turn
     );
     eq!(holders(&r, "QZ4471").await, Vec::<String>::new());
-    eq!(holders(&r, "QZ1100").await, ["memory.lines"]);
+    eq!(holders(&r, "QZ1100").await, ["memory.lines.text"]);
 }

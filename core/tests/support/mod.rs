@@ -20,6 +20,21 @@ pub mod s3;
 use rustix::io::Errno;
 use rustix::process::{Pid, setpgid, test_kill_process};
 
+/// Every column of the whole store that holds the text `$1`, read from the catalog: each one of a text, JSON or search
+/// type, also in an array, whatever schema a later migration puts it in. A search vector holds its words in small letters.
+#[allow(dead_code, reason = "the test binaries use the parts they need")]
+pub const HOLDERS: &str = "SELECT format('%s.%s.%s', n.nspname, c.relname, a.attname)
+    FROM pg_attribute AS a JOIN pg_class AS c ON c.oid = a.attrelid JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        JOIN pg_type AS t ON t.oid = a.atttypid
+        LEFT JOIN pg_type AS e ON e.oid = CASE t.typtype WHEN 'd' THEN t.typbasetype ELSE t.typelem END
+    WHERE c.relkind IN ('r', 'm') AND a.attnum > 0 AND NOT a.attisdropped
+        AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+        AND ('S' IN (t.typcategory, e.typcategory) OR t.typname IN ('json', 'jsonb', 'tsvector') OR e.typname IN ('json', 'jsonb'))
+        AND (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM %I.%I WHERE strpos(%I::text, %L) > 0',
+            n.nspname, c.relname, a.attname, CASE t.typname WHEN 'tsvector' THEN lower($1::text) ELSE $1::text END),
+            false, true, '')))[1]::text <> '0'
+    ORDER BY 1";
+
 const OWNER_PASSWORD: &str = "owner";
 const APP_PASSWORD: &str = "app";
 /// A binary runs a test per CPU at once, each with a core that may hold its lock and a pool of 8 connections, and its
