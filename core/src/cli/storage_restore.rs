@@ -38,7 +38,7 @@ use crate::{
 /// The way out when the list beside the set is of no use.
 const NO_GOOD_LIST: &str = "Put the right file back. If there is none, move it out of the folder. If the old store still \
      answers, write a new one with `lina-core storage withdrawals`. Only if it does not, add \
-     `--missing-withdrawals accept`: what was forgotten after the backup may then come back";
+     `--missing-withdrawals accept`: what you made LINA forget, exclude, leave out or revoke is then as it was at the backup";
 /// Where the files are put together, in `LINA_HOME` so that giving them their names is a rename.
 const STAGE: &str = ".restoring";
 /// What this restore makes outside the database, written before it makes any of it.
@@ -224,10 +224,10 @@ impl Restore<'_> {
                 Ok(())
             } else {
                 Err(refused(&format!(
-                    "{} is not beside the set, so what you made LINA forget, excluded, left out or revoked after {} is not known. \
+                    "{} is not beside the set, so what you made LINA forget, exclude, leave out or revoke after {} is not known. \
                      Put the file back, or write it with `lina-core storage withdrawals` if the old store still answers. \
-                     If neither can be done, `--missing-withdrawals accept` opens the set without it, and what was \
-                     forgotten after that backup may come back",
+                     If neither can be done, `--missing-withdrawals accept` opens the set without it, and all of \
+                     that is then as it was at the backup",
                     withdrawals::FILE,
                     self.manifest.database.taken_at()
                 )))
@@ -593,7 +593,7 @@ impl Restore<'_> {
             browser_profiles::renumber(&tx).await?;
             tx.commit().await?;
             println!(
-                "withdrawals since the backup: not known, {} is not beside the set: what was forgotten, excluded, left out or revoked after {} may be back",
+                "withdrawals since the backup: not known, {} is not beside the set: what was forgotten, left out or revoked after {} may be back, and what LINA was told not to keep, or may keep again, is as it was then",
                 withdrawals::FILE,
                 self.manifest.database.taken_at()
             );
