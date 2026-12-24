@@ -3215,7 +3215,9 @@ main:has(> .fileDetail > .deskSide) {
 .deskLines ol {
   counter-reset: line;
   list-style: none;
-  background: linear-gradient(var(--bg-2), var(--bg-2)) left / 40px 100% no-repeat;
+  background:
+    linear-gradient(var(--separator), var(--separator)) 40px 0 / var(--line) 100% no-repeat,
+    linear-gradient(var(--bg-2), var(--bg-2)) left / 40px 100% no-repeat;
 }
 .deskLines li {
   min-height: 28px;

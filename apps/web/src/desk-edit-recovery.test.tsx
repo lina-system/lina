@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
+import { h, render as draw } from "preact";
 import { expect, test, vi } from "vitest";
 import { SyntheticVersions } from "./data/synthetic-desk-versions";
 import { SyntheticSource } from "./data/synthetic-source";
@@ -185,10 +186,10 @@ test("an Edit press whose text arrives after a visit does not undo what was type
   expect(((await show(opened.blob).findByLabelText("텍스트 편집")) as HTMLTextAreaElement).value).toBe("typed later");
 });
 
-test("a text with CRLF line ends is unchanged once the typing is undone", async () => {
+test.each([["CRLF", "\r\n"], ["CR", "\r"]])("a text with %s line ends is unchanged once the typing is undone", async (_, end) => {
   const source = new SyntheticSource({ deskVersions: true }), opened = await source.deskFile(take.repo, take.path);
   if (!opened.ok || !opened.etag || opened.kind !== "bytes") throw new Error("no file");
-  const panel = render(<VersionPanel {...take} file={{ ...opened, blob: new Blob(["a\r\nb\r\n"]) }} etag={opened.etag} source={source} api={source.deskVersions!} onChanged={vi.fn()} />);
+  const panel = render(<VersionPanel {...take} file={{ ...opened, blob: new Blob([`a${end}b${end}`]) }} etag={opened.etag} source={source} api={source.deskVersions!} onChanged={vi.fn()} />);
   fireEvent.click(panel.getByRole("button", button("편집")));
   const field = await panel.findByLabelText("텍스트 편집");
   fireEvent.input(field, { target: { value: "a\nb\nc" } });
@@ -196,4 +197,47 @@ test("a text with CRLF line ends is unchanged once the typing is undone", async 
   fireEvent.input(field, { target: { value: "a\nb\n" } });
   expect(hasUnsavedEdit(source)).toBe(false);
   expect((panel.getByRole("button", button("저장")) as HTMLButtonElement).disabled).toBe(true);
+});
+
+/** One text file with an edit in it, drawn by a panel of its own. */
+async function edited(source: SyntheticSource, value: string) {
+  const opened = await source.deskFile(take.repo, take.path);
+  if (!opened.ok || !opened.etag || opened.kind !== "bytes") throw new Error("no file");
+  const props = { ...take, file: opened, etag: opened.etag, source, api: source.deskVersions!, onChanged: vi.fn() };
+  const panel = render(<VersionPanel {...props} />);
+  fireEvent.click(panel.getByRole("button", button("편집")));
+  fireEvent.input(await panel.findByLabelText("텍스트 편집"), { target: { value } });
+  return { props, opened, panel };
+}
+
+test("an answer that lands before the returned editor has settled still closes it", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), { props, panel } = await edited(source, "saved line");
+  let answer = () => {};
+  vi.spyOn(source.deskVersions!, "save").mockImplementationOnce(() => new Promise((done) => { answer = () => done({ ok: true, data: { commit: "new" } }); }));
+  fireEvent.click(panel.getByRole("button", button("저장")));
+  await act(async () => cleanup());
+  // Drawn without act, which would run the late effects at once.
+  const root = document.body.appendChild(document.createElement("div"));
+  draw(h(VersionPanel, props), root);
+  expect(within(root).getByRole("textbox")).toBeTruthy();
+  answer();
+  await waitFor(() => expect(within(root).queryByRole("textbox")).toBeNull());
+  draw(null, root);
+  root.remove();
+});
+
+test("a conflict found by the panel that was left shows in the one that is open", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), { props, opened, panel } = await edited(source, "my own line");
+  let first = () => {}, second = () => {};
+  vi.spyOn(source.deskVersions!, "save").mockResolvedValueOnce({ ok: false, status: 412, detail: null });
+  const read = vi.spyOn(source, "deskFile").mockImplementationOnce(() => new Promise((done) => { first = () => done({ ...opened, blob: new Blob(["their line"]), etag: "newer" }); }));
+  fireEvent.click(panel.getByRole("button", button("저장")));
+  await waitFor(() => expect(read).toHaveBeenCalledOnce());
+  await act(async () => cleanup());
+  const slow = Object.assign(new Blob(["their line"]), { arrayBuffer: () => new Promise<ArrayBuffer>((done) => { second = () => done(new TextEncoder().encode("their line").buffer as ArrayBuffer); }) });
+  const back = render(<VersionPanel {...props} file={{ ...opened, blob: slow }} etag="newer" />);
+  await act(async () => first());
+  await act(async () => second());
+  await back.findByText("their line");
+  expect((back.getByLabelText("내 초안") as HTMLTextAreaElement).value).toBe("my own line");
 });

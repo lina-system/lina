@@ -34,7 +34,7 @@ export const clearFileEdits = (source: Source) => { LEFT.delete(source); };
 /** A save or a restore under way, by what was open when it was sent, so that a panel opened again meanwhile waits for the same answer. */
 const SENT = new WeakMap<Panel, Promise<WriteResult<unknown>>>();
 /** A text field knows only LF, so line ends alone are no change. */
-const lines = (text: string) => text.replace(/\r\n/g, "\n");
+const lines = (text: string) => text.replace(/\r\n?/g, "\n");
 const isChanged = ({ draft }: Extract<Panel, { kind: "editing" }>) => draft.kind === "upload" || lines(draft.original) !== lines(draft.value);
 export const hasUnsavedEdit = (source: Source) => [...(LEFT.get(source)?.values() ?? [])].some((panel) => panel.kind === "editing" && isChanged(panel));
 
@@ -179,7 +179,9 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
     const latest = read ?? await source.deskFile(repo, path);
     const content = latest.ok ? await readContent(latest, text) : null;
     setBusy(false);
-    if (left.get(key) !== editing) return;
+    const now = left.get(key);
+    // The panel that was left, or this one, has already put a newer state here.
+    if (now !== editing) { if (now) drawPanel(now); return; }
     if (latest.ok && latest.etag && content !== null) show({ ...editing, conflict: { kind: "latest", etag: latest.etag, content } });
     else show({ ...editing, conflict: { kind: "unread" } });
   }
@@ -218,8 +220,8 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
     } else setError(W.readFailed());
     setBusy(false);
   }
-  // The file moved on while the edit was away: both texts show before anything can be saved.
-  useEffect(() => {
+  // The file moved on while the edit was away: both texts show before anything can be saved. Before the paint, so that no answer slips past.
+  useLayoutEffect(() => {
     const answer = SENT.get(panel);
     if (answer) void answered(answer, panel);
     else if (panel.kind === "editing" && (panel.conflict?.kind === "latest" ? panel.conflict.etag : panel.etag) !== etag) void compare(panel, file);
@@ -289,7 +291,7 @@ function Editor({ name, panel, busy, focused, setPanel, cancel, retry, save }: {
   cancel: () => void; retry: () => void; save: (content: Blob, tag: string) => void;
 }) {
   const { draft, conflict } = panel, field = useRef<HTMLTextAreaElement>(null), id = useId();
-  const rows = draft.kind === "text" ? draft.value.split(/\r?\n/) : [];
+  const rows = draft.kind === "text" ? lines(draft.value).split("\n") : [];
   // The bar's Edit button leaves with the bar's actions, so the field takes the focus from it.
   useLayoutEffect(() => { if (focused) field.current?.focus({ preventScroll: true }); }, []);
   const unchanged = !isChanged(panel);
