@@ -299,7 +299,8 @@ a restore refuses that set until you migrate the store and run this command, or 
 `lina-core storage reapply <folder>` applies `withdrawals.json` to the database `LINA_STORE_OWNER_DSN` names, all of it or
 nothing. It is for a dump that was put back in the place of the store it came from, with the files and repositories left as
 they were: the [restore script of an upgrade](../operations/install.md#upgrade) calls it before it starts the server. The
-Brain repository keeps what was written since, also a page with the name of a forgotten one. The command
+Brain repository keeps what was written since, also a page with the name of a forgotten one. Before it applies the list, it
+closes the connections you had approved that were not saved yet at the backup, so the server does not make them. The command
 refuses a missing or unreadable list, another installation's list, and a store whose migrations are not this
 `lina-core`'s.
 

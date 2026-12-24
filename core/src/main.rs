@@ -31,6 +31,7 @@ use lina_core::nodes::{self, roster};
 use lina_core::panics;
 use lina_core::permissions::passkey::Site;
 use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
+use lina_core::permissions::withdrawn::close_mcp_installs;
 use lina_core::review::{self, ReviewError};
 use lina_core::scheduler::RoutineChange;
 use lina_core::scheduler::cron::{self as routine, RoutineError};
@@ -2215,6 +2216,9 @@ async fn storage_reapply(folder: &Path) -> Result<(), Error> {
             withdrawals::FILE
         )));
     }
+    let tx = client.transaction().await?;
+    close_mcp_installs(&tx).await?;
+    tx.commit().await?;
     // The store is the dump as it was put back: this command migrates nothing.
     let settings_at = withdrawals::settings_at(&client).await?;
     let applied = kept
