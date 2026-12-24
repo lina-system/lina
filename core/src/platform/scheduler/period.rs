@@ -170,7 +170,7 @@ pub(crate) struct Binding {
     pub schedule: Schedule,
     pub account_id: i64,
     pub account: String,
-    pub progress: crate::memory::readers::mail::period::Progress,
+    pub progress: crate::channels::readers::mail::period::Progress,
     id: i64,
     first: DateTime<Utc>,
 }
