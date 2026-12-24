@@ -4713,6 +4713,64 @@ async fn forget_concurrent_summary_propagation_does_not_deadlock() {
 }
 
 #[tokio::test]
+async fn forget_the_line_an_opened_result_quotes_as_today_and_not_the_one_between() {
+    const FIRST: &str = "The delivery is on Monday.";
+    const LAST: &str = "The delivery is on Wednesday.";
+    let db = alpha_db("talk_forget_quoted_today");
+    page(&db, PAGE, "*", "").await;
+    let last = line(&db, PAGE, "agent", LAST).await;
+    let between = line(&db, PAGE, "agent", "The delivery is on Tuesday.").await;
+    let first = line(&db, PAGE, "agent", FIRST).await;
+    for (old, new) in [(first, between), (between, last)] {
+        db_exec(
+            &db,
+            "UPDATE memory.lines SET state = 'replaced', replaced_by = $2 WHERE line_id = $1",
+            &[&old, &new],
+        )
+        .await;
+    }
+    let [first, between, last] = [first, between, last].map(|id| format!("line:{id}"));
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_open", open {"ref": &first}), says("Wednesday."),
+            rcall!("call_forget_between", forget {"refs": [&between]}), says("Forgotten."),
+            rcall!("call_forget_last", forget {"refs": [&last]}), says("Forgotten."),
+        },
+    );
+    // The result the engine stored, and the one the next request sends.
+    let kept = async || -> [Value; 2] {
+        let stored: String = q1(
+            &db,
+            "SELECT content FROM talk.messages WHERE role = 'tool' AND tool_call_id = 'call_open'",
+            &[],
+        )
+        .await;
+        let sent = m.requests().last().unwrap().clone();
+        [
+            serde_json::from_str(&stored).unwrap(),
+            res(&sent, "call_open"),
+        ]
+    };
+
+    say_ok(&core, "When is the delivery?").await;
+    say_ok(&core, &format!("Forget {between}.")).await;
+    for opened in kept().await {
+        assert_eq!(
+            (&opened["current"], &opened["now"]),
+            (&json!(last), &json!(LAST))
+        );
+    }
+    say_ok(&core, &format!("Forget {last}.")).await;
+    for opened in kept().await {
+        assert_eq!(
+            (&opened["text"], &opened["now"]),
+            (&json!(FIRST), &json!("This item was forgotten."))
+        );
+    }
+}
+
+#[tokio::test]
 async fn forget_second_line_after_first_redacts_open_msg_mid_fence_slice() {
     const FACT_OLD: &str = "Rowan keeps amber glass in the boathouse.";
     let fact_new = format!(

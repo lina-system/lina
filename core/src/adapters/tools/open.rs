@@ -25,18 +25,6 @@ const OPEN_MAX_BYTES: usize = 24 * 1024;
 const CHANNEL: &str =
     "SELECT date, text, length, origin FROM memory.open_channel_message($1, $2, $3)";
 
-const LINE: &str = "SELECT l.at::text, l.grade, 'page:' || l.page_slug, substr(l.text, $2 + 1, $3) AS text,
-        length(l.text) AS length,
-        memory.line_channel_refs(l.line_id),
-        coalesce('line of page:' || l.page_slug, 'line about ' || l.who) AS origin,
-        {state} AS state, successor.line_id AS replaced_by, successor.grade AS successor_grade, left(successor.text, $3) AS successor_text,
-        to_char(l.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at, l.end_reason,
-        rival.line_id AS contested_with,
-        ARRAY(SELECT s.message_id FROM memory.line_sources AS s WHERE s.line_id = l.line_id AND s.message_id IS NOT NULL ORDER BY s.message_id)
-    FROM memory.lines AS l LEFT JOIN memory.lines AS successor ON successor.line_id = l.replaced_by
-    {rival}
-    WHERE l.line_id = $1";
-
 const SPAN: &str = "SELECT to_char(s.read_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
         'external'::text AS grade, substr(checked.text, $2 + 1, $3) AS text, length(checked.text) AS length, s.origin
     FROM memory.spans AS p
@@ -189,7 +177,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         needs.services.learned_findings,
     );
     let mut desc = format!(
-        "Open the whole text behind the ref of a search hit ({REFS}), at most {PAGE_CHARS} characters per call. A sum: ref is a summary of older turns: it opens to the messages it stands for, or to the summaries under it, each behind its own ref. To read from a summary down to the original messages in one call, pass the same ref to expand. A line: ref is a line of a brain page: it gives its page's ref and the msg: refs of its sources. A page: ref is a brain page: it opens to its text, then its lines, each behind its own ref; a replaced or ended line shows its state in place of its text. A goal, to-do or decision ref is a row of the work record, and every agent may open every one of them. Its text is the text search indexes. A decision's grade says who made it: owner the person, agent the agent's assumption, default the default. A goal ref may carry the goal's title instead of its id: one goal of that title opens, several answer with their refs. A file:<run id>/<name> ref is a file a proven run of a goal of yours handed in, by the name its result gives; its text comes in pages like a message, and only the goal's own agent may open it. When 'next' is a number, call again with at=next for the rest. A person's shared page and your own page about the same person are two pages, and opening one names the other when it exists."
+        "Open the whole text behind the ref of a search hit ({REFS}), at most {PAGE_CHARS} characters per call. A sum: ref is a summary of older turns: it opens to the messages it stands for, or to the summaries under it, each behind its own ref. To read from a summary down to the original messages in one call, pass the same ref to expand. A line: ref is a line of a brain page: it gives its page's ref and the msg: refs of its sources. A page: ref is a brain page: it opens to its text, then its lines, each behind its own ref; a replaced or ended line shows its state in place of its text. A replaced line: ref gives its immediate replacement as 'replaced_by', and as 'current' and 'now' the ref and text of the line that holds today. A null 'current' means no value is known to hold today: 'last' and 'last_state' then name the last correction you may read, if there is one, and whether it was ended, is contested or was itself replaced. A goal, to-do or decision ref is a row of the work record, and every agent may open every one of them. Its text is the text search indexes. A decision's grade says who made it: owner the person, agent the agent's assumption, default the default. A goal ref may carry the goal's title instead of its id: one goal of that title opens, several answer with their refs. A file:<run id>/<name> ref is a file a proven run of a goal of yours handed in, by the name its result gives; its text comes in pages like a message, and only the goal's own agent may open it. When 'next' is a number, call again with at=next for the rest. A person's shared page and your own page about the same person are two pages, and opening one names the other when it exists."
     );
     if needs.services.learned_findings {
         desc.push_str(
@@ -343,7 +331,7 @@ pub(super) async fn open(
                 tx.query_opt(&crate::memory::summaries::open(), &[&id, &at, &PAGE_CHARS])
                     .await?
             }
-            Target::Line(id) => tx.query_opt(&LINE.replace("{state}", trust::SHOWN_STATE).replace("{rival}", trust::RIVAL), &[&id, &at, &PAGE_CHARS]).await?,
+            Target::Line(id) => crate::memory::lines::open(tx, id, at, PAGE_CHARS).await?,
             Target::Span(id) => tx.query_opt(SPAN, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Page(slug) => tx.query_opt(&PAGE.replace("{rival}", trust::RIVAL), &[&slug, &at, &PAGE_CHARS]).await?,
             Target::Goal(id) => tx.query_opt(GOAL, &[&id, &at, &PAGE_CHARS]).await?,
@@ -370,7 +358,7 @@ pub(super) async fn open(
                 } else {
                     None
                 };
-                let message_ids: Vec<i64> = row.get(14);
+                let message_ids: Vec<i64> = row.get("message_ids");
                 let mut sources =
                     crate::talk::queries::message_refs_by_ids(tx, &message_ids).await?;
                 sources.extend(row.get::<_, Vec<String>>(5));
@@ -649,8 +637,19 @@ fn line_open(
         "replaced" => {
             if let Some(s) = row.get::<_, Option<i64>>("replaced_by") {
                 line["replaced_by"] = json!(format!("line:{s}"));
-                if row.get::<_, Option<String>>("successor_grade").as_deref() != Some("external") {
-                    line["now"] = json!(row.get::<_, Option<String>>("successor_text"));
+            }
+            line["current"] = Value::Null;
+            if let Some(last) = row.get::<_, Option<i64>>("last_id") {
+                let (last, last_state) =
+                    (format!("line:{last}"), row.get::<_, String>("last_state"));
+                if last_state == "current" {
+                    line["current"] = json!(last);
+                    if row.get::<_, String>("last_grade") != "external" {
+                        line["now"] = json!(row.get::<_, String>("last_text"));
+                    }
+                } else {
+                    line["last"] = json!(last);
+                    line["last_state"] = json!(last_state);
                 }
             }
         }
