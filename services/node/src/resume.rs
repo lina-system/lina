@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use lina_core::goals::contract::resume::{
     Assignment, Failure, MAX_UNENCODED_BYTES, Pair, Restored, Save, SavedFile, allowed, hash,
@@ -377,69 +377,59 @@ fn materialize(
     .map_err(|_| Failure::Journal)
 }
 
-/// Where the node keeps the generation of the claim that last opened the run's session here.
-fn holder(folder: &Folder, given: &Given) -> PathBuf {
-    folder.root.join(format!("{}.generation", given.run))
-}
-
-pub(super) fn hold(folder: &Folder, given: &Given) -> std::io::Result<()> {
-    fs::write(holder(folder, given), given.claim_generation.to_string())
-}
-
-/// Moves aside what an evicted claim of this run left here (lina#2092), so two claims never share a session. A run with
-/// no saved revision starts a new session in the work folder as it stands. A run with one goes back to it, unless the
-/// claim that saved it is the last that ran here: then `prepare` compares the local copy with it.
-pub(super) async fn set_aside(
+/// Makes the run's folder ready for this claim's session. What an evicted claim of the run left here is moved aside
+/// (lina#2092), so two claims never share a session: a run with no saved revision starts a new one in the work folder as
+/// it stands, and a run with one goes back to it. The folder of the claim that saved the revision stays, and `prepare`
+/// compares it.
+pub(super) async fn take_over(
     core: &Core,
     folder: &Folder,
     given: &mut Given,
-    workspace: (bool, Option<Checkout>),
+    mut workspace: (bool, Option<Checkout>),
 ) -> Result<(bool, Option<Checkout>), SetUp> {
     let dir = folder.root.join(given.run.to_string());
-    if !dir.exists() {
-        return Ok(workspace);
-    }
+    // The claim that last opened the run's session on this node.
+    let holder = folder.root.join(format!("{}.generation", given.run));
     let saved = given.checkpoint.as_ref().and_then(|c| c.restore.as_ref());
     let evicted = match saved {
-        Some(save) => disk::present(fs::read_to_string(holder(folder, given)))?
-            .and_then(|generation| generation.parse::<i64>().ok())
-            .is_some_and(|generation| generation != save.pair.generation),
-        None => given.engine.as_ref().is_some_and(|e| !e.resume),
+        Some(save) => disk::present(fs::read_to_string(&holder))?
+            .is_some_and(|generation| generation != save.pair.generation.to_string()),
+        None => true,
     };
-    if !evicted {
-        return Ok(workspace);
-    }
-    if dir.join("session.jsonl").exists() {
-        let held = Held {
-            run: given.run,
-            claim: given.claim,
-        };
-        engine::recover_usage(core, &folder.root, held).await?;
-    }
-    let restored = saved.map(|save| save.pair.workspace_head.clone());
-    let aside = folder
-        .root
-        .join(format!("{}.before-{}", given.run, given.claim_generation));
-    note(
-        &folder.log,
-        format_args!(
-            "an earlier claim of the run was moved off this node; its session is kept in {}",
-            aside.display()
-        ),
-    );
-    match restored {
-        Some(head) if workspace.0 => {
+    if evicted && dir.exists() {
+        let head = saved.map(|save| save.pair.workspace_head.clone());
+        if dir.join("session.jsonl").exists() {
+            let held = Held {
+                run: given.run,
+                claim: given.claim,
+            };
+            engine::recover_usage(core, &folder.root, held).await?;
+        }
+        let aside = folder
+            .root
+            .join(format!("{}.before-{}", given.run, given.claim_generation));
+        note(
+            &folder.log,
+            format_args!(
+                "an earlier claim of the run was moved off this node; its session is kept in {}",
+                aside.display()
+            ),
+        );
+        if let Some(head) = head
+            && workspace.0
+        {
             // The work folder goes first: a stop between the two moves leaves the run's folder to be moved again.
             fs::rename(&folder.work, dir.join("work"))?;
             fs::rename(&dir, &aside)?;
             given.workspace_head = head;
-            folder.checkout(given).await
-        }
-        _ => {
+            workspace = folder.checkout(given).await?;
+        } else {
             fs::rename(&dir, &aside)?;
-            Ok(workspace)
         }
     }
+    // Before anything is restored, so the next claim also moves a half-restored folder aside.
+    fs::write(holder, given.claim_generation.to_string())?;
+    Ok(workspace)
 }
 
 pub(super) async fn prepare(
