@@ -984,6 +984,79 @@ mod tests {
         }
     }
 
+    /// Runs in a child whose git copies a link to `/dev/full` into each new clone, so the node's last write to the clone
+    /// finds a full disk, whatever room the machine has.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_reclaim_waits_for_room_on_a_full_disk_and_keeps_its_saved_revision() {
+        const CHILD: &str = "LINA_TEST_FULL_DISK";
+        let Some(root) = std::env::var_os(CHILD).map(std::path::PathBuf::from) else {
+            let temp = TempDir::new("full_disk");
+            fs::create_dir_all(temp.path().join("template/info")).unwrap();
+            let name = "a_reclaim_waits_for_room_on_a_full_disk_and_keeps_its_saved_revision";
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--nocapture", "--exact"])
+                .arg(format!("drive::resume::tests::{name}"))
+                .env(CHILD, temp.path())
+                .env("GIT_TEMPLATE_DIR", temp.path().join("template"))
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(
+                child.success(),
+                "the child failed; its own message is above"
+            );
+            assert!(temp.path().join("done").exists(), "the child ran no test");
+            return;
+        };
+        let exclude = root.join("template/info/exclude");
+        let fill = || std::os::unix::fs::symlink("/dev/full", &exclude).unwrap();
+        let claims = Claims::new("disk_full");
+        let node = claims.node("node");
+        let saved = claims.saved(&node, 1).await;
+        let mut evicted = claims.given(2, Some(&saved));
+        claims.take(&node, &mut evicted).await.unwrap();
+        // Once the failed try left nothing, and once a whole clone, as when the disk fills after the clone is handed over.
+        for (generation, whole) in [(3, false), (5, true)] {
+            let failed = || {
+                let log = fs::read_to_string(node.root.join(crate::folder::LOG)).unwrap();
+                log.matches("the clone failed: No space left on device")
+                    .count()
+            };
+            let earlier = failed();
+            fill();
+            let mut next = claims.given(generation, Some(&saved));
+            let mut taking = std::pin::pin!(claims.take(&node, &mut next));
+            let refused = async {
+                while failed() == earlier {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            };
+            tokio::select! {
+                biased;
+                taken = &mut taking => panic!("the full disk ended the claim: {:?}", taken.err()),
+                waited = tokio::time::timeout(Duration::from_secs(60), refused) => waited.unwrap(),
+            }
+            fs::remove_file(&exclude).unwrap();
+            if whole {
+                let given = claims.given(generation, Some(&saved));
+                node.checkout(&given).await.unwrap();
+            }
+            let taken = tokio::time::timeout(Duration::from_secs(60), taking).await;
+            let (continued, _) = taken.unwrap().unwrap();
+            assert!(!continued, "a new clone was taken for the run's own work");
+            claims.restored(&node, generation + 1, &saved).await;
+        }
+        fill();
+        let mut last = claims.given(7, Some(&saved));
+        let end = claims.take_within(&node, &mut last, Duration::from_secs(1));
+        let end = end.await.err();
+        assert_eq!(format!("{end:?}"), "Some(Restore(Repository))");
+        fs::remove_file(&exclude).unwrap();
+        claims.restored(&node, 8, &saved).await;
+        fs::write(root.join("done"), "").unwrap();
+    }
+
     #[tokio::test]
     async fn session_files_are_private_to_the_run_and_share_the_snapshot_budget() {
         let temp = TempDir::new("local");
