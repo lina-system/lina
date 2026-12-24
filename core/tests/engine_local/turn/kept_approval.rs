@@ -975,11 +975,32 @@ async fn a_yes_that_waits_for_the_turn_lets_no_call_of_a_removed_server_run() {
     c.owner.batch_execute("ROLLBACK").await.unwrap();
     // That was the last read of the answer, so only the message has a transaction open once the answer is ready.
     kept.open(1).await;
-    assert!(c.of("verdict").is_empty(), "the turn still waits");
+    let waits: Vec<bool> = c
+        .col(
+            "SELECT starts_with(query, 'INSERT INTO talk.messages') AND wait_event = 'relation'
+             FROM pg_stat_activity
+             WHERE datname = current_database() AND usename = 'lina_app' AND xact_start IS NOT NULL",
+            &[],
+        )
+        .await;
+    assert_eq!(waits, [true], "the message is being stored");
+    // The ask that opened the card has its verdict from before.
+    assert!(
+        c.of("verdict").iter().all(|v| v["id"] != "a1"),
+        "the turn still waits"
+    );
     kept.servers(&[]).await;
     messages.batch_execute("ROLLBACK").await.unwrap();
     talking.await.unwrap();
     steering.await.unwrap();
+    let turns: i64 = c
+        .scalar(
+            "SELECT count(DISTINCT turn_id) FROM talk.messages
+             WHERE role = 'user' AND (content LIKE '%Open the folder.' OR content LIKE '%Then close it.')",
+            &[],
+        )
+        .await;
+    assert_eq!(turns, 1, "the running turn stored the message itself");
     assert_eq!(kept.ran(REMOTE), 0, "the server was removed");
     assert_no_server(c, "a1");
 }
