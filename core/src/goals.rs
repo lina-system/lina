@@ -359,8 +359,8 @@ pub use run::{
     run_cancel_silent, run_check, run_check_at, run_claim, run_claim_without_skills, run_cleanup,
     run_cleanup_at, run_end, run_end_at, run_lost, run_not_handed, run_note, run_notes_hand,
     run_object, run_object_at, run_queue, run_read, run_refused, run_renew, run_take, run_unjoined,
-    run_unstarted, run_verdict, run_verdict_at, run_waits, runs_recover_quiet, runs_running,
-    runs_with_skills, task_needs_set,
+    run_unstarted, run_verdict, run_verdict_at, run_waits, running_runs, runs_recover_quiet,
+    runs_running, runs_with_skills, task_needs_set,
 };
 pub use session::of_goal_for_share;
 pub use stall::{STALL, Stall, runs_stall};
