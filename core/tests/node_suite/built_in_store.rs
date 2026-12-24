@@ -12,7 +12,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::IntoResponse as _;
 use lina_core::goals::{self, RunId};
-use lina_core::large_files::POINTER_LIMIT;
+use lina_core::large_files::Threshold;
 use lina_core::store::Store;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -341,7 +341,7 @@ async fn a_desk_file_over_8_mib_is_kept_apart_from_the_brains_and_read_after_a_r
     let mut core = core_on(&db, &magpie, &home, &args);
 
     let (film_bytes, film_sha) = film(9 * 1024 * 1024);
-    let (page_bytes, page_sha) = film(POINTER_LIMIT + 7);
+    let (page_bytes, page_sha) = film(Threshold::DEFAULT.bytes() + 7);
     let saved = [
         ("inbox", "files", "media/talk.mp4", &film_bytes, &film_sha),
         ("brain", "brain", "media/talk.mp4", &film_bytes, &film_sha),

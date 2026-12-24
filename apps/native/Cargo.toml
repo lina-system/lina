@@ -1,16 +1,39 @@
 # SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-# Skeleton Rust workspace for future native desktop and mobile apps (M10 #35, M11).
+# Rust workspace for the native desktop and mobile apps (M10 #35, M11).
 
 [workspace]
 resolver = "3"
-members = ["client", "app"]
+members = ["client", "client/fake-core", "client/state", "app", "dirs"]
 
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
 license-file = "../LICENSE"
 publish = false
-rust-version = "1.99.1"
+rust-version = "1.100"
 
 [workspace.dependencies]
+# The official GPUI crates (Apache-2.0). Pin exactly: a 0.x minor may change the API.
+gpui = { version = "=0.3.0", default-features = false }
+# runtime_shaders compiles the shaders when the app starts, so no build needs Xcode's separate Metal
+# toolchain. Leaving out the default "multithreaded" lets the web build use stable Rust.
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
+futures = "0.3.34"
+jiff = "0.2.46"
 lina-native-client = { path = "client" }
+lina-native-fake-core = { path = "client/fake-core" }
+lina-native-state = { path = "client/state" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = "1.49.0"
+unicode-segmentation = "1.13.3"
+
+# zed-font-kit uses two functions of `dirs`, which brings `option-ext` (MPL-2.0) into the Mac and iPhone builds. Our own
+# `dirs/` has those two and keeps it out. Remove both when a GPUI update no longer needs `dirs`, or `dirs` no longer
+# needs `option-ext`. Cargo says nothing when zed-font-kit asks for a version that ours does not satisfy and this patch
+# stops applying. A test in `dirs/` then fails.
+[patch.crates-io]
+dirs = { path = "dirs" }
+
+[profile.release]
+strip = "debuginfo"

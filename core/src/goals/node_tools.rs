@@ -372,7 +372,7 @@ pub const TOOLS: &[Tool] = &[
             brief: "printf 'ok\\n' > proof.txt\n",
             file: "proof.txt",
         }),
-        kind: Kind::Machine,
+        kind: Kind::Agent,
         pin: Some("pinned-stand-in 1.0.0"),
         models: false,
         home_files: &[],
