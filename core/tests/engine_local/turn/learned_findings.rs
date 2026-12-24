@@ -2151,9 +2151,12 @@ async fn the_order_of_two_forgets_does_not_change_what_earlier_results_keep() {
     )
     .await;
     let (_, sp1, sp2) = seed_finding_with(&c, "base-note", "Base totals", "Count twice.").await;
-    for (turn, code, order) in [
-        (1, "TB99871", ["plates", "door"]),
-        (3, "RV44120", ["door", "plates"]),
+    for (turn, code, order, note) in [
+        (1, "TB99871", ["plates", "door"], ""),
+        (3, "RV44120", ["door", "plates"], ""),
+        // The third identical call of a turn gets a note after its JSON.
+        (5, "HN73902", ["plates", "door"], "\nNote: a third call."),
+        (7, "LC20685", ["door", "plates"], "\nNote: a third call."),
     ] {
         let name = |what: &str| format!("{what}-{turn}");
         let plates = format!("Plates are washed on Friday, round {turn}.");
@@ -2177,6 +2180,15 @@ async fn the_order_of_two_forgets_does_not_change_what_earlier_results_keep() {
                 result.contains(code) && result.contains("garage latch"),
                 "{result}"
             );
+        }
+        for (call, ..) in &calls {
+            c.owner
+                .execute(
+                    "UPDATE talk.messages SET content = content || $2 WHERE uid = $1",
+                    &[call, &note],
+                )
+                .await
+                .unwrap();
         }
 
         let refs = order.map(|what| format!("msg:alpha:{}", name(what)));
