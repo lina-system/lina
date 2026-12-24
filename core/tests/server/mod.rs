@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -58,6 +58,7 @@ pub fn owner_args(folder: &Path) -> Vec<String> {
     let script = folder.join("tailscale");
     fs::write(&script, TAILSCALE).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let own_user = fs::metadata(&script).unwrap().uid().to_string();
     [
         "--owner-login",
         "owner@example.com",
@@ -65,6 +66,9 @@ pub fn owner_args(folder: &Path) -> Vec<String> {
         "phone",
         "--tailscale",
         script.to_str().unwrap(),
+        // The tests stand in for the proxy and run as the core's own user.
+        "--local-proxy",
+        &own_user,
     ]
     .map(str::to_owned)
     .to_vec()
@@ -309,6 +313,19 @@ impl Core {
                 "the core did not exit on SIGTERM"
             );
             thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Waits for the core to end by itself.
+    #[allow(dead_code, reason = "only the test of a panic lets the core end")]
+    pub async fn ended(&mut self) -> process::ExitStatus {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "the core did not end");
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 

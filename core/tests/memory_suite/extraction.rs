@@ -208,6 +208,102 @@ async fn only_a_committed_success_publishes_a_turn_and_a_span_alone_is_not_a_cit
     assert_eq!(jobs, [id]);
 }
 
+/// One tool call can keep several sources on one message, and two of them can state the same fact.
+#[tokio::test]
+async fn a_forgotten_line_drawn_again_from_another_source_is_asked_for_once() {
+    use lina_core::memory::forget::{self, Scope, TargetRef};
+    use lina_core::memory::{Extract, Refiner};
+    use lina_core::store::AgentId;
+
+    let db = db_init("extraction_forgotten_line", &["a"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 2).await;
+    let agent = AgentId::new("a");
+    let conv = open_conv(&o, "a", "app").await;
+    ex!(
+        o,
+        "INSERT INTO talk.turns(turn_id,agent_id,conversation_id,state,model,reasoning_effort)
+        VALUES(gen_random_uuid(),'a',$1,'running','test-model','medium')",
+        conv
+    );
+    batch!(
+        o,
+        "INSERT INTO talk.messages(uid,source,agent_id,role,content,content_sha256,turn_id)
+        SELECT 'read','agent','a','tool','read','x',turn_id FROM talk.turns; SET lina.agent_id='a'"
+    );
+    let _: i64 = q1!(o, SOURCE, "report", "Report: Acme shipped 72 crates.");
+    let invoice = "Invoice: Acme was billed for 72 crates. The Lisbon office signed it.";
+    let second: i64 = q1!(o, SOURCE, "invoice", invoice);
+    batch!(o, "UPDATE talk.turns SET state='complete', ended_at=now()");
+
+    let fact = |fact: &str, quote: &str| serde_json::json!({"kind":"company","name":"Acme","date":"2026-01-01","fact":fact,"quote":quote});
+    let (forgotten, kept) = ("Acme sent 72 crates", "Acme has an office in Lisbon");
+    let answer = |facts: &[serde_json::Value]| {
+        Reply::Stream(vec![serde_json::json!({"facts": facts}).to_string()], None)
+    };
+    let mut replies = vec![answer(&[fact(forgotten, "Acme shipped 72 crates.")])];
+    replies.extend((0..3).map(|_| {
+        answer(&[
+            fact(forgotten, "Acme was billed for 72 crates."),
+            fact(kept, "The Lisbon office signed it."),
+        ])
+    }));
+    let mock = Magpie::start(replies);
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let job = Extract::Remaining;
+    let step = async || {
+        let batch = sc!(&s, "a", |tx| job.next(tx).await)?;
+        let drawn = job.refine(&gateway, &agent, &batch).await.unwrap();
+        let stored = s.scoped(&agent, async |tx| job.store(tx, batch, drawn).await);
+        Some(stored.await.map_err(|error| format!("{error:?}")))
+    };
+    assert_eq!(step().await, Some(Ok(())));
+    let line: i64 = q1!(
+        o,
+        "SELECT line_id FROM memory.lines WHERE text=$1",
+        forgotten
+    );
+    let ordering = open_conv(&o, "a", "goal").await;
+    let order = format!("Forget line:{line}.");
+    let who = Some("person:owner");
+    let (order, _, _) =
+        crate::forget::insert_turn_msg(&o, ordering, "a", "running", "order", who, &order).await;
+    forget::run(
+        &s,
+        None,
+        &agent,
+        order,
+        &[TargetRef::Line(line)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    // A claim that was never settled runs out after ten minutes.
+    let mut asked = Vec::new();
+    while asked.len() < 3
+        && let Some(stored) = step().await
+    {
+        asked.push(stored);
+        batch!(
+            o,
+            "UPDATE memory.extraction_jobs SET due_at=now() WHERE outcome IS NULL"
+        );
+    }
+    let failures: i32 = q1!(
+        o,
+        "SELECT failures FROM memory.extraction_jobs WHERE kind='source' AND item=$1",
+        second
+    );
+    assert_eq!(
+        asked,
+        [Ok(())],
+        "the source is asked again, with {failures} failures counted"
+    );
+    let lines: Vec<String> = rows! { o, "SELECT text FROM memory.lines ORDER BY line_id" };
+    assert_eq!(lines, [kept]);
+}
+
 pub(super) async fn seed_report(o: &Client, body: &str) -> i64 {
     let conv = open_conv(o, "a", "app").await;
     ex!(

@@ -415,7 +415,7 @@ async fn a_ticket_redeemed_around_removal_receives_no_batches() {
         core.agents.strip_suffix("/agents").unwrap()
     );
     let remove_task = tokio::spawn(async move {
-        reqwest::Client::builder()
+        lina_core::http_client::builder()
             .no_proxy()
             .build()
             .unwrap()
