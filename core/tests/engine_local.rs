@@ -19,6 +19,10 @@ mod goal;
 mod goal_history;
 #[path = "engine_local/hybrid_recall.rs"]
 mod hybrid_recall;
+#[path = "engine_local/intake.rs"]
+mod intake;
+#[path = "support/intake_measure.rs"]
+mod intake_measure;
 #[path = "engine_local/limits.rs"]
 mod limits;
 #[path = "engine_local/precheck.rs"]

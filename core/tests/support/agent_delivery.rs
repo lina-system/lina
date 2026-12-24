@@ -243,6 +243,7 @@ async fn every_receiving_place_decision_is_recorded_with_provenance_and_routing_
         model: Some("mock-intake".into()),
         ..IntakeConfig::default()
     };
+    measure(&db, Source::Agent, "mock-intake", Against::Win).await;
 
     // 1. new_goal -> filed, no beta main turn
     let new_goal = intake::receive_with_model(
