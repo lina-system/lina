@@ -386,24 +386,37 @@ pub async fn interrupted(
     Ok(())
 }
 
-/// Only an explicit answer that closed a clarification can grant its named act.
+/// Only an explicit answer that closed a clarification can grant its named act, and only from an owner device, as on an
+/// approval card. From any other client the answer counts, but the act asks on its own card.
+/// Any other answer from an owner device takes an unused yes to the act back.
 pub(crate) async fn grant_act(
     tx: &Transaction<'_>,
     agent: &AgentId,
-    key: Option<&Key>,
     answer: &str,
-    act: Option<Act>,
+    act: Option<(Uuid, Act)>,
+    owner_device: bool,
 ) -> Result<(), StoreError> {
-    if let Some(Key::Question {
-        kind: Kind::Clarify,
-        conversation,
-        secret: None,
-        ..
-    }) = key
-        && let Some(act) = act
-        && act.approves(answer)
-    {
-        grant(tx, agent, *conversation, &act.key, &act.what, None).await?;
+    let Some((conversation, act)) = act.filter(|_| owner_device) else {
+        return Ok(());
+    };
+    if act.approves(answer) {
+        grant(tx, agent, conversation, &act.key, &act.what, None).await
+    } else {
+        revoke_act(tx, conversation, &act).await
     }
+}
+
+/// Takes back an unused yes to `act`: its question is asked again, or the owner now answers otherwise.
+pub(crate) async fn revoke_act(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    act: &Act,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE permissions.call_grants SET revoked_at=clock_timestamp()
+         WHERE conversation_id=$1 AND content_version=$2 AND used_at IS NULL AND revoked_at IS NULL",
+        &[&conversation, &act.key],
+    )
+    .await?;
     Ok(())
 }

@@ -22,8 +22,8 @@ use super::{App, AppState, JsonRes, Refusal, Res};
 use crate::artifacts;
 use crate::goals::{self, Claim, RunId};
 use crate::large_files::{
-    Bucket, BuiltIn, Denied, For, LARGEST, LargeFiles, LargeFilesError, POINTER_LIMIT, STREAMED,
-    Sha256, TakeError, Transfer,
+    Bucket, BuiltIn, Denied, For, LARGEST, LargeFiles, LargeFilesError, STREAMED, Sha256,
+    TakeError, Threshold, Transfer,
 };
 
 const LARGE_FILE: &str = "application/vnd.lina.large-file+json";
@@ -40,7 +40,20 @@ pub(crate) struct Ask {
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/runs/{run}/large-artifacts/{*name}", post(ask))
+        .route("/large-files", get(node_threshold))
         .route("/large-files/{sha256}", get(download))
+}
+
+pub(super) fn app_routes() -> Router<Arc<App>> {
+    Router::new().route("/large-files", get(threshold))
+}
+
+async fn threshold(State(app): AppState) -> Json<Threshold> {
+    Json(app.large_files.threshold())
+}
+
+async fn node_threshold(app: AppState, Machine(_machine): Machine) -> Json<Threshold> {
+    threshold(app).await
 }
 
 pub(super) fn signed_routes() -> Router<Arc<App>> {
@@ -79,7 +92,8 @@ pub(super) struct FileBody(pub(super) Bytes);
 impl FromRequest<Arc<App>> for FileBody {
     type Rejection = Response;
 
-    async fn from_request(request: Request, _: &Arc<App>) -> Result<Self, Response> {
+    async fn from_request(request: Request, app: &Arc<App>) -> Result<Self, Response> {
+        let threshold = app.large_files.threshold();
         let mut body = request.into_body().into_data_stream();
         let (mut bytes, mut read) = (Vec::new(), 0);
         while let Some(chunk) = body.next().await {
@@ -88,14 +102,14 @@ impl FromRequest<Arc<App>> for FileBody {
             if read > DRAINED {
                 break;
             }
-            if read <= POINTER_LIMIT as usize {
+            if read as u64 <= threshold.bytes() {
                 bytes.extend_from_slice(&chunk);
             }
         }
-        if read > POINTER_LIMIT as usize {
+        if read as u64 > threshold.bytes() {
             return Err(Refusal::too_large(
                 "large_file",
-                "a file over 8 MiB goes to the large-file store",
+                format!("a file over {threshold} goes to the large-file store"),
             )
             .into_response());
         }
@@ -119,10 +133,11 @@ pub(crate) fn unreachable() -> Refusal {
 }
 
 pub(crate) fn store_for(app: &App, size: u64) -> Result<&LargeFiles, Refusal> {
-    if size <= POINTER_LIMIT {
+    let threshold = app.large_files.threshold();
+    if size <= threshold.bytes() {
         return Err(Refusal::unprocessable(
             "small_file",
-            "a file of 8 MiB or less is sent to the core",
+            format!("a file of {threshold} or less is sent to the core"),
         ));
     }
     if size > LARGEST {

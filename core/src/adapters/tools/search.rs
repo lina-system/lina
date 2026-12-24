@@ -37,10 +37,10 @@ const CHANNELS: &str =
     FROM memory.search_channels($1, $2, $3, $4)";
 
 const LINES: &str = "SELECT l.line_id, 'page:' || l.page_slug, CASE WHEN l.agent_id = '*' THEN 'shared' ELSE 'own' END,
-        l.who, l.state, l.contested_with,
+        l.who, {state}, rival.line_id,
         ARRAY(SELECT 'span:' || s.span_id FROM memory.line_sources AS s
               WHERE s.line_id = l.line_id AND s.span_id IS NOT NULL ORDER BY s.span_id)
-    FROM memory.lines AS l
+    FROM memory.lines AS l {rival}
     WHERE l.line_id = ANY($1)";
 
 /// What a line hit says beside its text: where the line is, its state, and the passages it cites.
@@ -441,7 +441,10 @@ async fn retrieve_rows(
                 let mut lines: HashMap<i64, Line> = if ids.is_empty() {
                     HashMap::new()
                 } else {
-                    tx.query(LINES, &[&ids])
+                    let lines_sql = LINES
+                        .replace("{state}", trust::SHOWN_STATE)
+                        .replace("{rival}", trust::RIVAL);
+                    tx.query(&lines_sql, &[&ids])
                         .await?
                         .iter()
                         .map(|r| (r.get(0), Line::of(r)))

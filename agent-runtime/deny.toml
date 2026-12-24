@@ -29,6 +29,8 @@ allow = [
     "bzip2-1.0.6",
     "CC0-1.0",
     "ISC",
+    # LINA's changes to this workspace's own crates (README.md, "Attribution and licence").
+    "LicenseRef-Sustainable-Use-1.0",
     "MIT",
     "MIT-0",
     "Unicode-3.0",
