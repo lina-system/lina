@@ -1,6 +1,7 @@
 ---
 name: catchup
 description: "Rebuild the person's lost context on a project from live state, in plain language and small visuals: what they have to do, what changed, what new words mean. Use when the person returns after a gap, asks to be caught up on what changed since their last message, says they can't follow the project anymore, asks what happened or what a term means, or before deciding what to do next when their mental model is stale. List every item the person has to decide, with what they need to decide it from the briefing alone. Read-only; it briefs, it does not act."
+session-note: "Rebuild lost context: what to do, what changed. (어디까지 했지, 상황 정리)"
 ---
 Brief the person in plain language from live project state.
 
