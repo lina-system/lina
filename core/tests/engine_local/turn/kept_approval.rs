@@ -249,8 +249,12 @@ impl Kept {
         self.idle().await;
     }
 
-    /// Waits until the core has no transaction open.
     async fn idle(&self) {
+        self.open(0).await;
+    }
+
+    /// Waits until the core has so many transactions open.
+    async fn open(&self, count: i64) {
         let c = &self.c;
         wait_until("the core's transactions never ended", async || {
             let open: i64 = c
@@ -260,7 +264,7 @@ impl Kept {
                     &[],
                 )
                 .await;
-            (open == 0).then_some(())
+            (open == count).then_some(())
         })
         .await;
     }
@@ -930,6 +934,54 @@ async fn a_stop_is_heard_while_a_kept_yes_is_judged_again() {
     let ev = talking.await.unwrap();
     assert!(events(&ev).contains(&"run.cancelled"), "{ev:?}");
     assert_eq!(kept.ran(REMOTE), 0);
+}
+
+/// No summary keeps this answer: it is ready while the turn waits to store a message, and the server goes in that time.
+#[tokio::test]
+async fn a_yes_that_waits_for_the_turn_lets_no_call_of_a_removed_server_run() {
+    let kept = Kept::with_server("kept_server_waited").await;
+    let c = &kept.c;
+    let (yes, messages) = (
+        owner_client(&c.database).await,
+        owner_client(&c.database).await,
+    );
+    yes.batch_execute("BEGIN; SELECT FROM permissions.call_grants FOR UPDATE")
+        .await
+        .unwrap();
+    c.stand_in.next(&[
+        kept.remote("a1", "kept"),
+        answer_frame("done", Some(9), "Done."),
+    ]);
+    let post = |text: &str| {
+        tokio::spawn(post_body(
+            c.core.agents.clone(),
+            json!({"parts": [{"type": "text", "text": text}]}),
+        ))
+    };
+    let talking = post("Open the folder.");
+    kept.blocked(&["transactionid"]).await;
+    messages
+        .batch_execute("BEGIN; LOCK TABLE talk.messages IN SHARE MODE")
+        .await
+        .unwrap();
+    let steering = post("Then close it.");
+    kept.blocked(&["relation", "transactionid"]).await;
+    c.owner
+        .batch_execute("BEGIN; LOCK TABLE memory.shared_forget_marks IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    yes.batch_execute("ROLLBACK").await.unwrap();
+    kept.blocked(&["relation", "relation"]).await;
+    c.owner.batch_execute("ROLLBACK").await.unwrap();
+    // That was the last read of the answer, so only the message has a transaction open once the answer is ready.
+    kept.open(1).await;
+    assert!(c.of("verdict").is_empty(), "the turn still waits");
+    kept.servers(&[]).await;
+    messages.batch_execute("ROLLBACK").await.unwrap();
+    talking.await.unwrap();
+    steering.await.unwrap();
+    assert_eq!(kept.ran(REMOTE), 0, "the server was removed");
+    assert_no_server(c, "a1");
 }
 
 /// The card is reopened while the summary is made, and the engine that asked is still there.
