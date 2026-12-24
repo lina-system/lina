@@ -508,6 +508,8 @@ again "$tmp/migrate-again.out" "a second failing run"
 # The backup of the last release that worked is 31 days old.
 worked=$(dirname "$(printed Backup "$tmp/migrate.out")")
 age "$worked"
+# Approved, and not saved yet at the next backups: the first start after going back would save it.
+db "CREATE TABLE permissions.mcp_installs (pending boolean); INSERT INTO permissions.mcp_installs VALUES (true)" >/dev/null
 if install_from "$tmp/later" >"$tmp/later.out" 2>&1; then
     fail "the later release's upgrade went on after a failed migration"
 fi
@@ -526,6 +528,7 @@ newer=$(sed -n 's/^That is the last release .*: bash //p' "$tmp/later-again.out"
 mv "$worked" "$tmp/worked"
 bash "$newer" >"$tmp/restore.out" 2>&1 || fail "going back to the release that never finished failed without the older backup"
 [[ ! -e $root/backups/.unfinished ]] || fail "going back names a backup that is gone as the way back"
+[[ $(db "SELECT count(*) FROM permissions.mcp_installs WHERE pending") == 0 ]] || fail "going back left a connection open that was approved before the backup"
 mv "$tmp/worked" "$worked"
 age "$worked"
 bash "$newer" >"$tmp/restore.out" 2>&1 || fail "the restore command of the release that never finished failed: '$newer'"
@@ -533,7 +536,7 @@ if install_from "$tmp/later" >"$tmp/later-restored.out" 2>&1; then
     fail "the run after that restore went on after a failed migration"
 fi
 again "$tmp/later-restored.out" "an upgrade after going back to a release that never finished"
-db "DELETE FROM public.schema_migrations WHERE version = '9999'" >/dev/null
+db "DROP TABLE permissions.mcp_installs; DELETE FROM public.schema_migrations WHERE version = '9999'" >/dev/null
 install_from "$candidate" >"$tmp/finished.out" 2>&1 || fail "the run after the failed migration was fixed failed"
 again "$tmp/finished.out" "the run that finishes"
 heard || fail "the finished upgrade lost what was said"
