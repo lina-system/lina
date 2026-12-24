@@ -276,11 +276,8 @@ fn answered_question<'r>(text: &str, own_words: &str, reply: &'r str) -> Option<
         let before = reply.rsplit_once(question)?.0;
         // "있어요" and "없어요" answer in the present; an English "I did" fits no Korean question.
         let as_asked = own.is_none_or(|own| {
-            own.starts_with(['있', '없'])
-                && text
-                    .trim_end()
-                    .trim_end_matches('.')
-                    .ends_with(["있다", "없다"])
+            let line = text.trim_end().trim_end_matches('.');
+            own.starts_with(['있', '없']) && (line.ends_with("있다") || line.ends_with("없다"))
         });
         !before.contains(char::is_alphanumeric)
             && as_asked
