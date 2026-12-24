@@ -284,3 +284,30 @@ test("a retry keeps its line and the focus until every compare has answered", as
   expect(retry.isConnected).toBe(true);
   expect(document.activeElement).toBe(retry);
 });
+
+test("a slide deck is drawn again for its narrower place beside the current version, and for the full one after", async () => {
+  const file = await earlier("notes/mix/deck.pptx"), deck = () => document.querySelector("[data-testid=screen-file] .desk-slides")!;
+  const compare = await file.findByRole("button", button("현재 버전과 비교"));
+  await waitFor(() => expect(deck()).not.toBeNull());
+  const alone = deck();
+  fireEvent.click(compare);
+  await file.findByTestId("version-pair");
+  const beside = deck();
+  expect([alone.isConnected, beside.isConnected]).toEqual([false, true]);
+  fireEvent.click(file.getByRole("button", button("비교 닫기")));
+  expect([beside.isConnected, deck().isConnected]).toEqual([false, true]);
+});
+
+test("a retry of the history keeps its line and the focus while an unlisted commit is compared", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), api = source.deskVersions!;
+  vi.spyOn(api, "history").mockResolvedValueOnce({ kind: "failed", offline: false, at: 1 });
+  const diff = vi.spyOn(api, "diff").mockImplementation(() => new Promise(() => {}));
+  vi.spyOn(source, "deskFile").mockResolvedValue({ ok: true, kind: "bytes", size: 4, blob: new Blob(["take"], { type: "text/plain" }) });
+  const file = within(await (await openApp(address("elsewhere"), { source })).findByTestId("screen-file"));
+  const retry = await file.findByRole("button", button("다시 시도"));
+  retry.focus();
+  fireEvent.click(retry);
+  await waitFor(() => expect(diff).toHaveBeenCalled());
+  await file.findByRole("button", { name: /^v3/ });
+  expect(document.activeElement).toBe(retry);
+});
