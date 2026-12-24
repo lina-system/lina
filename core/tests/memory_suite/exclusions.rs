@@ -94,12 +94,12 @@ impl Turns<'_> {
         exclusion::change(self.store, &AgentId::new(agent), turn, change, detail, &[]).await
     }
 
-    /// A row the core writes into the turn after the person's message.
+    /// A row the core writes into the turn after the person's message. It names the person, so only its speaker tells it apart.
     async fn add(&self, conv: Uuid, turn: Uuid, speaker: &str, words: &str) {
         ex!(
             self.c,
-            "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, turn_id, role, speaker, content, content_sha256, ts)
-             VALUES ($1, 'agent', 'a', $2, $3, 'user', $4, $5, md5($5), now())",
+            "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, turn_id, role, speaker, speaker_ref, content, content_sha256, ts)
+             VALUES ($1, 'agent', 'a', $2, $3, 'user', $4, 'person:owner', $5, md5($5), now())",
             format!("{turn}:added"),
             conv.to_string(),
             turn,

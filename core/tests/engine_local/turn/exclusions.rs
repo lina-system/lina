@@ -453,8 +453,9 @@ async fn a_typed_reply_to_a_card_leaves_no_copy_of_an_excluded_sentence() {
     assert_eq!(decided, [format!("And after that? -> {mark}")]);
 }
 
-/// The end of a turn erases the excluded value from the turn's message while it holds the events' lock, and a forget of
-/// that message from another conversation holds the message when it asks for that lock.
+/// The end of a turn erases the excluded value from the turn's messages while it holds the events' lock, and a forget of
+/// one of them from another conversation holds that message when it asks for that lock. The forget names the agent's call,
+/// because a stop writes the person's message before its end does.
 #[tokio::test]
 async fn the_end_of_an_excluding_turn_and_a_forget_of_its_message_both_finish() {
     /// The advisory lock the end of a turn waits for before it erases.
@@ -489,12 +490,18 @@ async fn the_end_of_an_excluding_turn_and_a_forget_of_its_message_both_finish() 
             ))
             .await
             .unwrap();
-        let mut frames = step(
+        let mut frames = vec![
+            line_frame(
+                json!({"type": "message", "id": "t0", "message": {"role": "assistant", "timestamp": 1, "content": [
+                {"type": "toolCall", "id": "look", "name": "search", "arguments": {"query": "room QZ4471"}}]}}),
+            ),
+            json!({"type": "line", "line": result_line("r0", "look", "search", false)}),
+        ];
+        frames.extend(step(
             "ex",
             "exclude",
             json!({"action": "exclude", "detail": "studio room number", "values": [VALUE]}),
-        )
-        .to_vec();
+        ));
         frames.extend(last);
         c.stand_in.next(&frames);
 
@@ -517,7 +524,10 @@ async fn the_end_of_an_excluding_turn_and_a_forget_of_its_message_both_finish() 
             }
             blocks(&c, pid(&holder).await).await;
             let said: String = c
-                .scalar("SELECT uid FROM talk.messages WHERE speaker = 'owner'", &[])
+                .scalar(
+                    "SELECT uid FROM talk.messages WHERE role = 'assistant' AND strpos(tool_calls::text, $1) > 0",
+                    &[&VALUE],
+                )
                 .await;
             let order: Uuid = c
                 .scalar(
