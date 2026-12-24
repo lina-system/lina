@@ -386,6 +386,7 @@ async fn an_item_reads_its_assigned_agent_and_prepared_record_and_keeps_the_agen
     eq! { record(&item_of(&core, todo).await), record(&handed) };
 }
 
+/// Covers an older record: a judgement that went ahead on its recommendation, as one could before lina#114.
 #[tokio::test]
 async fn a_prepare_leaves_a_held_to_do_that_went_ahead_held_and_wakes_nobody() {
     let db = db_init("todo_prepared_held", &["alpha", "beta"]);

@@ -1,4 +1,4 @@
-import { checkedHunks, status } from './changes.mjs';
+import { checkedHunks, origins, status } from './changes.mjs';
 import { edition, sameOutline } from './markdown.mjs';
 
 const versions = [
@@ -44,7 +44,10 @@ export function documents({ docs, translations, base, compare, current }) {
     d.state = status(d);
     if (d.state !== 'unchanged') {
       d.hunks = checkedHunks(d);
-      if (!d.hunks.length) d.hunks.push({ before: d.base ?? '', after: d.review ?? '', oldStart: 1, newStart: 1 });
+      if (!d.hunks.length) {
+        const before = d.base ?? '';
+        d.hunks.push({ before, after: d.review ?? '', oldStart: 1, newStart: 1, ...origins(before)(before, 1) });
+      }
       report.changes.push({ path: d.path, state: d.state, count: d.hunks.length, group: d.group });
       if (d.scope) {
         if (scopes.has(d.scope) && scopes.get(d.scope) !== d.group) throw new Error('Conflicting scope labels');
