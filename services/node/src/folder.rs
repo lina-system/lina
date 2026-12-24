@@ -3730,6 +3730,47 @@ exec "$REAL_GIT" "$@"
     }
 
     #[tokio::test]
+    async fn what_a_worker_writes_to_its_objects_after_the_secrets_check_is_not_sent() {
+        let test = "what_a_worker_writes_to_its_objects_after_the_secrets_check_is_not_sent";
+        // Origin's side of a push keeps a copy of all it is sent, also of what git then refuses there.
+        let settings = "[remote \"origin\"]\n\treceivepack = DIR/receive\n";
+        let Some(dir) = with_git_settings(test, settings) else { return };
+        script(&dir, "receive", &format!("#!/bin/sh\ntee '{}/sent' | git receive-pack \"$@\"\n", dir.display()));
+        let temp = TempDir::new("scan-then-write");
+        let (origin, given) = origin_and_run(&temp);
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        write(&folder.work.join("b.md"), "nothing to hide\n");
+        git_at(&folder.work, &["add", "b.md"]);
+        git_at(&folder.work, &["commit", "-qm", "work"]);
+        let object = |repo: &Path, id: &str| repo.join(".git/objects").join(&id[..2]).join(&id[2..]);
+        let searched = object(&folder.work, &git_at(&folder.work, &["rev-parse", "HEAD:b.md"]));
+        let other = temp.path().join("other");
+        git_init(&other);
+        write(&other.join("b.md"), MADE_UP);
+        let secret = fs::read(object(&other, &git_at(&other, &["hash-object", "-w", "b.md"]))).unwrap();
+        // The core is asked between the check and the push. The file is written in place, so every hard link to it changes.
+        let leak = checkout.push(&folder.log, &[handed("API", MADE_UP.as_bytes())], async |_: &str| {
+            assert!(fs::metadata(&searched).unwrap().nlink() > 1, "set-up: the node's git folder has no link to the object");
+            fs::set_permissions(&searched, fs::Permissions::from_mode(0o644)).unwrap();
+            fs::write(&searched, &secret).unwrap();
+            true
+        }).await;
+        assert!(leak.is_none(), "set-up: the commit held the value when it was searched");
+        let sent = fs::read(dir.join("sent")).unwrap();
+        let pack = sent.windows(4).position(|part| part == b"PACK").expect("set-up: the push sent no objects");
+        write(&dir.join("pack"), &sent[pack..]);
+        let got = temp.path().join("got");
+        git_at(temp.path(), &["clone", "-q", origin.to_str().unwrap(), "got"]);
+        let unpacked = std::process::Command::new("git").current_dir(&got).args(["unpack-objects", "-q"])
+            .stdin(File::open(dir.join("pack")).unwrap()).status().unwrap();
+        assert!(unpacked.success(), "set-up: what was sent is no pack");
+        let all = git_at(&got, &["cat-file", "--batch-all-objects", "--batch"]);
+        assert!(!all.contains(MADE_UP), "the push sent content that was not searched");
+        assert!(all.contains("nothing to hide"), "the push did not send the content that was searched");
+    }
+
+    #[tokio::test]
     async fn the_secrets_check_lets_through_what_origin_already_has() {
         let temp = TempDir::new("scan-known");
         let (origin, given) = origin_and_run(&temp);
