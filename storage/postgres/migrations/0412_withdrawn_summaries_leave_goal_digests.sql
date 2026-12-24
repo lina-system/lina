@@ -209,7 +209,7 @@ BEGIN
             OR NOT EXISTS (SELECT FROM talk.turns AS t WHERE t.conversation_id = conv.id AND t.state = 'running'));
         -- A model can use a call id again, so a line belongs to the result it holds the text of, or whose reference its
         -- shortened text names (core/src/talk/cold.rs). Any other line of the call goes with it if it names what was
-        -- followed.
+        -- followed. Only lines with the call id of a changed result are matched: each match reads every turn.
         UPDATE talk.session_lines AS l
         SET line = (jsonb_set(talk.try_jsonb(l.line), '{message,content}',
             jsonb_build_array(jsonb_build_object('type', 'text', 'text', own.content))) #- '{message,details}')::text
@@ -233,6 +233,8 @@ BEGIN
             ) AS own
         WHERE l.conversation_id = conv.id AND o.conversation_id = conv.id AND o.seq = l.seq
             AND o.line LIKE '%toolResult%' AND j.message ->> 'role' = 'toolResult'
+            AND j.message ->> 'toolCallId' = ANY (ARRAY(SELECT c.tool_call_id FROM talk.messages AS c
+                WHERE c.message_id IN (SELECT k::bigint FROM jsonb_object_keys(changed) AS k)))
             AND changed ? own.message_id::text
             AND (own.same OR own.named OR talk.result_rests_on(t.shown, followed, '{}'));
     END LOOP;
