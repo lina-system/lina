@@ -61,10 +61,12 @@ impl Store {
             for (_, dir) in CACHES {
                 fs::create_dir_all(output.join("cache").join(dir))?;
             }
-            let clone = command(&dir)
+            let source = Seal::of(&job.source)?;
+            let copy = Seal::at(dir.join("source.partial"))?;
+            let clone = command(&copy)
                 .args(["clone", "--local", "--no-hardlinks", "--no-checkout", "--"])
-                .arg(&job.source)
-                .arg(&work)
+                .arg(fs::canonicalize(source.dir())?)
+                .arg(".")
                 .kill_on_drop(true)
                 .output()
                 .await?;
@@ -78,7 +80,7 @@ impl Store {
                 &["checkout", "-B", "lina-warm", &job.base.commit][..],
                 &["pack-refs", "--all"],
             ] {
-                let out = command(&work)
+                let out = command(&copy)
                     .args(args)
                     .kill_on_drop(true)
                     .output()
@@ -87,20 +89,22 @@ impl Store {
                     return Err(io::Error::other("base checkout failed"));
                 }
             }
-            let source = work.clone();
-            let sources = tokio::task::spawn_blocking(move || Sources::record(&source))
+            let dated = copy.dir().to_owned();
+            let sources = tokio::task::spawn_blocking(move || Sources::record(&dated))
                 .await
                 .map_err(io::Error::other)??;
             // The new times must not read as changes to a build script that asks Git.
-            command(&work)
+            command(&copy)
                 .args(["update-index", "-q", "--refresh"])
                 .kill_on_drop(true)
                 .output()
                 .await?;
-            let blob = command(&work)
+            let blob = command(&copy)
                 .args(["show", "HEAD:.lina/warm.json"])
                 .output()
                 .await?;
+            // The recipe can write there, so git runs no more from here on. The move keeps the times and the index.
+            copy.hand_over(&work)?;
             let recipe = Recipe::parse(&blob.stdout)?;
             let key = hash(&serde_json::to_vec(&(
                 &cfg.image,

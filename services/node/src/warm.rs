@@ -8,6 +8,7 @@ pub(crate) use storage::reclaim_volume;
 mod reuse_test;
 #[cfg(test)]
 mod tests;
+use crate::seal::{self, Seal};
 use crate::{ActiveRunGuard, Runner, capacity, disk, drive, owner, slot};
 use lina_core::goals::contract::sizing::capacity::{Pressure, Warm};
 use serde::{Deserialize, Serialize};
@@ -141,23 +142,11 @@ impl Store {
     pub async fn enqueue(&self, work: &Path, base: (&str, &str), goal: Uuid) -> io::Result<()> {
         let (repo, branch) = base;
         let tip = format!("refs/remotes/origin/{branch}");
-        let out = crate::folder::command(work)
-            .args([
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{tip}^{{commit}}"),
-            ])
-            .output()
-            .await?;
-        if !out.status.success() {
+        let seal = Seal::of(work)?;
+        let Some(commit) = seal::sha(&seal.git_dir(), &tip) else {
             return Ok(());
-        }
-        let commit = String::from_utf8(out.stdout)
-            .map_err(io::Error::other)?
-            .trim()
-            .to_owned();
-        let recipe = crate::folder::command(work)
+        };
+        let recipe = crate::folder::command(&seal)
             .args(["cat-file", "-e", &format!("{commit}:.lina/warm.json")])
             .output()
             .await?;

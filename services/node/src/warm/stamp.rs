@@ -72,14 +72,7 @@ fn nanos(time: SystemTime) -> i64 {
 }
 
 fn names(dir: &Dir) -> io::Result<Vec<OsString>> {
-    let mut names = Vec::new();
-    for entry in dir.entries()? {
-        let entry = entry?;
-        let name = entry.file_name().to_bytes();
-        if name != b"." && name != b".." {
-            names.push(OsStr::from_bytes(name).to_owned());
-        }
-    }
+    let mut names = dir.names()?;
     names.sort();
     Ok(names)
 }
