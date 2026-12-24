@@ -67,6 +67,7 @@ Policy defaults live in `app/Resources/PolicyProfiles.json`:
 - **`observe` (default when `policy.json` is absent):** `status`, `permissions`, `cua.status`, `screenshot` (`timeout_s: 15`), `ax.tree` (`max_depth: 8`, `max_nodes: 2000`). Does not launch `cua-driver`.
 - **`operate` (`{"profile":"operate"}`):** adds `cua.restart`, `cua.lease`, and `cua.release` and starts the bundled `cua-driver` child.
 - **`channels.read` (`{"actions":{"channels.read":{}}}`):** standalone read-only permission for reading KakaoTalk and Messages stores on a 10-minute cadence; allows reading those stores and nothing else (no screen or CUA actions unless also listed).
+- **`screen.*` (`{"actions":{"screen.next":{},"screen.outline":{},"screen.values":{},"screen.text":{}}}`):** standalone permission for [reading the window in front](../README.md#reading-the-window-in-front); in no built-in profile. Needs Accessibility, and Screen Recording for `screen.text`.
 - **`restricted`:** fallback (`status` and `permissions` only) whenever `policy.json` is not a regular root-owned file without group/world write bits, exceeds 1 MiB, or has invalid JSON.
 
 Policies are re-read on every request. Team-signed helpers ignore `LINA_HELPER_DEV` and `LINA_HELPER_POLICY`.
