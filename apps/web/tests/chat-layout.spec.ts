@@ -181,6 +181,8 @@ test.describe("chat layout", () => {
             await expect(page.locator(".phone-main")).toBeVisible();
             expect(await page.locator(".phone-main").evaluate(el => el.scrollTop)).toBe(position);
             await expect(side).toHaveCount(0);
+            // The way back covers the page until its view transition ends, also before its animations have started.
+            await expect(page.locator("html")).not.toHaveAttribute("data-nav", /.+/);
             await settledAnimations(page);
           }
           const m = await page.evaluate(measure, false);
