@@ -405,9 +405,10 @@ describe("HttpSource, SyntheticSource and Store", () => {
     const down = new SyntheticSource({ settings: "models-down" });
     const downRead = await down.read("settingsModels");
     const view = downRead.kind === "data" ? downRead.data : null;
-    expect(view?.errors).toEqual([{ source: "magpie", message: "magpie did not answer; the models are the last good list" }]);
-    expect(view?.at).toBe(down.scene.settings.modelsReadAt);
-    expect(view?.models).toHaveLength(3);
+    // As the core answers when it cannot read the gateway: no model, and nothing claimed about a saved one.
+    expect(view?.errors).toEqual([{ source: "magpie", message: expect.any(String) }]);
+    expect([view?.models, view?.warnings]).toEqual([[], []]);
+    expect([...(view?.runners ?? []), view?.fallback].map((each) => [each?.state, each?.usable])).toEqual(Array(4).fill(["unknown", true]));
 
     const rbSrc = new SyntheticSource();
     const beforeRb = structuredClone(rbSrc.scene.settings.revisions[3]);
@@ -428,6 +429,11 @@ describe("HttpSource, SyntheticSource and Store", () => {
     expect(mvData?.runners.map((r) => [r.name, r.state, r.usable])).toEqual([["claude", "ok", true], ["codex", "out_of_quota", false], ["dsh", "off", false]]);
     expect(mvData?.fallback).toMatchObject({ model: "anthropic/model-b", usable: true, warning: null });
     expect(mvData?.warnings).toHaveLength(2);
+    const worse = new SyntheticSource();
+    await worse.read("settings");
+    expect(await worse.patchSettings({ worker: { models: { fallback: "openai/model-d" }, runners: { dsh: { on: false } } } }, "r3")).toMatchObject({ ok: true });
+    const both = await worse.read("settingsModels");
+    expect(both.kind === "data" && both.data.runners.find((r) => r.name === "dsh")).toMatchObject({ usable: false, warning: "dsh 모델이 꺼져 있습니다 · 다음 실행은 openai/model-d로 갑니다" });
 
     const store = new Store(new SyntheticSource());
     store.want([["settingsModels"]]);
@@ -516,7 +522,7 @@ describe("first-screen route discipline", () => {
 
   test("first paint reads lists, notices, and settings only; slow routes follow after paint unless wanted", async () => {
     expect(LIST_ROUTES).toEqual([["items"], ["items", "final:50"], ["agents"]]);
-    expect(SLOW_ROUTES.map(([n]) => n)).toEqual(["settingsModels"]);
+    expect(SLOW_ROUTES.map(([n]) => n)).toEqual(["settingsModels", "quota"]);
 
     const src1 = new SyntheticSource({ now: NOW });
     const names1 = askedRoutes(src1);
@@ -775,12 +781,13 @@ describe("stored copy", () => {
     const setStore = new Store(new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), { stored: copyIn(setMem) });
     const { Live } = await import("../../client/src/data/live");
     const stopSet = new Live(setStore, host).start();
-    setStore.want([["settings"], ["settingsHistory", "5"]]);
+    setStore.want([["settings"], ["settingsHistory", "5"], ["quota"]]);
     await settle(30);
+    expect(setStore.get("quota")).toBeDefined();
     expect(setStore.get("settings")).toBeDefined();
     setStore.refresh();
     await settle(30);
-    expect(Object.keys(kept(setMem).routes).filter((k) => k.startsWith("settings") && k !== "settingsModels")).toEqual([]);
+    expect(Object.keys(kept(setMem).routes).filter((k) => (k.startsWith("settings") && k !== "settingsModels") || k === "quota")).toEqual([]);
     stopSet();
 
     expect(storedKey(ORIGIN, false)).toBe(`lina-app:stored:${ORIGIN}`);

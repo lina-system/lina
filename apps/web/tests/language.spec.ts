@@ -52,7 +52,7 @@ test.describe("in English", () => {
   test.use({ locale: "en-US" });
   // A name may end in an ellipsis; what the app itself says may not.
   const CONTENT = ".one-line, .talk-bubble, [data-testid=row] .title";
-  const PAGES = ["", ...["alerts", "agents", "agent/ag-1", "language", "models", "default-runner", "fallback", "usage", "connections", "devices", "history", "advanced", "runner/codex", "runner/codex/model"].map((page) => `/${page}`)];
+  const PAGES = ["", ...["alerts", "agents", "agent/ag-1", "language", "accounts", "usage", "connections", "devices", "history", "advanced", "default-runner", "runner/codex", "runner/codex/effort"].map((page) => `/${page}`)];
 
   test("the browser's language decides until one is chosen, and the search finds a setting in it", async ({ page }) => {
     await gotoSynthetic(page, "#/settings");

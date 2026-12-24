@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import * as activity from "./activity/words";
-import * as uses from "./model-uses-words";
 import { RUN_LINES } from "./model/run-line";
 import * as settings from "./settings-words";
 import * as usage from "./usage-words";
@@ -17,9 +16,9 @@ async function openedIn(browser: string, stored: string | null = null) {
   vi.resetModules();
   vi.spyOn(navigator, "language", "get").mockReturnValue(browser);
   if (stored !== null) localStorage.setItem("lina-app:language", stored);
-  const [{ LANGUAGE }, texts, time, usageText, usesText, activityText, runLine, settingsText, places] = await Promise.all([
-    import("./language"), import("./words"), import("./time"), import("./usage-words"), import("./model-uses-words"), import("./activity/words"), import("./model/run-line"), import("./settings-words"), import("./model/settings-places")]);
-  return { LANGUAGE, texts, time, places, tables: { ...texts, ...usageText, ...usesText, A: activityText.A, RUN_LINES: runLine.RUN_LINES, SETTINGS_WORD: settingsText.SETTINGS_WORD } };
+  const [{ LANGUAGE }, texts, time, usageText, activityText, runLine, settingsText, places] = await Promise.all([
+    import("./language"), import("./words"), import("./time"), import("./usage-words"), import("./activity/words"), import("./model/run-line"), import("./settings-words"), import("./model/settings-places")]);
+  return { LANGUAGE, texts, time, places, tables: { ...texts, ...usageText, A: activityText.A, RUN_LINES: runLine.RUN_LINES, SETTINGS_WORD: settingsText.SETTINGS_WORD } };
 }
 
 afterEach(() => {
@@ -33,7 +32,7 @@ describe("a language file", () => {
     // Not translated: marks, the rule on Korean text, product names, and the builders that only join words of the tables.
     const { SEP: _sep, CRUMB: _crumb, BANNED_WORDS: _banned, SERVICE_NAME: _service, serviceName: _name, reasonWord: _reason, todoWord: _todo, stateLabel: _state, runWord: _run, ...tables } = words;
     const { LANGUAGE_NAME: _own, ...translated } = en;
-    expect(shapes(translated)).toEqual(shapes({ ...tables, ...usage, ...uses, ...settings, A: activity.A, RUN_LINES }));
+    expect(shapes(translated)).toEqual(shapes({ ...tables, ...usage, ...settings, A: activity.A, RUN_LINES }));
   });
 
   test("leaves no Korean on an English screen", async () => {
@@ -73,8 +72,8 @@ describe("settings search in English", () => {
   };
 
   test.each([
-    ["notifications", "Notifications", "alerts"], ["token", "Usage", "usage"], ["connector", "Connections", "connections"], ["repeat", "Recurring work", "talk"], ["undo", "History", "history"], ["computer", "Devices", "devices"],
-    ["알람", "Notifications", "alerts"], ["알림", "Notifications", "alerts"], ["비용", "Usage", "usage"], ["커넥터", "Connections", "connections"], ["매일", "Recurring work", "talk"], ["기본 모델", "Default model", "default-runner"], ["언어", "Language", "language"],
+    ["notifications", "Notifications", "alerts"], ["token", "Usage", "usage"], ["connector", "Connections", "connections"], ["repeat", "Recurring work", "talk"], ["undo", "History", "history"], ["computer", "Devices", "devices"], ["quota", "Subscription accounts", "accounts"], ["coding tool", "Default coding tool", "default-runner"],
+    ["알람", "Notifications", "alerts"], ["알림", "Notifications", "alerts"], ["비용", "Usage", "usage"], ["커넥터", "Connections", "connections"], ["매일", "Recurring work", "talk"], ["쿼터", "Subscription accounts", "accounts"], ["기본 실행 도구", "Default coding tool", "default-runner"], ["언어", "Language", "language"],
   ])("%s leads to %s", async (query, title, place) => {
     expect((await find(query))[0]).toEqual([title, place]);
   });

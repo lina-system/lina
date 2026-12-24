@@ -6,7 +6,7 @@ import {
   type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type EventsTicket, type Item,
   type Items, type NewItem, type NewTitle, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type WorkSearch,
   type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes,
-  type DndState, type DndStatus, type ModelUsesPatch, type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest, type TalkSources,
+  type DndState, type DndStatus, type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest, type TalkSources,
 } from "../api/client";
 import { automationPath, type Automation, type AutomationAction } from "../api/client";
 import { activityBatch } from "../activity/lines";
@@ -268,9 +268,6 @@ export class HttpSource implements Source {
   agentSettings = (agent: string) => this.get<AgentSettings>(agentPath(agent), undefined, false);
   patchAgent = (agent: string, patch: AgentChange) => this.post<AgentCard>(agentPath(agent), patch, { method: "PATCH" });
   putDnd(state: DndState) { return this.post<DndStatus>(routePath("dnd"), state, { method: "PUT" }); }
-  patchModelUses(patch: ModelUsesPatch, revision: string): Promise<WriteResult<SettingsWritten>> {
-    return this.withSettingsTag(revision, (ifMatch) => this.post(routePath("modelUses"), patch, { method: "PATCH", ifMatch }));
-  }
   patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>> {
     return this.withSettingsTag(revision, (ifMatch) => this.post(SETTINGS_PATH, patch, { method: "PATCH", contentType: "application/merge-patch+json", ifMatch }));
   }

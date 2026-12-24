@@ -367,6 +367,9 @@ aside {
   border: 2px solid var(--red-text);
   background: none;
 }
+.set-whole {
+  display: inline-block;
+}
 .set-pill {
   display: inline-flex;
   flex: none;
@@ -378,10 +381,6 @@ aside {
   color: var(--flat-ink);
   font-size: var(--t-meta);
   font-weight: 600;
-}
-.set-pill.is-failed {
-  background: color-mix(in srgb, var(--red) 12%, var(--card-raised));
-  color: var(--red-text);
 }
 #settingSearch + #settingIndex {
   margin-top: 16px;
@@ -533,24 +532,57 @@ aside {
     align-items: start;
   }
 }
-.set-body .node-table {
-  padding: 8px;
-  border: 1px solid var(--edge);
-  border-radius: var(--r-item);
-  background: var(--card-raised);
-  box-shadow: var(--card-shadow);
-}
-.set-body .node-row {
-  padding-inline: 12px;
-}
-.set-body .node-table > .node-row:last-child {
-  border-bottom: 0;
-}
-.set-body .node-head {
-  min-height: 40px;
-  border-bottom: 0;
-  border-radius: var(--r-ctl) var(--r-ctl) 0 0;
+.set-periods {
+  display: flex;
+  justify-self: end;
+  width: fit-content;
+  margin-left: auto;
+  padding: 3px;
+  border-radius: var(--r-block);
   background: var(--bg-2);
+}
+.set-periods button {
+  min-height: 26px;
+  padding: 0 12px;
+  border-radius: var(--r-ctl);
+  color: var(--label-2);
+  font-size: var(--t-sub);
+  font-weight: 600;
+}
+.set-periods [aria-checked='true'] {
+  background: var(--card-raised);
+  color: var(--label);
+  box-shadow: var(--shadow-raise);
+}
+/* The list holds the columns, so every bar is as long as the next whatever the largest number needs. */
+.set-group > div:has(> .set-use) {
+  display: grid;
+  grid-template-columns: minmax(0, 180fr) minmax(0, 580fr) 48px minmax(120px, max-content);
+  column-gap: 16px;
+}
+.set-row.set-use {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  gap: 4px 16px;
+}
+.set-use progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--accent-fill);
+}
+.set-use > :is(small, b) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.set-row.set-quota {
+  flex-wrap: wrap;
+}
+.set-account {
+  display: flex;
+  flex: 1 0 100%;
+  justify-content: space-between;
+  gap: 12px;
 }
 .set-quota progress {
   width: 100%;
@@ -573,9 +605,6 @@ aside {
   color: var(--label-2);
   font-size: var(--text-small);
   font-weight: 600;
-}
-.set-group h3 > span {
-  font-weight: 400;
 }
 .set-group .set-facts h3 {
   padding-inline: 0;
@@ -604,7 +633,7 @@ aside {
 .set-row:not(:last-child) {
   border-bottom: var(--border);
 }
-button:is(.set-row, .node-row):hover {
+button.set-row:hover {
   background: var(--soft);
 }
 .set-lines {
@@ -635,6 +664,18 @@ button:is(.set-row, .node-row):hover {
 .set-row:has(> button) {
   padding-block: 4px;
 }
+.set-row > button.set-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 14px;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+  font-weight: 400;
+  text-align: left;
+}
 .set-row > button {
   flex: none;
   min-height: var(--touch-min);
@@ -652,9 +693,6 @@ button:is(.set-row, .node-row):hover {
   align-items: end;
   gap: 14px 12px;
   padding-block: 12px !important;
-}
-.set-form.lines {
-  grid-template-columns: minmax(0, 1.65fr) minmax(112px, 1fr);
 }
 :is(.set-form, .set-card) label {
   display: grid;
@@ -810,9 +848,6 @@ button:is(.set-row, .node-row):hover {
   background: var(--flat-select);
   color: var(--flat-ink);
 }
-.set-choice:disabled {
-  opacity: 0.5;
-}
 .set-radio {
   flex: none;
   width: 18px;
@@ -896,44 +931,29 @@ button:is(.set-row, .node-row):hover {
   color: var(--accent);
   font-weight: 600;
 }
-.node-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1.6fr) 78px 76px minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 48px;
-  padding: 5px 6px;
-  border-bottom: var(--border);
-  border-radius: 0;
-  color: var(--label);
-  font-size: 13px;
-  font-weight: 570;
-  text-align: left;
-}
-.node-row b {
-  font-weight: 640;
-  overflow-wrap: anywhere;
-}
-.node-row small {
-  overflow-wrap: anywhere;
-}
-.node-row .is-alert {
-  color: var(--red-text);
-}
-.node-head {
-  min-height: var(--row-dense);
-  color: var(--label-2);
-  font-size: var(--text-small);
-}
 @media (max-width: 900px) {
   .page.settings {
     padding: 8px 16px 40px;
   }
-  .node-row {
-    grid-template-columns: minmax(0, 1.2fr) 64px 36px minmax(0, 1fr);
-    gap: 6px;
-    padding-inline: 2px;
+  .set-group > div:has(> .set-use) {
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+  .set-use > .set-lines {
+    grid-area: 1 / 1;
+  }
+  .set-use > b {
+    grid-row: 1;
+    grid-column: 2;
+    white-space: nowrap;
+  }
+  .set-use > :is(progress, small) {
+    grid-row: 2;
+  }
+  .set-periods {
+    margin-bottom: 12px;
+  }
+  .set-periods button {
+    min-height: var(--touch-min);
   }
 }
 nav button,
@@ -1056,6 +1076,12 @@ header {
 }
 .on:after {
   margin-left: auto;
+}
+.switch.unknown:after {
+  margin-inline: auto;
+}
+.set-row > button:disabled {
+  opacity: 0.5;
 }
 main,
 .inside {

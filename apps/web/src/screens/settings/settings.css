@@ -15,10 +15,10 @@
 .list-pane:has(> .settings-body, > .detail-frame > .settings-body) { padding: 0; }
 /* The shared page rule is as specific as one class, so these name the frame too. */
 .split .settings-body > .settings { --group-inset: 20px; container-type: inline-size; width: 100%; max-width: 1064px; margin-inline: 0; padding: 20px 24px 48px; }
-.split .settings-body > :is(.settings-index, [data-page="alerts"], [data-page="agents"], [data-page="language"], .settings-page:has(> .settings-columns.is-single)) { max-width: 568px; margin-inline: auto; }
+.split .settings-body > :is(.settings-index, [data-page="alerts"], [data-page="agents"], [data-page="language"], [data-page="accounts"], .settings-page:has(> .settings-columns.is-single)) { max-width: 568px; margin-inline: auto; }
 .split .settings-body > [data-page^="agent/"] { max-width: 768px; margin-inline: auto; }
 .settings-body .settings-group { margin-top: 16px; }
-.settings-body :is(.group-card:not(.is-cards), .settings-card, .settings-facts, .settings-form:not(.model-use-fields), .settings-missing, .settings-stats > div) { border: var(--line) solid var(--edge); }
+.settings-body :is(.group-card:not(.is-cards), .settings-card, .settings-facts, .settings-form, .settings-missing, .settings-stats > div) { border: var(--line) solid var(--edge); }
 /* A row: 32px mark, a 14px gap, a title and a small second line, 60px or more. */
 :is(.settings-page, .settings-index) .settings-head { padding-inline: var(--group-inset); }
 .settings:is(.settings-page, .settings-index) .rows .row > :is(a, .row-body, .row-button) { gap: 14px; min-height: 60px; padding-block: 12px; }
@@ -34,7 +34,6 @@
 .settings-pill.is-waiting { background: color-mix(in srgb, var(--orange) 16%, var(--card-raised)); color: var(--orange-text); }
 .settings-pill.is-failed { background: color-mix(in srgb, var(--red) 12%, var(--card-raised)); color: var(--red-text); }
 .settings-pill.is-neutral { background: var(--fill); color: var(--label); }
-.settings-meta { flex: none; align-self: flex-start; font-size: var(--t-sub); line-height: var(--lh-label); font-weight: var(--w-strong); }
 .settings-end { display: grid; flex: none; justify-items: end; max-width: 50%; font-size: var(--t-sub); line-height: var(--lh-sub); font-variant-numeric: tabular-nums; }
 .settings[data-page="alerts"] .push-row { padding-inline: var(--group-inset); border: 0; border-radius: var(--r-item); background: var(--card-raised); box-shadow: var(--card-shadow); }
 .settings[data-page="alerts"] .push-row > :is(.push-switch, .push-line) { padding-inline: 0; border: 0; }
@@ -96,8 +95,8 @@
   .settings-columns.is-single { grid-template-columns: minmax(0, 1fr); }
   .is-slim .settings-stats { grid-template-columns: minmax(0, 1fr); }
   .settings-column + .settings-column:not(:empty) { margin-top: 0; }
-  /* When only one column opens with a title, the other starts at that title's card. */
-  .settings-column:has(> .settings-group:first-child > .settings-head) + .settings-column:not(:has(> .settings-group:first-child > .settings-head)),
+  /* When only one column opens with a title, the other starts at that title's card. Totals in a slim column start at the title. */
+  .settings-columns:not(.is-slim) > .settings-column:has(> .settings-group:first-child > .settings-head) + .settings-column:not(:has(> .settings-group:first-child > .settings-head)),
   .settings-columns:has(> .settings-column + .settings-column > .settings-group:first-child > .settings-head) > .settings-column:first-child:not(:has(> .settings-group:first-child > .settings-head)) { padding-top: calc(var(--lh-sub) + 7px); } /* 7px is --section-bottom at the title's own size; on the column it would resolve at body size. */
 }
 
@@ -155,18 +154,18 @@
 .settings-notice.is-warning { background: color-mix(in srgb, var(--orange) 14%, var(--card-raised)); }
 .settings-notice.is-error { background: color-mix(in srgb, var(--red) 10%, var(--card-raised)); }
 .settings-notice > .icon { flex: none; width: 18px; height: 18px; color: var(--label-2); }
-.settings-notice.is-warning > .icon, .settings-notice.is-warning > .lines > .title { color: var(--orange-text); }
+.settings-notice.is-warning > .icon { color: var(--orange-text); }
 .settings-notice.is-error > .icon, .settings-notice.is-error > .lines > .title { color: var(--red-text); }
 .settings-notice > .lines { flex: 1 1 8em; min-width: 0; }
 .settings-notice > .settings-plain { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .settings-warnings > ul { display: grid; flex: 1 1 8em; gap: var(--control-gap); min-width: 0; }
 .settings-warnings.settings-notice { display: flex; gap: var(--control-gap); margin-bottom: 0; padding: 14px 14px 14px 16px; border-radius: var(--r-box); box-shadow: none; }
 .settings-warnings.settings-notice + .settings-groups { margin-top: 16px; }
+/* Collapses with the margin of the search field, which alone is that of a control. */
+.is-phone .settings-index > .settings-groups:first-child { margin-top: var(--heading-before); }
 .settings-body > .settings-index > .settings-groups { row-gap: 16px; }
 .settings-body .settings-warnings > ul { gap: 8px; }
-.settings-body .settings-warning > span { display: block; }
-.settings-body .settings-warning > span:first-child { font-size: var(--t-label); line-height: var(--lh-label); font-weight: var(--w-strong); }
-.settings-body .settings-warning > span + span { color: var(--label); }
+.settings-body .settings-warning { font-size: var(--t-label); line-height: var(--lh-label); font-weight: var(--w-strong); }
 
 .settings-missing { display: grid; justify-items: center; gap: 12px; width: min(100%, 420px); margin: 96px auto 0; padding: 32px 24px 24px; border-radius: var(--r-item); background: var(--card-raised); box-shadow: var(--card-shadow); text-align: center; overflow-wrap: anywhere; }
 .stack .settings-missing { margin-top: var(--gap); }
@@ -184,24 +183,20 @@
 .settings-change > del { color: var(--label-2); }
 .settings-change > ins { font-weight: var(--w-strong); text-decoration: none; }
 
-.settings-applied { overflow-x: auto; }
-.settings-applied table { width: 100%; border-collapse: collapse; font-size: var(--t-sub); line-height: var(--lh-sub); text-align: left; }
-.settings-applied :is(th, td) { padding: 10px 12px 10px 0; vertical-align: top; font-weight: var(--w-regular); word-break: keep-all; }
-.settings-applied tbody :is(th, td) { min-width: 5em; overflow-wrap: anywhere; }
-.settings-applied thead th { color: var(--label-2); white-space: nowrap; }
-.settings-applied tr + tr, .settings-applied tbody tr { border-top: var(--line) solid var(--separator); }
-.settings-applied th > .sub { display: block; }
-
-.settings .settings-provider { padding-top: 12px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); font-weight: var(--w-strong); }
 .settings.settings-page .group-card > .row:has(> .settings-quota) { box-shadow: none; }
 .settings.settings-page .rows .row > .settings-quota { flex-wrap: wrap; justify-content: space-between; row-gap: 6px; min-height: 0; padding-block: 10px; }
 .settings.settings-page .group-card > .row:has(> .settings-quota) { border-bottom: 0; }
 .settings-quota > progress.is-low::-webkit-progress-value { background: var(--orange-text); }
 .settings-quota > progress.is-low::-moz-progress-bar { background: var(--orange-text); }
-.settings-quota > progress { flex: 1 0 100%; height: 6px; appearance: none; border: 0; border-radius: var(--r-pill); overflow: hidden; background: var(--bg-2); }
-.settings-quota > progress::-webkit-progress-bar { background: var(--bg-2); }
-.settings-quota > progress::-webkit-progress-value { background: var(--accent-fill); }
-.settings-quota > progress::-moz-progress-bar { background: var(--accent-fill); }
+:is(.settings-quota, .usage-use) > progress { height: 6px; appearance: none; border: 0; border-radius: var(--r-pill); overflow: hidden; background: var(--bg-2); }
+.settings-quota > :is(progress, .settings-account) { flex: 1 0 100%; }
+.settings-account { display: flex; justify-content: space-between; gap: var(--gap); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+/* The line holds the amount and its reset, so it takes a row of its own rather than being cut. */
+.settings-quota > .lines { flex: 1 0 auto; }
+.settings-quota > .settings-value { flex: 0 1 auto; white-space: normal; }
+:is(.settings-quota, .usage-use) > progress::-webkit-progress-bar { background: var(--bg-2); }
+:is(.settings-quota, .usage-use) > progress::-webkit-progress-value { background: var(--accent-fill); }
+:is(.settings-quota, .usage-use) > progress::-moz-progress-bar { background: var(--accent-fill); }
 
 .settings-body :is(.settings-form label, .settings-form legend) { color: var(--label); font-weight: var(--w-strong); }
 /* A card that carries its own title inside, over its rows. */
@@ -223,8 +218,6 @@
 .settings.settings-page .group-card.is-cards > .row { overflow: hidden; border: var(--line) solid var(--edge); box-shadow: none; border-radius: var(--r-box); background: var(--card-raised); }
 .settings.settings-page .group-card.is-cards > .row:has(> [aria-checked="true"]) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .settings.settings-page .group-card.is-cards > .row > .settings-choice { padding: 14px 16px; }
-.settings.settings-page .group-card:not(.is-cards) > .row > .settings-choice:has(> .settings-radio) { width: calc(100% + 24px); margin-inline: -12px; padding-inline: 12px; border-radius: var(--r-block); }
-.settings.settings-page .group-card:not(.is-cards) > .row:has(> .settings-choice > .settings-radio) { box-shadow: none; }
 .settings-body .settings-group:not(.is-titled) > .group-card:not(.is-cards) + .write-error { padding-inline: var(--group-inset); }
 .settings-page .settings-choice[aria-checked="true"]:has(> .settings-radio) { background: var(--flat-select); color: var(--flat-ink); }
 .settings-body .settings-choice .title, .settings-page .settings-choice[aria-checked="true"] .title { font-weight: var(--w-strong); }
@@ -238,7 +231,6 @@
 .settings-body .settings-row > :is(.settings-save, .settings-plain), .settings-tool > .settings-plain { --field: 32px; min-height: 32px; padding-inline: 12px; font-size: var(--t-sub); }
 .settings-save:has(> .icon) { display: inline-flex; align-items: center; gap: 6px; }
 .settings-tool { display: grid; flex: none; justify-items: end; max-width: 50%; }
-.settings-gateway { display: inline-flex; align-items: center; gap: 6px; font-weight: var(--w-regular); }
 /* A dialog dims the page it belongs to and opens near its top, with the menu in sight. */
 body:has(.settings-side) > .settings-scrim { background: none; }
 body:has(> .settings-scrim) .settings-side + .content::after { content: ""; position: absolute; inset: 0; z-index: 5; background: var(--scrim); }
@@ -260,12 +252,4 @@ body:has(.settings-side) > .settings-sheet.settings-ask { width: 540px; max-widt
 .settings-ask-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .settings-body .settings-save:disabled { background: var(--fill); }
 .settings-save.is-danger { background: var(--error-text); color: var(--bg); }
-/* Nodes: a table with a tinted head, then each node's health. */
-.settings-body .nodes .rows { grid-auto-rows: auto; margin-top: 0; }
-.settings-body .nodes .settings-head { padding-inline: var(--group-inset); }
-.settings-body .nodes .rows:has(> .node-head) { padding: 8px; }
-.settings-body .node-head { min-height: 40px; margin: 0; padding: 0 12px; border-top-left-radius: var(--r-ctl); border-top-right-radius: var(--r-ctl); background: var(--bg-2); font-size: var(--t-meta); }
-.settings-body .nodes .rows .row > a.node-cells { align-items: center; min-height: 48px; padding: 10px 12px; }
-.settings-body .node-cells:not(.node-head) > .title { color: var(--label-2); }
-.settings-body .node-cells > .sub, .settings-body .node-cells > .sub.is-red { color: var(--label); font-size: inherit; }
 .settings-body .nodes .settings-row { flex-direction: row; flex-wrap: nowrap; align-items: center; gap: var(--gap); }

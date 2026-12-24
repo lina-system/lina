@@ -34,6 +34,7 @@ button:disabled { cursor: default; }
 .is-orange { color: var(--orange-text); }
 .one-line, .freshness, .card-row .lines > .sub, .settings-value { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .one-line { display: block; min-width: 0; }
+.whole { display: inline-block; }
 .wrap-line { display: block; min-width: 0; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .count-pair .count, .trail, .talk-time, .report-table .is-number, .chart-share, .chart-stat dd, .chart-row-value, .report-diagram-zoom { font-variant-numeric: tabular-nums; }
@@ -245,6 +246,8 @@ button:disabled { cursor: default; }
 .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: var(--r-round); background: var(--raised); box-shadow: var(--shadow-knob); transition: transform var(--motion), background-color var(--motion); }
 [role="switch"][aria-checked="true"] > .switch { background: var(--accent-fill); }
 [role="switch"][aria-checked="true"] > .switch::after { background: var(--on-accent); transform: translateX(16px); }
+/* A setting not read yet, or not readable: the knob stands between off and on, in a disabled button without the switch role. */
+.switch.is-unknown::after { transform: translateX(8px); }
 .push-line { padding-bottom: 6px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); color: var(--label-2); }
 .stack .push-switch { min-height: 44px; }
 @keyframes pop { from { opacity: 0; transform: translateY(-4px); } }
@@ -399,13 +402,12 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
   mask-image: linear-gradient(to top, transparent var(--scroll-end), var(--label) calc(var(--scroll-end) + var(--control-gap)));
 }
 .stack .settings-group:first-child { margin-top: 0; }
-.settings-warnings + .settings-groups { margin-top: var(--heading-before); }
-/* The index keeps the column of the pages it opens, its title with it. The nodes table runs from edge to edge. */
+:is(.settings-warnings, .settings-note) + .settings-groups { margin-top: var(--heading-before); }
+/* The index keeps the column of the pages it opens, its title with it. The list of nodes runs from edge to edge. */
 .stack .nodes { width: 100%; }
 .settings-note { margin-top: 12px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .settings-warnings { display: grid; gap: var(--control-gap); padding: var(--control-gap) var(--group-inset); background: color-mix(in srgb, var(--orange) 14%, var(--card-raised)); }
 .settings-warning { color: var(--orange-text); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); overflow-wrap: anywhere; }
-.settings-warning > span { display: inline-block; max-width: 100%; white-space: pre-wrap; }
 .settings .empty { margin-top: 22px; padding: 18px 4px; border-block: var(--line) solid var(--separator); }
 .settings .write-error { margin-top: 8px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .settings .row > .write-error { margin: 0; padding: 0 4px 8px; }

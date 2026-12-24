@@ -8,7 +8,7 @@ const KEY = "lina-app:language";
 
 /** Exports of words.ts that read the same in every language, or only join words of the tables. */
 type Unworded = "SEP" | "CRUMB" | "BANNED_WORDS" | "SERVICE_NAME" | "serviceName" | "reasonWord" | "todoWord" | "stateLabel" | "runWord";
-export type WordTables = Omit<typeof import("./words"), Unworded> & typeof import("./usage-words") & typeof import("./model-uses-words") & typeof import("./settings-words")
+export type WordTables = Omit<typeof import("./words"), Unworded> & typeof import("./usage-words") & typeof import("./settings-words")
   & Pick<typeof import("./activity/words"), "A"> & Pick<typeof import("./model/run-line"), "RUN_LINES">;
 export type WordFile = WordTables & { readonly LANGUAGE_NAME: string };
 

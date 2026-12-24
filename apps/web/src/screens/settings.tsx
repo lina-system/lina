@@ -4,7 +4,7 @@ import { BackIcon, BellIcon, GearIcon } from "../ui/icons";
 import { Link, useApp } from "../ui/parts";
 import { PushRow } from "../ui/push-row";
 import { OAuthForm } from "./oauth";
-import { Connections, SettingsUsage } from "./settings-usage";
+import { Connections, Gateway, SettingsUsage } from "./settings-usage";
 import { AdvancedPage, VersionGroup } from "./settings/advanced";
 import { AgentPage, AgentsPage } from "./settings/agents";
 import { SettingsConflict } from "./settings/conflict";
@@ -12,7 +12,7 @@ import { DevicePage, DevicesPage, ThisDeviceGroup } from "./settings/devices";
 import { HistoryPage } from "./settings/history";
 import { SettingsIndex } from "./settings/index-page";
 import { LanguagePage } from "./settings/language";
-import { DefaultRunnerPage, FallbackPage, ModelsPage } from "./settings/models";
+import { DefaultRunnerPage, Remaining } from "./settings/models";
 import { PAGES, pageParts, settingAncestors, settingTitle } from "./settings/pages";
 import { Columns, ReadOnly, StaleNote } from "./settings/parts";
 import { RunnerPage } from "./settings/runner";
@@ -24,11 +24,6 @@ export { settingParent, settingTitle } from "./settings/pages";
 
 export const SettingsScreen = () => <SettingsShell page=""><SettingsIndex /></SettingsShell>;
 
-function showsModels(page: string): boolean {
-  const [kind, , field] = page.split("/");
-  return kind === "fallback" || kind === "models" || (kind === "runner" && (field === "model" || field === "fallback"));
-}
-
 function Pending() {
   const { store } = useApp(), status = store.status("settings");
   return <p class="empty">{store.denied ? W.agentDenied : status === "pending" ? W.loading : W.readFailed()}</p>;
@@ -37,7 +32,7 @@ function Pending() {
 function ConnectionsPage() {
   const { store, wide, locked } = useSettings();
   const login = <section class={wide ? "settings-group settings-card" : "settings-group"}><h2 class={wide ? undefined : "settings-head"}>{W.mcpLogin}</h2><OAuthForm source={store.source} agents={store.get("agents")?.agents ?? []} locked={locked} /></section>;
-  return wide ? <Columns main={login} aside={<Connections />} /> : <><Connections />{login}</>;
+  return wide ? <Columns main={login} aside={<><Connections /><Gateway /></>} /> : <><Connections /><Gateway />{login}</>;
 }
 
 function AlertsPage() {
@@ -52,9 +47,8 @@ function SettingPageBody({ page }: { page: string }) {
     case "agents": return <AgentsPage />;
     case "agent": return name ? <AgentPage id={name} /> : null;
     case "language": return <LanguagePage />;
-    case "models": return <ModelsPage />;
     case "default-runner": return <DefaultRunnerPage />;
-    case "fallback": return <FallbackPage />;
+    case "accounts": return <Remaining />;
     case "usage": return <SettingsUsage />;
     case "connections": return <ConnectionsPage />;
     case "devices": return <DevicesPage />;
@@ -87,7 +81,7 @@ export function SettingPage({ page }: { page: string }) {
       {wide && !device && <Crumbs page={page} />}
       <ReadOnly />
       <SettingsConflict />
-      {showsModels(page) && <StaleNote />}
+      {kind === "accounts" && <StaleNote />}
       {edits.view || kind === "language" ? <SettingPageBody key={selected} page={page} /> : <><Pending />{kind === "devices" && store.status("settings") !== "pending" ? <ThisDeviceGroup /> : null}{kind === "advanced" ? <VersionGroup /> : null}</>}
     </article></SettingsShell>
   );
