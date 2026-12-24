@@ -237,6 +237,24 @@ async fn an_open_invite_keeps_the_roles_the_person_gave_it() {
     sh! { &s, |tx| nodes::machine_join(tx, "code", "token").await }.unwrap();
     let joined = entry(&s, "laptop").await;
     eq! { (joined.roles, joined.lifecycle), (roles.to_vec(), Lifecycle::Joined) };
+
+    // The invite reuses the entry of a build machine that is gone. An undo before or after the join keeps the new role.
+    join(&s, "desk").await;
+    sh! { &s, |tx| nodes::machine_remove(tx, "desk", false).await }.unwrap();
+    let gone = current(&s).await;
+    eq! { gone.entry("desk").unwrap().lifecycle, Lifecycle::Retired };
+    sh! { &s, |tx| nodes::machine_invite_as(tx, "desk", &keeper, "code-desk", LEASE, Some(&roles), &by).await }
+        .unwrap();
+    for lifecycle in [Lifecycle::Preparing, Lifecycle::Joined] {
+        let base = current(&s).await.rev;
+        let undone = edit(&s, base, Edit::Undo(Some(gone.rev)), "Undo").await;
+        ok! { matches!(&undone, Written::Written(_)), "{undone:?}" };
+        let desk = entry(&s, "desk").await;
+        eq! { (desk.roles, desk.lifecycle), (roles.to_vec(), lifecycle) };
+        if lifecycle == Lifecycle::Preparing {
+            sh! { &s, |tx| nodes::machine_join(tx, "code-desk", "token-desk").await }.unwrap();
+        }
+    }
 }
 
 #[tokio::test]

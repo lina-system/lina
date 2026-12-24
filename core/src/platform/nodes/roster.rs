@@ -377,7 +377,7 @@ fn renames_back(
     while let Some((now, was)) = waiting.first().copied() {
         let Some(free) = waiting.iter().position(|(_, was)| !taken.contains(was)) else {
             return Err(format!(
-                "the node {now} cannot be called {was} again: another machine has that name now"
+                "the node {now} cannot be called {was} again: another entry has that name now, so rename or drop that one first"
             ));
         };
         let (now, was) = waiting.remove(free);
@@ -392,6 +392,13 @@ fn renames_back(
 /// take back: an invited or joined node keeps an entry, and a removed one does not become the person's own machine again.
 fn restored(mut machines: Vec<Entry>, now: &[Entry], nodes: &HashMap<String, Node>) -> Vec<Entry> {
     for entry in &mut machines {
+        // The old entry was about a node that is gone, not about the one invited or joined under its name since.
+        if entry.lifecycle == Lifecycle::Retired
+            && matches!(nodes.get(&entry.name), Some(Node::Invited | Node::Joined))
+            && let Some(newest) = now.iter().find(|newest| newest.name == entry.name)
+        {
+            *entry = newest.clone();
+        }
         let follows_node = entry.lifecycle.active() && !entry.has(Role::UserComputer);
         entry.lifecycle = match nodes.get(&entry.name) {
             Some(Node::Joined) if !entry.lifecycle.active() => Lifecycle::Joined,
