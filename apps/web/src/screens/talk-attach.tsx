@@ -61,7 +61,8 @@ export function shownOfHistory(message: AgentTalkHistory["messages"][number]): S
   });
 }
 
-let pictureIds = 0;
+// A reload brings pictures back with their ids, so each page counts on from the time it opened, above any earlier id.
+let pictureIds = Date.now();
 const readDataUrl = (file: File) => new Promise<string>((resolve, reject) => {
   const reader = new FileReader();
   reader.onload = () => resolve(String(reader.result));
