@@ -407,11 +407,11 @@ impl Ch {
         self.client.query_one(sql, &[]).await.unwrap().get(0)
     }
     async fn count(&self) -> i64 {
-        self.scalar("SELECT count(*) FROM memory.channel_passes")
-            .await
+        self.scalar("SELECT count(*) FROM channels.passes").await
     }
     async fn row(&self) -> String {
-        let q = "SELECT p::text FROM memory.channel_passes AS p WHERE channel = 'talk' AND node = 'mac-a'";
+        let q =
+            "SELECT p::text FROM channels.passes AS p WHERE channel = 'talk' AND node = 'mac-a'";
         self.scalar(q).await
     }
     async fn notices(&self) -> Vec<Notice> {
@@ -475,8 +475,7 @@ async fn a_failed_pass_is_one_notice_until_a_good_pass_and_the_row_holds_both() 
     ch.bad("0 seconds", "no_access").await;
     assert!(ch.until_told(2).await.len() == 2 && ch.settled_len().await == 2);
 
-    let sql =
-        "SELECT good_messages, failed_code, good_at < failed_at, told FROM memory.channel_passes
+    let sql = "SELECT good_messages, failed_code, good_at < failed_at, told FROM channels.passes
                WHERE channel = 'talk' AND node = 'mac-a'";
     let r = ch.client.query_one(sql, &[]).await.unwrap();
     assert!(r.get::<_, i32>(0) == 0 && r.get::<_, String>(1) == "no_access");
@@ -501,7 +500,7 @@ async fn notices_fall_back_to_core_sentence_and_warn_on_silent_channel() {
     let s = "talk has not been read since a while.";
     let (m2, _c2) = ch2.boot(vec![text(s), text(s)]);
     let got = ch2.until_told(1).await;
-    let q = "SELECT extract(epoch FROM good_at)::bigint FROM memory.channel_passes";
+    let q = "SELECT extract(epoch FROM good_at)::bigint FROM channels.passes";
     let since: i64 = ch2.scalar(q).await;
     let d = json!({"channel": "talk", "since": since});
     let exp = ("channel_silent".into(), d, Some(s.into()));
@@ -524,7 +523,7 @@ async fn quiet_and_unswitched_channels_give_no_notice() {
         ch.ok("2 days", "5").await;
         ch.bad("1 hour", "no_access").await;
         let (m, _c) = ch.boot(vec![]);
-        let told: bool = ch.scalar("SELECT told FROM memory.channel_passes").await;
+        let told: bool = ch.scalar("SELECT told FROM channels.passes").await;
         let settled = ch.settled().await.is_empty();
         assert!(settled && !told && m.requests().is_empty(), "{s}");
     }
@@ -581,7 +580,7 @@ async fn a_refused_pass_holds_the_channel_with_one_notice_until_the_person_lifts
     let at = ch.ago("0 seconds").await;
     ch.pass(&at, "2");
     assert!(ch.settled_len().await == 1);
-    let sql = "SELECT good_at = $1::text::timestamptz AND good_messages = 2, held_at IS NULL FROM memory.channel_passes";
+    let sql = "SELECT good_at = $1::text::timestamptz AND good_messages = 2, held_at IS NULL FROM channels.passes";
     let r = ch.client.query_one(sql, &[&at]).await.unwrap();
     assert!(r.get::<_, bool>(0) && r.get::<_, bool>(1));
 }
@@ -619,7 +618,7 @@ async fn lift_replay_fault_escalation_and_non_hold_faults() {
     assert!(t3[0].1 == failing("store_unreadable", false) && ch3.held() == "not held");
     ch3.ok("0 seconds", "1").await;
     let gm: i32 = ch3
-        .scalar("SELECT good_messages FROM memory.channel_passes")
+        .scalar("SELECT good_messages FROM channels.passes")
         .await;
     assert!(gm == 1);
 }
@@ -636,7 +635,7 @@ async fn an_older_report_neither_moves_a_time_back_nor_tells_a_told_fault_again(
 
     ch.pass(&t1, "9");
     let at = async |col: &str, time: &str| {
-        let sql = format!("SELECT {col} = $1::text::timestamptz, told FROM memory.channel_passes");
+        let sql = format!("SELECT {col} = $1::text::timestamptz, told FROM channels.passes");
         let r = ch.client.query_one(&sql, &[&time]).await.unwrap();
         (r.get::<_, bool>(0), r.get::<_, bool>(1))
     };
@@ -650,12 +649,13 @@ async fn an_older_report_neither_moves_a_time_back_nor_tells_a_told_fault_again(
 async fn a_delayed_good_pass_after_a_lift_preserves_lifted_and_tells_the_next_fault() {
     let ch = Ch::start("channel_pass_delayed_good_after_lift", Some(true)).await;
     let due = async || -> Vec<(String, Value)> {
-        let q = "SELECT kind, data FROM memory.channel_notices_due(now())";
+        let q = "SELECT kind, data FROM channels.notices_due(now())";
         let rs = ch.client.query(q, &[]).await.unwrap();
         rs.into_iter().map(|r| (r.get(0), r.get(1))).collect()
     };
     let state = async || -> (bool, bool) {
-        let q = "SELECT told, lifted FROM memory.channel_passes WHERE channel = 'talk' AND node = 'mac-a'";
+        let q =
+            "SELECT told, lifted FROM channels.passes WHERE channel = 'talk' AND node = 'mac-a'";
         let r = ch.client.query_one(q, &[]).await.unwrap();
         (r.get(0), r.get(1))
     };

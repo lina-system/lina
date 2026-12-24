@@ -522,6 +522,11 @@ pub(crate) const PUT_KEPT: &str = "INSERT INTO talk.messages
      VALUES ($1, 'messages', NULL, 'agents', 'user', $2, $3, $4, $5::text::timestamptz, $6, $7)
      ON CONFLICT (uid) DO NOTHING";
 
+/// Every message the collector stored that is not forgotten, with the collector's own fields in `native`.
+pub(crate) const STORED: &str = "SELECT message_id, uid, content, ts, native
+    FROM talk.messages WHERE source = 'messages' AND forgotten_at IS NULL";
+pub(crate) const NEWEST_ID: &str = "SELECT coalesce(max(message_id), 0) FROM talk.messages";
+
 pub(crate) const KEPT: &str =
     "SELECT message_id, uid, content, ts, observed_at, author, conversation_id
     FROM talk.messages WHERE source = 'messages' AND forgotten_at IS NULL

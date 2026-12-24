@@ -5,8 +5,8 @@ use chrono_tz::Tz;
 use serde::Deserialize;
 
 use super::exceptions::{Cancellation, Change};
-use crate::memory::keep::channels::ChannelMessage;
-use crate::memory::readers::ReadError;
+use crate::channels::intake::ChannelMessage;
+use crate::channels::readers::ReadError;
 
 const CHANNEL: &str = "calendar";
 const SENDER: &str = "events";

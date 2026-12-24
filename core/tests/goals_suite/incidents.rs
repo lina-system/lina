@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::time::{Duration, SystemTime};
 
-use lina_core::memory::keep::passes;
+use lina_core::channels::passes;
 use lina_core::nodes::{self, Os};
 use lina_core::outgoing::{now_utc, write_notifications_enabled};
 use lina_core::storage_results::{self, Operation, Outcome};
@@ -217,7 +217,7 @@ impl Source {
                 nodes::nodes_record_quiet(tx, SystemTime::now(), SILENCE).await
             }),
             Self::Account => {
-                lina_core::memory::channel_notices(&w.s, now_utc()).await;
+                lina_core::upkeep::channel_notices(&w.s, now_utc()).await;
                 sh!(&w.s, |tx| talk::refusals_over(tx).await);
             }
             Self::Backup | Self::Check => {}

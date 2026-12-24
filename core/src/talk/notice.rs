@@ -5,7 +5,7 @@ use serde_json::Value;
 use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
-use crate::memory::channel_notice::{failed_sources, failing_sentence, refused_sign_in};
+use crate::channels::notice::{failed_sources, failing_sentence, refused_sign_in};
 use crate::outgoing::{self, NewOutgoing, NewRisk, OutgoingError};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::text::derived_id;

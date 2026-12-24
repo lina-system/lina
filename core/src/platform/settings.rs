@@ -121,8 +121,6 @@ pub struct ChannelReaderConfig {
     pub item: String,
     pub field: Option<String>,
     pub account: Option<String>,
-    #[serde(default)]
-    pub shared_mailboxes: Vec<String>,
 }
 
 pub(crate) fn is_calendar_id(id: &str) -> bool {

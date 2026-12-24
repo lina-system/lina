@@ -15,8 +15,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use url::form_urlencoded::Serializer;
 
-use crate::memory::keep::channels::{ChannelAttachment, ChannelMessage};
-use crate::memory::readers::{ChannelCursor, ReadError, http_client};
+use crate::channels::intake::{ChannelAttachment, ChannelMessage};
+use crate::channels::readers::{ChannelCursor, ReadError, http_client};
 
 pub const DEFAULT_API: &str = "https://slack.com/api";
 const CONVERSATION_TYPES: &str = "public_channel,private_channel,mpim,im";
