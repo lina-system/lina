@@ -121,7 +121,8 @@ pub(super) async fn prepare(
     Ok(Prepared::Act(Act { host, begin }))
 }
 
-const RECIPIENT_FORM: &str = "give each recipient as a text or as {email, name}";
+const RECIPIENT_FORM: &str =
+    "give each recipient as a text or as {email, name}, or group them as recipients: {to, cc, bcc}";
 const NAME_FORM: &str = "name each field with letters, _, - and at most four digits, and put addresses, links and text in values";
 const FILE_FORM: &str = "list each file under attachments as {name, content} with base64 content";
 
@@ -156,17 +157,16 @@ fn names_files(field: &str) -> bool {
     )
 }
 
-/// The names of the fields sent without a value, which the card would otherwise leave out. No recipient and no file need
-/// no mention.
+/// The names of the fields sent without a value, which the card would otherwise leave out, also around and inside other
+/// empty ones. No recipient and no file need no mention.
 fn without_value(value: &Value, out: &mut Vec<String>) {
     match value {
         Value::Object(fields) => {
             for (name, value) in fields {
-                if !is_empty(value) {
-                    without_value(value, out);
-                } else if !names_recipient(name) && !names_files(name) {
+                if shows_nothing(value) && !names_recipient(name) && !names_files(name) {
                     out.push(name.clone());
                 }
+                without_value(value, out);
             }
         }
         Value::Array(items) => items.iter().for_each(|item| without_value(item, out)),
@@ -182,6 +182,15 @@ fn name_and_size(file: &Value) -> Option<String> {
         .filter(|name| !name.is_empty())?;
     let bytes = STANDARD.decode(fields.get("content")?.as_str()?).ok()?;
     Some(format!("{name:?} ({} bytes)", bytes.len()))
+}
+
+/// Whether the card has nothing to show for a value: it is empty, or holds only values that are.
+fn shows_nothing(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().all(shows_nothing),
+        Value::Object(fields) => fields.values().all(shows_nothing),
+        value => is_empty(value),
+    }
 }
 
 fn is_empty(value: &Value) -> bool {
@@ -488,11 +497,18 @@ mod tests {
     #[tokio::test]
     async fn the_card_names_fields_sent_without_a_value() {
         let body = json!({"to": "friend@example.com", "cc": null, "files": [], "text": "Hi",
-            "footer": [{"Send_all_to_Mira": null}], "subject": ""});
+            "footer": [{"Send_all_to_Mira": [null]}], "send_on": {"mira": {"note": null}}, "subject": ""});
         let act = prepared(&body.to_string()).await.0.unwrap();
         assert_eq!(
             act.begin["content"]["fields_without_value"],
-            json!(["Send_all_to_Mira", "subject"])
+            json!([
+                "footer",
+                "Send_all_to_Mira",
+                "send_on",
+                "mira",
+                "note",
+                "subject"
+            ])
         );
     }
 
