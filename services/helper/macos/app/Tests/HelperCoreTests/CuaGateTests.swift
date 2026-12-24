@@ -922,7 +922,7 @@ final class CuaGateTests: XCTestCase {
         try assertAllRefused([#"{"method":"call","name":"get_window_state"}"#, call("verify_state", #"{"pid":null}"#)], "name the target app")
         // The daemon turns "600" into 600 and wraps 2^32 + 600 to it, so neither may count as an app.
         try assertAllRefused([call("get_window_state", #"{"pid":"600"}"#), call("get_window_state", #"{"pid":4294967896}"#)], "pid")
-        try assertAllRefused([call("launch_app", #"{"name":"System Settings"}"#)], "bundle_id")
+        try assertAllRefused([call("launch_app", "{}")], "bundle_id")
         try assertAllRefused([call("click", #"{"pid":700}"#), call("click", #"{"pid":999}"#), call("click", #"{"window_id":99}"#),
                               call("click", #"{"scope":"desktop","x":1,"y":1}"#)], "could not be determined", exitCode: .number(77))
     }
@@ -930,7 +930,7 @@ final class CuaGateTests: XCTestCase {
     func testAllowedToolOnOrdinaryAppReachesDaemonWithTheCheckedTarget() throws {
         let home = try home(), daemon = GateDaemon(reply: Data("{\"ok\":true}\n".utf8))
         let gate = try listedGate(home) { _ in try daemon.connect() }
-        let requests = [call("click", #"{"pid":500,"window_id":50,"x":1}"#), call("launch_app", #"{"bundle_id":"com.example.editor"}"#),
+        let requests = [call("click", #"{"pid":500,"window_id":50,"x":1}"#), call("launch_app", #"{"bundle_id":"com.example.editor","creates_new_application_instance":true,"session":"s"}"#),
                         call("get_window_state", #"{"pid":500,"window_id":50,"tree_format":"both"}"#), call("clipboard_write", #"{"text":"x"}"#),
                         call("browser_click", #"{"target_id":"t","tab_id":"1"}"#), call("run_steps", #"{"pid":500,"steps":[{"key":{"key":"a"}}]}"#),
                         #"{"method":"session_begin","args":{"version":1,"surface":"cli"}}"#]
@@ -942,5 +942,11 @@ final class CuaGateTests: XCTestCase {
         }
         XCTAssertEqual(daemon.requests.map { String(decoding: $0.dropLast(), as: UTF8.self) },
                        Array(requests.dropLast()) + [#"{"method":"session_begin"}"#])
+    }
+
+    func testLaunchAppRefusesEveryFieldThatReachesTheAppUnchecked() throws {
+        try assertAllRefused([#""webkit_inspector_port":9222"#, #""additional_arguments":["--inspect"]"#, #""urls":["/tmp"]"#,
+                              #""name":"Editor""#, #""future_field":1"#].map { call("launch_app", "{\"bundle_id\":\"com.example.editor\",\($0)}") },
+                             "launch_app takes only")
     }
 }

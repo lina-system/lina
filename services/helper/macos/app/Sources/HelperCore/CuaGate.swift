@@ -44,6 +44,8 @@ public final class CuaGate: @unchecked Sendable {
     ]
     /// They hand the connection to a stream of tool calls, which this gate could not check.
     private static let streamMethods: Set<String> = ["packed_mcp_stream", "mcp_envelope_stream"]
+    /// Every other field reaches the app past this gate: an inspector port, arguments, files and addresses.
+    private static let launchArguments: Set<String> = ["bundle_id", "creates_new_application_instance", "session"]
     private let targets: CuaTargetGuard
     private let apps: AppLookup
     private let allowed: CuaAllowList
@@ -252,8 +254,13 @@ public final class CuaGate: @unchecked Sendable {
             throw HelperError(.notAllowed, "tool is not allowed")
         }
         let args = request["args"]?.object ?? [:]
-        // The driver also takes an app's display name here, which can match more than one app.
-        if name == "launch_app" { try ExcludedApps.check(ActionArguments.bundleID(args["bundle_id"])) }
+        if name == "launch_app" {
+            guard Set(args.keys).isSubset(of: Self.launchArguments) else {
+                throw HelperError(.notAllowed, "launch_app takes only bundle_id, creates_new_application_instance and session")
+            }
+            // The driver also takes an app's display name, which can match more than one app.
+            try ExcludedApps.check(ActionArguments.bundleID(args["bundle_id"]))
+        }
         if allowed.readTools.contains(name) { try authorizeRead(args) }
     }
 
