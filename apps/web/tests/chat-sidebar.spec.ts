@@ -430,7 +430,7 @@ test("agent settings follow the shared radii on every corner", async ({ page }) 
   await follows("--r-block", entry, 1);
   await entry.click();
   const body = side(page).getByTestId("side-body");
-  await follows("--r-block", body.locator("input:not([type=radio], [type=color]), select, button[type=submit]"), 6);
+  await follows("--r-block", body.locator("input:not([type=radio], [type=color]), select, button[type=submit]"), 5);
   await follows("--r-ctl", body.getByRole("button", { name: "대화로 바꾸기" }), 1);
   await follows("--r-round", body.locator("label:has([type=radio], [type=color])"), 7);
 });
@@ -464,7 +464,7 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
   }, routine.next_run!);
   const surfaceLabels: Readonly<Record<string, readonly string[]>> = {
     search: ["에이전트", ...new SyntheticSource({ now }).scene.agents.agents.map((each) => `목표 · ${each.name}`)],
-    agent: ["메시지", "취향", "짧은 목록을 좋아해요.", "기록과 설정", "반복 작업", `사용 중 2 · 다음 실행 ${stamps[0]}`, "실험 노트", "3개 · 진행 중 1", "이름 · 얼굴 색 · 모델 · 시간대"],
+    agent: ["메시지", "취향", "짧은 목록을 좋아해요.", "기록과 설정", "반복 작업", `사용 중 2 · 다음 실행 ${stamps[0]}`, "실험 노트", "3개 · 진행 중 1", "이름 · 얼굴 색 · 생각 깊이 · 시간대"],
     routines: ["반복 작업", `사용 중 2 · 다음 실행 ${stamps[0]}`, "정기 실행", "모니터", routine.name, monitor.name, "사용 중", "다음 실행", next, `매일 08:00 Asia/Seoul · 최근 실행 ${stamps[1]}`, `${monitor.when} · 최근 실행 ${stamps[2]} · 실패`, crossed.name, "조건 도달", `${crossed.measure} ${crossed.threshold} ${crossed.unit} 미만 · 최근 실행 ${stamps[3]}`],
   };
   const data = new Set([...raw, "도윤", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "금요일까지 정리해서 올릴게요."]);

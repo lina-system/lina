@@ -1330,7 +1330,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     showComplete(); setError(null); turn.state = "sending"; redraw((c) => c + 1);
     void deliver(store, agent, box, turn, turn.request);
   };
-  const stop = () => { if (!stopId) return; showComplete(); redraw((c) => c + 1); void store.source.stopAgentTalk(agent, stopId); };
+  const stop = () => { if (!stopId) return; showComplete(); redraw((c) => c + 1); void store.write((source) => source.stopAgentTalk(agent, stopId), { refresh: false }); };
 
   const reply = (replyTo: ReplyTo) => {
     edit(draft => ({ ...draft, replyTo, question: undefined }));

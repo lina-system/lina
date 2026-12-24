@@ -113,6 +113,19 @@ test("a refusal is also said when the change made elsewhere is first read after 
   await waitFor(() => expect(note.mock.calls).toEqual([["refused"]]));
 });
 
+test("a choice another window's save overtook is said once and not kept where the switch cannot show it", async () => {
+  const source = new SyntheticSource(), { view, toggle } = await openSwitch(source), note = vi.fn();
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  const edits = new SettingsEdits(view.store, { note }, () => {}), device = { devices: { nodes: { "모래톱": { cap: 5 } } } };
+  vi.spyOn(source, "patchSettings").mockImplementation(async () => { source.settingsWrittenElsewhere(); return { ok: false, status: 412, detail: null }; });
+  edits.change("notifications", { notifications: { enabled: false } });
+  edits.change("device:모래톱:cap", device);
+  await waitFor(() => expect(note.mock.calls).toEqual([[W.settingsStale]]));
+  expect(edits.settings().notifications?.enabled ?? true).toBe(true);
+  // A settings page shows the lost device change. The switch has no place that shows one.
+  expect(edits.held?.mine.map(({ path }) => path)).toEqual(["devices.nodes.모래톱.cap"]);
+});
+
 test("a choice that got no answer and is not in the newer setting is said once", async () => {
   const source = new SyntheticSource(), { view, toggle } = await openSwitch(source), note = vi.fn();
   await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));

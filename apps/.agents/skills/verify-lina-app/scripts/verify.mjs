@@ -352,7 +352,7 @@ async function serveScene(page, sourceOptions = {}, edit = () => {}) {
     const { longTalk, LONG_TALK_TURNS } = await server.ssrLoadModule("/web/tests/long-talk.ts");
     const source = new SyntheticSource(sourceOptions);
     edit(source);
-    for (const [name, id] of [["items"], ["items", api.finalItems()], ["agents"], ["settingsModels"]]) {
+    for (const [name, id] of [["items"], ["items", api.finalItems()], ["agents"], ["settingsModels"], ["quota"]]) {
       const result = await source.read(name, id);
       if (result.kind === "data") bodies.set(api.routePath(name, id), result.data);
     }
@@ -1032,7 +1032,7 @@ const drivers = {
         return { index, offset: items[index].getBoundingClientRect().top - top, scroll: Math.round(scroller.scrollTop) };
       }, !wide);
     const waitFor = (fn, arg) => page.waitForFunction(fn, arg, { timeout: 5_000 });
-    await step("agent settings keep refused edits, save the six fields and return focus to the same draft", async () => {
+    await step("agent settings keep refused edits, save the five fields and return focus to the same draft", async () => {
       await openChat();
       const field = page.getByRole("textbox", { name: "메시지", exact: true });
       await field.fill("Draft");
@@ -1043,7 +1043,7 @@ const drivers = {
         check(await side().getByText("취향").count() === 0, "the settings show the tastes");
       };
       await settings();
-      const edits = { 이름: "Elm", "다른 색": "#325680", 역할: "Notes", "기본 모델": "example", "생각 깊이": "low", 시간대: "Asia/Seoul" };
+      const edits = { 이름: "Elm", "다른 색": "#325680", 역할: "Notes", "생각 깊이": "low", 시간대: "Asia/Seoul" };
       // A select's label also holds the words of its options, so it is found by its role and name.
       const input = (label) => label === "생각 깊이" ? side().getByRole("combobox", { name: label, exact: true }) : side().getByLabel(label, { exact: true });
       for (const [label, value] of Object.entries(edits)) {
@@ -1389,23 +1389,111 @@ const drivers = {
       }
       return "dark, then light";
     });
-    await step("inspect model choices and usage", async () => {
+    await step("open the notice switch and inspect usage, connections and the gateway", async () => {
       await page.getByTestId("profile-menu").getByRole("link", { name: "설정", exact: true }).click();
-      const back = header.getByRole("button", { name: "설정", exact: true });
+      // A wide window changes the page from the menu beside it. A phone goes Back to the index first.
+      const wide = page.viewportSize().width > 900, back = header.getByRole("button", { name: "설정", exact: true });
       const section = async (name) => {
-        await page.getByTestId("index-" + name).getByRole("link").click();
+        if (!wide && await back.count()) await back.click();
+        await page.getByTestId((wide ? "menu-" : "index-") + name).getByRole("link").click();
         await page.locator('[data-testid="setting-page"][data-page="' + name + '"]').waitFor();
       };
-      await section("models");
-      await page.getByTestId("model-use-goal").getByRole("combobox").first().waitFor();
-      check(!await page.getByTestId("model-use-embedding").locator("button,select").count(), "editable embedding");
-      await back.click();
+      await section("alerts");
+      await page.getByTestId("push-switch").waitFor();
       await section("usage");
       await page.getByTestId("usage-total").waitFor();
-      await back.click();
       await section("connections");
       await page.getByTestId("settings-connections").waitFor();
-      return "hours saved, model choices, totals and connections visible";
+      await page.getByTestId("model-gateway").getByText("연결됨", { exact: true }).waitFor();
+      return "notice switch, totals, connections and the gateway visible";
+    });
+    await step("read the tokens of each use in a chosen period", async () => {
+      await openApp(page, "#/settings/usage", "&usage=demo");
+      const uses = page.getByTestId("usage-use");
+      await uses.first().waitFor();
+      const read = async () => (await uses.allInnerTexts()).map((line) => line.replace(/\s+/g, " "));
+      const month = await read();
+      check(month.length === 7 && month[0] === "목표 작업 미집계 3건 54% 892,400 토큰", "the uses of the month read " + JSON.stringify(month));
+      await page.getByRole("radiogroup", { name: "기간" }).getByRole("radio", { name: "오늘" }).click();
+      const today = await read();
+      check(today[0] === "목표 작업 53% 40,000 토큰", "the uses of today read " + JSON.stringify(today));
+      check(await page.getByTestId("usage-agent").count() > 0, "the agents are not listed");
+      return month.join(" / ");
+    });
+    await step("read one line per service for what is left, without a model name", async () => {
+      await openApp(page, "#/settings");
+      await page.getByTestId("settings-search").fill("한도");
+      await page.getByTestId("settings-result").locator('a[href="#/settings/accounts"]').click();
+      await page.locator('[data-testid="setting-page"][data-page="accounts"]').waitFor();
+      const lines = page.getByTestId("settings-remaining").getByTestId("service-quota");
+      await lines.first().waitFor();
+      const read = (await lines.allInnerTexts()).map((line) => line.replace(/\s+/g, " "));
+      check(read.length === 2 && read[0].startsWith("ChatGPT 다 씀 · ") && read[1].startsWith("Claude 가장 적은 한도 · 남은 양 40% · "), "the services read " + JSON.stringify(read));
+      check(!read.join().includes("model-"), "a line names a model: " + JSON.stringify(read));
+      return read.join(" / ");
+    });
+    await step("read each account that gives nothing under its service, by its number alone", async () => {
+      await openApp(page, "#/settings/accounts", "&settings=accounts");
+      const lines = page.getByTestId("settings-remaining").getByTestId("service-quota");
+      await lines.first().waitFor();
+      const read = (await lines.allInnerTexts()).map((line) => line.replace(/\s+/g, " ").trim());
+      const wanted = [/^ChatGPT 쓸 수 있는 계정 없음 계정 1 일시 중지됨 계정 2 로그인 필요$/, /^Claude 가장 적은 한도 · 남은 양 40% · \d+일 후 계정 1 다 씀 · \d+일 후 계정 3 로그인 필요$/, /^Gemini 확인 못 함$/];
+      check(read.length === wanted.length && wanted.every((line, index) => line.test(read[index])), "the services read " + JSON.stringify(read));
+      const html = await page.getByTestId("settings-remaining").innerHTML();
+      check(!/digest-|plan-max|weekly|custom:|model-/.test(html), "a line shows an id, a plan or a limit's key");
+      return read.join(" / ");
+    });
+    await step("read a gateway that could not be read as a failed read, not as no service", async () => {
+      await openApp(page, "#/settings/accounts", "&settings=models-down");
+      const list = page.getByTestId("settings-remaining");
+      await list.getByText("읽기 실패", { exact: true }).waitFor();
+      check(!await list.getByTestId("service-quota").count() && !(await list.innerText()).includes("없음"), "the list reads " + await list.innerText());
+      await openApp(page, "#/settings", "&settings=models-down");
+      await page.getByTestId("index-accounts").getByText("읽기 실패", { exact: true }).waitFor();
+      return "읽기 실패 on the page and on its row";
+    });
+    await step("name no model and no command in the history and before an undo", async () => {
+      await openApp(page, "#/settings/history");
+      await page.evaluate(() => {
+        window.__linaSettingsElsewhere.write({ worker: { models: { aliases: { quick: { provider: "openai", id: "hidden-old" } } } } });
+        window.__linaSettingsElsewhere.write({ worker: { models: { aliases: { quick: { id: "hidden-new" } } }, runners: { codex: { argv: ["codex", "--model", "hidden-new"] } } } });
+      });
+      const values = page.getByTestId("latest-values"), question = page.getByTestId("rollback-question");
+      await values.getByText("quick 별칭 바뀜", { exact: true }).waitFor();
+      await page.locator('[data-testid="rollback"]:enabled').click();
+      for (const place of [values, question]) for (const line of ["quick 별칭 바뀜", "Codex 명령 바뀜"]) await place.getByText(line, { exact: true }).waitFor();
+      check(!(await page.content()).includes("hidden-"), "a model's name is on the page");
+      const read = (await question.innerText()).replace(/\s+/g, " ");
+      await page.getByTestId("rollback-cancel").click();
+      return read;
+    });
+    await step("open Settings from the removed model pages' addresses and find nothing under their names", async () => {
+      for (const former of ["#/settings/models", "#/settings/fallback", "#/settings/runner/codex/model", "#/settings/runner/a%2Fb/model"]) {
+        await openApp(page, former);
+        await page.getByTestId("screen-settings").waitFor();
+        check(new URL(page.url()).hash === "#/settings", "the address stays " + page.url());
+        check(!await page.locator("[data-testid=index-models], [data-testid=menu-models]").count(), "the models page is still listed");
+      }
+      for (const name of ["용도별 모델", "대체 모델"]) {
+        await page.getByTestId("settings-search").fill(name);
+        await page.getByTestId("settings-none").waitFor();
+      }
+      return "#/settings each time, no result";
+    });
+    await step("find a setting by another name, read an empty result and leave the search with Escape", async () => {
+      await openApp(page, "#/settings");
+      const field = page.getByTestId("settings-search"), results = page.getByTestId("settings-result");
+      await field.fill("커넥터");
+      const found = results.locator('a[href="#/settings/connections"]').first();
+      await found.waitFor();
+      const line = await found.innerText();
+      check(line.includes("설정"), "the result shows no path: " + line);
+      await field.fill("없는설정이름");
+      await page.getByTestId("settings-none").waitFor();
+      check(!await results.count(), "a result is left beside the empty state");
+      await field.press("Escape");
+      check(await field.inputValue() === "" && new URL(page.url()).hash === "#/settings", "Escape did more than clear the search");
+      return line.replace(/\s+/g, " ");
     });
     await step("choose no thinking and maximum on the same runner", async () => {
       await openApp(page, "#/settings/runner/claude/effort");
@@ -1413,12 +1501,12 @@ const drivers = {
         await page.getByRole("radio", { name, exact: true }).click();
         await page.getByRole("radio", { name, exact: true, checked: true }).waitFor();
       }
-      await header.getByRole("button", { name: "model-a", exact: true }).click();
+      await header.getByRole("button", { name: "Claude Code", exact: true }).click();
       await page.locator('[data-testid="setting-page"][data-page="runner/claude"]').waitFor();
-      await page.getByText("model-a", { exact: true }).first().waitFor();
+      await page.getByText("Claude Code", { exact: true }).first().waitFor();
       await page.getByText("최대", { exact: true }).first().waitFor();
       await settled(page);
-      return "없음 → 최대, model-a";
+      return "없음 → 최대, Claude Code";
     });
     await step("name the side to update for a core of another release, and nothing for the app's own or an unknown one", async () => {
       const release = packageVersion(), notice = page.getByTestId("version-notice");
@@ -1439,7 +1527,8 @@ const drivers = {
       await openApp(page, "#/nodes");
       await rows().first().waitFor();
       const lines = await rows().allInnerTexts();
-      const capacity = await page.getByTestId("node-capacity").innerText();
+      check(await page.getByTestId("screen-nodes").locator("ul").count() === 1, "the nodes stand in more than one list");
+      const capacity = await rows().first().locator(".sub").innerText();
       check(capacity === "사용 가능 · 메모리 6 GB · 프로세서 2.5개 · GPU 0개", "unexpected node capacity " + capacity);
       check(lines.length === 3, "the rows read " + JSON.stringify(lines));
       check(lines.some((line) => line.includes("연결됨 · 탐색 로그인 필요")) && lines.some((line) => line.includes("연결 끊김 · 글결 시간 초과")), "no row says what failed: " + JSON.stringify(lines));
@@ -1449,8 +1538,13 @@ const drivers = {
       await rows().first().getByRole("link").click();
       const frame = page.getByTestId("detail-frame");
       await frame.getByTestId("device-page").waitFor();
+      const load = (await frame.getByTestId("node-load").innerText()).replace(/\s+/g, " ");
+      check(load === "작업 / 한도 2 / 2", "the node's load reads " + load);
+      await frame.getByRole("switch", { name: "새 작업 받기", exact: true }).waitFor();
       const wide = page.viewportSize().width > 900;
-      check(await page.getByTestId("screen-nodes").isVisible() === wide, "unexpected node list visibility");
+      // A phone slides the node over the list, which is still drawn until the slide ends.
+      await page.getByTestId("screen-nodes").waitFor({ state: wide ? "detached" : "hidden" });
+      if (wide) check((await page.getByTestId("settings-menu").locator("[aria-current=page]").innerText()).includes(decodeURIComponent(new URL(page.url()).hash.split("/").pop())), "the menu does not mark the open device");
       check(await frame.getAttribute("data-frame") === (wide ? "panel" : "page"), "unexpected node detail form");
       check(new URL(page.url()).hash.startsWith("#/settings/device/"), "the address is " + new URL(page.url()).hash);
       await page.goBack();
@@ -2276,7 +2370,7 @@ const drivers = {
       const seen = [];
       for (const colorScheme of ["light", "dark"]) {
         await page.emulateMedia({ colorScheme });
-        for (const [hash, drawn] of [["#/talk", "talk-preview"], ["#/todos", "todo-row"], ["#/settings", "index-models"]]) {
+        for (const [hash, drawn] of [["#/talk", "talk-preview"], ["#/todos", "todo-row"], ["#/settings", "index-usage"]]) {
           await openApp(page, hash);
           await page.getByTestId(drawn).first().waitFor();
           // The current row's fill fades in (--motion): read the colours it settles on. The running mark's loop never ends.
