@@ -15,6 +15,7 @@ use super::{CONTRIBUTION, Contribution};
 use crate::store::{StoreError, Transaction};
 
 const LABEL: &str = "SELECT memory.feed_label($1, $2, $3)";
+const READ_AGAIN: &str = "SELECT memory.feed_read_again($1, $2)";
 const JOIN: &str = "SELECT memory.feed_card_join($1, $2, $3)";
 const SPLIT: &str = "SELECT memory.feed_card_split($1, $2, $3)";
 const UNDO: &str = "SELECT memory.feed_card_undo($1, $2)";
@@ -129,6 +130,17 @@ pub async fn label(
     let publisher = compared(Target::Source, publisher);
     tx.execute(LABEL, &[&contribution, &topics, &publisher])
         .await?;
+    Ok(())
+}
+
+/// Keeps that the page of the calling agent's own *contribution* had its words again in *source*, a later read. Its card
+/// appears again if the page said something else in between.
+pub(super) async fn read_again(
+    tx: &Transaction<'_>,
+    contribution: i64,
+    source: i64,
+) -> Result<(), StoreError> {
+    tx.execute(READ_AGAIN, &[&contribution, &source]).await?;
     Ok(())
 }
 

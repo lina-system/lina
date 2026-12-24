@@ -7,25 +7,30 @@
 -- signal given again on an item covers what its card has since got.
 -- Rollback, after memory.feed_target_state and memory.feed_feedback_add got their bodies of 0381 back:
 --   DROP TRIGGER feed_feedback_parts ON memory.feed_feedback;
+--   DROP TRIGGER feed_contributions_read ON memory.feed_contributions;
+--   DROP TRIGGER feed_contributions_forget_read ON memory.feed_contributions;
+--   DROP TRIGGER feed_contributions_figures ON memory.feed_contributions;
 --   DROP TRIGGER feed_contributions_placed ON memory.feed_contributions;
 --   DROP TRIGGER feed_contributions_signals ON memory.feed_contributions;
 --   DROP TRIGGER feed_contributions_pages ON memory.feed_contributions;
 --   DROP TRIGGER feed_contributions_card ON memory.feed_contributions;
 --   DROP FUNCTION memory.feed_card_undo(uuid, bigint), memory.feed_card_split(uuid, text, bigint[]),
 --       memory.feed_card_join(uuid, text, text), memory.keep_signal_parts(), memory.extend_signal_parts(),
---       memory.feed_cover_card(bigint, text, text), memory.feed_news(memory.feed_contributions, bigint[]),
+--       memory.feed_cover_card(bigint, text, text), memory.feed_read_again(bigint, bigint),
+--       memory.feed_news(memory.feed_contributions, bigint[], timestamptz),
 --       memory.feed_cards(text, bigint, integer, boolean), memory.feed_card_of(text),
 --       memory.feed_card_items(text, boolean),
 --       memory.feed_same_report(memory.feed_contributions, memory.feed_contributions),
 --       memory.feed_same_quote(memory.feed_contributions, memory.feed_contributions),
---       memory.feed_on_page(text[], text), memory.feed_quote(memory.feed_contributions),
+--       memory.feed_on_page(text[], memory.feed_contributions), memory.keep_page_figures(),
+--       memory.feed_figures_of_page(text), memory.feed_quote(memory.feed_contributions),
 --       memory.feed_fewer_figures(text[], text[]), memory.feed_corrections(), memory.feed_label(bigint, text[], text);
---   DROP TABLE memory.feed_signal_parts, memory.feed_card_corrections, memory.feed_item_labels;
+--   DROP TABLE memory.feed_page_figures, memory.feed_signal_parts, memory.feed_card_corrections, memory.feed_item_labels;
 --   ALTER TABLE memory.feed_contributions DROP COLUMN card, DROP COLUMN card_event, DROP COLUMN card_edition,
 --       DROP COLUMN card_figures, DROP COLUMN card_states, DROP COLUMN card_words,
---       DROP COLUMN card_pages;
---   DROP FUNCTION memory.set_feed_card(), memory.set_feed_card_pages(), memory.feed_minor_edit_in_place(),
---       memory.feed_card_facts(text, text, date, text, timestamptz), memory.feed_prices(text), memory.feed_states(text),
+--       DROP COLUMN card_pages, DROP COLUMN card_read_at, DROP COLUMN card_source;
+--   DROP FUNCTION memory.forget_card_read(), memory.set_feed_card(), memory.set_feed_card_pages(), memory.feed_minor_edit_in_place(),
+--       memory.feed_card_facts(text, text, date, text, timestamptz), memory.feed_prices(text), memory.feed_states(text, text),
 --       memory.feed_event_name(text);
 
 -- An event's name as reports of it are matched: without quotation marks, "the" before it and a year that stands alone.
@@ -39,18 +44,27 @@ $$;
 
 -- What a passage says of the event beside its figures. Figures cannot tell "opens" from "is sold out", so a report that
 -- states another of these is not the same announcement, whatever its agent calls the change. Provisional, and the only
--- place they are listed. They only ever keep reports apart.
-CREATE FUNCTION memory.feed_states(passage text) RETURNS text[]
+-- place they are listed. They only ever keep reports apart. A word in the event's own name (memory.feed_event_name) states
+-- nothing, nor does one that is denied, as in "not cancelled" or 취소되지 않았다. 연기 alone is also smoke or acting.
+CREATE FUNCTION memory.feed_states(passage text, event_name text) RETURNS text[]
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
+    WITH said AS MATERIALIZED (
+        SELECT regexp_replace(replace(memory.feed_plain(passage), event_name, ' '),
+            '\m(?:not|never|\w+n''t)\s+(?:(?:yet|have|to|be|been|being)\s+)*(?:cancel(?:l?ed|l?ing)?|call(?:ed|ing)? off'
+            || '|postponed?|sold[ -]?out)\M|\mno cancell?ations?\M'
+            || '|(?:취소|무산|연기|매진)(?:[가이은는을를]\s*)?(?:되|하)지[는도]?\s*않', ' ', 'g') AS words
+    )
     SELECT ARRAY(
         SELECT s.state
         FROM (VALUES
-            ('cancelled', '\mcancel(?:l?ed|l?ing|lations?|s)?\M|\mcall(?:ed|s|ing)? off\M|취소'),
+            ('cancelled', '\mcancel(?:l?ed|l?ing|lations?|s)?\M|\mcall(?:ed|s|ing)? off\M|취소|무산(?!소)'),
             ('free', '\mfree\M|무료'),
-            ('postponed', '\mpostpone(?:d|s|ment)?\M|\mrescheduled\M|연기(?:된|됐|되|돼|한|했|하)'),
+            ('postponed', '\mpostpone(?:d|s|ment)?\M|\mrescheduled\M|연기(?:된|됐|되|돼|됩|될|됨|한|했|하|합|할|함)'
+                || '|(?:잠정|무기한|전격)\s*연기|연기[를가]?\s*(?:안내|공지|결정)'),
             ('reinstated', '\mreinstated?\M|\mback on\M|재개'),
             ('sold out', '\msold[ -]?out\M|매진')) AS s(state, words)
-        WHERE memory.feed_plain(passage) ~ s.words);
+        WHERE said.words ~ s.words)
+    FROM said;
 $$;
 
 -- The amounts of money and the numbers with a Korean unit in *passage*, for memory.feed_figures reads both 5만원 and 5천원
@@ -86,7 +100,7 @@ CREATE FUNCTION memory.feed_card_facts(p_event text, p_change text, p_event_on d
             extract(year FROM p_event_on)::text AS event_year,
             '~' || extract(month FROM p_event_on) || '-' || extract(day FROM p_event_on) || '~' AS event_day
     ), facts AS MATERIALIZED (
-        SELECT memory.feed_event_name(p_event) AS event, e.edition, memory.feed_states(p_passage) AS states,
+        SELECT memory.feed_event_name(p_event) AS event, e.edition, memory.feed_states(p_passage, memory.feed_event_name(p_event)) AS states,
             ARRAY(SELECT x.figure FROM (
                 SELECT f.figure FROM unnest(s.figures) AS f(figure)
                 -- Not the mark of a month, that of the year known already, a year written with a date, or what the event's
@@ -128,10 +142,14 @@ ALTER TABLE memory.feed_contributions
     -- The passage as memory.feed_plain folds it, so that two reports are compared without reading their pages.
     ADD COLUMN card_words text,
     -- The addresses its page was read at, among its places. NULL until the core has parsed them.
-    ADD COLUMN card_pages text[];
+    ADD COLUMN card_pages text[],
+    -- When its agent last read the page with these words, and that read if it is not the first (memory.feed_read_again).
+    ADD COLUMN card_read_at timestamptz,
+    ADD COLUMN card_source bigint REFERENCES memory.sources (source_id) ON DELETE SET NULL;
+CREATE INDEX feed_contributions_card_source ON memory.feed_contributions (card_source) WHERE card_source IS NOT NULL;
 UPDATE memory.feed_contributions AS f
-SET (card, card_event, card_edition, card_figures, card_states, card_words) = (
-    SELECT c.card, c.event, c.edition, c.figures, c.states, c.words
+SET (card, card_event, card_edition, card_figures, card_states, card_words, card_read_at) = (
+    SELECT c.card, c.event, c.edition, c.figures, c.states, c.words, f.read_at
     FROM memory.spans AS p JOIN memory.sources AS s USING (source_id)
     CROSS JOIN LATERAL memory.feed_card_facts(f.event, f.change, f.event_on,
         substr(s.body, p.start_char + 1, p.end_char - p.start_char), f.read_at) AS c
@@ -142,7 +160,8 @@ ALTER TABLE memory.feed_contributions
     ALTER COLUMN card_edition SET NOT NULL,
     ALTER COLUMN card_figures SET NOT NULL,
     ALTER COLUMN card_states SET NOT NULL,
-    ALTER COLUMN card_words SET NOT NULL;
+    ALTER COLUMN card_words SET NOT NULL,
+    ALTER COLUMN card_read_at SET NOT NULL;
 
 -- A trigger, so that no way of adding a contribution can leave the card out.
 CREATE FUNCTION memory.set_feed_card() RETURNS trigger
@@ -154,10 +173,21 @@ BEGIN
     CROSS JOIN LATERAL memory.feed_card_facts(NEW.event, NEW.change, NEW.event_on,
         substr(s.body, p.start_char + 1, p.end_char - p.start_char), NEW.read_at) AS c
     WHERE p.span_id = NEW.span_id;
+    NEW.card_read_at := NEW.read_at;
     RETURN NEW;
 END $$;
 CREATE TRIGGER feed_contributions_card BEFORE INSERT ON memory.feed_contributions
     FOR EACH ROW EXECUTE FUNCTION memory.set_feed_card();
+
+-- Forgetting a later read leaves no trace of when it was.
+CREATE FUNCTION memory.forget_card_read() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    NEW.card_read_at := NEW.read_at;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER feed_contributions_forget_read BEFORE UPDATE OF card_source ON memory.feed_contributions
+    FOR EACH ROW WHEN (NEW.card_source IS NULL) EXECUTE FUNCTION memory.forget_card_read();
 
 -- The places of a report are the addresses of its page, then its links (core/src/memory/feed.rs). A link says nothing about
 -- where the page is. An entry of a feed is one page wherever on its site the feed is read, and no other entry is.
@@ -285,26 +315,74 @@ CREATE FUNCTION memory.feed_quote(p_report memory.feed_contributions) RETURNS TA
     FROM memory.spans AS p JOIN memory.sources AS s USING (source_id) WHERE p.span_id = p_report.span_id;
 $$;
 
--- Whether each of *p_figures*, as memory.feed_card_facts gives them, stands on *p_page*. None is a day: a report that adds
--- one never gets here. Only what surrounds a time is read as memory.feed_figures reads it, for that is too slow for a page.
-CREATE FUNCTION memory.feed_on_page(p_figures text[], p_page text) RETURNS boolean
-    LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+-- The times and numbers of each page a report rests on, so that a page is read once and not again for each two reports.
+-- A number has its Korean unit beside it too, and no currency: the page may write that another way. The 19 of 19:00 or the
+-- 7 of 7 pm is no number of its own: a hall 19 is news on such a page.
+CREATE TABLE memory.feed_page_figures (
+    source_id bigint NOT NULL REFERENCES memory.sources (source_id) ON DELETE CASCADE,
+    -- The entry of a feed. -1: a page.
+    entry integer NOT NULL,
+    agent_id text NOT NULL,
+    holder text NOT NULL CHECK (public.lina_valid_holder(holder)),
+    figures text[] NOT NULL,
+    PRIMARY KEY (source_id, entry)
+);
+SELECT public.lina_apply_agent_rls('memory.feed_page_figures');
+SELECT public.lina_apply_holder_rls('memory.feed_page_figures'::regclass);
+REVOKE ALL ON memory.feed_page_figures FROM PUBLIC, lina_app;
+
+-- Only what surrounds a time is read as memory.feed_figures reads it, for that is too slow for a page.
+CREATE FUNCTION memory.feed_figures_of_page(p_page text) RETURNS text[]
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     WITH page AS MATERIALIZED (
         SELECT regexp_replace(lower(normalize(p_page, NFKC)), '(\d),(?=\d{3}(?:\D|$))', '\1', 'g') AS body
     )
-    SELECT coalesce(bool_and(CASE
-        WHEN n.m IS NOT NULL
-            THEN g.body ~ ('(?<![\d.])0*' || replace(n.m[1], '.', '\.') || '(?!\d|\.\d)\s*' || n.m[2])
-        WHEN f.figure ~ '^\d{1,2}:\d\d$' THEN f.figure = ANY (memory.feed_figures((
+    SELECT ARRAY(
+        SELECT u.figure
+        FROM page AS g
+        CROSS JOIN LATERAL regexp_matches(g.body,
+            '(?<![\d.]|\d:|시\s{0,2})0*(\d+(?:\.\d+)?)(?!\d|\.\d|:\d|\s*(?:[ap]\.?m\M|시(?!간)))(?:\s*(백만|천만|[천만억]))?', 'g') AS n(m)
+        CROSS JOIN LATERAL (VALUES (n.m[1]), (n.m[1] || n.m[2])) AS u(figure)
+        WHERE u.figure IS NOT NULL
+        UNION
+        SELECT f.figure
+        FROM page AS g
+        CROSS JOIN LATERAL unnest(memory.feed_figures((
             SELECT string_agg(w.m[1], E'\n')
-            FROM regexp_matches(g.body, '(.{0,20}(?:(?<!\d)0?(?:' || h.hour || '|' || (h.hour + 11) % 12 + 1
-                || ')(?!\d)|noon|midnight|정오|자정).{0,20})', 'g') AS w(m))))
-        ELSE strpos(g.body, f.figure) > 0 END), true)
-    FROM unnest(p_figures) AS f(figure)
-    CROSS JOIN page AS g
-    -- A number, its Korean unit and its currency. The page's may be written another way.
-    LEFT JOIN LATERAL regexp_match(f.figure, '^(\d+(?:\.\d+)?)([가-힣]*)(?: [a-z]+)?$') AS n(m) ON true
-    CROSS JOIN LATERAL (SELECT CASE WHEN f.figure ~ '^\d{1,2}:\d\d$' THEN split_part(f.figure, ':', 1)::integer END AS hour) AS h;
+            FROM regexp_matches(g.body, '((?:\S+\s+){0,3}\S*(?:\d:\d|\d\s*(?:[ap]\.?m|시)|\mnoon\M|\mmidnight\M|정오|자정)\S*(?:\s+\S+){0,2})',
+                'g') AS w(m)))) AS f(figure)
+        WHERE f.figure ~ ':');
+$$;
+
+CREATE FUNCTION memory.keep_page_figures() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM memory.feed_page_figures AS k
+                   WHERE k.source_id = NEW.source_id AND k.entry = coalesce(NEW.entry, -1)) THEN
+        INSERT INTO memory.feed_page_figures (source_id, entry, agent_id, holder, figures)
+        SELECT s.source_id, coalesce(NEW.entry, -1), s.agent_id, s.holder, memory.feed_figures_of_page(q.page)
+        FROM memory.sources AS s CROSS JOIN LATERAL memory.feed_quote(NEW) AS q
+        WHERE s.source_id = NEW.source_id
+        ON CONFLICT DO NOTHING;
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER feed_contributions_figures AFTER INSERT ON memory.feed_contributions
+    FOR EACH ROW EXECUTE FUNCTION memory.keep_page_figures();
+INSERT INTO memory.feed_page_figures (source_id, entry, agent_id, holder, figures)
+SELECT DISTINCT ON (s.source_id, f.entry) s.source_id, coalesce(f.entry, -1), s.agent_id, s.holder,
+    memory.feed_figures_of_page(q.page)
+FROM memory.feed_contributions AS f JOIN memory.sources AS s USING (source_id)
+CROSS JOIN LATERAL memory.feed_quote(f) AS q;
+
+-- Whether each of *p_figures*, as memory.feed_card_facts gives them, stands on the page of *p_report*. None is a day: a
+-- report that adds one never gets here.
+CREATE FUNCTION memory.feed_on_page(p_figures text[], p_report memory.feed_contributions) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT coalesce((
+        SELECT ARRAY(SELECT regexp_replace(f.figure, ' [a-z]+$', '') FROM unnest(p_figures) AS f(figure)) <@ k.figures
+        FROM memory.feed_page_figures AS k
+        WHERE k.source_id = p_report.source_id AND k.entry = coalesce(p_report.entry, -1)), false);
 $$;
 
 -- Whether one of two reports only quotes more of the same words. The longer quote must stand on the page of the shorter:
@@ -352,7 +430,7 @@ BEGIN
             OR (p_one.event_on IS NOT NULL AND memory.feed_fewer_figures(p_one.card_figures, p_two.card_figures)
                 AND ((p_one.card_pages && p_two.card_pages) IS NOT TRUE
                      OR memory.feed_on_page(ARRAY(SELECT unnest(v_more.card_figures) EXCEPT SELECT unnest(v_less.card_figures)),
-                                            (SELECT q.page FROM memory.feed_quote(v_less) AS q))))) THEN
+                                            v_less)))) THEN
         RETURN true;
     END IF;
     RETURN memory.feed_same_quote(p_one, p_two);
@@ -379,8 +457,8 @@ CREATE FUNCTION memory.feed_card_items(p_event text, p_excluding boolean)
     ), corrections AS MATERIALIZED (
         SELECT * FROM memory.feed_corrections()
     ), readable AS MATERIALIZED (
-        SELECT f.contribution_id, f.card, f.card_event, f.card_edition, f.card_pages, f.change, f.event_on, f.read_at,
-            f AS report, l.publisher,
+        SELECT f.contribution_id, f.card, f.card_event, f.card_edition, f.card_pages, f.change, f.event_on,
+            f.card_read_at AS read_at, f AS report, l.publisher,
             EXISTS (SELECT FROM excluded AS x
                     WHERE x.kind = 'topic' AND (x.key = ANY (l.topics)
                         OR x.plain IN (memory.feed_plain(f.event), f.card_event))) AS off_topic
@@ -432,10 +510,16 @@ CREATE FUNCTION memory.feed_card_items(p_event text, p_excluding boolean)
         HAVING bool_or(c.fit) AND NOT bool_or(c.parted OR (c.one_page AND NOT c.fit))
     ), pairs AS MATERIALIZED (
         SELECT f.one, f.two FROM fits AS f UNION ALL SELECT f.two, f.one FROM fits AS f
+    ), near AS MATERIALIZED (
+        SELECT n.one, array_agg(n.two ORDER BY n.two) AS parts
+        FROM (SELECT p.one, p.two FROM pairs AS p UNION SELECT p.one, p.one FROM pairs AS p) AS n
+        GROUP BY n.one
     ), unsure AS MATERIALIZED (
-        SELECT DISTINCT a.one AS part
-        FROM pairs AS a JOIN pairs AS b ON b.one = a.one AND b.two > a.two
-        WHERE NOT EXISTS (SELECT FROM fits AS f WHERE f.one = a.two AND f.two = b.two)
+        -- One of the parts it fits does not fit another of them. Whole sets: to look at each three parts takes seconds
+        -- where a page was read sixty times.
+        SELECT DISTINCT p.one AS part
+        FROM pairs AS p JOIN near AS a ON a.one = p.one JOIN near AS b ON b.one = p.two
+        WHERE a.parts <> b.parts AND NOT a.parts <@ b.parts
     ), sure AS MATERIALIZED (
         SELECT p.one, min(p.two) AS two FROM pairs AS p
         WHERE p.one NOT IN (SELECT u.part FROM unsure AS u) AND p.two NOT IN (SELECT u.part FROM unsure AS u)
@@ -449,7 +533,11 @@ CREATE FUNCTION memory.feed_card_items(p_event text, p_excluding boolean)
         JOIN items AS d ON d.card_event = n.card_event AND d.change = n.change AND d.event_on IS NOT NULL
         JOIN alike AS g ON g.part = n.part
         JOIN alike AS h ON h.part = d.part
-        WHERE n.event_on IS NULL AND NOT n.split AND NOT d.split AND memory.feed_same_quote(n.report, d.report)
+        WHERE n.event_on IS NULL AND NOT n.split AND NOT d.split
+            -- Without a year in either passage the page may be about the next edition by now.
+            AND (d.card_edition = n.card_edition
+                 OR (n.report).card_words || ' ' || (d.report).card_words ~ ('(?<!\d)' || d.card_edition || '(?!\d)'))
+            AND memory.feed_same_quote(n.report, d.report)
         GROUP BY g.grp
         HAVING count(DISTINCT h.grp) = 1
     ), grouped AS MATERIALIZED (
@@ -622,7 +710,8 @@ CREATE OR REPLACE FUNCTION memory.feed_target_state(p_kind text, p_key text) RET
          WHERE f.target_kind = p_kind AND f.target_key = p_key));
 $$;
 
--- Makes the signal p_feedback on p_key cover every part its card has now. A report that is being added holds the lock
+-- Makes the signal p_feedback on p_key cover every part its card has now. For a card a split gave, also the keys its reports
+-- have without the split, so that the signal outlasts an undo, but not one that a report which stayed has too. A report that is being added holds the lock
 -- shared until it is there, so none of the card is missed.
 CREATE FUNCTION memory.feed_cover_card(p_feedback bigint, p_holder text, p_key text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -631,11 +720,17 @@ DECLARE
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('memory.feed_signal_parts ' || p_holder, 0));
     v_card := memory.feed_card_of(p_key);
+    WITH items AS MATERIALIZED (
+        SELECT i.contribution_id, i.part, i.card FROM memory.feed_card_items(NULL, true) AS i
+    )
     INSERT INTO memory.feed_signal_parts (feedback_id, part, holder)
     SELECT p_feedback, p_key, p_holder
     UNION
-    SELECT p_feedback, i.part, p_holder
-    FROM memory.feed_card_items(NULL, true) AS i WHERE i.card = v_card
+    SELECT p_feedback, i.part, p_holder FROM items AS i WHERE i.card = v_card
+    UNION
+    SELECT p_feedback, f.card, p_holder
+    FROM items AS i JOIN memory.feed_contributions AS f USING (contribution_id)
+    WHERE i.card = v_card AND f.card NOT IN (SELECT o.part FROM items AS o)
     ON CONFLICT DO NOTHING;
 END $$;
 
@@ -679,27 +774,43 @@ BEGIN
         p_signal = 'exclude' AND NOT v_repeated);
 END $$;
 
--- Whether a report tells a person who is done with *p_known*, the other reports of its card, something new: words that
--- did not stand on its page when it was last read, or free entry that none of them mentions. Provisional. Of reports from
--- different sites that share a card, no rule here can tell that one names another hall.
-CREATE FUNCTION memory.feed_news(p_report memory.feed_contributions, p_known bigint[]) RETURNS boolean
+-- Whether a report brings the current person news, also when they are done with its card: words that did not stand on its
+-- page when an agent last read that before, whichever card the report of that read is on, or free entry that none of
+-- *p_known* mentions, the other reports of its card. A read older than one already known brings news only if no known page
+-- has its words. With *p_since* its own agent said the same after an earlier read, at that time, and only reads since then
+-- count. Provisional. Of reports from different sites that share a card, no rule here can tell that one names another hall.
+CREATE FUNCTION memory.feed_news(p_report memory.feed_contributions, p_known bigint[], p_since timestamptz) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     WITH known AS MATERIALIZED (
-        SELECT f.contribution_id, f.read_at, f.card_states, coalesce(f.card_pages && p_report.card_pages, false) AS one_page,
-            strpos(q.page, m.words) > 0 AS told
-        FROM memory.feed_contributions AS f CROSS JOIN LATERAL memory.feed_quote(f) AS q
+        SELECT f.contribution_id, f.card_read_at, f.card_states, f.card_pages && p_report.card_pages AS one_page,
+            coalesce(strpos(coalesce(s.body, q.page), m.words) > 0, false) AS told
+        FROM memory.feed_contributions AS f
+        CROSS JOIN LATERAL memory.feed_quote(f) AS q
         CROSS JOIN memory.feed_quote(p_report) AS m
-        WHERE f.contribution_id = ANY (p_known)
+        -- A later read of an entry shows the same words, or it is another entry.
+        LEFT JOIN memory.sources AS s ON s.source_id = f.card_source AND f.entry IS NULL
+        WHERE f.holder = ANY ((SELECT public.lina_current_holders())::text[]) AND f.withdrawn_at IS NULL
+            AND f.contribution_id <> p_report.contribution_id
+            AND (f.contribution_id = ANY (p_known)
+                 OR (f.card_event = p_report.card_event AND f.card_pages && p_report.card_pages
+                     -- Another quote of the very same read tells nothing of the page before it.
+                     AND coalesce(f.card_source, f.source_id) <> coalesce(p_report.card_source, p_report.source_id)))
+    ), reads AS (
+        SELECT k.* FROM known AS k WHERE k.one_page AND (p_since IS NULL OR k.card_read_at > p_since)
     )
-    SELECT coalesce((SELECT NOT k.told FROM known AS k WHERE k.one_page ORDER BY k.read_at DESC, k.contribution_id DESC LIMIT 1),
-                    false)
-        OR ('free' = ANY (p_report.card_states)
-            AND NOT EXISTS (SELECT FROM known AS k WHERE k.told OR 'free' = ANY (k.card_states)));
+    SELECT CASE WHEN EXISTS (SELECT FROM reads AS r WHERE r.card_read_at > p_report.card_read_at)
+                THEN NOT EXISTS (SELECT FROM reads AS r WHERE r.told)
+                ELSE coalesce((SELECT NOT r.told FROM reads AS r ORDER BY r.card_read_at DESC, r.contribution_id DESC LIMIT 1),
+                              false) END
+        OR ('free' = ANY (p_report.card_states) AND cardinality(p_known) > 0
+            AND NOT EXISTS (SELECT FROM known AS k
+                            WHERE k.contribution_id = ANY (p_known) AND (k.told OR 'free' = ANY (k.card_states))));
 $$;
 
 -- A new report in a group that a signal covers whole is covered too, for each person who may read it, also through a
--- group, but news leaves the card unread and shows it again. The writer learns nothing of it. What a person excluded does
--- not count here, or it would decide what is hidden once they undo that. It runs when the report's places are known.
+-- group. News leaves the card unread and shows it again: also where its words, or the other half of a joined card, were
+-- covered before. The writer learns nothing of it. What a person excluded does not count here, or it would decide what is
+-- hidden once they undo that. It runs when the report's places are known, and when its agent reads the same words again.
 -- Two locks for each person, in one order for all: the first makes a signal wait for the reports under way and them for
 -- it, the second makes reports take turns: of two that conflict, only the first may join a hidden card. A person without
 -- signals on cards needs no turn.
@@ -707,10 +818,12 @@ CREATE FUNCTION memory.extend_signal_parts() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_writer text := coalesce(current_setting('lina.holder', true), '');
+    v_since timestamptz := CASE WHEN TG_OP = 'UPDATE' AND OLD.card_read_at <> NEW.card_read_at THEN OLD.card_read_at END;
     v_person text;
     v_part text;
     v_known bigint[];
     v_parts text[];
+    v_news boolean;
 BEGIN
     FOR v_person IN
         SELECT r.reader COLLATE "C" FROM (
@@ -726,21 +839,40 @@ BEGIN
         PERFORM pg_advisory_xact_lock(hashtextextended('memory.feed_signal_turns ' || v_person, 0));
         -- The cards of that person, as they see them.
         PERFORM set_config('lina.holder', v_person, true);
-        WITH items AS MATERIALIZED (
-            SELECT i.contribution_id, i.part, i.grp FROM memory.feed_card_items(NEW.card_event, false) AS i
-        )
-        SELECT n.part, array_agg(i.contribution_id), array_agg(DISTINCT i.part) INTO v_part, v_known, v_parts
-        FROM items AS n JOIN items AS i ON i.grp = n.grp AND i.contribution_id <> n.contribution_id
-        WHERE n.contribution_id = NEW.contribution_id
-        GROUP BY n.part;
-        INSERT INTO memory.feed_signal_parts (feedback_id, part, holder)
-        SELECT p.feedback_id, v_part, v_person
-        FROM memory.feed_signal_parts AS p JOIN memory.feed_feedback AS f USING (feedback_id)
-        WHERE p.holder = v_person AND p.part = ANY (v_parts)
-            AND (f.signal NOT IN ('read', 'hide') OR NOT memory.feed_news(NEW, v_known))
-        GROUP BY p.feedback_id
-        HAVING count(*) = cardinality(v_parts)
-        ON CONFLICT DO NOTHING;
+        IF v_since IS NOT NULL THEN
+            v_news := memory.feed_news(NEW, NULL, v_since);
+        ELSE
+            WITH items AS MATERIALIZED (
+                SELECT i.contribution_id, i.part, i.grp FROM memory.feed_card_items(NEW.card_event, false) AS i
+            )
+            SELECT n.part, array_agg(i.contribution_id), array_agg(DISTINCT i.part) INTO v_part, v_known, v_parts
+            FROM items AS n JOIN items AS i ON i.grp = n.grp AND i.contribution_id <> n.contribution_id
+            WHERE n.contribution_id = NEW.contribution_id
+            GROUP BY n.part;
+            v_news := memory.feed_news(NEW, v_known, NULL);
+            INSERT INTO memory.feed_signal_parts (feedback_id, part, holder)
+            SELECT p.feedback_id, v_part, v_person
+            FROM memory.feed_signal_parts AS p JOIN memory.feed_feedback AS f USING (feedback_id)
+            WHERE p.holder = v_person AND p.part = ANY (v_parts) AND (f.signal NOT IN ('read', 'hide') OR NOT v_news)
+            GROUP BY p.feedback_id
+            HAVING count(*) = cardinality(v_parts)
+            ON CONFLICT DO NOTHING;
+        END IF;
+        IF v_news THEN
+            -- Joins may reach cards of other events.
+            WITH items AS MATERIALIZED (
+                SELECT i.contribution_id, i.part, i.grp, i.card
+                FROM memory.feed_card_items(CASE WHEN NOT EXISTS (SELECT FROM memory.feed_corrections() AS c WHERE c.kind = 'join')
+                                                 THEN NEW.card_event END, false) AS i
+            )
+            DELETE FROM memory.feed_signal_parts AS p
+            USING memory.feed_feedback AS f
+            WHERE f.feedback_id = p.feedback_id AND f.signal IN ('read', 'hide') AND p.holder = v_person
+                AND p.part IN (SELECT NEW.card
+                               UNION ALL
+                               SELECT i.part FROM items AS n JOIN items AS i ON i.card = n.card
+                               WHERE n.contribution_id = NEW.contribution_id AND (i.part = n.part OR i.grp <> n.grp));
+        END IF;
     END LOOP;
     PERFORM set_config('lina.holder', v_writer, true);
     RETURN NULL;
@@ -749,6 +881,21 @@ CREATE TRIGGER feed_contributions_signals AFTER INSERT ON memory.feed_contributi
     FOR EACH ROW WHEN (NEW.places IS NOT NULL) EXECUTE FUNCTION memory.extend_signal_parts();
 CREATE TRIGGER feed_contributions_placed AFTER UPDATE OF places ON memory.feed_contributions
     FOR EACH ROW WHEN (OLD.places IS NULL AND NEW.places IS NOT NULL) EXECUTE FUNCTION memory.extend_signal_parts();
+CREATE TRIGGER feed_contributions_read AFTER UPDATE OF card_read_at ON memory.feed_contributions
+    FOR EACH ROW WHEN (OLD.card_read_at < NEW.card_read_at) EXECUTE FUNCTION memory.extend_signal_parts();
+
+-- The calling agent proposed its own contribution again from *p_source*. The row stays as it was made, but the page has its
+-- words again, or still.
+CREATE FUNCTION memory.feed_read_again(p_contribution bigint, p_source bigint) RETURNS void
+    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    UPDATE memory.feed_contributions AS f
+    SET card_read_at = s.read_at, card_source = s.source_id
+    FROM memory.sources AS s
+    WHERE f.contribution_id = p_contribution AND f.withdrawn_at IS NULL AND s.source_id = p_source
+        AND s.read_at > f.card_read_at
+        AND f.agent_id = public.lina_current_agent() AND f.holder = public.lina_current_person()
+        AND s.agent_id = f.agent_id AND s.holder = f.holder;
+$$;
 
 -- Records that p_other is the same announcement as p_card. A later report of either belongs to p_card too.
 CREATE FUNCTION memory.feed_card_join(p_request uuid, p_card text, p_other text) RETURNS jsonb
@@ -845,18 +992,21 @@ BEGIN
                               jsonb_build_object('correction', p_correction, 'card', v_row.card), false);
 END $$;
 
-REVOKE ALL ON FUNCTION memory.feed_event_name(text), memory.feed_states(text), memory.feed_prices(text),
+REVOKE ALL ON FUNCTION memory.forget_card_read(), memory.feed_event_name(text), memory.feed_states(text, text), memory.feed_prices(text),
     memory.feed_card_facts(text, text, date, text, timestamptz), memory.feed_minor_edit_in_place(), memory.set_feed_card(),
     memory.set_feed_card_pages(), memory.feed_label(bigint, text[], text), memory.feed_corrections(),
     memory.feed_fewer_figures(text[], text[]), memory.feed_quote(memory.feed_contributions),
-    memory.feed_on_page(text[], text),
+    memory.feed_figures_of_page(text), memory.keep_page_figures(),
+    memory.feed_on_page(text[], memory.feed_contributions),
     memory.feed_same_quote(memory.feed_contributions, memory.feed_contributions),
     memory.feed_same_report(memory.feed_contributions, memory.feed_contributions),
     memory.feed_card_items(text, boolean), memory.feed_card_of(text), memory.feed_cards(text, bigint, integer, boolean),
     memory.feed_cover_card(bigint, text, text), memory.keep_signal_parts(),
-    memory.feed_news(memory.feed_contributions, bigint[]), memory.extend_signal_parts(),
+    memory.feed_news(memory.feed_contributions, bigint[], timestamptz), memory.extend_signal_parts(),
+    memory.feed_read_again(bigint, bigint),
     memory.feed_card_join(uuid, text, text), memory.feed_card_split(uuid, text, bigint[]),
     memory.feed_card_undo(uuid, bigint) FROM PUBLIC, lina_app;
-GRANT EXECUTE ON FUNCTION memory.feed_label(bigint, text[], text), memory.feed_cards(text, bigint, integer, boolean),
+GRANT EXECUTE ON FUNCTION memory.feed_label(bigint, text[], text), memory.feed_read_again(bigint, bigint),
+    memory.feed_cards(text, bigint, integer, boolean),
     memory.feed_card_join(uuid, text, text), memory.feed_card_split(uuid, text, bigint[]),
     memory.feed_card_undo(uuid, bigint) TO lina_app;

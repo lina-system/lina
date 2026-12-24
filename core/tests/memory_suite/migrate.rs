@@ -2308,8 +2308,7 @@ async fn the_source_entries_migration_keeps_existing_sources_and_their_passages(
 }
 
 /// The columns that migration 0387 adds to memory.feed_contributions.
-const CARD_COLUMNS: &str =
-    "'{card,card_event,card_edition,card_figures,card_states,card_words,card_pages}'::text[]";
+const CARD_COLUMNS: &str = "'{card,card_event,card_edition,card_figures,card_states,card_words,card_pages,card_read_at,card_source}'::text[]";
 
 #[tokio::test]
 async fn the_feed_entry_items_migration_keeps_every_contribution_and_its_repeat_key() {
@@ -2415,6 +2414,12 @@ async fn the_feed_cards_migration_gives_every_contribution_its_card_and_changes_
     let figures: Vec<Vec<String>> =
         rows! { c, "SELECT card_figures FROM memory.feed_contributions ORDER BY contribution_id" };
     eq! { figures, vec![vec!["19:00".to_owned()], vec!["19:00".to_owned()], vec![]] };
+    // One page, whose times and numbers are kept once.
+    let pages: Vec<Vec<String>> = rows! { c, "SELECT ARRAY(SELECT f FROM unnest(figures) AS u(f) ORDER BY f COLLATE \"C\") FROM memory.feed_page_figures" };
+    eq! { pages, vec![["19:00", "2027", "5"].map(str::to_owned).to_vec()] };
+    let first_read =
+        "memory.feed_contributions WHERE card_read_at = read_at AND card_source IS NULL";
+    eq! { cnt!(c, first_read), 3 };
     let covered: Vec<String> = rows! { c, "SELECT part FROM memory.feed_signal_parts" };
     eq! { covered, vec!["sample-1".to_owned()] };
 }

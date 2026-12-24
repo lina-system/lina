@@ -150,14 +150,14 @@ A card shows the title, summary and day of its latest report, the earliest known
 
 A pair with the same event name, year, day and change also shares a card where one of these holds (`memory.feed_same_report`):
 
-- **Same quote:** one passage holds the other's words, and the longer passage stands on the page of the shorter report. What a page added since is news. For an entry of a feed, the page is that entry alone, and it is the same page in every read of the feed on its site. A report that names no day can join a card this way too, if it fits only one.
+- **Same quote:** one passage holds the other's words, and the longer passage stands on the page of the shorter report. What a page added since is news. For an entry of a feed, the page is that entry alone, and it is the same page in every read of the feed on its site. A report that names no day can join a card this way too, if it fits only one, and not a card of another year unless a passage names that year.
 - **Equal figures:** both give the same further figures, and they name a day.
 - **Fewer figures:** the event has a day, and the further figures of one report are all among the other's. They must include a time or a day, because two events may share a price. The fuller report may add no other day, and no time if the other states one: an extra show is news.
 
 Figures never join two reports in these cases:
 
 - The change is `changed`. Two changes of one event may name the same time.
-- One passage says that the event is cancelled, postponed, sold out or reinstated, in English or Korean, and the other does not. This holds whatever `change` the agent chose. So does free entry in one and a price in the other. The words are listed in `memory.feed_states` alone.
+- One passage says that the event is cancelled, postponed, sold out or reinstated, in English or Korean, and the other does not. This holds whatever `change` the agent chose. So does the word "free" in one and a price in the other. A denial, such as "not cancelled", and a word in the event's own name do not count. The words are listed in `memory.feed_states` alone.
 - The number is the same but the currency or the Korean unit is not: $20 and €20, or `5만원` and `5천원`.
 - Both read one address, and a figure of only one report is not on the page the other read. That page changed. A third site with the old words does not join the two.
 
@@ -170,6 +170,8 @@ Known limits:
 - **Two sites can name another hall or performer beside the same time.** "At 19:00 in the main hall" on one site and "at 19:00 in the east hall" on another are one card, and if the person hid the first, the second stays hidden. The rules compare figures, names and the listed conditions, not meaning. Two events of one name on one day at one time are also one card, in two cities too. A split corrects it.
 - Two sites that share only a price or a count stay apart. So do two sites that give only the day, or only say that the event is cancelled, in different words, and a site that adds "doors open at 18:00". Of ten pairs of ordinary reports in `core/tests/fixtures/feed_card_pairs.json`, eight share a card.
 - Two sites that name the event differently get two cards without a link. "New Year Concert 2028" on 31 December 2027 and the same concert without the year get two linked cards.
+- Any "free" or "cancellation" counts. "Free parking" or "free cancellation" beside a price on one of two sites gives two linked cards.
+- `연기` alone is not read as a postponement, because it also means smoke and acting.
 - `5만5000원` and `55,000원` are one price but two cards.
 - "19:00" and "19:00, 55,000 won" share a card until a third site reports "19:00, 800 seats". Then all three stand alone, because the first fits both others.
 - A report whose page no longer matches its digest is not shown, but it still counts for the grouping.
@@ -184,12 +186,16 @@ A signal on a card covers the keys of all its reports (`memory.feed_signal_parts
 
 `read` and `hide` do not reach a report that brings news to its card (`memory.feed_news`). The card then appears again as unread, with the new words, and stays saved. News is:
 
-- words that did not stand on the page when it was last read, from an address the card already has. Unchanged text stays hidden after a refresh;
-- free entry that no other report of the card mentions.
+- words that did not stand on the page when it was last read before, from an address that a report of the event was read at, on whichever card. So a page that returns to its earlier words is news, and so is a page that now says what another site said first. A page that alternates between two texts appears again at each change. Unchanged text stays hidden after a refresh;
+- the word "free" that no other report of the card has.
 
-A report being added and a signal wait for each other, so a hide covers a report that arrives at the same moment. What a person excluded does not change which reports a signal covers. A person who joins a group later can see an uncovered report of that group on a card they had hidden.
+When an agent proposes its own item again from a later read, the item stays as it was made and `memory.feed_read_again` notes that read (`card_read_at`, `card_source`). A report of an older read than one already known is news only if no known page has its words. One case is missed: a page changes, an agent reports something else from it, and only a later read of the unchanged page brings the words that belong on the hidden card.
 
-`cards::join` records that two cards are one, `cards::split` that some reports are another announcement, and `cards::undo` takes either back. A correction is a row of `memory.feed_card_corrections`. It holds for that person only, wins over the rules above and changes no report. A later report with the words of a split-out report follows it, and a later report from that report's page does not go back to the first card. In a joined card, one hidden part hides the card. A split card starts unread, not saved and not hidden.
+`memory.feed_page_figures` keeps the times and numbers of each page a report rests on, so that a page is not read again for each comparison. The rows and the notes of a later read go when their source is forgotten.
+
+A report being added and a signal wait for each other, so a hide covers a report that arrives at the same moment. A report that arrives while something is excluded is covered as if nothing were. But a hide given while a source is excluded does not cover that source's reports, so the card returns when the exclusion is undone. A person who joins a group later can see an uncovered report of that group on a card they had hidden.
+
+`cards::join` records that two cards are one, `cards::split` that some reports are another announcement, and `cards::undo` takes either back. A correction is a row of `memory.feed_card_corrections`. It holds for that person only, wins over the rules above and changes no report. A later report with the words of a split-out report follows it, and a later report from that report's page does not go back to the first card. In a joined card, one hidden half hides the card, until either half gets news. A signal on a split-out card stays on its reports after the split is undone. A split card starts unread, not saved and not hidden.
 
 ### Exclusions
 

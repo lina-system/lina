@@ -443,7 +443,11 @@ pub async fn contribute(
             cards::label(tx, added, proposal.topics, proposal.publisher).await?;
             return Ok(Contributed::Added(added));
         }
-        "repeated" => return Ok(Contributed::Repeated(row.get("contribution_id"))),
+        "repeated" => {
+            let known: i64 = row.get("contribution_id");
+            cards::read_again(tx, known, source).await?;
+            return Ok(Contributed::Repeated(known));
+        }
         "unknown_source" => Error::UnknownSource,
         "not_outside" => Error::NotOutside,
         "source_gone" => Error::SourceGone,
