@@ -263,7 +263,7 @@ Each OS computes the level from its own signals, and enforces it with its own me
 | | Signals | Enforcement |
 | --- | --- | --- |
 | Linux | Latency of the core's services (on the main core), available memory, CPU and memory pressure stall information (PSI) | All build runs under one cgroup v2 slice with a joint memory limit. Services on their own cpuset. Stopping the slice stops every running build. |
-| macOS | The system's memory pressure level, and whether the person is active (input idle time) on a machine that is also their user computer | No new admission, then eviction of the newest run. |
+| macOS | The system's memory pressure level, and whether the person is active (input idle time, or any audio input in use) on a machine that is also their user computer | No new admission, then eviction of the newest run. |
 
 The node recovers to `ok` only after every signal stays inside its recovery limit for 30 seconds. If a signal crosses again within the hold, the hold doubles, up to 240 seconds. On a single machine, a run that the node just evicted cannot land on the same node again until that node reports `ok`.
 

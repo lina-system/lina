@@ -1819,6 +1819,10 @@ async fn main() -> ExitCode {
             }
         };
     }
+    #[cfg(target_os = "macos")]
+    if args.as_deref() == Some(&["audio-input".to_owned()]) {
+        return pressure::audio_input();
+    }
     if let Some([cmd, rest @ ..]) = args.as_deref()
         && cmd == "outbound-bridge"
     {
