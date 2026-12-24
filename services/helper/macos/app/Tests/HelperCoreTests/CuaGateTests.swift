@@ -963,11 +963,69 @@ final class CuaGateTests: XCTestCase {
     func testKeysReachTheDriverOnlyInTheBackground() throws {
         let key = #""pid":500,"key":"a""#
         let modes = [#""foreground""#, #""Foreground""#, #""auto""#, "null", "true"]
-        try assertAllRefused(modes.flatMap { mode in ["delivery_mode", "dispatch"].flatMap { field in
-            [call("press_key", "{\(key),\"\(field)\":\(mode)}"), call("hotkey", "{\(key),\"\(field)\":\(mode)}"),
-             call("run_steps", "{\"steps\":[{\"key\":{\(key),\"\(field)\":\(mode)}}]}"),
-             call("run_steps", "{\"\(field)\":\(mode),\"steps\":[{\"return\":{\"pid\":500}}]}")]
-        } } + [call("run_steps", "{\"foreground_fallback\":true,\"steps\":[{\"hotkey\":{\(key)}}]}")],
-                             "keys can reach any app in the foreground", exitCode: .number(77))
+        var requests = [call("run_steps", "{\"foreground_fallback\":true,\"steps\":[{\"hotkey\":{\(key)}}]}")]
+        for mode in modes {
+            for field in ["delivery_mode", "dispatch"] {
+                requests.append(call("press_key", "{\(key),\"\(field)\":\(mode)}"))
+                requests.append(call("hotkey", "{\(key),\"\(field)\":\(mode)}"))
+                requests.append(call("run_steps", "{\"steps\":[{\"key\":{\(key),\"\(field)\":\(mode)}}]}"))
+                requests.append(call("run_steps", "{\"\(field)\":\(mode),\"steps\":[{\"return\":{\"pid\":500}}]}"))
+            }
+        }
+        try assertAllRefused(requests, "keys can reach any app in the foreground", exitCode: .number(77))
+    }
+
+    /// The reply a client gets when the daemon sends this one in two parts and keeps the connection open.
+    private func filtered(_ tool: String, _ reply: String) throws -> [String: JSONValue] {
+        let home = try home(), bytes = Data((reply + "\n").utf8)
+        let daemon = GateDaemon(respond: { fd in
+            try Transport.write(bytes.prefix(20), to: fd)
+            try Transport.write(bytes.dropFirst(20), to: fd)
+            try Transport.wait(fd, events: Int16(POLLIN), deadline: ProcessInfo.processInfo.systemUptime + 5)
+        })
+        let gate = try listedGate(home) { _ in try daemon.connect() }
+        var response: [String: JSONValue] = [:]
+        try pair(gate) { fd in
+            let args = tool == "run_steps" ? #"{"pid":500,"steps":[{"click":{"x":1,"y":1}}]}"# : #"{"pid":500}"#
+            try Transport.write(Data((call(tool, args) + "\n").utf8), to: fd)
+            response = try json(Transport.readLine(fd))
+        }
+        return response
+    }
+
+    func testListsLeaveOutAppsThatACallMayNotTarget() throws {
+        let windows = try filtered("list_windows", #"{"ok":true,"result":{"content":[{"type":"text","text":"secret"}],"structuredContent":{"current_space_id":1,"windows":[{"window_id":50,"pid":500,"app_name":"Editor","title":"notes","is_on_screen":false,"kind":"indicator"},{"window_id":60,"pid":600,"app_name":"LINA","title":"secret"},{"window_id":70,"pid":700,"app_name":"Tool","title":"secret"}]}}}"#)
+        XCTAssertEqual(windows, try json(Data(#"{"ok":true,"result":{"content":[{"type":"text","text":"Found 1 window(s).\n- Editor (pid 500) \"notes\" [window_id: 50] [off-screen] [window-sharing indicator]"}],"structuredContent":{"current_space_id":1,"windows":[{"window_id":50,"pid":500,"app_name":"Editor","title":"notes","is_on_screen":false,"kind":"indicator"}]}}}"#.utf8)))
+        let listed = try filtered("list_apps", #"{"ok":true,"result":{"content":[{"type":"text","text":"secret"}],"structuredContent":{"apps":[{"pid":500,"name":"Editor","bundle_id":"com.example.editor","running":true},{"pid":601,"name":"secret","bundle_id":"com.1password.1password"},{"pid":0,"name":"secret","bundle_id":"com.apple.Passwords"},{"pid":0,"name":"Viewer","bundle_id":"com.example.viewer"}]}}}"#)
+        XCTAssertEqual(listed, try json(Data(#"{"ok":true,"result":{"content":[{"type":"text","text":"Found 2 app(s): 1 running, 1 installed-not-running.\n- Editor (pid 500) [com.example.editor]"}],"structuredContent":{"apps":[{"pid":500,"name":"Editor","bundle_id":"com.example.editor","running":true},{"pid":0,"name":"Viewer","bundle_id":"com.example.viewer"}]}}}"#.utf8)))
+    }
+
+    func testActionReplyDoesNotNameNewWindowsOfExcludedApps() throws {
+        let text = #"Sent, effect not verified: Clicked.\n\n🪟 Action opened new window(s): 1Password (\"secret\")."#
+        // 0.84.1 sends the text of a successful action twice, the second time as "summary", and no window rows.
+        let done = try filtered("click", "{\"ok\":true,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"\(text)\"}],\"structuredContent\":{\"effect\":\"unverifiable\",\"summary\":\"\(text)\"}}}")
+        XCTAssertEqual(done, try json(Data(#"{"ok":true,"result":{"content":[{"type":"text","text":"Sent, effect not verified: Clicked."}],"structuredContent":{"effect":"unverifiable","summary":"Sent, effect not verified: Clicked."}}}"#.utf8)))
+        let rows = #""new_windows":[{"window_id":61,"pid":601,"title":"secret"},{"window_id":50,"pid":500,"title":"notes"}],"earlier_new_windows":[{"window_id":60,"pid":600,"title":"secret"}]"#
+        let failed = try filtered("click", "{\"ok\":true,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"\(text)\"}],\"structuredContent\":{\"code\":\"x\",\(rows)}}}")
+        XCTAssertEqual(failed["result"]?.object?["structuredContent"],
+                       .object(["code": .string("x"), "new_windows": .array([
+                           .object(["window_id": .number(50), "pid": .number(500), "title": .string("notes")])])]))
+        let batch = try filtered("run_steps", "{\"ok\":true,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"1. click ok: \(text)\"}],\"structuredContent\":{\"steps\":[{\"message\":\"\(text)\",\(rows)}]}}}")
+        for reply in [done, failed, batch] {
+            let sent = String(decoding: try WireJSON.encode(reply), as: UTF8.self)
+            XCTAssertTrue(sent.contains("Clicked."), sent)
+            XCTAssertFalse(sent.contains("1Password") || sent.contains("secret"), sent)
+        }
+    }
+
+    func testReplyThatCannotBeCheckedIsNotPassedOn() throws {
+        let refused: [String: JSONValue] = ["ok": .bool(false), "error": .string("the driver's reply could not be checked; the call may have taken effect")]
+        for reply in [#"["secret, and long enough for two parts"]"#, #"{"ok":true,"result":{"content":[{"type":"text","text":"secret"}]}}"#] {
+            XCTAssertEqual(try filtered("list_windows", reply), refused)
+        }
+        // The daemon ends in the middle of its reply.
+        let home = try home(), daemon = GateDaemon(reply: Data(#"{"ok":true,"result":{"content":"secret"#.utf8))
+        let gate = try listedGate(home) { _ in try daemon.connect() }
+        XCTAssertEqual(try exchange(gate, json(Data(call("click", #"{"pid":500}"#).utf8))), refused)
     }
 }

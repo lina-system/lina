@@ -22,7 +22,8 @@ struct CuaAllowList: Sendable {
 }
 
 /// The public cua socket. Each line is audited before a fresh daemon connection
-/// receives it. Replies are opaque byte streams, bounded only by inactivity.
+/// receives it. Replies that can name excluded apps are held and filtered; all others
+/// are opaque byte streams, bounded only by inactivity.
 public final class CuaGate: @unchecked Sendable {
     static let requestLimit = 4 * 1024 * 1024 // Includes the newline.
     private let path: String
@@ -46,6 +47,11 @@ public final class CuaGate: @unchecked Sendable {
     private static let streamMethods: Set<String> = ["packed_mcp_stream", "mcp_envelope_stream"]
     /// Every other field reaches the app past this gate: an inspector port, arguments, files and addresses.
     private static let launchArguments: Set<String> = ["bundle_id", "creates_new_application_instance", "session"]
+    /// Replies that can name windows or apps the call did not: both lists, and every input tool, because the driver
+    /// reports windows that any app opened during the action.
+    private static let filteredTools = inputTools.union(["list_windows", "list_apps"])
+    private static let filteredReplyLimit = 32 * 1024 * 1024 // A batch can end with a picture of its window.
+    private static let uncheckedReply = "the driver's reply could not be checked; the call may have taken effect"
     private let targets: CuaTargetGuard
     private let apps: AppLookup
     private let allowed: CuaAllowList
@@ -226,16 +232,20 @@ public final class CuaGate: @unchecked Sendable {
                 guard !connection.cancelled else { return }
                 let daemon = try connect(daemonPath)
                 guard connection.attach(daemon) else { return }
+                var filter: ((Data) -> Data)?
+                if request?["method"]?.string == "call", let name = request?["name"]?.string, Self.filteredTools.contains(name) {
+                    filter = { [apps] in Self.withoutExcludedApps($0, tool: name, apps: apps) }
+                }
                 do {
                     try Transport.write(line, to: daemon, timeout: readTimeout)
-                    try relay(daemon, to: client, pending: &pending)
+                    try relay(daemon, to: client, pending: &pending, filter: filter)
                 } catch { connection.detach(); return }
                 connection.detach()
             } catch {
                 try? Transport.write(Self.errorLine("daemon unavailable"), to: client); return
             }
-            // The upstream protocol closes after the reply. Preserve that EOF for
-            // ordinary clients; pipelined bytes already received get another turn.
+            // Reached only when the daemon closes its side. cua-driver keeps it open after a reply, so a second
+            // request on this connection waits until the relay gives up.
             if pending.isEmpty {
                 var byte: UInt8 = 0
                 let count = recv(client, &byte, 1, MSG_PEEK)
@@ -398,13 +408,14 @@ public final class CuaGate: @unchecked Sendable {
         }
     }
 
-    /// Only one 64 KiB reply chunk is retained. The next request buffer is bounded
-    /// at 4 MiB; excess pipelining receives ordinary kernel socket backpressure.
+    /// Only one 64 KiB reply chunk is retained, except for a reply to filter, which is held up to
+    /// its newline and its own limit. The next request buffer is bounded at 4 MiB; excess pipelining
+    /// receives ordinary kernel socket backpressure.
     /// Reset the deadline on reply progress, never on unrelated client traffic.
-    private func relay(_ daemon: Int32, to client: Int32, pending: inout Data) throws {
+    private func relay(_ daemon: Int32, to client: Int32, pending: inout Data, filter: ((Data) -> Data)?) throws {
         var deadline = ProcessInfo.processInfo.systemUptime + relayTimeout
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-        var output = Data(), offset = 0
+        var output = Data(), offset = 0, held = Data()
         while true {
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
             guard remaining > 0 else { throw HelperError(.timeout, "daemon inactivity timeout") }
@@ -435,10 +446,105 @@ public final class CuaGate: @unchecked Sendable {
                 let count = recv(daemon, &buffer, buffer.count, 0)
                 if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
                 guard count >= 0 else { throw HelperError(.internalError, "daemon read failed") }
-                if count == 0 { return }
-                output.append(contentsOf: buffer.prefix(count)); deadline = ProcessInfo.processInfo.systemUptime + relayTimeout
+                if count == 0 {
+                    if !held.isEmpty { try Transport.write(Self.errorLine(Self.uncheckedReply), to: client) }
+                    return
+                }
+                deadline = ProcessInfo.processInfo.systemUptime + relayTimeout
+                guard let filter else { output.append(contentsOf: buffer.prefix(count)); continue }
+                // The daemon answers one request with one line and keeps the connection open after it.
+                guard let end = buffer.prefix(count).firstIndex(of: 10) else {
+                    held.append(contentsOf: buffer.prefix(count))
+                    guard held.count <= Self.filteredReplyLimit else {
+                        try Transport.write(Self.errorLine(Self.uncheckedReply), to: client)
+                        throw HelperError(.internalError, "daemon reply is too large to check")
+                    }
+                    continue
+                }
+                held.append(contentsOf: buffer[...end])
+                output = filter(held); held = Data()
             }
         }
+    }
+
+    /// Takes out what a reply says about apps that a call may not target. An unreadable reply is not passed on.
+    private static func withoutExcludedApps(_ reply: Data, tool: String, apps: AppLookup) -> Data {
+        let unreadable = errorLine(uncheckedReply)
+        guard var response = try? JSONDecoder().decode([String: JSONValue].self, from: reply) else { return unreadable }
+        guard let value = response["result"], value != .null else { return reply }
+        guard var result = value.object else { return unreadable }
+        if let key = ["list_windows": "windows", "list_apps": "apps"][tool] {
+            if var structured = result["structuredContent"]?.object, case .array(let rows) = structured[key] {
+                let kept = rows.filter { mayReport($0, apps: apps) }
+                structured[key] = .array(kept)
+                result["structuredContent"] = .object(structured)
+                result["content"] = .array([.object(["type": .string("text"), "text": .string(listing(kept, tool: tool))])])
+            } else if result["isError"] != .bool(true) { return unreadable }
+        } else {
+            result = result.mapValues { withoutWindowNote($0, apps: apps) }
+        }
+        response["result"] = .object(result)
+        return (try? WireJSON.encode(response)) ?? unreadable
+    }
+
+    /// The driver reports windows that opened during an action, in rows and in a sentence, and a batch repeats both for each
+    /// step. The sentence names apps and titles freely. Titles can hold anything, so its end cannot be found: the rest of
+    /// the string goes with it, also what the driver adds after it, such as the window a pid was resolved to.
+    private static func withoutWindowNote(_ value: JSONValue, apps: AppLookup) -> JSONValue {
+        switch value {
+        case .string(let text):
+            guard let note = text.range(of: "\u{1FA9F}") else { return value }
+            return .string(text[..<note.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines))
+        case .array(let items): return .array(items.map { withoutWindowNote($0, apps: apps) })
+        case .object(var fields):
+            for key in ["new_windows", "earlier_new_windows"] {
+                guard case .array(let rows) = fields[key] else { continue }
+                let kept = rows.filter { mayReport($0, apps: apps) }
+                // The driver leaves out an empty list.
+                fields[key] = kept.isEmpty ? nil : .array(kept)
+            }
+            return .object(fields.mapValues { withoutWindowNote($0, apps: apps) })
+        default: return value
+        }
+    }
+
+    /// Whether a call could target the app of this row. An app that is not running has pid 0.
+    private static func mayReport(_ row: JSONValue, apps: AppLookup) -> Bool {
+        guard let row = row.object else { return false }
+        let bundleID = row["bundle_id"]?.string, pid = row["pid"] ?? .number(0)
+        do {
+            if bundleID != nil || pid == .number(0) { try ExcludedApps.check(bundleID) }
+            if pid != .number(0) {
+                try apps.check(pid: pid_t(ActionArguments.integer(pid, name: "pid", range: 1...Int(Int32.max))))
+            }
+            return true
+        } catch { return false }
+    }
+
+    /// The text of a list in the driver's own form, for clients that read only the text.
+    private static func listing(_ rows: [JSONValue], tool: String) -> String {
+        func shown(_ value: JSONValue?) -> String {
+            switch value {
+            case .string(let text): return text
+            case .number(let number): return Int(exactly: number).map(String.init) ?? "?"
+            default: return "?"
+            }
+        }
+        let rows = rows.compactMap(\.object)
+        if tool == "list_apps" {
+            let running = rows.filter { $0["running"] == .bool(true) }
+            let lines = running.map { "- \(shown($0["name"])) (pid \(shown($0["pid"]))) [\(shown($0["bundle_id"]))]" }
+            let count = "Found \(rows.count) app(s): \(running.count) running, \(rows.count - running.count) installed-not-running."
+            return ([count] + lines).joined(separator: "\n")
+        }
+        let lines = rows.map { row -> String in
+            let title = row["title"] == .string("") ? "(no title)" : "\"\(shown(row["title"]))\""
+            // The driver sets `kind` only on the indicator that macOS shows while a window is shared.
+            let offScreen = row["is_on_screen"] == .bool(false) ? " [off-screen]" : ""
+            let indicator = row["kind"] == nil ? "" : " [window-sharing indicator]"
+            return "- \(shown(row["app_name"])) (pid \(shown(row["pid"]))) \(title) [window_id: \(shown(row["window_id"]))]\(offScreen)\(indicator)"
+        }
+        return (["Found \(rows.count) window(s)."] + lines).joined(separator: "\n")
     }
 
     private func refuse(_ error: String, request: [String: JSONValue]?, peer: Peer, client: Int32,

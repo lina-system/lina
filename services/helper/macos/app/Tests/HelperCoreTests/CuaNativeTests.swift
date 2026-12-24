@@ -126,6 +126,9 @@ final class CuaNativeTests: XCTestCase {
         XCTAssertTrue(call.contains("scale_factor"), call)
         XCTAssertEqual(try gateActions(home, "cua.call:get_screen_size"), [true])
         XCTAssertEqual(try gateActions(home, "cua.session_begin"), [true])
+        // The client checks replies against its schema, so the filtered list must still fit it.
+        let list = try runClient(driver, ["call", "--socket", socket, "list_windows", "{}"], home: home)
+        XCTAssertTrue(list.contains("\"windows\""), list)
 
         let mcp = try runClient(driver, ["mcp", "--socket", socket], input: [
             #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
