@@ -875,6 +875,24 @@ async fn shared_work_and_posts_stay_separate_from_work_records_workers_and_calen
 
     let secret_marker = "PRIVATE_REASON_XYZ_99";
     let (owner_store, app_store) = stores(&db).await;
+    // How each agent stands with the person, which a post and its reading leave as it is.
+    let standing = async || {
+        let mut held = Vec::new();
+        for name in ["alpha", "beta", "gamma"] {
+            let agent = AgentId::new(name);
+            let at = "2026-12-01T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+            held.push(
+                app_store
+                    .scoped(&agent, async |tx| {
+                        bonds::read(tx, &agent, OWNER_PERSON_ID, at).await
+                    })
+                    .await
+                    .unwrap(),
+            );
+        }
+        held
+    };
+    let standing_before = standing().await;
     let mut oc = owner_store.client().await.unwrap();
     let otx = oc.transaction().await.unwrap();
     let state = friendships::set_enabled(&otx, true, Some("2026-12-01T08:30:00Z"))
@@ -984,6 +1002,13 @@ async fn shared_work_and_posts_stay_separate_from_work_records_workers_and_calen
     .await
     .unwrap();
     otx.commit().await.unwrap();
+
+    assert_eq!(standing().await, standing_before);
+    let bond_events: i64 = one(&owner, "SELECT count(*) FROM world.bond_events", &[]).await;
+    assert_eq!(
+        bond_events, 0,
+        "a post or its reading became an event between agent and person"
+    );
 
     // Self-post read is rejected.
     let otx = oc.transaction().await.unwrap();

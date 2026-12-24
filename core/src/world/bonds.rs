@@ -447,7 +447,6 @@ pub struct KindSpec {
     pub initial_mood: Option<MoodName>,
     pub initial_strength: Option<MoodStrength>,
     pub habituation_window_days: i32,
-    pub recovery_pace_days: i32,
     pub is_easing: bool,
     pub counts_for_affection: bool,
     pub sets_acknowledged: bool,
@@ -464,7 +463,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Annoyed),
         initial_strength: Some(MoodStrength::Moderate),
         habituation_window_days: 4,
-        recovery_pace_days: 7,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -478,7 +476,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Annoyed),
         initial_strength: Some(MoodStrength::Mild),
         habituation_window_days: 4,
-        recovery_pace_days: 7,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -492,7 +489,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: None,
         initial_strength: None,
         habituation_window_days: 4,
-        recovery_pace_days: 7,
         is_easing: false,
         counts_for_affection: false,
         sets_acknowledged: false,
@@ -506,7 +502,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: None,
         initial_strength: None,
         habituation_window_days: 4,
-        recovery_pace_days: 7,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -520,7 +515,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Lonely),
         initial_strength: Some(MoodStrength::Mild),
         habituation_window_days: 7,
-        recovery_pace_days: 14,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -534,7 +528,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Glad),
         initial_strength: Some(MoodStrength::Mild),
         habituation_window_days: 3,
-        recovery_pace_days: 5,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -548,7 +541,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Glad),
         initial_strength: Some(MoodStrength::Mild),
         habituation_window_days: 3,
-        recovery_pace_days: 5,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -562,7 +554,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Glad),
         initial_strength: Some(MoodStrength::Mild),
         habituation_window_days: 3,
-        recovery_pace_days: 5,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -576,7 +567,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Glad),
         initial_strength: Some(MoodStrength::Mild),
         habituation_window_days: 4,
-        recovery_pace_days: 7,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -590,7 +580,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Annoyed),
         initial_strength: Some(MoodStrength::Mild),
         habituation_window_days: 4,
-        recovery_pace_days: 7,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -604,7 +593,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Flustered),
         initial_strength: Some(MoodStrength::Mild),
         habituation_window_days: 4,
-        recovery_pace_days: 7,
         is_easing: false,
         counts_for_affection: false,
         sets_acknowledged: false,
@@ -618,7 +606,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: Some(MoodName::Hurt),
         initial_strength: Some(MoodStrength::Strong),
         habituation_window_days: 5,
-        recovery_pace_days: 10,
         is_easing: false,
         counts_for_affection: true,
         sets_acknowledged: false,
@@ -632,7 +619,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: None,
         initial_strength: None,
         habituation_window_days: 2,
-        recovery_pace_days: 3,
         is_easing: true,
         counts_for_affection: false,
         sets_acknowledged: true,
@@ -646,7 +632,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: None,
         initial_strength: None,
         habituation_window_days: 2,
-        recovery_pace_days: 3,
         is_easing: true,
         counts_for_affection: false,
         sets_acknowledged: true,
@@ -660,7 +645,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: None,
         initial_strength: None,
         habituation_window_days: 2,
-        recovery_pace_days: 3,
         is_easing: true,
         counts_for_affection: false,
         sets_acknowledged: false,
@@ -674,7 +658,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: None,
         initial_strength: None,
         habituation_window_days: 2,
-        recovery_pace_days: 3,
         is_easing: false,
         counts_for_affection: false,
         sets_acknowledged: false,
@@ -688,7 +671,6 @@ pub const KINDS: [KindSpec; 17] = [
         initial_mood: None,
         initial_strength: None,
         habituation_window_days: 2,
-        recovery_pace_days: 3,
         is_easing: false,
         counts_for_affection: false,
         sets_acknowledged: false,
@@ -899,29 +881,44 @@ pub fn validate_phrase(phrase: &str) -> Result<String, BondError> {
     Ok(trimmed.to_owned())
 }
 
-/// Checks that a slip sentence appears verbatim as a sentence or trimmed line in `persona`.
+/// Checks that a slip sentence stands in `persona` as a sentence, a line or the text after a label, copied exactly, and
+/// that the store takes it. Its closing mark may be left out. It cannot tell a sentence end from the dot of "e.g.".
 pub fn validate_slip_sentence(persona: &str, slip: &str) -> bool {
+    const CLOSING: [char; 7] = ['.', '!', '?', '…', '。', '！', '？'];
     let needle = slip.trim();
-    if needle.is_empty() || needle.chars().any(char::is_control) {
+    if needle.is_empty()
+        || needle.chars().count() > SLIP_SENTENCE_MAX
+        || needle.chars().any(char::is_control)
+    {
         return false;
     }
-    if persona.contains(needle) {
-        // Ensure we didn't match only the middle of a word unless bounded by punctuation/whitespace.
-        let Some(pos) = persona.find(needle) else {
-            return false;
+    let parts = |c: char| matches!(c, '\n' | '•') || CLOSING.contains(&c);
+    let closed = needle
+        .trim_end_matches(|c: char| !c.is_alphanumeric() && !CLOSING.contains(&c))
+        .ends_with(CLOSING);
+    persona.match_indices(needle).any(|(at, _)| {
+        let (before, after) = (&persona[..at], &persona[at + needle.len()..]);
+        let lead = &before[before
+            .trim_end_matches(|c: char| !c.is_alphanumeric())
+            .len()..];
+        let line = before[..before.len() - lead.len()].rsplit('\n').next();
+        let numbered = lead.starts_with(')')
+            && line.is_some_and(|l| l.trim().chars().all(|c| c.is_ascii_digit()));
+        let starts =
+            lead.len() == before.len() || numbered || lead.contains(|c| c == ':' || parts(c));
+        let rest = after.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let tail = &after[..after.len() - rest.len()];
+        let ends = if closed {
+            !after.starts_with(|c: char| c.is_ascii_digit())
+        } else {
+            rest.is_empty() || tail.contains(parts)
         };
-        let before_ok = persona[..pos]
-            .chars()
-            .next_back()
-            .is_none_or(|c| c.is_whitespace() || matches!(c, '.' | '!' | '?' | '\n'));
-        let after_ok = persona[pos + needle.len()..]
-            .chars()
-            .next()
-            .is_none_or(|c| c.is_whitespace() || matches!(c, '.' | '!' | '?' | '\n'));
-        return before_ok && after_ok;
-    }
-    false
+        starts && ends
+    })
 }
+
+/// The longest slip sentence `world.agents` stores.
+const SLIP_SENTENCE_MAX: usize = 400;
 
 /// Applies continuous time decay (never paused at night or during quiet hours).
 pub fn decay_mood(mood: Option<HeldMood>, pace: MoodPace, now: DateTime<Utc>) -> Option<HeldMood> {
@@ -1273,18 +1270,19 @@ pub async fn reading_source(tx: &Transaction<'_>) -> Result<Option<ReadingSource
         }))
 }
 
-/// Replaces the agent's display rule, its strength cap and whether an unanswered first message bothers it with one
-/// reading of its persona and its own fixed rules.
+/// Replaces the agent's display rule, its strength cap, whether an unanswered first message bothers it and whether its
+/// moods start one word stronger with one reading of its persona and its own fixed rules.
 pub async fn set_reading(
     tx: &Transaction<'_>,
     digest: &str,
     rule: &DisplayRule,
     strength_cap: Option<MoodStrength>,
     minds_unanswered_first: bool,
+    moods_start_stronger: bool,
 ) -> Result<(), StoreError> {
     let covers: Vec<&str> = rule.covers.iter().map(|c| c.as_str()).collect();
     tx.execute(
-        "SELECT world.bond_set_reading($1, $2, $3, $4, $5, $6, $7, $8)",
+        "SELECT world.bond_set_reading($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         &[
             &digest,
             &rule.pace.map(MoodPace::as_str),
@@ -1294,6 +1292,7 @@ pub async fn set_reading(
             &rule.source.as_str(),
             &strength_cap.map(MoodStrength::as_str),
             &minds_unanswered_first,
+            &moods_start_stronger,
         ],
     )
     .await?;
@@ -1345,7 +1344,13 @@ pub fn render_bond_state(
             lines.push(format!("What happened: {about}."));
         }
         if let Some(expected) = clean_plain_clause(mood.expected.as_deref()) {
-            lines.push(format!("What was expected: {expected}."));
+            // For a cross mood the expectation is the reason it bothers the agent.
+            let label = if mood.name.is_cross() {
+                "Why it bothers: what was expected instead was"
+            } else {
+                "What was expected:"
+            };
+            lines.push(format!("{label} {expected}."));
         }
         if mood.acknowledged {
             lines.push("The person has acknowledged this.".to_owned());
@@ -1481,74 +1486,107 @@ mod tests {
             "apologize ",
             "forgive ",
         ];
-        let rule_a = DisplayRule {
-            pace: Some(MoodPace::Quick),
-            reveal: DisplayReveal::Low,
-            covers: vec![CoverWay::TurnBackToWork, CoverWay::PlayItDown],
-            slip_sentence: Some("When pressed, replies become noticeably shorter.".to_owned()),
-            source: DisplayRuleSource::Persona,
-        };
-        for affection in AffectionStep::ALL {
-            for mood_name in MoodName::ALL {
-                for strength in MoodStrength::ALL {
-                    for ack in [false, true] {
-                        for heavy in [false, true] {
-                            for reluctant in [false, true] {
-                                let state = BondState {
-                                    agent_id: "alpha".to_owned(),
-                                    person_id: "owner".to_owned(),
-                                    affection,
-                                    mood: Some(HeldMood {
-                                        name: mood_name,
-                                        strength,
-                                        about: Some("the skipped draft check".to_owned()),
-                                        expected: Some(
-                                            "a brief note before changing it".to_owned(),
-                                        ),
-                                        acknowledged: ack,
-                                        since: None,
-                                        decayed_at: None,
-                                    }),
-                                    display_rule: Some(rule_a.clone()),
-                                    mood_pace: MoodPace::Quick,
-                                    minds_unanswered_first: false,
-                                    last_spoke_at: None,
-                                    has_shared_history: true,
-                                    revision: 1,
-                                };
-                                let rendered =
-                                    render_bond_state(&state, None, heavy, reluctant, false)
-                                        .unwrap();
-                                assert!(
-                                    !rendered.chars().any(|c| c.is_ascii_digit()),
-                                    "{rendered}"
-                                );
-                                assert!(
-                                    !rendered.contains('"') && !rendered.contains('\''),
-                                    "{rendered}"
-                                );
-                                let lower = rendered.to_ascii_lowercase();
-                                for word in forbidden_scale {
-                                    assert!(!lower.contains(word), "{word} in {rendered}");
-                                }
-                                for line in lower.lines() {
-                                    for prefix in forbidden_imperatives {
-                                        assert!(
-                                            !line.starts_with(prefix),
-                                            "imperative {prefix:?} in {line:?}"
-                                        );
+        let mut rules = vec![None];
+        for reveal in DisplayReveal::ALL {
+            for covers in CoverWay::ALL
+                .map(|c| vec![c])
+                .into_iter()
+                .chain([vec![], CoverWay::ALL.to_vec()])
+            {
+                rules.push(Some(DisplayRule {
+                    pace: Some(MoodPace::Quick),
+                    reveal,
+                    covers,
+                    slip_sentence: Some(
+                        "When pressed, replies become noticeably shorter.".to_owned(),
+                    ),
+                    source: DisplayRuleSource::Persona,
+                }));
+            }
+        }
+        for rule in &rules {
+            for affection in AffectionStep::ALL {
+                for mood_name in MoodName::ALL {
+                    for strength in MoodStrength::ALL {
+                        for ack in [false, true] {
+                            for heavy in [false, true] {
+                                for reluctant in [false, true] {
+                                    let state = BondState {
+                                        agent_id: "alpha".to_owned(),
+                                        person_id: "owner".to_owned(),
+                                        affection,
+                                        mood: Some(HeldMood {
+                                            name: mood_name,
+                                            strength,
+                                            about: Some("the skipped draft check".to_owned()),
+                                            expected: Some(
+                                                "a brief note before changing it".to_owned(),
+                                            ),
+                                            acknowledged: ack,
+                                            since: None,
+                                            decayed_at: None,
+                                        }),
+                                        display_rule: rule.clone(),
+                                        mood_pace: MoodPace::Quick,
+                                        minds_unanswered_first: false,
+                                        last_spoke_at: None,
+                                        has_shared_history: true,
+                                        revision: 1,
+                                    };
+                                    let rendered =
+                                        render_bond_state(&state, None, heavy, reluctant, false)
+                                            .unwrap();
+                                    assert!(
+                                        !rendered.chars().any(|c| c.is_ascii_digit()),
+                                        "{rendered}"
+                                    );
+                                    assert!(
+                                        !rendered.contains([
+                                            '"', '\'', '“', '”', '‘', '’', '「', '」', '『', '』',
+                                            '«', '»'
+                                        ]),
+                                        "{rendered}"
+                                    );
+                                    let reason = "Why it bothers: what was expected instead was a brief note \
+                                              before changing it.";
+                                    assert_eq!(rendered.contains(reason), mood_name.is_cross());
+                                    let lower = rendered.to_ascii_lowercase();
+                                    for word in forbidden_scale {
+                                        assert!(!lower.contains(word), "{word} in {rendered}");
                                     }
+                                    for line in lower.lines() {
+                                        for prefix in forbidden_imperatives {
+                                            assert!(
+                                                !line.starts_with(prefix),
+                                                "imperative {prefix:?} in {line:?}"
+                                            );
+                                        }
+                                    }
+                                    let omitted =
+                                        render_bond_state(&state, None, heavy, reluctant, true)
+                                            .unwrap();
+                                    assert!(!omitted.contains("Current feeling is"));
+                                    assert!(!omitted.contains("How much of the current feeling"));
                                 }
-                                let omitted =
-                                    render_bond_state(&state, None, heavy, reluctant, true)
-                                        .unwrap();
-                                assert!(!omitted.contains("Current feeling is"));
-                                assert!(!omitted.contains("How much of the current feeling"));
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_kind_definitions_of_a_request_name_no_strength_and_no_direction() {
+        let text = render_kind_definitions().to_lowercase();
+        let words: Vec<&str> = text
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .collect();
+        for strength in MoodStrength::ALL {
+            assert!(!words.contains(&strength.as_str()), "{strength:?}");
+        }
+        for word in ["up", "down", "ease", "strength"] {
+            assert!(!words.contains(&word), "{word}");
         }
     }
 
@@ -1564,6 +1602,85 @@ mod tests {
             "When pressed, answers get noticeably shorter."
         ));
         assert!(!validate_slip_sentence(persona, "becomes noticeably"));
+        for part in [
+            "replies become noticeably",
+            "replies become noticeably shorter.",
+            "When pressed",
+            "When pressed, replies become noticeably",
+        ] {
+            assert!(!validate_slip_sentence(persona, part), "{part}");
+        }
+        assert!(validate_slip_sentence(
+            persona,
+            "When pressed, replies become noticeably shorter"
+        ));
+        let lines = "Calm archivist\n- Goes quiet when hurt\n- Likes tea";
+        assert!(validate_slip_sentence(lines, "Goes quiet when hurt"));
+        assert!(!validate_slip_sentence(lines, "quiet when hurt"));
+        for (persona, slip) in [
+            ("• 속상하면 말이 짧아진다.", "속상하면 말이 짧아진다."),
+            ("1) Goes quiet when hurt.", "Goes quiet when hurt."),
+            ("## Goes quiet when hurt", "Goes quiet when hurt"),
+            ("Calm.\n2) Goes quiet when hurt.", "Goes quiet when hurt."),
+            (
+                "• Calm • Goes quiet when hurt • Likes tea",
+                "Goes quiet when hurt",
+            ),
+            (
+                "차분하다. 속상하면 말끝을 흐린다… 그러다 일한다.",
+                "속상하면 말끝을 흐린다…",
+            ),
+            (
+                "미나는 말이 없다… 속상하면 말이 짧아진다.",
+                "속상하면 말이 짧아진다.",
+            ),
+            (
+                "Calm. When hurt, she only says \"fine.\" Likes tea.",
+                "When hurt, she only says \"fine.\"",
+            ),
+            (
+                "Says “fine.” When hurt, she is brief.",
+                "When hurt, she is brief.",
+            ),
+            (
+                "She is calm. (Mostly.) When hurt, she is brief.",
+                "When hurt, she is brief.",
+            ),
+            (
+                "감정 표현: 속상하면 말이 짧아진다.",
+                "속상하면 말이 짧아진다.",
+            ),
+            ("**When hurt:** Goes quiet.", "Goes quiet."),
+            (
+                "차분하다.속상하면 말이 짧아진다.",
+                "속상하면 말이 짧아진다.",
+            ),
+            (
+                "Calm.\r\nGoes quiet when hurt.\r\nLikes tea.",
+                "Goes quiet when hurt.\n",
+            ),
+        ] {
+            assert!(validate_slip_sentence(persona, slip), "{persona}");
+        }
+        for (persona, part) in [
+            ("속상하면 말이 짧아진다.", "말이 짧아진다."),
+            ("When hurt, she is brief.", "she is brief."),
+            ("She waits 1.5 hours when hurt.", "She waits 1."),
+            (
+                "속상하면 \"괜찮아\"라고 말하고 일한다.",
+                "라고 말하고 일한다.",
+            ),
+            ("속상하면 (피곤할 때도) 말이 짧아진다.", "말이 짧아진다."),
+            ("When hurt (or tired) she goes quiet.", "she goes quiet."),
+            ("When hurt — or tired — she goes quiet.", "she goes quiet."),
+            ("When hurt/tired she goes quiet.", "tired she goes quiet."),
+        ] {
+            assert!(!validate_slip_sentence(persona, part), "{part}");
+        }
+        let long = "a".repeat(SLIP_SENTENCE_MAX);
+        assert!(validate_slip_sentence(&long, &long));
+        let longer = "a".repeat(SLIP_SENTENCE_MAX + 1);
+        assert!(!validate_slip_sentence(&longer, &longer));
         assert!(!validate_slip_sentence(persona, ""));
     }
 

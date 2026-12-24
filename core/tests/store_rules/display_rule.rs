@@ -8,8 +8,8 @@ use lina_core::application::inner_life::{self, Refusals};
 use lina_core::model::Magpie as Gateway;
 use lina_core::store::{AgentId, Store};
 use lina_core::world::bonds::{
-    self, BondEventInput, BondState, CoverWay, DisplayReveal, DisplayRuleSource, EventKind,
-    MoodStrength, OWNER_PERSON_ID,
+    self, BondEventInput, BondState, CoverWay, DisplayReveal, DisplayRule, DisplayRuleSource,
+    EventKind, MoodPace, MoodStrength, OWNER_PERSON_ID,
 };
 use lina_mock_magpie::{Magpie, Reply};
 use serde_json::{Value, json};
@@ -103,7 +103,7 @@ async fn a_fixed_rule_changes_only_its_own_agent_and_gives_way_when_it_ends() {
     seed(&owner, "noa", WARM).await;
     let (mina, noa) = (AgentId::new("mina"), AgentId::new("noa"));
     let slip = "When something stings, Mina answers in one short line.";
-    let more = json!({"reveal": "high", "covers": null, "strength_cap": "mild"});
+    let more = json!({"reveal": "high", "covers": null, "strength_cap": "mild", "stronger": false});
     let magpie = Magpie::start(vec![
         answer("low", &["turn_back_to_work"], Some(slip), Value::Null),
         answer("high", &["show_it"], None, Value::Null),
@@ -134,6 +134,11 @@ async fn a_fixed_rule_changes_only_its_own_agent_and_gives_way_when_it_ends() {
     assert!(warm_text.contains("Usually reveals much of a held feeling."));
     assert!(warm_text.contains("showing it directly") && !warm_text.contains("Slip pattern"));
     let (dry, warm) = (state(&store, &mina).await, state(&store, &noa).await);
+    assert_eq!(
+        dry.mood_pace,
+        MoodPace::Slow,
+        "the pace read from the persona"
+    );
     let (dry, warm) = (dry.display_rule.unwrap(), warm.display_rule.unwrap());
     assert_eq!(
         (dry.reveal, dry.source),
@@ -215,6 +220,121 @@ async fn a_fixed_rule_changes_only_its_own_agent_and_gives_way_when_it_ends() {
     assert_eq!(magpie.requests().len(), 4);
 }
 
+/// "Feel things more strongly" raises what a mood starts with by one word, a cap has the last word, and both end with
+/// their rule.
+#[tokio::test]
+async fn a_fixed_rule_makes_new_moods_stronger_or_milder() {
+    use MoodStrength::{Mild, Moderate, Strong};
+    let (db, owner) = open_owner("display_rule_strength").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    owner
+        .execute("SELECT world.set_enabled(true, now())", &[])
+        .await
+        .unwrap();
+    // The starts of a promise put off (mild in the table), of advice passed over (moderate) and of rough words (strong).
+    for (name, cap, stronger, starts) in [
+        ("plain", None, false, [Mild, Moderate, Strong]),
+        ("stronger", None, true, [Moderate, Strong, Strong]),
+        ("milder", Some("mild"), false, [Mild, Mild, Mild]),
+        (
+            "both",
+            Some("moderate"),
+            true,
+            [Moderate, Moderate, Moderate],
+        ),
+    ] {
+        for (nth, (kind, start)) in [
+            EventKind::PromisePutOff,
+            EventKind::AdvicePassedOver,
+            EventKind::RoughWords,
+        ]
+        .into_iter()
+        .zip(starts)
+        .enumerate()
+        {
+            let agent = AgentId::new(format!("{name}{nth}"));
+            seed(&owner, agent.as_str(), WARM).await;
+            let id = Uuid::new_v4();
+            let words = "Feel things as I say.";
+            rule(&store, &agent, id, "agent", words, "active").await;
+            let fixed =
+                json!({"reveal": null, "covers": null, "strength_cap": cap, "stronger": stronger});
+            let magpie = Magpie::start(vec![
+                answer("some", &[], None, fixed),
+                answer("some", &[], None, Value::Null),
+            ]);
+            let gateway = Gateway::new(&magpie.base_url(), "test-key").unwrap();
+            let mut refusals = Refusals::default();
+            let read = display_rule::read(&store, &gateway, &agent, &mut refusals).await;
+            assert_eq!(read.unwrap(), Reading::Stored);
+
+            let now = chrono::DateTime::<chrono::Utc>::from(SystemTime::now());
+            let at = now - chrono::TimeDelta::days(30);
+            let happens = async |kind: EventKind, key: &str, at: chrono::DateTime<chrono::Utc>| {
+                let event = if kind == EventKind::RoughWords || kind == EventKind::Thanks {
+                    BondEventInput::deriver_reading(kind, key, at.date_naive(), at)
+                } else {
+                    BondEventInput::record_fact(kind, key, at.date_naive(), at)
+                };
+                store
+                    .scoped(&agent, async |tx| {
+                        Ok(bonds::apply(tx, &event).await.unwrap())
+                    })
+                    .await
+                    .unwrap()
+                    .mood_strength
+            };
+            assert_eq!(
+                happens(kind, "first", at).await,
+                Some(start),
+                "{name} {kind:?}"
+            );
+
+            // The rule ends. The mood it met keeps its strength when it is counted again, and a new one starts as before.
+            rule(&store, &agent, id, "agent", words, "ended").await;
+            let read = display_rule::read(&store, &gateway, &agent, &mut refusals).await;
+            assert_eq!(read.unwrap(), Reading::Stored);
+            let soon = at + chrono::TimeDelta::minutes(1);
+            let kept = happens(EventKind::Thanks, "thanks", soon).await;
+            assert_eq!(kept, Some(start), "{name} {kind:?}");
+            let later = at + chrono::TimeDelta::days(20);
+            let plain = [Mild, Moderate, Strong][nth];
+            assert_eq!(
+                happens(kind, "later", later).await,
+                Some(plain),
+                "{name} {kind:?}"
+            );
+        }
+    }
+
+    // Under such a rule a repeat still starts one word below the first time.
+    let agent = AgentId::new("repeat");
+    seed(&owner, "repeat", WARM).await;
+    let persona = DisplayRule {
+        pace: None,
+        reveal: DisplayReveal::Some,
+        covers: Vec::new(),
+        slip_sentence: None,
+        source: DisplayRuleSource::Persona,
+    };
+    let at = chrono::DateTime::<chrono::Utc>::from(SystemTime::now()) - chrono::TimeDelta::days(30);
+    let starts = store
+        .scoped(&agent, async |tx| {
+            bonds::set_reading(tx, &"0".repeat(64), &persona, None, false, true).await?;
+            let mut starts = Vec::new();
+            for (key, days) in [("first", 0), ("repeat", 3)] {
+                let when = at + chrono::TimeDelta::days(days);
+                let kind = EventKind::AdvicePassedOver;
+                let event = BondEventInput::record_fact(kind, key, when.date_naive(), when);
+                starts.push(bonds::apply(tx, &event).await.unwrap().mood_strength);
+            }
+            Ok(starts)
+        })
+        .await
+        .unwrap();
+    assert_eq!(starts, [Some(Strong), Some(Moderate)]);
+}
+
 #[tokio::test]
 async fn a_reading_that_rewords_the_persona_or_invents_a_rule_is_refused_and_asked_again() {
     let (db, owner) = open_owner("display_rule_refused").await;
@@ -231,7 +351,7 @@ async fn a_reading_that_rewords_the_persona_or_invents_a_rule_is_refused_and_ask
             "low",
             &[],
             None,
-            json!({"reveal": "high", "covers": null, "strength_cap": null}),
+            json!({"reveal": "high", "covers": null, "strength_cap": null, "stronger": false}),
         ),
         answer("low", &["deny"], None, Value::Null),
     ]);

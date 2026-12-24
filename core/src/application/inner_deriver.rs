@@ -83,7 +83,7 @@ pub fn appraisal_system_prompt() -> String {
 Output raw JSON only with these exact keys and no extra keys:\n\
 - \"kind\": one deriver-reading kind name from the list below, or null\n\
 - \"about\": short plain phrase (no control chars, <= 160 chars) or null\n\
-- \"expected\": short plain phrase (no control chars, <= 160 chars) or null\n\
+- \"expected\": what the agent had expected instead, as a short plain noun phrase (no control chars, <= 160 chars) or null\n\
 - \"felt\": short plain single-line non-imperative phrase describing what the agent felt (no digits, no mechanism words)\n\
 - \"plain_unsaid\": short plain single-line sentence of what the agent would have said plainly\n\
 - \"held\": short plain single-line non-imperative phrase still held, or empty string\n\

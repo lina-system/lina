@@ -1,23 +1,44 @@
 -- No answer to a message the agent sent first (lina#179). Whether that bothers the agent is read from its persona with
 -- the display rule, and only for such an agent does the silence count for affection.
--- world.bond_set_reading takes one more answer. Two things are new in world.bond_recompute: the kind added to the NOT IN
--- list, because a silence is not a time they spoke, and that silence, this one or a long absence, does not count while
--- affection is at the lowest step or one above it. The rest is the function of 0382.
+-- world.bond_set_reading takes two more answers. Three things are new in world.bond_recompute: the raised start named
+-- below; the kind added to the NOT IN list, because a silence is not a time they spoke; and that silence, this one or a
+-- long absence, does not count while affection is at the lowest step or one above it. The rest is the function of 0382.
+-- A person's rule may also make moods of one agent start one word stronger. World keeps that beside the strength cap, and
+-- each event keeps what held when it was written, as it keeps its cap, so a later replay gives the same mood.
+-- world.bond_kinds.recovery_pace_days goes: nothing read it. The window alone says when a kind counts in full again.
 -- Rollback, once no world.bond_events row has the kind: run the CREATE OR REPLACE statement of 0382;
---     DROP FUNCTION world.bond_set_reading(text, text, text, text[], text, text, text, boolean), then run the
+--     DROP FUNCTION world.bond_set_reading(text, text, text, text[], text, text, text, boolean, boolean), then run the
 --     CREATE FUNCTION, REVOKE and GRANT statements of 0380 for the old one;
 --     DELETE FROM world.bond_kinds WHERE kind = 'first_message_unanswered';
---     ALTER TABLE world.agents DROP COLUMN minds_unanswered_first.
+--     ALTER TABLE world.bond_events DROP COLUMN strength_raised; DROP FUNCTION world.bond_moods_start_stronger();
+--     ALTER TABLE world.agents DROP COLUMN minds_unanswered_first, DROP COLUMN moods_start_stronger;
+--     ALTER TABLE world.bond_kinds ADD COLUMN recovery_pace_days integer NOT NULL DEFAULT 7 CHECK (recovery_pace_days > 0),
+--     set the values 0358 lists, then ALTER COLUMN recovery_pace_days DROP DEFAULT.
 
-ALTER TABLE world.agents ADD COLUMN minds_unanswered_first boolean NOT NULL DEFAULT false;
+ALTER TABLE world.agents
+    ADD COLUMN minds_unanswered_first boolean NOT NULL DEFAULT false,
+    ADD COLUMN moods_start_stronger boolean NOT NULL DEFAULT false;
+
+CREATE FUNCTION world.bond_moods_start_stronger() RETURNS boolean
+    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT coalesce((SELECT a.moods_start_stronger FROM world.agents AS a
+                     WHERE a.agent_id = public.lina_current_agent()), false);
+$$;
+REVOKE ALL ON FUNCTION world.bond_moods_start_stronger() FROM PUBLIC, lina_app;
+
+-- Events of before keep the strength they had; only a new one asks the agent's rule.
+ALTER TABLE world.bond_events ADD COLUMN strength_raised boolean NOT NULL DEFAULT false;
+ALTER TABLE world.bond_events ALTER COLUMN strength_raised SET DEFAULT world.bond_moods_start_stronger();
+
+ALTER TABLE world.bond_kinds DROP COLUMN recovery_pace_days;
 
 INSERT INTO world.bond_kinds (
     kind, definition, source_origin, direction, initial_mood, initial_strength,
-    habituation_window_days, recovery_pace_days, is_easing, counts_for_affection, sets_acknowledged
+    habituation_window_days, is_easing, counts_for_affection, sets_acknowledged
 ) VALUES
     ('first_message_unanswered',
      'A message the agent sent first, not about work, passed its waiting window with no reply; recorded as an observed fact only.',
-     'record_fact', 'down', NULL, NULL, 4, 7, false, true, false);
+     'record_fact', 'down', NULL, NULL, 4, false, true, false);
 
 DROP FUNCTION world.bond_set_reading(text, text, text, text[], text, text, text);
 CREATE FUNCTION world.bond_set_reading(
@@ -28,7 +49,8 @@ CREATE FUNCTION world.bond_set_reading(
     p_slip_sentence text,
     p_source text,
     p_strength_cap text,
-    p_minds_unanswered_first boolean
+    p_minds_unanswered_first boolean,
+    p_moods_start_stronger boolean
 ) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -39,12 +61,13 @@ BEGIN
         display_rule_source = NULL,
         mood_strength_cap = p_strength_cap,
         minds_unanswered_first = p_minds_unanswered_first,
+        moods_start_stronger = p_moods_start_stronger,
         display_rule_digest = p_digest
     WHERE agent_id = v_agent AND deleted_at IS NULL;
     PERFORM world.bond_set_display_rule(p_pace, p_reveal, p_covers, p_slip_sentence, p_source);
 END $$;
-REVOKE ALL ON FUNCTION world.bond_set_reading(text, text, text, text[], text, text, text, boolean) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION world.bond_set_reading(text, text, text, text[], text, text, text, boolean) TO lina_app;
+REVOKE ALL ON FUNCTION world.bond_set_reading(text, text, text, text[], text, text, text, boolean, boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION world.bond_set_reading(text, text, text, text[], text, text, text, boolean, boolean) TO lina_app;
 
 CREATE OR REPLACE FUNCTION world.bond_recompute(
     p_agent_id text,
@@ -108,7 +131,7 @@ BEGIN
 
     FOR v_ev IN
         SELECT e.entry_id, e.kind, e.observed_on, e.occurred_at, e.message_id,
-               e.source_revision, e.turn_id, e.strength_cap, e.source_origin,
+               e.source_revision, e.turn_id, e.strength_cap, e.strength_raised, e.source_origin,
                k.direction, k.initial_mood, k.initial_strength,
                k.habituation_window_days, k.is_easing, k.counts_for_affection,
                k.sets_acknowledged
@@ -172,6 +195,10 @@ BEGIN
         -- 3. Mood-starting event with per-kind habituation and fixed-rule strength cap.
         ELSIF v_ev.initial_mood IS NOT NULL THEN
             v_start_rank := world.bond_strength_rank(v_ev.initial_strength);
+            -- Raised before a repeat weakens it, so a repeat still starts below the first time.
+            IF v_ev.strength_raised THEN
+                v_start_rank := least(3, v_start_rank + 1);
+            END IF;
             IF v_last_kind_at ? v_ev.kind THEN
                 v_prev_kind_at := (v_last_kind_at ->> v_ev.kind)::timestamptz;
                 IF v_ev.occurred_at - v_prev_kind_at < make_interval(days => v_ev.habituation_window_days) THEN
