@@ -258,7 +258,8 @@ async fn bare_yes_is_a_fact_after_a_factual_question_and_nothing_after_a_suggest
         insert_turn(&o, conv, "user", "owner", &format!("a{n}"), &content, None).await;
     }
 
-    let batch = sc!(&s, "a", |tx| Person::NIGHT.next(tx).await).expect("batch");
+    let person = Person::nightly(lina_core::world::read::served);
+    let batch = sc!(&s, "a", |tx| person.next(tx).await).expect("batch");
     let extract = json!({"conclusions": [
         {"text": "The person has a dog.", "messages": [1], "about": "person"},
         {"text": "이 사람은 서울에 산다.", "messages": [2], "about": "person"},
@@ -275,11 +276,11 @@ async fn bare_yes_is_a_fact_after_a_factual_question_and_nothing_after_a_suggest
         ),
     ]);
     let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
-    let outcome = Person::NIGHT
+    let outcome = person
         .refine(&gateway, &AgentId::new("a"), &batch)
         .await
         .expect("outcome");
-    sc!(&s, "a", |tx| Person::NIGHT.store(tx, batch, outcome).await);
+    sc!(&s, "a", |tx| person.store(tx, batch, outcome).await);
 
     let stored: Vec<String> = rows! { o, "SELECT text FROM memory.lines ORDER BY line_id" };
     assert_eq!(
