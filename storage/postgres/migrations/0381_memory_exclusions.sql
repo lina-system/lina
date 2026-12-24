@@ -223,7 +223,7 @@ RETURN CASE WHEN is_item THEN ': ' || regexp_replace(regexp_replace(sentence, me
 -- ("My number changed. The new one is ..."), and a list that belongs to it up to the empty line after it. A sentence that
 -- only asks states nothing, unless the next one answers it. Text cleaned before states nothing either.
 CREATE FUNCTION memory.statements(content text, scope text) RETURNS SETOF text
-    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp SET jit = off AS $$
 DECLARE
     named CONSTANT text[] := ARRAY(SELECT memory.scope_pattern(scope, w) FROM regexp_split_to_table(scope, '\s+') AS w);
     asked CONSTANT text := memory.scope_pattern(scope);
@@ -409,11 +409,19 @@ $$;
 
 -- Everything a text states of a scope, by how far it reaches. A date or time is of the turn alone. Joined to a letter, or to a
 -- group that holds one, it is part of a code, KX-2031, and the whole code reaches as far as any other. An address and a joined
--- name, dana_reed, are codes also without a digit, but "e.g.", "and/or" and "km/h" are none.
+-- name, dana_reed, are codes also without a digit, but "e.g.", "and/or" and "km/h" are none. Compiling this query would take
+-- longer than running it.
 CREATE FUNCTION memory.stated(content text, scope text) RETURNS TABLE (reach text, value text)
-    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp SET jit = off AS $$
     WITH said AS MATERIALIZED (
-        SELECT DISTINCT s AS raw, translate(s, E'\u00a0\u2007\u202f', '   ') AS s FROM memory.statements(content, stated.scope) AS s
+        SELECT row_number() OVER () AS id, s AS raw, translate(s, E'\u00a0\u2007\u202f', '   ') AS s
+        FROM (SELECT DISTINCT s FROM memory.statements(content, stated.scope) AS s) AS d
+    ), pieces AS MATERIALIZED (
+        -- A pattern that looks back searches from the start of its text, so a long text is cut where no date goes on.
+        SELECT id, n, string_agg(piece, '' ORDER BY i) AS piece
+        FROM (SELECT id, i, piece, sum(char_length(piece)) OVER (PARTITION BY id ORDER BY i) / 500 AS n
+              FROM said, regexp_split_to_table(s, '(?<=\s)(?!\s|[0-9]{1,2}(?![0-9:/]))') WITH ORDINALITY AS p(piece, i)) AS p
+        GROUP BY id, n
     ), dated AS MATERIALIZED (
         SELECT '(?<![0-9A-Za-z])(?<![0-9][./:~–-])(?:' || w || ')(?![0-9A-Za-z])(?![./:~–-][0-9])' AS pattern,
             '(?<![0-9A-Za-z])(?<![0-9][:~])(?<![0-9A-Za-z][./_#+&@*—\\\u2010\u2011\u2013-])(?<![가-힣][/_#+&@*—\\\u2010\u2011\u2013-])(?:' || w
@@ -421,22 +429,24 @@ CREATE FUNCTION memory.stated(content text, scope text) RETURNS TABLE (reach tex
             '^' || w || '$' AS whole,
             ARRAY(SELECT memory.scope_pattern(stated.scope, o) FROM regexp_split_to_table(stated.scope, '\s+') AS o) AS named
         FROM memory.when_pattern() AS w
+    ), undated AS MATERIALIZED (
+        SELECT string_agg(regexp_replace(piece, alone, ' , ', 'g'), '' ORDER BY n) AS s FROM pieces, dated GROUP BY id
     )
     SELECT 'statement', raw FROM said
     UNION
     SELECT v.reach, v.value
     FROM (
-        SELECT 'turn' AS reach, btrim(t[1], '. ') AS value FROM said, dated, regexp_matches(s, '(' || pattern || ')', 'g') AS t
+        SELECT 'turn' AS reach, btrim(t[1], '. ') AS value FROM pieces, dated, regexp_matches(piece, '(' || pattern || ')', 'g') AS t
         UNION ALL
         SELECT 'wide', c.code
-        FROM said, dated, unnest(ARRAY[
+        FROM undated, dated, unnest(ARRAY[
             '((?:[0-9A-Za-z+-]|,(?=[0-9]{3}))*[0-9](?:[0-9A-Za-z:./+-]|,(?=[0-9]{3}))*)',
             -- One number written in groups, such as 010 1234 5678.
             '(?<![0-9A-Za-z])([0-9]+(?:(?:[ ./-]|\) )[0-9]+)+)(?![0-9A-Za-z])',
             -- Groups of letters and digits joined by a sign. After a digit the Korean one may carry a particle.
             '(?<![0-9A-Za-z가-힣])((?:[0-9A-Za-z]+|[가-힣]+(?=[/_#+&@*—\\\u2010\u2011\u2013-]))(?:(?:[./_#+&@*—\\\u2010\u2011\u2013-]+|(?<=[0-9]):)[0-9A-Za-z]+'
                 || '|[/_#+&@*—\\\u2010\u2011\u2013-]+[가-힣]+(?=[/_#+&@*—\\\u2010\u2011\u2013-])|[/_#+&@*—\\\u2010\u2011\u2013-]+[가-힣])+)']) WITH ORDINALITY AS p(p, n),
-            regexp_matches(regexp_replace(s, alone, ' , ', 'g'), p, 'g') AS t, btrim(t[1], '.,:/+-') AS c(code)
+            regexp_matches(s, p, 'g') AS t, btrim(t[1], '.,:/+-') AS c(code)
         WHERE c.code !~ whole AND (n < 3 OR c.code ~ '[0-9]' AND c.code ~ '[A-Za-z가-힣]')
         UNION ALL
         SELECT 'wide', regexp_replace(t[1], '[].,;:!?''’)}/_-]+$', '')
@@ -445,7 +455,7 @@ CREATE FUNCTION memory.stated(content text, scope text) RETURNS TABLE (reach tex
             '([0-9A-Za-zÀ-ÖØ-öø-ÿ][0-9A-Za-zÀ-ÖØ-öø-ÿ._%+''’-]*@[0-9A-Za-zÀ-ÖØ-öø-ÿ-]+(?:[.][0-9A-Za-zÀ-ÖØ-öø-ÿ-]+)*)',
             '(?<![0-9A-Za-zÀ-ÖØ-öø-ÿ])([0-9A-Za-zÀ-ÖØ-öø-ÿ+-]+(?:[_.@/][0-9A-Za-zÀ-ÖØ-öø-ÿ+-]+)+)']) AS p,
             regexp_matches(s, p, 'g') AS t
-        WHERE t[1] ~ '[A-Za-zÀ-ÖØ-öø-ÿ]' AND t[1] !~ ('^(?:' || whole || ')$')
+        WHERE t[1] ~ '[A-Za-zÀ-ÖØ-öø-ÿ]' AND t[1] !~ whole
             AND t[1] !~* '^(?:[a-z](?:[./][a-z])+|[a-z]{1,2}(?:/[a-z]{1,2})+|ph[.]d|and/or|s?he/s?he|his/hers?|hers?/his|him/her|yes/no)$'
             -- "email/phone" repeats the scope.
             AND NOT (t[1] !~ '[.@_]' AND memory.fold(t[1]) ~ ANY (named))
