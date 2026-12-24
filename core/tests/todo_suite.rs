@@ -2931,6 +2931,27 @@ async fn a_question_in_a_conversation_nobody_answers_in_time_goes_ahead_and_the_
 }
 
 #[tokio::test]
+async fn a_question_that_went_ahead_is_acted_on_after_a_restart() {
+    let (db, s) = store("todo_default_restart").await;
+    let opts = ["Oak".to_owned(), "Pine".to_owned()];
+    let mut new = new_todo(None, None, "Which wood?", &opts);
+    (new.why, new.recommend) = ("The cut waits on it.", "Oak");
+    let todo = insert_todo(&s, new).await;
+    let at = SystemTime::now();
+    shared(&s, async |tx| goals::todo_wait(tx, todo, at).await).await;
+    assert_eq!(goals::go_ahead(&s, DateTime::from(at)).await.len(), 1);
+
+    let m = Magpie::start(vec![text("Oak it is.")]);
+    let _core = Core::launch(&db, &m, &[], GOAL_DRIVER_ON);
+    until("the recommendation was not acted on", async || {
+        asked(&m, "app").len() == 1
+    })
+    .await;
+    let said = asked(&m, "app")[0].body.to_string();
+    assert!(said.contains("your recommendation: Oak"), "{said}");
+}
+
+#[tokio::test]
 async fn a_question_merged_into_a_judgement_loses_its_recommendation_its_wait_and_its_pushed_choice()
  {
     let (_db, s) = store("todo_merge_into_judgement").await;

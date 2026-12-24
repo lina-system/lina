@@ -170,6 +170,11 @@ pub(crate) async fn store_below(next: &str) -> (support::Unmigrated, Client) {
     (store, c)
 }
 
+/// Moves the ledger to where a later `lina-core migrate` keeps it, which a backup of that time reads.
+pub(crate) async fn move_ledger(c: &Client) {
+    batch! { c, "ALTER TABLE memory.schema_migrations SET SCHEMA public" };
+}
+
 /// A comparison across all migrations finds one reviewed drop, a constant of the kind table that nothing read, and
 /// nothing else missing or changed. The report does not compare the rows of a table that lost a column; the test of
 /// that migration compares those of the kind table.
