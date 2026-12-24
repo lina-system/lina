@@ -584,6 +584,20 @@ pub async fn talk_to(url: String, parts: Value) -> Vec<(String, Value)> {
     };
     body.split("\n\n").filter_map(ev).collect()
 }
+/// Writes in `agent`'s chat, from the device whose address is `from`, a message that intake routes to a goal. Its stream
+/// ends once the goal's session has the message, without a turn of its own.
+pub async fn talk_routed(core: &Core, agent: &str, msg: &str, from: Option<&str>) {
+    let url = format!("{}/{agent}/talk", core.agents);
+    let mut q = req_api(reqwest::Method::POST, url)
+        .json(&json!({"parts": [{"type": "text", "text": msg}]}));
+    if let Some(from) = from {
+        q = q.header("x-forwarded-for", from);
+    }
+    let r = send(q).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = r.text().await.unwrap();
+    assert!(body.contains(r#""delivery":"routed""#), "{body}");
+}
 pub async fn talk(core: &Core, msg: &str) -> Vec<(String, Value)> {
     talk_agent(core, "alpha", msg).await
 }
