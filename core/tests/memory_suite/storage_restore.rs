@@ -362,7 +362,22 @@ async fn a_restore_into_a_clean_cluster_brings_the_whole_installation_back() {
     ok! { listed.starts_with(&format!("{}\twhole: ", r.day())) && listed.lines().count() == 1, "{listed}" };
     let before = counts(&r.c).await;
 
-    cli_ok(&r.restore());
+    let said = cli_ok(&r.restore());
+    let (_, closing) = said.split_once("\nrestored: ").unwrap();
+    for name in [
+        "spending",
+        "--os-only",
+        "mcp.json",
+        "calendar",
+        "outside messages",
+        "routines",
+        "goals",
+        "notices",
+        "World",
+        "self refiner",
+    ] {
+        ok! { closing.contains(name), "{name}: {said}" };
+    }
     let c = r.restored().await;
     eq! { counts(&c).await, before };
     eq! { access(&c).await, accessed };
@@ -1145,6 +1160,9 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     // Only its node could end this run.
     ex! { r.c, "UPDATE goals.runs SET state = 'running', node_id = (SELECT node_id FROM public.nodes WHERE name = 'gone'), claim = gen_random_uuid(), lease_until = now()" };
     ex! { r.c, "INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary) VALUES ('alpha', $1, 'act:mail', 'mail')", r.conversation };
+    ex! { r.c, "INSERT INTO goals.browser_profiles (owner, name, site, item, node_id, generation)
+    VALUES ('owner', 'work', 'https://shop.example', 'Shop', $1, 10)", ids[2].0 };
+    ex! { r.c, "UPDATE world.agents SET mcp_servers = '{parcels}' WHERE agent_id = 'alpha'" };
     // All three are silent and told when the backup is made.
     ex! { r.c, "UPDATE public.nodes SET seen_at = now() - interval '1 day', seen_current = true" };
     let silence = std::time::Duration::from_secs(60);
@@ -1157,6 +1175,8 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     fs::create_dir(&folder).unwrap();
     cli_ok(&r.storage(&["storage", "schedule", folder.to_str().unwrap()]));
     cli_ok(&r.backup());
+    // Five more runs used the profile, and its node opens none of these generations again.
+    ex! { r.c, "UPDATE goals.browser_profiles SET generation = 15" };
 
     // The running core notices each of them and writes it down.
     let owner = OwnerStore::connect(r.db.owner_dsn().parse().unwrap(), 1)
@@ -1178,6 +1198,12 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     ok! { list.contains(&sha(b"renewed-token")) && !list.contains(&sha(b"second-token")) && !list.contains("-token"), "{list}" };
     ex! { r.c, "UPDATE permissions.call_grants SET used_at = clock_timestamp()" };
     ok! { listed().await.contains(&sha(b"act:mail")) };
+    for (servers, off) in [("{}", true), ("{parcels}", false)] {
+        ex! { r.c, "UPDATE world.agents SET mcp_servers = $1::text::text[] WHERE agent_id = 'alpha'", servers };
+        eq! { listed().await.contains("\"parcels\""), off, "{servers}" };
+    }
+    approve_spending(&r.c, Some("images"), 3, None).await;
+    ok! { listed().await.contains("\"images\"") };
     let again = join(&s, "gone", "third-token").await;
     ok! { again != ids[0] };
     listed().await;
@@ -1197,6 +1223,8 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     }
     eq! { by_token(&copy, "same-token").await, Some(ids[2]) };
     let c = r.restored().await;
+    let generation: i64 = q1!(c, "SELECT generation FROM goals.browser_profiles");
+    ok! { generation > 15, "the node has closed generation {generation}" };
     let runs: Vec<String> = rows! { c, "SELECT state FROM goals.runs ORDER BY state" };
     eq! { runs, ["cancelled", "queued"] };
     // A node that is shut out can never report again, so its alert ends with its access.
@@ -1208,6 +1236,77 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     // The node that lost its token is still known and joins again as itself.
     eq! { renew(&copy, "renewed", "fourth-token").await, ids[1] };
     eq! { by_token(&copy, "fourth-token").await, Some(ids[1]) };
+}
+
+#[tokio::test]
+async fn a_set_without_its_list_opens_only_when_the_person_accepts_that_or_the_store_had_no_id_yet()
+{
+    let r = Rig::new("restore_no_list").await;
+    let (s, alpha) = (store(&r.db, 1).await, AgentId::new("alpha"));
+    let node = sh! { &s, |tx| {
+        nodes::machine_invite(tx, "work", &alpha, "work", INVITE_LIFE).await?.unwrap();
+        Ok(nodes::machine_join(tx, "work", "work-token").await?.unwrap())
+    } };
+    ex! { r.c, "INSERT INTO goals.browser_profiles (owner, name, site, item, node_id, generation)
+    VALUES ('owner', 'work', 'https://shop.example', 'Shop', $1, 10)", node.0 };
+
+    // A newer program backs the store up before it is migrated, and cannot write the list.
+    let list = r.backups().join("withdrawals.json");
+    let newest: String = q1!(r.c, "SELECT max(version) FROM public.schema_migrations");
+    let rename = "UPDATE public.schema_migrations SET version = $2 WHERE version = $1";
+    ex! { r.c, rename, newest, "0000-later" };
+    cli_ok(&r.backup());
+    ok! { !list.exists() };
+    let id: Uuid = q1!(r.c, "SELECT installation_id FROM public.installation");
+    let named = read_json(&r.set().join("manifest.json"))["installation"].clone();
+    eq! { named, Value::from(id.to_string()), "the set names its installation" };
+    let said = cli_err(&r.restore());
+    ok! { said.contains("withdrawals.json is not beside the set") && !r.opened().await, "{said}" };
+    ex! { r.c, rename, "0000-later", newest };
+
+    // The server is lost, and its list is damaged and then gone.
+    cli_ok(&r.same_day(|| r.backup()));
+    let accepted = || {
+        let mut command = r.restore_command(&r.day());
+        command.args(["--missing-withdrawals", "accept"]);
+        command.output().unwrap()
+    };
+    for (damaged, advice) in [
+        (&b"{"[..], "move it out of the folder"),
+        (b"\xff", "move it out of the folder"),
+        (b"{\"format\": 2}", "use a newer lina-core"),
+    ] {
+        fs::write(&list, damaged).unwrap();
+        let said = cli_err(&accepted());
+        ok! { said.contains(advice) && !r.opened().await, "{said}" };
+    }
+    fs::remove_file(&list).unwrap();
+    let said = cli_err(&r.restore());
+    ok! { said.contains("--missing-withdrawals accept") && !r.opened().await, "{said}" };
+    let out = accepted();
+    cli_ok(&out);
+    let said = String::from_utf8(out.stdout).unwrap();
+    ok! { said.contains("withdrawals since the backup: not known"), "{said}" };
+    let generation: i64 = q1!(
+        r.restored().await,
+        "SELECT generation FROM goals.browser_profiles"
+    );
+    ok! { generation > 10, "accepted, still at generation {generation}" };
+    let server = connect_pg(&r.target.owner_dsn("postgres")).await;
+    batch! { server, "DROP DATABASE lina WITH (FORCE)" };
+    fs::remove_dir_all(r.new_home()).unwrap();
+
+    // A set from before installations had an id.
+    let manifest = r.set().join("manifest.json");
+    let mut old = read_json(&manifest);
+    old["installation"] = Value::Null;
+    fs::write(&manifest, old.to_string()).unwrap();
+    cli_ok(&r.restore());
+    let generation: i64 = q1!(
+        r.restored().await,
+        "SELECT generation FROM goals.browser_profiles"
+    );
+    ok! { generation > 10, "still at generation {generation}" };
 }
 
 /// What a forget reaches beyond the item itself has to go again too, although a replay names no message that ordered it.
@@ -1503,6 +1602,146 @@ async fn a_write_that_was_taken_back_or_used_after_the_backup_is_not_allowed_in_
     let allowed: Vec<String> = rows! { c, "SELECT t.title FROM permissions.write_grants JOIN goals.tasks AS t USING (task_id)
     WHERE granted_at IS NOT NULL AND run_id IS NULL ORDER BY 1" };
     eq! { allowed, ["again", "same"] };
+}
+
+#[tokio::test]
+async fn a_tool_server_taken_off_an_agent_after_the_backup_stays_off_in_the_restored_store() {
+    let r = Rig::new("restore_agent_servers").await;
+    let set = |servers: &str| {
+        cli_ok(&r.storage(&["agent", "set", "alpha", "--mcp-servers", servers]));
+    };
+    set("mail,chat,again,notes");
+    cli_ok(&r.backup());
+    set("chat,notes");
+    set("chat,notes,again");
+    // As the removal in chat does it.
+    ex! { r.c, "UPDATE world.agents SET mcp_servers = array_remove(mcp_servers, 'chat') WHERE agent_id = 'alpha'" };
+    let folder = r.backups();
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+
+    let said = cli_ok(&r.restore());
+    let c = r.restored().await;
+    let listed: Vec<String> = q1!(
+        c,
+        "SELECT mcp_servers FROM world.agents WHERE agent_id = 'alpha'"
+    );
+    eq! { listed, ["again", "notes"] };
+    ok! { said.contains(" 2 access revoked"), "{said}" };
+}
+
+#[tokio::test]
+async fn a_tool_server_the_person_put_back_later_survives_an_older_list_of_removals() {
+    let r = Rig::new("restore_server_again").await;
+    let set = |servers: &str| {
+        cli_ok(&r.storage(&["agent", "set", "alpha", "--mcp-servers", servers]));
+    };
+    let folder = r.backups();
+    fs::create_dir(&folder).unwrap();
+    let list = folder.join("withdrawals.json");
+    let write = || cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    let removed = || -> Vec<String> {
+        let servers = read_json(&list)["agent_servers"].clone();
+        let servers = servers.as_array().unwrap();
+        servers
+            .iter()
+            .map(|s| s["server"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    set("again,off");
+    set("off");
+    write();
+    eq! { removed(), ["again"] };
+    let older = read_json(&list)["agent_servers"].clone();
+    set("again,off");
+    cli_ok(&r.backup());
+    eq! { removed(), [""; 0] };
+
+    set("again");
+    write();
+    // A store restored by hand has the server and knows of no removal: only the folder does.
+    ex! { r.c, "SET session_replication_role = replica" };
+    ex! { r.c, "UPDATE world.agents SET mcp_servers = '{again,off}' WHERE agent_id = 'alpha'" };
+    ex! { r.c, "DELETE FROM world.agent_server_changes WHERE route = 'off'" };
+    ex! { r.c, "SET session_replication_role = origin" };
+    write();
+    eq! { removed(), ["off"] };
+
+    // The list was last written before the person put the server back, and the backup is from after that.
+    let mut json = read_json(&list);
+    let servers = json["agent_servers"].as_array_mut().unwrap();
+    servers.extend(older.as_array().unwrap().iter().cloned());
+    fs::write(&list, json.to_string()).unwrap();
+    cli_ok(&r.restore());
+    let c = r.restored().await;
+    let listed: Vec<String> = q1!(
+        c,
+        "SELECT mcp_servers FROM world.agents WHERE agent_id = 'alpha'"
+    );
+    eq! { listed, ["again"] };
+}
+
+/// Approves an allowance for `service`, or the limits for all goals when there is none.
+async fn approve_spending(c: &Client, service: Option<&str>, amount: i64, caps: Option<[i64; 2]>) {
+    let (day, month) = (caps.map(|c| c[0]), caps.map(|c| c[1]));
+    ex! { c, "WITH asked AS (INSERT INTO goals.todos (todo_id, keeper, what, opened_by, state, ended_by, answer)
+            VALUES (gen_random_uuid(), 'alpha', 'limit', 'agent', 'done', 'person', 'approve') RETURNING todo_id)
+        INSERT INTO goals.spend_cards (todo_id, goal_id, kind, service, amount, day_cap, month_cap, margin, approved, answered_at)
+            SELECT todo_id, (SELECT goal_id FROM goals.goals LIMIT 1), CASE WHEN $1::text IS NULL THEN 'caps' ELSE 'standing' END,
+                $1, $2, $3, $4, CASE WHEN $1 IS NULL THEN 50 END, true, clock_timestamp() FROM asked", service, amount, day, month };
+}
+
+/// The allowances and limits in force: the newest approved one of each.
+async fn spending(c: &Client) -> Vec<String> {
+    rows! { c, "SELECT concat_ws(' ', coalesce(service, 'caps'), amount, day_cap, month_cap, margin) FROM (
+        SELECT DISTINCT ON (kind, service) * FROM goals.spend_cards WHERE approved AND kind IN ('standing', 'caps')
+        ORDER BY kind, service, answered_at DESC) AS newest ORDER BY 1" }
+}
+
+#[tokio::test]
+async fn spending_lowered_after_the_backup_is_lowered_in_the_restored_store_and_none_is_raised() {
+    let r = Rig::new("restore_spending").await;
+    approve_spending(&r.c, Some("images"), 10, None).await;
+    approve_spending(&r.c, Some("voice"), 5, None).await;
+    approve_spending(&r.c, None, 0, Some([100, 600])).await;
+    cli_ok(&r.backup());
+    approve_spending(&r.c, Some("images"), 3, None).await;
+    approve_spending(&r.c, Some("voice"), 9, None).await;
+    approve_spending(&r.c, Some("rental"), 7, None).await;
+    approve_spending(&r.c, None, 0, Some([40, 900])).await;
+    let folder = r.backups();
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+
+    cli_ok(&r.restore());
+    let c = r.restored().await;
+    eq! { spending(&c).await, ["caps 0 40 600 50", "images 3", "voice 5"] };
+}
+
+#[tokio::test]
+async fn first_spending_limits_set_after_the_backup_hold_and_an_older_allowance_does_not() {
+    let r = Rig::new("restore_first_limits").await;
+    let folder = r.backups();
+    fs::create_dir(&folder).unwrap();
+    let list = folder.join("withdrawals.json");
+    let write = || cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    approve_spending(&r.c, Some("images"), 2, None).await;
+    write();
+    let older = read_json(&list)["spending"].clone();
+    approve_spending(&r.c, Some("images"), 8, None).await;
+    cli_ok(&r.backup());
+    // The month is above the default, which holds in a store without a card.
+    approve_spending(&r.c, None, 0, Some([20_000_000, 900_000_000])).await;
+    write();
+    // As if the list had last seen the allowance before the person raised it, and the backup after that.
+    let mut json = read_json(&list);
+    if let Some(spending) = json["spending"].as_array_mut() {
+        spending.retain(|one| one["service"].is_null());
+        spending.extend(older.as_array().unwrap().iter().cloned());
+        fs::write(&list, json.to_string()).unwrap();
+    }
+
+    cli_ok(&r.restore());
+    let c = r.restored().await;
+    eq! { spending(&c).await, ["caps 0 20000000 600000000 50", "images 8"] };
 }
 
 #[tokio::test]

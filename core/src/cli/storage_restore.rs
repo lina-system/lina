@@ -14,6 +14,7 @@ use std::time::SystemTime;
 use deadpool_postgres::ClientWrapper;
 use lina_core::backup::REPLACED;
 use lina_core::forge::{self, Git};
+use lina_core::goals::browser_profiles;
 use lina_core::large_files::Address;
 use lina_core::memory::pages;
 use lina_core::store::{CoreLock, Store};
@@ -34,12 +35,27 @@ use crate::{
     parse_pairs, pg_connect, required,
 };
 
+/// The way out when the list beside the set is of no use.
+const NO_GOOD_LIST: &str = "Put the right file back. If there is none, move it out of the folder. If the old store still \
+     answers, write a new one with `lina-core storage withdrawals`. Only if it does not, add \
+     `--missing-withdrawals accept`: what was forgotten after the backup may then come back";
 /// Where the files are put together, in `LINA_HOME` so that giving them their names is a rename.
 const STAGE: &str = ".restoring";
 /// What this restore makes outside the database, written before it makes any of it.
 const MADE: &str = "made.json";
 /// The list until all of it is written.
 const MADE_PARTIAL: &str = "made.json.partial";
+
+/// The last words of a restore: the settings it does not bring up to date, which the person has to look at.
+const LOOK_AGAIN: &str = "Settings are those of the day of the backup: what you changed after it is not in this store. Look again at:
+- spending allowances and limits: one you raised is as low as before. What was spent after the backup is not counted, and a call you approved before it can run once more
+- nodes with --os-only: one you restricted takes other work again
+- tool servers in mcp.json: an entry you deleted is there again with its keys
+- messenger, mail and calendar reading: one you switched off is read again
+- outside messages: one you no longer let start work by itself (accept mode auto) does so again
+- routines and goals: one you switched off, removed or stopped goes on
+- notices: a kind or a browser you switched off gets them again
+- World and each agent's self refiner: one you switched off is on again";
 
 #[derive(Default, Deserialize, Serialize)]
 struct Made {
@@ -92,17 +108,21 @@ struct Restore<'a> {
     home: PathBuf,
     large_files: Option<Address>,
     region: &'a str,
+    /// The person said that the set may open although its list of withdrawals is gone.
+    without_list: bool,
 }
 
 pub async fn run(folder: &str, day: &str, flags: &[&str]) -> Result<(), Error> {
     let (mut forge, mut container, mut large_files) = (None, None, None);
     let mut region = DEFAULT_LARGE_FILES_REGION;
+    let mut without_list = false;
     parse_pairs(flags, |flag, value| {
         match flag {
             "--forge" => forge = Some(value),
             "--store-container" => container = Some(value),
             "--large-files" => large_files = Some(Address::parse(value).ok_or(Error::Usage)?),
             "--large-files-region" => region = value,
+            "--missing-withdrawals" if value == "accept" => without_list = true,
             _ => return Err(Error::Usage),
         }
         Ok(())
@@ -123,7 +143,10 @@ pub async fn run(folder: &str, day: &str, flags: &[&str]) -> Result<(), Error> {
     let owner = owner_config()?;
     let database = owner.get_dbname().ok_or(Error::OwnerDsn)?.to_owned();
     let restore = Restore {
-        withdrawals: withdrawals::read(folder)?,
+        withdrawals: withdrawals::read(folder).map_err(|e| match e {
+            withdrawals::Error::Unreadable(_) => refused(&format!("{e}. {NO_GOOD_LIST}")),
+            e => e.into(),
+        })?,
         staging: format!("{database}_restoring"),
         app_dsn: required("LINA_STORE_DSN")?,
         home: home()?,
@@ -135,6 +158,7 @@ pub async fn run(folder: &str, day: &str, flags: &[&str]) -> Result<(), Error> {
         forge,
         large_files,
         region,
+        without_list,
     };
     restore.check_set()?;
     restore.run().await
@@ -196,12 +220,16 @@ impl Restore<'_> {
         }
         // Without them a restore would bring back what the person withdrew, and nobody would know.
         let Some(withdrawals) = &self.withdrawals else {
-            return if self.manifest.installation.is_none() {
+            return if self.manifest.installation.is_none() || self.without_list {
                 Ok(())
             } else {
                 Err(refused(&format!(
-                    "{} is not beside the set",
-                    withdrawals::FILE
+                    "{} is not beside the set, so what you made LINA forget, left out or revoked after {} is not known. \
+                     Put the file back, or write it with `lina-core storage withdrawals` if the old store still answers. \
+                     If neither can be done, `--missing-withdrawals accept` opens the set without it, and what was \
+                     forgotten after that backup may come back",
+                    withdrawals::FILE,
+                    self.manifest.database.taken_at()
                 )))
             };
         };
@@ -211,7 +239,7 @@ impl Restore<'_> {
             .is_some_and(|id| id != withdrawals.installation)
         {
             return Err(refused(&format!(
-                "{} is another installation's",
+                "{} is another installation's. {NO_GOOD_LIST}",
                 withdrawals::FILE
             )));
         }
@@ -561,6 +589,14 @@ impl Restore<'_> {
         let sql = "UPDATE public.installation SET copy_id = gen_random_uuid()";
         client.execute(sql, &[]).await?;
         let Some(withdrawals) = &self.withdrawals else {
+            let tx = client.transaction().await?;
+            browser_profiles::renumber(&tx).await?;
+            tx.commit().await?;
+            println!(
+                "withdrawals since the backup: not known, {} is not beside the set: what was forgotten, left out or revoked after {} may be back",
+                withdrawals::FILE,
+                self.manifest.database.taken_at()
+            );
             return Ok(());
         };
         if self.manifest.installation.is_none() {
@@ -687,6 +723,7 @@ impl Restore<'_> {
             self.database,
             self.home.display()
         );
+        println!("{LOOK_AGAIN}");
         Ok(())
     }
 }

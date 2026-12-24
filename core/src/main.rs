@@ -132,6 +132,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core storage list <folder>
        lina-core storage restore <folder> <date> --forge <git url with {repo}> [--store-container <name>]
                                  [--large-files <S3 endpoint url>/<bucket>] [--large-files-region <name>]
+                                 [--missing-withdrawals accept]
        lina-core storage schedule [off | <folder> [--every daily|weekly] [--keep <days>]]
        lina-core storage withdrawals <folder>
        lina-core voice check --engine <lina-agent-runtime> [--briefing none|before|after] [--briefing-cap <chars>] [--learned-findings on|off] [--transcripts] [--secrets <vault>] [--call-limit <seconds>] <set folder> <output folder> [--all-tools on|off]
@@ -167,6 +168,8 @@ enum Error {
         .0.attempt, .0.run.0, .0.detail.as_deref().unwrap_or("no core has tried to send it yet"), .0.repo, .0.base
     )]
     UnsentOutsideCheck(Box<lina_core::forge::ci::Requested>),
+    #[error("another backup is running in {0}")]
+    BackupRuns(String),
     #[error("no failed turn has the id {0}")]
     NoFailedTurn(String),
     #[error("a node named {0} has already joined")]
