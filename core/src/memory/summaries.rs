@@ -95,7 +95,9 @@ pub(crate) fn roots() -> String {
 }
 
 pub(crate) fn open() -> String {
-    SUMMARY.replace("{messages}", records::SUMMARY_MESSAGES)
+    SUMMARY
+        .replace("{messages}", records::SUMMARY_MESSAGES)
+        .replace("{calls}", records::CALLS)
 }
 
 pub(crate) struct SummaryNode {
@@ -106,11 +108,10 @@ pub(crate) struct SummaryNode {
     pub text: String,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SummaryInput {
-    pub ordinal: i32,
     pub source_kind: String,
-    pub source_id: String,
+    pub source_id: i64,
 }
 
 const SUMMARY_NODE: &str = "SELECT s.summary_id, s.depth,
@@ -119,10 +120,30 @@ const SUMMARY_NODE: &str = "SELECT s.summary_id, s.depth,
     FROM memory.summaries AS s
     WHERE s.summary_id = $1";
 
-const SUMMARY_INPUTS_FROM: &str = "SELECT i.ordinal, i.source_kind, i.source_id
+const SUMMARY_INPUTS: &str = "SELECT i.source_kind, i.source_id::bigint
     FROM memory.summary_inputs AS i
-    WHERE i.summary_id = $1 AND i.ordinal >= $2
+    WHERE i.summary_id = $1
     ORDER BY i.ordinal ASC";
+
+/// Whether a full walk of the tree under $1, at most $2 levels down, leaves anything out for the caller.
+const TREE_OMITS: &str = "WITH RECURSIVE nodes (summary_id, level) AS (
+        SELECT $1::bigint, 0
+        UNION
+        SELECT s.summary_id, n.level + 1
+        FROM nodes AS n
+        JOIN memory.summary_inputs AS i ON i.summary_id = n.summary_id AND i.source_kind = 'summary'
+        JOIN memory.summaries AS s ON s.summary_id = i.source_id::bigint
+        WHERE n.level < $2
+    )
+    SELECT EXISTS (
+        SELECT FROM nodes AS n
+        LEFT JOIN memory.summary_inputs AS i ON i.summary_id = n.summary_id
+        WHERE n.level = $2
+            OR i.summary_id IS NULL
+            OR (i.source_kind = 'summary'
+                AND NOT EXISTS (SELECT FROM memory.summaries AS s WHERE s.summary_id = i.source_id::bigint))
+            OR (i.source_kind = 'message' AND NOT EXISTS ({original}))
+    )";
 
 /// Reads one summary node under the caller's agent and holder RLS scope.
 pub(crate) async fn node(
@@ -141,21 +162,28 @@ pub(crate) async fn node(
     }))
 }
 
-/// Lists the ordered dependency inputs of a summary starting at `from_ordinal`.
-pub(crate) async fn inputs_from(
+/// Lists the ordered dependency inputs of a summary.
+pub(crate) async fn inputs(
     tx: &crate::store::Transaction<'_>,
     summary_id: i64,
-    from_ordinal: i32,
 ) -> Result<Vec<SummaryInput>, crate::store::StoreError> {
-    let rows = tx
-        .query(SUMMARY_INPUTS_FROM, &[&summary_id, &from_ordinal])
-        .await?;
+    let rows = tx.query(SUMMARY_INPUTS, &[&summary_id]).await?;
     Ok(rows
         .into_iter()
         .map(|row| SummaryInput {
-            ordinal: row.get(0),
-            source_kind: row.get(1),
-            source_id: row.get(2),
+            source_kind: row.get(0),
+            source_id: row.get(1),
         })
         .collect())
+}
+
+/// Tells whether the depth bound or an unreadable input leaves the tree under `root` incomplete for the caller.
+pub(crate) async fn tree_omits(
+    tx: &crate::store::Transaction<'_>,
+    root: i64,
+    max_depth: usize,
+) -> Result<bool, crate::store::StoreError> {
+    let sql = TREE_OMITS.replace("{original}", records::LIVE_ORIGINAL);
+    let depth = i32::try_from(max_depth).unwrap_or(i32::MAX);
+    Ok(tx.query_one(&sql, &[&root, &depth]).await?.get(0))
 }
