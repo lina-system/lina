@@ -138,3 +138,26 @@
   line-height: var(--lh-label);
   text-align: center;
 }
+#notice-list {
+  position: fixed;
+  inset: auto;
+  max-height: calc(100dvh - 90px);
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  border: 0;
+  border-radius: var(--r-menu);
+  background: none;
+}
+#notice-list::backdrop {
+  background: transparent;
+}
+[data-layout='phone'] .notices {
+  width: auto;
+}
+[data-layout='phone'] .notices > h2 {
+  display: none;
+}
+:is(#profile-menu, .menuPage) button[data-notices] > :last-child {
+  margin-left: auto;
+}

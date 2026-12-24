@@ -46,6 +46,7 @@ function profileRows(page = false) {
   return `<div class="pm-top">${btn('go:account', portrait(5) + `<strong>${profileName}</strong>` + icon('next'))}${page ? '' : btn('dismiss', icon('close'), 'square', '프로필 닫기')}</div>
     <button type="button" role="switch" aria-checked="${quiet}" data-do="quiet">${icon('quiet')}방해 금지<i class="switch ${quiet ? 'on' : ''}"></i></button>
     <div class="pm-mode">${icon('nodes')}화면 모드<div role="group" aria-label="화면 모드">${scheme.map(([k, name]) => `<button type="button" data-do="theme:${k}" aria-pressed="${(k === 'dark') === dark}">${name}</button>`).join('')}</div></div>
+    <button type="button" data-notices="open">${icon('bell')}알림${icon('next')}</button>
     ${btn('go:settings', icon('settings') + '설정' + icon('next'))}`
 }
 function find() {
@@ -69,6 +70,7 @@ const views = {
   account: () => `<div class="page">${portrait(5)}<h2>김서연</h2><p>소유자</p></div>`,
   // A phone opens the profile menu as a page, like every other menu.
   profile: () => `<div class="page menuPage">${profileRows(true)}</div>`,
+  notices: () => `<div class="page">${noticesView()}</div>`,
 }
 const common = {
   attach: (i) => chooseNote(files[i].name),
@@ -176,7 +178,7 @@ function screen(route) {
         : sub === 'share'
           ? '공유'
           : p === 'talk'
-          ? { assign: '목표 지정', attach: '파일 추가', monitor: '반복 작업' }[talkPick || sub] || (statePage && sub === 'routines' ? '반복 작업' : names[id])
+          ? { assign: '목표 지정', attach: '파일 추가', monitor: '반복 작업' }[talkPick || sub] || ((statePage && panelTitle(sub)) || names[id])
           : id === 'studio'
             ? '스튜디오'
             : large

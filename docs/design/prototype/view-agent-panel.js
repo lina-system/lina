@@ -1,6 +1,6 @@
-// What an agent's side panel shows for its activity and its experiment notes. The panel's frame, head and width belong
-// to the shell: `agentPanel.show(body, agent, view, note)` draws one view into the body it is given.
-const agentPanel = (() => {
+// What an agent's side panel shows for its activity and its experiment notes. The panel's frame, head and way back
+// belong to view-agent.js. `subs` are the routes of these views below the agent's own.
+const agentRecords = (() => {
   const verdicts = { open: '진행 중', kept: '유지', dropped: '버림' }
   // A record is a finished goal or a question the agent asked, dated by its last change.
   const records = [
@@ -33,9 +33,7 @@ const agentPanel = (() => {
       ],
     },
   ]
-  let body = null,
-    shown = {},
-    scope = 'week'
+  let scope = 'week'
   const press = (command, label, cls, extra = '') =>
     `<button type="button" class="${cls}" data-panel="${command}"${extra}>${label}</button>`
 
@@ -46,7 +44,7 @@ const agentPanel = (() => {
     const choice = (key, label) => press('scope:' + key, label, '', ` aria-pressed="${scope === key}"`)
     return `<section class="side-activity">
       <div class="activity-head">${portrait(a)}<h3>${names[a]}의 활동</h3>${mine.length ? `<div class="activity-scope" role="group" aria-label="기간">${choice('week', '이번 주')}${choice('all', '전체')}</div>` : ''}</div>
-      ${open.length ? `<ul class="activity-goals" aria-label="목표">${open.map((g) => `<li>${press('goal:' + goals.indexOf(g), `${portrait(a)}<span class="activity-text"><span class="activity-who"><strong>${names[a]}</strong> 목표를 진행 중</span><span class="activity-target">${icon('goal')}<span class="title">${esc(g.title)}</span><span class="activity-when">16:20</span></span><span class="activity-latest">${esc(g.status)}</span></span>`, 'activity-goal')}</li>`).join('')}</ul>` : ''}
+      ${open.length ? `<ul class="activity-goals" aria-label="목표">${open.map((g) => `<li>${btn('goal:' + g.id, `${portrait(a)}<span class="activity-text"><span class="activity-who"><strong>${names[a]}</strong> 목표를 진행 중</span><span class="activity-target">${icon('goal')}<span class="title">${esc(g.title)}</span><span class="activity-when">16:20</span></span><span class="activity-latest">${esc(g.status)}</span></span>`, 'activity-goal')}</li>`).join('')}</ul>` : ''}
       ${mine.length ? `<section class="activity-records"><h4>${scope === 'week' ? '이번 주 기록' : '전체 기록'}</h4>${seen.length ? `<ol>${seen.map((r) => `<li class="is-${r.state}"><span class="activity-clock">${r.time}</span><span class="activity-mark" aria-hidden="true">${r.state === 'done' ? icon('check') : ''}</span><span class="activity-record"><strong>${esc(r.title)}</strong><span>${[r.day, r.word, r.line].filter(Boolean).map(esc).join(' · ')}</span></span></li>`).join('')}</ol>` : '<p>없음</p>'}</section>` : ''}
       ${open.length || mine.length ? '' : '<p class="note-empty">없음</p>'}
     </section>`
@@ -61,7 +59,7 @@ const agentPanel = (() => {
       const n = mine.filter((note) => note.verdict === key).length
       return n ? [`${word} ${n}`] : []
     })
-    return `<div class="note-list"><p class="note-count">${[mine.length + '개', ...counts].join(' · ')}</p><ul aria-label="실험 노트">${mine.map((n) => `<li>${press('note:' + notes.indexOf(n), `<strong>${esc(n.idea)}</strong><span class="note-times">${times(n)}</span>${pill(n)}`, 'note-row')}</li>`).join('')}</ul></div>`
+    return `<div class="note-list"><p class="note-count">${[mine.length + '개', ...counts].join(' · ')}</p><ul aria-label="실험 노트">${mine.map((n) => `<li>${btn('go:talk/' + a + '/note' + notes.indexOf(n), `<strong>${esc(n.idea)}</strong><span class="note-times">${times(n)}</span>${pill(n)}`, 'note-row')}</li>`).join('')}</ul></div>`
   }
   function note(id) {
     const n = notes[id]
@@ -69,30 +67,35 @@ const agentPanel = (() => {
       <h3>${esc(n.idea)}</h3><p class="note-meta">${pill(n)}<span class="note-times">${times(n)} · ${names[n.a]}</span></p>
       <h4>기대 결과</h4><p><strong>${esc(n.expected)}</strong></p>
       <h4>시도</h4>${n.tries.length ? `<ol aria-label="시도">${n.tries.map((t) => `<li><span class="note-times">${t.at}</span><strong>${esc(t.method)}</strong>${t.changed ? `<span>재시도 이유 · ${esc(t.changed)}</span>` : ''}<span>${esc(t.measured)}</span><span class="note-times">${esc(t.source)}</span></li>`).join('')}</ol>` : '<p class="note-none">시도 없음</p>'}
-      <div class="note-actions">${n.verdict === 'open' ? '' : press('ask:다시 열어 줘', '다시 열기', 'note-reopen')}${n.verdict === 'dropped' ? '' : press('ask:버려 줘', '버리기', 'note-drop')}</div>
+      <div class="note-actions">${n.verdict === 'open' ? '' : press('ask:' + id + ':다시 열어 줘', '다시 열기', 'note-reopen')}${n.verdict === 'dropped' ? '' : press('ask:' + id + ':버려 줘', '버리기', 'note-drop')}</div>
     </article>`
   }
-  const views = { activity: () => activity(shown.a), notebook: () => notebook(shown.a), note: () => note(shown.id) }
-  function show(into, a, view, id) {
-    body = into
-    shown = { a, view, id }
-    body.innerHTML = views[view]()
+  const subs = ['activity', 'notebook', ...notes.map((_, i) => 'note' + i)]
+  const title = (sub) => (subs.includes(sub) ? (sub === 'activity' ? '활동' : '실험 노트') : undefined)
+  function view(a, sub) {
+    if (sub === 'activity') return activity(a)
+    const id = sub.slice('note'.length)
+    return notes[id]?.a === a ? note(id) : notebook(a)
+  }
+  function count(a) {
+    const n = notes.filter((note) => note.a === a).length
+    return n ? n + '개' : '없음'
   }
   document.addEventListener('click', (e) => {
     const command = e.target.closest('[data-panel]')?.dataset.panel
     if (!command) return
-    const [kind, value] = command.split(':')
-    if (kind === 'goal') return go('goal/' + value)
-    if (kind === 'note') return show(body, shown.a, 'note', +value)
+    const [kind, value, request] = command.split(':')
     if (kind === 'scope') {
       scope = value
-      show(body, shown.a, 'activity')
-      return body.querySelector('[aria-pressed="true"]').focus()
+      refresh()
+      return host.querySelector(`[data-panel="${command}"]`).focus({ preventScroll: true })
     }
     // Drop and reopen write a request into the agent's field. The person sends it.
-    drafts['agent:' + shown.a] = `실험 노트에서 「${notes[shown.id].idea}」 항목을 ${value}.`
-    go('talk/' + shown.a)
+    const { a, idea } = notes[value]
+    drafts['agent:' + a] = `실험 노트에서 「${idea}」 항목을 ${request}.`
+    if (mobile.matches) return go('talk/' + a)
     refresh()
+    host.querySelector('#send textarea').focus({ preventScroll: true })
   })
-  return { show }
+  return { subs, title, view, count }
 })()

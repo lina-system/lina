@@ -372,3 +372,7 @@
 [data-layout='phone'] .activity-scope button {
   min-height: var(--hit);
 }
+/* These views pad themselves. */
+.agent-state.is-record {
+  padding: 0;
+}

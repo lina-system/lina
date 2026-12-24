@@ -5,7 +5,8 @@ const stateSection = (title, rows) =>
 const stateLine = (text) => (text ? [`<div class="set-row">${setLines(esc(text))}</div>`] : [])
 const goalRow = (g, sub) => btn('goal:' + g.id, setLines(g.title, sub) + icon('next'), 'set-row')
 // What stands beside the chat on a desktop and is a page of its own on a phone.
-const besideChat = ['state', 'routines']
+const besideChat = ['state', 'routines', ...agentRecords.subs]
+const panelTitle = (sub) => (sub === 'routines' ? '반복 작업' : agentRecords.title(sub))
 const routinesOf = (a) => routines.filter((r) => r.a === a)
 function personCard(a) {
   const doing = agents[a][3] === '작업 중' && goals.find((g) => g.a === a)
@@ -24,6 +25,8 @@ function agentState(a) {
     stateSection('목표', goals.filter((g) => g.a === a).map((g) => goalRow(g, goalStatus(g)))),
     stateSection('기록과 설정', [
       setLink('talk/' + a + '/routines', '반복 작업', on ? '사용 중 ' + on : routinesOf(a).length ? '일시 중지됨' : '없음'),
+      setLink('talk/' + a + '/activity', '활동'),
+      setLink('talk/' + a + '/notebook', '실험 노트', agentRecords.count(a)),
       setLink('settings/agents', '에이전트 설정'),
     ]),
   ].join('')}</div>`
@@ -38,6 +41,7 @@ function agentRoutines(a) {
   }
   return `<div class="agent-state">${group('정기 실행', false) + group('모니터', true) || '<p>없음</p>'}</div>`
 }
-const agentPage = (a, sub) => (sub === 'routines' ? agentRoutines(a) : agentState(a))
+const agentPage = (a, sub) =>
+  sub === 'state' ? agentState(a) : sub === 'routines' ? agentRoutines(a) : `<div class="agent-state is-record">${agentRecords.view(a, sub)}</div>`
 const agentPanel = (a, sub) =>
-  `<section class="agent-panel" aria-label="${names[a]} 상태"><header>${sub === 'routines' ? btn('back', icon('back'), 'square', '뒤로') : ''}<h2 class="grow">${sub === 'routines' ? '반복 작업' : names[a]}</h2>${btn(sub === 'routines' ? 'talk:' + a : 'back', icon('close'), 'square', '닫기')}</header>${agentPage(a, sub)}</section>`
+  `<section class="agent-panel" aria-label="${agentRecords.title(sub) || names[a] + ' 상태'}"><header>${sub !== 'state' ? btn('back', icon('back'), 'square', '뒤로') : ''}<h2 class="grow">${panelTitle(sub) || names[a]}</h2>${btn(sub !== 'state' ? 'talk:' + a : 'back', icon('close'), 'square', '닫기')}</header>${agentPage(a, sub)}</section>`
