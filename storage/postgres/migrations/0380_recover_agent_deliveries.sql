@@ -1,6 +1,7 @@
 -- A restart keeps the queued turn of an agent delivery nobody has read yet. talk.recover_turns() interrupted it before
 -- the core reloaded unread deliveries, so the message was never delivered while its receipt said it was queued.
 -- A turn the person stopped before it began does not come back: the stop marked its message as carried by that turn.
+-- A turn whose message was forgotten does not come back either: forgetting clears that mark and the words.
 -- Rollback: restore talk.recover_turns() from 0356_talk_call_dispatch.sql.
 
 CREATE OR REPLACE FUNCTION talk.recover_turns()
@@ -21,7 +22,8 @@ BEGIN
             AND d.state IN ('queued_next_turn', 'woke_session') AND d.read_at IS NULL)
           AND NOT EXISTS (
               SELECT FROM talk.messages AS m
-              WHERE m.turn_id = t.turn_id AND m.native ->> 'carried' = t.turn_id::text));
+              WHERE m.turn_id = t.turn_id
+                AND (m.native ->> 'carried' = t.turn_id::text OR m.forgotten_at IS NOT NULL)));
 
     FOR v_turn_id IN
         SELECT DISTINCT turn_id FROM talk.tool_calls WHERE state = 'staged' ORDER BY turn_id

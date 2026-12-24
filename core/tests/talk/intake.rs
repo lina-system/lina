@@ -629,6 +629,81 @@ async fn stop_twice(name: &str, held: &str, first: &str, refused: bool) {
 }
 
 #[tokio::test]
+async fn a_queued_agent_message_that_was_forgotten_does_not_run_after_a_restart() {
+    let r = rs! {
+        Reply::Hold(vec!["Busy ".into(), "turn...".into()]),
+        says("Handled."),
+    };
+    let (db, m, core) = start_alpha("talk_intake_forgotten_restart", r);
+    let mut open_stream = send(&core, "alpha", "First owner question.").await;
+    read(&mut open_stream, &mut String::new(), Some("event: assistant.delta")).await;
+    queue_note(&db, &core, "forgotten", "The person forgets this").await;
+    let message = "SELECT m.uid FROM talk.messages m
+        JOIN public.agent_deliveries d ON d.target_turn_id = m.turn_id AND m.role = 'user'";
+    let uid: String = db_one(&db, message).await;
+    let order: i64 = db_one(
+        &db,
+        "SELECT message_id FROM talk.messages JOIN talk.turns USING (turn_id)
+         WHERE state = 'running' AND speaker = 'owner'",
+    )
+    .await;
+    let outcome: String = store(&db)
+        .await
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            let sql = "SELECT outcome FROM talk.forget_message($1, $2, 'owner')";
+            Ok(tx.query_one(sql, &[&uid, &order]).await?.get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome, "forgotten");
+    drop(core);
+
+    let _core = Core::start(&db, &m);
+    assert_eq!(ended_turns(&db, 2).await, ["interrupted", "interrupted"]);
+    assert!(!receipt(&db, "forgotten").await.1);
+    assert_eq!(m.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_stop_that_names_a_reply_marks_no_message_of_another_conversation() {
+    let r = rs! { Reply::Hold(vec!["Busy ".into(), "turn...".into()]) };
+    let (db, _m, core) = start_alpha("talk_intake_stop_other_conversation", r);
+    let (mut open_stream, mut body) =
+        (send(&core, "alpha", "First owner question.").await, String::new());
+    read(&mut open_stream, &mut body, Some("event: assistant.delta")).await;
+    queue_note(&db, &core, "here", "Behind the reply").await;
+    // The same message, queued in another conversation of the agent.
+    db_batch(
+        &db,
+        "WITH c AS (INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES (gen_random_uuid(), 'alpha', 'goal', 'You are alpha, a LINA agent.') RETURNING conversation_id),
+         t AS (INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             SELECT gen_random_uuid(), 'alpha', conversation_id, 'queued', 'test-model', 'medium' FROM c
+             RETURNING turn_id, conversation_id)
+         INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, scope,
+             content, content_sha256, ts)
+         SELECT 'elsewhere', 'agent', 'alpha', t.conversation_id::text, t.conversation_id::text, t.turn_id, 'user',
+             m.speaker, 'agent', 'x', encode(sha256('x'), 'hex'), now()
+         FROM t, talk.messages m JOIN public.agent_deliveries d ON d.target_turn_id = m.turn_id
+         WHERE m.role = 'user'",
+    )
+    .await;
+    let marked = "SELECT coalesce(native ? 'carried', false) FROM talk.messages WHERE uid = 'elsewhere'";
+    let own = owner(&db).await;
+    own.batch_execute(
+        "BEGIN; SELECT 1 FROM talk.turns JOIN talk.conversations USING (conversation_id)
+         WHERE state = 'running' AND kind = 'app' FOR UPDATE OF turns",
+    )
+    .await
+    .unwrap();
+    stop_reply(&core, vs(&frames(&body)[0].data, "message_id")).await;
+    assert!(!db_one::<bool>(&db, marked).await);
+    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
+    assert!(db_one::<bool>(&db, marked).await);
+    own.batch_execute("ROLLBACK").await.unwrap();
+}
+
+#[tokio::test]
 async fn a_repeated_stop_leaves_a_later_agent_message_to_the_restart() {
     stop_twice("talk_intake_stop_again", "running", "running", false).await;
 }
