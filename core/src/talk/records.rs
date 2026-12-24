@@ -459,6 +459,17 @@ pub(crate) async fn summary_original_by_id(
     }))
 }
 
+/// Takes no lock, so a list may leave these out without holding up a forget.
+pub(crate) async fn forgotten_messages(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<Vec<i64>, StoreError> {
+    let sql =
+        "SELECT message_id FROM talk.messages WHERE agent_id = $1 AND forgotten_at IS NOT NULL";
+    let rows = tx.query(sql, &[&agent.as_str()]).await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
 pub(crate) async fn forget(
     tx: &Transaction<'_>,
     uid: &str,
