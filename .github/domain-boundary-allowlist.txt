@@ -23,7 +23,6 @@ core/src/talk/run.rs read world.person
 services/node/src/activity/masker.rs use lina_core::permissions::redact
 services/node/src/activity/masker.rs use lina_core::permissions::redact::Exact::labelled
 services/node/src/activity/masker.rs use lina_core::permissions::redact::SECRET
-services/node/src/drive.rs use lina_core::VERSION
 services/node/src/drive.rs use lina_core::permissions::redact::Exact
 services/node/src/drive.rs use lina_core::permissions::secrets::in_a_file
 services/node/src/engine.rs use lina_core::RESULT_MAX

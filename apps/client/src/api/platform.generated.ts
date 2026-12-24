@@ -136,6 +136,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/channels/left-out": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The rooms of a messenger the owner left out, as the core stores them. A room id that the mask changes is given masked. LINA Helper asks before it reads KakaoTalk. Without an answer it reads and sends nothing. */
+        get: operations["listLeftOutRooms"];
+        put?: never;
+        /** @description Which of the named rooms of a messenger the owner left out, each exactly as it was given and in the order asked. The core masks stored room ids, so it also finds a room whose id the mask changes. Ids that the mask turns into the same text count as one room. A room the core does not know is not left out. The account does not count, so `mail`, whose rooms belong to an account, is refused. LINA Helper asks before it reads Messages and before it sends each batch. Without an answer it reads and sends nothing. The body is at most 64 KiB. No refusal names a room. */
+        post: operations["findLeftOutRooms"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/intake": {
         parameters: {
             query?: never;
@@ -1297,7 +1315,7 @@ export interface components {
             result: "passed";
         } | {
             elapsed_ms: number;
-            /** @description missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup or timeout. */
+            /** @description missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup, check_network or timeout. */
             reason: string;
             /** @enum {string} */
             result: "failed";
@@ -1512,6 +1530,8 @@ export interface components {
             osOnly: boolean;
             /** @description Unix seconds of the last passing probe. A failed or timed-out probe sets it to null. */
             provenAt: number | null;
+            /** @description Why the node gets no new work because of the version it last joined or polled with, and which side to upgrade. A node one release behind the core still joins, polls and finishes its runs; any other version named here is refused. Absent when the node has the release of the core, and after a core restart until the node asks again. */
+            refused?: string;
             /** @description The current registration has reported. A renewed node can retain a historical seenAt before its first report. */
             reported: boolean;
             running: number;
@@ -2213,6 +2233,71 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    listLeftOutRooms: {
+        parameters: {
+            query: {
+                channel: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        rooms: {
+                            account: string;
+                            room: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    findLeftOutRooms: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    channel: string;
+                    rooms: string[];
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        rooms: string[];
+                    };
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            413: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };

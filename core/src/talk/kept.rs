@@ -12,6 +12,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 use super::lines::{self, Conversation, Derived, Fit, Rows};
+use crate::panics;
 use crate::store::{Store, StoreError, Transaction, report};
 use crate::talk::split::Cut;
 use crate::wire::frame::Open;
@@ -324,7 +325,7 @@ fn relay<T: Send + 'static>(
     let (outer, reports) = mpsc::unbounded_channel();
     let order = handle.ender();
     let (mut stopped, mut stop) = (handle.stopped(), handle.stopped());
-    tokio::spawn(async move {
+    panics::spawn("session lines", async move {
         let (mut failed, mut after) = (None, Stop::Running);
         // The text of each answer passed on before the stop, by its id, until its line comes (lina#735).
         let mut sent: HashMap<String, String> = HashMap::new();

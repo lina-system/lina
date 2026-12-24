@@ -16,7 +16,10 @@ use server::{Core, TOKEN};
 
 async fn call(core: &Core, method: Method, path: &str, body: Option<&Value>) -> (u16, String) {
     let address = format!("{}{path}", core.agents.strip_suffix("/agents").unwrap());
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = lina_core::http_client::builder()
+        .no_proxy()
+        .build()
+        .unwrap();
     let mut request = client
         .request(method, address)
         .header("x-lina-token", TOKEN);

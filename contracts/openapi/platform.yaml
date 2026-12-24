@@ -67,6 +67,36 @@ paths:
         '401': {$ref: '#/components/responses/ErrorResponse'}
         '403': {$ref: '#/components/responses/ErrorResponse'}
         '500': {$ref: '#/components/responses/ErrorResponse'}
+  /channels/left-out:
+    get:
+      operationId: listLeftOutRooms
+      description: The rooms of a messenger the owner left out, as the core stores them. A room id that the mask changes is given masked. LINA Helper asks before it reads KakaoTalk. Without an answer it reads and sends nothing.
+      parameters: [{name: channel, in: query, required: true, schema: {type: string, minLength: 1}}]
+      responses:
+        '200':
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content: {application/json: {schema: {type: object, additionalProperties: false, required: [rooms], properties: {rooms: {type: array, items: {type: object, additionalProperties: false, required: [account, room], properties: {account: {type: string}, room: {type: string}}}}}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
+    post:
+      operationId: findLeftOutRooms
+      description: Which of the named rooms of a messenger the owner left out, each exactly as it was given and in the order asked. The core masks stored room ids, so it also finds a room whose id the mask changes. Ids that the mask turns into the same text count as one room. A room the core does not know is not left out. The account does not count, so `mail`, whose rooms belong to an account, is refused. LINA Helper asks before it reads Messages and before it sends each batch. Without an answer it reads and sends nothing. The body is at most 64 KiB. No refusal names a room.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: false, required: [channel, rooms], properties: {channel: {type: string, minLength: 1}, rooms: {type: array, minItems: 1, maxItems: 500, items: {type: string}}}}}}
+      responses:
+        '200':
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content: {application/json: {schema: {type: object, additionalProperties: false, required: [rooms], properties: {rooms: {type: array, items: {type: string}}}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '413': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
   /channels/intake:
     post:
       operationId: ingestChannelPass
@@ -442,6 +472,7 @@ components:
         gpus: {type: array, items: {type: object, additionalProperties: false, required: [index, memory, busy], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}, vendor: {type: string, enum: [nvidia, amd, apple]}, busy: {type: boolean}}}}
         provenAt: {type: integer, nullable: true, description: 'Unix seconds of the last passing probe. A failed or timed-out probe sets it to null.'}
         osOnly: {type: boolean, description: 'When true, the node accepts only tasks whose joined needs explicitly require its OS.'}
+        refused: {type: string, description: 'Why the node gets no new work because of the version it last joined or polled with, and which side to upgrade. A node one release behind the core still joins, polls and finishes its runs; any other version named here is refused. Absent when the node has the release of the core, and after a core restart until the node asks again.'}
     NodeInvite: {type: object, additionalProperties: false, required: [name, code, expires_in], properties: {name: {type: string}, code: {type: string}, expires_in: {type: integer, minimum: 1}}}
     NodeUpdate:
       oneOf:
@@ -485,7 +516,7 @@ components:
           required: [result, reason, elapsed_ms]
           properties:
             result: {type: string, enum: [failed]}
-            reason: {type: string, description: 'missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup or timeout.'}
+            reason: {type: string, description: 'missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup, check_network or timeout.'}
             elapsed_ms: {type: integer, minimum: 0}
         - type: object
           additionalProperties: false

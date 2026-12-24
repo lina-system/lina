@@ -18,7 +18,7 @@ test("raised lists share a tinted pane and a centered column with room inside ea
     const column = route === "scenarios" ? 552 : 850;
     expect.soft(layout.width, route).toBe(Math.min(column, layout.available) - 32);
     expect.soft(layout.inset, route).toBe(route === "scenarios" ? "32px" : "16px");
-    expect.soft(layout.ground, route).toMatch(/^rgb\((243, 246, 244|26, 31, 35)\)$/);
+    expect.soft(layout.ground, route).toMatch(/^rgb\((244, 246, 252|26, 28, 36)\)$/);
   }
 });
 
