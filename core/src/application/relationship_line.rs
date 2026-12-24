@@ -79,10 +79,14 @@ pub async fn write(
             "the answer is not one plain sentence".to_owned(),
         ));
     }
-    // The person may have made the agent forget what the sentence rests on while the model answered.
+    // While the model answered, World may have been turned off, or the person may have made the agent forget what the
+    // sentence rests on. The switch is taken before the memory, as every World writer does (migration 0427).
     let stored = store
         .scoped(agent, async |tx| {
-            if !relationship::hold(tx).await? || self::card(tx).await?.as_ref() != Some(&card) {
+            if friendships::active_since(tx).await?.is_none()
+                || !relationship::hold(tx).await?
+                || self::card(tx).await?.as_ref() != Some(&card)
+            {
                 return Ok(false);
             }
             relationship::set_line(tx, &line, &refine::digest(SYSTEM, &card)).await?;
@@ -92,6 +96,6 @@ pub async fn write(
     Ok(if stored {
         Reading::Stored
     } else {
-        Reading::Refused("the relationship memory changed".to_owned())
+        Reading::Refused("the relationship memory changed or World was turned off".to_owned())
     })
 }

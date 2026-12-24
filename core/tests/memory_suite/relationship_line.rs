@@ -304,6 +304,30 @@ async fn a_sentence_is_not_stored_when_its_memory_is_forgotten_while_the_model_w
 }
 
 #[tokio::test]
+async fn a_sentence_is_not_stored_when_world_is_turned_off_while_the_model_writes_it() {
+    let (_db, o, s) = ready("relationship_world_off").await;
+    let (asked, mut was_asked) = tokio::sync::mpsc::unbounded_channel();
+    let (go, may_answer) = std::sync::mpsc::channel::<()>();
+    let mock = Magpie::answering(move |_| {
+        asked.send(()).unwrap();
+        may_answer.recv().unwrap();
+        text(LINE)
+    });
+    let model = gateway(&mock);
+    let (a, mut refusals) = (AgentId::new("a"), Refusals::default());
+    let (written, ()) = tokio::join!(
+        relationship_line::write(&s, &model, &a, &mut refusals),
+        async {
+            was_asked.recv().await.unwrap();
+            ex!(o, "SELECT world.set_enabled(false, now())");
+            go.send(()).unwrap();
+        }
+    );
+    assert!(matches!(written.unwrap(), Reading::Refused(_)));
+    assert_eq!(sentences(&o).await, [""; 0]);
+}
+
+#[tokio::test]
 async fn a_sentence_is_not_stored_while_a_new_line_is_being_added() {
     let (db, o, s) = ready("relationship_adding").await;
     let model = gateway(&Magpie::start(vec![text(LINE)]));
