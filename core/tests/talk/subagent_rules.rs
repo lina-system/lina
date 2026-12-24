@@ -81,7 +81,11 @@ async fn a_subagent_of_a_social_turn_gets_nothing_of_what_the_agent_feels() {
         .unwrap();
     let m = Magpie::answering(|request| {
         if let Some((point, _)) = judged(request) {
-            let answer = if point == "more_owed" { "settled" } else { "ok" };
+            let answer = if point == "more_owed" {
+                "settled"
+            } else {
+                "ok"
+            };
             return says(&json!({"answer": answer, "reason": "scripted"}).to_string());
         }
         if subagent(request) {
@@ -100,12 +104,17 @@ async fn a_subagent_of_a_social_turn_gets_nothing_of_what_the_agent_feels() {
         says("Done.")
     });
     let core = Core::start(&db, &m);
-    done(&say(&core, "How was your day? Have a helper look up the trains too.").await);
+    done(
+        &say(
+            &core,
+            "How was your day? Have a helper look up the trains too.",
+        )
+        .await,
+    );
 
     let sent = m.requests();
-    let of_lead = |r: &&Request| {
-        judged(r).is_none() && !subagent(r) && sys(r).contains("How LINA works")
-    };
+    let of_lead =
+        |r: &&Request| judged(r).is_none() && !subagent(r) && sys(r).contains("How LINA works");
     let leads: Vec<&Request> = sent.iter().filter(of_lead).collect();
     assert_eq!(leads.len(), 2);
     for lead in leads {
