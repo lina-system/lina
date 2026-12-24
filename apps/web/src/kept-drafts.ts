@@ -46,14 +46,15 @@ async function inDrafts<T>(run: (drafts: IDBObjectStore) => IDBRequest<T>): Prom
   } finally { database.close(); }
 }
 
-// Text outside the conversations is kept nowhere. A field that opens with a saved value names that value in `data-saved`.
-const TEXT_FIELDS = "textarea, input:not([type=search], [type=checkbox], [type=radio], [type=color])";
-const unsavedText = () => viewTextUnsaved() || [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(TEXT_FIELDS)]
+// Text outside the conversations is kept nowhere. A field that opens with a saved value names that value in `data-saved`,
+// and what waits for a save without a field of its own, such as a chosen file, stands in an element with `data-unsaved`.
+const TEXT_FIELDS = "textarea, input:not([type=search], [type=checkbox], [type=radio], [type=color], [type=range])";
+const unsaved = () => viewTextUnsaved() || document.querySelector("[data-unsaved]") !== null || [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(TEXT_FIELDS)]
   .some((field) => field.value !== (field.dataset.saved ?? "") && !field.closest(".talk-form, [data-search]"));
 
 function heldBy(store: Store): ReloadHeld | null {
   if (store.writing > 0 || chatsBusy(store) || goalDraftsBusy(store)) return "busy";
-  return unsavedText() ? "unsaved" : null;
+  return unsaved() ? "unsaved" : null;
 }
 
 /** Reloads the page with every unsent draft kept for the next start of the sign-in this page has. It returns only when the page stays, with the reason. */

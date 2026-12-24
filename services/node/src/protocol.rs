@@ -261,8 +261,13 @@ pub enum CallError {
     Unreachable(#[from] reqwest::Error),
     #[error("the core answered {0}")]
     Status(StatusCode),
+    /// 426: the core does not work with this node's version, and says which side to upgrade.
+    #[error("the core refused this node: {0}")]
+    Refused(String),
     #[error("the core's address is not a URL: {0}")]
     Address(#[from] url::ParseError),
+    #[error("the core does not take the end report under this claim now")]
+    StaleEnd,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -278,7 +283,7 @@ impl CallError {
         match self {
             Self::Unreachable(_) | Self::Storage(_) => true,
             Self::Status(status) => status.is_server_error(),
-            Self::Address(_) => false,
+            Self::Refused(_) | Self::Address(_) | Self::StaleEnd => false,
         }
     }
 
@@ -325,7 +330,9 @@ pub fn unreachable(error: reqwest::Error) -> LargeError {
 }
 
 fn client() -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder().timeout(CALL_TIMEOUT).build()
+    lina_core::http_client::builder()
+        .timeout(CALL_TIMEOUT)
+        .build()
 }
 
 fn api_url(core: &str) -> String {
@@ -341,14 +348,32 @@ async fn check_status(req: RequestBuilder, allow_4xx: bool) -> Result<Response, 
     let s = resp.status();
     if s.is_success() || (allow_4xx && s.is_client_error()) {
         Ok(resp)
+    } else if s == StatusCode::UPGRADE_REQUIRED {
+        let body: Value = resp.json().await?;
+        Err(body["error"]["message"]
+            .as_str()
+            .map_or(CallError::Status(s), |reason| {
+                CallError::Refused(reason.to_owned())
+            }))
     } else {
         Err(CallError::Status(s))
     }
 }
 
+/// The version this node reports to the core. A test build of the node can stand in for another release.
+pub fn build() -> String {
+    #[cfg(feature = "test-tools")]
+    if let Ok(build) = std::env::var("LINA_NODE_BUILD") {
+        return build;
+    }
+    lina_core::VERSION.to_owned()
+}
+
 pub async fn join(core: &str, code: &str) -> Result<Joined, CallError> {
     let url = format!("{}/join", base_url(core));
-    let req = client()?.post(url).json(&json!({"code": code}));
+    let req = client()?
+        .post(url)
+        .json(&json!({"code": code, "build": build()}));
     Ok(check_status(req, false).await?.json().await?)
 }
 
@@ -481,7 +506,7 @@ impl Core {
     ) -> Result<Answer, CallError> {
         let (free_gpus, live) = capacity;
         let mut body = json!({
-            "build": lina_core::VERSION, "facts": facts, "room": room, "free_gpus": free_gpus,
+            "build": build(), "facts": facts, "room": room, "free_gpus": free_gpus,
             "accepts_wait": room > 0,
             "tools": tools, "failing": failing, "claims": claims, "exited": exited,
             "accepts_sign_in": true, "accepts_device_sign_in":true,
@@ -524,7 +549,7 @@ impl Core {
         let url = Url::parse(&format!("{}/poll", self.base))?;
         let req = self
             .req(Method::POST, url)
-            .header("x-lina-write-policy", "1")
+            .header("x-lina-write-policy", "2")
             .timeout(POLL_TIMEOUT)
             .json(&body);
         Ok(check_status(req, false).await?.json::<Answer>().await?.run)
@@ -659,11 +684,13 @@ impl Core {
             let status = response.status();
             if durable {
                 if status == StatusCode::CONFLICT {
-                    return if response.json::<Value>().await?["error"]["code"] == "stale_claim" {
-                        Ok(None)
-                    } else {
-                        Err(CallError::Status(status))
-                    };
+                    return Err(
+                        if response.json::<Value>().await?["error"]["code"] == "stale_claim" {
+                            CallError::StaleEnd
+                        } else {
+                            CallError::Status(status)
+                        },
+                    );
                 }
                 if response.headers().get(DIGEST).and_then(|v| v.to_str().ok())
                     != Some(digest.as_str())
@@ -752,10 +779,7 @@ impl Core {
 
     pub async fn upload(&self, held: Held, name: &str, bytes: Vec<u8>) -> Result<(), CallError> {
         let url = self.run_url(held, "artifacts", name)?;
-        let sha: String = artifacts::sha256(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let sha = base16ct::lower::encode_string(&artifacts::sha256(&bytes));
         let timeout = CALL_TIMEOUT + Duration::from_secs(bytes.len() as u64 / SLOWEST_UPLOAD);
         let req = self
             .req(Method::PUT, url)
@@ -891,7 +915,7 @@ async fn put_large(
         chunk.truncate(read);
         Ok::<_, io::Error>((read > 0).then_some((chunk, file)))
     });
-    let mut req = reqwest::Client::new()
+    let mut req = lina_core::http_client::new()
         .put(to)
         .header(CONTENT_LENGTH, size)
         .body(Body::wrap_stream(chunks));

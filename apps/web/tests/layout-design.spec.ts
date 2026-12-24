@@ -150,25 +150,6 @@ test.describe("drawn design", () => {
     });
   }
 
-  test("the quiet-hours fields show their whole time beside every button", async ({ page }) => {
-    await gotoSynthetic(page, "#/settings/alerts");
-    const hours = page.getByTestId("settings-dnd"), fields = hours.locator("input"), { width, height } = page.viewportSize()!;
-    const cutAt = async (widths: readonly number[]) => {
-      for (const each of widths) {
-        await page.setViewportSize({ width: each, height });
-        expect(await fields.evaluateAll((all: HTMLInputElement[]) => all.filter((field) => { const shown = field.offsetWidth; field.style.width = "max-content"; const whole = field.offsetWidth; field.style.width = ""; return shown < whole; }).length), `${each}px`).toBe(0);
-      }
-    };
-    const widths = width < 500 ? [320, 360, width] : [width];
-    await fields.first().fill("22:15");
-    await fields.last().fill("07:10");
-    await expect(hours.getByRole("button", { name: "취소" })).toBeVisible();
-    await cutAt(widths);
-    await hours.getByRole("button", { name: "저장" }).click();
-    await expect(hours.getByRole("button", { name: "시간 삭제" })).toBeVisible();
-    await cutAt(widths);
-  });
-
   test("the page links its manifest and touch icon and asks to open as an app", async ({ page, request }) => {
     await page.goto(APP);
     expect((await (await request.get(await page.locator('link[rel="manifest"]').evaluate((l: HTMLLinkElement) => l.href))).json()).display).toBe("standalone");

@@ -147,6 +147,9 @@ impl<'a> Mailbox<'a> {
                 }
                 cursor.next = next;
                 for message in messages {
+                    let left_out = message
+                        .thread()
+                        .is_some_and(|t| cursor.excluded.contains(t));
                     let id = message.id;
                     if id.is_empty()
                         || !id
@@ -155,7 +158,7 @@ impl<'a> Mailbox<'a> {
                     {
                         return Err(incomplete());
                     }
-                    if cursor.seen.insert(id.clone()) {
+                    if cursor.seen.insert(id.clone()) && !left_out {
                         cursor.pending.push(id)
                     }
                 }
@@ -183,7 +186,11 @@ impl<'a> Mailbox<'a> {
         end: DateTime<Utc>,
         excluded: &HashSet<String>,
     ) -> Result<bool, ReadError> {
-        let MessageFetch::Found(mail) = self.reader.get_message(id.clone()).await? else {
+        let MessageFetch::Found(mail) = self
+            .reader
+            .get_message(Call::GetMetadata(id.clone()))
+            .await?
+        else {
             return Err(incomplete());
         };
         if mail.id != id {
@@ -195,17 +202,15 @@ impl<'a> Mailbox<'a> {
             .and_then(|v| v.parse().ok())
             .and_then(DateTime::from_timestamp_millis)
             .ok_or_else(incomplete)?;
-        if !(start..end).contains(&when)
-            || excluded.contains(
-                mail.thread_id
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&id),
-            )
-        {
+        if !(start..end).contains(&when) {
             return Ok(false);
         }
-        if mail.payload.is_none() || !mail.label_ids.iter().any(|v| v == label) {
+        // Without its thread nobody can say whether the owner left the message out.
+        let thread = mail.thread_id.as_deref().filter(|s| !s.is_empty());
+        if excluded.contains(thread.ok_or_else(incomplete)?) {
+            return Ok(false);
+        }
+        if !mail.label_ids.iter().any(|v| v == label) {
             return Err(incomplete());
         }
         Ok(true)

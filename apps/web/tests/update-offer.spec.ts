@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
-import { APP, serveCore } from "./helpers";
+import { BOARD_BASE, viewPath } from "../../client/src/api/client";
+import { SyntheticViews, VIEW_EXAMPLES } from "../src/data/synthetic-views";
+import { APP, LIST_ROUTES, serveCore, wav } from "./helpers";
 
 test.use({ serviceWorkers: "block" });
 
@@ -164,6 +166,30 @@ test("unsaved text outside a conversation holds the reload", async ({ page }) =>
   expect(await running(page)).toBe(before);
   await task.fill("");
   // The offer is still there once the notice has gone.
+  await Promise.all([page.waitForEvent("load"), press(page)]);
+  expect(await running(page)).toBe(`${before}?build=next`);
+});
+
+test("an audio preview moved along its slider lets the new build in", async ({ page }) => {
+  const { compare } = VIEW_EXAMPLES, views = new SyntheticViews().put(compare);
+  await serveCore(page, {
+    routes: [...LIST_ROUTES, ["desk"]],
+    onApi: async (route, url) => {
+      if (`${url.pathname}${url.search}` === viewPath(compare.id)) { const read = await views.open(compare.id); if (read.ok) await route.fulfill({ json: read.view }); return read.ok; }
+      if (url.pathname !== `${BOARD_BASE}/desk/file`) return false;
+      await route.fulfill({ contentType: "audio/wav", body: wav() });
+      return true;
+    },
+  });
+  const { deploy } = await serveBuilds(page);
+  await page.goto(`/app/#/views/${compare.id}`);
+  const listen = page.locator('[data-part="listen"]');
+  await listen.getByRole("tab").first().click();
+  await expect(page.getByTestId("view-player-left")).toHaveText("-0:02");
+  await listen.getByRole("slider").press("End");
+  await expect(page.getByTestId("view-player-at")).toHaveText("0:02");
+  const before = await running(page);
+  await offerNewBuild(page, deploy);
   await Promise.all([page.waitForEvent("load"), press(page)]);
   expect(await running(page)).toBe(`${before}?build=next`);
 });

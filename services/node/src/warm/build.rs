@@ -61,7 +61,7 @@ impl Store {
             for (_, dir) in CACHES {
                 fs::create_dir_all(output.join("cache").join(dir))?;
             }
-            let source = Seal::of(&job.source)?;
+            let source = Seal::of(&self.node, &job.source)?;
             let copy = Seal::at(dir.join("source.partial"))?;
             let clone = command(&copy)
                 .args(["clone", "--local", "--no-hardlinks", "--no-checkout", "--"])

@@ -169,15 +169,16 @@ impl Session {
                 .join(format!("{}{}", skills::KIT, package.kit.version))
         });
         let warm = dirs.volume.is_some();
+        let checkout = prepared.checkout.is_some().then_some(dirs.node_root);
         let mut system_prompt = if warm {
             skills::worker_prompt_at(
                 &folder.work,
-                prepared.checkout.is_some(),
+                checkout,
                 &package,
                 Some(Path::new(crate::warm::WORK)),
             )?
         } else {
-            skills::worker_prompt(&folder.work, prepared.checkout.is_some(), &package)?
+            skills::worker_prompt(&folder.work, checkout, &package)?
         };
         if config.resume {
             system_prompt.push_str(&format!(
