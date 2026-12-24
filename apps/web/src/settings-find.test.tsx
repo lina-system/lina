@@ -885,7 +885,12 @@ describe.each([true, false])("what is left of each service (wide %s)", (wide) =>
     ["equal accounts take the earliest known reset", { anthropic: [[[60]], [[60, 2 * DAY]], [[60, 5 * HOUR]]] }, [["Claude", "남은 양 40% · 5시간 후", 40]]],
     ["a used-up account stands below the one with room", { anthropic: [[[100, 2 * DAY]], [[28, 3 * HOUR]]] }, [["Claude", "남은 양 72% · 3시간 후", 72, "계정 1 다 씀 · 2일 후"]]],
     ["every account used up", { anthropic: [[[100, 2 * DAY]], [[100, 5 * HOUR]]] }, [["Claude", "다 씀 · 5시간 후", 0, "계정 1 다 씀 · 2일 후", "계정 2 다 씀 · 5시간 후"]]],
-    ["one of several limits used up", { anthropic: [[[40, DAY], [100, 5 * HOUR]]] }, [["Claude", "가장 적은 한도 · 다 씀 · 5시간 후", 0, "계정 1 다 씀 · 5시간 후"]]],
+    ["one of several limits used up, on the only account", { anthropic: [[[40, DAY], [100, 5 * HOUR]]] }, [["Claude", "가장 적은 한도 · 다 씀 · 5시간 후", 0]]],
+    ["an account is stopped until the last of its used-up limits resets", { anthropic: [[[100, 5 * HOUR], [100, 3 * DAY], [40, 6 * DAY]], [[28]]] }, [["Claude", "남은 양 72%", 72, "계정 1 다 씀 · 3일 후"]]],
+    ["a used-up limit without a reset leaves the account without one", { anthropic: [[[100, 5 * HOUR], [100]], [[28]]] }, [["Claude", "남은 양 72%", 72, "계정 1 다 씀"]]],
+    ["of used-up accounts the one that is free again first speaks", { anthropic: [[[100, HOUR], [100, 3 * DAY]], [[100, 2 * DAY]]] }, [["Claude", "다 씀 · 2일 후", 0, "계정 1 다 씀 · 3일 후", "계정 2 다 씀 · 2일 후"]]],
+    ["a used-up account without a known reset comes last", { anthropic: [[[100, HOUR], [100]], [[100, 2 * DAY]]] }, [["Claude", "다 씀 · 2일 후", 0, "계정 1 다 씀", "계정 2 다 씀 · 2일 후"]]],
+    ["the only account keeps its line when it is paused or signed out", { anthropic: ["paused"], openai: ["reauth"] }, [["ChatGPT", none, null, "계정 1 로그인 필요"], ["Claude", none, null, "계정 1 일시 중지됨"]]],
     ["a signed-out account", { anthropic: [[[28]], "reauth"] }, [["Claude", "남은 양 72%", 72, "계정 2 로그인 필요"]]],
     ["a paused account", { anthropic: ["paused", [[28]]] }, [["Claude", "남은 양 72%", 72, "계정 1 일시 중지됨"]]],
     ["only signed-out and paused accounts", { anthropic: ["reauth", "reauth"], openai: ["paused"] }, [["ChatGPT", none, null, "계정 1 일시 중지됨"], ["Claude", none, null, "계정 1 로그인 필요", "계정 2 로그인 필요"]]],
@@ -903,11 +908,12 @@ describe.each([true, false])("what is left of each service (wide %s)", (wide) =>
 
   test.each<[string, (quota: Quota) => void, Row]>([
     ["a limit without a figure", (quota) => { Object.assign(quota.quota![0].accounts[0].windows[0], { left: null }); }, ["Claude", unknown, null]],
+    ["a limit without a figure beside a used-up one", (quota) => { Object.assign(quota.quota![0].accounts[0].windows[0], { left: 0 }); Object.assign(quota.quota![0].accounts[0].windows[1], { left: null, resetAt: null }); }, ["Claude", "가장 적은 한도 · 다 씀 · 2일 후", 0]],
     ["unavailable", (quota) => { quota.quota![0].accounts[0].unavailable = true; }, ["Claude", unknown, null]],
     ["paused by its mark alone", (quota) => { quota.quota![0].accounts[0].paused = true; }, ["Claude", none, null, "계정 1 일시 중지됨"]],
     ["an answer with an error", (quota) => { quota.errors = [{ source: "magpie", message: "no answer" }]; }, ["Claude", unknown, null]],
-  ])("%s claims no amount", async (_, edit, row) => {
-    expect(read(await openAccounts(sourceWith({ anthropic: [[[28, DAY], [60, DAY]]] }, [], edit)))).toEqual([row]);
+  ])("%s is counted for what it says", async (_, edit, row) => {
+    expect(read(await openAccounts(sourceWith({ anthropic: [[[28, 2 * DAY], [60, 2 * DAY]]] }, [], edit)))).toEqual([row]);
   });
 
   test("a service is out while every model of it is, whatever its accounts read, and only by a good read", async () => {
@@ -919,7 +925,7 @@ describe.each([true, false])("what is left of each service (wide %s)", (wide) =>
     view.unmount();
     // Only a limit that /quota itself reports as used up has a reset to show.
     const reported = await openAccounts(sourceWith({ anthropic: [[[100, 2 * DAY]]], google: [[[10, HOUR, true]]] }, [model("anthropic", "out_of_quota", 0, 5 * HOUR), model("google", "out_of_quota", 0, 5 * HOUR)]));
-    expect(read(reported)).toEqual([["Claude", "다 씀 · 2일 후", 0, "계정 1 다 씀 · 2일 후"], ["Gemini", "다 씀", null]]);
+    expect(read(reported)).toEqual([["Claude", "다 씀 · 2일 후", 0], ["Gemini", "다 씀", null]]);
     reported.unmount();
     const source = sourceWith(services, models);
     failReads(source, "settingsModels", { kind: "failed", offline: false, at: 1 });
