@@ -953,6 +953,7 @@ main,
 }
 .task.own.primary {
   border-color: transparent;
+  color: var(--label);
   border-radius: var(--r-item);
   background: var(--chat-card);
   box-shadow: var(--talk-card-shadow);
