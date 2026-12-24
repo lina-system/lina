@@ -2107,7 +2107,7 @@ async fn push(
     let (head, pushing) = (push.head.as_deref(), push.pushing.as_deref());
     let may = app
         .shared(async |tx| {
-            if !goals::runtime::authorized(tx, machine.0, run, push.claim).await? {
+            if !goals::runtime::claimed(tx, machine.0, run, push.claim).await? {
                 return Ok(false);
             }
             goals::run_may_push(tx, RunId(run), Claim(push.claim), head, pushing).await
@@ -2140,7 +2140,7 @@ async fn upload(
     }
     let claim = header_claim(&headers)?;
     if !app
-        .shared(async |tx| goals::runtime::authorized(tx, machine.0, run, claim.0).await)
+        .shared(async |tx| goals::runtime::claimed(tx, machine.0, run, claim.0).await)
         .await?
     {
         return Err(stale_claim());
