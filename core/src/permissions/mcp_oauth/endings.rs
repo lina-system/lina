@@ -642,8 +642,8 @@ async fn two_endings_at_once_end_each_sign_in_once() {
         &beta
     };
     let store = Store::unconnected();
-    let mut one = pin!(disconnect(&c.rt, &store, "mail", "default"));
-    let mut other = pin!(disconnect(&c.rt, &store, "mail", "default"));
+    let mut one = Box::pin(disconnect(&c.rt, &store, "mail", "default"));
+    let mut other = Box::pin(disconnect(&c.rt, &store, "mail", "default"));
     // Both have begun and wait, in this order, before either has closed anything.
     let held = hold(&c, first).await;
     assert!(one.as_mut().now_or_never().is_none());
@@ -681,7 +681,7 @@ async fn a_new_sign_in_waits_for_a_running_check_whose_late_result_leaves_it_alo
     soon(server.reached.notified()).await;
     let proxy = &c.rt.proxy;
     let previous = proxy.generation(old.grant_id, &old.key).await.unwrap();
-    let mut signing_in = pin!(proxy.begin_sign_in(old.grant_id, &old.key, previous));
+    let mut signing_in = Box::pin(proxy.begin_sign_in(old.grant_id, &old.key, previous));
     assert!(signing_in.as_mut().now_or_never().is_none());
     drop(answering);
     let (turn, before, _) = soon(signing_in).await.unwrap();
@@ -699,6 +699,41 @@ async fn a_new_sign_in_waits_for_a_running_check_whose_late_result_leaves_it_alo
     soon(proxy.checked.notified()).await;
     assert!(c.stored(&new) == new);
     assert!(proxy.issue_session_route_async(&new).await.is_ok());
+    c.end();
+}
+
+#[tokio::test]
+async fn a_check_whose_ending_a_new_sign_in_replaces_meanwhile_finds_no_such_ending() {
+    let c = Client::start().await;
+    let server = Server::start().await;
+    c.configure(&server.url, json!({}));
+    let proxy = &c.rt.proxy;
+
+    // The check waits for a sign-in that is running. The first check found out nothing, so the old access is still held.
+    server.answers(|_| StatusCode::SERVICE_UNAVAILABLE.into_response());
+    let old = c.sign_in(&server.url, None).await;
+    let id = c.disconnect().await["alpha"];
+    soon(proxy.checked.notified()).await;
+    let previous = proxy.generation(old.grant_id, &old.key).await.unwrap();
+    let signing_in = proxy.begin_sign_in(old.grant_id, &old.key, previous);
+    let (turn, _, _) = soon(signing_in).await.unwrap();
+    let mut checking = Box::pin(check(&c.rt, id));
+    assert!(checking.as_mut().now_or_never().is_none());
+    let mut new = c.sign_in(&server.url, None).await;
+    drop(turn);
+    assert!(matches!(soon(checking).await, Err(NotEnded::UnknownEnding)));
+
+    // The check waits for an act on the account, and nothing is held any more.
+    server.answers(refuse);
+    let id = c.disconnect().await["alpha"];
+    soon(proxy.checked.notified()).await;
+    let held = hold(&c, &new).await;
+    let mut checking = Box::pin(check(&c.rt, id));
+    assert!(checking.as_mut().now_or_never().is_none());
+    new.generation += 1;
+    c.rt.store.commit(&new).unwrap();
+    drop(held);
+    assert!(matches!(soon(checking).await, Err(NotEnded::UnknownEnding)));
     c.end();
 }
 

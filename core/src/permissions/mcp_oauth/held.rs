@@ -270,7 +270,8 @@ impl Held {
             .collect()
     }
 
-    /// A sign-in that is ended again needs no protection from a revocation. Its file must say so by then.
+    /// A sign-in that is ended again needs no protection from a revocation. Its file must have been written by
+    /// then, or the write must have failed.
     pub(super) fn signed_out(&self, grant_id: GrantId) {
         let mut held = self.current();
         held.sign_outs += 1;

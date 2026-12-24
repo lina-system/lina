@@ -400,7 +400,7 @@ impl McpOAuthProxy {
             not_stored("late sign-in", grant_id, &error);
         }
         self.mark_shared(ending, &record);
-        !self.made_again(ending)
+        self.can_revoke(ending, grant_id)
     }
 
     /// Marks `ending`, which `late` just joined, if another grant is signed in as the same client.
@@ -653,10 +653,11 @@ impl McpOAuthProxy {
         let mut issued = self.held.issued(id, grant_id);
         for one in &mut issued {
             if matches!(one.revoked, None | Some(Revoked::Failed)) {
-                // The requests before this one can have taken longer than the core may hold the tokens.
+                // The requests before this one can have taken longer than the core may hold the tokens, and another
+                // account of the same client can have been signed in meanwhile.
                 let held = || {
                     let held = self.held.issued(id, grant_id);
-                    held.iter().any(|held| held.record == one.record)
+                    !self.made_again(id) && held.iter().any(|held| held.record == one.record)
                 };
                 one.revoked =
                     Some(revocation::ask(&one.record, self.resolver.as_ref(), held).await);

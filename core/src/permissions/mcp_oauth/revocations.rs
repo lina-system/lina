@@ -6,10 +6,7 @@ use super::*;
 use crate::services::mcp::{NotEnded, disconnect, ended, revoke};
 use crate::store::Store;
 use futures_util::future::join;
-use std::{
-    net::SocketAddr,
-    pin::{Pin, pin},
-};
+use std::{net::SocketAddr, pin::Pin};
 use uuid::Uuid;
 
 /// What a revocation of `token` sends for `client`, which has no secret.
@@ -296,6 +293,41 @@ async fn a_late_sign_in_of_a_client_that_is_signed_in_elsewhere_is_not_revoked()
 }
 
 #[tokio::test]
+async fn a_sign_in_between_two_requests_of_a_revocation_keeps_the_second_from_being_sent() {
+    let a = account("working-access").await;
+    configure(&a, |servers| {
+        servers["mail"]["oauth"]["client_id"] = json!("second");
+    });
+    let flow = a.begin_sign_in().await;
+    let answering = a.provider.held.lock().await;
+    let signing_in = a.finish_sign_in(&flow);
+    soon(a.provider.reached.notified()).await;
+    // The check finds out nothing, so the core goes on holding the old access.
+    *a.provider.server_fails.lock().unwrap() = Some(StatusCode::SERVICE_UNAVAILABLE);
+    assert!(a.rt.proxy.revoke_grant(a.record.grant_id).await.unwrap());
+    drop(answering);
+    assert!(soon(signing_in).await.unwrap().is_err());
+    soon(a.rt.proxy.checked.notified()).await;
+    let id = a.stored().ended.unwrap().id;
+
+    let mut beta = a.record.clone();
+    beta.key.agent = "beta".into();
+    beta.grant_id = a.rt.store.ensure_grant_id(&beta.key).unwrap();
+    beta.client_id = Some("second".into());
+    let answering = a.provider.held.lock().await;
+    let meanwhile = async {
+        soon(a.provider.reached.notified()).await;
+        sign_in_again(&a, &beta).await;
+        drop(answering);
+    };
+    let (rows, ()) = soon(join(revoked(&a, id), meanwhile)).await;
+    assert_eq!(a.provider.revoked(), [sent("first-token", "mail")]);
+    assert_eq!(rows[0]["revoke"]["outcome"], "failed");
+    assert!(refused_as_signed_in_again(&a, id).await);
+    a.end();
+}
+
+#[tokio::test]
 async fn no_revocation_starts_after_the_ten_minutes() {
     let a = account("working-access").await;
     let flow = a.begin_sign_in().await;
@@ -310,7 +342,7 @@ async fn no_revocation_starts_after_the_ten_minutes() {
 
     // The time runs out while the provider answers for the first of the two sign-ins.
     let answering = a.provider.held.lock().await;
-    let mut revoking = pin!(revoke(&a.rt, id));
+    let mut revoking = Box::pin(revoke(&a.rt, id));
     tokio::select! {
         _ = &mut revoking => panic!("the provider has not answered yet"),
         () = soon(a.provider.reached.notified()) => {}

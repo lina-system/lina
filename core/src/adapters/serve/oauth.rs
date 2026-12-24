@@ -177,7 +177,7 @@ fn not_ended(why: NotEnded) -> Refusal {
         ),
         NotEnded::SignedInAgain => Refusal::conflict(
             "signed_in_again",
-            "An account was signed in again since, and a revocation could end that sign-in too. Nothing was sent.",
+            "A revocation could end another sign-in too. Nothing was sent.",
         ),
         NotEnded::NotOffered => Refusal::conflict(
             "not_offered",

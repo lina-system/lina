@@ -520,6 +520,10 @@ fn shown(runtime: &McpOAuthRuntime, id: Uuid) -> Result<Value, NotEnded> {
         .iter()
         .filter_map(|grant| ended_row(runtime, grant))
         .collect();
+    // A new sign-in replaced the ending while the act waited for it.
+    if rows.is_empty() {
+        return Err(NotEnded::UnknownEnding);
+    }
     Ok(json!({"ended": rows}))
 }
 
