@@ -305,6 +305,10 @@ async fn contended_layer_names_the_holder_and_waits_a_bounded_time() {
             .unwrap();
         assert_eq!(met.unwrap(), expected);
         assert!(dir.join("pin").exists());
+        // The sweep cleans the layer through the runtime its entry names.
+        let entries = Ledger::in_folder(&store.node).read_all().unwrap();
+        let entry = entries.iter().find(|e| Path::new(&e.id) == dir).unwrap();
+        assert_eq!(entry.runtime.as_ref(), Some(&rt.binary));
         sweep(&store, &cfg, HashSet::new());
     }
 }
