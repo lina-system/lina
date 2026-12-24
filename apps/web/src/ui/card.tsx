@@ -61,8 +61,9 @@ export function CardMark({ card, target = false }: { card: Card; target?: boolea
  */
 export interface CardQuote { readonly quoted: boolean; readonly toggle: () => void }
 
-/** `attached` is given only by a thread: whether the card stands under its agent's words. */
-export function ItemCard({ id, docked = false, dockLabel, selected = false, attached, quote }: { id: string; docked?: boolean; dockLabel?: ComponentChildren; selected?: boolean; attached?: boolean; quote?: CardQuote }) {
+/** `attached` is given only by a thread: whether the card stands under its agent's words. `reasonShown`: the place around
+ *  the card gives the question's reason itself. */
+export function ItemCard({ id, docked = false, dockLabel, selected = false, reasonShown = false, attached, quote }: { id: string; docked?: boolean; dockLabel?: ComponentChildren; selected?: boolean; reasonShown?: boolean; attached?: boolean; quote?: CardQuote }) {
   const [opened, setOpened] = useState<string | null>(null);
   const { model, store, now, wide } = useApp(), actions = useActions(), openItem = useOpen(), cardFor = useCards(), item = useCardItem(id);
   // The docked card is glass only on a phone, where the thread scrolls under it; on a wide window it is a flat panel.
@@ -88,8 +89,7 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, atta
   const face = (item.kind === "todo" && assignedOther(item)) || item.agent;
   // In a wide thread a question with nothing to choose from is one row.
   const plain = asks && wide && attached !== undefined && !card.options.length && !card.approval;
-  // The to-do list draws the reason of a question without options itself, and an item's detail draws its own.
-  const reason = card.reason && (!selected || card.options.length) ? <span class="item-card-reason">{card.reason}</span> : null;
+  const reason = card.reason && !reasonShown ? <span class="item-card-reason">{card.reason}</span> : null;
   const look = [card.folded && "is-folded", card.struck && "is-struck", asks && "is-question", card.approval && "is-approval", !asks && !card.folded && "is-row", own && "is-todo", item.kind === "goal" && "is-goal", plain && "is-plain", light && "is-attached", docked && "is-docked", glass && "glass"].filter(Boolean).join(" ");
   return (
     <div class={look ? `item-card ${look}` : "item-card"} data-testid="item-card" data-item={id} role={card.folded ? "group" : undefined} aria-label={card.folded ? (card.status ? `${card.title}${SEP}${card.status}` : card.title) : undefined}>

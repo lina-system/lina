@@ -118,7 +118,7 @@ function TodoRowView({ row, card, open, onToggle, picked, onPick }: { row: TodoR
       {open ? (
         <div class="decision-panel" data-testid="todo-open">
           {!card.approval && row.note && !(card.options.length && card.reason) ? <p class="box-text">{row.note}</p> : null}
-          {decision ? <ItemCard id={row.id} selected /> : <PreparedLines item={row.item} class="prepared" />}
+          {decision ? <ItemCard id={row.id} selected reasonShown={!card.options.length} /> : <PreparedLines item={row.item} class="prepared" />}
           <span class="sub">{W.kept(name)}</span>
           <ItemActions onOriginal={() => openItem({ kind: "item", id: row.id })} onDone={card.mark.kind === "checkbox" && !card.mark.ticked ? () => actions.tick(row.id) : undefined} onReply={talk} replyLabel={ROUND9_WORD.talkWith(name)} />
         </div>

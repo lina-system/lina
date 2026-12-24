@@ -179,7 +179,7 @@ function TodoBody({ item }: { item: Item }) {
   return (
     <article class="detail" data-testid="screen-item">
       <Header title={title}><DoneHead item={item} /><DueLine item={item} />{WORK_ONLY ? null : <TodoKeeper item={item} />}{parent?.kind === "goal" && !parentTitle && <Link href={href({ name: "goal", id: parent.id })}>{W.agentGoals}</Link>}</Header>
-      {!WORK_ONLY && heldQuestion(item) && <ItemCard id={item.id} selected />}
+      {!WORK_ONLY && heldQuestion(item) && <ItemCard id={item.id} selected reasonShown />}
       {item.kind === "todo" && <PreparedLines item={item} class="prepared" box />}
       {(item.kind === "task" || (item.kind === "todo" && item.task_id)) && <CardResults item={item} />}
       <StoryBoxes id={item.id} />
