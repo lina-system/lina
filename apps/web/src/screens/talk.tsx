@@ -256,12 +256,12 @@ export function threadLayout(lines: readonly ThreadLine[], store: Store, now: nu
 export interface ReadingPosition { reading?: { key: string; gap: number } }
 
 export function Thread({ lines, historyPending, layout, jumpSlot, agent, position, after, mark, message, inPage = false, onResend, onReply, quote }: { position?: ReadingPosition; lines: readonly ThreadLine[]; historyPending: boolean; layout: ReturnType<typeof threadLayout>; jumpSlot: RefObject<HTMLDivElement | null>; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; message?: MessageTarget; inPage?: boolean; onResend?: (key: string) => void; onReply?: (reply: ReplyTo) => void; quote?: { readonly goal: string | null; readonly toggle: (goal: string) => void } }) {
-  const { model, wide, store } = useApp(), list = useRef<HTMLOListElement>(null), atEnd = useRef(true), lastTop = useRef(0), sized = useRef<{ height: number; view: number } | null>(null);
+  const { model, wide, store } = useApp(), list = useRef<HTMLOListElement>(null), atEnd = useRef(true), lastTop = useRef(0), sized = useRef<{ height: number; view: number; thread: number } | null>(null);
   const box = position ?? (agent && !inPage ? outbox(store.source, agent) : null);
   const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null }>({ lines: [], lastMine: null });
   const topMessage = useRef<{ element: Element; gap: number } | null>(null), [away, setAway] = useState(false), [unseen, setUnseen] = useState(0);
   const name = agentName(model, agent) || "", { parts, docked, itemOf } = layout;
-  const noteSize = (scroller: HTMLElement) => { sized.current = { height: scroller.scrollHeight, view: scroller.clientHeight }; };
+  const noteSize = (scroller: HTMLElement) => { sized.current = { height: scroller.scrollHeight, view: scroller.clientHeight, thread: list.current!.offsetHeight }; };
   const lastPad = useRef<number | null>(null), padOf = () => parseFloat(getComputedStyle(list.current!.parentElement!).paddingBottom) || 0;
   const pin = (scroller: HTMLElement) => { scroller.scrollTop = scroller.scrollHeight; lastTop.current = scroller.scrollTop; lastPad.current = padOf(); noteSize(scroller); };
   // A thread that gets shorter, or a window that gets taller, makes the browser lower a window that stood at its end. The
@@ -386,11 +386,12 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
   }, [historyPending, lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine, mark, message]);
   // A redraw can change the sizes around the thread. The word of that comes with a later frame, on a busy machine seconds
   // later, so a window that stood at its end is put there at once. With the same sizes it is left alone: the owner may
-  // have begun to scroll up, in steps too small to count as leaving the end.
+  // have begun to scroll up, in steps too small to count as leaving the end. What grows below the thread, such as a goal's
+  // report cards, does not count either: the latest answer stays in view (lina#2043).
   useLayoutEffect(() => {
     if (!list.current || !seen.current.lines.length || !atEnd.current) return;
     const scroller = scrollerOf(list.current), was = sized.current;
-    if (was && was.height === scroller.scrollHeight && was.view === scroller.clientHeight) return;
+    if (was && was.thread === list.current.offsetHeight && was.view === scroller.clientHeight) return;
     if (scroller.scrollTop < lastTop.current) moved(scroller);
     if (atEnd.current && !springing.current) pin(scroller);
   });
