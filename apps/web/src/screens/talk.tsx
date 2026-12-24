@@ -365,6 +365,14 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     else { const arrived = arrivedAfter(before.lines, lines); if (arrived) setUnseen((c) => c + arrived); }
     // A card that takes the typing bubble's place keeps its key and has no words: its ref is what changed (lina-app#474).
   }, [historyPending, lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine, mark, message]);
+  // A redraw can change the sizes around the thread. The word of that comes with a later frame, on a busy machine seconds
+  // later, so a window that stood at its end is put there at once.
+  useLayoutEffect(() => {
+    const scroller = list.current && scrollerOf(list.current);
+    if (!scroller || !seen.current.lines.length || !atEnd.current) return;
+    if (scroller.scrollTop < lastTop.current) moved(scroller);
+    if (atEnd.current && !springing.current) pin(scroller);
+  });
   useLayoutEffect(() => { if (!atEnd.current) noteTop(); }, [historyPending, lines.length, last?.key, last?.text, last?.ref?.id]);
   const marked = useRef<string | MessageTarget | undefined>(undefined), again = openedAgain(), lastAgain = useRef(again);
   // The card is drawn only once its item is read, which can land after the lines (lina#33): its arrival moves to it too.

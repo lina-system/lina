@@ -82,6 +82,8 @@ test.each([["at its end follows it", 1373, true], ["that only just overflows fol
   if (!end) { pane.scrollTop = 300; fireEvent.scroll(pane); await chat.findByTestId("talk-jump"); }
   await act(async () => { lists.open(); });
   await waitFor(() => expect(chat.getByTestId("talk-waiting")).toBeTruthy());
+  // The word of the new sizes comes with a later frame, on a busy machine seconds later: the place is right before it.
+  expect(pane.scrollTop).toBe(end ? height - 22 - 381 : 300);
   await act(async () => { fireEvent.scroll(pane); for (const resize of [...resized]) resize(); });
   expect(pane.scrollTop).toBe(end ? height - 22 - 381 : 300);
   expect(chat.queryAllByTestId("talk-jump")).toHaveLength(end ? 0 : 1);
