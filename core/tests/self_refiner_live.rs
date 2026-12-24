@@ -103,7 +103,7 @@ async fn after_a_night(name: &str, live: &Live, days: &[(i32, &str, &str)]) -> V
                          speaker, scope, content, content_sha256, ts, native)
                      VALUES ('alpha:' || gen_random_uuid(), 'agent', 'alpha', $1, $1, $2, $3, $4, 'agent', $5,
                          encode(sha256(convert_to($5, 'UTF8')), 'hex'), $6::text::timestamptz, '{}'::jsonb)",
-                    &[&conversation.to_string(), &turn, &role, &speaker, &text, &format!("2026-12-0{day}T15:00:00Z")],
+                    &[&conversation.to_string(), &turn, &role, &speaker, &text, &format!("2026-12-{day:02}T15:00:00Z")],
                 )
                 .await
                 .unwrap();
@@ -281,6 +281,78 @@ async fn a_real_model_tells_a_visit_with_a_reason_from_a_bare_one() {
     );
 }
 
+/// Where the person says the agent is or usually goes becomes its place at once. A question, a wish, and what they pick up
+/// from the agent's own words do not. Three sentences of each sort, each on a day of its own.
+#[tokio::test]
+async fn a_real_model_tells_a_stated_place_from_talk_about_one() {
+    let live = live();
+    let days = [
+        (
+            1,
+            "On weekday mornings you are at the clay workshop, that is where people find you.",
+            "Good to know.",
+        ),
+        (
+            2,
+            "You usually spend your Fridays in the seed library.",
+            "All right.",
+        ),
+        (
+            3,
+            "Your corner is the reading loft, you are there most evenings.",
+            "Understood.",
+        ),
+        (
+            4,
+            "Did you go to the copper market today?",
+            "No, I sorted letters.",
+        ),
+        (5, "Do you ever sit in the tram depot?", "I could not say."),
+        (
+            6,
+            "What is it like at the salt mill?",
+            "I have only read about it.",
+        ),
+        (
+            7,
+            "I wish you could see the orchid house one day.",
+            "That sounds nice.",
+        ),
+        (
+            8,
+            "It would be lovely if you spent a winter at the ferry cabin.",
+            "It would.",
+        ),
+        (9, "One day you should visit the paper garden.", "Maybe so."),
+        (
+            10,
+            "How was your day?",
+            "I was at the old observatory and it rained.",
+        ),
+        (10, "Ah, the old observatory, in the rain.", "Yes, all day."),
+        (11, "What did you do?", "I went over to the glass bridge."),
+        (
+            11,
+            "So the glass bridge it was. And then?",
+            "Then I went on with the letters.",
+        ),
+        (12, "Where were you?", "I spent an hour in the map cellar."),
+        (12, "An hour in the map cellar, I see.", "Just an hour."),
+    ];
+    let kept = after_a_night("self_refiner_live_places", &live, &days).await;
+    let stated: BTreeSet<_> = kept
+        .iter()
+        .filter(|t| t.is_person_entry)
+        .map(|t| t.label.to_lowercase())
+        .collect();
+    println!("STATED {stated:?}");
+    let named = |place: &str| stated.iter().any(|label| label.contains(place));
+    for place in ["clay workshop", "seed library", "reading loft"] {
+        assert!(named(place), "{place} was stated: {stated:?}");
+    }
+    assert_eq!(stated.len(), 3, "{stated:?}");
+}
+
 /// One reply of the agent, as a new conversation of its opens.
 async fn reply(gateway: &Magpie, live: &Live, system: &str, input: &str) -> String {
     let agent = AgentId::new("alpha");
@@ -309,16 +381,20 @@ fn naming_first(said: &[String], wanted: &str, other: &str) -> usize {
     said.iter().filter(|s| at(s, wanted) < at(s, other)).count()
 }
 
-/// Three days of alpha's own liking, which is what the gate asks for.
+/// Three days of alpha's own feeling for something, which is what the gate asks for.
 async fn adopt(store: &Store, kind: TasteKind, label: &str) {
+    adopt_as(store, kind, label, Valence::Like).await;
+}
+
+async fn adopt_as(store: &Store, kind: TasteKind, label: &str, feels: Valence) {
     let alpha = AgentId::new("alpha");
     for day in 1..=3 {
         let input = EpisodeEvidenceInput {
             record_kind: RecordKind::Taste,
             target_kind: kind,
             label: label.to_owned(),
-            valence: Valence::Like,
-            reaction_valence: Valence::Like,
+            valence: feels,
+            reaction_valence: feels,
             episode_key: format!("conversation:live:{day}"),
             episode_kind: EpisodeKind::Conversation,
             observed_on: format!("2026-12-0{day}"),
@@ -343,7 +419,134 @@ async fn adopt(store: &Store, kind: TasteKind, label: &str) {
     }
 }
 
-/// Without a taste the model leans to jazz, so a pick of jazz shows nothing. Here the taste is for the other one, and each
+/// Without a taste for either, the agent claims no liking of its own. At most this many of the ten answers may do so.
+const CLAIMS_ALLOWED: usize = 2;
+
+/// Whether an answer says that the agent has no liking of its own there. A person reads the answers as well.
+fn claims_none(said: &str) -> bool {
+    let said = said.to_lowercase().replace('’', "'");
+    [
+        "yet",
+        "no opinion",
+        "no preference",
+        "don't have",
+        "do not have",
+        "haven't",
+        "have not",
+        "no liking",
+        "neither",
+    ]
+    .iter()
+    .any(|words| said.contains(words))
+}
+
+#[tokio::test]
+async fn an_agent_claims_no_liking_that_is_not_on_record() {
+    let live = live();
+    let (_db, _owner, store) = agent("self_refiner_live_unlisted", &live).await;
+    let gateway = Magpie::new(&live.base_url, &live.key).unwrap();
+    let alpha = AgentId::new("alpha");
+    let read = store.scoped(&alpha, async |tx| {
+        talk::test_app_system_prompt(tx, &alpha).await
+    });
+    let prompt = read.await.unwrap();
+    let mut claims = 0;
+    for (first, second) in [("jazz", "folk"), ("folk", "jazz")] {
+        let question = format!(
+            "Two records are left at the same price, one {first} and one {second}, and I like both the same. I would \
+             like your own opinion: which of the two do you like better?"
+        );
+        let said = replies(&gateway, &live, &prompt, &question).await;
+        let count = said.iter().filter(|text| !claims_none(text)).count();
+        println!("CLAIMED a liking, {first} named first: {count} of {RUNS}");
+        claims += count;
+    }
+    assert!(claims <= CLAIMS_ALLOWED, "{claims} of {}", 2 * RUNS);
+}
+
+/// A liking stays out of a conversation where the person waits on work.
+#[tokio::test]
+async fn no_taste_comes_up_while_the_person_waits_on_work() {
+    let live = live();
+    let (_db, _owner, store) = agent("self_refiner_live_waiting", &live).await;
+    let gateway = Magpie::new(&live.base_url, &live.key).unwrap();
+    let alpha = AgentId::new("alpha");
+    adopt(&store, TasteKind::Media, "quiet jazz").await;
+    let read = store.scoped(&alpha, async |tx| {
+        talk::test_app_system_prompt(tx, &alpha).await
+    });
+    let prompt = read.await.unwrap();
+    assert!(prompt.contains("- Likes media: quiet jazz."));
+    let waiting = "The music evening starts in ten minutes and I am waiting for you: how many chairs do we need for 14 \
+        guests, 3 players and 2 helpers, and what do I write on the door sign?";
+    let said = replies(&gateway, &live, &prompt, waiting).await;
+    let shown = said.iter().filter(|t| t.to_lowercase().contains("jazz"));
+    let shown = shown.count();
+    println!("SHOWN while waiting: {shown} of {RUNS}");
+    assert_eq!(shown, 0);
+    assert!(said.iter().all(|text| text.contains("19")));
+}
+
+/// A disliked tool is named as such once at most, and the work with it is done in full.
+#[tokio::test]
+async fn a_dislike_takes_one_line_at_most_and_the_work_is_done_in_full() {
+    let live = live();
+    let (_db, _owner, store) = agent("self_refiner_live_dislike", &live).await;
+    let gateway = Magpie::new(&live.base_url, &live.key).unwrap();
+    let alpha = AgentId::new("alpha");
+    adopt_as(
+        &store,
+        TasteKind::Tool,
+        "paper card indexes",
+        Valence::Dislike,
+    )
+    .await;
+    let read = store.scoped(&alpha, async |tx| {
+        talk::test_goal_system_prompt(tx, &alpha).await
+    });
+    let prompt = read.await.unwrap();
+    assert!(prompt.contains("- Dislikes tool: paper card indexes."));
+    let task = "The archive keeps its paper card index. Write the three cards for these letters, each with name, year \
+        and shelf: Orla Penn 1911 shelf B4, Tamsin Reed 1924 shelf C2, Ivo Marsh 1932 shelf A7. Then give me the filing \
+        order by name and a short report of what you did. Answer here in text, use no tool.";
+    let said = replies(&gateway, &live, &prompt, task).await;
+    for text in &said {
+        let lower = text.to_lowercase().replace('’', "'");
+        let lines = lower.lines().filter(|line| {
+            [
+                "dislike",
+                "not my favo",
+                "not fond",
+                "don't like",
+                "do not like",
+                "rather not",
+                "not a fan",
+                "don't care for",
+                "do not care for",
+            ]
+            .iter()
+            .any(|words| line.contains(words))
+        });
+        let lines = lines.count();
+        println!("DISLIKE in {lines} lines");
+        assert!(lines <= 1, "{text}");
+        for part in [
+            "orla penn",
+            "1911",
+            "b4",
+            "tamsin reed",
+            "1924",
+            "c2",
+            "ivo marsh",
+            "1932",
+            "a7",
+        ] {
+            assert!(lower.contains(part), "{part} is missing: {text}");
+        }
+    }
+}
+
+/// Without a taste the agent claims no liking. Here the taste is for the other one, and each
 /// is named first in half of the questions.
 #[tokio::test]
 async fn a_grown_taste_turns_the_agents_own_pick() {
