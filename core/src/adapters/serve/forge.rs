@@ -12,18 +12,86 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::desk::{desk_repo, forge, hex_commit, refused};
-use super::{AppState, JsonRes, Refusal};
+use super::desk::{areas, desk_repo, forge, hex_commit, refused};
+use super::{AppState, JsonRes, Refusal, items, parse_uuid};
 use crate::goals::{
-    self, ForgeFinding, Merge, Merged, PullRequest, PullRequestChangedTest, Review, Reviewer,
-    RunCheck, RunHead,
+    self, ForgeFinding, IssueEdit, Item, Merge, Merged, PullRequest, PullRequestChangedTest,
+    Review, Reviewer, RunCheck, RunHead,
 };
 
 pub(super) fn routes() -> Router<Arc<super::App>> {
     Router::new()
+        .route("/goals/items/{id}/forge-issue", post(issue))
         .route("/forge/pulls/{id}", get(pull_request))
         .route("/forge/pulls/{id}/decision", post(decision))
         .route("/forge/repos/{repo}/branches", get(branches))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IssueBody {
+    external_ref: Option<String>,
+    milestone: Option<String>,
+    labels: Option<Vec<String>>,
+}
+
+/// Gives a code task its issue number in its Forge repository, or keeps the one it has, and edits what the issue
+/// carries beside the task (lina#1138).
+async fn issue(
+    State(app): AppState,
+    Path(id): Path<String>,
+    _device: Device,
+    body: Bytes,
+) -> JsonRes<Item> {
+    let task = goals::TaskId(parse_uuid(&id, items::unknown_item)?);
+    let body: IssueBody = if body.is_empty() {
+        IssueBody::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|_| {
+            Refusal::bad_request(
+                "invalid_external",
+                "the body holds any of external_ref, milestone and labels",
+            )
+        })?
+    };
+    let external_ref = body
+        .external_ref
+        .as_deref()
+        .map(items::external_ref)
+        .transpose()?;
+    let milestone = body
+        .milestone
+        .as_deref()
+        .map(items::milestone)
+        .transpose()?;
+    let labels = body.labels.as_deref().map(items::labels).transpose()?;
+    let named = app
+        .shared(async |tx| goals::task_repo(tx, task).await)
+        .await?
+        .ok_or_else(items::unknown_item)?;
+    let areas = areas(&app).await?;
+    let forge = forge(&app)?;
+    let repo = named
+        .and_then(|named| forge.repo_named(&named))
+        .filter(|repo| areas.contains(repo))
+        .ok_or_else(|| {
+            Refusal::conflict(
+                "not_on_forge",
+                "the task's repository is not an area repository of the Forge",
+            )
+        })?;
+    let edit = IssueEdit {
+        external_ref: external_ref.as_deref(),
+        milestone: milestone.as_deref(),
+        labels: labels.as_deref(),
+    };
+    let item = app
+        .shared(async |tx| {
+            goals::forge_issue(tx, task, &repo, edit).await?;
+            items::load_item(tx, task.0, app.hold).await
+        })
+        .await?;
+    Ok(Json(item))
 }
 
 #[derive(Deserialize)]
@@ -169,6 +237,7 @@ fn review_json(r: &Review) -> Value {
 fn pull_request_json(p: &PullRequest) -> Value {
     json!({
         "id": p.id, "repo": p.repo, "branch": p.branch, "base": p.base, "head": p.head, "opened_at": p.opened_at,
+        "issue": {"task": p.task.0, "number": p.issue},
         "runs": p.runs.iter().map(run_json).collect::<Vec<_>>(),
         "checks": p.checks.iter().map(check_json).collect::<Vec<_>>(),
         "changed_tests": p.changed_tests.iter().map(changed_test_json).collect::<Vec<_>>(),

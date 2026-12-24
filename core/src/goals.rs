@@ -13,6 +13,23 @@ macro_rules! str_enum {
     };
 }
 
+/// Sets a goal's `changed_at`, the reading's `since`, to the start of the transaction, and always past the change an
+/// earlier transaction made. The goal driver and others begin their transaction before they wait on events::LOCK, so
+/// `now()` can be older than a change that was committed in that wait. A second change in a transaction that did not
+/// wait keeps the time, because STUCK_IF_UNCHANGED compares it with the answer that transaction recorded.
+macro_rules! changed_at {
+    () => {
+        changed_at!("now()")
+    };
+    ($at:literal) => {
+        concat!(
+            "changed_at = greatest(",
+            $at,
+            ", changed_at + CASE WHEN changed_at = now() THEN interval '0' ELSE interval '1 microsecond' END)"
+        )
+    };
+}
+
 pub mod activity;
 mod acts;
 pub mod agent_skills;
@@ -33,10 +50,12 @@ pub(crate) mod end;
 mod evidence;
 mod fit;
 pub(crate) mod follow_up;
+mod forge_issue;
 mod goal;
 mod grounds;
 pub(crate) mod guidance;
 pub mod handoff;
+mod import;
 pub mod internal_refs;
 pub mod kit;
 pub mod ledger;
@@ -221,6 +240,7 @@ pub(crate) use drive::shell_script;
 pub use drive::{acts_settle, acts_settle_with, go_ahead, show_held};
 pub use end::admit as ends;
 pub use evidence::{TodosChecked, todos_check};
+pub use forge_issue::{IssueEdit, forge_issue, task_repo};
 pub use goal::{
     AreaSet, CatchAll, Closed, Content, Decision, GoalFolder, GoalTitle, Marked, Origin,
     PauseStatus, Renamed, StandaloneShellRun, StandaloneShellRunAttempt, Undone, decision_add,
@@ -232,6 +252,7 @@ pub use goal::{
 };
 pub(crate) use goal::{goal_playbook, task_recheck, uncovered};
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
+pub use import::{External, ExternalState, todo_import};
 pub use internal_refs::{
     FoundRef, RefKind, find_internal_refs, format_refusal, unspoken_internal_refs,
 };
@@ -313,7 +334,11 @@ str_enum!(enum Kind [Clone, Copy] {
 type Params<'a> = &'a [&'a (dyn ToSql + Sync)];
 
 const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('goals', $1, $2)";
-const TOUCH: &str = "UPDATE goals.goals SET changed_at = now(), wake_tries = 0 WHERE goal_id = $1";
+const TOUCH: &str = concat!(
+    "UPDATE goals.goals SET ",
+    changed_at!(),
+    ", wake_tries = 0 WHERE goal_id = $1"
+);
 
 pub struct ReportImage<'a> {
     pub media: &'a str,
