@@ -906,7 +906,17 @@ pub(super) fn spawn_detached(host_env: DetachedHost, env: DetachedEnv) {
         .background
         .register(env.job_id, env.conversation_id);
     tokio::spawn(async move {
-        let outcome = run_detached(&host_env, &env, &mut cancel_rx).await;
+        // A cancel stored before the job was registered had nobody to signal, so the row is read after it.
+        let outcome = match job(&host_env.store, &env.agent, env.job_id).await {
+            Ok(Some(row)) if row.state == "running" => {
+                run_detached(&host_env, &env, &mut cancel_rx).await
+            }
+            Ok(_) => Err("cancelled".to_owned()),
+            Err(err) => {
+                report(&err);
+                Err("Could not start detached work right now.".to_owned())
+            }
+        };
         host_env.background.unregister(env.job_id);
         if *cancel_rx.borrow() {
             return;
