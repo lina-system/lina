@@ -1,9 +1,9 @@
 -- A taste that turned (lina#96): two later episodes against an adopted taste send it back to candidate (0346). What came
 -- before that is settled and counts for neither side any more, or no taste could ever grow where its opposite stood.
--- Restated from 0385: world.independent_episode_stats (same signature). Every existing row is kept, and none has turned as
+-- Restated from 0403: world.independent_episode_stats (same signature). Every existing row is kept, and none has turned as
 -- far as the store knows.
 -- Rollback: DROP TRIGGER taste_turned ON world.tastes; DROP FUNCTION world.taste_turned();
---     restore world.independent_episode_stats from 0385, then drop the two columns of world.tastes.
+--     restore world.independent_episode_stats from 0403, then drop the two columns of world.tastes.
 
 ALTER TABLE world.tastes
     -- The last piece of evidence for the side it turned from.

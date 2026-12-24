@@ -95,7 +95,7 @@ async fn shared_event_is_written_only_by_world_and_keeps_identity_time_participa
     }
 }
 
-/// A row as a store from before migration `0386` may still hold it.
+/// A row as a store from before migration `0404` may still hold it.
 const WITHDRAWN_EARLIER: &str = "UPDATE world.shared_events
     SET state = 'withdrawn', summary = '', outcome = NULL, withdrawn_at = now() WHERE event_id = $1";
 
