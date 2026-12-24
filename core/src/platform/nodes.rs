@@ -1303,9 +1303,17 @@ pub(crate) async fn takes_runs(
     Ok(tx.query_one(&sql, &[&machine.0]).await?.get(0))
 }
 
-/// Registry projection for placing a signed-in browser profile: the joined nodes that have a browser host.
-pub(crate) const BROWSER_HOSTS: &str = "(SELECT node_id, name, seen_at FROM public.nodes
-    WHERE removed_at IS NULL AND token_sha256 IS NOT NULL AND (facts->>'browser')::boolean)";
+/// Registry projection for placing a signed-in browser profile: the joined nodes that have a browser host and may take
+/// the runs that use it. Never a user computer: a profile does not live on the person's own device, and only the helper
+/// controls the screen there.
+pub(crate) const BROWSER_HOSTS: &str = concat!(
+    "(SELECT node_id, name, seen_at, facts FROM public.nodes n
+    WHERE removed_at IS NULL AND token_sha256 IS NOT NULL AND (facts->>'browser')::boolean AND ",
+    takes_runs!("n"),
+    " AND NOT ",
+    in_roster!("n", "entry->'roles' ? 'user_computer'"),
+    ")"
+);
 
 /// Registry projection for telling what went with a removed node.
 pub(crate) const REMOVED: &str = "(SELECT node_id FROM public.nodes WHERE removed_at IS NOT NULL)";
