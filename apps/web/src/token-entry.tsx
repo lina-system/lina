@@ -1,17 +1,22 @@
 import { useRef, useState } from "preact/hooks";
 import type { Store } from "../../client/src/data/store";
 import { readStorage, storageOf, writeStorage } from "../../client/src/data/storage";
-import { headerToken, writeToken } from "../../client/src/data/token";
+import { headerToken, readToken, writeToken } from "../../client/src/data/token";
 import { PAIR_WORD, W } from "../../client/src/words";
+import { clearKeptDrafts } from "./kept-drafts";
 import { setPairCode } from "./pair-link";
+import { clearChats } from "./screens/talk";
 import { useApp } from "./ui/parts";
 
 const ENTERED_KEY = "lina-app:entered";
 
-/** The one way a token enters this device, typed or paired. It returns why the token was not kept. */
-export function keepToken(store: Store, token: string, onKept: (token: string) => void): "refused" | "unkept" | null {
+/** The one way a token enters this device, typed or paired. `before` is the token whose chats this window holds. It returns why the token was not kept. */
+export function keepToken(store: Store, token: string, before: string | null, onKept: (token: string) => void): "refused" | "unkept" | null {
   if (!headerToken(token)) return "refused";
+  // Before the token is stored, so that no window ever finds the new one beside the old account's name.
+  if (token !== readToken()) void clearKeptDrafts().catch((error) => console.error("the kept drafts were not removed", error));
   if (!writeToken(token)) return "unkept";
+  if (token !== before) clearChats(store);
   writeStorage(ENTERED_KEY, "1", storageOf("session"));
   onKept(token);
   store.replaceToken();
@@ -22,10 +27,11 @@ export function keepToken(store: Store, token: string, onKept: (token: string) =
 export function TokenEntry({ store, onKept }: { store: Store; onKept: (token: string) => void }) {
   const [typing, setTyping] = useState<"token" | "code">("token"), field = useRef<HTMLInputElement>(null), code = typing === "code", word = code ? PAIR_WORD.code : W.appToken;
   const [value, setValue] = useState(""), [problem, setProblem] = useState<"refused" | "unkept" | null>(store.denied ? "refused" : null), trimmed = value.trim();
+  const [before] = useState(() => readToken());
   const submit = (event: Event) => {
     event.preventDefault();
     if (!trimmed) return;
-    if (code) setPairCode(trimmed); else setProblem(keepToken(store, trimmed, onKept));
+    if (code) setPairCode(trimmed); else setProblem(keepToken(store, trimmed, before, onKept));
   };
   const swap = () => { setTyping(code ? "token" : "code"); setValue(""); setProblem(null); field.current?.focus(); };
   return (

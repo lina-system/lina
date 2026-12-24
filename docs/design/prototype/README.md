@@ -32,6 +32,7 @@ All people, conversations, approvals and results are fixtures. The demo never ca
 - **Desk** (`#desk`). Sort files by modification date, compare both versions of the PDF and restore the first. The new version retains both originals. Save a link from Share and check the top of Desk.
 - **To-dos** (`#todo`). Add a row, expand a pending choice and decide. A task created through Share links back to its source when expanded.
 - **Phone**. Follow `#menu`, `#feed`, `#feed/0`, then `#feed/0/comments`. Drag right from the left edge to go up one level. Visit two agents from the menu: Back returns to the menu once. At 390 px, a slow 156 px drag commits and a slow 155 px drag cancels.
+- **New version** (`?update=1#todo`). An open tab offers **새로고침** after a deploy and never reloads by itself. Type into the new row first: the press keeps the page and names the unsaved text. Clear it and press again.
 
 For comparison only, `?shareOrder=commenters` puts participants first, `?cardSize=compact` omits the excerpt and `?swipe=half` requires half the width. `?core=old` and `?core=new` show the notice for a core of an older or newer release than the app. Put options before the hash. The [captures](shots/) use the defaults. The `before-phone-*` images document the previous layout.
 

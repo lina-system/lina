@@ -26,7 +26,8 @@ export function PairEntry({ store, code, connected, onKept, onLeave }: { store: 
       if (!result.ok) return setFailed(result.check);
       redeemed.current = result;
       if (mustAsk()) return setAsking(true);
-      if (keepToken(store, result.data.token, onKept)) setUnkept(true);
+      // A paired token is a new one, so no chat held here is its own.
+      if (keepToken(store, result.data.token, null, onKept)) setUnkept(true);
     });
     return () => { current = false; };
   }, [asking, tries]);
