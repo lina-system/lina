@@ -237,6 +237,84 @@ impl Registration {
     }
 }
 
+/// An approved connection whose registration was not saved and not reported yet.
+pub(crate) struct OpenInstall {
+    pub(crate) approval: uuid::Uuid,
+    pub(crate) answer: i64,
+    pub(crate) agent: AgentId,
+    pub(crate) client: String,
+    pub(crate) proposal: serde_json::Value,
+    pub(crate) conversation: uuid::Uuid,
+    pub(crate) evidence: serde_json::Value,
+}
+
+/// Opens the installation in the transaction of its approval. It replaces an earlier open one of the same connection.
+pub(crate) async fn open_install(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    approval: uuid::Uuid,
+    answer: i64,
+    client: &str,
+    proposal: &serde_json::Value,
+) -> Result<(), StoreError> {
+    let [route, url, account] =
+        ["route", "url", "account"].map(|k| proposal[k].as_str().unwrap_or_default());
+    drop_installs(tx, agent.as_str(), (route, url, account), None).await?;
+    tx.execute(
+        "INSERT INTO permissions.mcp_installs (approval_id,answer_id,agent_id,client,proposal) VALUES ($1,$2,$3,$4,$5)",
+        &[&approval, &answer, &agent.as_str(), &client, proposal],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Whether this call closed it: only the one that did reports the result.
+pub(crate) async fn close_install(
+    tx: &Transaction<'_>,
+    approval: uuid::Uuid,
+) -> Result<bool, StoreError> {
+    let sql = "UPDATE permissions.mcp_installs SET pending=false WHERE approval_id=$1 AND pending";
+    Ok(tx.execute(sql, &[&approval]).await? == 1)
+}
+
+/// Closes the open installations under this name or of this account at the server, opened no later than `until`.
+/// Otherwise a later start would bring back what the person replaced or removed since.
+async fn drop_installs(
+    tx: &Transaction<'_>,
+    agent: &str,
+    (route, url, account): (&str, &str, &str),
+    until: Option<std::time::SystemTime>,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE permissions.mcp_installs SET pending=false WHERE agent_id=$1 AND pending
+            AND (proposal->>'route'=$2 OR proposal->>'url'=$3 AND proposal->>'account'=$4)
+            AND ($5::timestamptz IS NULL OR opened_at<=$5)",
+        &[&agent, &route, &url, &account, &until],
+    )
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn open_installs(tx: &Transaction<'_>) -> Result<Vec<OpenInstall>, StoreError> {
+    let sql = "SELECT i.approval_id, i.answer_id, i.agent_id, i.client, i.proposal, d.conversation_id, d.evidence
+        FROM permissions.mcp_installs i JOIN permissions.decisions d ON d.decision_id=i.answer_id
+        WHERE i.pending ORDER BY i.answer_id";
+    Ok(tx
+        .query(sql, &[])
+        .await?
+        .iter()
+        .map(|row| OpenInstall {
+            approval: row.get(0),
+            answer: row.get(1),
+            agent: AgentId::new(row.get::<_, String>(2)),
+            client: row.get(3),
+            proposal: row.get(4),
+            conversation: row.get(5),
+            evidence: row.get(6),
+        })
+        .collect())
+}
+
 fn removal_order(words: &str, key: &GrantKey, url: &str) -> bool {
     let route = &key.route;
     let account = &key.account;
@@ -259,6 +337,7 @@ pub(crate) async fn revoke(
     if !removal_order(words, key, url) {
         return Ok(None);
     }
+    drop_installs(tx, &key.agent, (&key.route, url, &key.account), Some(at)).await?;
     Ok(tx
         .query_opt(
             "UPDATE permissions.mcp_registrations SET revoked_at=clock_timestamp()

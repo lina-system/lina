@@ -350,6 +350,11 @@ async fn an_approved_connection_whose_name_is_taken_after_a_stop_is_reported_not
 }
 
 #[tokio::test]
+async fn a_removed_connection_does_not_come_back_from_an_earlier_approval() {
+    registration_chat("mcp_stopped_removed", RegistrationCase::StoppedThenRemoved).await;
+}
+
+#[tokio::test]
 async fn an_approved_connection_is_saved_when_the_device_disconnects() {
     registration_chat("mcp_disconnected", RegistrationCase::Disconnected).await;
 }
@@ -418,6 +423,7 @@ enum RegistrationCase {
     AccountChanged,
     Stopped,
     StoppedThenTaken,
+    StoppedThenRemoved,
     Disconnected,
 }
 
@@ -561,6 +567,16 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
         says("Waiting."),
         says("New registration."),
     ]);
+    if matches!(reply, RegistrationCase::StoppedThenRemoved) {
+        replies.truncate(16);
+        replies.extend([
+            connect("again17"),
+            says("Waiting."),
+            says("Approved."),
+            remove("remove17"),
+            says("Removed."),
+        ]);
+    }
     let m = Magpie::start_with_background(replies, |req| {
         source_facts(req).or_else(|| {
             sys(req)
@@ -903,13 +919,13 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 reply,
                 RegistrationCase::Stopped
                     | RegistrationCase::StoppedThenTaken
+                    | RegistrationCase::StoppedThenRemoved
                     | RegistrationCase::Disconnected
             )
         {
             let saved = !matches!(reply, RegistrationCase::StoppedThenTaken);
             let results = format!("talk.messages WHERE native->>'answers'='{approved}'");
             let active = "permissions.mcp_registrations WHERE revoked_at IS NULL";
-            // The approval is committed and the registration waits inside its own transaction.
             let own = super::owner(&db).await;
             own.batch_execute(
                 "CREATE FUNCTION hold_registration() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -924,7 +940,14 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             let release = "SELECT pg_advisory_unlock(1089);
                 DROP TRIGGER hold_registration ON permissions.mcp_registrations";
             let sent = tokio::spawn(answer());
-            held(&own).await;
+            // Other locks are waited for before the approval is committed; this one only by the registration.
+            let waits = "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+                WHERE datname = current_database() AND locktype = 'advisory' AND classid = 0 AND objid = 1089
+                    AND NOT granted)";
+            until("the registration waits", || async {
+                db_one::<bool>(&db, waits).await.then_some(())
+            })
+            .await;
             assert_eq!(db_cnt(&db, &results).await, 0);
             if matches!(reply, RegistrationCase::Disconnected) {
                 sent.abort();
@@ -941,6 +964,44 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             assert!(sent.await.unwrap().is_err());
             own.batch_execute(release).await.unwrap();
             assert_eq!(db_cnt(&db, active).await, 0);
+            if matches!(reply, RegistrationCase::StoppedThenRemoved) {
+                // The next start can neither save nor report the approval.
+                own.batch_execute(
+                    "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN RAISE EXCEPTION 'store failure'; END $$;
+                    CREATE TRIGGER refuse BEFORE UPDATE ON permissions.mcp_installs
+                    FOR EACH ROW EXECUTE FUNCTION refuse()",
+                )
+                .await
+                .unwrap();
+                let restored = launch();
+                on_person(&restored).await;
+                own.batch_execute("DROP TRIGGER refuse ON permissions.mcp_installs")
+                    .await
+                    .unwrap();
+                assert_eq!(db_cnt(&db, &results).await, 0);
+                request["id"] = json!(uuid::Uuid::new_v4());
+                let talk = async |said: &Value| {
+                    let sent = auth(&restored, "/agents/alpha/talk").json(said).send();
+                    done(&frames(&whole(sent.await.unwrap()).await));
+                };
+                talk(&request).await;
+                let cards = on_person(&restored).await;
+                assert_eq!(cards.len(), 1);
+                let path = format!("/goals/items/{}/answer", vs(&cards[0], "id"));
+                let again = auth(&restored, &path).json(&json!({"option":"approve"}));
+                assert!(again.send().await.unwrap().status().is_success());
+                ended_turns(&db, turns + 1).await;
+                assert_eq!(db_cnt(&db, active).await, 1);
+                talk(&typed("Remove fixture")).await;
+                assert_eq!(parsed(&m, "remove17"), json!({"removed": true}));
+                drop(restored);
+                let restarted = launch();
+                on_person(&restarted).await;
+                assert_eq!(db_cnt(&db, active).await, 0, "a removed connection came back");
+                server.abort();
+                return;
+            }
             if !saved {
                 let mut taken = existing.clone();
                 taken["mcpServers"]["fixture"] =

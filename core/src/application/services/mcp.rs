@@ -81,12 +81,9 @@ impl Registration {
         }
         tx.execute("INSERT INTO permissions.mcp_results (registration_id,answer_id,client) VALUES ($1,$2,$3)",
             &[&approval,&answer,&client.as_str()]).await.map_err(|_|FAILED)?;
-        tx.execute(
-            "UPDATE permissions.mcp_installs SET pending=false WHERE approval_id=$1",
-            &[&approval],
-        )
-        .await
-        .map_err(|_| FAILED)?;
+        registration::close_install(&tx, approval)
+            .await
+            .map_err(|_| FAILED)?;
         let Err(error) = tx.commit().await else {
             return Ok(Installation::Saved);
         };

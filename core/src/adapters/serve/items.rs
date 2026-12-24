@@ -37,6 +37,7 @@ use crate::{
             grant,
             todo::{APPROVE, KEEP, Key, Kind, REJECT, Setting},
         },
+        mcp_oauth::registration,
         redact,
     },
     store::{AgentId, StoreError, Transaction},
@@ -1063,16 +1064,6 @@ async fn cancel(
 const SAVED: &str = "The MCP registration was saved. The owner still needs to sign in.";
 const NOT_SAVED: &str = "The MCP registration was not saved. Access did not change. Check existing connections and request a new approval before retrying.";
 const UNCONFIRMED: &str = "The MCP registration is unconfirmed. Do not repeat the action or ask for another approval. Check the existing connection first.";
-const OPEN_INSTALL: &str =
-    "INSERT INTO permissions.mcp_installs (approval_id,answer_id,client) VALUES ($1,$2,$3)";
-const CLOSE_INSTALL: &str =
-    "UPDATE permissions.mcp_installs SET pending=false WHERE approval_id=$1 AND pending";
-const PENDING_INSTALLS: &str = "SELECT i.approval_id, i.answer_id, i.client, d.agent_id, d.conversation_id, d.evidence, w.answer, w.approval->'data'
-    FROM permissions.mcp_installs i
-    JOIN permissions.decisions d ON d.decision_id=i.answer_id AND d.evidence->>'card'=i.approval_id::text
-    JOIN goals.todos w ON w.todo_id=i.approval_id AND w.keeper=d.agent_id
-    WHERE i.pending AND d.kind='approval_answer' AND d.choice='approve' AND w.approval->>'code'='mcp_connect'
-    ORDER BY i.answer_id";
 const CLOSE_RESULT: &str = "UPDATE permissions.mcp_results SET pending=false WHERE registration_id=$1 AND pending RETURNING answer_id,client";
 
 // A completed or stale delivery must never be reconstructed from missing conversation history.
@@ -1174,7 +1165,6 @@ struct Approved {
     answer: i64,
     conversation: Uuid,
     client: Client,
-    said: String,
     data: Value,
 }
 
@@ -1219,18 +1209,18 @@ impl Approved {
             ),
             Err(error) => (NOT_SAVED, Err(error)),
         };
-        let words = format!(
-            "My answer to the MCP connection request: {}.\n\n{status}",
-            self.said
-        );
+        let words = format!("My answer to the MCP connection request: {APPROVE}.\n\n{status}");
         let input = Input::from_words(self.client, &words);
         let native = json!({"answers": self.card, "approval_answer_id": self.answer});
         let turn = app
             .scoped(keeper, async |tx| {
                 tx.execute(crate::events::LOCK, &[]).await?;
-                tx.execute(CLOSE_INSTALL, &[&self.card]).await?;
+                let mut closed = registration::close_install(tx, self.card).await?;
                 if status == UNCONFIRMED {
-                    tx.execute(CLOSE_RESULT, &[&self.card]).await?;
+                    closed |= tx.execute(CLOSE_RESULT, &[&self.card]).await? == 1;
+                }
+                if !closed {
+                    return Ok(None);
                 }
                 let Some(row) = chat::agent(tx, keeper).await? else {
                     return Ok(None);
@@ -1255,31 +1245,29 @@ impl Approved {
 async fn recover_installs(app: &Arc<App>, waiting: &mut talk::Queues) {
     // Refusal::store has reported each failure; the open row is tried again at the next start.
     let Ok(rows) = app
-        .shared(async |tx| Ok(tx.query(PENDING_INSTALLS, &[]).await?))
+        .shared(async |tx| registration::open_installs(tx).await)
         .await
     else {
         return;
     };
     for row in rows {
-        let Some(client) = Client::parse(row.get(2)) else {
+        let Some(client) = Client::parse(&row.client) else {
             continue;
         };
-        let keeper = AgentId::new(row.get::<_, String>(3));
-        let evidence: Value = row.get(5);
+        let (keeper, evidence) = (row.agent, row.evidence);
         let approved = Approved {
-            card: row.get(0),
-            answer: row.get(1),
-            conversation: row.get(4),
+            card: row.approval,
+            answer: row.answer,
+            conversation: row.conversation,
             client,
-            said: row.get(6),
-            data: row.get(7),
+            data: row.proposal,
         };
         let asked = app
             .scoped(&keeper, async |tx| {
                 let asked =
                     asked_in(tx, &keeper, approved.conversation, approved.card, &evidence).await?;
                 if !asked {
-                    tx.execute(CLOSE_INSTALL, &[&approved.card]).await?;
+                    registration::close_install(tx, approved.card).await?;
                 }
                 Ok(asked)
             })
@@ -1504,13 +1492,12 @@ async fn answer_todo(
                         crate::memory::corrections::declined(tx, *conversation, id, told.approval.as_ref(), &told.what).await?;
                     }
                     if let Some(data) = connection {
-                        tx.execute(OPEN_INSTALL, &[&todo.0, &id, &client.as_str()]).await?;
+                        registration::open_install(tx, keeper, todo.0, id, client.as_str(), &data).await?;
                         registration = Some(Approved {
                             card: todo.0,
                             answer: id,
                             conversation: *conversation,
                             client,
-                            said: told.answer,
                             data,
                         });
                         continue;
