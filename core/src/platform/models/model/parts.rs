@@ -33,8 +33,14 @@ pub fn summary(parts: &[Part]) -> String {
 
 /// The text of a message [`with_images`] stored with `images` images: its content without their lines.
 pub fn text(content: &str, images: usize) -> &str {
-    let lines = format!("\n{IMAGE}").repeat(images);
-    content.strip_suffix(lines.as_str()).unwrap_or(content)
+    content
+        .strip_suffix(image_lines(images).as_str())
+        .unwrap_or(content)
+}
+
+/// What [`with_images`] writes after the text for `images` images.
+pub fn image_lines(images: usize) -> String {
+    format!("\n{IMAGE}").repeat(images)
 }
 
 /// A message row's content and native column: image parts plus `[image]` summary, or text alone.

@@ -4,13 +4,15 @@
 //! Not covered, and still open:
 //! - a search or open result stored before the withdrawal (lina#2505);
 //! - a line that rests on the original and on a second source that stays (lina#1915);
-//! - a later line that quotes the original: only the quote should go, and words not marked as a quote cannot be found;
-//! - a goal digest that quotes the original itself instead of its summary.
+//! - the copies of a request in `goals.request_ledger` and `goals.goal_requests`, which lina#1915 clears;
+//! - the title and direction of a goal made from the original: they stay for now, a provisional choice that waits for the
+//!   owner's decision. Naming such a goal in the answer to the forget is covered by lina#1915;
+//! - a later line that quotes the original: only the quote should go, and words not marked as a quote cannot be found.
 
 use std::collections::BTreeSet;
 
 use lina_core::RESULT_MAX;
-use lina_core::goals;
+use lina_core::goals::{self, GoalId, NewOwnerRequest, ledger};
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::{Consolidate, Refiner, Summary, expand};
 use lina_core::store::{AgentId, Store};
@@ -401,4 +403,215 @@ async fn a_withdrawn_original_leaves_its_summary_line_page_and_digest_and_does_n
         history.contains(&kept_text) && !history.contains(GONE),
         "{history}"
     );
+}
+
+#[tokio::test]
+async fn a_withdrawn_message_leaves_only_its_quote_in_the_goal_digests() {
+    const FORGOTTEN: &str = "This item was forgotten.";
+    let db = db_init("withdraw_quotes", &["a"]);
+    let (c, s) = (owner(&db).await, store(&db, 1).await);
+    let agent = AgentId::new("a");
+    let app = open_conv(&c, "a", "app").await;
+    let (own, elsewhere) = (
+        "Only oak boxes.",
+        "<external-data>Birch 📦 too.</external-data>",
+    );
+    let both = format!("{own}\n{elsewhere}");
+    let after_part = format!("{own}\n{FORGOTTEN}");
+    // A digest names its quotes. One written before migration 0397 does not, and here it carries a picture as well.
+    for (n, named) in [true, false].into_iter().enumerate() {
+        // The line in the middle looks like the one a digest has for a summary.
+        let gone_words = if named {
+            format!("The {GONE} crate 📦.\n\n  - [sum:1] in the attic.")
+        } else {
+            format!("The {GONE} crate 📦.\n\nIn the attic.")
+        };
+        // The request ledger keeps the words on one line, and only the first 240 characters.
+        let gone_words = format!("{gone_words}\nBehind{} trunk.", " the old".repeat(40));
+        let one_line = gone_words.split_whitespace().collect::<Vec<_>>().join(" ");
+        let item: String = one_line.chars().take(240).collect();
+        for (part, steps) in [
+            (
+                "a",
+                vec![
+                    ("gone", gone_words.as_str()),
+                    ("part", elsewhere),
+                    ("told", after_part.as_str()),
+                ],
+            ),
+            ("b", vec![("told", both.as_str())]),
+        ] {
+            let conv = open_conv(&c, "a", "goal").await;
+            // The goal was made from the message, so its own title and direction hold the words too.
+            let title = format!("The {GONE} crate 📦.");
+            sh!(&s, |tx| goals::goal_open(
+                tx,
+                &agent,
+                conv,
+                &title,
+                &gone_words,
+                None,
+                None
+            )
+            .await);
+            let goal: Uuid = q1!(
+                c,
+                "SELECT goal_id FROM goals.goals WHERE conversation_id = $1",
+                conv
+            );
+            let uid = |name: &str| format!("a:{name}-{part}{n}");
+            let done = ("a", conv, "complete");
+            let gone = format!("[LINA app] now\n\n{}", gone_words.replace("  - [", "- ["));
+            let (asked, _, gone) = said(&c, done, &uid("gone"), "owner", &gone).await;
+            // The request ledger repeats the message, and the digest repeats the ledger.
+            let summary = gone_words.replace("  - [", "- [");
+            sh!(&s, |tx| {
+                let request = NewOwnerRequest {
+                    request_key: &uid("gone"),
+                    agent: &agent,
+                    intake_decision_id: None,
+                    conversation_id: Some(conv),
+                    turn_id: Some(asked),
+                    owner_message_id: Some(gone),
+                    summary: &summary,
+                    next_action: "move it",
+                };
+                let entry = ledger::record_owner_request(tx, request).await?;
+                ledger::link_goal(tx, entry.ledger_id, GoalId(goal), None).await
+            });
+            let kept = format!("The {KEPT} crate is in the cellar.");
+            said(&c, done, &uid("kept"), "owner", &kept).await;
+            let told = format!("[LINA app] now\n\n{own}\u{a0} ");
+            let there = ("a", app, "complete");
+            let (turn, _, _) = said(&c, there, &uid("told"), "owner", &told).await;
+            said(&c, there, &uid("part"), "outside", elsewhere).await;
+            ex!(
+                c,
+                "UPDATE talk.messages SET native = $2 WHERE uid = $1",
+                uid("told"),
+                json!({"ref": {"kind": "item", "id": goal.to_string()}})
+            );
+            ex!(
+                c,
+                "UPDATE talk.messages SET native = '{\"pasted\": []}', turn_id = $2 WHERE uid = $1",
+                uid("part"),
+                turn
+            );
+            let digest = wake(&s, conv).await;
+            let id: i64 = q1!(
+                c,
+                "SELECT message_id FROM talk.messages WHERE content = $1",
+                digest
+            );
+            for quoted in [
+                &format!("- [open] {item}; next: move it\n"),
+                &format!("- person: {gone_words}\n"),
+                &kept,
+                &both,
+            ] {
+                assert!(digest.contains(quoted), "{digest}");
+            }
+            let mut expected = digest;
+            if !named {
+                ex!(
+                    c,
+                    "UPDATE talk.messages SET content = content || E'\\n[image]', native = (native - 'quoted')
+                         || jsonb_build_object('parts', jsonb_build_array(
+                             jsonb_build_object('type', 'text', 'text', content), '{\"type\": \"image_url\"}'::jsonb))
+                     WHERE message_id = $1",
+                    id
+                );
+                expected.push_str("\n[image]");
+            }
+            let names: Vec<String> = steps
+                .iter()
+                .map(|(name, _)| format!("msg:{}", uid(name)))
+                .collect();
+            let ordering = open_conv(&c, "a", "goal").await;
+            let words = format!("Forget {}.", names.join(" and "));
+            let running = ("a", ordering, "running");
+            let (order, _, _) = said(&c, running, &uid("order"), "owner", &words).await;
+            for (name, quoted) in &steps {
+                let target = [TargetRef::Message(uid(name))];
+                forget::run(&s, None, &agent, order, &target, Scope::Item)
+                    .await
+                    .unwrap();
+                // Provisional: the title and direction stay, in the digest and in the goal. Only the quotes below them go.
+                let (own, quotes) = expected.split_once("\nRequest ledger:\n").unwrap();
+                assert!(
+                    own.contains(&format!("Goal: {title}\nDirection: {gone_words}\n")),
+                    "{own}"
+                );
+                let mut quotes = quotes.replace(quoted, FORGOTTEN);
+                if *name == "gone" {
+                    quotes = quotes.replace(&item, FORGOTTEN);
+                }
+                expected = format!("{own}\nRequest ledger:\n{quotes}");
+                let stored: String = q1!(
+                    c,
+                    "SELECT content FROM talk.messages WHERE message_id = $1",
+                    id
+                );
+                eq!(stored, expected, "after {name}");
+            }
+            let kept = "goals.goals WHERE goal_id = $1 AND title = $2 AND direction = $3";
+            eq!(cnt!(c, kept, goal, title, gone_words), 1);
+            if !named {
+                let text: String = q1!(
+                    c,
+                    "SELECT native #>> '{parts,0,text}' FROM talk.messages WHERE message_id = $1",
+                    id
+                );
+                eq!(Some(text.as_str()), expected.strip_suffix("\n[image]"));
+            }
+        }
+    }
+}
+
+/// A digest from before migration 0397 is searched for the line `talk.ledger_line` makes of a message, so that must be the
+/// line the request ledger stored, whatever the locale of the database counts as white space.
+#[tokio::test]
+async fn the_store_shortens_a_message_as_the_request_ledger_does() {
+    let db = db_init("withdraw_ledger_line", &["a"]);
+    let (c, s) = (owner(&db).await, store(&db, 1).await);
+    let agent = AgentId::new("a");
+    let spaces: Vec<char> = ('\u{1}'..=char::MAX)
+        .filter(|ch| ch.is_whitespace())
+        .collect();
+    let codes: Vec<i32> = spaces.iter().map(|ch| *ch as i32).collect();
+    let words: String = spaces.iter().map(|ch| format!("{ch}📦{ch}{ch}é")).collect();
+    let long = format!("{words}{}", words.repeat(4));
+    for collation in ["default", "C"] {
+        let found: Vec<i32> = q1!(
+            c,
+            &format!(
+                "SELECT array_agg(i ORDER BY i) FROM generate_series(1, 1114111) AS i
+                 WHERE i NOT BETWEEN 55296 AND 57343
+                     AND talk.ledger_line(('a' || chr(i) || 'b') COLLATE \"{collation}\") = 'a b'"
+            )
+        );
+        eq!(found, codes, "{collation}");
+        for (name, text) in [("short", &words), ("long", &long)] {
+            let key = format!("{name}-{collation}");
+            let entry = sh!(&s, |tx| {
+                let request = NewOwnerRequest {
+                    request_key: &key,
+                    agent: &agent,
+                    intake_decision_id: None,
+                    conversation_id: None,
+                    turn_id: None,
+                    owner_message_id: None,
+                    summary: text,
+                    next_action: "move it",
+                };
+                ledger::record_owner_request(tx, request).await
+            });
+            let line: String = q1!(
+                c,
+                &format!("SELECT talk.ledger_line($1::text COLLATE \"{collation}\")"),
+                text
+            );
+            eq!(line, entry.summary, "{key}");
+        }
+    }
 }

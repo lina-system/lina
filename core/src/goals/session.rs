@@ -6,6 +6,7 @@ use std::fmt::Write;
 use std::sync::LazyLock;
 use std::time::SystemTime;
 
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tokio_postgres::Row;
 use tokio_postgres::types::Json;
@@ -23,6 +24,7 @@ use crate::prompt;
 use crate::quoted;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::goals::{self as talk, Input, Kind, Opener, Said, Turn};
+use crate::text::one_line;
 use crate::world::others::{Other, others};
 use crate::world::responsibilities;
 
@@ -149,6 +151,8 @@ const READINGS: [&str; 5] = ["not_started", "running", "waiting", "stuck", "stop
 const EARLIER: usize = 8;
 /// As much of a summary as a search hit shows.
 const SUMMARY_OPENING: usize = 500;
+const FORGOTTEN: &str = "This item was forgotten.";
+const SAID: &str = "The person said about this goal:";
 const WORDS: &str = "the person wrote in this goal's conversation; their message follows.";
 const NOTE: &str = "a message was delivered to this goal's conversation; it follows.";
 pub(crate) const UNSERVED: &str = "the core no longer serves this agent";
@@ -607,11 +611,133 @@ pub(crate) async fn chat(
     }
 }
 
-/// A rendered digest and what its message keeps of it in `native`: the section sizes and the summaries it carries, which
-/// dispatch checks again and records as read.
+/// A rendered digest and what its message keeps of it in `native`: the section sizes, the summaries it carries, which
+/// dispatch checks again and records as read, and the messages it quotes.
 pub(crate) struct Digest {
     pub body: String,
-    pub native: Value,
+    native: Value,
+    quotes: Vec<Quote>,
+}
+
+impl Digest {
+    /// The members for a row in which `rest` follows the body.
+    pub(crate) fn native(&self, rest: &str) -> Value {
+        let rest = rest.chars().count();
+        let mut native = self.native.clone();
+        native["quoted"] = json!(quotes_before(&self.quotes, rest));
+        native
+    }
+}
+
+/// The text of `message` between two distances from the end, in characters. A forget takes it out by these (migration
+/// 0397). Text that changes before it, as a withdrawn summary does, does not move it.
+#[derive(Clone, Copy, Serialize)]
+struct Quote {
+    message: i64,
+    from: usize,
+    to: usize,
+}
+
+fn quotes_before(quotes: &[Quote], rest: usize) -> Vec<Quote> {
+    quotes
+        .iter()
+        .map(|q| Quote {
+            from: q.from + rest,
+            to: q.to + rest,
+            ..*q
+        })
+        .collect()
+}
+
+/// An item of a digest or note with the messages it quotes.
+struct Quoting {
+    item: String,
+    quotes: Vec<Quote>,
+}
+
+impl Quoting {
+    fn new(prefix: &str, message: i64, words: &str, outside: Option<(i64, String)>) -> Self {
+        // A quoted line must not pass for one of the digest's own summary lines, which migration 0396 rewrites.
+        let nested = |text: &str| text.replace("\n- [sum:", "\n  - [sum:");
+        let mut words = nested(words);
+        let mut quotes = Vec::new();
+        // Text the person forwarded or pasted with the message goes along in its quoted block, so the goal reads it as
+        // outside data.
+        if let Some((message, block)) = outside {
+            let block = nested(&block);
+            words = format!("{}\n{block}", words.trim_end());
+            quotes.push(Quote {
+                message,
+                from: block.chars().count(),
+                to: 0,
+            });
+        }
+        quotes.push(Quote {
+            message,
+            from: words.chars().count(),
+            to: 0,
+        });
+        Self {
+            item: format!("{prefix}{words}"),
+            quotes,
+        }
+    }
+}
+
+/// Appends each section that has items, and measures their quotes from the end of the last.
+fn quoting_sections(lines: &mut Vec<String>, sections: Vec<(&str, Vec<Quoting>)>) -> Vec<Quote> {
+    let mut items: Vec<Quoting> = Vec::new();
+    for (heading, quoting) in sections {
+        if !quoting.is_empty() {
+            items.push(Quoting {
+                item: heading.to_owned(),
+                quotes: Vec::new(),
+            });
+            items.extend(quoting);
+        }
+    }
+    let (mut quotes, mut rest) = (Vec::new(), 0);
+    for quoting in items.iter().rev() {
+        quotes.extend(quotes_before(&quoting.quotes, rest));
+        rest += quoting.item.chars().count() + 1;
+    }
+    lines.extend(items.into_iter().map(|quoting| quoting.item));
+    quotes
+}
+
+/// The request ledger of the goal. An item that repeats a message of the person, on one line and cut to the ledger's
+/// length, quotes it, and says so once the message is forgotten: the ledger's own rows are not changed here.
+async fn ledger_items(tx: &Transaction<'_>, goal: GoalId) -> Result<Vec<Quoting>, StoreError> {
+    let lines = super::ledger::digest_lines(tx, goal).await?;
+    let turns: Vec<Uuid> = lines.iter().filter_map(|line| line.turn).collect();
+    let messages: Vec<i64> = lines.iter().filter_map(|line| line.message).collect();
+    let rows = talk::owner_rows(tx, &turns, &messages).await?;
+    Ok(lines
+        .into_iter()
+        .map(|line| {
+            let mut sources = rows.iter().filter(|row| match line.message {
+                Some(message) => row.message == message,
+                None => line.turn.is_some() && row.turn == line.turn,
+            });
+            let before = format!("- {}", line.before);
+            let mut item = match sources.clone().find(|row| {
+                !line.summary.is_empty() && one_line(&row.content).contains(&line.summary)
+            }) {
+                Some(row) => Quoting::new(&before, row.message, &line.summary, None),
+                None => {
+                    let gone = line.sent && sources.any(|row| row.forgotten);
+                    let summary = if gone { FORGOTTEN } else { &line.summary };
+                    Quoting {
+                        item: format!("{before}{summary}"),
+                        quotes: Vec::new(),
+                    }
+                }
+            };
+            item.item.push_str(&line.after);
+            item.quotes = quotes_before(&item.quotes, line.after.chars().count());
+            item
+        })
+        .collect())
 }
 
 pub(crate) async fn render_digest(
@@ -685,12 +811,9 @@ async fn digest(
         }
         None => Default::default(),
     };
-    let recent: Vec<String> = recent
-        .iter()
-        .map(|e| format_earlier(&e.role, &e.content))
-        .collect();
+    let recent = recent.iter().map(earlier_entry).collect();
     let said = match before_turn {
-        Some(cutoff) => said_rows(talk::said_for_turn(tx, &goal.agent, cutoff).await?),
+        Some(cutoff) => said_items(talk::said_for_turn(tx, &goal.agent, cutoff).await?),
         None => said(tx, goal, turn).await?,
     };
     let others = tx.query(OTHERS, &[&a, g]).await?;
@@ -757,11 +880,12 @@ async fn digest(
             )
         })
         .collect();
-    let ledger_lines = super::ledger::digest_lines(tx, goal.id).await?;
+    let ledger = ledger_items(tx, goal.id).await?;
     let (tasks, results) = plan(&tasks);
     let start = lines.join("\n");
     lines.clear();
-    section_bullets(&mut lines, "Request ledger:", &ledger_lines);
+    let ledger_quotes = quoting_sections(&mut lines, vec![("Request ledger:", ledger)]);
+    let ledger_end = lines.len();
     section_bullets(&mut lines, "Proven tools:", &proven_lines(&proven));
     section_bullets(&mut lines, "Failing tools this plan needs:", &needed);
     section_bullets(&mut lines, "Open to-dos:", &col(4));
@@ -776,8 +900,15 @@ async fn digest(
         "Limits used: {runs} of {} runs, {wakes} of {} wakes.",
         LIMITS.runs, LIMITS.wakes
     ));
-    section(&mut lines, "Earlier in this conversation:", recent);
-    section_bullets(&mut lines, "The person said about this goal:", &said);
+    let mut quotes = quoting_sections(
+        &mut lines,
+        vec![("Earlier in this conversation:", recent), (SAID, said)],
+    );
+    let after_ledger = lines[ledger_end..]
+        .iter()
+        .map(|line| line.chars().count() + 1)
+        .sum();
+    quotes.extend(quotes_before(&ledger_quotes, after_ledger));
     let (body, sizes) = fit::digest(
         start,
         lines.join("\n"),
@@ -795,6 +926,7 @@ async fn digest(
     Ok(Digest {
         body,
         native: json!({"digest": sizes, "digest_summaries": carried}),
+        quotes,
     })
 }
 
@@ -840,16 +972,19 @@ async fn wake_turn(
     let header = "[LINA goal] YYYY-MM-DD HH:MM \n\n".len() + timezone.len();
     let budget =
         window.saturating_sub(system.len() + header + "\n\nWhy you are woken: ".len() + why.len());
-    let Digest { body, mut native } = digest(tx, goal, turn.id, budget, None).await?;
-    (native["note"], native["stalls"]) = (json!({}), json!(marks));
+    let digest = digest(tx, goal, turn.id, budget, None).await?;
     let uid = digest_uid.as_deref().unwrap_or(&turn.message);
-    let body = format!("{body}\n\nWhy you are woken: {why}");
+    let why = format!("\n\nWhy you are woken: {why}");
+    let body = format!("{}{why}", digest.body);
     let follows: bool = tx.query_one(FOLLOWS, &[&goal.id.0]).await?.get(0);
     let carried = if follows {
         talk::carried(tx, &goal.agent, goal.id.0, goal.conversation).await?
     } else {
         talk::Carried::default()
     };
+    let rest = why + &crate::model::image_lines(carried.images.len());
+    let mut native = digest.native(&rest);
+    (native["note"], native["stalls"]) = (json!({}), json!(marks));
     let content = talk::insert_message(
         tx,
         &turn,
@@ -972,10 +1107,9 @@ pub async fn hear(
     if said.is_empty() {
         return Ok(None);
     }
-    let words = format!(
-        "The person said about this goal:\n{}",
-        bullets(&said).join("\n")
-    );
+    let mut lines = Vec::new();
+    let quotes = quoting_sections(&mut lines, vec![(SAID, said)]);
+    let words = lines.join("\n");
     let uid = talk::uid(&turn.agent);
     Ok(Some(
         talk::insert_message(
@@ -984,7 +1118,7 @@ pub async fn hear(
             &uid,
             timezone,
             Said::Core(Opener::Note, &words),
-            Some(json!({"note": {}})),
+            Some(json!({"note": {}, "quoted": quotes})),
         )
         .await?,
     ))
@@ -1118,22 +1252,19 @@ fn goal_ids(g: &Goal) -> (String, String) {
     (g.id.0.to_string(), g.conversation.to_string())
 }
 
-async fn said(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<Vec<String>, StoreError> {
+async fn said(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<Vec<Quoting>, StoreError> {
     let (g, c) = goal_ids(goal);
-    Ok(said_rows(
+    Ok(said_items(
         talk::take_said(tx, &goal.agent, &g, &c, turn).await?,
     ))
 }
 
-fn said_rows(rows: Vec<(i64, String, Option<String>)>) -> Vec<String> {
-    // Text the person forwarded or pasted with the message goes along in its quoted block, so the goal reads it as outside data.
-    rows.iter()
-        .map(|(id, content, outside)| {
-            let own = format!("message {id}: {}", talk::words(content));
-            match outside {
-                Some(outside) => format!("{}\n{outside}", own.trim_end()),
-                None => own,
-            }
+fn said_items(told: Vec<talk::Told>) -> Vec<Quoting> {
+    told.into_iter()
+        .map(|told| {
+            let prefix = format!("- message {}: ", told.message);
+            let words = talk::words(&told.content);
+            Quoting::new(&prefix, told.message, words, told.outside)
         })
         .collect()
 }
@@ -1409,12 +1540,20 @@ fn gist(result: &str) -> Option<String> {
         })
 }
 
-fn format_earlier(role: &str, content: &str) -> String {
-    if role == "user" {
-        format!("- person: {}", talk::words(content))
+fn earlier_entry(entry: &talk::RecentEntry) -> Quoting {
+    let (prefix, words) = if entry.role == "user" {
+        ("- person: ", talk::words(&entry.content))
     } else {
-        format!("- you: {content}")
+        ("- you: ", entry.content.as_str())
+    };
+    // Only a forget leaves a message of the history without text.
+    if entry.content.is_empty() {
+        return Quoting {
+            item: format!("{prefix}{FORGOTTEN}"),
+            quotes: Vec::new(),
+        };
     }
+    Quoting::new(prefix, entry.message, words, None)
 }
 
 pub(crate) fn section(lines: &mut Vec<String>, heading: &str, items: Vec<String>) {

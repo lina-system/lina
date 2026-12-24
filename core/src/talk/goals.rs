@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::time::SystemTime;
 
 use serde_json::Value;
+use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
@@ -14,7 +15,7 @@ use crate::memory::briefing;
 use crate::store::{AgentId, StoreError, Transaction};
 
 pub(crate) use super::history::{
-    entries_before as history_entries_before, recent_entries as recent_history,
+    RecentEntry, entries_before as history_entries_before, recent_entries as recent_history,
 };
 pub(crate) use super::input::Input;
 pub(crate) use super::point::card as point_card;
@@ -31,6 +32,8 @@ const CREATE_GOAL_CONVERSATION: &str = "INSERT INTO talk.conversations (conversa
 const STORED_PROMPT: &str =
     "SELECT system_prompt, prompt_rules FROM talk.conversations WHERE conversation_id = $1";
 const SET_RENDERED_PROMPT: &str = "UPDATE talk.conversations SET system_prompt = $2, prompt_rules = $3 WHERE conversation_id = $1";
+const OWNER_ROWS: &str = "SELECT turn_id, message_id, coalesce(content, ''), forgotten_at IS NOT NULL FROM talk.messages
+    WHERE (turn_id = ANY($1) OR message_id = ANY($2)) AND role = 'user' AND speaker = 'owner' ORDER BY message_id";
 const OPENING_MESSAGE: &str = "SELECT m.message_id FROM talk.messages m
     WHERE m.agent_id = $1 AND m.role = 'user' AND m.speaker = 'owner'
       AND m.native -> 'opened' ? $2
@@ -39,22 +42,25 @@ const OPENING_MESSAGE: &str = "SELECT m.message_id FROM talk.messages m
 // A message told again keeps each turn it was told to before in `tried` (crate::talk::attempts).
 const TAKE_SAID: &str = "WITH told AS (UPDATE talk.messages SET native = native || jsonb_build_object('told', $4::uuid)
         || CASE WHEN native ? 'told' THEN jsonb_build_object('tried', coalesce(native -> 'tried', '[]') || jsonb_build_array(native -> 'told')) ELSE '{}' END
-    WHERE messages.agent_id = $1 AND messages.role = 'user' AND messages.speaker = 'owner'
-      AND messages.native #>> '{ref,id}' = $2 AND messages.conversation_id <> $3
-      AND (NOT (messages.native ? 'told') OR EXISTS (SELECT FROM talk.turns
-          WHERE turns.conversation_id = $3::uuid AND turns.turn_id::text = messages.native ->> 'told'
-            AND turns.state IN ('failed', 'interrupted')))
+    WHERE message_id IN (SELECT message_id FROM talk.messages
+        WHERE messages.agent_id = $1 AND messages.role = 'user' AND messages.speaker = 'owner'
+          AND messages.native #>> '{ref,id}' = $2 AND messages.conversation_id <> $3
+          AND (NOT (messages.native ? 'told') OR EXISTS (SELECT FROM talk.turns
+              WHERE turns.conversation_id = $3::uuid AND turns.turn_id::text = messages.native ->> 'told'
+                AND turns.state IN ('failed', 'interrupted')))
+        FOR NO KEY UPDATE)
     RETURNING message_id, content, turn_id)
-    SELECT told.message_id, told.content,
-        (SELECT o.content FROM talk.messages o WHERE o.speaker = 'outside' AND o.native ?| array['forwarded', 'pasted']
+    SELECT told.message_id, told.content, outside.message_id, outside.content
+    FROM told LEFT JOIN LATERAL (SELECT o.message_id, o.content FROM talk.messages o
+        WHERE o.speaker = 'outside' AND o.native ?| array['forwarded', 'pasted']
             AND o.message_id = (SELECT min(n.message_id) FROM talk.messages n
-                WHERE n.turn_id = told.turn_id AND n.message_id > told.message_id))
-    FROM told ORDER BY told.message_id";
-const SAID_FOR_TURN: &str = "SELECT m.message_id, m.content,
-        (SELECT o.content FROM talk.messages o WHERE o.speaker = 'outside' AND o.native ?| array['forwarded', 'pasted']
+                WHERE n.turn_id = told.turn_id AND n.message_id > told.message_id)) AS outside ON true
+    ORDER BY told.message_id";
+const SAID_FOR_TURN: &str = "SELECT m.message_id, m.content, outside.message_id, outside.content
+    FROM talk.messages m LEFT JOIN LATERAL (SELECT o.message_id, o.content FROM talk.messages o
+        WHERE o.speaker = 'outside' AND o.native ?| array['forwarded', 'pasted']
             AND o.message_id = (SELECT min(n.message_id) FROM talk.messages n
-                WHERE n.turn_id = m.turn_id AND n.message_id > m.message_id))
-    FROM talk.messages m
+                WHERE n.turn_id = m.turn_id AND n.message_id > m.message_id)) AS outside ON true
     WHERE m.agent_id = $1 AND m.native ->> 'told' = $2::text
     ORDER BY m.message_id";
 
@@ -223,37 +229,76 @@ pub(crate) async fn opening_message_id(
         .map(|row| row.get(0)))
 }
 
+/// A message of the person, whose content is empty once it is forgotten.
+pub(crate) struct OwnerRow {
+    pub turn: Option<Uuid>,
+    pub message: i64,
+    pub content: String,
+    pub forgotten: bool,
+}
+
+/// The person's messages of these turns, and these messages.
+pub(crate) async fn owner_rows(
+    tx: &Transaction<'_>,
+    turns: &[Uuid],
+    messages: &[i64],
+) -> Result<Vec<OwnerRow>, StoreError> {
+    Ok(tx
+        .query(OWNER_ROWS, &[&turns, &messages])
+        .await?
+        .iter()
+        .map(|r| OwnerRow {
+            turn: r.get(0),
+            message: r.get(1),
+            content: r.get(2),
+            forgotten: r.get(3),
+        })
+        .collect())
+}
+
+/// What the person said about a goal in another conversation.
+pub(crate) struct Told {
+    pub message: i64,
+    pub content: String,
+    /// The message that holds the text the person forwarded or pasted with it, and its quoted block.
+    pub outside: Option<(i64, String)>,
+}
+
+fn told(rows: &[Row]) -> Vec<Told> {
+    rows.iter()
+        .map(|r| Told {
+            message: r.get(0),
+            content: r.get(1),
+            outside: r.get::<_, Option<i64>>(2).zip(r.get(3)),
+        })
+        .collect()
+}
+
 pub(crate) async fn take_said(
     tx: &Transaction<'_>,
     agent: &AgentId,
     goal_id: &str,
     conversation: &str,
     turn: Uuid,
-) -> Result<Vec<(i64, String, Option<String>)>, StoreError> {
+) -> Result<Vec<Told>, StoreError> {
     let rows = tx
         .query(
             TAKE_SAID,
             &[&agent.as_str(), &goal_id, &conversation, &turn],
         )
         .await?;
-    Ok(rows
-        .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2)))
-        .collect())
+    Ok(told(&rows))
 }
 
 pub(crate) async fn said_for_turn(
     tx: &Transaction<'_>,
     agent: &AgentId,
     turn: Uuid,
-) -> Result<Vec<(i64, String, Option<String>)>, StoreError> {
+) -> Result<Vec<Told>, StoreError> {
     let rows = tx
         .query(SAID_FOR_TURN, &[&agent.as_str(), &turn.to_string()])
         .await?;
-    Ok(rows
-        .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2)))
-        .collect())
+    Ok(told(&rows))
 }
 
 pub(crate) async fn has_untold(

@@ -1970,15 +1970,29 @@ pub async fn requests_for_goal(
         .collect())
 }
 
+/// A digest line for an item of the request ledger. `summary` stands between `before` and `after`.
+#[derive(Default)]
+pub(super) struct DigestLine {
+    pub before: String,
+    pub summary: String,
+    pub after: String,
+    /// Where the person's message with the request is, if the item names it.
+    pub turn: Option<Uuid>,
+    pub message: Option<i64>,
+    /// The summary is what the person sent, not a title the agent gave.
+    pub sent: bool,
+}
+
 /// Compact digest lines for a goal's request ledger items, empty when none exist.
 pub(super) async fn digest_lines(
     tx: &Transaction<'_>,
     goal: GoalId,
-) -> Result<Vec<String>, StoreError> {
+) -> Result<Vec<DigestLine>, StoreError> {
     let mut lines = Vec::new();
     let owner_rows = tx
         .query(
-            "SELECT l.state, l.summary, l.next_action, l.blocker_reason, l.result
+            "SELECT l.state, l.summary, l.next_action, l.blocker_reason, l.result, l.turn_id, l.owner_message_id,
+                 l.intake_decision_id IS NOT NULL OR l.owner_message_id IS NOT NULL
              FROM goals.request_ledger_goals lg
              JOIN goals.request_ledger l USING (ledger_id)
              WHERE lg.goal_id = $1
@@ -1988,21 +2002,27 @@ pub(super) async fn digest_lines(
         .await?;
     for row in owner_rows {
         let state: &str = row.get(0);
-        let summary: &str = row.get(1);
         let next: Option<&str> = row.get(2);
         let blocker: Option<&str> = row.get(3);
         let result: Option<&str> = row.get(4);
-        let mut line = format!("[{state}] {summary}");
+        let mut after = String::new();
         if let Some(next) = next {
-            line.push_str(&format!("; next: {next}"));
+            after.push_str(&format!("; next: {next}"));
         }
         if let Some(blocker) = blocker {
-            line.push_str(&format!("; blocker: {blocker}"));
+            after.push_str(&format!("; blocker: {blocker}"));
         }
         if let Some(result) = result {
-            line.push_str(&format!("; result: {result}"));
+            after.push_str(&format!("; result: {result}"));
         }
-        lines.push(line);
+        lines.push(DigestLine {
+            before: format!("[{state}] "),
+            summary: row.get(1),
+            after,
+            turn: row.get(5),
+            message: row.get(6),
+            sent: row.get(7),
+        });
     }
     for req in requests_for_goal(tx, goal).await? {
         let mut line = format!(
@@ -2021,7 +2041,10 @@ pub(super) async fn digest_lines(
         if req.status == RequestStatus::Replaced {
             line.push_str("; prior evidence invalidated");
         }
-        lines.push(line);
+        lines.push(DigestLine {
+            before: line,
+            ..DigestLine::default()
+        });
     }
     Ok(lines)
 }

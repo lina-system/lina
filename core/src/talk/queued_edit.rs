@@ -701,10 +701,11 @@ async fn refresh_queued_goal_digests(
             system.len() + header.len() + "\n\n\n\nWhy you are woken: ".len() + why.len(),
         );
         let digest = crate::goals::session::render_digest(tx, goal, entry.turn_id, budget).await?;
-        let new_content = format!("{header}\n\n{}\n\nWhy you are woken: {why}", digest.body);
+        let why = format!("\n\nWhy you are woken: {why}");
+        let new_content = format!("{header}\n\n{}{why}", digest.body);
         tx.execute(
             UPDATE_DIGEST,
-            &[&entry.message_id, &new_content, &digest.native],
+            &[&entry.message_id, &new_content, &digest.native(&why)],
         )
         .await?;
     }
