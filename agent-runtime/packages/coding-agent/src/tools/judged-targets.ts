@@ -83,6 +83,15 @@ export function assertOpenedJudged(judged: JudgedCall | undefined, file: string)
 }
 
 /**
+ * Right before `file` is deleted, also as the source of a move: it is no link. The call was judged by the file a link
+ * leads to, but the link itself would go.
+ */
+export function assertRemovedJudged(judged: JudgedCall | undefined, file: string): void {
+	if (!judged || !fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+	throw new ToolError("Not done: this path is a link, and an edit neither deletes nor moves a link here.");
+}
+
+/**
  * Right before a search opens `roots`: each file or folder on this machine is one the call was judged by, or lies below
  * a folder judged with all of its files. The list of roots is parsed once for the judgement and once for the search;
  * this holds whatever either of them made of it. An archive passes `trees` empty: what is

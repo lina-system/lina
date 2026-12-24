@@ -44,7 +44,13 @@ import type { ToolSession } from "../tools";
 import { type EditMode } from "../tools/details/edit";
 import { earlierCalls, type FileTouchingTool, fileWriteOrder, touchesArtifactsDir } from "../tools/earlier-calls";
 import { approvalTargetKeys } from "../tools/approval-targets";
-import { assertOpenedJudged, assertTargetsJudged, judgedCall, type JudgedCall } from "../tools/judged-targets";
+import {
+	assertOpenedJudged,
+	assertRemovedJudged,
+	assertTargetsJudged,
+	judgedCall,
+	type JudgedCall,
+} from "../tools/judged-targets";
 import { cfgReadRecoverMissingPath } from "../tools/settings";
 import { strictestApproval, truncateForPrompt } from "../tools/approval";
 import {
@@ -1190,6 +1196,7 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 		for (const file of [request.path, request.moveTo]) {
 			if (file !== undefined && !call.located.has(file)) assertOpenedJudged(judged, file);
 		}
+		if (request.op === "delete" || request.op === "move") assertRemovedJudged(judged, request.path);
 		const journaled = this.session.recordFileChange !== undefined;
 		const before = journaled ? await readSnapshot(request.path) : undefined;
 		const journal = (file: string, after: string | null, snapshot: FileSnapshot | undefined = before) => {
