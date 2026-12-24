@@ -46,7 +46,12 @@ pub(crate) fn marked(folder: &Path) -> bool {
             .any(|mark| fs::symlink_metadata(folder.join(mark)).is_ok_and(|m| m.is_file()))
 }
 
-fn clean(work: &Path, checkout: bool) -> io::Result<()> {
+/// Whether the checkout holds `path`. `held` is there when the work folder is a checkout.
+fn tracked(path: &Path, held: Option<&seal::Held>) -> io::Result<bool> {
+    held.map_or(Ok(false), |held| held.holds(path))
+}
+
+fn clean(work: &Path, held: Option<&seal::Held>) -> io::Result<()> {
     for relative in TOOLS.iter().map(folder).collect::<BTreeSet<_>>() {
         let Some(dir) = unlinked(work, relative).filter(|d| d.is_dir()) else {
             continue;
@@ -56,7 +61,7 @@ fn clean(work: &Path, checkout: bool) -> io::Result<()> {
             let name = entry.file_name();
             if !name.as_encoded_bytes().starts_with(PREFIX.as_bytes())
                 || !marked(&entry.path())
-                || checkout && seal::tracks(work, &Path::new(relative).join(&name))?
+                || tracked(&Path::new(relative).join(&name), held)?
             {
                 continue;
             }
@@ -66,8 +71,14 @@ fn clean(work: &Path, checkout: bool) -> io::Result<()> {
     Ok(())
 }
 
-pub fn render(work: &Path, tool: &Tool, skills: &Skills, checkout: bool) -> io::Result<String> {
-    clean(work, checkout)?;
+pub fn render(
+    work: &Path,
+    tool: &Tool,
+    skills: &Skills,
+    checkout: Option<&Path>,
+) -> io::Result<String> {
+    let held = checkout.map(|node| seal::Held::new(node, work));
+    clean(work, held.as_ref())?;
     let relative = folder(tool);
     let dir = unlinked(work, relative)
         .ok_or_else(|| refused(format!("{relative} leads out of work/")))?;
@@ -81,7 +92,7 @@ pub fn render(work: &Path, tool: &Tool, skills: &Skills, checkout: bool) -> io::
     // Validate all skills before writing any so a refused render leaves nothing behind.
     for (skill, name) in skills.skills.iter().zip(&names) {
         if fs::symlink_metadata(dir.join(name)).is_ok()
-            || checkout && seal::tracks(work, &Path::new(relative).join(name))?
+            || tracked(&Path::new(relative).join(name), held.as_ref())?
         {
             return Err(refused(format!(
                 "the checkout already holds {relative}/{name}"
@@ -120,7 +131,7 @@ pub fn render(work: &Path, tool: &Tool, skills: &Skills, checkout: bool) -> io::
             dir.at(parent)?.write_with(file_name, &content, mode)?;
         }
     }
-    if checkout {
+    if checkout.is_some() {
         // Exclude rendered names individually so repo-owned `lina-*` skills remain visible to git.
         for name in &names {
             folder::exclude(work, &format!("/{relative}/{name}/"))?;
@@ -197,13 +208,13 @@ fn agents(work: &Path) -> io::Result<Option<String>> {
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-pub fn worker_prompt(work: &Path, checkout: bool, worker: &Worker) -> io::Result<String> {
+pub fn worker_prompt(work: &Path, checkout: Option<&Path>, worker: &Worker) -> io::Result<String> {
     worker_prompt_at(work, checkout, worker, None)
 }
 
 pub fn worker_prompt_at(
     work: &Path,
-    checkout: bool,
+    checkout: Option<&Path>,
     worker: &Worker,
     visible: Option<&Path>,
 ) -> io::Result<String> {
@@ -214,18 +225,17 @@ pub fn worker_prompt_at(
     if !fs::symlink_metadata(work)?.is_dir() {
         return Err(refused("The work folder must be a directory.".to_owned()));
     }
-    if checkout {
-        for skill in &skills.skills {
-            let relative = Path::new("skills").join(&skill.name);
-            if seal::tracks(work, &relative)? {
-                return Err(refused(format!(
-                    "The checkout tracks {}.",
-                    relative.display()
-                )));
-            }
+    let held = checkout.map(|node| seal::Held::new(node, work));
+    for skill in &skills.skills {
+        let relative = Path::new("skills").join(&skill.name);
+        if tracked(&relative, held.as_ref())? {
+            return Err(refused(format!(
+                "The checkout tracks {}.",
+                relative.display()
+            )));
         }
     }
-    clean(work, checkout)?;
+    clean(work, held.as_ref())?;
     let absolute = std::path::absolute(work)?;
     let (Some(parent), Some(leaf)) = (absolute.parent(), absolute.file_name()) else {
         return Err(refused("work/ has no parent folder".to_owned()));
@@ -278,7 +288,12 @@ pub fn worker_prompt_at(
             skills.version
         ));
     }
-    if let Some(text) = checkout.then(|| agents(&work)).transpose()?.flatten() {
+    if let Some(text) = checkout
+        .is_some()
+        .then(|| agents(&work))
+        .transpose()?
+        .flatten()
+    {
         prompt.push_str(&format!("\n## AGENTS.md\n\n{}\n", text.trim_end()));
     }
     Ok(prompt)
@@ -331,7 +346,7 @@ mod tests {
         let t0 = TempDir::new("skills");
         for tool in TOOLS {
             let work = t0.path().join(tool.name).join("work");
-            let note = render(&work, tool, &skills, false).unwrap();
+            let note = render(&work, tool, &skills, None).unwrap();
             assert!(note.contains("version v1,") && note.contains("lina-a, lina-b."), "{note}");
             let dir = work.join(tool.skills.unwrap_or("skills"));
             for s in &skills.skills {
@@ -347,61 +362,89 @@ mod tests {
         let owned = w1.join(".claude/skills/lina-deploy/SKILL.md");
         write(&owned, "the repository's\n");
         git_init(&w1);
+        git(&w1, &["commit", "-q", "--allow-empty", "-m", "start"]);
         git(&w1, &["add", ".claude/skills/lina-deploy/SKILL.md"]);
-        render(&w1, claude, &named(&["a"]), true).unwrap();
-        render(&w1, claude, &named(&["b"]), true).unwrap();
+        render(&w1, claude, &named(&["a"]), Some(t0.path())).unwrap();
+        render(&w1, claude, &named(&["b"]), Some(t0.path())).unwrap();
         assert_eq!(fs::read_to_string(&owned).unwrap(), "the repository's\n");
         assert!(!w1.join(".claude/skills/lina-a").exists());
-        assert!(render(&w1, claude, &named(&["deploy"]), true).is_err());
+        assert!(render(&w1, claude, &named(&["deploy"]), Some(t0.path())).is_err());
         fs::remove_dir_all(owned.parent().unwrap()).unwrap();
-        assert!(render(&w1, claude, &named(&["deploy"]), true).is_err() && !owned.exists());
+        assert!(render(&w1, claude, &named(&["deploy"]), Some(t0.path())).is_err() && !owned.exists());
 
         let (outside, linked) = (t1.path().join("outside"), t1.path().join("linked"));
         fs::create_dir_all(&outside).unwrap();
         fs::create_dir_all(&linked).unwrap();
         symlink(&outside, linked.join(".claude")).unwrap();
-        assert!(render(&linked, claude, &named(&["a"]), false).is_err());
+        assert!(render(&linked, claude, &named(&["a"]), None).is_err());
         assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
 
-        assert!(render(&w1, claude, &named(&["a", "deploy"]), true).is_err());
+        assert!(render(&w1, claude, &named(&["a", "deploy"]), Some(t0.path())).is_err());
         assert!(!w1.join(".claude/skills/lina-a").exists());
         let mut cut = named(&["a"]);
         cut.skills[0].files.extend(["x", "x/y"].map(|p| sfile(p, b"")));
-        assert!(render(&w1, claude, &cut, true).is_err());
+        assert!(render(&w1, claude, &cut, Some(t0.path())).is_err());
         assert!(w1.join(".claude/skills/lina-a/x").is_file());
-        render(&w1, claude, &named(&["a"]), true).unwrap();
+        render(&w1, claude, &named(&["a"]), Some(t0.path())).unwrap();
         assert!(!w1.join(".claude/skills/lina-a/x").exists());
 
-        render(&w1, codex, &named(&["b"]), false).unwrap();
+        render(&w1, codex, &named(&["b"]), None).unwrap();
         assert!(!w1.join(".claude/skills/lina-a").exists());
         let former = w1.join(folder(codex)).join("lina-b");
         fs::rename(former.join(MARKER), former.join(FORMER_MARKER)).unwrap();
-        render(&w1, codex, &named(&["b"]), false).unwrap();
+        render(&w1, codex, &named(&["b"]), None).unwrap();
         assert!(former.join(MARKER).is_file() && !former.join(FORMER_MARKER).exists());
         let mark_out = t1.path().join("out/skills/lina-a");
         write(&mark_out.join(MARKER), "");
         fs::remove_dir_all(w1.join(".claude")).unwrap();
         symlink(t1.path().join("out"), w1.join(".claude")).unwrap();
         symlink(&mark_out, w1.join(".agents/skills/lina-link")).unwrap();
-        render(&w1, codex, &named(&["b"]), false).unwrap();
+        render(&w1, codex, &named(&["b"]), None).unwrap();
         assert!(mark_out.join(MARKER).is_file());
         assert!(fs::symlink_metadata(w1.join(".agents/skills/lina-link")).is_ok());
 
         git_init(&w2);
-        render(&w2, claude, &named(&["a"]), true).unwrap();
+        git(&w2, &["commit", "-q", "--allow-empty", "-m", "start"]);
+        render(&w2, claude, &named(&["a"]), Some(t0.path())).unwrap();
         let files = ["SKILL.md", "notes.md"].map(|f| format!(".claude/skills/lina-a/{f}"));
         for f in &files { write(&w2.join(f), "the repository's\n"); git(&w2, &["add", "--force", f]); }
-        render(&w2, claude, &named(&["b"]), true).unwrap();
+        render(&w2, claude, &named(&["b"]), Some(t0.path())).unwrap();
         assert!(w2.join(".claude/skills/lina-b/SKILL.md").is_file());
-        assert!(render(&w2, claude, &named(&["a"]), true).is_err());
+        assert!(render(&w2, claude, &named(&["a"]), Some(t0.path())).is_err());
         for f in &files { assert_eq!(fs::read_to_string(w2.join(f)).unwrap(), "the repository's\n"); }
 
         git_init(&w3);
+        git(&w3, &["commit", "-q", "--allow-empty", "-m", "start"]);
         let written = [".claude", ".agents"].map(|t| w3.join(t).join("skills/lina-new/SKILL.md"));
         for f in &written { write(f, "the tool's\n"); }
-        for checkout in [true, false] {
+        for checkout in [Some(t0.path()), None] {
             render(&w3, claude, &named(&["a"]), checkout).unwrap();
             assert!(written.iter().all(|f| f.is_file()));
+        }
+    }
+
+    #[test]
+    fn a_skill_folder_of_the_commit_stays_whatever_the_index_lists() {
+        let claude = TOOLS.iter().find(|t| t.name == "claude").unwrap();
+        for left in ["unlisted", "no index", "no commit"] {
+            let (temp, node) = (TempDir::new("skill-commit"), TempDir::new("skill-node"));
+            let work = temp.path();
+            let own = work.join(".claude/skills/lina-deploy");
+            write(&own.join("SKILL.md"), "the repository's\n");
+            git_init(work);
+            git(work, &["add", ".claude"]);
+            git(work, &["commit", "-qm", "one"]);
+            write(&own.join(MARKER), "");
+            git(work, &["rm", "-rq", "--cached", ".claude"]);
+            match left {
+                "no index" => fs::remove_file(work.join(".git/index")).unwrap(),
+                "no commit" => write(&work.join(".git/HEAD"), "ref: refs/heads/none\n"),
+                _ => {}
+            }
+            let _ = render(work, claude, &named(&["a"]), Some(node.path()));
+            assert!(own.join("SKILL.md").is_file(), "{left}: a skill folder the commit holds was removed");
+            fs::remove_dir_all(&own).unwrap();
+            assert!(render(work, claude, &named(&["deploy"]), Some(node.path())).is_err(), "{left}: a skill took its place");
         }
     }
 
@@ -425,13 +468,14 @@ mod tests {
         let run = fs::canonicalize(t.path()).unwrap();
         let work = run.join("work");
         git_init(&work);
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "start"]);
         write(&work.join("AGENTS.md"), "Keep it small.\n");
         let alpha: &[u8] = b"---\nname: alpha\n---\nSee ../beta/SKILL.md\n";
         let mut beta = skill("beta", &[("SKILL.md", b"---\nname: beta\n---\nbody\n"), ("scripts/run.sh", b"#!/bin/sh\n")]);
         beta.files[1].executable = true;
         let w = worker("v1", vec![skill("alpha", &[("SKILL.md", alpha)]), beta], "Today is 2030-01-02.\n");
 
-        let prompt = worker_prompt(&work, true, &w).unwrap();
+        let prompt = worker_prompt(&work, Some(t.path()), &w).unwrap();
         assert!(prompt.starts_with("Today is 2030-01-02.\n"), "{prompt}");
         assert!(prompt.contains(&format!("work folder is {}.", work.display())), "{prompt}");
         for name in ["alpha", "beta"] {
@@ -445,12 +489,12 @@ mod tests {
         assert_ne!(script.permissions().mode() & 0o111, 0);
         assert_eq!(names(&work), [".git", "AGENTS.md"]);
 
-        assert!(!worker_prompt(&work, false, &w).unwrap().contains("Keep it small."));
+        assert!(!worker_prompt(&work, None, &w).unwrap().contains("Keep it small."));
         let secret = run.join("outside.md");
         write(&secret, "Outside text.\n");
         fs::remove_file(work.join("AGENTS.md")).unwrap();
         symlink(&secret, work.join("AGENTS.md")).unwrap();
-        assert!(!worker_prompt(&work, true, &w).unwrap().contains("Outside text."));
+        assert!(!worker_prompt(&work, Some(t.path()), &w).unwrap().contains("Outside text."));
     }
 
     #[test]
@@ -461,14 +505,14 @@ mod tests {
         let outside = run.join("outside");
         write(&outside.join("keep.txt"), "mine");
         let first = worker("v1", vec![skill("alpha", &[("SKILL.md", b"one\n"), ("notes.md", b"n\n")])], "p");
-        worker_prompt(&work, false, &first).unwrap();
+        worker_prompt(&work, None, &first).unwrap();
         let kit = run.join("skills-v1");
         write(&kit.join("alpha/stale.md"), "old");
         write(&kit.join("gone/SKILL.md"), "old");
         symlink(&outside, kit.join("alpha/link")).unwrap();
 
         let again = worker("v1", vec![skill("alpha", &[("SKILL.md", b"two\n")])], "p");
-        worker_prompt(&work, false, &again).unwrap();
+        worker_prompt(&work, None, &again).unwrap();
         assert_eq!(names(&kit), [".lina-node", "alpha"]);
         assert_eq!(names(&kit.join("alpha")), ["SKILL.md"]);
         assert_eq!(fs::read(kit.join("alpha/SKILL.md")).unwrap(), b"two\n");
@@ -476,7 +520,7 @@ mod tests {
 
         write(&run.join("skills-keep/x"), "mine");
         let next = worker("v2", vec![skill("alpha", &[("SKILL.md", b"three\n")])], "p");
-        worker_prompt(&work, false, &next).unwrap();
+        worker_prompt(&work, None, &next).unwrap();
         assert!(!kit.exists() && run.join("skills-v2/alpha/SKILL.md").is_file());
         assert_eq!(fs::read(run.join("skills-keep/x")).unwrap(), b"mine");
     }
@@ -487,7 +531,7 @@ mod tests {
         let run = fs::canonicalize(t.path()).unwrap();
         let work = run.join("work");
         let good = || skill("ok", &[("SKILL.md", b"body\n")]);
-        let attempt = |version: &str, skills: Vec<Skill>| worker_prompt(&work, false, &worker(version, skills, "p"));
+        let attempt = |version: &str, skills: Vec<Skill>| worker_prompt(&work, None, &worker(version, skills, "p"));
         assert!(attempt("v1", vec![good(), skill("alpha", &[("../x", b"")])]).is_err());
         assert!(attempt("v1", vec![good(), skill("alpha", &[("/x", b"")])]).is_err());
         assert!(attempt("v1", vec![good(), skill("a/b", &[("SKILL.md", b"")])]).is_err());
@@ -509,13 +553,14 @@ mod tests {
         fs::remove_dir_all(run.join("skills-v1")).unwrap();
 
         git_init(&work);
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "start"]);
         let tools = folder(&TOOLS[0]);
         let tracked = work.join(tools).join("lina-old/SKILL.md");
         write(&tracked, "the repository's\n");
         write(&work.join(tools).join("lina-old").join(MARKER), "");
         write(&work.join(tools).join("lina-gone").join(MARKER), "");
         git(&work, &["add", "--force", &format!("{tools}/lina-old/SKILL.md")]);
-        worker_prompt(&work, true, &worker("v1", vec![good()], "p")).unwrap();
+        worker_prompt(&work, Some(t.path()), &worker("v1", vec![good()], "p")).unwrap();
         assert_eq!(fs::read_to_string(&tracked).unwrap(), "the repository's\n");
         assert!(!work.join(tools).join("lina-gone").exists());
         assert!(!work.join(tools).join("lina-ok").exists());
@@ -523,7 +568,7 @@ mod tests {
         write(&manual, "Tracked content");
         git(&work, &["add", "skills/ok/SKILL.md"]);
         fs::remove_file(&manual).unwrap();
-        assert!(worker_prompt(&work, true, &worker("v2", vec![good()], "p")).is_err());
+        assert!(worker_prompt(&work, Some(t.path()), &worker("v2", vec![good()], "p")).is_err());
         assert!(!run.join("skills-v2").exists() && !manual.exists());
     }
 
@@ -538,8 +583,8 @@ mod tests {
             vec![skill("korean-check", &[("SKILL.md", body)])],
             "You are a LINA Worker.\nChoose the method for the task.",
         );
-        let first = worker_prompt(&work, false, &pkg).unwrap();
-        let second = worker_prompt(&work, false, &pkg).unwrap();
+        let first = worker_prompt(&work, None, &pkg).unwrap();
+        let second = worker_prompt(&work, None, &pkg).unwrap();
         assert_eq!(first, second, "worker_prompt must be byte-identical across runs");
         assert!(first.starts_with("You are a LINA Worker.\nChoose the method for the task."));
         assert!(first.contains("## Work\n\nYour work folder is "));

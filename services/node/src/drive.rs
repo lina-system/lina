@@ -26,6 +26,7 @@ use lina_core::goals::contract::recovery::{Cause as Failure, classify};
 use lina_core::goals::contract::run_result::{Outcome, RunResult};
 use lina_core::large_files::Threshold;
 use lina_core::permissions::redact::Exact;
+use lina_core::wire::worker::placed;
 use regex::{Captures, Regex};
 use rustix::process::{self, Pid, Signal};
 use serde_json::{Value, json};
@@ -64,6 +65,9 @@ const LOG_TAIL: u64 = 16 * 1024;
 pub const PUSH_LIMIT: Duration = Duration::from_secs(600);
 const LIMIT_WAIT_SECS: i64 = 3600;
 
+/// How long a node takes no new run after a set-up found a disk full. Provisional.
+const NO_ROOM_PAUSE: Duration = Duration::from_secs(600);
+
 #[derive(Clone, Copy)]
 pub struct Limits {
     pub push_every: Duration,
@@ -101,6 +105,31 @@ impl Drop for Group {
     }
 }
 
+/// The folders under the home that a tool whose writes the node holds keeps its state in, or `None` for a tool that runs
+/// under its own sandbox.
+fn held_state(tool: &Tool, mode: Mode) -> Option<&'static [&'static str]> {
+    match (mode, &tool.unconfined) {
+        (Mode::Unconfined, Some(u)) => Some(u.state),
+        // The node holds the writes of a tool with no sandbox of its own: the shell and every external agent.
+        _ if tool.name == SHELL || tool.kind == Kind::Agent => Some(&[]),
+        _ => None,
+    }
+}
+
+/// The real paths of the node's folders that a run on the host may write beside its own: every tool the node holds but
+/// the shell gets all of `tasks` and `files`. `files` is made only for such a tool.
+fn shared_writable(folder: &Folder, tool: &Tool, mode: Mode) -> io::Result<Vec<PathBuf>> {
+    if tool.name == SHELL || held_state(tool, mode).is_none() {
+        return Ok(Vec::new());
+    }
+    let [tasks, files] = folder.shared();
+    fs::create_dir_all(&files)?;
+    Ok(vec![fs::canonicalize(tasks)?, fs::canonicalize(files)?])
+}
+
+/// Starts `binary` so that it can write only in `folders`, the temporary folders, the tool's own state and the path the
+/// person allowed. Each of `folders` is given by its real path. One that a link leads elsewhere is refused, because an
+/// earlier run may have made that link.
 pub fn held_command(
     binary: &Path,
     tool: &Tool,
@@ -109,17 +138,12 @@ pub fn held_command(
     allowed: Option<&Path>,
     outbound_ports: &[u16],
 ) -> io::Result<Command> {
-    let state = match (mode, &tool.unconfined) {
-        (Mode::Unconfined, Some(u)) => u.state,
-        // The node holds the writes of a tool with no sandbox of its own: the shell and every external agent.
-        _ if tool.name == SHELL || tool.kind == Kind::Agent => &[],
-        _ => {
-            return if outbound_ports.is_empty() {
-                Ok(Command::new(binary))
-            } else {
-                outbound_command(binary, outbound_ports)
-            };
-        }
+    let Some(state) = held_state(tool, mode) else {
+        return if outbound_ports.is_empty() {
+            Ok(Command::new(binary))
+        } else {
+            outbound_command(binary, outbound_ports)
+        };
     };
     let home = if state.is_empty() {
         None
@@ -130,10 +154,13 @@ pub fn held_command(
                 .ok_or_else(|| io::Error::other("HOME is not set"))?,
         )
     };
-    let mut writable = folders
-        .iter()
-        .map(|f| f.to_path_buf())
-        .chain([env::temp_dir(), PathBuf::from("/tmp")])
+    // A `$TMPDIR` below `/tmp` is on the list with it. A run may have put a link in its place, so it is not resolved.
+    let shared = Path::new("/tmp");
+    let (tmp, real) = (env::temp_dir(), fs::canonicalize(shared)?);
+    let own = (!tmp.starts_with(shared) && !tmp.starts_with(real)).then_some(tmp);
+    let mut writable = [shared.to_path_buf()]
+        .into_iter()
+        .chain(own)
         .chain(
             state
                 .iter()
@@ -145,8 +172,20 @@ pub fn held_command(
             fs::canonicalize(d)
         })
         .collect::<io::Result<Vec<_>>>()?;
-    writable.extend(allowed.map(allowed_target).transpose()?);
-    confinement_command(binary, &writable, outbound_ports)
+    for folder in folders {
+        // Nothing is made for it here: that would be made where a link leads.
+        if fs::canonicalize(folder)? != *folder {
+            return Err(io::Error::other(format!(
+                "{} leads elsewhere through a link; the run is not let write there",
+                folder.display()
+            )));
+        }
+        writable.push(folder.to_path_buf());
+    }
+    let mut allowed = allowed.map(allowed_target).transpose()?;
+    let device = allowed.take_if(|path| !path.is_dir() && !path.is_file());
+    writable.extend(allowed);
+    confinement_command(binary, &writable, device.as_deref(), outbound_ports)
 }
 
 /// What an external agent keeps of the node's own environment: where programs are, the language and the time zone. The
@@ -200,19 +239,28 @@ fn outbound_command(binary: &Path, outbound_ports: &[u16]) -> io::Result<Command
 fn confinement_command(
     binary: &Path,
     writable: &[PathBuf],
+    device: Option<&Path>,
     outbound_ports: &[u16],
 ) -> io::Result<Command> {
-    let folders: Vec<&Path> = writable.iter().map(PathBuf::as_path).collect();
+    // `allow_target` checks the folder it opened, so one swapped for a link since the look at its path is refused too.
+    // It takes no device; only the path the person allowed can be one.
+    let device = device.as_slice();
     if !outbound_ports.is_empty() {
-        let ruleset = lina_core::wire::landlock::ruleset_with_outbound(&folders, outbound_ports)?;
+        let ruleset = lina_core::wire::landlock::ruleset_with_outbound(device, outbound_ports)?;
+        writable
+            .iter()
+            .try_for_each(|path| ruleset.allow_target(path))?;
         let mut cmd = Command::new(binary);
         // SAFETY: `restrict_with_outbound` uses only allocation-free syscalls between fork and exec.
         unsafe { cmd.pre_exec(move || ruleset.restrict_with_outbound()) };
         return Ok(cmd);
     }
-    let ruleset = lina_core::wire::landlock::ruleset(&folders)?.ok_or_else(|| {
+    let ruleset = lina_core::wire::landlock::ruleset(device)?.ok_or_else(|| {
         io::Error::other("this machine has no Landlock to hold a run without its sandbox")
     })?;
+    writable
+        .iter()
+        .try_for_each(|path| ruleset.allow_target(path))?;
     let mut cmd = Command::new(binary);
     // SAFETY: `restrict` performs only two syscalls with no allocation between fork and exec.
     unsafe { cmd.pre_exec(move || ruleset.restrict()) };
@@ -245,6 +293,7 @@ fn outbound_command(binary: &Path, outbound_ports: &[u16]) -> io::Result<Command
 fn confinement_command(
     binary: &Path,
     writable: &[PathBuf],
+    device: Option<&Path>,
     outbound_ports: &[u16],
 ) -> io::Result<Command> {
     let sandbox = Path::new("/usr/bin/sandbox-exec");
@@ -257,6 +306,8 @@ fn confinement_command(
     let quoted = |p: &str| format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\""));
     let mut kept: Vec<String> = writable
         .iter()
+        .map(PathBuf::as_path)
+        .chain(device)
         .map(|d| format!("(require-not (subpath {}))", quoted(&d.to_string_lossy())))
         .collect();
     for dev in ["/dev/null", "/dev/tty", "/dev/ptmx"] {
@@ -511,7 +562,7 @@ async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Result<Option<
     let mut away = None;
     let may = async |commit: &str| match gate
         .core
-        .may_push(gate.held, before.as_deref(), Some(commit))
+        .may_push(gate.held, checkout.pushed().as_deref(), Some(commit))
         .await
     {
         Ok(true) => true,
@@ -548,6 +599,16 @@ async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Result<Option<
 /// nothing, and the run is rejected. Only a try that hangs is given up, not the wait for the core.
 async fn last_push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Option<Leak> {
     loop {
+        // A push asks origin first, and clones it for a run with secrets. While the core is away both are in vain, and a
+        // node without a network would take origin's silence for the end of the push.
+        // The question names no commit: the core would keep one that an earlier run pushed as the head of this run.
+        if let Err(e) = gate.core.may_push(gate.held, None, None).await
+            && e.away()
+        {
+            note(log, format_args!("the last push waits for the core: {e}"));
+            time::sleep(PAUSE).await;
+            continue;
+        }
         match time::timeout(PUSH_LIMIT, push(gate, checkout, log)).await {
             Ok(Ok(leak)) => return leak,
             Ok(Err(_)) => time::sleep(PAUSE).await,
@@ -1299,7 +1360,6 @@ async fn start(
         Brief::Stdin => Stdio::from(File::open(folder.root.join("brief.md"))?),
         Brief::After(_) => Stdio::null(),
     };
-    let [tasks, files] = folder.shared();
     let build_cache = if dirs.volume.is_none()
         && tool.name == SHELL
         && let Some(cfg) = dirs.build_cache
@@ -1349,6 +1409,7 @@ async fn start(
                 readonly: false,
             },
         ];
+        let [_, files] = folder.shared();
         fs::create_dir_all(&files)?;
         let files = slot::absolute_mount_path(&files);
         mounts.push(SlotMount {
@@ -1585,11 +1646,10 @@ async fn start(
                 "whole-device outbound gate has no loopback port",
             )
         })?;
-        let writable_folders: Vec<&Path> = if tool.name == SHELL {
-            vec![&folder.work, &run_temp.tmp]
-        } else {
-            vec![&folder.work, &tasks, &files, &run_temp.tmp]
-        };
+        let work = placed(&folder.root)?.join("work");
+        let shared = shared_writable(folder, tool, mode)?;
+        let mut writable_folders: Vec<&Path> = vec![&work, &run_temp.tmp];
+        writable_folders.extend(shared.iter().map(PathBuf::as_path));
         let mut command = held_command(
             &binary,
             tool,
@@ -1896,11 +1956,39 @@ async fn watch(
             report.cause = Cause::Stopped;
             report.incomplete_checkout = true;
         }
+        // The look may have learned of a push whose answer was lost.
+        report.head = checkout.pushed().filter(|p| Some(p) != before.as_ref());
     }
     Some((report, updates))
 }
 
+/// How the core gets back a run whose set-up failed, with `None` for one that took too long. When a disk was full, the
+/// node also takes no run for a while: the core may give the run out again at once, and this node would only clone it
+/// again.
+fn given_back(
+    error: Option<&SetUp>,
+    given: &Given,
+    no_room: &Mutex<Option<std::time::Instant>>,
+) -> Release {
+    let full = matches!(error, Some(SetUp::Io(e)) if e.kind() == io::ErrorKind::StorageFull);
+    if full {
+        let until = std::time::Instant::now() + NO_ROOM_PAUSE;
+        *no_room.lock().unwrap_or_else(PoisonError::into_inner) = Some(until);
+    }
+    match error {
+        Some(SetUp::NotHanded { .. }) => Release::NotHanded,
+        Some(SetUp::Git(_) | SetUp::NotPushed(_)) if given.pinned.is_none() => {
+            Release::CheckoutFailed
+        }
+        // The core takes this answer only for a run it reserved room for.
+        _ if full && given.reservation.is_some() => Release::Disk,
+        _ => Release::Unavailable,
+    }
+}
+
 pub struct Ties<'a> {
+    /// Until when the node takes no run, because a disk was full.
+    pub no_room: &'a Mutex<Option<std::time::Instant>>,
     pub warm: Option<&'a crate::warm::Store>,
     pub accepted: &'a OnceLock<()>,
     pub led: &'a OnceLock<Pid>,
@@ -2050,11 +2138,8 @@ pub async fn drive(
         result=time::timeout(limits.wall,preparation)=>match result {
             Ok(Ok(prepared))=>prepared,
             failure => {
-                let reason = match &failure {
-                    Ok(Err(SetUp::NotHanded { .. })) => Release::NotHanded,
-                    Ok(Err(SetUp::Git(_) | SetUp::NotPushed(_))) if given.pinned.is_none() => Release::CheckoutFailed,
-                    _ => Release::Unavailable,
-                };
+                let error = failure.as_ref().ok().and_then(|made| made.as_ref().err());
+                let reason = given_back(error, &given, ties.no_room);
                 match failure {
                     Ok(Err(e)) => note(&folder.log, format_args!("the set-up failed: {e}")),
                     _ => note(&folder.log, "runtime preparation timed out"),
@@ -3144,6 +3229,155 @@ esac
     }
 
     #[tokio::test]
+    async fn a_link_in_the_place_of_a_work_folder_lets_a_held_run_write_nowhere_else() {
+        if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
+            return;
+        }
+        let shell = lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == SHELL).unwrap();
+        for linked in ["nothing", "work", "task"] {
+            let node = TempDir::outside_tmp("linked");
+            let (task, other) = (node.path().join("tasks/one"), node.path().join("seals/other"));
+            let work = task.join("work");
+            fs::create_dir_all(other.join("work")).unwrap();
+            fs::create_dir_all(node.path().join("tasks")).unwrap();
+            match linked {
+                "work" => {
+                    fs::create_dir(&task).unwrap();
+                    std::os::unix::fs::symlink(other.join("work"), &work).unwrap();
+                }
+                "task" => std::os::unix::fs::symlink(&other, &task).unwrap(),
+                _ => fs::create_dir_all(&work).unwrap(),
+            }
+            let (own, reached) = (work.join("own"), other.join("work/reached"));
+            if let Ok(mut held) = held_command(Path::new("/bin/sh"), shell, Mode::Confined, &[&work], None, &[]) {
+                // A refused `: >` ends the shell, so the write that must work comes first.
+                held.args(["-c", ": > \"$1\"; : > \"$2\"", "sh"]).args([&own, &reached]).stderr(Stdio::null());
+                held.status().await.unwrap();
+            }
+            if linked == "nothing" {
+                assert!(own.exists(), "set-up: a run cannot write its own work folder");
+            }
+            if linked == "task" {
+                fs::remove_dir_all(other.join("work")).unwrap();
+                assert!(held_command(Path::new("/bin/sh"), shell, Mode::Confined, &[&work], None, &[]).is_err());
+                assert!(!other.join("work").exists(), "the node made a folder where the link leads");
+                continue;
+            }
+            assert!(!reached.exists(), "a run wrote outside its task, with a link in the place of: {linked}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_link_in_the_place_of_the_nodes_temporary_folder_lets_a_held_run_write_nowhere_else() {
+        const CHILD: &str = "LINA_TEST_HELD_TMPDIR";
+        if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
+            return;
+        }
+        // The node reads `TMPDIR` from its own environment, so its part runs in a child.
+        if let Some(root) = env::var_os(CHILD).map(PathBuf::from) {
+            let shell = lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == SHELL).unwrap();
+            let work = root.join("work");
+            let mut held = held_command(Path::new("/bin/sh"), shell, Mode::Confined, &[&work], None, &[]).unwrap();
+            held.args(["-c", ": > \"$1\"; : > \"$2\"", "sh"]).args([work.join("own"), root.join("other/reached")]);
+            held.status().await.unwrap();
+            return;
+        }
+        let root = TempDir::outside_tmp("tmpdir");
+        let tmp = Path::new("/tmp").join(format!("lina-node-tmpdir-{}", Uuid::new_v4()));
+        for dir in ["work", "other"] {
+            fs::create_dir(root.path().join(dir)).unwrap();
+        }
+        std::os::unix::fs::symlink(root.path().join("other"), &tmp).unwrap();
+        let name = "drive::tests::a_link_in_the_place_of_the_nodes_temporary_folder_lets_a_held_run_write_nowhere_else";
+        let child = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env(CHILD, root.path())
+            .env("TMPDIR", &tmp)
+            .output();
+        fs::remove_file(&tmp).unwrap();
+        let child = child.unwrap();
+        assert!(child.status.success(), "set-up: {}", String::from_utf8_lossy(&child.stdout));
+        assert!(root.path().join("work/own").exists(), "set-up: the run cannot write its own folder");
+        assert!(!root.path().join("other/reached").exists(), "a run wrote where the link leads");
+    }
+
+    #[test]
+    fn a_run_whose_disk_was_full_goes_back_in_a_way_the_core_takes_and_the_node_waits() {
+        let mut given: Given = serde_json::from_value(json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(),
+        }))
+        .unwrap();
+        let no_room = Mutex::new(None);
+        let other = SetUp::Io(io::ErrorKind::PermissionDenied.into());
+        assert!(matches!(given_back(Some(&other), &given, &no_room), Release::Unavailable));
+        assert!(no_room.lock().unwrap().is_none(), "the node waits though no disk was full");
+        let full = SetUp::Io(io::ErrorKind::StorageFull.into());
+        assert!(matches!(given_back(Some(&full), &given, &no_room), Release::Unavailable), "the core ignores this answer");
+        assert!(no_room.lock().unwrap().take().is_some_and(|until| until > std::time::Instant::now()), "the node takes the run again at once");
+        given.reservation = Some(serde_json::from_value(json!({"memory_mib": 1, "parallelism": 1.0, "limit_mib": 1, "disk_mib": 1})).unwrap());
+        assert!(matches!(given_back(Some(&full), &given, &no_room), Release::Disk));
+        assert!(no_room.lock().unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_device_the_person_allowed_can_be_written() {
+        if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
+            return;
+        }
+        let shell = lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == SHELL).unwrap();
+        let device = Path::new("/dev/zero");
+        let mut held = held_command(Path::new("/bin/sh"), shell, Mode::Confined, &[], Some(device), &[])
+            .expect("the device is refused");
+        held.args(["-c", "echo x > /dev/zero"]);
+        assert!(held.status().await.unwrap().success());
+    }
+
+    #[test]
+    fn the_folder_of_large_files_is_made_only_for_a_tool_that_may_write_it() {
+        let tool = |name| lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == name).unwrap();
+        for (name, mode, written) in [
+            (SHELL, Mode::Confined, false),
+            ("claude", Mode::Confined, false),
+            ("cursor", Mode::Confined, false),
+            ("cursor", Mode::Unconfined, true),
+            ("omo", Mode::Confined, true),
+        ] {
+            let temp = TempDir::new("shared-writable");
+            let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+            let node = temp.path().canonicalize().unwrap();
+            let expected = if written { vec![node.join("tasks"), node.join("files")] } else { Vec::new() };
+            assert_eq!(shared_writable(&folder, tool(name), mode).unwrap(), expected, "{name}");
+            assert_eq!(node.join("files").exists(), written, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_run_works_in_a_node_folder_and_on_a_volume_the_operator_linked() {
+        if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
+            return;
+        }
+        let shell = lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == SHELL).unwrap();
+        let temp = TempDir::outside_tmp("operator-links");
+        let (disk, volume, node) = (temp.path().join("disk"), temp.path().join("volume"), temp.path().join("node"));
+        fs::create_dir(&disk).unwrap();
+        fs::create_dir(&volume).unwrap();
+        std::os::unix::fs::symlink(&disk, &node).unwrap();
+        std::os::unix::fs::symlink(&volume, disk.join("tasks")).unwrap();
+        let given: Given = serde_json::from_value(json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(),
+        }))
+        .unwrap();
+        let folder = Folder::open(&node, given.task).unwrap();
+        folder.checkout(&given).await.unwrap();
+        let work = placed(&folder.root).unwrap().join("work");
+        assert!(work.starts_with(&volume));
+        let mut held = held_command(Path::new("/bin/sh"), shell, Mode::Confined, &[&work], None, &[]).unwrap();
+        held.args(["-c", ": > own"]).current_dir(&folder.work);
+        assert!(held.status().await.unwrap().success());
+        assert!(folder.work.join("own").exists());
+    }
+
+    #[tokio::test]
     async fn shell_runs_capture_exit_codes_output_and_isolate_concurrent_workspaces() {
         if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
             return;
@@ -3169,7 +3403,7 @@ esac
                     Path::new("/bin/sh"),
                     shell_tool,
                     Mode::Confined,
-                    &[&folder.work, &run_tmp],
+                    &[&placed(&folder.root).unwrap().join("work"), &fs::canonicalize(&run_tmp).unwrap()],
                     None,
                     &[],
                 )
@@ -3324,7 +3558,7 @@ esac
             Path::new("/bin/sh"),
             shell_tool,
             Mode::Confined,
-            &[&folder.work, &run_temp.tmp],
+            &[&placed(&folder.root).unwrap().join("work"), &run_temp.tmp],
             None,
             &[],
         )
@@ -3894,7 +4128,7 @@ esac
                     Path::new("/bin/sh"),
                     shell_tool,
                     Mode::Confined,
-                    &[&folder.work, &run_temp.tmp],
+                    &[&placed(&folder.root).unwrap().join("work"), &run_temp.tmp],
                     None,
                     &[],
                 )

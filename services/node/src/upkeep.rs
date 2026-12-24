@@ -865,6 +865,7 @@ async fn handshake(job: &Job) -> Result<(), Failure> {
         fs::remove_dir_all(folder).map_err(no_start)?;
     }
     fs::create_dir_all(&home).map_err(no_start)?;
+    let folder = &fs::canonicalize(folder).map_err(no_start)?;
     let log = File::create(folder.join("output.log")).map_err(no_start)?;
     let mut cmd = held_command(&job.binary, job.tool, Mode::Confined, &[folder], None, &[])
         .map_err(no_start)?;
@@ -953,6 +954,7 @@ async fn proof_run(job: &Job, mode: Mode, brief: &str) -> io::Result<Option<Exit
         fs::remove_dir_all(folder)?;
     }
     fs::create_dir_all(folder)?;
+    let folder = &fs::canonicalize(folder)?;
     let stdin = match job.tool.brief {
         Brief::Stdin => {
             fs::write(folder.join("brief.md"), brief)?;

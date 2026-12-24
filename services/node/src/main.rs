@@ -313,6 +313,8 @@ struct Holding {
 }
 
 struct Runner {
+    /// Until when the node takes no run, because a disk was full.
+    no_room: Arc<Mutex<Option<std::time::Instant>>>,
     check: Option<forge_check::Active>,
     pressure: pressure::Monitor,
     policy: Option<capacity::Policy>,
@@ -528,6 +530,13 @@ fn try_lock(file: &File) -> io::Result<bool> {
 }
 
 impl Runner {
+    /// Whether an unresolved run, or a disk that was full a short time ago, keeps the node from taking another.
+    fn takes_no_run(&self) -> bool {
+        let no_room = *self.no_room.lock().unwrap_or_else(PoisonError::into_inner);
+        no_room.is_some_and(|until| std::time::Instant::now() < until)
+            || has_blocking_reclaim_hold(&self.reclaiming_holds)
+    }
+
     fn standing(&self) -> (Vec<&'static str>, Vec<Failing>) {
         (
             self.tools
@@ -727,7 +736,7 @@ impl Runner {
                 if free < size.disk_mib {
                     return Err(io::ErrorKind::StorageFull.into());
                 }
-                let baseline = disk::size(&folder.join("tasks").join(task.to_string()))?;
+                let baseline = disk::task_size(&folder, task)?;
                 let workspace = disk::Workspace {
                     task,
                     baseline,
@@ -807,6 +816,7 @@ impl Runner {
         let reclaiming_holds = Arc::clone(&self.reclaiming_holds);
         let pending_reclaims = Arc::clone(&self.pending_reclaims);
         let sweep_gate = Arc::clone(&self.sweep_gate);
+        let no_room = Arc::clone(&self.no_room);
         let claim_generation = given.claim_generation;
         let (core, reported) = (Arc::clone(&self.core), self.reported.clone());
         let before = self.drives.remove(&task);
@@ -838,6 +848,7 @@ impl Runner {
                 let _ = before.await;
             }
             let ties = drive::Ties {
+                no_room: &no_room,
                 warm: warm.as_ref(),
                 accepted: &accepted,
                 led: &led,
@@ -1058,10 +1069,14 @@ impl PollDriver for Runner {
             })
             .into();
             self.facts.beside_server = self.pressure.beside_server();
-            if has_blocking_reclaim_hold(&self.reclaiming_holds) {
+            if self.takes_no_run() {
                 if let Some(live) = &mut self.live {
-                    live.pressure = Pressure::Backpressure;
-                    live.avail_cpus = 0.0;
+                    // A higher level stays: at `drain` the core moves runs away.
+                    if live.pressure == Pressure::Ok {
+                        live.pressure = Pressure::Backpressure;
+                        live.avail_memory_mib = 0;
+                        live.avail_cpus = 0.0;
+                    }
                     live.free_gpus.clear();
                 }
                 return 0;
@@ -1070,7 +1085,7 @@ impl PollDriver for Runner {
                 l.pressure == Pressure::Ok && (l.avail_cpus > 0.0 || !self.facts.gpus.is_empty())
             }));
         }
-        if has_blocking_reclaim_hold(&self.reclaiming_holds) {
+        if self.takes_no_run() {
             return 0;
         }
         let reclaiming_gpus: Vec<Option<u32>> = self
@@ -1758,6 +1773,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         state.capacity,
     )?;
     let runner = Runner {
+        no_room: Arc::default(),
         pressure: pressure::Monitor::default(),
         folder: folder_path,
         policy: state.capacity,
@@ -1797,6 +1813,9 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         notes,
     };
     secrets::clear(folder).map_err(Error::Secrets)?;
+    if let Err(error) = seal::sweep(folder) {
+        eprintln!("lina-node: could not remove the git folders a crash left: {error}");
+    }
     let check_target = if runner.container.is_some() {
         check::Target::ContainerUnavailable
     } else {
@@ -1908,6 +1927,16 @@ pub(crate) mod test_support {
             let p = env::temp_dir().join(format!("lina-node-{tag}-{}-{}", std::process::id(), Uuid::new_v4()));
             let _ = fs::remove_dir_all(&p);
             fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+        /// Beside the test program, for a test that needs a folder outside the temporary ones every held run may write.
+        pub fn outside_tmp(tag: &str) -> Self {
+            let program = fs::canonicalize(env::current_exe().unwrap()).unwrap();
+            let p = program.with_file_name(format!("lina-node-{tag}-{}", Uuid::new_v4()));
+            for open in [env::temp_dir(), "/tmp".into()] {
+                assert!(!p.starts_with(fs::canonicalize(open).unwrap()), "set-up: {} may be written anyway", p.display());
+            }
+            fs::create_dir(&p).unwrap();
             Self(p)
         }
         pub fn path(&self) -> &Path { &self.0 }
@@ -2317,20 +2346,28 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// A runner that holds one run, and the run's stop.
-    fn holding(
-        dir: &Path,
-        core: Core,
+    /// A node that holds `run` and polls `server`.
+    async fn runner(
+        folder: &Path,
+        server: axum::Router,
         run: Uuid,
         claim: Uuid,
-    ) -> (Runner, oneshot::Receiver<()>) {
+    ) -> (Runner, oneshot::Receiver<()>, JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let core = Core::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "fixture".into(),
+        )
+        .unwrap();
+        let serving = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
         let (stop, stopped) = oneshot::channel();
         let (notes_tx, _) = mpsc::unbounded_channel();
         let (reported, _) = mpsc::unbounded_channel();
         let (tool_notes, _) = mpsc::unbounded_channel();
         let runner = Runner {
+            no_room: Arc::default(),
             pressure: pressure::Monitor::default(),
-            folder: dir.to_owned(),
+            folder: folder.to_owned(),
             policy: None,
             live: None,
             check: None,
@@ -2366,7 +2403,7 @@ mod tests {
                     notes: notes_tx,
                 },
             )]),
-            exits: outbox::Exits::open(dir, None, None).unwrap(),
+            exits: outbox::Exits::open(folder, None, None).unwrap(),
             batches: Vec::new(),
             full: false,
             drives: HashMap::new(),
@@ -2374,7 +2411,63 @@ mod tests {
             reported,
             notes: tool_notes,
         };
-        (runner, stopped)
+        (runner, stopped, serving)
+    }
+
+    #[tokio::test]
+    async fn a_node_that_takes_no_run_for_a_while_still_sends_a_report_the_core_takes() {
+        use axum::{Json, Router, routing::post};
+        let dir = test_support::TempDir::new("pause-report");
+        let (run, claim) = (Uuid::new_v4(), Uuid::new_v4());
+        let (sent, mut polls) = mpsc::unbounded_channel();
+        let server = Router::new().route(
+            "/api/lina/node/poll",
+            post(move |Json(poll): Json<serde_json::Value>| async move {
+                sent.send(poll).unwrap();
+                Json(serde_json::json!({
+                    "prepare": null, "protected": "unknown", "run": null, "stop": [], "notes": [], "lease": 90.0,
+                }))
+            }),
+        );
+        let (mut runner, _stopped, serving) = runner(dir.path(), server, run, claim).await;
+        runner.policy = Some(capacity::Policy::default());
+        let measured = |pressure, free: u32| Live {
+            warm: Vec::new(),
+            avail_memory_mib: free.into(),
+            avail_cpus: free.into(),
+            free_gpus: Vec::new(),
+            pressure,
+            build_runs: 0,
+            unrealized_memory_mib: 0,
+            disk_mib: None,
+            cap: None,
+            idle_memory_mib: None,
+        };
+        for cause in ["a full disk", "a cleanup that failed"] {
+            if cause == "a full disk" {
+                let until = std::time::Instant::now() + Duration::from_secs(600);
+                *runner.no_room.lock().unwrap() = Some(until);
+            } else {
+                *runner.no_room.lock().unwrap() = None;
+                let hold = ReclaimingHold { _workspace: None, charge: None, gpu: None, blocks_admission: true };
+                runner.reclaiming_holds.lock().unwrap().insert((Uuid::new_v4(), 1), hold);
+            }
+            for (level, free, told) in [
+                (Pressure::Ok, 8, Pressure::Backpressure),
+                (Pressure::Drain, 0, Pressure::Drain),
+            ] {
+                runner.pressure.measured = Some(measured(level, free));
+                let room = runner.available_room().await;
+                runner.poll_once(room).await;
+                let poll = polls.recv().await.unwrap();
+                let live: Live = serde_json::from_value(poll["live"].clone()).unwrap();
+                assert_eq!(poll["room"], 0);
+                assert_eq!(poll["claims"][0]["run"], serde_json::json!(run), "set-up: no run is held");
+                assert!(live.is_valid(), "the core refuses the poll after {cause}, so the held run loses its lease");
+                assert_eq!(live.pressure, told, "the core is told another level after {cause}");
+            }
+        }
+        serving.abort();
     }
 
     #[tokio::test]
@@ -2398,11 +2491,7 @@ mod tests {
                 }))
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let core = Core::new(&url, "fixture".into()).unwrap();
-        let serving = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
-        let (mut runner, mut stopped) = holding(dir.path(), core, run, claim);
+        let (mut runner, mut stopped, serving) = runner(dir.path(), server, run, claim).await;
         runner.held.get_mut(&run).unwrap().accepted.get_or_init(|| ());
         // Without a floor for free disk, which alone would report no CPUs on a small temp folder.
         runner.policy = Some(capacity::Policy {
@@ -2454,18 +2543,18 @@ mod tests {
                 }))
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let core = Core::new(
-            &format!("http://{}", listener.local_addr().unwrap()),
-            "fixture".into(),
-        )
-        .unwrap();
-        let serving = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
-        let (mut runner, mut stopped) = holding(dir.path(), core, run, claim);
+        let (mut runner, mut stopped, serving) = runner(dir.path(), server, run, claim).await;
         let (wait, epoch) = drain_poll(&mut runner).await;
         assert!(runner.held.is_empty());
         assert!(stopped.try_recv().is_ok());
         assert_eq!((wait, epoch), (Duration::ZERO, None));
         serving.abort();
+
+        assert_eq!(runner.available_room().await, 1);
+        let now = std::time::Instant::now();
+        *runner.no_room.lock().unwrap() = Some(now + Duration::from_secs(60));
+        assert_eq!(runner.available_room().await, 0, "a node whose disk was full takes the run again");
+        *runner.no_room.lock().unwrap() = Some(now);
+        assert_eq!(runner.available_room().await, 1, "the node never takes a run again");
     }
 }
