@@ -355,6 +355,79 @@ async fn a_message_is_answered_by_a_turn_on_the_engine() {
     );
 }
 
+/// Compaction locks the conversation and then its summaries, a forget the other way.
+#[tokio::test]
+async fn compaction_waits_for_a_forget_before_it_locks_the_conversation() {
+    use lina_core::store::{AgentId, Store};
+    use lina_core::talk::{TestServices, Turn, presend, test_engine, test_run_turn};
+
+    use crate::goal_history::{insert_msg, insert_turn};
+
+    let stand_in = StandIn::new("engine-turn", "compaction-forget");
+    stand_in.every(&[answer_frame("a1", Some(1_767_225_600_000), "Noted.")]);
+    let database = support::database("engine_turn_compaction_forget");
+    alpha(&database);
+    let (owner, forget) = (owner_client(&database).await, owner_client(&database).await);
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    // A stale conversation is compacted at the start of its next turn.
+    let conv: Uuid = scalar(
+        &owner,
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, stale)
+         VALUES (gen_random_uuid(), 'alpha', 'app', 'sys', true) RETURNING conversation_id",
+        &[],
+    )
+    .await;
+    let words = "And the weather?";
+    let id = insert_turn(&owner, conv, "queued").await;
+    insert_msg(
+        &owner,
+        "said",
+        conv,
+        Some(id),
+        "user",
+        "owner",
+        words,
+        json!({}),
+        None,
+        None,
+        "now()",
+    )
+    .await;
+    // What a running forget holds.
+    forget
+        .batch_execute(
+            "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
+        )
+        .await
+        .unwrap();
+    let agent = AgentId::new("alpha");
+    let turn = Turn::test_new(agent, conv, id, "said".into(), words.into(), false);
+    let services = TestServices::new(
+        store,
+        stand_in.home.clone(),
+        std::sync::Arc::new(presend::Disabled),
+    );
+    let engine = test_engine(stand_in.script.clone(), stand_in.home.clone());
+    let (frames, _heard) = tokio::sync::mpsc::unbounded_channel();
+    tokio::join!(
+        test_run_turn(&services, &engine, turn, frames, std::future::pending()),
+        async {
+            let waits = "SELECT EXISTS (SELECT FROM pg_stat_activity
+                WHERE datname = current_database() AND wait_event_type = 'Lock')";
+            wait_until("the compaction did not wait for the forget", async || {
+                scalar::<bool>(&owner, waits, &[]).await.then_some(())
+            })
+            .await;
+            let row = "SELECT FROM talk.conversations WHERE conversation_id = $1 FOR UPDATE NOWAIT";
+            forget.execute(row, &[&conv]).await.unwrap();
+            forget.batch_execute("COMMIT").await.unwrap();
+        }
+    );
+    let compacted = "SELECT NOT c.stale AND t.state = 'complete'
+        FROM talk.turns AS t JOIN talk.conversations AS c USING (conversation_id) WHERE t.turn_id = $1";
+    assert!(scalar::<bool>(&owner, compacted, &[&id]).await);
+}
+
 /// A conversation's compaction is the core's (lina#110): its `open` leaves the engine's own off, as it did before.
 #[tokio::test]
 async fn a_conversation_leaves_compaction_to_the_core() {
