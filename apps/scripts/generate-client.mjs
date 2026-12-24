@@ -12,7 +12,9 @@ export const SCHEMAS = [
   { source: path.join(API_DIR, "goals.yaml"), output: path.join(root, "client", "src", "api", "goals.generated.ts") },
   { source: path.join(API_DIR, "world.yaml"), output: path.join(root, "client", "src", "api", "world.generated.ts") },
   { source: path.join(API_DIR, "permissions.yaml"), output: path.join(root, "client", "src", "api", "permissions.generated.ts") },
+  { source: path.join(API_DIR, "memory.yaml"), output: path.join(root, "client", "src", "api", "memory.generated.ts") },
   { source: path.join(API_DIR, "platform.yaml"), output: path.join(root, "client", "src", "api", "platform.generated.ts") },
+  { source: path.join(API_DIR, "capture.yaml"), output: path.join(root, "client", "src", "api", "capture.generated.ts") },
 ];
 
 // openapi-typescript builds its output with TypeScript 5's compiler API, which TypeScript 7 does not have, so it is

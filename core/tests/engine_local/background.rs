@@ -8,10 +8,13 @@ use serde_json::{Value, json};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
+use super::admission::{goal_and_chat, owner_message, queued};
 use super::magpie::Magpie;
 use super::server::{Core, TOKEN};
 use super::support;
-use super::{StandIn, alpha, answer_frame, api, client, owner_client, scalar, wait_until};
+use super::{
+    StandIn, alpha, answer_frame, api, client, meet, one_session, owner_client, scalar, wait_until,
+};
 
 async fn talk_history(core: &Core) -> String {
     let resp = client()
@@ -986,6 +989,41 @@ async fn wake_turn_delivers_newly_queued_result_at_next_tool_boundary() {
         scalar::<i64>(&owner, "SELECT count(*) FROM talk.turns", &[]).await,
         2
     );
+}
+
+#[tokio::test]
+async fn a_message_to_a_goal_and_a_background_result_of_it_both_go_through() {
+    for (name, message_first) in [("result_second", true), ("result_first", false)] {
+        let db = support::database(name);
+        let owner = owner_client(&db).await;
+        let agent = AgentId::new("alpha");
+        let (goal, conversation, turn, _) = goal_and_chat(&db, &owner).await;
+        let (store, pid) = one_session(&db).await;
+        let job = background::start_job(&store, &agent, conversation, turn, None, "c1", "Check")
+            .await
+            .unwrap();
+
+        let text = format!("Please update goal:{goal} with the new draft");
+        let message = owner_message(&db, text.clone()).await;
+        let result = (pid, async move {
+            let found = Ok("Finding.".into());
+            background::observe_and_queue(&store, &Background::default(), &agent, job, found)
+                .await
+                .map_err(|error| format!("{error:?}"))
+        });
+        let (message, result) = if message_first {
+            meet(&owner, message, result).await
+        } else {
+            let (result, message) = meet(&owner, result, message).await;
+            (message, result)
+        };
+
+        assert_eq!(message, Ok(()), "{name}");
+        assert_eq!(result, Ok(true), "{name}");
+        assert_eq!(queued(&owner, conversation, &text).await, 1, "{name}");
+        let state: String = scalar(&owner, "SELECT state FROM talk.background_jobs", &[]).await;
+        assert_eq!(state, "queued", "{name}");
+    }
 }
 
 /// The loop waits in its write of a request's usage while the rest queue behind it, and the stop is given before it goes on.

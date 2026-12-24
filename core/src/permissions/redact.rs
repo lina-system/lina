@@ -8,6 +8,10 @@ use std::sync::LazyLock;
 use regex::{Captures, Regex, bytes};
 use serde_json::Value;
 
+mod numbers;
+
+pub(crate) use numbers::luhn;
+
 pub const SECRET: &str = "«redacted-secret»";
 
 /// `text` with every occurrence of each of `values`, in the order given, as [`SECRET`]; an empty value masks nothing.
@@ -706,29 +710,68 @@ pub fn stored(text: &str) -> String {
     mask_fields(&text, &INLINE_PASSWORD, true).into_owned()
 }
 
+/// Masks what [`stored`] does and also card, bank account and national ID numbers, for text a device collected.
+/// Names and phone numbers stay. Other callers keep [`stored`]: some refuse a text that it changes.
+pub(crate) fn captured(text: &str) -> String {
+    numbers::mask(&stored(text))
+}
+
 /// [`stored`] for every string of a JSON value. A field's name also judges every text and number inside a list or an
 /// object under it, by the same rules as a direct text.
 pub(crate) fn stored_json(content: &Value) -> Value {
+    json(content, stored, |_, _| false)
+}
+
+/// [`captured`] for a JSON value, with the names of [`stored_json`]. A card, account or ID number written as a JSON
+/// number is masked too, and the name of an array labels each number in it.
+pub(crate) fn captured_json(content: &Value) -> Value {
+    json(content, captured, |name, value| match value {
+        Value::String(text) => numbers::named(name, &text.replace('\0', "")),
+        Value::Number(n) => {
+            let text = n.to_string();
+            captured(&text) != text || numbers::named(name, &text)
+        }
+        _ => false,
+    })
+}
+
+/// `hides` judges a value by the name of its nearest field, beside the names of secrets. Names and texts are judged
+/// without NUL bytes, which `mask` removes: they must not split a label or a secret.
+fn json(content: &Value, mask: fn(&str) -> String, hides: fn(&str, &Value) -> bool) -> Value {
     // `above` holds the fields around `content` whose names can convict a value, so ordinary names cost nothing below.
-    fn walk(content: &Value, above: &mut Vec<(Label, bool)>) -> Value {
-        let concealed = |text: &str| above.iter().any(|&(l, pw)| masks(Some(l), text, pw));
+    fn walk(
+        content: &Value,
+        field: &str,
+        above: &mut Vec<(Label, bool)>,
+        mask: fn(&str) -> String,
+        hides: fn(&str, &Value) -> bool,
+    ) -> Value {
+        let concealed = |text: &str| {
+            above.iter().any(|&(l, pw)| masks(Some(l), text, pw)) || hides(field, content)
+        };
         match content {
-            Value::String(text) if concealed(text) => Value::String(SECRET.into()),
-            Value::Number(n) if concealed(&n.to_string()) => Value::String(SECRET.into()),
-            Value::String(text) => Value::String(stored(text)),
-            Value::Array(items) => {
-                Value::Array(items.iter().map(|item| walk(item, above)).collect())
+            Value::String(text) if concealed(&text.replace('\0', "")) => {
+                Value::String(SECRET.into())
             }
+            Value::Number(n) if concealed(&n.to_string()) => Value::String(SECRET.into()),
+            Value::String(text) => Value::String(mask(text)),
+            Value::Array(items) => Value::Array(
+                items
+                    .iter()
+                    .map(|item| walk(item, field, above, mask, hides))
+                    .collect(),
+            ),
             Value::Object(map) => {
                 let mut masked = serde_json::Map::new();
                 for (name, value) in map {
+                    let name = name.replace('\0', "");
                     let outer = above.len();
-                    if let Some(l) = label(&name_words(name), false) {
-                        above.push((l, named(name, PASSWORD_PARTS)));
+                    if let Some(l) = label(&name_words(&name), false) {
+                        above.push((l, named(&name, PASSWORD_PARTS)));
                     }
-                    let value = walk(value, above);
+                    let value = walk(value, &name, above, mask, hides);
                     above.truncate(outer);
-                    let mut name = stored(name);
+                    let mut name = mask(&name);
                     // Two names can mask to one text. Both values stay.
                     while masked.contains_key(&name) {
                         name = format!("{name} #{}", masked.len() + 1);
@@ -740,7 +783,7 @@ pub(crate) fn stored_json(content: &Value) -> Value {
             other => other.clone(),
         }
     }
-    walk(content, &mut Vec::new())
+    walk(content, "", &mut Vec::new(), mask, hides)
 }
 
 fn form_decoded(text: &str) -> String {

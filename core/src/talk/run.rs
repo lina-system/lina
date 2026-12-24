@@ -28,6 +28,8 @@ use crate::goals::session;
 use crate::host::Host;
 use crate::memory::sources::{self, Held, Original};
 use crate::model::{self, Call, Part, Purpose, cache};
+use crate::permissions::decision::Allowed;
+use crate::permissions::policy::BlockRule;
 use crate::permissions::redact;
 use crate::permissions::{keep, policy};
 use crate::playbook::Pair;
@@ -60,10 +62,12 @@ pub struct Engine {
     pub home: PathBuf,
 }
 
-const SETUP: &str =
+const SETUP: &str = concat!(
     "SELECT turns.model, turns.reasoning_effort, agents.workdir, agents.context_window, agents.role,
-        conversations.system_prompt, agents.timezone,
-        to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), (SELECT name FROM world.person),
+        conversations.system_prompt, zone.name,
+        to_char(now() AT TIME ZONE zone.name, 'YYYY-MM-DD'), ",
+    crate::world::read::person_name!(),
+    ",
         EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers,
         EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND native ? 'awaiting'),
         conversations.prompt_rules,
@@ -72,8 +76,13 @@ const SETUP: &str =
             jsonb_array_elements(m.native#>'{input,parts}') WITH ORDINALITY AS parts(part, n)
         WHERE m.uid = $2 AND m.speaker = 'owner' AND part->>'type' = 'text')
     FROM talk.turns JOIN talk.conversations USING (conversation_id)
-        JOIN world.agents ON agents.agent_id = turns.agent_id
-    WHERE turns.turn_id = $1";
+        ",
+    crate::world::read::join_settings!("turns.agent_id"),
+    " CROSS JOIN LATERAL (SELECT ",
+    crate::world::read::turn_zone!(),
+    ") AS zone(name)
+    WHERE turns.turn_id = $1"
+);
 const OPENING: &str = "SELECT message_id, content, native->'parts', native->'digest' FROM talk.messages WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
 const SEQ: &str = "SELECT seq FROM talk.turns WHERE turn_id = $1";
 /// The first call of a turn that read outside text marks it (lina#575).
@@ -89,8 +98,11 @@ const PROTECTED_WORK: &str = "SELECT EXISTS (
 const GOAL_WORK: &str = "This call did not run: a goal session never does the work itself. Hand the work to a worker \
                          with plan.";
 pub(super) const NO_OWN_TOOLS: &str = "This tool is not available here.";
-const READ_ROW: &str = "SELECT message_id FROM talk.messages
-    WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = $2 ORDER BY message_id DESC LIMIT 1";
+/// Holds the message until its source is stored: a forget at the same time ends first and is seen here, or waits and
+/// deletes the source. It is the lock `REPEATED_READ` takes, so that update never has to raise a weaker one.
+const READ_ROW: &str = "SELECT message_id, forgotten_at IS NOT NULL FROM talk.messages
+    WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = $2 ORDER BY message_id DESC LIMIT 1
+    FOR NO KEY UPDATE";
 const REPEATED_READ: &str = "UPDATE talk.messages SET native = jsonb_set(coalesce(native, '{}'),
     '{repeated_sources}', coalesce(native -> 'repeated_sources', '[]') || jsonb_build_array($2::bigint))
     WHERE message_id = $1";
@@ -158,6 +170,7 @@ struct Validated {
 }
 
 const RACY_TOOL_NOTE: &str = "Memory changed while reading; try again.";
+const UNVERIFIED: &str = "Could not verify memory freshness; try again.";
 
 struct WorldRecheck {
     sent: Option<String>,
@@ -346,7 +359,8 @@ enum Answer {
         hard_hold: bool,
         id: String,
         call: String,
-        verdict: frame::Verdict,
+        /// Only a stored verdict lets a call run (lina#586).
+        verdict: Result<Allowed, String>,
         note: Option<String>,
         /// The ask, when what let it run can be taken back. Its answer is judged again when it was kept.
         again: Option<Box<frame::Ask>>,
@@ -376,7 +390,7 @@ impl Answer {
             hard_hold: true,
             gate: false,
             id,
-            text: r#"{"error":"Could not verify memory freshness; try again."}"#.to_owned(),
+            text: json!({"error": UNVERIFIED}).to_string(),
             is_error: true,
             note,
         }
@@ -386,7 +400,11 @@ impl Answer {
 /// What the count of repeats lets a call do.
 enum Gate {
     Open(Option<String>),
-    Shut { reason: String, ends: bool },
+    Shut {
+        rule: BlockRule,
+        reason: String,
+        ends: bool,
+    },
 }
 
 /// What was kept back for a summary when the turn is stopped, split into what goes before the stop and what goes after
@@ -398,25 +416,21 @@ fn kept_at_stop(kept: Vec<Answer>) -> (Vec<Answer>, Vec<Answer>) {
         .partition(|answer| matches!(answer, Answer::Result { .. }));
     for answer in &mut verdicts {
         if let Answer::Verdict { verdict, .. } = answer
-            && *verdict == frame::Verdict::Allow
+            && verdict.is_ok()
         {
-            *verdict = frame::Verdict::Block {
-                reason: STOPPED.into(),
-            };
+            *verdict = Err(STOPPED.into());
         }
     }
     (results, verdicts)
 }
 
 /// A block says why in its reason, so the note joins it there.
-fn noted(verdict: frame::Verdict, note: Option<String>) -> (frame::Verdict, Option<String>) {
+fn noted(
+    verdict: Result<Allowed, String>,
+    note: Option<String>,
+) -> (Result<Allowed, String>, Option<String>) {
     match (verdict, note) {
-        (frame::Verdict::Block { reason }, Some(note)) => (
-            frame::Verdict::Block {
-                reason: format!("{reason}\n{note}"),
-            },
-            None,
-        ),
+        (Err(reason), Some(note)) => (Err(format!("{reason}\n{note}")), None),
         pair => pair,
     }
 }
@@ -1028,6 +1042,7 @@ pub async fn run(
                 role: setup.role.clone(),
                 settling: std::sync::Mutex::default(),
                 staged_asks: std::sync::Mutex::default(),
+                hosted: std::sync::Mutex::default(),
                 mutations_blocked: std::sync::atomic::AtomicBool::new(false),
             };
             let mut c = Conversing {
@@ -1950,7 +1965,10 @@ async fn setup(
         Mode::App => (super::kind(tx, turn).await?, None),
     };
     match kind {
-        Kind::App => super::keep_prompt_with(tx, turn, services.briefing).await?,
+        Kind::App => {
+            session::lock_drift(tx).await?;
+            super::keep_prompt_with(tx, turn, services.briefing).await?;
+        }
         Kind::Goal => session::keep_rules(tx, turn).await?,
     }
     let opening = tx.query(OPENING, &[&turn.id]).await?;
@@ -1987,11 +2005,10 @@ async fn setup(
     if kind == Kind::Goal {
         super::attempts::note(tx, turn, &timezone).await?;
     }
-    let mut head = format!(
-        "{}\n{}",
-        prompt::calendar(today, &timezone),
-        prompt::setup(&model, &effort, person.as_deref())
-    );
+    let mut head = prompt::calendar(today, &timezone);
+    if let Some(name) = &person {
+        head = format!("{head}\n{}", prompt::person(name));
+    }
     if let Some(forge) = &services.forge {
         head = format!("{head}\n{}", prompt::inbox(&forge.inbox));
     }
@@ -2326,7 +2343,7 @@ async fn scrub_racy_tool_result(
 ) -> Result<(), Failure> {
     turn.scoped(store, async |tx| {
         // A forget holds this lock from before its first message row to its end, so neither ever waits for the other
-        // half way. The events lock would not do: a forget locks the rows of a pass before it takes that one.
+        // half way. The events lock would not do: only a forget of messages takes that one before the rows of a pass.
         tx.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
             &[],
@@ -2752,6 +2769,7 @@ impl<'a> Conversing<'a, '_> {
                         match gate {
                             Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
                                 let text = "Skipped because the person interrupted the report.".to_owned();
+                                host.refuse_call(&call, BlockRule::InterruptedReport, &text).await;
                                 self.push_answer(answers, &mut length, async move {
                                     Answer::Result { hold: false, hard_hold: false, gate: false, id: call.id, text, is_error: true, note: None }
                                 });
@@ -2794,7 +2812,8 @@ impl<'a> Conversing<'a, '_> {
                                     }
                                 });
                             }
-                            Gate::Shut { reason, ends } => {
+                            Gate::Shut { rule, reason, ends } => {
+                                host.refuse_call(&call, rule, &reason).await;
                                 let answer = Answer::Result { hold: false, hard_hold: false, gate: false, id: call.id, text: reason, is_error: true, note: None };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
                                     self.push_answer(answers, &mut length, async move { answer });
@@ -2820,15 +2839,16 @@ impl<'a> Conversing<'a, '_> {
                                     asks.closed().await;
                                 }
                                 let verdict = match refused {
-                                    Some(reason) => frame::Verdict::Block { reason: reason.to_owned() },
-                                    None if hosted => frame::Verdict::Allow,
+                                    Some(reason) => Err(host.refuse(&ask, BlockRule::TurnLimits, reason).await),
+                                    None if hosted => host.allow_hosted(&ask).await,
                                     None => host.ask(&ask).await,
                                 };
                                 let (verdict, note) = noted(verdict, note);
                                 Answer::Verdict { hold: false, hard_hold: false, id: ask.id.clone(), call: ask.call.clone(), verdict, note, again: host.can_lapse(&ask).then(|| Box::new(ask)), open }
                             }),
-                            Gate::Shut { reason, ends } => {
-                                let answer = Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None, again: None, open };
+                            Gate::Shut { rule, reason, ends } => {
+                                let verdict = Err(host.refuse(&ask, rule, &reason).await);
+                                let answer = Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict, note: None, again: None, open };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
                                     self.push_answer(answers, &mut length, async move { answer });
                                 }
@@ -3118,12 +3138,12 @@ impl<'a> Conversing<'a, '_> {
                     hard_hold,
                     id,
                     call,
-                    verdict: frame::Verdict::Allow,
+                    verdict: Ok(allowed),
                     note,
                     again: Some(ask),
                     open,
                 } => self.push_answer(answers, length, async move {
-                    let (verdict, note) = noted(host.ask_again(&ask).await, note);
+                    let (verdict, note) = noted(host.ask_again(&ask, allowed).await, note);
                     Answer::Verdict {
                         hold,
                         hard_hold,
@@ -3179,7 +3199,7 @@ impl<'a> Conversing<'a, '_> {
             .filter_map(|answer| match answer {
                 Answer::Verdict {
                     call,
-                    verdict: frame::Verdict::Allow,
+                    verdict: Ok(_),
                     ..
                 } if !self.told.contains(call) => Some(call.clone()),
                 _ => None,
@@ -3225,12 +3245,14 @@ impl<'a> Conversing<'a, '_> {
     fn gate(&mut self, tool: &str, args: &Map<String, Value>, course: Course) -> Gate {
         if self.setup.reset_reply {
             return Gate::Shut {
+                rule: BlockRule::TurnLimits,
                 reason: "Answer from the conversation only. No actions are authorized.".into(),
                 ends: false,
             };
         }
         if self.setup.final_record {
             return Gate::Shut {
+                rule: BlockRule::TurnLimits,
                 reason: "Only the final record is allowed. Write it in your answer.".into(),
                 ends: false,
             };
@@ -3244,6 +3266,7 @@ impl<'a> Conversing<'a, '_> {
                     self.repeated = Some(repeats::failure(tool));
                 }
                 Gate::Shut {
+                    rule: BlockRule::Repeated,
                     reason: repeats::refusal(tool),
                     ends,
                 }
@@ -3386,10 +3409,14 @@ impl<'a> Conversing<'a, '_> {
         let (services, turn) = (self.services, self.turn);
         answers.push(Box::pin(async move {
             let Ok(mut before) = load_forget_mark(&services.store, turn).await else {
+                host.refuse_call(&call, BlockRule::MemoryUnverified, UNVERIFIED)
+                    .await;
                 let answer = Answer::unverified(call.id, note);
                 return (answer, Ok(None), Ok(None), Ok(false), Memory::Failed);
             };
-            let (mut text, mut is_error) = host.tool_call(&call).await;
+            // Each attempt below runs on this one verdict.
+            let admitted = host.admit(&call).await;
+            let (mut text, mut is_error) = host.run(&call, &admitted).await;
             let heard = hear(services, turn, tz).await;
             let mut last_digests = None;
             let mut last_stale_world = Ok(false);
@@ -3434,7 +3461,7 @@ impl<'a> Conversing<'a, '_> {
                 // Unmark hits from the discarded attempt so the retry can return surviving hits.
                 pending.rollback();
                 before = after;
-                (text, is_error) = host.tool_call(&call).await;
+                (text, is_error) = host.run(&call, &admitted).await;
             }
             let answer = Answer::racy(call.id, note);
             (
@@ -3505,9 +3532,8 @@ impl<'a> Conversing<'a, '_> {
                 open,
             } => {
                 self.hold_for(hold, hard_hold);
-                self.stream
-                    .verdict(&call, matches!(verdict, frame::Verdict::Allow));
-                self.handle.verdict(id, verdict, note);
+                self.stream.verdict(&call, verdict.is_ok());
+                self.handle.verdict(id, verdict.into(), note);
                 self.told.insert(call);
                 drop(open);
             }
@@ -4198,7 +4224,10 @@ async fn keep_reads(
                         tx.execute(OUTSIDE, &[&turn.id, tool, &call_id]).await?;
                     }
                     let row = tx.query_one(READ_ROW, &[&turn.id, &call_id]).await?;
-                    let message = row.get(0);
+                    let (message, forgotten) = (row.get(0), row.get(1));
+                    if forgotten {
+                        return Ok(());
+                    }
                     if let Some(source) = sources::keep(tx, turn, message, &orig).await? {
                         tx.execute(REPEATED_READ, &[&message, &source]).await?;
                     }
@@ -4390,6 +4419,8 @@ async fn completed(
                     .await?
                     .is_some();
                 if running {
+                    // Lock order: events::LOCK, then the conversation's row, which each stored line locks.
+                    tx.execute(events::LOCK, &[]).await?;
                     tx.execute("SAVEPOINT presend_commit", &[]).await?;
                     if let Some(text) = &commit.replacement {
                         store_replacement(tx, &session, commit.rows, &commit.model, text).await?;
@@ -4821,9 +4852,9 @@ fn clear_held_state(
 #[cfg(test)]
 mod tests {
     use super::{
-        Answer, Label, STOPPED, Stream, changed_scoped_term, clear_held_state, frame, kept_at_stop,
-        opener_missing, rewrite_goal_tool_lines, should_defer_world_reopen, tool_digests_stale,
-        tool_result_digest,
+        Allowed, Answer, Label, STOPPED, Stream, changed_scoped_term, clear_held_state, frame,
+        kept_at_stop, opener_missing, rewrite_goal_tool_lines, should_defer_world_reopen,
+        tool_digests_stale, tool_result_digest,
     };
     use crate::store::AgentId;
     use crate::talk::Turn;
@@ -4857,15 +4888,15 @@ mod tests {
             note: None,
         };
         let (before, after) = kept_at_stop(vec![
-            verdict("allowed", frame::Verdict::Allow),
+            verdict("allowed", Ok(Allowed::unrecorded())),
             result,
-            verdict("refused", block("Not this file.")),
+            verdict("refused", Err("Not this file.".into())),
         ]);
         assert!(matches!(&before[..], [Answer::Result { id, .. }] if id == "done"));
         let after: Vec<_> = after
             .into_iter()
             .map(|answer| match answer {
-                Answer::Verdict { id, verdict, .. } => (id, verdict),
+                Answer::Verdict { id, verdict, .. } => (id, frame::Verdict::from(verdict)),
                 Answer::Result { id, .. } => panic!("the result {id} goes after the stop"),
             })
             .collect();

@@ -73,7 +73,9 @@ same path, below a folder for licences, so that two files named `LICENSE` do not
 | `lina-server` | For each Linux target: `lina-core`, `lina-node`, `lina-telegram`, the `lina-agent-runtime` built for it and the web app's build (`app/`). | `LICENSE`, `LICENSES/LINA-Module-1.0.txt`, `LICENSES/module-files.txt`, `LICENSES/Hermes-MIT.txt`, `LICENSES/LCM-X-MIT.txt`, the five files of the engine row, `toolbox/NOTICES.md`, `LICENSES/Apache-2.0.txt`, the five files of the chat parts row, `LICENSES/Pretendard-OFL-1.1.txt`, and the two notice files the build makes (below) |
 | `lina-agent-runtime` | For macOS arm64: `lina-agent-runtime` alone. | `LICENSE`, the five files of the engine row |
 
-There is no archive of the native app under `apps/native/`.
+There is no archive of the native app under `apps/native/`. Whether that app can go to TestFlight and the App Store
+under its licences is an open question for legal review (#510):
+[the question and its sources](research/510-app-store-licences.md).
 
 ## What this page does not cover
 

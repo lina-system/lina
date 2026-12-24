@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 use axum::extract::{FromRef, FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::routing::{post, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -455,7 +455,7 @@ async fn give(
         goals::run_unstarted(tx, claimed.run, claimed.claim, &format!("shell: {why}")).await?;
         return Ok(None);
     }
-    let after_rows = goals::artifacts_after(tx, claimed.task).await?;
+    let after_rows = goals::artifacts_after(tx, claimed.run).await?;
     let preview = super::preview::asked(tx, claimed.task.0).await?;
     let row = tx.query_one(AGENT, &[&claimed.run.0]).await?;
     let agent: String = row.get(0);
@@ -533,9 +533,13 @@ async fn give(
         let agent_id = AgentId::new(agent.clone());
         tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
             .await?;
-        let (rules_section, rule_receipts) =
-            crate::memory::briefing::rules_with_receipts_for_goal(tx, &agent_id, claimed.goal.0)
-                .await?;
+        let timezone = crate::world::read::timezone(tx, &agent_id).await?;
+        let (rules_section, rule_receipts) = crate::memory::briefing::rules_with_receipts_for_goal(
+            tx,
+            timezone.as_deref(),
+            claimed.goal.0,
+        )
+        .await?;
         tx.query_one("SELECT set_config('lina.agent_id', '', true)", &[])
             .await?;
         let rules_block = if rules_section.is_empty() {
@@ -1248,6 +1252,8 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/runs/{run}/push", post(push))
         .route("/runs/{run}/sends", post(send))
         .route("/runs/{run}/artifacts/{*name}", put(upload))
+        .route("/machine-reports", get(machines_to_check))
+        .route("/machine-reports/{name}", put(machine_report))
         .route("/sign-ins/{ask}/end", post(sign_in_end))
         .route("/sign-ins/{ask}/prompt", post(prompt))
         .route("/probes/{probe}/end", post(probe::end))
@@ -1286,6 +1292,19 @@ where
             .ok_or_else(unauthorized)?;
         Ok(Self(machine))
     }
+}
+
+async fn machines_to_check(State(app): AppState, Machine(machine): Machine) -> JsonRes {
+    super::machines::to_check(&app, machine).await
+}
+
+async fn machine_report(
+    State(app): AppState,
+    Machine(machine): Machine,
+    Path(name): Path<String>,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+) -> Res<StatusCode> {
+    super::machines::check_report(&app, machine, name, body).await
 }
 
 async fn snapshot_retention(

@@ -121,6 +121,43 @@ async fn restart_answers_once_and_keeps_the_hold_as_context() {
 }
 
 #[tokio::test]
+async fn the_wake_answers_on_the_settings_of_that_moment() {
+    let (db, m, core, _) = ask(
+        "talk_reset_settings",
+        rs! { Reply::Limited(3600), says("The express."), says("At noon.") },
+        "Which train?",
+    )
+    .await;
+    drop(core);
+    db_batch(
+        &db,
+        "UPDATE world.agents SET model = 'model-b', reasoning_effort = 'high' WHERE agent_id = 'alpha'",
+    )
+    .await;
+    db_batch(&db, DUE).await;
+    let core = Core::start(&db, &m);
+    settled(&db, &m, 2).await;
+    let h = hist(&core).await;
+    assert_eq!(h["messages"][0]["state"], "complete");
+    assert_eq!(h["messages"][1]["content"], "The express.");
+    done(&say(&core, "When?").await);
+    let asked: Vec<_> = m
+        .requests()
+        .iter()
+        .map(|r| {
+            let body = &r.body;
+            (
+                vs(body, "model").to_owned(),
+                vs(body, "reasoning_effort").to_owned(),
+            )
+        })
+        .collect();
+    let new = ("model-b".to_owned(), "high".to_owned());
+    assert_ne!(asked[0], new);
+    assert_eq!(asked[1..], [new.clone(), new]);
+}
+
+#[tokio::test]
 async fn second_failure_is_visible_and_waits_for_the_person() {
     let (db, m, core, _) = ask(
         "talk_reset_again",

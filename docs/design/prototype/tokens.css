@@ -66,7 +66,21 @@
   --field-line: #7c8194; /* light.field-line */
   --ring: #405ab7; /* light.ring */
   --error-text: #962f1b; /* light.error-text */
+  --online: #2f9e6b; /* light.online */
+  --away: #c08a2b; /* light.away */
+  --busy: #b4472f; /* light.busy */
+  --offline: #9aa5a1; /* light.offline */
+  --warn-soft: #fcf0d9; /* light.warn-soft */
+  --warn-text: #935c18; /* light.warn-text */
+  --info-soft: #e7effc; /* light.info-soft */
+  --info-text: #365ba1; /* light.info-text */
   --danger-soft: #fbe9e7; /* light.danger-soft */
+  --rail-width: 64px; /* panes.rail */
+  --list: 340px; /* panes.list */
+  --list-narrow: 296px; /* panes.list-narrow */
+  --list-beside: 280px; /* panes.list-beside */
+  --list-folded: 68px; /* panes.list-folded */
+  --side: 380px; /* panes.side */
   --field-line-width: 1px; /* shape.divider-width */
   --tab-underline: 2px; /* shape.tab-underline */
   --icon-stroke: 1.4px; /* shape.icon-stroke */
@@ -154,13 +168,16 @@
   --r-frame: 17px; /* the frame round the goal list and the content */
   --r-menu: 18px; /* the profile menu */
   --r-card: 20px; /* cards in the chat and the composer (docs/design/chat.md) */
-  --r-round: 50%; /* faces, count badges, dots, spinners, ring marks */
+  --r-face: 30%; /* an agent's face; a person's is round */
+  --r-round: 50%; /* a person's face, dots, spinners, ring marks */
   --r-pill: 999px; /* chips, switches and the buttons of a card */
   --shadow-float: 0 4px 16px rgb(0 0 0 / 0.12); /* every floating layer */
   --shadow-open: 0 4px 20px rgb(59 56 32 / 0.04), 0 1px 3px rgb(59 56 32 / 0.03); /* a list row opened in place */
   --shadow-raise: 0 1px 2px rgb(0 0 0 / 0.12); /* the selected segment of a segmented control */
   --shadow-field: 0 1px 3px rgb(22 39 32 / 0.02); /* the composer, which stands in the page */
   --shadow-knob: 0 1px 3px rgb(0 0 0 / 0.25); /* a switch's knob */
+  --shadow-pressed: inset 0 1px 2px rgb(31 33 43 / 0.14); /* a round button that is on */
+  --shadow-face: inset 0 0 0 1px rgb(255 255 255 / 0.14), 0 1px 2px rgb(31 33 43 / 0.14); /* a face in the rail and the goal list */
   --sidebar-width: 240px;
   --list-width: 380px;
   --toolbar: 60px;
@@ -219,6 +236,14 @@
     --accent-fill: #5c86ff;
     --on-accent: #0f1220;
     --ring: #6e95ff;
+    --online: #3db57e;
+    --away: #d9a04a;
+    --busy: #d9654c;
+    --offline: #8a9592;
+    --warn-soft: #3d2e17;
+    --warn-text: #f2c37e;
+    --info-soft: #1e2d4a;
+    --info-text: #a9c4f7;
     --danger-soft: #45231f;
     /* END dark tokens.json */
     --paper-brightness: 82%;
@@ -255,6 +280,14 @@
   --accent-fill: #5c86ff;
   --on-accent: #0f1220;
   --ring: #6e95ff;
+  --online: #3db57e;
+  --away: #d9a04a;
+  --busy: #d9654c;
+  --offline: #8a9592;
+  --warn-soft: #3d2e17;
+  --warn-text: #f2c37e;
+  --info-soft: #1e2d4a;
+  --info-text: #a9c4f7;
   --danger-soft: #45231f;
   /* END dark tokens.json */
   --paper-brightness: 82%;

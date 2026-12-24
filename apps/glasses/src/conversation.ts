@@ -11,6 +11,7 @@ export interface Line {
 
 export interface Question {
   readonly id: string;
+  readonly item: Item;
   readonly title: string;
   readonly options: readonly string[];
   readonly labels: readonly string[];
@@ -54,7 +55,7 @@ export function conversationOf(history: AgentTalkHistory, items: readonly Item[]
     lines.push({ mine: false, text });
     if (open) {
       const options = choices(item);
-      question = { id: item.id, title: text, options, labels: options.map((option) => answerLabel(item, option)) };
+      question = { id: item.id, item, title: text, options, labels: options.map((option) => answerLabel(item, option)) };
     }
   }
   return { lines: lines.filter((line) => line.text), question };

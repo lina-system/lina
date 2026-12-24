@@ -159,6 +159,20 @@ async fn a_later_run_on_another_node_starts_from_the_progress_and_the_acts_and_d
 
     progress(&first, &one, PROGRESS).await;
     let key = approved(&h, &first, &one).await;
+    let allowed: Vec<(String, String)> = h
+        .shared(async |tx| {
+            let rows = tx
+                .query(
+                    "SELECT evidence ->> 'rule', evidence ->> 'grant_key' FROM permissions.decisions WHERE kind = 'allowed'",
+                    &[],
+                )
+                .await?;
+            Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+        })
+        .await;
+    assert_eq!(allowed.len(), 1, "{allowed:?}");
+    assert_eq!(allowed[0].0, "approval.grant");
+    assert!(allowed[0].1.ends_with(&key), "{allowed:?} names {key}");
     let end = json!({"call": "end", "key": key, "ok": true, "result": "request 42 accepted"});
     let (_, ended) = act(&first, &one, end).await;
     assert_eq!(ended["recorded"], "done");
