@@ -14,6 +14,7 @@ use lina_core::goals::{
     StartedBy, TaskId, TaskKind, TaskNeeds, TodoId, show_held,
 };
 use lina_core::nodes::{self, MachineId};
+use lina_core::outgoing;
 use lina_core::permissions;
 use lina_core::permissions::secrets::{self, Field, Secret, Secrets as _, StandIn, Vault};
 use lina_core::push;
@@ -147,7 +148,7 @@ async fn q_all<T: Send + 'static>(
     .await
 }
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
+    lina_core::http_client::builder()
         .no_proxy()
         .default_headers(support::client_headers("web"))
         .build()
@@ -322,6 +323,7 @@ async fn serve_core(
         stall: lina_core::goals::STALL,
         store,
         preview_life: Duration::from_secs(1800),
+        screen_summaries: None,
         ticket_life: Duration::from_secs(30),
         engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,
         tool_limit: Duration::from_secs(60),
@@ -806,6 +808,7 @@ async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
         fast_link: true,
         hostname: String::new(),
         os_only: false,
+        beside_server: false,
         browser: false,
     };
     shared(s, async |tx| {
@@ -1607,12 +1610,23 @@ async fn carded(s: &Store) -> Vec<String> {
     })
     .await
 }
+/// The questions the device is owed once a set time has come: each alone, or as a line of the digest.
 async fn pushed(s: &Store) -> Vec<String> {
-    let owed = shared(s, async |tx| push::push_owed(tx).await).await;
+    let set_time = "2099-01-01T09:00:00Z".parse().unwrap();
+    let owed = shared(s, async |tx| {
+        outgoing::dispatch_due(tx, set_time, "UTC").await?;
+        push::push_owed(tx).await
+    })
+    .await;
     let mut out = Vec::new();
-    for o in owed {
+    for o in owed.iter().filter(|o| !o.close) {
         let v: Value = serde_json::from_str(&o.message).unwrap();
-        out.push(v["title"].as_str().unwrap().to_owned());
+        if o.tag.starts_with("later-digest:") {
+            let lines = v["body"].as_str().unwrap().lines();
+            out.extend(lines.map(|line| line.split_once(" - ").unwrap().1.to_owned()));
+        } else {
+            out.push(v["title"].as_str().unwrap().to_owned());
+        }
     }
     out.sort();
     out
@@ -3188,9 +3202,10 @@ async fn a_goal_question_that_went_ahead_is_not_among_what_waits_and_its_push_is
         .await
     });
     sub.await;
-    // What the sender does with each owed message: the device has it, or has closed it.
+    // One pass of the dispatcher, then what the sender does with each owed message: the device has it, or has closed it.
     let delivered = async || {
         shared(&s, async |tx| {
+            outgoing::dispatch_due(tx, outgoing::now_utc(), "UTC").await?;
             let owed = push::push_owed(tx).await?;
             let mut out = Vec::new();
             for o in &owed {
@@ -3232,14 +3247,19 @@ async fn a_goal_question_that_went_ahead_is_not_among_what_waits_and_its_push_is
         ["Same".to_owned(), "Other".to_owned()],
         [],
     );
-    let mut wood = new_todo(Some(goal), None, all[0], &woods);
+    // All are due today, so each is sent alone.
+    let due = |new| NewTodo {
+        due: Some(today(chrono_tz::UTC)),
+        ..new
+    };
+    let mut wood = due(new_todo(Some(goal), None, all[0], &woods));
     (wood.why, wood.recommend) = ("The cut waits on it.", "Oak");
     let wood = insert_todo(&s, wood).await;
-    let mut leg = new_todo(Some(goal), None, all[1], &legs);
+    let mut leg = due(new_todo(Some(goal), None, all[1], &legs));
     (leg.why, leg.recommend) = ("They cost the most.", "Steel");
     let leg = insert_todo(&s, leg).await;
-    insert_todo(&s, new_todo(Some(goal), None, all[2], &woods)).await;
-    let approval = insert_todo(&s, new_todo(None, None, all[3], &none)).await;
+    insert_todo(&s, due(new_todo(Some(goal), None, all[2], &woods))).await;
+    let approval = insert_todo(&s, due(new_todo(None, None, all[3], &none))).await;
     shared(&s, async |tx| {
         goals::todo_approval(tx, approval, &json!({"target": "git push --force"})).await
     })
@@ -3247,7 +3267,7 @@ async fn a_goal_question_that_went_ahead_is_not_among_what_waits_and_its_push_is
     let linking = NewTodo {
         recommend: "Same",
         once_key: Some("linking"),
-        ..new_todo(None, None, all[4], &same)
+        ..due(new_todo(None, None, all[4], &same))
     };
     let linking = insert_todo(&s, linking).await;
     assert_eq!(waiting().await, all);
@@ -3598,6 +3618,152 @@ async fn a_held_task_wakes_its_goal_once_while_the_others_run() {
     )
     .await;
     assert_eq!(state, "open");
+}
+
+/// lina#675: the step failed, its item was archived and it was removed. Neither its retry nor a step that replaces it
+/// runs or reads the vault.
+#[tokio::test]
+async fn a_removed_step_whose_item_was_archived_neither_runs_again_nor_reads_the_vault() {
+    let (db, s) = store("steps_revoked").await;
+    let token = box_machine(&s).await;
+    let sign_in = new_task("Sign in", None, vec![mail_pw()]);
+    let (goal, conv, tasks) =
+        open_goal(&s, "Order chairs", "do it", std::slice::from_ref(&sign_in)).await;
+    let words = person_said(&s, goal, "Sign in with the mail account.").await;
+    let v = vault(&[("mail", &[("password", MAIL_PW)])]).await;
+    let drop = json!({"drop": [{"task": 1, "why": "the shop closed"}]});
+    let retry = json!({"task": 1, "verdict": "retry", "note": "Try to sign in again."});
+    let mut replies = vec![
+        ("goal", next_call("plan", drop)),
+        ("goal", call("retry", "verify", retry)),
+    ];
+    // The end of this turn, and of each later one the open goal is woken for.
+    replies.extend((0..5).map(|_| ("goal", text("The person must name the account again."))));
+    let m = Magpie::keyed(session, replies);
+    let core = serve_core("steps_revoked", &db, &m, Some(v), true).await;
+    let mut given = Value::Null;
+    until("the step is not given out", async || {
+        given = poll(&core, &token).await;
+        !given.is_null()
+    })
+    .await;
+    archived_in_lina(&s, conv).await;
+    let vault_read = async || (count(&s, USED).await, read_at(&s).await);
+    let before = vault_read().await;
+    assert_eq!((before.0, before.1.is_some()), (1, true));
+
+    let run = given["run"].as_str().unwrap();
+    let blocked = "result: blocked\nstands: The shop refused the sign-in.\nnext: Try again.\n";
+    let end = json!({"claim": given["claim"], "cause": "exit", "exit_code": 0, "result": blocked, "head": null});
+    let ended = client()
+        .post(format!("{core}/api/lina/node/runs/{run}/end"))
+        .bearer_auth(&token)
+        .json(&end)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ended.status(), StatusCode::NO_CONTENT);
+    wait_goal(&m, 3).await;
+    let removed = "it was removed from the plan: the shop closed";
+    let refused = result_text(&asked(&m, "goal")[2], "retry");
+    assert!(refused.contains(removed), "{refused}");
+    let waits: Value = one_id(
+        &s,
+        "SELECT waits FROM goals.goal_stand WHERE goal_id = $1",
+        goal.0,
+    )
+    .await;
+    let held = json!({"kind": "held", "task": "Sign in", "why": removed});
+    assert!(waits.as_array().unwrap().contains(&held), "{waits}");
+
+    let again = NewTask {
+        needs: TaskNeeds {
+            replaces: Some(1),
+            ..TaskNeeds::default()
+        },
+        ..sign_in
+    };
+    let again = shared(&s, async |tx| {
+        goals::plan_change(tx, goal, &[again], &[]).await
+    })
+    .await[0];
+    let held = verdict(2, "held", secrets::WITHDRAWN, Some(words));
+    until("the replacement is not held", async || {
+        grounds(&s, goal).await.last() == Some(&held)
+    })
+    .await;
+    assert_eq!(poll(&core, &token).await, Value::Null);
+    assert_eq!((runs(&s, tasks[0]).await, runs(&s, again).await), (1, 0));
+    assert_eq!(vault_read().await, before, "nothing more is read");
+}
+
+/// lina#675: access is asked again when a queued run would be given out, not only when it is queued.
+#[tokio::test]
+async fn a_queued_run_whose_item_is_archived_is_not_given_out_until_the_person_names_it_again() {
+    let fields: &[(&str, &str)] = &[("password", MAIL_PW)];
+    let env = ClaimEnv::start("grounds_queued", &[("mail", fields)]).await;
+    let s = &env.store;
+    let (goal, conv, sign_in, plain) = mail_and_plain(s, "Order chairs").await;
+    person_said(s, goal, "Sign in with the mail account.").await;
+    let run = queued_now(s, sign_in).await.unwrap();
+    archived_in_lina(s, conv).await;
+    let other = queued_now(s, plain).await.unwrap();
+
+    assert_eq!(env.poll().await["run"], json!(other.0));
+    assert_eq!(env.poll().await, Value::Null);
+    assert_eq!(env.run(run).await.0, "queued");
+    assert_eq!((count(s, USED).await, read_at(s).await), (0, None));
+    person_said(s, goal, "Use the mail account again.").await;
+    assert_eq!(env.poll().await["run"], json!(run.0));
+}
+
+/// lina#675: a queued run that waits for the person takes none of the goal's three places, and the card says for what.
+#[tokio::test]
+async fn queued_runs_that_wait_for_the_person_take_no_place_from_an_independent_task() {
+    let (db, s) = store("grounds_places").await;
+    let tasks = [
+        new_task("Sign in", None, vec![mail_pw()]),
+        new_task("Read the inbox", None, vec![mail_pw()]),
+        new_task("Order chairs", None, vec![]),
+        new_task("List the vendors", None, vec![]),
+    ];
+    let (goal, conv, ids) = open_goal(&s, "Order chairs", "do it", &tasks).await;
+    person_said(&s, goal, "Sign in with the mail account.").await;
+    for task in &ids[..3] {
+        assert!(queued_now(&s, *task).await.is_some());
+    }
+    archived_in_lina(&s, conv).await;
+    let todo = insert_todo(&s, new_todo(Some(goal), None, "Which chairs?", &[])).await;
+    let hold = "UPDATE goals.tasks SET held_by = ARRAY[$2::uuid] WHERE task_id = $1";
+    shared(&s, async |tx| {
+        Ok(tx.execute(hold, &[&ids[2].0, &todo.0]).await?)
+    })
+    .await;
+
+    let v = vault(&[("mail", &[("password", MAIL_PW)])]).await;
+    let later = (0..3).map(|_| ("goal", text("The person must name the account again.")));
+    let m = Magpie::keyed(session, later.collect());
+    let _core = serve_core("grounds_places", &db, &m, Some(v), true).await;
+    until("the held runs keep the independent task out", async || {
+        runs(&s, ids[3]).await == 1
+    })
+    .await;
+    let waits: Value = one_id(
+        &s,
+        "SELECT waits FROM goals.goal_stand WHERE goal_id = $1",
+        goal.0,
+    )
+    .await;
+    let item = format!("the vault item \"mail\" is {}", secrets::WITHDRAWN);
+    let answer = "it waits for the answer to \"Which chairs?\"";
+    let held: Vec<_> = [
+        ("Sign in", item.as_str()),
+        ("Read the inbox", &item),
+        ("Order chairs", answer),
+    ]
+    .map(|(task, why)| json!({"kind": "held", "task": task, "why": why}))
+    .into();
+    assert_eq!(waits.as_array().unwrap()[..3], held, "{waits}");
 }
 
 #[tokio::test]

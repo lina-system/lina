@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::{GoalId, Kind, RunId, TaskId, TodoId, deadline, emit, exec_hit, goal_stop, lock, run};
+use super::{
+    GoalId, Kind, Output, PlannedKind, RunId, RunWhen, TaskId, TodoId, Uses, deadline, emit,
+    exec_hit, goal_stop, lock, run, steps,
+};
 use crate::goals::handoff::{Outward, Proof};
 use crate::goals::node_tools;
 use crate::nodes::{GpuVendor, Grant, Os};
@@ -178,6 +181,21 @@ pub struct TaskNeeds {
     /// Latest persisted delivery-time recheck outcome for an `at_delivery` URL task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_check: Option<super::recheck::DeliveryCheck>,
+    /// The kind the plan named; [`apply_plan_change`] fills it for a task added without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planned_kind: Option<PlannedKind>,
+    /// The typed fields a run of this task records for later steps (lina#675).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<Output>,
+    /// What this task takes from the tasks in its `after`, each compared by the core with a field of its own outputs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<Uses>,
+    /// The tasks in its `after` that it only waits for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order_only: Vec<i32>,
+    /// The condition on an earlier step's outputs this task starts on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_when: Option<RunWhen>,
     /// The signed-in browser profile the task's run gets (lina#168).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<super::browser_profiles::Need>,
@@ -186,37 +204,17 @@ pub struct TaskNeeds {
 impl TaskNeeds {
     pub fn own(needs: Needs) -> Self {
         TaskNeeds {
-            instruction: None,
-            replaces: None,
-            review_of: None,
             joined: needs.clone(),
             own: needs,
-            skills: None,
-            work_kit: None,
-            work_size: None,
-            no_wake: false,
-            paths: Vec::new(),
-            at_delivery: false,
-            delivery_check: None,
-            browser: None,
+            ..TaskNeeds::default()
         }
     }
 
     pub fn planned(own: Needs, tool: Option<&str>) -> Result<Self, String> {
         Ok(TaskNeeds {
-            instruction: None,
-            replaces: None,
-            review_of: None,
             joined: own.with_tool(tool)?,
             own,
-            skills: None,
-            work_kit: None,
-            work_size: None,
-            no_wake: false,
-            paths: Vec::new(),
-            at_delivery: false,
-            delivery_check: None,
-            browser: None,
+            ..TaskNeeds::default()
         })
     }
 
@@ -236,6 +234,11 @@ impl TaskNeeds {
         self.paths = previous.paths.clone();
         self.at_delivery = previous.at_delivery;
         self.delivery_check = previous.delivery_check.clone();
+        self.planned_kind = previous.planned_kind;
+        self.outputs = previous.outputs.clone();
+        self.uses = previous.uses.clone();
+        self.order_only = previous.order_only.clone();
+        self.run_when = previous.run_when.clone();
         self.browser = previous.browser;
         self
     }
@@ -324,6 +327,7 @@ async fn apply_plan_change(
     let goal_work_kit: Option<String> = work_plan.as_ref().and_then(|r| r.get(0));
     let goal_work_size: Option<String> = work_plan.as_ref().and_then(|r| r.get(1));
     let mut added = Vec::new();
+    let mut changed = false;
     for task in add {
         let id = TaskId(Uuid::new_v4());
         let (kind, repo, base, doer) = match &task.kind {
@@ -331,6 +335,10 @@ async fn apply_plan_change(
             TaskKind::Other { doer } => ("other", None, None, doer.as_ref().map(AgentId::as_str)),
         };
         let mut needs = task.needs.clone();
+        needs.planned_kind.get_or_insert(match task.kind {
+            TaskKind::Code { .. } => PlannedKind::Code,
+            TaskKind::Other { .. } => PlannedKind::Other,
+        });
         if needs.work_kit.is_none() {
             needs.work_kit = goal_work_kit.clone();
         }
@@ -385,11 +393,13 @@ async fn apply_plan_change(
         }
         emit(transaction, Kind::Task, id.0, Some(goal.0)).await?;
         added.push(id);
+        changed = true;
     }
     for (task, why) in drop {
         if !exec_hit(transaction, DROP, &[&task.0, &goal.0, why, &turn]).await? {
             continue;
         }
+        changed = true;
         super::ledger::mark_request_task_deleted(transaction, *task, why).await?;
         emit(transaction, Kind::Task, task.0, Some(goal.0)).await?;
         for row in transaction.query(LIVE_RUN, &[&task.0]).await? {
@@ -398,6 +408,10 @@ async fn apply_plan_change(
         for row in transaction.query(LINKED, &[&task.0]).await? {
             goal_stop(transaction, GoalId(row.get(0)), why).await?;
         }
+    }
+    if changed {
+        steps::save_version(transaction, goal, turn).await?;
+        steps::bind_inputs(transaction, goal).await?;
     }
     Ok(added)
 }

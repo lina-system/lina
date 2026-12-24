@@ -121,13 +121,11 @@ struct Row {
     file: &'static str,
     operation: &'static str,
     succeeds: Call,
-    fails: Option<Call>,
+    fails: Vec<Call>,
 }
 
 macro_rules! ops {
-    ($($file:literal $op:literal => $ok:expr $(, $err:expr)?;)*) => { vec![$(Row { file: $file, operation: $op, succeeds: $ok, fails: ops!(@opt $($err)?) }),*] };
-    (@opt) => { None };
-    (@opt $err:expr) => { Some($err) };
+    ($($file:literal $op:literal => $ok:expr $(, $err:expr)*;)*) => { vec![$(Row { file: $file, operation: $op, succeeds: $ok, fails: vec![$($err),*] }),*] };
 }
 
 async fn oauth_provider(home: &Path) {
@@ -157,8 +155,8 @@ fn put_file(path: PathBuf, bytes: &[u8]) {
 
 async fn run_row(core: &Core, row: &Row, answers: &mut Vec<Answer>) {
     let method = row.operation.split_once(' ').unwrap().0;
-    for (ok, call) in [(true, Some(&row.succeeds)), (false, row.fails.as_ref())] {
-        let Some(call) = call else { continue };
+    let calls = row.fails.iter().map(|call| (false, call));
+    for (ok, call) in std::iter::once((true, &row.succeeds)).chain(calls) {
         let mut req = call.req(core, method);
         seq! {
             if !call.open { let refused = send(call.req(core, method)).await; assert_eq!(refused.status, 401, "{} {}", row.operation, call.path); answers.push(refused); req = req.header("x-lina-token", TOKEN); }
@@ -194,6 +192,10 @@ async fn picture_message(store: &Store, conversation: Uuid, uid: &str) {
         })
         .await
         .unwrap();
+}
+
+fn capture_new(instance: &str) -> Value {
+    json!({"instance": instance, "kind": "stream", "observes": "screen", "device": "laptop", "description": "The text of the screen.", "stall_after_seconds": 300, "enabled": true})
 }
 
 async fn notebook_entries(store: &Store) -> (Uuid, Uuid) {
@@ -235,6 +237,9 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let picture = "msg_picture_000001";
     picture_message(&store, conv, picture).await;
     let (note, foreign_note) = notebook_entries(&store).await;
+    let new = serde_json::from_value(capture_new("contract-screen")).unwrap();
+    let seen =
+        sh! { store, |tx| Ok(lina_core::capture::sources::register(tx, &new).await.unwrap().id) };
     let alpha_skill = store
         .scoped(&AgentId::new("alpha"), async |tx| {
             let files = [goals::run_skills::SkillFile {
@@ -630,6 +635,16 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "revision": "wrong-revision",
         "consume": false
     });
+    let roster = store
+        .shared(async |tx| nodes::roster::current(tx).await)
+        .await
+        .unwrap();
+    let roster_base = format!("r{}", roster.rev);
+    let mut machines = json!(roster.machines);
+    machines
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "phone", "roles": ["user_computer"]}));
     let rows = ops! {
         "permissions" "POST /oauth/flows" => start(), start().other_device();
         "permissions" "GET /oauth/flows/{flow_id}" => to(&path), to(&path).other_device();
@@ -639,6 +654,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "world" "GET /agents" => to("/agents");
         "world" "GET /agents/{agent}" => to("/agents/alpha"), to("/agents/nobody");
         "world" "PATCH /agents/{agent}" => with("/agents/alpha", col.clone()), with("/agents/nobody", col);
+        "world" "GET /person/assignments" => to("/person/assignments");
+        "world" "PATCH /person/assignments" => with("/person/assignments", json!({"timezone": "UTC"})), with("/person/assignments", json!({"lead": null}));
         "world" "GET /responsibilities" => to("/responsibilities");
         "world" "PUT /responsibilities" => with("/responsibilities", json!({"area": "accounts", "agent": "alpha", "keywords": ["statement"]})), with("/responsibilities", json!({"area": "", "agent": "alpha"}));
         "world" "DELETE /responsibilities" => to("/responsibilities?area=accounts&agent=alpha"), to("/responsibilities?area=accounts&agent=alpha").other_device();
@@ -646,7 +663,21 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "platform" "GET /usage/cache-breaks" => to("/usage/cache-breaks?date=2032-01-02"), to("/usage/cache-breaks?date=tomorrow");
         "platform" "GET /usage/world" => to("/usage/world"), to("/usage/world?date=tomorrow");
         "platform" "GET /nodes" => to("/nodes");
+        "platform" "GET /machines" => to("/machines");
+        "platform" "PUT /machines" => with("/machines", json!({"base": roster_base, "reason": "Synthetic", "machines": machines})), with("/machines", json!({"base": roster_base, "reason": " ", "machines": []}));
+        "platform" "GET /machines/history" => to("/machines/history?limit=5"), to("/machines/history?limit=0");
+        "platform" "GET /machines/history/{rev}" => to("/machines/history/r1"), to("/machines/history/r999");
+        "platform" "PUT /machines/reports/{name}" => with("/machines/reports/phone", json!({"ok": true, "line": "Ready"})), with("/machines/reports/nowhere", json!({"ok": true, "line": "Ready"}));
+        "platform" "POST /machines/undo" => with("/machines/undo", json!({"base": format!("r{}", roster.rev + 1), "reason": "Synthetic"})), with("/machines/undo", json!({"base": "r999", "reason": "Synthetic"}));
+        "capture" "GET /capture/sources" => to("/capture/sources"), to("/capture/sources").other_device();
+        "capture" "POST /capture/sources" => with("/capture/sources", capture_new("contract-import")), with("/capture/sources", capture_new("Not a name"));
+        "capture" "PATCH /capture/sources/{id}" => with(format!("/capture/sources/{seen}"), json!({"enabled": true})), with(format!("/capture/sources/{z}"), json!({"enabled": true}));
+        "capture" "POST /capture/sources/{id}/originals" => with(format!("/capture/sources/{seen}/originals"), json!({"items": [{"native_event_id": "e1", "text": "A window.", "observed_at": "2026-12-14T11:00:00Z"}]})), with(format!("/capture/sources/{seen}/originals"), json!({"items": [{"native_event_id": "e1"}]}));
+        "capture" "POST /capture/sources/{id}/coverage" => with(format!("/capture/sources/{seen}/coverage"), json!({"from": "2026-12-14T11:00:00Z", "until": "2026-12-14T11:05:00Z", "switch": "on"})), with(format!("/capture/sources/{seen}/coverage"), json!({"from": "2026-12-14T11:05:00Z", "until": "2026-12-14T11:00:00Z", "switch": "on"}));
+        "capture" "GET /capture/sources/{id}/coverage" => to(format!("/capture/sources/{seen}/coverage?from=2026-12-14T11:00:00Z&until=2026-12-14T12:00:00Z")), to(format!("/capture/sources/{seen}/coverage?from=2026-12-14T11:00:00Z"));
         "platform" "GET /channels/coverage" => to("/channels/coverage"), to("/channels/coverage").other_device();
+        "platform" "GET /channels/left-out" => to("/channels/left-out?channel=messages"), to("/channels/left-out");
+        "platform" "POST /channels/left-out" => with("/channels/left-out", json!({"channel": "messages", "rooms": ["r-unknown"]})), with("/channels/left-out", json!({"channel": "messages", "rooms": []}));
         "platform" "POST /channels/intake" => with("/channels/intake", json!({"status": "ok", "channel": "messages", "machine": "mac-a", "at": "2026-12-14T11:00:00Z", "messages": []})), with("/channels/intake", json!({"status": "ok", "channel": "", "machine": "mac-a", "at": "2026-12-14T11:00:00Z"}));
         "platform" "GET /status/checks" => to("/status/checks");
         "world" "GET /agents/{agent}/avatar" => to("/agents/alpha/avatar"), to("/agents/nobody/avatar");
@@ -671,6 +702,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "POST /goals/skills/transfer" => with("/goals/skills/transfer", json!({"from_agent": "alpha", "to_agent": "beta", "area": "skill-transfer", "skill_ids": [alpha_skill]})), with("/goals/skills/transfer", json!({"from_agent": "alpha", "to_agent": "beta", "area": "skill-transfer", "skill_ids": [alpha_skill]})).other_device();
         "goals" "POST /goals/shell-runs" => with("/goals/shell-runs", shell_body), with("/goals/shell-runs", shell_bad);
         "goals" "GET /goals/shell-runs/{id}" => to(format!("/goals/shell-runs/{shell_goal}")), to(format!("/goals/shell-runs/{z}"));
+        "goals" "GET /goals/board" => to("/goals/board");
         "goals" "GET /goals/items" => to(format!("/goals/items?conversation={conv}")), to("/goals/items?conversation=not-a-uuid");
         "goals" "GET /goals/items/{id}/sources" => to(format!("/goals/items/{g}/sources")), to(format!("/goals/items/{z}/sources"));
         "goals" "GET /goals/items/{id}" => to(format!("/goals/items/{g}")), to(format!("/goals/items/{z}"));
@@ -678,6 +710,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "POST /goals/items/{id}/budget" => with(format!("/goals/items/{g}/budget"), json!({"kind": "goal", "estimate": 1000000})), with(format!("/goals/items/{g}/budget"), json!({"kind": "goal"}));
         "goals" "POST /goals/items/{id}/answer" => with(format!("/goals/items/{t}/answer"), tue.clone()), with(format!("/goals/items/{z}/answer"), tue);
         "goals" "POST /goals/items/{id}/done" => to(format!("/goals/items/{p}/done")), to(format!("/goals/items/{g}/done"));
+        "goals" "POST /goals/items/{id}/seen" => to(format!("/goals/items/{p}/seen")), to(format!("/goals/items/{z}/seen"));
         "goals" "POST /goals/items/{id}/title" => with(format!("/goals/items/{p}/title"), json!({"title": "Bags are packed"})), with(format!("/goals/items/{z}/title"), json!({"title": "A title"}));
         "goals" "POST /goals/items/{id}/undo" => to(format!("/goals/items/{p}/undo")), to(format!("/goals/items/{g}/undo"));
         "goals" "POST /goals/items/check" => with("/goals/items/check", json!({"items": [lease.0]})), with("/goals/items/check", json!({"items": [z]}));
@@ -688,6 +721,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "GET /previews" => to("/previews");
         "goals" "POST /runs/{run}/preview" => to(format!("/runs/{}/preview", serving.run.0)), to(format!("/runs/{z}/preview"));
         "goals" "POST /runs/{run}/cancel" => to(format!("/runs/{s}/cancel")), to(format!("/runs/{r}/cancel"));
+        "memory" "GET /feed/contributions" => to("/feed/contributions?limit=10"), to("/feed/contributions?limit=0");
         "permissions" "GET /decisions" => to("/decisions?agent=alpha&limit=10"), to("/decisions?limit=0");
         "permissions" "GET /decisions/{id}" => to(format!("/decisions/{undone}")), to("/decisions/99999999");
         "permissions" "POST /decisions/{id}/undo" => to(format!("/decisions/{undone}/undo")), to(format!("/decisions/{undone}/undo"));
@@ -704,10 +738,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "platform" "GET /settings/history" => to("/settings/history?limit=5"), to("/settings/history?limit=0");
         "platform" "GET /settings/history/{rev}" => to("/settings/history/r1"), to("/settings/history/r9");
         "platform" "POST /settings/route" => with("/settings/route", json!({"labels": ["docs"], "size": "S"})), with("/settings/route", json!({"labels": "docs"}));
-        "platform" "GET /settings/dnd" => to("/settings/dnd");
         "platform" "GET /scenarios" => to("/scenarios");
         "platform" "GET /scenarios/{id}" => to("/scenarios/compare-contract-revisions"), to("/scenarios/never-offered");
-        "platform" "PUT /settings/dnd" => with("/settings/dnd", json!({"enabled": false, "zone": "UTC"})), with("/settings/dnd", json!({"daily_start": "23:00"}));
         "platform" "POST /intake" => with("/intake", json!({"request_key": "contract-intake-1", "agent": "alpha", "source": "owner", "text": "idea: check quarterly notes"})), with("/intake", json!({"request_key": "", "agent": "alpha", "source": "owner", "text": ""}));
         "platform" "GET /intake/decisions" => to("/intake/decisions?limit=10"), to("/intake/decisions?limit=0");
         "platform" "GET /outgoing/released" => to("/outgoing/released?limit=10"), to("/outgoing/released?limit=0");
@@ -728,7 +760,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "permissions" "POST /pairings/{id}/remove" => to(format!("/pairings/{}/remove", pairing.0));
         "platform" "POST /push/subscriptions" => with("/push/subscriptions", sub(ep)), with("/push/subscriptions", sub("https://push.example.com/synthetic"));
         "platform" "POST /push/subscriptions/remove" => with("/push/subscriptions/remove", json!({"endpoint": ep})), with("/push/subscriptions/remove", json!({}));
-        "platform" "POST /nodes/invites" => with("/nodes/invites", json!({"name": "laptop"})), with("/nodes/invites", json!({"name": " "}));
+        "platform" "POST /nodes/invites" => with("/nodes/invites", json!({"name": "laptop"})), with("/nodes/invites", json!({"name": " "})), with("/nodes/invites", json!({"name": "two", "roles": ["user_computer", "gpu_server"]}));
         "platform" "PATCH /nodes/{name}" => with("/nodes/laptop", json!({"keeper": "alpha"})), with("/nodes/nowhere", json!({"name": "desk"}));
         "platform" "POST /nodes/{name}/probe" => to("/nodes/lens/probe"), to("/nodes/nowhere/probe");
         "platform" "POST /nodes/{name}/remove" => with("/nodes/laptop/remove", json!({"renew": true})), with("/nodes/nowhere/remove", json!({}));

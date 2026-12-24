@@ -13,7 +13,8 @@ use std::{env, iter};
 use deadpool_postgres::ClientWrapper;
 use lina_core::channels::{self, IntakeError};
 use lina_core::forge::Git;
-use lina_core::forge::sync::OutsideSync;
+use lina_core::forge::ci::Ci;
+use lina_core::forge::sync::{BadSync, OutsideSync, Scope};
 use lina_core::grade::{self, GradeError};
 use lina_core::judge;
 use lina_core::kits::evidence::{Evidence, Ran};
@@ -22,7 +23,8 @@ use lina_core::large_files::{self, Address, LargeFiles, NotThreshold, Threshold}
 use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
 use lina_core::model::Magpie;
-use lina_core::nodes;
+use lina_core::nodes::{self, roster};
+use lina_core::panics;
 use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
 use lina_core::review::{self, ReviewError};
 use lina_core::scheduler::RoutineChange;
@@ -32,7 +34,7 @@ use lina_core::store::{AgentId, CoreLock, OwnerStore, Store, StoreError};
 use lina_core::talk::{before, lines};
 use lina_core::upkeep::backfill::{self, BackfillError};
 use lina_core::voice::{self, VoiceError};
-use lina_core::world::{agent, responsibilities};
+use lina_core::world::{agent, assignments, responsibilities};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinHandle;
@@ -66,7 +68,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core keep channels held <channel> <machine>
        lina-core keep channels lift <channel> <machine>
        lina-core person show
-       lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
+       lina-core person set [--lina-agent <id>] [--todo-agent <id>] [--watch-agent <id>] [--timezone <zone>] [--name <text>]
        lina-core responsibility list
        lina-core responsibility set <area> <agent> [--scope <scope>] [--label <text>] [--keywords <a,b>] [--default | --backup]
        lina-core responsibility remove <area> <agent> [--scope <scope>]
@@ -77,7 +79,12 @@ const USAGE: &str = "usage: lina-core --version
                                              [--state on|off]
        lina-core roster answer <pair> same|different|later
        lina-core roster split <channel> <account>
-       lina-core node invite <name> --keeper <agent> --core <url>
+       lina-core machine list
+       lina-core machine show [<revision>]
+       lina-core machine history [<count>]
+       lina-core machine edit <json file of the whole list> --base <revision> --reason <text>
+       lina-core machine undo --base <revision> --reason <text> [--restore <revision>]
+       lina-core node invite <name> --keeper <agent> --core <url> [--role <role>]...
        lina-core node set <name> [--name <new-name>] [--keeper <agent>] [--os-only true|false]
        lina-core node remove <name>
        lina-core node renew <name>
@@ -86,6 +93,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core goal receipt <goal-id>
        lina-core intake file <agent> [--source owner|agent|outside] [--from-conversation <uuid>] [--key <request-key>] [--sender <sender>] [--text <text>] [--file <path>] [--thread <thread-key>] [--reply-to <uuid>] [--channel <channel>] [--when <rfc3339>] [--source-id <id>]
        lina-core intake eval --sample <file> [--model <name>]... [--reasoning-effort <effort>] [--config <file>] [--output <dir>] [--agent <id>]
+       lina-core intake record <report.json>
        lina-core consult open <specialist> --sender <asker> --from-conversation <uuid> --thread <key> --question <text> --criterion <text> --stop <text> [--key <request-key>] [--reason self_verifiable|different_evidence|specialist_expertise|independent_check|shared_constraint] [--sources <json file>] [--deadline-secs <epoch>]
        lina-core consult revise <consultation-id> --expected-revision <n> --question <text> --criterion <text> --stop <text> [--key <request-key>] [--sources <json file>] [--deadline-secs <epoch>]
        lina-core consult follow-up <consultation-id> --sender <agent> --from-conversation <uuid> --text <text> [--key <request-key>]
@@ -94,14 +102,17 @@ const USAGE: &str = "usage: lina-core --version
        lina-core consult status --id <uuid> | --thread <key>
        lina-core consult recheck <consultation-id>
        lina-core turn failure <turn-id>
+       lina-core forge recheck <run-id>
        lina-core reembed
        lina-core serve --listen <addr> --engine <lina-agent-runtime> [--cors-origin <origin>]
                        [--engine-limit <count>] [--store-pool <connections>]
                        [--app <web app folder>] [--forge <git url with {repo}>]
-                       [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
+                       [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>]
+                       [--forge-sync-refs <ref>[:<outside ref>],^<ref>] [--forge-ci <repo>=<workflow file>,...] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--large-files-threshold <bytes>] [--lease <seconds>]
+                       [--local-proxy <user id>]
                        [--owner-devices <a,b>] [--owner-login <login>]
-                       [--secrets <vault>] [--spool <spool file>] [--stall-wake <seconds>] [--stall-stop <seconds>]
+                       [--screen-summaries <program>] [--secrets <vault>] [--spool <spool file>] [--stall-wake <seconds>] [--stall-stop <seconds>]
                        [--tailscale <command>]
                        [--ticket-life <seconds>] [--tool-limit <seconds>] [--cache-life <model>=<seconds>]...
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
@@ -133,12 +144,25 @@ enum Error {
     NoAgent(String),
     #[error("no goal has the id {0}")]
     NoGoal(Uuid),
+    #[error("no outside check was asked for the run {0}")]
+    NoOutsideCheck(Uuid),
+    #[error(
+        "attempt {} of the outside check for the run {} is still to be sent, so no other is recorded ({}). A core that serves with --forge-ci for {} sends it by itself, about five minutes at most after nothing holds it back, but only while a check of its candidate still waits. Until its result is in, no earlier attempt passes a check that still waits. A merge candidate on a newer tip of {} does not wait for it",
+        .0.attempt, .0.run.0, .0.detail.as_deref().unwrap_or("no core has tried to send it yet"), .0.repo, .0.base
+    )]
+    UnsentOutsideCheck(Box<lina_core::forge::ci::Requested>),
     #[error("no failed turn has the id {0}")]
     NoFailedTurn(String),
     #[error("a node named {0} has already joined")]
     NodeJoined(String),
     #[error("no node named {0}")]
     NodeNotFound(String),
+    #[error("no roster revision has this number")]
+    NoRosterRevision,
+    #[error("the roster is at r{0}: read it again and make the edit on that revision")]
+    StaleRoster(i32),
+    #[error("{0}")]
+    InvalidRoster(String),
     #[error(transparent)]
     NodeUpdate(#[from] nodes::UpdateError),
     #[error(transparent)]
@@ -197,6 +221,8 @@ enum Error {
     HalfOwner(#[from] lina_core::serve::HalfOwner),
     #[error(transparent)]
     HalfSync(#[from] lina_core::forge::sync::HalfSync),
+    #[error(transparent)]
+    BadSync(#[from] BadSync),
 }
 
 fn owner_config() -> Result<Config, Error> {
@@ -273,9 +299,6 @@ fn switch(value: &str) -> Result<bool, Error> {
         _ => Err(Error::Usage),
     }
 }
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
 
 fn large_files(
     address: Option<Address>,
@@ -293,6 +316,40 @@ fn large_files(
         required("LINA_LARGE_FILES_KEY_ID")?,
         required("LINA_LARGE_FILES_SECRET")?,
     ))
+}
+
+fn outside_sync(
+    sync: Option<OutsideSync>,
+    refs: Option<&str>,
+    ci: Option<&str>,
+) -> Result<Option<OutsideSync>, Error> {
+    let Some(mut sync) = sync else {
+        return if refs.is_some() || ci.is_some() {
+            Err(BadSync::NoSync.into())
+        } else {
+            Ok(None)
+        };
+    };
+    if let Some(ci) = ci {
+        if refs.is_none() {
+            return Err(BadSync::NoRefs.into());
+        }
+        let workflows = ci
+            .split(',')
+            .map(|pair| {
+                let (repo, workflow) = pair.trim().split_once('=')?;
+                Some((repo.to_owned(), workflow.to_owned()))
+            })
+            .collect::<Option<_>>()
+            .ok_or_else(|| BadSync::Ci(ci.to_owned()))?;
+        let token = required("LINA_FORGE_CI_TOKEN")?;
+        let ci = Ci::new(workflows, &sync.checks(), token)?;
+        sync = sync.with_ci(ci);
+    }
+    if let Some(refs) = refs {
+        sync = sync.with_refs(Scope::parse(refs)?);
+    }
+    Ok(Some(sync))
 }
 
 fn magpie() -> Result<Magpie, Error> {
@@ -386,6 +443,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (mut cors, mut engine, mut forge, mut lf_addr, mut lf_app) = (None, None, None, None, None);
     let mut app = None;
     let (mut listen, mut secrets, mut spool) = (None, None, None);
+    let mut screen_summaries = None;
     let (mut goal_driver, mut region) = (true, DEFAULT_LARGE_FILES_REGION);
     let mut threshold = Threshold::DEFAULT;
     let (mut hold, mut lease) = (Duration::from_secs(1800), Duration::from_secs(90));
@@ -396,8 +454,10 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let mut stall = lina_core::goals::STALL;
     let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
     let mut tailscale = "tailscale".to_owned();
+    let mut local_proxy = None;
     let mut cache_lives = Vec::new();
     let (mut sync_url, mut sync_repos) = (None, Vec::new());
+    let (mut sync_refs, mut sync_ci) = (None, None);
     let secs = |v: &str| v.parse().map(Duration::from_secs).map_err(|_| Error::Usage);
     parse_pairs(flags, |flag, value| {
         match flag {
@@ -417,6 +477,8 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
                     .filter(|repo| !repo.is_empty())
                     .collect();
             }
+            "--forge-sync-refs" => sync_refs = Some(value),
+            "--forge-ci" => sync_ci = Some(value),
             "--goal-driver" => goal_driver = switch(value)?,
             "--hold" => hold = secs(value)?,
             "--large-files" => lf_addr = Some(Address::parse(value).ok_or(Error::Usage)?),
@@ -432,9 +494,11 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
                     .ok_or(Error::Usage)?;
             }
             "--listen" => listen = Some(value),
+            "--local-proxy" => local_proxy = Some(value.parse().map_err(|_| Error::Usage)?),
             "--owner-devices" => owner_devices = names(value),
             "--owner-login" => value.clone_into(&mut owner_login),
             "--preview-life" => preview_life = secs(value)?,
+            "--screen-summaries" => screen_summaries = Some(value),
             "--secrets" => secrets = Some(value),
             "--spool" => spool = Some(value),
             "--stall-stop" => stall.stop = secs(value)?,
@@ -451,8 +515,11 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (engine, listen) = (engine.ok_or(Error::Usage)?, listen.ok_or(Error::Usage)?);
     const BACKGROUND_CONNECTIONS: usize = 12;
     const MESSAGE_ADMISSION: usize = 1;
-    let required_pool =
-        usize::from(engine_limit.get()) + BACKGROUND_CONNECTIONS + MESSAGE_ADMISSION;
+    // The outside copy runs in a loop of its own.
+    let required_pool = usize::from(engine_limit.get())
+        + BACKGROUND_CONNECTIONS
+        + usize::from(sync_url.is_some())
+        + MESSAGE_ADMISSION;
     let pool = store_pool.unwrap_or(required_pool);
     if pool > tokio::sync::Semaphore::MAX_PERMITS {
         return Err(Error::Usage);
@@ -464,8 +531,28 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         return Err(Error::Usage);
     }
     let local = owner_login.is_empty() && owner_devices.is_empty();
-    let owner = Owner::new(owner_login, owner_devices, tailscale)?;
+    let mut owner = Owner::new(owner_login, owner_devices, tailscale)?;
+    if let Some(id) = local_proxy {
+        owner = owner.with_local_proxy(id);
+    }
+    if !local {
+        match owner.proxy_user() {
+            Some(_) if !cfg!(target_os = "linux") => eprintln!(
+                "lina-core: every local program may name an owner device: this system does not show who sent a request (--local-proxy)"
+            ),
+            Some(id) => eprintln!(
+                "lina-core: only a local proxy of user id {id} may name an owner device (--local-proxy)"
+            ),
+            None if cfg!(target_os = "linux") => eprintln!(
+                "lina-core: no local proxy may name an owner device: give its user id with --local-proxy"
+            ),
+            None => eprintln!(
+                "lina-core: no local proxy may name an owner device: this system does not show who sent a request, so --local-proxy takes only the core's own user id and then every local program is believed"
+            ),
+        }
+    }
     let forge_sync = OutsideSync::new(sync_url, sync_repos, forge.is_some())?;
+    let forge_sync = outside_sync(forge_sync, sync_refs, sync_ci)?;
     // A wrong path would otherwise show as a 404 on every request.
     if let Some(folder) = app
         && !Path::new(folder).join("index.html").is_file()
@@ -491,6 +578,10 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "no --forge-sync: the Forge is copied to no outside host",
         ),
         (
+            forge_sync.is_some() && sync_refs.is_none(),
+            "no --forge-sync-refs: every branch of the --forge-sync-repos is copied outside, the workers' own branches too, and no tag",
+        ),
+        (
             spool.is_none(),
             "no --spool: the keep job reads no collector messages",
         ),
@@ -514,7 +605,19 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
                     .ok_or(Error::Usage)
             })?,
     );
+    panics::record_in(&home);
     let lock = CoreLock::take(&dsn).await?;
+    // Read under the lock, so a second core that is refused the store does not take the record from the one that runs.
+    match panics::last(&home) {
+        Ok(None) => {}
+        Ok(Some(panicked)) => {
+            eprintln!("lina-core: the last run ended on {panicked}");
+            if let Err(error) = panics::clear(&home) {
+                eprintln!("lina-core: the record of the last panic was not removed: {error}");
+            }
+        }
+        Err(error) => eprintln!("lina-core: the record of the last panic was not read: {error}"),
+    }
     let queue = lock.listen().await?;
     let mut lost = std::pin::pin!(lock.lost());
     let startup = async {
@@ -576,6 +679,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         owner,
         owner_store,
         preview_life,
+        screen_summaries: screen_summaries.map(PathBuf::from),
         secrets,
         spool: spool.map(PathBuf::from),
         stall,
@@ -995,31 +1099,34 @@ async fn person_set(client: &mut Client, flags: &[&str]) -> Result<(), Error> {
     if flags.is_empty() {
         return Err(Error::Usage);
     }
-    let (mut lina_agent, mut watch_agent, mut name) = (None, None, None);
+    let mut change = assignments::Change::default();
     parse_pairs(flags, |flag, value| {
         if value.is_empty() {
             return Err(Error::Usage);
         }
         match flag {
-            "--lina-agent" => lina_agent = Some(value),
-            "--watch-agent" => watch_agent = Some(value),
-            "--name" => name = Some(value),
+            "--lina-agent" => change.lead = Some(value),
+            "--todo-agent" => change.todo_agent = Some(Some(value)),
+            "--watch-agent" => change.watch_agent = Some(Some(value)),
+            "--timezone" => change.timezone = Some(value),
+            "--name" => change.name = Some(value),
             _ => return Err(Error::Usage),
         }
         Ok(())
     })?;
+    let lv = if change.agents().next().is_some() {
+        levels().await
+    } else {
+        agent::Levels::default()
+    };
     let tx = client.transaction().await?;
-    for id in [lina_agent, watch_agent].into_iter().flatten() {
-        let sql =
-            "SELECT EXISTS (SELECT FROM world.agent_list WHERE id = $1 AND model IS NOT NULL)";
-        if !tx.query_one(sql, &[&id]).await?.get::<_, bool>(0) {
-            return Err(Error::NoAgent(id.to_owned()));
-        }
-    }
-    let sql = "INSERT INTO world.person AS p (lina_agent, watch_agent, name) VALUES ($1, $2, $3) \
-        ON CONFLICT (singleton) DO UPDATE SET lina_agent = coalesce(EXCLUDED.lina_agent, p.lina_agent), \
-        watch_agent = coalesce(EXCLUDED.watch_agent, p.watch_agent), name = coalesce(EXCLUDED.name, p.name)";
-    tx.execute(sql, &[&lina_agent, &watch_agent, &name]).await?;
+    assignments::save(&tx, &change, &lv)
+        .await
+        .map_err(|error| match error {
+            assignments::SaveError::Fault(assignments::Fault::NotActive(id)) => Error::NoAgent(id),
+            assignments::SaveError::Postgres(error) => Error::Postgres(error),
+            fault => Error::Storage(fault.to_string()),
+        })?;
     tx.commit().await?;
     Ok(())
 }
@@ -1068,31 +1175,121 @@ async fn data_lines(owner: &mut ClientWrapper) -> Result<(), Error> {
 }
 
 async fn machine_invite(name: &str, flags: &[&str]) -> Result<(), Error> {
-    let (mut keeper, mut core) = (None, None);
+    let (mut keeper, mut core, mut roles) = (None, None, Vec::new());
     parse_pairs(flags, |flag, value| {
         match flag {
             "--keeper" => keeper = Some(value),
             "--core" => core = Some(value),
+            "--role" => {
+                let role = serde_json::from_value(value.into());
+                roles.push(role.map_err(|e| Error::InvalidRoster(format!("--role: {e}")))?);
+            }
             _ => return Err(Error::Usage),
         }
         Ok(())
     })?;
     let (keeper, core) = keeper.zip(core).ok_or(Error::Usage)?;
+    let roles: Option<&[roster::Role]> = (!roles.is_empty()).then_some(&roles);
     let code = nodes::invite_code();
     let (store, keeper) = (
         Store::connect(&required("LINA_STORE_DSN")?, 1).await?,
         AgentId::new(keeper),
     );
-    let invited = store
+    let (life, by) = (nodes::INVITE_LIFE, serde_json::json!({"kind": "cli"}));
+    store
         .shared(async |tx| {
-            nodes::machine_invite(tx, name, &keeper, &code, nodes::INVITE_LIFE).await
+            nodes::machine_invite_as(tx, name, &keeper, &code, life, roles, &by).await
         })
-        .await?;
-    if invited.is_none() {
-        return Err(Error::NodeJoined(name.to_owned()));
-    }
+        .await?
+        .map_err(|refused| match refused {
+            nodes::NotInvited::Name => nodes::UpdateError::InvalidName.into(),
+            nodes::NotInvited::Joined => Error::NodeJoined(name.to_owned()),
+            nodes::NotInvited::Roles(faults) => Error::InvalidRoster(roster::faults_text(&faults)),
+        })?;
     println!("lina-node join {core} {code}");
     Ok(())
+}
+
+fn roster_rev(text: &str) -> Result<i32, Error> {
+    roster::parse_rev(text).ok_or(Error::Usage)
+}
+
+fn print_roster(revision: &roster::Revision, machines: &serde_json::Value) {
+    let document = serde_json::json!({"revision": revision, "machines": machines});
+    println!("{document:#}");
+}
+
+/// Each entry with its node beside it. A node's live capacity is known only to the running server.
+async fn roster_list() -> Result<(), Error> {
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    let (revision, machines) = store
+        .shared(async |tx| Ok((roster::current(tx).await?, nodes::machines(tx).await?)))
+        .await?;
+    let view = roster::view(&revision, &machines);
+    print_roster(&revision, &serde_json::json!(view));
+    Ok(())
+}
+
+async fn roster_show(rev: Option<&str>) -> Result<(), Error> {
+    let rev = rev.map(roster_rev).transpose()?;
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    let revision = store
+        .shared(async |tx| match rev {
+            Some(rev) => roster::revision(tx, rev).await,
+            None => roster::current(tx).await.map(Some),
+        })
+        .await?
+        .ok_or(Error::NoRosterRevision)?;
+    print_roster(&revision, &serde_json::json!(revision.machines));
+    Ok(())
+}
+
+async fn roster_history(count: &str) -> Result<(), Error> {
+    let count: u32 = count.parse().map_err(|_| Error::Usage)?;
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    let revisions = store
+        .shared(async |tx| roster::history(tx, count.into()).await)
+        .await?;
+    println!("{:#}", serde_json::json!(revisions));
+    Ok(())
+}
+
+async fn roster_write(file: Option<&str>, flags: &[&str]) -> Result<(), Error> {
+    let (mut base, mut reason, mut restore) = (None, None, None);
+    parse_pairs(flags, |flag, value| {
+        match flag {
+            "--base" => base = Some(roster_rev(value)?),
+            "--reason" => reason = Some(value),
+            "--restore" if file.is_none() => restore = Some(roster_rev(value)?),
+            _ => return Err(Error::Usage),
+        }
+        Ok(())
+    })?;
+    let (base, reason) = base.zip(reason).ok_or(Error::Usage)?;
+    let machines: Option<serde_json::Value> = file
+        .map(|path| {
+            let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            serde_json::from_str(&text).map_err(|e| e.to_string())
+        })
+        .transpose()
+        .map_err(|e| Error::InvalidRoster(format!("could not read the list of machines: {e}")))?;
+    let edit = machines
+        .as_ref()
+        .map_or(roster::Edit::Undo(restore), roster::Edit::Replace);
+    let by = serde_json::json!({"kind": "cli"});
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    match store
+        .shared(async |tx| roster::edit(tx, base, edit, &by, reason).await)
+        .await?
+    {
+        roster::Written::Written(revision) => {
+            print_roster(&revision, &serde_json::json!(revision.machines));
+            Ok(())
+        }
+        roster::Written::Stale(newest) => Err(Error::StaleRoster(newest.rev)),
+        roster::Written::UnknownRevision => Err(Error::NoRosterRevision),
+        roster::Written::Invalid(faults) => Err(Error::InvalidRoster(roster::faults_text(&faults))),
+    }
 }
 
 fn parse_os_only(value: &str) -> Result<bool, Error> {
@@ -1120,7 +1317,8 @@ async fn machine_set(name: &str, flags: &[&str]) -> Result<(), Error> {
     let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
     let updated = store
         .shared(async |tx| {
-            nodes::machine_update(tx, name, new_name, keeper.as_ref(), os_only).await
+            let by = serde_json::json!({"kind": "cli"});
+            nodes::machine_update(tx, name, new_name, keeper.as_ref(), os_only, &by).await
         })
         .await??;
     println!("{}", serde_json::json!(updated));
@@ -1897,6 +2095,15 @@ async fn intake_eval(flags: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+async fn intake_record(report: &Path) -> Result<(), Error> {
+    use lina_core::intake::eval;
+
+    let report = eval::load_report(report).map_err(|e| Error::Storage(e.to_string()))?;
+    eval::record(&mut owner_client().await?, &report)
+        .await
+        .map_err(|e| Error::Storage(e.to_string()))
+}
+
 async fn channels_backfill() -> Result<(), Error> {
     let owner = OwnerStore::connect(owner_config()?, 1).await?;
     println!("lina-core: {}", backfill::import(&owner).await?);
@@ -1932,6 +2139,13 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["data", "lines"] => data_lines(&mut owner_store().await?).await,
         ["data", "read-back", flags @ ..] => read_back::run(flags).await,
         ["data", "report", file, flags @ ..] => data_report::run(file, flags).await,
+        ["machine", "list"] => roster_list().await,
+        ["machine", "show"] => roster_show(None).await,
+        ["machine", "show", rev] => roster_show(Some(rev)).await,
+        ["machine", "history"] => roster_history("20").await,
+        ["machine", "history", count] => roster_history(count).await,
+        ["machine", "edit", file, flags @ ..] => roster_write(Some(file), flags).await,
+        ["machine", "undo", flags @ ..] => roster_write(None, flags).await,
         ["node", "invite", name, flags @ ..] => machine_invite(name, flags).await,
         ["node", "set", name, flags @ ..] => machine_set(name, flags).await,
         ["node", "remove", name] => machine_remove(name, false).await,
@@ -2012,9 +2226,14 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["reembed"] => {
             let store = Store::connect(&required("LINA_STORE_DSN")?, 2).await?;
             let model = magpie()?.recording(store.clone());
-            lina_core::memory::reembed::run(&mut owner_client().await?, &store, &model.embedding())
-                .await
-                .map_err(|error| Error::Storage(error.to_string()))
+            lina_core::memory::reembed::run(
+                &mut owner_client().await?,
+                &store,
+                &model.embedding(),
+                lina_core::world::read::served,
+            )
+            .await
+            .map_err(|error| Error::Storage(error.to_string()))
         }
         ["routine", "set", agent, name, flags @ ..] => routine_set(agent, name, flags).await,
         ["secrets", "check", flags @ ..] => secrets_check(flags).await,
@@ -2033,6 +2252,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["intake", "file", agent, flags @ ..] => intake_file(agent, flags).await,
         ["intake", "status", flags @ ..] => intake_status(flags).await,
         ["intake", "eval", flags @ ..] => intake_eval(flags).await,
+        ["intake", "record", report] => intake_record(Path::new(report)).await,
         ["consult", "open", specialist, flags @ ..] => consult_open(specialist, flags).await,
         ["consult", "revise", id, flags @ ..] => consult_revise(id, flags).await,
         ["consult", "follow-up", id, flags @ ..] => consult_follow_up(id, flags).await,
@@ -2040,6 +2260,22 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["consult", "cancel", id, flags @ ..] => consult_cancel(id, flags).await,
         ["consult", "status", flags @ ..] => consult_status(flags).await,
         ["consult", "recheck", id] => consult_recheck(id).await,
+        ["forge", "recheck", id] => {
+            let id = Uuid::parse_str(id).map_err(|_| Error::Usage)?;
+            let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+            let run = lina_core::goals::RunId(id);
+            let unsent = store
+                .shared(async |tx| {
+                    let asked = lina_core::forge::ci::rerun(tx, run).await?;
+                    let last = lina_core::forge::ci::newest(tx, run).await?;
+                    Ok(if asked { Ok(()) } else { Err(last) })
+                })
+                .await?;
+            unsent.map_err(|last| match last {
+                Some(last) => Error::UnsentOutsideCheck(Box::new(last)),
+                None => Error::NoOutsideCheck(id),
+            })
+        }
         ["turn", "failure", id] => turn_failure(&owner_client().await?, id).await,
         ["review", "validate", args @ ..] => review_validate(args).await,
         ["review", "score", args @ ..] => review_score(args).await,
@@ -2050,20 +2286,9 @@ async fn run(args: &[&str]) -> Result<(), Error> {
     }
 }
 
-// Tokio can unwind a single task while the service keeps answering requests.
-fn abort_on_panic() {
-    let report = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        report(info);
-        std::process::abort();
-    }));
-}
-
 #[tokio::main]
 async fn main() -> ExitCode {
-    if !cfg!(debug_assertions) {
-        abort_on_panic();
-    }
+    panics::abort_on_panic();
     let args: Option<Vec<String>> = env::args_os()
         .skip(1)
         .map(|a| a.into_string().ok())
@@ -2112,24 +2337,6 @@ mod tests {
     use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
     use super::{Error, account, serve_until_stop};
-
-    #[tokio::test]
-    async fn a_panicking_task_aborts_the_core() {
-        use std::os::unix::process::ExitStatusExt;
-        const CHILD: &str = "LINA_TEST_PANIC_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            super::abort_on_panic();
-            let _ = tokio::spawn(async { panic!("background task failed") }).await;
-            return;
-        }
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::a_panicking_task_aborts_the_core", "--nocapture"])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(String::from_utf8_lossy(&child.stderr).contains("background task failed"));
-        assert_eq!(child.status.signal(), Some(Signal::ABORT.as_raw()));
-    }
 
     struct Cleanup { dir: PathBuf, pids: Vec<i32> }
 

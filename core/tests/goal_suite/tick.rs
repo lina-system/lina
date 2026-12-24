@@ -243,6 +243,58 @@ async fn a_refused_set_leaves_no_conversation() {
     );
 }
 
+/// A routine as one saved under croner 5.0, which ignored the `5` in `15W5`.
+async fn saved_with_text_after_w(name: &str) -> (Database, Store, RoutineId) {
+    let (db, s) = store(name).await;
+    let at = instant("2030-01-01T00:00:00Z");
+    let id = set(&s, "midmonth", new("0 0 15W * *", "UTC"), at).await;
+    let old = "UPDATE public.routines SET cron = '0 0 15W5 * *' WHERE routine_id = $1";
+    assert_eq!(exec(&s, old, &[&id.0]).await, 1);
+    (db, s, id)
+}
+
+#[tokio::test]
+async fn a_routine_saved_with_text_after_w_still_runs() {
+    let (_db, s, id) = saved_with_text_after_w("tick_saved_w").await;
+    let due = instant("2030-01-15T00:00:00Z");
+    assert_eq!(tick(&s, due).await.turns.len(), 1);
+    assert_eq!(fires(&s).await, BTreeMap::from([(id.0, vec![(due, 0)])]));
+    // The next one is due on 15 February.
+    assert_eq!(tick(&s, due + TimeDelta::days(30)).await.turns.len(), 0);
+    assert_eq!(tick(&s, due + TimeDelta::days(31)).await.turns.len(), 1);
+}
+
+#[tokio::test]
+async fn a_paused_routine_saved_with_text_after_w_resumes() {
+    use lina_core::scheduler::{Move, routine_move};
+    let (_db, s, id) = saved_with_text_after_w("tick_resume_w").await;
+    let now = instant("2030-01-02T00:00:00Z");
+    for change in [Move::Pause, Move::Resume] {
+        assert!(
+            shared(&s, async |tx| routine_move(tx, &alpha(), id, change, now)
+                .await)
+            .await
+        );
+    }
+    let due = instant("2030-01-15T00:00:00Z");
+    assert_eq!(tick(&s, due).await.turns.len(), 1);
+}
+
+#[tokio::test]
+async fn a_new_schedule_with_text_after_w_is_refused_with_the_reason() {
+    let (_db, s) = store("tick_new_w").await;
+    let at = instant("2030-01-01T00:00:00Z");
+    let refused = cron::set(&s, &alpha(), "midmonth", new("0 0 15W5 * *", "UTC"), at)
+        .await
+        .unwrap()
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("0 0 15W5 * *") && refused.contains("W has to be the last character"),
+        "{refused}"
+    );
+}
+
 #[tokio::test]
 async fn a_due_routine_runs_as_one_turn_in_its_conversation() {
     let (db, s, conv) = due_routine("tick_turn", PROMPT).await;
@@ -2631,13 +2683,9 @@ async fn a_builtin_check_reports_count_state_and_deadline_once_without_a_model_t
     )
     .await;
 
-    // Enable DND to confirm reports go through the same outgoing record and respect DND.
+    // Turn notifications off to confirm reports go through the same outgoing record and respect the switch.
     shared(&s, async |tx| {
-        let dnd = lina_core::outgoing::DndState {
-            enabled: true,
-            ..Default::default()
-        };
-        lina_core::outgoing::write_dnd(tx, &dnd, &json!({"by": "test"}), now, "UTC")
+        lina_core::outgoing::write_notifications_enabled(tx, false, &json!({"by": "test"}), now)
             .await
             .unwrap();
         Ok(())
@@ -2702,30 +2750,18 @@ async fn a_builtin_check_reports_count_state_and_deadline_once_without_a_model_t
         assert!(row.get::<_, String>(3).starts_with("routine-report:"));
     }
     let dispatch = shared(&restarted, async |tx| {
-        lina_core::outgoing::dispatch_due(tx, due, "UTC", None).await
+        lina_core::outgoing::dispatch_due(tx, due, "UTC").await
     })
     .await;
-    assert!(dispatch.dnd_active);
-    let released_reports = dispatch
-        .released
-        .iter()
-        .filter(|r| match r {
-            lina_core::outgoing::Released::Single { row, .. } => row
-                .once_key
-                .as_deref()
-                .is_some_and(|k| k.starts_with("routine-report:")),
-            _ => false,
-        })
-        .count();
-    assert_eq!(released_reports, 0);
-    let report_held = query(
+    assert!(dispatch.released.is_empty(), "{dispatch:?}");
+    let silenced = query(
         &restarted,
-        "SELECT count(*) FROM public.outgoing WHERE once_key LIKE 'routine-report:%' AND state = 'held'",
+        "SELECT count(*) FROM public.outgoing WHERE once_key LIKE 'routine-report:%' AND state = 'dropped'",
         &[],
     )
     .await[0]
         .get::<_, i64>(0);
-    assert_eq!(report_held, 4);
+    assert_eq!(silenced, 4);
 
     let core_msgs: i64 = sq1(
         &restarted,
@@ -3768,11 +3804,10 @@ async fn disabled_notifications_and_two_unanswered_contacts_still_record_one_rep
     // Race two ticks at the agreed time and sweep outgoing dispatch while notifications are off.
     assert_eq!(race(&s, agreed).await, 0); // builtin check writes directly without a model turn
     let batch = shared(&s, async |tx| {
-        outgoing::dispatch_due(tx, agreed, "UTC", None).await
+        outgoing::dispatch_due(tx, agreed, "UTC").await
     })
     .await;
     assert!(batch.released.is_empty(), "{batch:?}");
-    assert!(batch.held.is_empty(), "{batch:?}");
 
     let msgs: Vec<String> = scol1(
         &s,
@@ -3787,10 +3822,23 @@ async fn disabled_notifications_and_two_unanswered_contacts_still_record_one_rep
         "{msgs:?}"
     );
 
+    // Time alone never turns notifications back on.
+    let month_later = agreed + TimeDelta::days(30);
+    let batch = shared(&s, async |tx| {
+        outgoing::dispatch_due(tx, month_later, "UTC").await
+    })
+    .await;
+    assert!(batch.released.is_empty(), "{batch:?}");
+    assert!(
+        !shared(&s, async |tx| outgoing::read_notifications_enabled(tx)
+            .await)
+        .await
+    );
+
     // Restart again and re-enable notifications: zero missed alerts or catch-up notifications.
     drop(s);
     let s = Store::connect(&db.app_dsn(), 4).await.unwrap();
-    let later = agreed + TimeDelta::hours(1);
+    let later = month_later + TimeDelta::hours(1);
     let reenabled_batch = shared(&s, async |tx| {
         outgoing::write_notifications_enabled(
             tx,
@@ -3800,7 +3848,7 @@ async fn disabled_notifications_and_two_unanswered_contacts_still_record_one_rep
         )
         .await
         .expect("notifications re-enabled");
-        outgoing::dispatch_due(tx, later, "UTC", None).await
+        outgoing::dispatch_due(tx, later, "UTC").await
     })
     .await;
     assert!(reenabled_batch.released.is_empty(), "{reenabled_batch:?}");
@@ -4750,7 +4798,7 @@ async fn reenabling_notifications_drops_overdue_waiting_follow_up_and_keeps_futu
     // Firing the overdue follow-up later must not resurrect or emit a catch-up alert.
     assert_eq!(tick(&s, reenable_at).await.turns.len(), 1);
     let batch = shared(&s, async |tx| {
-        outgoing::dispatch_due(tx, instant("2030-01-01T18:00:00Z"), "UTC", None).await
+        outgoing::dispatch_due(tx, instant("2030-01-01T18:00:00Z"), "UTC").await
     })
     .await;
     assert!(

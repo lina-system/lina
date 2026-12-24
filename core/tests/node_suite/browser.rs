@@ -15,7 +15,7 @@ use super::{Harness, TaskOpts, eventually};
 
 const SITE: &str = "https://shop.example";
 
-/// Ends its turn once the test leaves `done` in the work folder.
+/// Ends its turn once the test leaves `done` in the work folder, or the folder is gone with the test.
 const ENGINE: &str = r#"#!/bin/sh
 case "${1:-}" in
 --version) echo 'lina-agent-runtime/test'; exit 0;;
@@ -29,7 +29,7 @@ printf '%s\n' "$said" > said.json
 printf '%s\n' "$NO_PROXY" > direct
 printf '%s\n' "$open" > open.part
 mv open.part open.json
-until [ -e done ]; do sleep 0.1; done
+until [ -e done ] || [ ! -e open.json ]; do sleep 0.1; done
 echo '{"type":"settled","says":1,"outcome":"completed"}'
 read -r close || exit 0
 "#;
@@ -45,7 +45,7 @@ echo 'run the-run'
 echo 'page https://shop.example/orders'
 cat > /dev/null
 echo asked >> closing
-until [ -e save ]; do sleep 0.1; done
+until [ -e save ] || [ ! -e started ]; do sleep 0.1; done
 echo saved >> closing
 "#;
 
@@ -252,7 +252,13 @@ async fn a_signed_in_run_gets_its_browser_and_the_next_one_waits_until_that_brow
         h.dir("closing").exists().then_some(())
     })
     .await;
-    h.polls(id, 2).await;
+    // A later run without a profile wakes the node. Once it is under way, the core has passed over the waiting one.
+    let opts = TaskOpts {
+        tool: Some("lina-engine"),
+        ..Default::default()
+    };
+    let (_, other, _) = h.queue_one("other", opts).await;
+    open(other).await;
     assert_eq!(h.run_state(waits).await, "queued");
     assert!(!work(second).join("open.json").exists());
 

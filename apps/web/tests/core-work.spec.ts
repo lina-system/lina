@@ -202,13 +202,15 @@ test.describe("goal-limit", () => {
 
     await page.goto("/app/#/talk/mock");
     const [card, title, tiles] = [page.getByTestId("item-card"), page.getByTestId("item-card").locator(".item-card-title"), page.getByTestId("item-card").locator(".item-card-tile")];
-    await expectTexts([[title, WAITING], [tiles, ["계속하기", "그만두기"]]]);
+    await expectTexts([[title, WAITING], [tiles, ["계속하기 추천", "그만두기"]]]);
     await shot(card, "card before", "goal-limit-card-waiting");
     runSql(store!, `WITH changed AS (
       UPDATE goals.todos SET line = '${SENTENCE}' WHERE todo_id = '57700000-0000-4000-8000-000000000001' RETURNING todo_id
     ) INSERT INTO public.events (source, kind, id) SELECT 'goals', 'todo', todo_id::text FROM changed`);
     await expect(title).toHaveText(SENTENCE, { timeout: 60_000 });
-    await expect(tiles).toHaveText(["계속하기", "그만두기"]);
+    await expect(tiles).toHaveText(["계속하기 추천", "그만두기"]);
+    // The core's code for why the goal stopped is not a reason in words.
+    await expect(card.locator(".item-card-reason")).toHaveCount(0);
     await shot(card, "card sentence", "goal-limit-card-sentence");
 
     await page.goto("/app/#/todos");

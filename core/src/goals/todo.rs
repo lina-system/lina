@@ -1,5 +1,6 @@
 //! To-dos kept by an agent and answered by the person or resolved by the agent/core.
 
+use std::collections::HashSet;
 use std::time::SystemTime;
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -74,11 +75,7 @@ macro_rules! busy {
                      WHERE t.goal_id = ", $goal, " AND r.state IN ('queued', 'running', 'checking'))
               OR EXISTS (SELECT FROM goals.tasks t
                      WHERE t.goal_id = ", $goal, " AND t.task_id IS DISTINCT FROM ", $task,
-            " AND t.state = 'planned' AND t.doer IS NULL
-                       AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id)
-                       AND t.after <@ ARRAY(SELECT d.n FROM goals.tasks d
-                                            WHERE d.goal_id = t.goal_id AND d.state = 'done')
-                       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'))
+            " AND t.state = 'planned' AND goals.step_ready(t.task_id))
               OR EXISTS (SELECT FROM goals.tasks t JOIN goals.goals l ON l.task_id = t.task_id AND l.state = 'open'
                      WHERE t.goal_id = ", $goal, " AND t.state = 'planned'))"
         )
@@ -569,6 +566,27 @@ pub async fn todos_due(
     query_map(tx, DUE_HELD, &[&SystemTime::from(at), &zone], kept_row).await
 }
 
+/// Which of `todos` are open and still held back, so that the person does not see them yet.
+pub(crate) async fn todos_hidden(
+    tx: &Transaction<'_>,
+    todos: &[&str],
+) -> Result<HashSet<String>, StoreError> {
+    let sql = "SELECT todo_id::text FROM goals.todos
+        WHERE state = 'open' AND shown_at IS NULL AND todo_id::text = ANY($1)";
+    let hidden = query_map(tx, sql, &[&todos], |row| row.get(0)).await?;
+    Ok(hidden.into_iter().collect())
+}
+
+/// Which of `todos` are over: answered, withdrawn or closed, by any path.
+pub(crate) async fn todos_closed(
+    tx: &Transaction<'_>,
+    todos: &[String],
+) -> Result<Vec<String>, StoreError> {
+    let sql = "SELECT todo_id::text FROM goals.todos
+        WHERE state <> 'open' AND todo_id::text = ANY($1)";
+    query_map(tx, sql, &[&todos], |row| row.get(0)).await
+}
+
 pub async fn todos_idle(tx: &Transaction<'_>) -> Result<Vec<(TodoId, AgentId)>, StoreError> {
     query_map(tx, IDLE, &[], kept_row).await
 }
@@ -748,6 +766,7 @@ pub async fn todo_reopen(tx: &Transaction<'_>, todo: TodoId) -> Result<Reopened,
         })
         .await?;
     }
+    outgoing::reopen_for_item(tx, "todo", &todo.0.to_string()).await?;
     emit(tx, Kind::Todo, todo.0, row.get(0)).await?;
     Ok(Reopened::Open)
 }

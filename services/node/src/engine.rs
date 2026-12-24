@@ -26,7 +26,7 @@ use super::{Gate, LIMIT_WAIT_SECS, RunDirs, allowed_target, failed, reported};
 use crate::PAUSE;
 use crate::activity::{Ended, Outbox, Reducer, Stamp};
 use crate::answers;
-use crate::folder::Prepared;
+use crate::folder::{Prepared, written};
 use crate::mac_slot::{AccountSpec, MacAccountSlot, append_git_safe_directories};
 use crate::outbound;
 use crate::owner::Ledger;
@@ -568,9 +568,10 @@ impl Session {
     fn send_progress(&mut self) -> bool {
         let mut text = Vec::new();
         let most = progress::LIMIT as u64 + 1;
-        let read = fs::File::open(self.progress.work.join(progress::FILE))
-            .and_then(|file| file.take(most).read_to_end(&mut text));
-        if read.is_err() {
+        let Ok(Some(file)) = written(&self.progress.work, progress::FILE) else {
+            return false;
+        };
+        if file.take(most).read_to_end(&mut text).is_err() {
             return false;
         }
         let sent = if text.len() > progress::LIMIT {

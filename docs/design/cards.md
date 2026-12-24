@@ -6,11 +6,13 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
 
 ## Card layout
 
-- A goal's or a to-do's card is a flat row across the chat column: a leading mark, a title and one small status line, with no box. Rows that follow one another share one rule. Tapping the title opens the card detail view.
+- A goal's or a to-do's card is a raised card across the chat column: a leading mark, a title and one small status line. Tapping the title opens the card detail view.
+- **An owner to-do in a chat has two forms.** Directly under its agent's words it belongs to them: an outline on the page with no background or shadow. Elsewhere, or when it carries what an agent prepared, it stands on its own raised card with those details. On a wide window its goal follows its title on a small tint, and its due day, counted in days within a week until it is done and then its date, and the face of the agent assigned to it stand at the end of the row.
 - **Marks:**
-  - Owner to-do: solid empty circle (checkbox).
-  - Question or approval: no mark in the chat. It is a bordered card of its own that spans the column. A question starts with a small line above its title (its kind, the agent and the goal); an approval's title is the action. Answered, a question folds in place to its title, its reason and the answer on the last line, behind a small check. In the to-do list a question's mark is a dashed circle with a question mark, and an approval's is a lock.
-  - Active goal: progress ring in the agent's color showing verified tasks over planned tasks from `goals.items` (empty before a plan exists, never an estimate; stuck goals hold their current ring without adding a badge).
+  - Owner to-do: solid empty square with rounded corners (checkbox).
+  - Question or approval: no mark in the chat. It is a bordered card of its own that spans the column. A question starts with a small line above its title, behind a question icon (its kind, the agent and the goal; a judgement's kind is `판단`, in orange); an approval's title is the action. Answered, a question folds in place to its title, its reason and the answer on the last line, behind a small check. In the to-do list a question's mark is a dashed circle with a question mark, and an approval's is a lock.
+  - Active goal: progress ring in the agent's color ([its tile's ink](chat.md#what-it-shows) in the agent panel) showing verified tasks over planned tasks from `goals.items` (empty before a plan exists, never an estimate; stuck goals hold their current ring without adding a badge). On a wide window a goal with no count shows the goal icon on a tile.
+  - Question with no options, in a wide thread: a question icon.
   - Completed card: green check with a struck-through title.
   - Report: document mark; the whole card opens the report view.
 - Tasks render as rows inside their goal's detail (not separate chat cards), each behind a mark of its state, with no numeric estimate: not started, running, passed.
@@ -25,7 +27,7 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
 - **Single active question.** A chat shows at most one open question card at a time; the next question appears only after the current one ends, and its wait starts then. An open question stays the newest item in the chat.
 - **Kind line.** Above the title: the word for a question, the agent's name, then the goal's title when the question has one. `"k of n"` appears beside it when two or more questions wait for the same goal.
 - **Reason line.** Under its options a question shows its reason as secondary text that wraps in full, the same words as its entry in the to-do list. Once answered it keeps the reason, under its title. A question without a reason in words has no such line, and an approval never has one.
-- **Options.** Render choices as round buttons, each under its image when one is supplied. Put a supported recommendation first in the filled style on an ordinary question. A judgement preselects nothing: every option is plain, and the reason gives the premise and the cost of getting it wrong. The [recommendation policy](../core/goals.md#outgoing-notifications-and-pacing) also excludes approvals, identity checks, handoffs, and checks of an uncertain send. The current notification writer and validator do not enforce all four cases.
+- **Options.** Render choices as round buttons, each under its image when one is supplied. Put a supported recommendation first on an ordinary question, in the filled style and marked `추천`. A judgement preselects nothing: every option is plain, and the reason gives the premise and the cost of getting it wrong. The [recommendation policy](../core/goals.md#outgoing-notifications-and-pacing) also excludes approvals, identity checks, handoffs, and checks of an uncertain send. The current notification writer and validator do not enforce all four cases.
 - **An approval in words.** The core turns an approval into words in one place (`core/src/permissions/words.rs`,
   lina#323): what is done (`비밀 정보 공유`), what it is done to (the item's own title, else the command), and what the owner
   judges by (the vault, the addresses, how long a link lasts, the host). It sends them in the approval record (`approval.words`) and

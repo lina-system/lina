@@ -2,12 +2,10 @@ import { readFeed, readTimeline } from "../api/unbuilt";
 import { scenarioDetail, scenarioSummary } from "../api/scenarios";
 import {
   agentPath, notebookPath, type NotebookDetail, type NotebookEntries, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_CHECK_PATH, ITEMS_PATH,
-  noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, runActivityPath, runCancelPath, takeOverPath, handBackPath, reportImagePath,
+  noticeReadPath, NOTICES_READ_PATH, OUTGOING_BADGE_PATH, OUTGOING_SEEN_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, runActivityPath, runCancelPath, takeOverPath, handBackPath, reportImagePath,
   routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, talkSourcesPath, titlePath,
   type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type EventsTicket, type Item,
-  type Items, type NewItem, type NewTitle, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type WorkSearch,
-  type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes,
-  type DndState, type DndStatus, type ModelUsesPatch, type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest, type TalkSources,
+  type Items, type NewItem, type NewTitle, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type Notice, type NoticeUnread, type OutgoingBadge, type PreviewAddress, type PushKey, type PushRemoveRequest, type WorkSearch, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type SeenRequest, type SeenResult, type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest, type TalkSources,
 } from "../api/client";
 import { SCENARIOS_PATH, scenarioPath, type ScenarioCatalog, type ScenarioDetail } from "../api/client";
 import { automationPath, type Automation, type AutomationAction } from "../api/client";
@@ -190,9 +188,11 @@ export class HttpSource implements Source {
     } catch { return { ok: false, status: 0 }; }
   }
 
-  pushKey = () => this.get<PushKey>(PUSH_KEY_PATH);
+  pushKey = () => this.get<PushKey>(PUSH_KEY_PATH, undefined, false);
   savePushSubscription = (body: PushSubscriptionRequest) => this.post<PushSubscriptionResult>(PUSH_SUBSCRIPTIONS_PATH, body);
   removePushSubscription = (body: PushRemoveRequest) => this.post<PushRemoveResult>(PUSH_REMOVE_PATH, body);
+  outgoingBadge = () => this.get<OutgoingBadge>(OUTGOING_BADGE_PATH, undefined, false);
+  markOutgoingSeen = (body: SeenRequest) => this.post<SeenResult>(OUTGOING_SEEN_PATH, body);
 
   private async get<T>(url: string, signal?: AbortSignal, tagged = true, retryStatuses?: readonly number[]): Promise<ReadResult<T>> {
     const headers = this.withToken({ Accept: "application/json" });
@@ -291,10 +291,6 @@ export class HttpSource implements Source {
   notebookEntry = (agent: string, id: string) => this.get<NotebookDetail>(`${notebookPath(agent)}/${encodeURIComponent(id)}`, undefined, false);
   agentSettings = (agent: string) => this.get<AgentSettings>(agentPath(agent), undefined, false);
   patchAgent = (agent: string, patch: AgentChange) => this.post<AgentCard>(agentPath(agent), patch, { method: "PATCH" });
-  putDnd(state: DndState) { return this.post<DndStatus>(routePath("dnd"), state, { method: "PUT" }); }
-  patchModelUses(patch: ModelUsesPatch, revision: string): Promise<WriteResult<SettingsWritten>> {
-    return this.withSettingsTag(revision, (ifMatch) => this.post(routePath("modelUses"), patch, { method: "PATCH", ifMatch }));
-  }
   patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>> {
     return this.withSettingsTag(revision, (ifMatch) => this.post(SETTINGS_PATH, patch, { method: "PATCH", contentType: "application/merge-patch+json", ifMatch }));
   }

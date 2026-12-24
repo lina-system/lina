@@ -181,6 +181,9 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
 #[tokio::test]
 async fn finding_versions_require_two_spans_two_sources_refuse_stale_and_unshown_ids() {
     let db = db_init("learn_findings_versions", &["alpha"]);
+    // The two zones never share a date, and the rules are dated in the agent's at the claim and at the end.
+    db.lina_core(&["agent", "set", "alpha", "--timezone", "Pacific/Pago_Pago"]);
+    db.lina_core(&["person", "set", "--timezone", "Pacific/Kiritimati"]);
     let o = owner(&db).await;
     let s = store(&db, 2).await;
     let agent = AgentId::new("alpha");
@@ -708,6 +711,66 @@ async fn library_proposal_dedup_and_public_issue_approval_floor() {
 }
 
 #[tokio::test]
+async fn retiring_a_finding_takes_its_proposal_card_out_of_the_next_digest() {
+    let db = db_init("learn_retired_card_digest", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv1 = open_conv(&o, "alpha", "app").await;
+    let conv2 = open_conv(&o, "alpha", "goal").await;
+    let (turn, _, sp1, _) =
+        seed_source_span(&o, &s, "alpha", conv1, "rc-1", "Source A", 0, 8).await;
+    let (_, _, sp2, _) = seed_source_span(&o, &s, "alpha", conv2, "rc-2", "Source B", 0, 8).await;
+    let passages = json!([
+        {"id":"summary","field":"summary","text":"Check totals","by":"review","span_ids":[sp1, sp2]},
+    ]);
+    let finding: Uuid = sc! { &s, "alpha", |tx| {
+        let review: Uuid = tx.query_one(
+            "INSERT INTO learning.reviews (status, reason_code, evidence, rationale, reached_model)
+             VALUES ('kept', 'pattern_kept', '[]'::jsonb, 'ok', true) RETURNING review_id",
+            &[],
+        ).await?.get(0);
+        let finding: Uuid = tx.query_one(
+            "SELECT finding_id FROM memory.save_finding('check-totals', $2, 'Check totals', $1, NULL)",
+            &[&passages, &review],
+        ).await?.get(0);
+        tx.query_one(
+            "SELECT proposal_id FROM learning.upsert_proposal($1, 'public_issue', 'lina-system/lina', NULL, true, 'Check totals', 'Body', $2, $3)",
+            &[&finding, &review, &vec![sp1, sp2]],
+        ).await?;
+        Ok(finding)
+    }};
+    eq!(goals::open_proposal_cards(&s).await.unwrap(), 1);
+    let digest = async |day: &str| {
+        let at = chrono::DateTime::parse_from_rfc3339(&format!("{day}T09:00:00Z"))
+            .unwrap()
+            .to_utc();
+        s.shared(async |tx| lina_core::outgoing::dispatch_due(tx, at, "UTC").await)
+            .await
+            .unwrap()
+            .released
+            .len()
+    };
+    eq!(digest("2099-01-01").await, 1);
+    // It still waits, so the next digest names it again.
+    eq!(digest("2099-01-02").await, 1);
+
+    ex!(
+        o,
+        "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, grade, content, content_sha256, turn_id)
+         VALUES ('alpha:stop', 'agent', 'alpha', 'user', 'owner', 'owner', 'Stop using this check', 'stop', $1)",
+        turn
+    );
+    assert!(sc! { &s, "alpha", |tx| findings::retire(tx, finding, "alpha:stop").await });
+    eq!(digest("2099-01-03").await, 0);
+    eq!(digest("2099-01-04").await, 0);
+    let over: bool = q1!(
+        o,
+        "SELECT bool_and(resolved_at IS NOT NULL) FROM public.outgoing WHERE item_kind = 'todo'"
+    );
+    assert!(over);
+}
+
+#[tokio::test]
 async fn custom_skill_offer_is_data_only_and_library_and_prefix_stay_unchanged() {
     let db = db_init("learn_skill_offer_unchanged", &["alpha"]);
     let o = owner(&db).await;
@@ -724,7 +787,8 @@ async fn custom_skill_offer_is_data_only_and_library_and_prefix_stay_unchanged()
         conv1
     );
     let briefing_before = sc! { &s, "alpha", |tx| {
-        Ok(briefing::render(tx, &agent).await?.sections().join("\n"))
+        let timezone = lina_core::world::read::timezone(tx, &agent).await?;
+        Ok(briefing::render(tx, &agent, timezone.as_deref()).await?.sections().join("\n"))
     }};
 
     let (_, _, sp1, key1) = seed_source_span(
@@ -813,7 +877,8 @@ async fn custom_skill_offer_is_data_only_and_library_and_prefix_stay_unchanged()
         conv1
     );
     let briefing_after = sc! { &s, "alpha", |tx| {
-        Ok(briefing::render(tx, &agent).await?.sections().join("\n"))
+        let timezone = lina_core::world::read::timezone(tx, &agent).await?;
+        Ok(briefing::render(tx, &agent, timezone.as_deref()).await?.sections().join("\n"))
     }};
     eq!(lib_before, lib_after, "toolbox/ must remain unchanged");
     eq!(

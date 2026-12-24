@@ -42,6 +42,8 @@ macro_rules! ne {
 
 #[path = "goals_suite/acts.rs"]
 mod acts;
+#[path = "goals_suite/board.rs"]
+mod board;
 #[path = "goals_suite/branch.rs"]
 mod branch;
 #[path = "goals_suite/browser_profiles.rs"]
@@ -82,10 +84,16 @@ mod home;
 mod image_kit;
 #[path = "goals_suite/judge_calls.rs"]
 mod judge_calls;
+#[path = "goals_suite/lead.rs"]
+mod lead;
+#[path = "goals_suite/machines.rs"]
+mod machines;
 #[path = "goals_suite/mcp_oauth.rs"]
 mod mcp_oauth;
 #[path = "goals_suite/model_free.rs"]
 mod model_free;
+#[path = "goals_suite/multi_step.rs"]
+mod multi_step;
 #[path = "goals_suite/node_failing.rs"]
 mod node_failing;
 #[path = "goals_suite/node_invite.rs"]
@@ -220,6 +228,14 @@ mod helpers {
             opened_by: OpenedBy::Person,
         }
     }
+    /// A question of an agent that is due today, so the dispatcher sends it at once.
+    pub fn urgent(what: &str) -> NewTodo<'_> {
+        NewTodo {
+            due: Some(lina_core::outgoing::now_utc().date_naive()),
+            opened_by: OpenedBy::Agent,
+            ..new_todo(None, None, what)
+        }
+    }
     pub fn facts(os: Os, gpus: Vec<Gpu>, gpu_slots: u32, cpus: u32, memory: u64) -> Facts {
         Facts {
             os,
@@ -236,6 +252,7 @@ mod helpers {
             fast_link: true,
             hostname: String::new(),
             os_only: false,
+            beside_server: false,
             browser: false,
         }
     }
@@ -285,7 +302,7 @@ mod helpers {
         tok: Option<&str>,
         from: Option<&str>,
     ) -> RequestBuilder {
-        let mut r = reqwest::Client::builder()
+        let mut r = lina_core::http_client::builder()
             .no_proxy()
             .default_headers(crate::support::client_headers("web"))
             .build()

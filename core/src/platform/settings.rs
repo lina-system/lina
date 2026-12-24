@@ -22,9 +22,12 @@ pub(crate) const BUILT_IN_RUNNER: &str = crate::goals::node_tools::ENGINE;
 pub(crate) const PRIOR_RUNNER: &str = "claude";
 
 const REVISION: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings FROM public.settings WHERE rev = $1";
-const NEWEST: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings FROM public.settings ORDER BY rev DESC LIMIT 1";
-const PREVIOUS: &str =
-    "SELECT settings FROM public.settings WHERE rev < $1 ORDER BY rev DESC LIMIT 1";
+/// An older core can still write the retired `dnd` key, and older revisions keep it. The store's one rule for it
+/// (migration `_notification_switch`) applies wherever such settings would come into force.
+const NEWEST: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, public.settings_without_dnd(settings, now())
+    FROM public.settings ORDER BY rev DESC LIMIT 1";
+const PREVIOUS: &str = "SELECT public.settings_without_dnd(settings, now())
+    FROM public.settings WHERE rev < $1 ORDER BY rev DESC LIMIT 1";
 const DAY_START_REVISIONS: &str = "WITH recent AS (
         SELECT rev, at, settings FROM public.settings WHERE at >= $1::timestamptz
     ), prior AS (
@@ -42,6 +45,13 @@ const HISTORY: &str = "SELECT jsonb_strip_nulls(jsonb_build_object(
         'rev', 'r' || rev, 'at', extract(epoch FROM at)::float8, 'by', by, 'base', 'r' || base,
         'changes', changes, 'rollback_of', 'r' || rollback_of))
     FROM public.settings ORDER BY rev DESC LIMIT $1";
+
+const CHANGED_SINCE: &str = "SELECT EXISTS (SELECT 1 FROM public.settings
+    WHERE coalesce((by ->> 'ordered_at')::timestamptz, at) > $2 AND changes @> jsonb_build_array(jsonb_build_object('path', $1::text)))
+    OR EXISTS (SELECT 1 FROM public.events WHERE source = 'settings' AND kind = 'ordered' AND id = $1 AND at > $2)";
+/// An order that found its setting as it wants it. `at` is the order's own time. `events::stream` sends it to no client.
+const ORDERED: &str =
+    "INSERT INTO public.events (source, kind, id, at) VALUES ('settings', 'ordered', $1, $2)";
 
 pub struct SettingsRevision {
     pub rev: i32,
@@ -92,6 +102,7 @@ impl SettingsRevision {
             lina_agent,
             watch_agent,
             name,
+            ..
         } = person;
         if lina_agent.is_some() || watch_agent.is_some() || name.is_some() || picture {
             lina_agent.hash(&mut hasher);
@@ -475,6 +486,30 @@ pub async fn settings_history(tx: &Transaction<'_>, limit: i64) -> Result<Vec<Va
         .collect())
 }
 
+/// Keeps the time of an order that changed nothing: it is still the person's last word on the setting at `path`.
+pub(crate) async fn keep_order(
+    tx: &Transaction<'_>,
+    path: &str,
+    ordered_at: SystemTime,
+) -> Result<(), StoreError> {
+    tx.execute(events::LOCK, &[]).await?;
+    tx.execute(ORDERED, &[&path, &ordered_at]).await?;
+    Ok(())
+}
+
+/// Whether anything after `since` settled the setting at `path`: a revision that changed it, or an order that found it
+/// as it is ([`keep_order`]). A revision that carries out an order from chat counts from when the person gave it
+/// (`by.ordered_at`), so a correction sent before it was carried out is newer. It waits for a write in progress, and no
+/// other write lands before this transaction ends.
+pub(crate) async fn settled_since(
+    tx: &Transaction<'_>,
+    path: &str,
+    since: SystemTime,
+) -> Result<bool, StoreError> {
+    tx.execute(events::LOCK, &[]).await?;
+    Ok(tx.query_one(CHANGED_SINCE, &[&path, &since]).await?.get(0))
+}
+
 pub async fn settings_write(
     tx: &Transaction<'_>,
     expect: &str,
@@ -549,8 +584,8 @@ pub async fn settings_write(
         });
     }
     let rev = newest.rev + 1;
-    let was_notifications_enabled = crate::outgoing::notifications_enabled(&newest.settings);
-    let now_notifications_enabled = crate::outgoing::notifications_enabled(&settings);
+    let switched = crate::outgoing::notifications_enabled(&newest.settings)
+        != crate::outgoing::notifications_enabled(&settings);
     let row = tx
         .query_one(
             INSERT,
@@ -564,9 +599,9 @@ pub async fn settings_write(
             ],
         )
         .await?;
-    if !was_notifications_enabled && now_notifications_enabled {
-        // Re-enabling alerts via PATCH /settings or rollback must not replay missed notices.
-        crate::outgoing::drop_due_for_reenable(tx, crate::outgoing::now_utc()).await?;
+    if switched {
+        let zone = crate::goals::drive::person_zone_in_tx(tx).await?;
+        crate::outgoing::suppress(tx, crate::outgoing::now_utc(), &zone).await?;
     }
     tx.execute(EVENT, &[&kind, &format!("r{rev}")]).await?;
     let revision = SettingsRevision::from_row(&row);
@@ -602,7 +637,7 @@ fn leaves_map<'a>(items: &'a [(Vec<&'a str>, &'a Value)]) -> HashMap<&'a [&'a st
     items.iter().map(|(p, v)| (p.as_slice(), *v)).collect()
 }
 
-fn changes(old: &Value, new: &Value) -> Vec<Value> {
+pub(crate) fn changes(old: &Value, new: &Value) -> Vec<Value> {
     // Leaves are matched by key slices, not dotted paths, because a key may contain a dot.
     let (before, after) = (leaves(old), leaves(new));
     let (was, is) = (leaves_map(&before), leaves_map(&after));

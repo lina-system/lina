@@ -48,6 +48,12 @@ const ON_TAB = new Set<Call["action"]>([
   "goto", "use", "close", "keep", "sign_in", "snapshot", "read_text", "wait_for_text", "click", "fill", "select", "press", "upload", "screenshot", "click_at",
 ]);
 
+/** Something that happened outside a call. A dialog's note names its tab, and in `bare` leaves out what it said. */
+interface Note {
+  text: string;
+  dialog?: { tab: string; bare: string };
+}
+
 interface Resolved {
   locator: Locator;
   /** Names the element in the result text. */
@@ -101,7 +107,7 @@ export class Run {
   readonly #saving: Promise<Error | null>[] = [];
   /** What happened outside a call since the last call ended: dismissed dialogs, blocked navigations, refused
    * downloads. The next result names them. */
-  readonly #notes: string[] = [];
+  readonly #notes: Note[] = [];
   /** The refused requests the next result names, and how many more there were. */
   readonly #refused = new Set<string>();
   #moreRefused = 0;
@@ -184,7 +190,7 @@ export class Run {
 
   /** What the next result says beside its own text. */
   #takeNotes(): string[] {
-    const notes = [...this.#notes.splice(0), ...this.#refused];
+    const notes = [...this.#notes.splice(0).map((n) => n.text), ...this.#refused];
     if (this.#moreRefused > 0) notes.push(`and ${this.#moreRefused} more requests got no answer`);
     this.#refused.clear();
     this.#moreRefused = 0;
@@ -336,8 +342,10 @@ export class Run {
     this.#tabs.set(tab.id, tab);
     page.on("download", (download) => this.#saving.push(this.#download(tab, download)));
     page.on("dialog", (dialog) => {
-      // A page a sign-in reached can print a secret in a dialog: only its kind is named then.
-      this.#notes.push(tab.vault !== "none" ? `dialog: ${dialog.type()} was dismissed` : `dialog: ${dialog.type()} "${dialog.message()}" was dismissed`);
+      const bare = `dialog: ${dialog.type()} was dismissed`;
+      // A page a sign-in reached, or one the person types into, can print a secret in a dialog: only its kind is named then.
+      const text = tab.vault !== "none" || this.#held.has(tab.id) ? bare : `dialog: ${dialog.type()} "${dialog.message()}" was dismissed`;
+      this.#notes.push({ text, dialog: { tab: tab.id, bare } });
       // The page can close while the dialog is open, which makes dismiss fail; nothing is left to dismiss then.
       dialog.dismiss().catch(() => {});
     });
@@ -403,7 +411,7 @@ export class Run {
       const granted = await this.#ask(tab, { act: "download a file", detail: `${name} from ${new URL(download.url()).origin}` }).catch(() => false);
       if (!granted) {
         await download.cancel();
-        this.#notes.push(`the download of ${name} was not approved and was dropped`);
+        this.#notes.push({ text: `the download of ${name} was not approved and was dropped` });
         return null;
       }
     }
@@ -594,7 +602,10 @@ export class Run {
         return this.#act(call, `uploaded ${call.files.join(", ")} to`, (l) => l.setInputFiles(files));
       }
       case "screenshot":
-        return this.#screenshot(call);
+        return this.#screenshot(call).catch((error) => {
+          this.#maskNotes(null, null);
+          throw error;
+        });
       case "click_at": {
         const tab = this.#tab();
         const page = tab.page;
@@ -758,7 +769,7 @@ export class Run {
   /** Blocks the navigation before it is sent. The frame goes on to the same address without the parts that carry a
    * secret, when anything is left. A popup's first navigation has no frame yet, so the popup stays blank. */
   async #block(route: Route, request: Request, url: string): Promise<void> {
-    this.#notes.push("the host blocked a navigation whose address carried a vault value");
+    this.#notes.push({ text: "the host blocked a navigation whose address carried a vault value" });
     const frame = frameOf(request);
     const clean = this.#secrets.sanitize(url);
     if (frame !== null && clean !== null) this.#follow(frame, clean);
@@ -806,6 +817,15 @@ export class Run {
     return { kind: "diff", text: diffLines(header, previous.lines, lines) };
   }
 
+  /** Masks the notes that go with a screenshot of the tab with what its image was masked with. A dialog of another tab,
+   * or any dialog when that is not known, keeps only its kind, because it can repeat a field the host did not read. */
+  #maskNotes(tab: Tab | null, secrets: Secrets | null): void {
+    for (const note of this.#notes) {
+      if (note.dialog && (secrets === null || note.dialog.tab !== tab?.id)) note.text = note.dialog.bare;
+      else if (secrets) note.text = secrets.mask(note.text);
+    }
+  }
+
   async #screenshot(call: Extract<Call, { action: "screenshot" }>): Promise<Result> {
     const tab = await this.#readable(this.#tab());
     const element = call.ref ? (await this.#locate(tab, { ref: call.ref }, "", false)).locator : undefined;
@@ -817,9 +837,11 @@ export class Run {
       save: call.save,
       runDir: this.start.runDir,
       browser: this.#browser,
+      secrets: this.#secrets,
       onSnapshot: (lines) => this.#refs.mint(tab.id, generation, lines, true),
     });
-    const value = { width: shot.width, height: shot.height, legend: shot.legend, ...(shot.saved ? { saved: shot.saved } : {}) };
+    this.#maskNotes(tab, shot.secrets);
+    const value = { width: shot.width, height: shot.height, legend: shot.legend, painted: shot.painted, ...(shot.saved ? { saved: shot.saved } : {}) };
     return {
       kind: "result",
       text: describe(shot),

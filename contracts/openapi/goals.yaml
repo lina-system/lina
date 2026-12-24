@@ -33,10 +33,16 @@ paths:
       responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '304': {}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
     post:
       operationId: addItem
-      description: 'Adds a to-do of the person, or keeps an item of an external tracker as one (lina#1138). With a `once_key` the agent already holds, whatever the state of its to-do, no second one is made: a higher `external_revision` replaces the text, `due`, `external_ref`, `external_state`, `milestone` and `labels` with what this request says, a field left out being empty, and any other request changes nothing. Both answer 200 with the to-do as it is. Name `agent` in every import: a key belongs to one agent, and without a name that is the default agent at that time. A `once_key` is stored and returned as sent, so put no secret in it. A due day moved in LINA stays, and so does an end by the person. The to-do ends when `external_state` turns `closed` and opens again when it turns `open`; a to-do with evidence is left to the person. 400 `invalid_external` for a value out of bounds or an `external_revision` without a `once_key`.'
+      description: 'Adds a to-do of the person, or keeps an item of an external tracker as one (lina#1138). With a `once_key` the agent already holds, whatever the state of its to-do, no second one is made: a higher `external_revision` replaces the text, `due`, `external_ref`, `external_state`, `milestone` and `labels` with what this request says, a field left out being empty, and any other request changes nothing. Both answer 200 with the to-do as it is. Name `agent` in every import: a key belongs to one agent, and without a name that is the agent that keeps the person''s to-dos at that time, so the same key opens a second to-do after they choose another. A `once_key` is stored and returned as sent, so put no secret in it. A due day moved in LINA stays, and so does an end by the person. The to-do ends when `external_state` turns `closed` and opens again when it turns `open`; a to-do with evidence is left to the person. 400 `invalid_external` for a value out of bounds or an `external_revision` without a `once_key`.'
       parameters: [{$ref: '#/components/parameters/Client'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewItem'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '201': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/board:
+    get:
+      operationId: getBoard
+      description: 'What waits on the person across all agents, what is under way and what ended (lina#384), in the order to show it. The core decides the groups and the order; a client sorts nothing again. An item is in one group at most.'
+      parameters: [{$ref: '#/components/parameters/IfNoneMatch'}]
+      responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Board'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/check:
     post:
       operationId: checkItems
@@ -107,6 +113,12 @@ paths:
       operationId: markGoalDone
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/items/{id}/seen:
+    post:
+      operationId: markGoalSeen
+      description: 'The person opened this goal (lina#384). A done or stopped goal they had not opened since it ended, or since a run of it failed after that, leaves the board. For any other goal nothing is written and the answer is the same. 404 unknown_item when no goal has this id, also for the id of a task or a to-do.'
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/title:
     post:
       operationId: renameGoal
@@ -605,6 +617,40 @@ components:
         versions: {type: array, items: {$ref: '#/components/schemas/ReportVersion'}}
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
     Items: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Item'}}}}
+    Board:
+      type: object
+      additionalProperties: false
+      required: [needs_me, working, done, own]
+      properties:
+        needs_me: {type: array, description: 'Open to-dos an agent put to the person, and goals that failed or stopped and wait for the person. Earliest due date first, then those without one, longest waiting first.', items: {$ref: '#/components/schemas/BoardWait'}}
+        working: {type: array, description: 'Goals with a run queued, running or checking, in the order they were opened.', items: {$ref: '#/components/schemas/BoardWork'}}
+        done: {type: array, description: 'Goals that were done in the last 7 days and that the person has not opened since, newest end first. A goal that failed or was stopped is never here, and neither is a goal the person ended or a part handed to another agent.', items: {$ref: '#/components/schemas/GoalItem'}}
+        own: {type: array, description: 'Open to-dos of the person''s own. Earliest due date first, then those without one, oldest first.', items: {$ref: '#/components/schemas/TodoItem'}}
+    BoardWait:
+      type: object
+      additionalProperties: false
+      required: [item, waiting_since, failure]
+      properties:
+        item: {$ref: '#/components/schemas/Item'}
+        waiting_since: {type: integer, format: int64, description: 'When the wait began, in Unix seconds. A question held back at first waits from when it was shown, and a stopped goal from its stop or its newest failure, whichever is later.'}
+        failure: {description: 'Why a goal waits; null for a to-do.', nullable: true, oneOf: [{$ref: '#/components/schemas/BoardFailure'}, {enum: [null]}]}
+    BoardFailure:
+      type: object
+      additionalProperties: false
+      required: [line, task, run]
+      properties:
+        line: {type: string, minLength: 1, description: 'Why the goal waits. A run lost with its node says so, and a run whose result says it is blocked gives the reason in that result. Any other rejected run gives the failure the core recorded, in the words of the core. An unverified run gives what the core found wrong with its proof, if a proof is why. Without any of these it is the line of the goal, else the failure or the limit the core recorded, or the reason its agent gave for the stop. The progress line of a failed run and a success it claims are never here.'}
+        task: {type: string, format: uuid, nullable: true, description: 'The task of the failed run; null when the goal stopped and no run failed.'}
+        run: {type: string, format: uuid, nullable: true}
+    BoardWork:
+      type: object
+      additionalProperties: false
+      required: [item, task, run, line]
+      properties:
+        item: {$ref: '#/components/schemas/GoalItem'}
+        task: {type: string, format: uuid}
+        run: {type: string, format: uuid, description: 'The run under way: a running one before a checking one before a queued one, then the newest.'}
+        line: {type: string, description: 'The line of that run, else the line of the goal.'}
     NewItem: {type: object, additionalProperties: false, required: [text], properties: {agent: {type: string}, text: {type: string}, due: {type: string, format: date, nullable: true}, once_key: {type: string, minLength: 1, maxLength: 512, nullable: true, description: 'Names the item among the ones its agent keeps. Build it from the connection, the tracker and the id of the object there, not from its title or number. It is never read as anything else.'}, external_ref: {type: string, maxLength: 2048, nullable: true, description: The address of the item in its tracker or its key there.}, external_state: {type: string, nullable: true, enum: [open, closed, null]}, external_revision: {type: integer, format: int64, nullable: true, description: 'Orders the deliveries of one item, such as the time of its last change. For a source that does not order them, read the item there first and send the time of that read.'}, milestone: {type: string, maxLength: 256, nullable: true}, labels: {type: array, maxItems: 100, nullable: true, items: {type: string, minLength: 1, maxLength: 256}}}}
     ForgeIssueEdit: {type: object, additionalProperties: false, properties: {external_ref: {type: string, maxLength: 2048, nullable: true, description: 'Where the earlier history of the work is, such as an issue of another tracker. It is a link only: the state there never changes this issue.'}, milestone: {type: string, maxLength: 256, nullable: true}, labels: {type: array, maxItems: 100, nullable: true, items: {type: string, minLength: 1, maxLength: 256}}}}
     ForgeIssue:
@@ -794,7 +840,7 @@ components:
                 type: object
                 additionalProperties: false
                 required: [kind]
-                properties: { kind: { type: string, enum: [running, queued, checks, to_start, handed, owner, todo] }, task: { type: string }, todo: { type: string }, node: { type: string }, doer: { type: string }, until: { type: integer, description: "Scheduled usage limit reset in Unix seconds while the run waits. A `queued` entry without a `task` is the goal's own session waiting for the reset." } }
+                properties: { kind: { type: string, enum: [running, queued, checks, to_start, held, skipped, handed, owner, todo], description: "`held` is a task the plan keeps from starting, a removed one that never runs, a task whose last run failed for want of a sign-in, a permission or a program, a task that needs the same access, or a task whose queued run waits for the person's answer to a to-do or their words on a vault item. `skipped` is a task whose condition, or that of a task it depends on, is false." }, task: { type: string }, todo: { type: string }, node: { type: string }, doer: { type: string }, why: { type: string, description: "Why a `held` or `skipped` task does not start." }, until: { type: integer, description: "Scheduled usage limit reset in Unix seconds while the run waits. A `queued` entry without a `task` is the goal's own session waiting for the reset." } }
             # The history behind the card reads these (lina#59); the card's face shows none of them. The item's own
             # `since` is the time of its last change; this one is when the goal was made.
             since: { type: integer, description: 'When the goal was made, in seconds since the epoch.' }
@@ -814,7 +860,7 @@ components:
               type: string
               nullable: true
               enum: [limit, stopped, stuck, overdue, check_left, null]
-              description: 'Set only when something is wrong, the first that holds of: a limit was hit (limit), the goal stopped or a task''s last run was rejected or cancelled and nothing takes it up again (stopped), wakes changed nothing (stuck), a due day of the goal or of an open to-do of it is before the person''s own date, in the time zone of their LINA agent or UTC when none is set (overdue), a run is left unverified (check_left). Time without news never sets it.'
+              description: 'Set only when something is wrong, the first that holds of: a limit was hit (limit), the goal stopped or a task''s last run was rejected or cancelled and nothing takes it up again (stopped), wakes changed nothing (stuck), a due day of the goal or of an open to-do of it is before the person''s own date, in their time zone or UTC when none is set (overdue), a run is left unverified (check_left). Time without news never sets it.'
     DecisionVaultWrite:
       description: The agent added, changed or archived a vault item.
       type: object

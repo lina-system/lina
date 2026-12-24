@@ -20,14 +20,26 @@ use super::{
 mod agent_skill;
 #[path = "turn/approval_check.rs"]
 mod approval_check;
+#[path = "turn/feed.rs"]
+mod feed;
 #[path = "turn/figure_checks.rs"]
 mod figure_checks;
+#[path = "turn/forgotten_reads.rs"]
+mod forgotten_reads;
+#[path = "turn/kept_approval.rs"]
+mod kept_approval;
 #[path = "turn/learned_findings.rs"]
 mod learned_findings;
+#[path = "turn/line_chain.rs"]
+mod line_chain;
 #[path = "turn/node_undo.rs"]
 mod node_undo;
 #[path = "notebook.rs"]
 mod notebook;
+#[path = "turn/open_budget.rs"]
+mod open_budget;
+#[path = "remember.rs"]
+mod remember;
 #[path = "turn/source_dates.rs"]
 mod source_dates;
 #[path = "turn/unkept.rs"]
@@ -410,6 +422,9 @@ fn arguments(tool: &str) -> Value {
         }
         "day_start" => json!({"hour": 6}),
         "expand" => json!({"ref": "sum:999999999"}),
+        "feed_propose" => {
+            json!({"page": "https://example.com/none", "passage": "Doors open at noon.", "title": "Doors", "event": "Doors", "change": "announced", "summary": "Doors open.", "reason": "It is near."})
+        }
         "forget" => json!({"refs": ["line:1"]}),
         "goal_open" => {
             json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries", "expected": "Old entries removed.", "how": "organize"})
@@ -420,6 +435,7 @@ fn arguments(tool: &str) -> Value {
             json!({"action": "connect", "url": "https://example.invalid/mcp", "route": "sample", "account": "default"})
         }
         "notebook" => json!({"action": "search", "query": "notes"}),
+        "notifications_set" => json!({"enabled": true}),
         "open" => json!({"ref": "no-such-ref"}),
         "recorded_failure" => json!({}),
         "remember" => json!({"text": "The person likes short notes."}),
@@ -462,8 +478,11 @@ async fn each_host_tool_answers_through_the_boundary() {
     ));
 
     // Send in batches so the combined tool-call script stays under the talk route's body limit.
-    for chunk in calls.chunks(16) {
-        c.post(&awaiting(&Value::Array(chunk.to_vec()))).await;
+    // Each ends with a reply: the core runs a turn of its own after a message without one, and the next batch would join it.
+    for (n, chunk) in calls.chunks(16).enumerate() {
+        let mut frames = chunk.to_vec();
+        frames.push(answer_frame(&format!("done-{n}"), None, "Done."));
+        c.post(&awaiting(&Value::Array(frames))).await;
     }
 
     for tool in &tools {
@@ -1172,7 +1191,7 @@ async fn the_opening_say_carries_the_turns_notes_and_the_prompt_stays_the_stored
         .as_str()
         .expect("the opening say has notes");
     assert!(
-        first.starts_with("Today is ") && first.contains("\nModel: test-model. Reasoning effort: "),
+        first.starts_with("Today is ") && !first.contains("test-model"),
         "{first}"
     );
     assert!(
@@ -1941,4 +1960,36 @@ async fn approval_ref_must_match_the_current_registered_answer() {
         .await,
         1
     );
+}
+
+#[tokio::test]
+async fn forget_tool_obeys_a_korean_command_and_refuses_what_is_not_one() {
+    let c = TurnCtx::new("ko-forget").await;
+    let line: i64 = c
+        .scalar(
+            "INSERT INTO memory.lines(agent_id,at,grade,text,who)
+             VALUES ('*',current_date,'owner','파란 난초를 키운다.','person:owner') RETURNING line_id",
+            &[],
+        )
+        .await;
+    let line_ref = format!("line:{line}");
+    for (id, words, left) in [
+        ("negated", format!("{line_ref} 잊지 마"), 1_i64),
+        ("quoted", format!("\"{line_ref} 잊어줘\""), 1),
+        ("asked", format!("{line_ref} 언제 지웠어?"), 1),
+        ("command", format!("{line_ref} 잊어줘"), 0),
+    ] {
+        c.stand_in.next(&[
+            tool_call(id, "forget", json!({"refs": [line_ref]})),
+            answer_frame(id, None, "ok"),
+        ]);
+        c.post(&words).await;
+        let kept: i64 = c
+            .scalar(
+                "SELECT count(*) FROM memory.lines WHERE line_id = $1",
+                &[&line],
+            )
+            .await;
+        assert_eq!(kept, left, "{words}: {}", c.answer(id));
+    }
 }

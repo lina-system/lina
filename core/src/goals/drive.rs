@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
@@ -29,7 +30,7 @@ use crate::permissions::ask::todo::Key;
 use crate::services::Services;
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
 use crate::talk::goals::{self as talk, Opener, Said, Turn};
-use crate::world::others::Other;
+use crate::world::{self, others::Other};
 
 /// True when every non-dropped task of the goal is a `shell` task that opted out of agent wake-ups.
 macro_rules! no_wake_shell {
@@ -399,7 +400,16 @@ const TASK_HELD: &str = "SELECT h.state, h.ended_by, h.answer_source, h.state_at
     FROM goals.tasks t JOIN goals.todos h ON h.todo_id = ANY(t.held_by)
     WHERE t.task_id = $1";
 const RUNS: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id) WHERE g.goal_id = $1 AND r.state_at >= g.state_at";
-const LIVE: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1 AND r.state IN ('queued', 'running')";
+/// A queued run that the plan or lost access holds back takes no place, or three of them would keep the goal's
+/// independent steps from starting.
+static LIVE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1
+        AND (r.state = 'running' OR r.state = 'queued' AND NOT EXISTS (SELECT FROM goals.run_blocks(t.task_id))
+            AND NOT EXISTS (SELECT FROM {} AND s.task_id = t.task_id))",
+        super::access::held()
+    )
+});
 
 /// Planned tasks whose last run was core-rejected (non-`lost`) within follow-up/attempt caps and with no open to-do.
 pub(crate) const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.result, r.brief, r.run_id, r.state_at,
@@ -412,15 +422,18 @@ pub(crate) const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause,
       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
           AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
 
-const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM goals.tasks t
-    WHERE t.goal_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id)
-      AND t.after <@ ARRAY(SELECT d.n FROM goals.tasks d WHERE d.goal_id = t.goal_id AND d.state = 'done')
-      AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
-          AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
+static READY: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT t.task_id, t.brief, t.tool FROM goals.tasks t
+        WHERE t.goal_id = $1 AND t.state = 'planned' AND goals.step_ready(t.task_id)
+          AND NOT EXISTS (SELECT FROM {} AND s.task_id = t.task_id) ORDER BY t.n",
+        super::access::held()
+    )
+});
 
 /// Planned tasks whose run was lost and whose next run was held: for the person's words on its vault items
-/// (crate::goals::grounds), or on a to-do in its `held_by` the person reopened or was still answering (its
-/// replacement was refused). The lost run is `cancelled` when the node went quiet, and `rejected` with cause `lost`
+/// (crate::goals::grounds), on a to-do in its `held_by` the person reopened or was still answering (its
+/// replacement was refused), or on a step it comes after that changed since (crate::goals::steps). The lost run is `cancelled` when the node went quiet, and `rejected` with cause `lost`
 /// when the node kept polling (`run_take`). Queued again as the lost run would have been, once queue_attempt admits it.
 const HELD_AGAIN: &str = "SELECT t.task_id, t.brief, coalesce(r.tool, t.tool), r.brief,
         r.kit_origin, r.private_kit_id, r.private_kit_version, r.private_kit_hash
@@ -430,7 +443,11 @@ const HELD_AGAIN: &str = "SELECT t.task_id, t.brief, coalesce(r.tool, t.tool), r
       AND (EXISTS (SELECT FROM goals.decisions d WHERE d.goal_id = t.goal_id
               AND d.at >= r.state_at AND d.data #>> '{secret_grounds,task}' = t.n::text
               AND d.data #>> '{secret_grounds,verdict}' = 'held')
-        OR t.held_by <> '{}')
+        OR t.held_by <> '{}'
+        OR EXISTS (SELECT FROM unnest(t.after) AS a (n)
+            CROSS JOIN LATERAL goals.step_lineage(goals.step_current(t.goal_id, a.n)) l
+            JOIN goals.tasks d ON d.task_id = l.task_id LEFT JOIN goals.acts x ON x.task_id = d.task_id
+            WHERE greatest(d.state_at, x.state_at) >= r.state_at))
       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
           AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
 
@@ -446,7 +463,6 @@ const STUCK_IF_UNCHANGED: &str = "UPDATE goals.goals SET wake_tries = $2::bigint
 
 const SKILLS: &str = "SELECT skills, needs, kind FROM goals.tasks t WHERE task_id = $1
     AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state IN ('queued','running','checking','unverified'))";
-const ZONE: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
 
 /// A task was held for its vault items after the session's last turn that could review it began
 /// (crate::goals::grounds).
@@ -589,46 +605,39 @@ fn follow_base<'a>(task_brief: &'a str, run_brief: &'a str) -> &'a str {
 }
 
 pub(crate) async fn live(tx: &Transaction<'_>, goal: GoalId) -> Result<i64, StoreError> {
-    Ok(tx.query_one(LIVE, &[&goal.0]).await?.get(0))
+    Ok(tx.query_one(&*LIVE, &[&goal.0]).await?.get(0))
 }
 
-/// The person's time zone from their LINA agent (read under its RLS scope), or UTC.
+/// The person's own time zone, else their lead's, whichever agent the transaction acts for.
+async fn own_zone(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
+    let person = goals::person(tx).await?;
+    match (person.timezone, person.lina_agent) {
+        (Some(zone), _) => Ok(Some(zone)),
+        (None, Some(lead)) => world::agent::timezone(tx, &lead).await,
+        (None, None) => Ok(None),
+    }
+}
+
+/// The person's time zone, or UTC.
 pub(crate) async fn person_zone(store: &Store) -> Result<String, StoreError> {
-    let person = store.shared(async |tx| goals::person(tx).await).await?;
-    let Some(lina) = person.lina_agent.map(AgentId::new) else {
-        return Ok("UTC".to_owned());
-    };
-    store
-        .scoped(&lina, async |tx| {
-            Ok(tx
-                .query_opt(ZONE, &[&lina.as_str()])
-                .await?
-                .map_or_else(|| "UTC".to_owned(), |r| r.get(0)))
-        })
-        .await
+    store.shared(async |tx| person_zone_in_tx(tx).await).await
 }
 
-/// Best-effort timezone lookup inside an existing transaction: person's LINA agent, then `keeper`,
-/// then `settings.dnd.zone`, falling back to UTC.
+/// [`person_zone`] inside an existing transaction of any scope.
+pub(crate) async fn person_zone_in_tx(tx: &Transaction<'_>) -> Result<String, StoreError> {
+    Ok(own_zone(tx).await?.unwrap_or_else(|| "UTC".to_owned()))
+}
+
+/// The person's time zone, else `keeper`'s, else UTC, inside an existing transaction of any scope.
 pub(crate) async fn zone_in_tx(
     tx: &Transaction<'_>,
     keeper: &AgentId,
 ) -> Result<String, StoreError> {
-    let person = goals::person(tx).await?;
-    if let Some(lina) = person.lina_agent.as_deref()
-        && let Some(row) = tx.query_opt(ZONE, &[&lina]).await?
-    {
-        return Ok(row.get(0));
-    }
-    if let Some(row) = tx.query_opt(ZONE, &[&keeper.as_str()]).await? {
-        return Ok(row.get(0));
-    }
-    if let Some(rev) = crate::settings::settings_revision(tx, None).await?
-        && let Some(z) = crate::outgoing::DndState::from_settings(&rev.settings).zone
-    {
-        return Ok(z);
-    }
-    Ok("UTC".to_owned())
+    let zone = match own_zone(tx).await? {
+        Some(zone) => Some(zone),
+        None => world::agent::timezone(tx, keeper.as_str()).await?,
+    };
+    Ok(zone.unwrap_or_else(|| "UTC".to_owned()))
 }
 
 /// Ends each question whose wait for the person is over with its recommendation (lina#112), and gives the turns that
@@ -760,7 +769,8 @@ enum Settlement {
 
 /// Settles the outward acts whose outcome is unknown (lina#165). Each is read once with `read`, outside every
 /// transaction, and proof either way sets its row. One the reading leaves unknown stays so and no run does it again:
-/// on the approval floor it opens one to-do for the person, and off the floor the person is asked nothing.
+/// on the approval floor, or when a planned step waits on it, it opens one to-do for the person, and otherwise the person
+/// is asked nothing.
 pub async fn acts_settle(store: &Store, read: impl AsyncFn(&Unknown) -> Seen) {
     for act in shared_or(store, async |tx| acts::unsettled(tx).await).await {
         let lookup = if act.read_due {
@@ -826,7 +836,7 @@ async fn settle_one(store: &Store, act: &acts::Unsettled, lookup: Option<Settlem
             }
         }
     }
-    if act.floor {
+    if act.asks {
         scoped_ok(store, &act.agent, async |tx| {
             let Some(row) = talk::agent(tx, &act.agent).await? else {
                 return Ok(());
@@ -970,6 +980,12 @@ pub(crate) async fn pass(
 }
 
 async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven, StoreError> {
+    // A wake marks the messages it quotes. A forget holds this lock and such a message when it asks for the events' lock.
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
+        &[],
+    )
+    .await?;
     // Take events::LOCK before any read so concurrent core rejections/resumes cannot race this pass.
     tx.execute(events::LOCK, &[]).await?;
     let Some(row) = talk::agent(tx, &goal.agent).await? else {
@@ -1103,6 +1119,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
     if goal.state != "open" || ledger_blocked {
         return Ok(Driven::None);
     }
+    super::grounds::refresh(tx, goal.id).await?;
     let mut live = live(tx, goal.id).await?;
     let ceiling = LIMITS.live.min(live + slots);
     let mut had_task_work = false;
@@ -1173,7 +1190,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
             .await?,
         );
     }
-    for r in tx.query(READY, &[&goal.id.0]).await? {
+    for r in tx.query(&*READY, &[&goal.id.0]).await? {
         had_task_work = true;
         if live >= ceiling {
             break;
@@ -1195,7 +1212,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         );
     }
     if no_wake_shell {
-        if live == 0 {
+        if live == 0 && !super::access::waits_for_person(tx, goal.id).await? {
             settle_no_wake_shell(tx, goal.id).await?;
         }
         return Ok(Driven::None);
@@ -1203,9 +1220,17 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
     let stand = goals::stand(tx, goal.id)
         .await?
         .ok_or(StoreError::MissingGoalReading(goal.id.0))?;
+    if matches!(stand.reading, Reading::Running | Reading::Stuck)
+        && super::access::waits_for_person(tx, goal.id).await?
+    {
+        return Ok(Driven::None);
+    }
     match stand.reading {
         Reading::Running if !pending && goals::goal_wake(tx, goal.id).await? => {
-            let turn = session::admit_wake(tx, goal, &row, &stand.detail.join("; ")).await?;
+            let mut detail = stand.detail;
+            let waiting = super::access::waiting(tx, &[goal.id.0]).await?;
+            waiting.tell(goal.id.0, &mut detail);
+            let turn = session::admit_wake(tx, goal, &row, &detail.join("; ")).await?;
             tx.execute(WAKE_TURN, &[&goal.id.0, &turn.id]).await?;
             Ok(Driven::Turn(turn))
         }

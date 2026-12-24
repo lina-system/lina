@@ -10,7 +10,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::{Kind, RunId, TaskId, emit};
-use crate::nodes::{BROWSER_HOSTS, MachineId, REMOVED};
+use crate::nodes::{BROWSER_HOSTS, MachineId, removed_nodes, takes_new_work_sql};
 use crate::store::{StoreError, Transaction};
 
 /// The longest a run keeps a profile, a node's default wall time. The browser host refuses every call after it.
@@ -134,9 +134,10 @@ pub async fn find(
     item: &str,
 ) -> Result<Option<Need>, StoreError> {
     let sql = format!(
-        "SELECT p.profile_id, p.node_id, EXISTS (SELECT FROM {REMOVED} n WHERE n.node_id = p.node_id)
+        "SELECT p.profile_id, p.node_id, EXISTS (SELECT FROM {removed} n WHERE n.node_id = p.node_id)
         FROM goals.browser_profiles p
-        WHERE p.owner = public.lina_current_person() AND p.site = $1 AND p.item = $2 AND p.retired_at IS NULL"
+        WHERE p.owner = public.lina_current_person() AND p.site = $1 AND p.item = $2 AND p.retired_at IS NULL",
+        removed = removed_nodes!()
     );
     let Some(row) = tx.query_opt(&sql, &[&site, &item]).await? else {
         return Ok(None);
@@ -154,13 +155,14 @@ pub async fn find(
 }
 
 /// Where a new profile goes: the node with the fewest profiles, so one account's saved state does not decide where every
-/// other goes.
+/// other goes. A node that gets no new work until it is upgraded comes after one that does.
 pub async fn place(tx: &Transaction<'_>) -> Result<Option<Uuid>, StoreError> {
     let sql = format!(
         "SELECT n.node_id FROM {BROWSER_HOSTS} n
-        ORDER BY n.seen_at > now() - interval '5 minutes' DESC NULLS LAST,
+        ORDER BY n.seen_at > now() - interval '5 minutes' DESC NULLS LAST, {takes} DESC,
             (SELECT count(*) FROM goals.browser_profiles p WHERE p.node_id = n.node_id AND p.retired_at IS NULL), n.name
-        LIMIT 1"
+        LIMIT 1",
+        takes = takes_new_work_sql("n.facts")
     );
     Ok(tx.query_opt(&sql, &[]).await?.map(|row| row.get(0)))
 }

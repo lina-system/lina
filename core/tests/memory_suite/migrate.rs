@@ -9,8 +9,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use lina_core::goals::{self, NewTodo, OpenedBy};
+use lina_core::outgoing;
+use lina_core::settings;
 use lina_core::store::{AgentId, Store};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
@@ -590,7 +592,7 @@ async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_drop
     eq! { left(&c).await, Vec::<String>::new() };
     let schemas: Vec<String> = rows! { c, "SELECT DISTINCT n.nspname::text FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
     WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%' ORDER BY 1" };
-    eq! { schemas, ["channels", "goals", "learning", "memory", "permissions", "public", "talk", "world"] };
+    eq! { schemas, ["capture", "channels", "goals", "learning", "memory", "permissions", "public", "talk", "world"] };
 }
 
 #[tokio::test]
@@ -630,6 +632,7 @@ async fn a_dump_restored_into_a_fresh_cluster_gives_lina_app_rights_on_every_sch
     eq! {
         schema_rights,
         [
+            ("capture".to_owned(), true),
             ("channels".to_owned(), true),
             ("goals".to_owned(), true),
             ("learning".to_owned(), true),
@@ -668,9 +671,10 @@ async fn a_dump_restored_into_a_fresh_cluster_gives_lina_app_rights_on_every_sch
 
 /// ARCHITECTURE.md (core domain rules): event streams, the model usage ledger, install settings, push notifications,
 /// the scheduler and the node registry are the shared core platform, not a domain.
-const PLATFORM_TABLES: [&str; 10] = [
+const PLATFORM_TABLES: [&str; 11] = [
     "events",
     "fires",
+    "machine_roster",
     "model_calls",
     "node_asks",
     "node_probes",
@@ -762,6 +766,32 @@ async fn active_node_names_survive_migration_replay_and_dump_restore() {
 }
 
 #[tokio::test]
+async fn an_upgrade_gives_every_active_node_a_roster_entry_from_what_it_reported() {
+    let (store, c) = store_below(&number_of("_machine_roster.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO public.nodes (node_id, name, keeper, token_sha256, facts, removed_at) VALUES
+            (gen_random_uuid(), 'linux', 'alpha', 'a', '{\"os\": \"linux\", \"gpus\": []}', NULL),
+            (gen_random_uuid(), 'gpu', 'alpha', 'b', '{\"os\": \"linux\", \"gpus\": [{\"index\": 0, \"memory\": 24564}]}', NULL),
+            (gen_random_uuid(), 'mac', 'alpha', 'c', '{\"os\": \"macos\", \"gpus\": [{\"index\": 0, \"memory\": 65536}]}', NULL),
+            (gen_random_uuid(), 'waiting', 'alpha', NULL, '{}', NULL),
+            (gen_random_uuid(), 'gone', 'alpha', NULL, '{\"os\": \"linux\"}', now())" };
+    let nodes = "SELECT to_jsonb(n) FROM public.nodes n ORDER BY name";
+    let before: Vec<Value> = rows! { c, nodes };
+    store.migrate("lina");
+    eq! { kept_columns(&before, rows! { c, nodes }), before };
+
+    let app = Store::connect(&store.app_dsn("lina"), 1).await.unwrap();
+    let derived = sh! { &app, |tx| lina_core::nodes::roster::current(tx).await };
+    eq! { (derived.rev, derived.reason.as_str()), (1, "Derived on upgrade from what each node had reported") };
+    eq! { serde_json::to_value(&derived.machines).unwrap(), serde_json::json!([
+        {"name": "gpu", "roles": ["gpu_server", "linux_build_server"], "lifecycle": "joined"},
+        {"name": "linux", "roles": ["linux_build_server"], "lifecycle": "joined"},
+        {"name": "mac", "roles": ["mac_build_machine"], "lifecycle": "joined"},
+        {"name": "waiting", "roles": ["linux_build_server"], "roles_assumed": true, "lifecycle": "preparing"},
+    ]) };
+}
+
+#[tokio::test]
 async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_loses_the_dropped_objects()
  {
     let store = support::unmigrated();
@@ -797,15 +827,20 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
         .map(|(table, rows)| (moved(&table), rows))
         .collect();
     // A table made by a migration after alpha.1 has nothing to carry: it starts empty, except
-    // world.engine_state (0345 control row) and world.bond_kinds (0358 closed-list reference rows).
+    // world.engine_state (0345 control row), world.bond_kinds (0358 closed-list reference rows) and
+    // public.machine_roster (0403, one revision with the entry of the node this store holds).
     let (after, made): (BTreeMap<String, i64>, BTreeMap<String, i64>) = rest(after)
         .into_iter()
         .partition(|(table, _)| stays.contains_key(table));
     ok! {
         made.get("world.engine_state") == Some(&1)
             && made.get("world.bond_kinds") == Some(&16)
+            && made.get("public.machine_roster") == Some(&1)
             && made.iter().all(|(table, &rows)| {
-                matches!(table.as_str(), "world.engine_state" | "world.bond_kinds") || rows == 0
+                matches!(
+                    table.as_str(),
+                    "world.engine_state" | "world.bond_kinds" | "public.machine_roster"
+                ) || rows == 0
             }),
         "{made:?}"
     };
@@ -1455,6 +1490,98 @@ async fn the_attempts_migration_ends_an_open_question_that_names_no_attempt_and_
     eq! { events, ["00000000-0000-0000-0000-000000000f01"] };
 }
 
+/// What waits when do-not-disturb goes: an urgent question the person opened, one its summary named, one that is over,
+/// and a greeting it held.
+const BEFORE_THE_SWITCH: &str = "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, shown_at) VALUES
+        ('00000000-0000-0000-0000-000000000f01', 'alpha', 'Opened', '', 'agent', now()),
+        ('00000000-0000-0000-0000-000000000f02', 'alpha', 'Named', '', 'agent', now());
+    INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, state, answer, ended_by, state_at) VALUES
+        ('00000000-0000-0000-0000-000000000f03', 'alpha', 'Over', '', 'agent', 'done', 'yes', 'person', now());
+    INSERT INTO public.outgoing (id, agent, kind, purpose, item_kind, item_id, class, state, title, sent_at, resolved_at, delivery_kind, delivery_tag) VALUES
+        (gen_random_uuid(), 'alpha', 'question', 'answer', 'todo', '00000000-0000-0000-0000-000000000f01', 'now', 'sent', 'Opened', now(), now(), 'single', NULL),
+        (gen_random_uuid(), 'alpha', 'question', 'answer', 'todo', '00000000-0000-0000-0000-000000000f02', 'later', 'sent', 'Named', now(), NULL, 'dnd_summary', 'dnd-summary:1'),
+        (gen_random_uuid(), 'alpha', 'question', 'answer', 'todo', '00000000-0000-0000-0000-000000000f03', 'now', 'sent', 'Over', now(), now(), 'single', NULL),
+        (gen_random_uuid(), 'alpha', 'reach_out', 'answer', NULL, NULL, 'now', 'held', 'Hello', NULL, NULL, 'single', NULL);";
+
+#[tokio::test]
+async fn the_switch_migration_turns_notifications_off_once_where_do_not_disturb_was_in_use() {
+    let next = number_of("_notification_switch.sql");
+    let far = "2099-01-01T00:00:00Z";
+    for (dnd, on) in [
+        (json!({"enabled": true}), false),
+        (json!({"enabled": true, "until": far}), false),
+        (json!({"enabled": false, "until": far}), false),
+        (
+            json!({"daily_start": "23:00", "daily_end": "07:00", "zone": "Asia/Seoul"}),
+            false,
+        ),
+        (
+            json!({"enabled": true, "until": "2026-01-01T00:00:00Z"}),
+            true,
+        ),
+        (json!({"enabled": false, "zone": "Asia/Seoul"}), true),
+    ] {
+        let (old, c) = store_below(&next).await;
+        batch! { c, BEFORE_THE_SWITCH };
+        let todos = json!({"times": ["10:00"]});
+        let before = json!({"todos": todos, "dnd": dnd});
+        let insert = "INSERT INTO public.settings (rev, by, base, settings) VALUES ($1, '{\"kind\": \"cli\"}', $2, $3)";
+        c.execute(insert, &[&1_i32, &0_i32, &before]).await.unwrap();
+        old.migrate("lina");
+
+        let s = Store::connect(&old.app_dsn("lina"), 1).await.unwrap();
+        let newest = async || {
+            let read = shared(&s, async |tx| settings::settings_revision(tx, None).await).await;
+            read.unwrap()
+        };
+        let upgraded = newest().await;
+        assert_eq!(upgraded.rev, 2, "{dnd}");
+        assert_eq!(upgraded.settings["todos"], todos, "{dnd}");
+        assert!(upgraded.settings.get("dnd").is_none(), "{dnd}");
+        assert_eq!(
+            outgoing::notifications_enabled(&upgraded.settings),
+            on,
+            "{dnd}"
+        );
+        let kept: Value = q1! { c, "SELECT settings FROM public.settings WHERE rev = 1" };
+        assert_eq!(kept, before, "an older revision stays as written");
+
+        let rows: Vec<(String, String, bool, bool)> = rows! { c, "SELECT title, state, seen_at IS NOT NULL, resolved_at IS NOT NULL
+        FROM public.outgoing ORDER BY title" => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) };
+        let row =
+            |title: &str, state: &str, seen, over| (title.to_owned(), state.to_owned(), seen, over);
+        eq! { rows, [
+            row("Hello", "dropped", false, false),
+            row("Named", "dropped", false, false),
+            row("Opened", "sent", true, false),
+            row("Over", "sent", false, true),
+        ] };
+        let at = "2099-01-02T10:00:00Z".parse().unwrap();
+        let sent = shared(&s, async |tx| outgoing::dispatch_due(tx, at, "UTC").await).await;
+        assert!(sent.released.is_empty(), "{sent:?}");
+        let open = shared(&s, async |tx| outgoing::open_now_badge_count(tx).await).await;
+        assert_eq!(open, 1, "the opened question still waits");
+
+        // It happens once: a person who turns notifications on keeps them on through the next start.
+        c.execute(
+            insert,
+            &[&3_i32, &2_i32, &json!({"notifications": {"enabled": true}})],
+        )
+        .await
+        .unwrap();
+        old.migrate("lina");
+        assert!(outgoing::notifications_enabled(&newest().await.settings));
+        // A revision an older core writes with the retired key follows the same rule.
+        c.execute(insert, &[&4_i32, &3_i32, &before]).await.unwrap();
+        assert_eq!(
+            outgoing::notifications_enabled(&newest().await.settings),
+            on,
+            "{dnd}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn the_attempt_migration_keeps_every_call_and_only_a_failed_run_request_takes_a_kind() {
     let (store, c) = store_below(&number_of("_model_call_attempts.sql")).await;
@@ -1614,7 +1741,7 @@ async fn the_world_events_migration_keeps_existing_world_rows_and_protects_new_t
     store.migrate("lina");
 
     let agents_after: Value = q1! { c, "SELECT jsonb_agg((to_jsonb(a) - 'mood_pace' - 'display_reveal' - 'display_covers' - 'display_slip_sentence' - 'display_rule_source') ORDER BY agent_id) FROM world.agents AS a" };
-    let person_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(p)) FROM world.person AS p" };
+    let person_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(p) - 'todo_agent' - 'first_lead' - 'timezone') FROM world.person AS p" };
     eq! { agents_after, agents_before };
     eq! { person_after, person_before };
 
@@ -1631,6 +1758,20 @@ async fn the_world_events_migration_keeps_existing_world_rows_and_protects_new_t
         ("world.posts".to_owned(), true),
         ("world.shared_events".to_owned(), true),
     ] };
+}
+
+/// A store upgraded with a lead reads the same person: nothing is chosen for them (lina#1634).
+#[tokio::test]
+async fn the_assignments_migration_keeps_the_saved_lead_and_chooses_nothing_else() {
+    let (store, c) = store_below(&number_of("_person_assignments.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model, timezone) VALUES ('alpha', 'test-model', 'Asia/Seoul'), ('beta', 'test-model', 'UTC');
+    INSERT INTO world.person (lina_agent, watch_agent, name) VALUES ('alpha', 'beta', 'Owner');" };
+
+    store.migrate("lina");
+
+    let person: Value = q1! { c, "SELECT to_jsonb(p) FROM world.person AS p" };
+    eq! { person, serde_json::json!({"singleton": true, "lina_agent": "alpha", "watch_agent": "beta", "name": "Owner",
+    "todo_agent": null, "first_lead": null, "timezone": null}) };
 }
 
 #[tokio::test]
@@ -2284,6 +2425,72 @@ async fn the_routine_promises_migration_preserves_existing_rows_and_enforces_rul
 }
 
 #[tokio::test]
+async fn the_multi_step_migration_keeps_the_files_of_a_queued_run_and_names_only_a_plan_it_knows() {
+    let (store, c) = store_below(&number_of("_goals_multi_step.sql")).await;
+    let (goal, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+    let [collect, send, again, dropped, fix] = [(); 5].map(|()| Uuid::new_v4());
+    let [collected, queued, cancelled] = [(); 3].map(|()| Uuid::new_v4());
+    // Step 3 replaces the finished step 1 and is not done; the run of step 2 waits for a node with the files of step 1.
+    batch! { c, &format!("
+        INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES ('{conversation}', 'alpha', 'goal', 'Prompt');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction)
+            VALUES ('{goal}', 'alpha', '{conversation}', 'Tell the vendors', 'd');
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief, state, state_why, after, skills, needs) VALUES
+            ('{collect}', '{goal}', 1, 'Collect', 'ok', 'other', 'go', 'done', '', '{{}}', '{{research-report}}', '{{}}'),
+            ('{send}', '{goal}', 2, 'Send', 'ok', 'other', 'go', 'planned', '', '{{1}}', '{{}}', '{{}}'),
+            ('{again}', '{goal}', 3, 'Collect again', 'ok', 'other', 'go', 'planned', '', '{{}}', '{{}}', '{{\"replaces\": 1}}'),
+            ('{dropped}', '{goal}', 4, 'Print', 'ok', 'other', 'go', 'dropped', 'not needed', '{{}}', '{{}}', '{{}}');
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief, state, repo)
+            VALUES ('{fix}', '{goal}', 5, 'Fix', 'ok', 'code', 'go', 'done', 'bot:synthetic-token@git.example.com:shop.git');
+        INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, verified_by) VALUES
+            ('{collected}', '{collect}', 1, 'go', 'plan', 'proven', 'core'),
+            ('{queued}', '{send}', 1, 'go', 'plan', 'queued', NULL),
+            ('{cancelled}', '{dropped}', 1, 'go', 'plan', 'cancelled', NULL);
+        INSERT INTO goals.artifacts (run_id, name, sha256, bytes)
+            VALUES ('{collected}', 'notes.md', decode(repeat('01', 32), 'hex'), 5);
+    ") };
+    let saved = "SELECT to_jsonb(t) FROM goals.tasks t ORDER BY n";
+    let before: Vec<Value> = rows! { c, saved };
+
+    store.migrate("lina");
+
+    let after: Vec<Value> = rows! { c, saved };
+    eq! { after, before, "a saved task is not written again" };
+
+    let inputs: Vec<(Uuid, i32, Uuid, Uuid, String)> = rows! { c,
+        "SELECT run_id, after_n, source_task, source_run, name FROM goals.run_inputs"
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
+    };
+    eq! { inputs, [(queued, 1, collect, collected, "notes.md".to_owned())] };
+    let versions: Vec<(Uuid, Option<i32>)> = rows! { c,
+        "SELECT r.run_id, r.plan_version FROM goals.runs r JOIN goals.tasks t USING (task_id) ORDER BY t.n"
+        => |r| (r.get(0), r.get(1))
+    };
+    eq! { versions, [(collected, Some(1)), (queued, Some(1)), (cancelled, None)] };
+    let plan: Vec<(i32, String, String)> = rows! { c,
+        "SELECT (s ->> 'n')::integer, s ->> 'title', s ->> 'kind'
+         FROM goals.plan_versions v, jsonb_array_elements(v.graph) s WHERE v.version = 1 ORDER BY 1"
+        => |r| (r.get(0), r.get(1), r.get(2))
+    };
+    let step = |n, title: &str, kind: &str| (n, title.to_owned(), kind.to_owned());
+    eq! { plan, [step(1, "Collect", "research"), step(2, "Send", "other"), step(3, "Collect again", "other"), step(5, "Fix", "code")] };
+    let repo: String =
+        q1! { c, "SELECT graph #>> '{3,repo}' FROM goals.plan_versions WHERE goal_id = $1", goal };
+    eq! { repo, "git.example.com:shop.git", "the saved plan holds no sign-in" };
+    // Step 3 has another kind than the step the work started from, so the run is not given out and the card says so.
+    let waits: Value = q1! { c, "SELECT waits FROM goals.goal_stand WHERE goal_id = $1", goal };
+    let waits: Vec<_> = waits
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| (w["task"].as_str().unwrap(), w["kind"].as_str().unwrap()))
+        .collect();
+    eq! { waits, [("Send", "held"), ("Collect again", "held")] };
+}
+
+#[tokio::test]
 async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_rls() {
     let (store, c) = store_below(&number_of("_memory_inner_deriver.sql")).await;
     batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
@@ -2318,6 +2525,26 @@ async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_r
         ("inner_deriver_jobs".to_owned(), true, true),
         ("inner_deriver_timers".to_owned(), true, true),
     ] };
+}
+
+#[tokio::test]
+async fn a_goal_that_ended_before_the_seen_mark_counts_as_seen() {
+    let (store, c) = store_below(&number_of("_goal_seen.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        SELECT ('00000000-0000-0000-0000-00000000000' || n)::uuid, 'alpha', 'goal', 'Prompt' FROM generate_series(1, 3) AS n;
+    INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state, state_at)
+        SELECT conversation_id, 'alpha', conversation_id, right(conversation_id::text, 1), 'Go.',
+            (ARRAY['done', 'stopped', 'open'])[right(conversation_id::text, 1)::int], '2026-01-01T00:00:00Z' FROM talk.conversations;
+    -- The run of the stopped goal was rejected after the stop.
+    INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief)
+        SELECT goal_id, goal_id, 1, 'Task', 'ok', 'other', 'b' FROM goals.goals WHERE state = 'stopped';
+    INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, verified_by, state_at)
+        SELECT task_id, task_id, 1, 'b', 'plan', 'rejected', 'core', '2026-01-02T00:00:00Z' FROM goals.tasks;" };
+    store.migrate("lina");
+    let seen: Vec<(String, Option<String>, i32)> = rows! { c,
+    "SELECT state, (seen_at AT TIME ZONE 'UTC')::date::text, cardinality(seen_runs) FROM goals.goals ORDER BY title" => |r| (r.get(0), r.get(1), r.get(2)) };
+    eq! { seen, [("done", Some("2026-01-01"), 0), ("stopped", Some("2026-01-02"), 1), ("open", None, 0)].map(|(s, at, runs)| (s.to_owned(), at.map(str::to_owned), runs)) };
 }
 
 /// The tables of `channels` with the rows that point at them, by the name each table has before the move from `memory`.

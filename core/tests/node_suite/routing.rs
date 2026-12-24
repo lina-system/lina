@@ -177,7 +177,7 @@ async fn seen(h: &Harness, name: &str, facts: &Value) -> MachineId {
         .client
         .post(format!("{}/poll", node.base))
         .bearer_auth(&node.token)
-        .json(&json!({"room":1, "tools":["claude", ENGINE], "claims":[], "facts":facts}))
+        .json(&json!({"build":lina_core::VERSION, "room":1, "tools":["claude", ENGINE], "claims":[], "facts":facts}))
         .send()
         .await
         .unwrap();

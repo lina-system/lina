@@ -7,12 +7,16 @@ use std::fs;
 use std::sync::Mutex;
 
 use lina_core::artifacts;
-use lina_core::goals::{self, ActEvidence, ActLookup, Answer, RunId, TaskId, TodoId, Unknown};
+use lina_core::goals::{
+    self, ActEvidence, ActLookup, Answer, GoalId, NewRun, NewTask, RunId, StartedBy, TaskId,
+    TaskKind, TaskNeeds, TodoId, Unknown,
+};
 use lina_core::store::AgentId;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::super::run_state;
+use super::super::server::{Core, GOAL_DRIVER_ON};
+use super::super::{eventually, run_state};
 use super::{Harness, ScriptedRunner, StatusCode, TaskOpts, capacity, prepare};
 
 struct Taken {
@@ -227,10 +231,7 @@ async fn upload_file(
     name: &str,
     bytes: &[u8],
 ) -> StatusCode {
-    let digest: String = artifacts::sha256(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let digest = base16ct::lower::encode_string(&artifacts::sha256(bytes));
     node.client
         .put(format!("{}/runs/{}/artifacts/{name}", node.base, run.0))
         .bearer_auth(&node.token)
@@ -866,4 +867,151 @@ async fn unresolved_required_act_stays_outcome_unknown_and_blocks_success() {
     assert_eq!(attempt_rows(&h, task).await[0].3, "outcome_unknown");
     assert_eq!(receiver.total_requests(), 1);
     assert_eq!(receiver.requests_for(&key), 1);
+}
+
+fn planned(title: &str, after: &[i32]) -> NewTask {
+    NewTask {
+        title: title.into(),
+        purpose: title.into(),
+        done_when: r#"{"nonempty_files":["deliveries.json"]}"#.into(),
+        kind: TaskKind::Other { doer: None },
+        brief: title.into(),
+        skills: Vec::new(),
+        tool: Some("lina-engine".into()),
+        after: after.to_vec(),
+        needs: TaskNeeds::default(),
+        secrets: Vec::new(),
+        proof: Vec::new(),
+        outward: Vec::new(),
+    }
+}
+
+/// Kills the core at once and starts another on the same store and home, with the goal driver on.
+fn kill_and_restart(h: &mut Harness) {
+    let pid = h.core.pid().to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", &pid])
+        .status();
+    assert!(killed.unwrap().success());
+    let home = h.core.home.clone();
+    let home = [("LINA_HOME", home.to_str().unwrap())];
+    h.core = Core::launch(&h.db, &h.magpie, &home, GOAL_DRIVER_ON);
+}
+
+async fn plan(h: &Harness, goal: GoalId, tasks: &[NewTask]) -> Vec<TaskId> {
+    h.shared(async |tx| goals::plan_change(tx, goal, tasks, &[]).await)
+        .await
+}
+
+/// Waits until the task's first run is queued.
+async fn queued(h: &Harness, task: TaskId) {
+    eventually("the step is not queued", async || {
+        h.shared(async |tx| {
+            let sql = "SELECT FROM goals.runs WHERE task_id = $1 AND state = 'queued'";
+            Ok(tx.query_opt(sql, &[&task.0]).await?.map(drop))
+        })
+        .await
+    })
+    .await
+}
+
+/// lina#675: the receiver took the write and its answer never came back. The core is killed there and again once the
+/// step is done, and neither the step's retry nor the sweep writes a second time or starts the step after it.
+#[tokio::test]
+async fn a_write_whose_reply_was_lost_is_sent_once_and_the_step_after_it_waits_for_the_persons_word()
+ {
+    const RUNS: &str = "SELECT count(*) FROM goals.runs WHERE task_id = $1";
+    let mut h = Harness::new("steps_lost_reply").await;
+    let (_, token) = h.join("worker").await;
+    let receiver = FakeReceiver::new(true);
+    let goal = h.goal("Send the notes").await;
+    let tasks = plan(&h, goal, &[planned("Send", &[]), planned("Report", &[1])]).await;
+    let (send, report) = (tasks[0], tasks[1]);
+
+    let run = h.queue_run(send, "Send", Some("lina-engine")).await;
+    let node = h.scripted(&token);
+    let one = take_engine(&node, engine_capacity(32768)).await;
+    assert_eq!(one.run, run);
+    let args = item_args(1, "worker", "r1");
+    let key = begin_approved(&h, &node, run, &one.claim, &args).await;
+    receiver.accept(1, &key, &args["content"]);
+    kill_and_restart(&mut h);
+
+    // The worker lives on and ends as blocked. The step is tried again, as the goal's session does it.
+    let blocked = "result: blocked\nstands: The send got no answer.\nnext: Look it up.\n";
+    finish_with_end_report(&h.scripted(&token), run, &one.claim, blocked).await;
+    h.reaches(run, "unverified").await;
+    let again = NewRun {
+        brief: "Send, and look the item up first.",
+        started_by: StartedBy::Agent,
+        tool: Some("lina-engine"),
+    };
+    let retry = h
+        .shared(async |tx| {
+            let alpha = AgentId::new("alpha");
+            let rejected = goals::Verdict::Rejected;
+            assert!(goals::run_verdict(tx, run, &alpha, rejected, "No answer came.").await?);
+            Ok(goals::run_queue(tx, send, again).await?.unwrap())
+        })
+        .await;
+    let done = "result: done\nstands: Sent.\nnext: Report.\nartifacts: deliveries.json\n";
+    let node = h.scripted(&token);
+    let two = take_engine(&node, engine_capacity(32768)).await;
+    assert_eq!(two.run, retry);
+    let (status, reply) = act(
+        &node,
+        retry,
+        &two.claim,
+        item_args_reordered(1, "worker", "r2"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["answer"], "outcome_unknown", "{reply}");
+    let file = br#"{"items":[1]}"#;
+    let uploaded = upload_file(&node, retry, &two.claim, "deliveries.json", file).await;
+    assert_eq!(uploaded, StatusCode::NO_CONTENT);
+    finish_with_end_report(&node, retry, &two.claim, done).await;
+    h.reaches(retry, "proven").await;
+    assert_eq!(task_state(&h, send).await, "done");
+
+    // The pass that starts the new independent step has looked at the waiting one too.
+    let count = plan(&h, goal, &[planned("Count", &[])]).await[0];
+    kill_and_restart(&mut h);
+    queued(&h, count).await;
+    assert_eq!(count_sql(&h, RUNS, report.0).await, 0);
+    let question: Uuid = eventually("the person is not asked", async || {
+        h.shared(async |tx| {
+            let sql = "SELECT todo_id FROM goals.todos WHERE task_id = $1 AND state = 'open' AND starts_with(once_key, 'act:')";
+            Ok(tx.query_opt(sql, &[&send.0]).await?.map(|r| r.get(0)))
+        })
+        .await
+    })
+    .await;
+    let waits: Value = h
+        .shared(async |tx| {
+            let sql = "SELECT waits FROM goals.goal_stand WHERE goal_id = $1";
+            Ok(tx.query_one(sql, &[&goal.0]).await?.get(0))
+        })
+        .await;
+    let why = "nobody has confirmed whether this step of \"Send\" took effect: Deliver item 1";
+    let held = json!({"kind": "held", "task": "Report", "why": why});
+    assert!(waits.as_array().unwrap().contains(&held), "{waits}");
+
+    let answered = h
+        .store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            goals::todo_answer(tx, TodoId(question), Answer::Option(goals::WAS_DONE)).await
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(answered, goals::Answered::Ended(_)),
+        "{answered:?}"
+    );
+    queued(&h, report).await;
+    assert_eq!(count_sql(&h, RUNS, report.0).await, 1);
+    assert_eq!(
+        (receiver.total_requests(), receiver.requests_for(&key)),
+        (1, 1)
+    );
 }

@@ -4,6 +4,8 @@ use lina_mock_magpie as magpie;
 #[allow(dead_code)]
 mod lina_node;
 mod opening;
+#[path = "support/releases.rs"]
+mod releases;
 mod runner;
 mod server;
 mod support;
@@ -72,6 +74,8 @@ mod handoff_contract;
 mod judge_planning;
 #[path = "goal_suite/limit_wait.rs"]
 mod limit_wait;
+#[path = "goal_suite/multi_step.rs"]
+mod multi_step;
 #[path = "goal_suite/outcome.rs"]
 mod outcome;
 #[path = "goal_suite/outward.rs"]

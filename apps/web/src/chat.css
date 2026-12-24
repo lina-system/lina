@@ -110,13 +110,47 @@
 .talk-card > .item-card.is-row { --mark-slot: 20px; --mark-gap: var(--control-gap); }
 .talk-card > .item-card.is-row > .item-card-row { padding: var(--chat-related) var(--inset); gap: var(--mark-gap); }
 .talk-card > .item-card.is-row > :is(.item-card-prepared, .item-card-spend, .write-error) { padding-inline: calc(var(--inset) + var(--mark-slot) + var(--mark-gap)) var(--inset); }
+/* A to-do that belongs to the words above it is outlined on the page, not raised off it. */
+.agent-talk-turns .item-card.is-attached { border-radius: var(--r-box); background: none; box-shadow: inset 0 0 0 var(--line) var(--separator); }
+[data-layout="wide"] .agent-talk .is-todo.is-row > .item-card-row { min-height: 60px; }
+[data-layout="wide"] .agent-talk .is-todo.is-attached > .item-card-row { min-height: 54px; }
+/* The to-do's goal stands right after its title, and the due day keeps the row's end. */
+[data-layout="wide"] .agent-talk .is-todo > .item-card-row:has(> .item-card-goal) > .item-card-text { flex: 0 1 auto; }
+.item-card-goal { flex: 0 1 auto; max-width: 40%; margin-inline: -4px auto; padding: 2px 7px; border-radius: var(--r-row); background: var(--fill); color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); }
+/* A goal's card: its icon on a tile, or its counted ring in the same slot. */
+[data-layout="wide"] .agent-talk .talk-card > .is-goal.is-row { --mark-slot: 32px; }
+[data-layout="wide"] .agent-talk .is-goal.is-row > .item-card-row { min-height: 68px; }
+[data-layout="wide"] .agent-talk .is-goal.is-row .item-card-text { gap: 2px; }
+[data-layout="wide"] .agent-talk .is-goal.is-row .item-card-title { font-size: var(--t-body); line-height: var(--lh-title); }
+[data-layout="wide"] .agent-talk .is-goal.is-row .item-card-status { font-size: var(--t-sub); line-height: var(--lh-sub); }
+[data-layout="wide"] .agent-talk .is-goal.is-row > .item-card-row > :is(.item-card-ring:not(.is-target), .item-card-mark) { margin-inline: calc((var(--mark-slot) - 20px) / 2); }
+[data-layout="wide"] .agent-talk .is-goal .item-card-quote[aria-pressed="false"] { color: var(--accent); font-weight: var(--w-strong); }
+.item-card-ring.is-target { box-sizing: border-box; width: 32px; height: 32px; padding: 7px; border-radius: var(--r-block); background: var(--soft); }
+.item-card-ring.is-target circle { stroke: var(--flat-ink); stroke-width: 2; }
+/* A question with nothing to choose from: its icon and its words. */
+.agent-talk .item-card.is-plain > .item-card-row { min-height: 68px; padding: 4px calc(var(--inset) + var(--control-gap)); }
+.agent-talk .item-card.is-plain .item-card-text { gap: 2px; }
+.agent-talk .is-plain .item-card-title { font-size: var(--t-body); line-height: var(--lh-title); }
+.agent-talk .is-plain .item-card-above { font-size: var(--t-sub); line-height: var(--lh-sub); }
+.item-card-help { flex: none; width: 20px; height: 20px; fill: none; stroke: var(--orange-text); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+[data-layout="wide"] .agent-talk .is-todo.is-row .item-card-title { font-weight: var(--w-regular); }
+.item-card-due > .due-date:is(.is-today, .is-overdue) { font-weight: var(--w-strong); }
+.item-card-due .mark { width: 24px; height: 24px; }
+/* What was prepared reads as one line where there is room for it: what is left stands out, its file is at the end. A
+   separator hangs in the gap before its part, so where that part starts a line it falls outside the clip. */
+[data-layout="wide"] .agent-talk .item-card.is-todo > .item-card-prepared { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding-bottom: 16px; clip-path: inset(-8px -8px -8px -3px) content-box; font-size: var(--t-sub); line-height: var(--lh-sub); }
+[data-layout="wide"] .agent-talk .is-todo > .item-card-prepared > p { position: relative; }
+[data-layout="wide"] .agent-talk .is-todo > .item-card-prepared > p + p:not(:has(> .prepared-file))::before { content: "·" / ""; position: absolute; left: -8px; color: var(--label-2); font-weight: var(--w-regular); }
+[data-layout="wide"] .agent-talk .is-todo > .item-card-prepared > .prepared-line + p:not(:has(> .prepared-file)) { color: var(--label); font-weight: var(--w-strong); }
+[data-layout="wide"] .agent-talk .is-todo > .item-card-prepared > p:has(> .prepared-file) { margin-inline-start: auto; }
+[data-layout="wide"] .agent-talk .is-todo .prepared-file::before { --file: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8M10 9H8'/%3E%3C/svg%3E"); content: ""; display: inline-block; width: 14px; height: 14px; margin-inline-end: 4px; vertical-align: -2px; background: currentColor; -webkit-mask: var(--file) center / contain no-repeat; mask: var(--file) center / contain no-repeat; }
 .talk-card .item-card-status > .one-line { white-space: normal; overflow-wrap: anywhere; }
 .talk-card .item-card-tiles { padding-bottom: var(--inset); }
 /* A title's touch area reaches down behind the options, so they stand above it. */
 .stack .talk-card .item-card-tiles:has(+ .item-card-reason) { position: relative; z-index: 1; }
-/* Keep the 19px mark inside its own button so the card edge cannot clip the touch target. */
+/* Keep the 20px mark inside its own button so the card edge cannot clip the touch target. */
 .stack .agent-talk button.item-card-mark { display: grid; place-items: center; width: var(--hit); height: var(--hit); border: 0; border-radius: 0; background: none; }
-.stack .agent-talk button.item-card-mark::after { position: static; box-sizing: border-box; width: 19px; height: 19px; border: 1.6px solid var(--field-line); border-radius: var(--r-round); }
+.stack .agent-talk button.item-card-mark::after { position: static; box-sizing: border-box; width: 20px; height: 20px; border: 1.6px solid var(--field-line); border-radius: var(--r-row); }
 .stack .agent-talk button.item-card-mark.is-done::after { border-color: var(--accent-fill); background: var(--accent-fill) var(--check) center / 11px no-repeat; }
 /* Centre the full touch target over the same slot as a progress ring. */
 .stack .talk-card .item-card.is-row button.item-card-mark { margin-inline: calc((var(--mark-slot) - var(--hit)) / 2); }
@@ -185,7 +219,8 @@
 .talk-send:disabled { background: var(--fill); color: var(--label-2); }
 .talk-send svg { width: 18px; height: 18px; }
 .talk-jump svg { width: 20px; height: 20px; }
-.mark-person, .talk-stop { background: var(--fill); color: var(--label); }
+.mark-person { border-radius: var(--r-round); background: var(--fill); color: var(--label); }
+.talk-stop { background: var(--fill); color: var(--label); }
 .talk-stop svg { width: 14px; height: 14px; }
 .talk-after { flex: none; align-self: center; padding: 8px; border-radius: var(--r-ctl); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); white-space: nowrap; }
 .talk-after[aria-pressed="true"] { background: var(--fill); color: var(--accent); }

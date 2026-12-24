@@ -65,10 +65,14 @@ fn private(dir: &Path) -> io::Result<()> {
     if found.is_dir() && found.mode() & 0o777 == 0o700 {
         return Ok(());
     }
-    Err(io::Error::other(format!(
-        "{} is not a private folder of this node",
+    // The error goes to the run's log and to the core, which never learn the path.
+    eprintln!(
+        "lina-node: {} is not a private folder of this node",
         dir.display()
-    )))
+    );
+    Err(io::Error::other(
+        "a folder for browser profiles is not private to this node",
+    ))
 }
 
 /// The Chromiums that have this folder, by their command line. Chromium's own `SingletonLock` would not do: a crash

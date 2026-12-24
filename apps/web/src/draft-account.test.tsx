@@ -119,6 +119,15 @@ test("a draft stays while the same token is stored again", async () => {
   expect(restart).not.toHaveBeenCalled();
 });
 
+test("a draft stays when the token is only refused and then entered again", async () => {
+  const { store } = await openApp("#/talk/ag-1", { source: signedIn(new SyntheticSource()) });
+  typeText(field(), "draft of the first account");
+  await act(async () => store.credentialRefused());
+  await enter("token-a");
+  await screen.findByTestId("agent-talk");
+  expect(field().value).toBe("draft of the first account");
+});
+
 test("a draft is gone after signing out, also for the same token", async () => {
   const { restart } = await openWithDraft();
   await act(async () => navigate({ name: "setting", page: "devices" }));
@@ -128,6 +137,46 @@ test("a draft is gone after signing out, also for the same token", async () => {
   await screen.findByTestId("agent-talk");
   expect(field().value).toBe("");
   expect(restart).not.toHaveBeenCalled();
+});
+
+test("signing out drops the words this window kept, before anyone signs in again", async () => {
+  await open();
+  sessionStorage.setItem(STEERS, JSON.stringify([{ id: "m1", message: "steer of the first account", at: 1 }]));
+  await act(async () => navigate({ name: "setting", page: "devices" }));
+  fireEvent.click(await screen.findByTestId("forget-device"));
+  await screen.findByTestId("token-entry");
+  expect(sessionStorage.getItem(STEERS)).toBeNull();
+});
+
+const forget = async () => {
+  await act(async () => navigate({ name: "setting", page: "devices" }));
+  fireEvent.click(await screen.findByTestId("forget-device"));
+  await screen.findByTestId("token-entry");
+};
+test.each([
+  ["the device was forgotten", forget],
+  ["another window replaced the token, before this one hears of it", async () => { writeToken("token-b"); }],
+  ["the device was forgotten and the same token entered again", async () => { await forget(); await enter("token-a"); }],
+] as const)("a reply that goes on after %s keeps no more words in this window", async (_how, leave) => {
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  await open({ answer: async () => new Response(new ReadableStream({ start(controller) { stream = controller; } }), { headers: { "Content-Type": "text/event-stream" } }) });
+  const frame = async (event: string, data: object) => {
+    stream.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+    await waitFor(() => expect(stream.desiredSize).toBe(1));
+    await act(settle);
+  };
+  const words = () => Object.entries(sessionStorage).filter(([key]) => /^lina-app:(steers|report-draft):/.test(key));
+  typeText(field(), "words of the first account");
+  send();
+  await act(settle);
+  await frame("talk.started", { session_id: "s", message_id: "m1", delivery: "steered" });
+  expect(JSON.stringify(words())).toContain("words of the first account");
+
+  await leave();
+  const left = words();
+  await frame("talk.started", { session_id: "s", message_id: "m2", delivery: "steered" });
+  await frame("report.card", { call_id: "c1", title: "report of the first account", line: "", ts: 1 });
+  expect(words()).toEqual(left);
 });
 
 class SilentSocket { close() {} addEventListener() {} removeEventListener() {} }
@@ -155,7 +204,7 @@ test("the copy one person's page stored is drawn for them again, and never for t
   forgetToken();
   openPage();
   await enter("token-b");
-  expect(screen.queryByTestId("token-entry")).toBeNull();
+  await waitFor(() => expect(screen.queryByTestId("token-entry")).toBeNull());
   expect(screen.queryByText(TITLE)).toBeNull();
 });
 
