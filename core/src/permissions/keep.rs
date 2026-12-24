@@ -39,6 +39,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::permissions::policy::command::{self, scope};
+use crate::permissions::policy::{read::led, with_homes};
 
 pub mod remote;
 
@@ -381,7 +382,7 @@ fn object(kept: &Path, hash: &str) -> PathBuf {
 /// For a command, the folder it runs in and each existing path its text names; for a file tool, each file or the
 /// nearest folder above one not there yet. Then the paths in `also`, each widened to the top of its git work tree, with any root inside
 /// another left out. Nothing in the scratch folder or the core's own folder (the one that holds the store) is kept,
-/// except the work folders in it ([`WORK`]).
+/// except the work folders in it ([`WORK`]), so a command that names a file there cannot be undone.
 fn roots(target: Target, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, Unkept> {
     let workdir = fs::canonicalize(place.workdir).unwrap_or_else(|_| place.workdir.to_owned());
     let scratch = place
@@ -393,20 +394,45 @@ fn roots(target: Target, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, U
     let kept = fs::canonicalize(place.kept).unwrap_or_else(|_| place.kept.to_owned());
     let own = kept.parent().map(Path::to_owned);
     let work = own.as_ref().map(|o| o.join(WORK));
+    // The core's own folder but for what is kept or disposable in it.
+    let inside = |p: &Path| {
+        own.as_ref().is_some_and(|o| p.starts_with(o))
+            && !work.as_ref().is_some_and(|w| p.starts_with(w))
+            && !scratch.as_ref().is_some_and(|s| p.starts_with(s))
+    };
+    // A file there that a command names. Most words of a command are no paths, so where it runs in that folder, a word
+    // that names nothing there does not count.
+    let in_core = |path: &Path| {
+        let no_path =
+            path.symlink_metadata().is_err() && inside(&workdir) && path.starts_with(&workdir);
+        !no_path && (inside(path) || inside(&led(path)))
+    };
     let mut found: Vec<Root> = Vec::new();
     let (first, named): (Option<PathBuf>, Vec<PathBuf>) = match target {
         // Every path of one plain `ssh` call to one host lies on that host, which no copy here holds (lina#614).
         Target::Command(command) if command::ssh_host(command).is_some() => {
             (Some(workdir.clone()), Vec::new())
         }
-        Target::Command(command) => (
-            Some(workdir.clone()),
-            scope::named(command)
+        Target::Command(command) => {
+            let command = own
+                .as_ref()
+                .map_or_else(|| command.to_owned(), |o| with_homes(command, o));
+            // A skill's own script that the command runs is read, not written.
+            let command = scope::without_programs(&command, |word| {
+                resolve(word, &workdir, place)
+                    .zip(own.as_deref())
+                    .is_some_and(|(p, o)| in_skill(&p, o))
+            });
+            let named: Vec<PathBuf> = scope::named(&command)
                 .into_iter()
-                .chain(scope::relative(command))
+                .chain(scope::relative(&command))
                 .filter_map(|w| resolve(&w, &workdir, place))
-                .collect(),
-        ),
+                .collect();
+            if let Some(path) = named.iter().find(|p| in_core(p)) {
+                return Err(Unkept::Inside(path.clone()));
+            }
+            (Some(workdir.clone()), named)
+        }
         Target::Files(paths) => (
             None,
             paths
@@ -530,6 +556,24 @@ fn roots(target: Target, place: &Place, also: &[PathBuf]) -> Result<Vec<Root>, U
         r.asked.dedup();
     }
     Ok(roots)
+}
+
+/// Whether `path` is a file that lies, with its links followed, in a skill folder of the core's folder `own`: `skills`,
+/// or `agents/<name>/skills`.
+fn in_skill(path: &Path, own: &Path) -> bool {
+    let agent = path
+        .strip_prefix(own.join("agents"))
+        .ok()
+        .and_then(|rest| rest.components().next())
+        .map(|name| own.join("agents").join(name));
+    let home = agent.as_deref().unwrap_or(own);
+    let skills = home.join("skills");
+    path.is_file()
+        && path.starts_with(&skills)
+        && fs::canonicalize(path)
+            .ok()
+            .zip(fs::canonicalize(&skills).ok())
+            .is_some_and(|(real, skills)| real.starts_with(skills))
 }
 
 /// A word of the command as a path: `~` and `$HOME` under the home folder, `$TMPDIR` under the scratch folder, a

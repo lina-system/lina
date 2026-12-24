@@ -187,7 +187,7 @@ async function checkInstance(state) {
     // The build string is no screen text (lina-app#207): the sidebar carries it as data-version.
     const version = await page.getByTestId("sidebar").first().getAttribute("data-version");
     if (version !== state.version) problems.push(`page shows version ${version}, the build of this run has ${state.version}`);
-    const todos = (await page.getByTestId("home-count").textContent())?.trim();
+    const todos = (await page.getByTestId("home-todos").locator("small").textContent())?.trim();
     const labels = [];
     for (const index of [0, 1, 2]) {
       const label = await page.getByTestId(`goal-talk-${index}`).locator(".goal-agent-name").innerText();
@@ -352,7 +352,7 @@ async function serveScene(page, sourceOptions = {}, edit = () => {}) {
     const { longTalk, LONG_TALK_TURNS } = await server.ssrLoadModule("/web/tests/long-talk.ts");
     const source = new SyntheticSource(sourceOptions);
     edit(source);
-    for (const [name, id] of [["items"], ["items", api.finalItems()], ["agents"], ["settingsModels"]]) {
+    for (const [name, id] of [["items"], ["items", api.finalItems()], ["agents"], ["settingsModels"], ["quota"]]) {
       const result = await source.read(name, id);
       if (result.kind === "data") bodies.set(api.routePath(name, id), result.data);
     }
@@ -955,6 +955,57 @@ const drivers = {
     });
   },
 
+  // lina#1982: what the agent's page says about the agent, from the records the other screens read.
+  async "agent-panel"(page, step) {
+    const side = page.getByTestId("side-panel");
+    const list = (name) => side.getByRole("list", { name, exact: true });
+    const button = (name) => side.getByRole("button", { name, exact: true });
+    const open = async (hash) => {
+      await openApp(page, hash);
+      await side.getByTestId("side-agent").waitFor();
+    };
+    await step("the panel button shows the running goal and the tastes, with no number or gauge", async () => {
+      await openApp(page, "#/talk/ag-1");
+      await page.getByTestId("talk-panel").click();
+      await list("취향").waitFor();
+      const now = await text(side.getByTestId("agent-now")), tastes = await text(list("취향"));
+      check(now.includes("릴리스 노트 정리") && now.includes("진행 중"), "now reads " + now);
+      check(tastes === "짧은 목록을 좋아해요.", "tastes read " + tastes);
+      check(!/\d/.test(now + tastes) && (await side.locator("meter, progress, [role=meter], [role=progressbar]").count()) === 0, "the agent's state holds a number or a gauge");
+      check((await side.getByText("요즘 사이").count()) === 0, "the page shows the fixed relationship line");
+      return `${now}; ${tastes}`;
+    });
+    await step("the goal it works on opens above the page", async () => {
+      await side.getByTestId("agent-now").getByRole("button").click();
+      await waitHash(page, "#/talk/ag-1/items/G1", "the goal opened " + hashOf(page));
+      await side.getByTestId("side-back").click();
+      await side.getByTestId("side-agent").waitFor();
+      return "items/G1 and back";
+    });
+    await step("a pause in the list shows on the routine's page, and a resume there shows in the list", async () => {
+      const toggle = (checked) => side.getByRole("switch", { name: "아침 요약 사용 중", exact: true, checked });
+      await side.getByRole("button", { name: /^반복 작업/ }).click();
+      await toggle(true).click();
+      await toggle(false).waitFor();
+      await list("정기 실행").getByRole("button", { name: /아침 요약.*일시 중지됨/ }).click();
+      await button("재개").click();
+      await button("일시 중지").waitFor();
+      await side.getByTestId("side-back").click();
+      await toggle(true).waitFor();
+      await side.getByTestId("side-back").click();
+      return "paused in the list, resumed on the routine's page";
+    });
+    await step("an agent without tastes has no section for them, and no routine to list", async () => {
+      await open("#/talk/ag-2/me");
+      await side.getByRole("button", { name: /^반복 작업.*없음/ }).waitFor();
+      check((await list("취향").count()) === 0, "an empty section is drawn");
+      const shown = await side.getByRole("heading", { level: 3 }).allInnerTexts();
+      await open("#/talk/ag-1/me");
+      await list("취향").waitFor();
+      return shown.join(", ");
+    });
+  },
+
   // lina-app#514: the agent's sidebar, a stack of what the chat opened, beside the chat or on its own page, and the
   // chat list's order and dot. The first agent's chat holds goal cards and a report card (`&cards=demo&reports=demo`).
   async sidebar(page, step) {
@@ -981,18 +1032,18 @@ const drivers = {
         return { index, offset: items[index].getBoundingClientRect().top - top, scroll: Math.round(scroller.scrollTop) };
       }, !wide);
     const waitFor = (fn, arg) => page.waitForFunction(fn, arg, { timeout: 5_000 });
-    await step("agent settings keep refused edits, save the six fields and return focus to the same draft", async () => {
+    await step("agent settings keep refused edits, save the five fields and return focus to the same draft", async () => {
       await openChat();
       const field = page.getByRole("textbox", { name: "메시지", exact: true });
       await field.fill("Draft");
       const settings = async () => {
         await panel().click();
         await side().getByRole("button", { name: "에이전트 설정" }).click();
-        await side().getByText("짧은 목록을 좋아해요.").waitFor();
         await side().getByText("요즘 함께 계획을 짜고 있어요.").waitFor();
+        check(await side().getByText("취향").count() === 0, "the settings show the tastes");
       };
       await settings();
-      const edits = { 이름: "Elm", "다른 색": "#325680", 역할: "Notes", "기본 모델": "example", "생각 깊이": "low", 시간대: "Asia/Seoul" };
+      const edits = { 이름: "Elm", "다른 색": "#325680", 역할: "Notes", "생각 깊이": "low", 시간대: "Asia/Seoul" };
       // A select's label also holds the words of its options, so it is found by its role and name.
       const input = (label) => label === "생각 깊이" ? side().getByRole("combobox", { name: label, exact: true }) : side().getByLabel(label, { exact: true });
       for (const [label, value] of Object.entries(edits)) {
@@ -1030,7 +1081,6 @@ const drivers = {
       await field.fill("");
       await openApp(page, "#/talk/ag-2/settings", QUERY);
       await side().getByText("아직 관계 기록이 없어요.").waitFor();
-      check(await side().getByText("취향").count() === 0, "empty tastes section");
     });
     await step("the agent's page has one way back to chat; a card's item has back and close; back returns; closing clears the stack", async () => {
       await openChat();
@@ -1082,7 +1132,7 @@ const drivers = {
       await pause.waitFor();
       await side().getByTestId("side-back").click();
       await side().getByRole("button", { name: /아침 요약.*사용 중/ }).waitFor();
-      await side().getByRole("button", { name: /Stock below 10/ }).click();
+      await side().getByRole("button", { name: /^Inventory/ }).click();
       await fires.nth(1).getByText(/사전 확인으로 건너뜀/).waitFor();
       const history = await fires.allTextContents();
       check(history[0].includes("Inventory unavailable") && history[2].includes("변경 없음"), "monitor history out of order");
@@ -1098,7 +1148,7 @@ const drivers = {
       await side().getByTestId("automation-detail").getByText("Paper stock", { exact: true }).waitFor();
       check((await text(side().getByTestId("side-title"))) === "반복 작업", "the head reads " + (await text(side().getByTestId("side-title"))));
       await side().getByTestId("side-back").click();
-      await side().getByRole("list", { name: "반복 작업" }).waitFor();
+      await side().getByRole("list", { name: "모니터" }).waitFor();
       await side().getByTestId("side-back").click();
       await side().getByTestId("side-agent").waitFor();
       return opened + " -> recurring work -> the agent's page";
@@ -1203,7 +1253,7 @@ const drivers = {
       check((await clear()) >= 0, "open, the last message is under the status line");
       return seen.join(", ") + "; start " + JSON.stringify(start);
     });
-    await step(wide ? "beside the chat at 1280, a page at 900 wide" : "full-screen page and return to chat", async () => {
+    await step(wide ? "beside the chat at 1280 and 900, a page once the list is unfolded" : "full-screen page and return to chat", async () => {
       await openChat();
       await panel().click();
       await side().waitFor();
@@ -1211,10 +1261,13 @@ const drivers = {
         check((await side().getAttribute("data-form")) === "aside", "the form is " + (await side().getAttribute("data-form")));
         const size = page.viewportSize();
         await page.setViewportSize({ width: 900, height: size.height });
+        await page.getByTestId("goal-strip").waitFor();
+        check((await side().getAttribute("data-form")) === "aside", "no room beside the folded list at 900");
+        await page.getByTestId("toggle-goals").click();
         await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-form") === "page");
         await page.setViewportSize(size);
         await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-form") === "aside");
-        return "aside, page at 900, aside again";
+        return "aside at 1280 and 900, page beside the unfolded list, aside again";
       }
       await finishAnimations(side());
       const box = await side().boundingBox(), { width, height } = page.viewportSize();
@@ -1248,15 +1301,16 @@ const drivers = {
       check(!after.includes(prefix + 2), "the dot came back after a reload: " + JSON.stringify(after));
       return "order " + order.join(" ") + "; dots " + first.join(" ") + " -> " + after.join(" ");
     });
-    await step("the same four tabs reach the nodes list through settings", async () => {
+    await step("the destinations reach the nodes list through settings", async () => {
       await openApp(page, "#/talk");
       const order = await page.locator(".destinations > button").evaluateAll(rows => rows.map(row => row.dataset.testid));
-      check(JSON.stringify(order) === JSON.stringify(["nav-home", "nav-feed", "nav-desk", "nav-settings"]), "unexpected tabs " + order);
+      const rail = page.viewportSize().width >= 900 ? ["chat-search", "nav-preferences"] : [];
+      check(JSON.stringify(order) === JSON.stringify(["nav-home", "nav-feed", "nav-desk", ...rail, "nav-settings"]), "unexpected tabs " + order);
       await page.getByTestId("nav-settings").click();
       await page.getByTestId("nav-nodes").getByRole("link").click();
       await page.getByTestId("screen-nodes").waitFor();
       check(new URL(page.url()).hash === "#/settings/device", "the address is " + new URL(page.url()).hash);
-      check(await page.getByTestId("nav-settings").getAttribute("aria-current") === "page", "the settings tab lost selection");
+      check(await page.getByTestId(rail.length ? "nav-preferences" : "nav-settings").getAttribute("aria-current") === "page", "the settings tab lost selection");
       return order.join(" ") + "; " + new URL(page.url()).hash;
     });
   },
@@ -1339,23 +1393,111 @@ const drivers = {
       }
       return "dark, then light";
     });
-    await step("inspect model choices and usage", async () => {
+    await step("open the notice switch and inspect usage, connections and the gateway", async () => {
       await page.getByTestId("profile-menu").getByRole("link", { name: "설정", exact: true }).click();
-      const back = header.getByRole("button", { name: "설정", exact: true });
+      // A wide window changes the page from the menu beside it. A phone goes Back to the index first.
+      const wide = page.viewportSize().width > 900, back = header.getByRole("button", { name: "설정", exact: true });
       const section = async (name) => {
-        await page.getByTestId("index-" + name).getByRole("link").click();
+        if (!wide && await back.count()) await back.click();
+        await page.getByTestId((wide ? "menu-" : "index-") + name).getByRole("link").click();
         await page.locator('[data-testid="setting-page"][data-page="' + name + '"]').waitFor();
       };
-      await section("models");
-      await page.getByTestId("model-use-goal").getByRole("combobox").first().waitFor();
-      check(!await page.getByTestId("model-use-embedding").locator("button,select").count(), "editable embedding");
-      await back.click();
+      await section("alerts");
+      await page.getByTestId("push-switch").waitFor();
       await section("usage");
       await page.getByTestId("usage-total").waitFor();
-      await back.click();
       await section("connections");
       await page.getByTestId("settings-connections").waitFor();
-      return "hours saved, model choices, totals and connections visible";
+      await page.getByTestId("model-gateway").getByText("연결됨", { exact: true }).waitFor();
+      return "notice switch, totals, connections and the gateway visible";
+    });
+    await step("read the tokens of each use in a chosen period", async () => {
+      await openApp(page, "#/settings/usage", "&usage=demo");
+      const uses = page.getByTestId("usage-use");
+      await uses.first().waitFor();
+      const read = async () => (await uses.allInnerTexts()).map((line) => line.replace(/\s+/g, " "));
+      const month = await read();
+      check(month.length === 7 && month[0] === "목표 작업 미집계 3건 54% 892,400 토큰", "the uses of the month read " + JSON.stringify(month));
+      await page.getByRole("radiogroup", { name: "기간" }).getByRole("radio", { name: "오늘" }).click();
+      const today = await read();
+      check(today[0] === "목표 작업 53% 40,000 토큰", "the uses of today read " + JSON.stringify(today));
+      check(await page.getByTestId("usage-agent").count() > 0, "the agents are not listed");
+      return month.join(" / ");
+    });
+    await step("read one line per service for what is left, without a model name", async () => {
+      await openApp(page, "#/settings");
+      await page.getByTestId("settings-search").fill("한도");
+      await page.getByTestId("settings-result").locator('a[href="#/settings/accounts"]').click();
+      await page.locator('[data-testid="setting-page"][data-page="accounts"]').waitFor();
+      const lines = page.getByTestId("settings-remaining").getByTestId("service-quota");
+      await lines.first().waitFor();
+      const read = (await lines.allInnerTexts()).map((line) => line.replace(/\s+/g, " "));
+      check(read.length === 2 && read[0].startsWith("ChatGPT 다 씀 · ") && read[1].startsWith("Claude 가장 적은 한도 · 남은 양 40% · "), "the services read " + JSON.stringify(read));
+      check(!read.join().includes("model-"), "a line names a model: " + JSON.stringify(read));
+      return read.join(" / ");
+    });
+    await step("read each account that gives nothing under its service, by its number alone", async () => {
+      await openApp(page, "#/settings/accounts", "&settings=accounts");
+      const lines = page.getByTestId("settings-remaining").getByTestId("service-quota");
+      await lines.first().waitFor();
+      const read = (await lines.allInnerTexts()).map((line) => line.replace(/\s+/g, " ").trim());
+      const wanted = [/^ChatGPT 쓸 수 있는 계정 없음 계정 1 일시 중지됨 계정 2 로그인 필요$/, /^Claude 가장 적은 한도 · 남은 양 40% · \d+일 후 계정 1 다 씀 · \d+일 후 계정 3 로그인 필요$/, /^Gemini 확인 못 함$/];
+      check(read.length === wanted.length && wanted.every((line, index) => line.test(read[index])), "the services read " + JSON.stringify(read));
+      const html = await page.getByTestId("settings-remaining").innerHTML();
+      check(!/digest-|plan-max|weekly|custom:|model-/.test(html), "a line shows an id, a plan or a limit's key");
+      return read.join(" / ");
+    });
+    await step("read a gateway that could not be read as a failed read, not as no service", async () => {
+      await openApp(page, "#/settings/accounts", "&settings=models-down");
+      const list = page.getByTestId("settings-remaining");
+      await list.getByText("읽기 실패", { exact: true }).waitFor();
+      check(!await list.getByTestId("service-quota").count() && !(await list.innerText()).includes("없음"), "the list reads " + await list.innerText());
+      await openApp(page, "#/settings", "&settings=models-down");
+      await page.getByTestId("index-accounts").getByText("읽기 실패", { exact: true }).waitFor();
+      return "읽기 실패 on the page and on its row";
+    });
+    await step("name no model and no command in the history and before an undo", async () => {
+      await openApp(page, "#/settings/history");
+      await page.evaluate(() => {
+        window.__linaSettingsElsewhere.write({ worker: { models: { aliases: { quick: { provider: "openai", id: "hidden-old" } } } } });
+        window.__linaSettingsElsewhere.write({ worker: { models: { aliases: { quick: { id: "hidden-new" } } }, runners: { codex: { argv: ["codex", "--model", "hidden-new"] } } } });
+      });
+      const values = page.getByTestId("latest-values"), question = page.getByTestId("rollback-question");
+      await values.getByText("quick 별칭 바뀜", { exact: true }).waitFor();
+      await page.locator('[data-testid="rollback"]:enabled').click();
+      for (const place of [values, question]) for (const line of ["quick 별칭 바뀜", "Codex 명령 바뀜"]) await place.getByText(line, { exact: true }).waitFor();
+      check(!(await page.content()).includes("hidden-"), "a model's name is on the page");
+      const read = (await question.innerText()).replace(/\s+/g, " ");
+      await page.getByTestId("rollback-cancel").click();
+      return read;
+    });
+    await step("open Settings from the removed model pages' addresses and find nothing under their names", async () => {
+      for (const former of ["#/settings/models", "#/settings/fallback", "#/settings/runner/codex/model", "#/settings/runner/a%2Fb/model"]) {
+        await openApp(page, former);
+        await page.getByTestId("screen-settings").waitFor();
+        check(new URL(page.url()).hash === "#/settings", "the address stays " + page.url());
+        check(!await page.locator("[data-testid=index-models], [data-testid=menu-models]").count(), "the models page is still listed");
+      }
+      for (const name of ["용도별 모델", "대체 모델"]) {
+        await page.getByTestId("settings-search").fill(name);
+        await page.getByTestId("settings-none").waitFor();
+      }
+      return "#/settings each time, no result";
+    });
+    await step("find a setting by another name, read an empty result and leave the search with Escape", async () => {
+      await openApp(page, "#/settings");
+      const field = page.getByTestId("settings-search"), results = page.getByTestId("settings-result");
+      await field.fill("커넥터");
+      const found = results.locator('a[href="#/settings/connections"]').first();
+      await found.waitFor();
+      const line = await found.innerText();
+      check(line.includes("설정"), "the result shows no path: " + line);
+      await field.fill("없는설정이름");
+      await page.getByTestId("settings-none").waitFor();
+      check(!await results.count(), "a result is left beside the empty state");
+      await field.press("Escape");
+      check(await field.inputValue() === "" && new URL(page.url()).hash === "#/settings", "Escape did more than clear the search");
+      return line.replace(/\s+/g, " ");
     });
     await step("choose no thinking and maximum on the same runner", async () => {
       await openApp(page, "#/settings/runner/claude/effort");
@@ -1363,12 +1505,12 @@ const drivers = {
         await page.getByRole("radio", { name, exact: true }).click();
         await page.getByRole("radio", { name, exact: true, checked: true }).waitFor();
       }
-      await header.getByRole("button", { name: "model-a", exact: true }).click();
+      await header.getByRole("button", { name: "Claude Code", exact: true }).click();
       await page.locator('[data-testid="setting-page"][data-page="runner/claude"]').waitFor();
-      await page.getByText("model-a", { exact: true }).first().waitFor();
+      await page.getByText("Claude Code", { exact: true }).first().waitFor();
       await page.getByText("최대", { exact: true }).first().waitFor();
       await settled(page);
-      return "없음 → 최대, model-a";
+      return "없음 → 최대, Claude Code";
     });
     await step("name the side to update for a core of another release, and nothing for the app's own or an unknown one", async () => {
       const release = packageVersion(), notice = page.getByTestId("version-notice");
@@ -1389,7 +1531,8 @@ const drivers = {
       await openApp(page, "#/nodes");
       await rows().first().waitFor();
       const lines = await rows().allInnerTexts();
-      const capacity = await page.getByTestId("node-capacity").innerText();
+      check(await page.getByTestId("screen-nodes").locator("ul").count() === 1, "the nodes stand in more than one list");
+      const capacity = await rows().first().locator(".sub").innerText();
       check(capacity === "사용 가능 · 메모리 6 GB · 프로세서 2.5개 · GPU 0개", "unexpected node capacity " + capacity);
       check(lines.length === 3, "the rows read " + JSON.stringify(lines));
       check(lines.some((line) => line.includes("연결됨 · 탐색 로그인 필요")) && lines.some((line) => line.includes("연결 끊김 · 글결 시간 초과")), "no row says what failed: " + JSON.stringify(lines));
@@ -1399,8 +1542,13 @@ const drivers = {
       await rows().first().getByRole("link").click();
       const frame = page.getByTestId("detail-frame");
       await frame.getByTestId("device-page").waitFor();
+      const load = (await frame.getByTestId("node-load").innerText()).replace(/\s+/g, " ");
+      check(load === "작업 / 한도 2 / 2", "the node's load reads " + load);
+      await frame.getByRole("switch", { name: "새 작업 받기", exact: true }).waitFor();
       const wide = page.viewportSize().width > 900;
-      check(await page.getByTestId("screen-nodes").isVisible() === wide, "unexpected node list visibility");
+      // A phone slides the node over the list, which is still drawn until the slide ends.
+      await page.getByTestId("screen-nodes").waitFor({ state: wide ? "detached" : "hidden" });
+      if (wide) check((await page.getByTestId("settings-menu").locator("[aria-current=page]").innerText()).includes(decodeURIComponent(new URL(page.url()).hash.split("/").pop())), "the menu does not mark the open device");
       check(await frame.getAttribute("data-frame") === (wide ? "panel" : "page"), "unexpected node detail form");
       check(new URL(page.url()).hash.startsWith("#/settings/device/"), "the address is " + new URL(page.url()).hash);
       await page.goBack();
@@ -1688,16 +1836,17 @@ const drivers = {
 
   async "phone-nav"(page, step) {
     const wide = page.viewportSize().width >= 900;
-    await step("Home and the same four destinations", async () => {
+    await step("Home and the same destinations", async () => {
       await openApp(page, "#/talk");
       const tabs = page.getByTestId(wide ? "rail" : "tab-bar");
       await tabs.waitFor();
-      check(await tabs.locator("button").count() === 4, "missing destinations");
+      check(await tabs.locator("button").count() === (wide ? 6 : 4), "missing destinations");
       check(!await page.locator(".menu-button, .navbar .back").count(), "extra root control");
       check(await page.getByTestId("agent-talk").count() === Number(wide), "wrong chat visibility");
       const tasks = page.getByTestId("home-todos");
       check(!await page.getByTestId("goal-list").getByRole("radiogroup").count(), "unexpected Home filter");
-      check(await page.getByTestId("home-count").innerText() === await tasks.locator("small").innerText(), "different counts");
+      if (wide) check(!await page.getByTestId("home-count").count(), "a second count on the rail");
+      else check(await page.getByTestId("home-count").innerText() === await tasks.locator("small").innerText(), "different counts");
       await tasks.click();
       await page.getByTestId("todo-quick-add").waitFor();
       check(wide ? await tasks.getAttribute("aria-current") === "page" : !await tasks.count(), "wrong task layout");
@@ -1730,6 +1879,70 @@ const drivers = {
       await page.getByTestId("nav-settings").click();
       await page.getByTestId("screen-me").waitFor();
       return new URL(page.url()).hash;
+    });
+  },
+
+  "feed": async (page, step) => {
+    const wide = page.viewportSize().width >= 900;
+    const reader = page.locator(".feed-reader"), memo = reader.getByRole("textbox", { name: "메모" });
+    const openMemo = async () => {
+      await reader.locator(".feed-copy").first().click();
+      await reader.locator("summary:visible").first().click();
+      await memo.waitFor();
+    };
+    await step("read the timeline", async () => {
+      await openApp(page, "#/feed?view=timeline");
+      await page.locator('.feed-post a[href="#/feed/a/studio"]').waitFor();
+      return `${await page.locator(".feed-post").count()} posts`;
+    });
+    await step("list the articles by day", async () => {
+      await page.getByRole("radio", { name: "아티클" }).click();
+      await page.getByText("지난번 이후").waitFor();
+      const last = page.locator(".feed-group").last(), story = last.locator(".feed-story").last();
+      check(await story.isVisible() === !wide, "the oldest day has the wrong fold");
+      if (wide) {
+        await last.locator("summary").click();
+        await story.waitFor();
+      }
+      return `${await page.locator(".feed-story").count()} articles`;
+    });
+    await step("open an article with its underline and memo", async () => {
+      await page.locator(".feed-story").first().click();
+      await reader.locator("u").waitFor();
+      await settled(page);
+      check(await page.locator(".feed-list").count() === Number(wide), "the list is in the wrong place");
+      return text(reader.locator(".feed-comment > div"));
+    });
+    await step("leave with an unsaved memo and find it again, then cancel it", async () => {
+      const saved = await text(reader.locator(".feed-comment > div"));
+      await openMemo();
+      await memo.fill("쓰다 만 메모");
+      await page.getByTestId("back").click();
+      await reader.waitFor({ state: "detached" });
+      await settled(page);
+      await page.locator('a[href="#/feed/a/studio"]').first().click();
+      await memo.waitFor();
+      await settled(page);
+      check(await memo.inputValue() === "쓰다 만 메모", "the typed memo is gone");
+      await reader.getByRole("button", { name: "취소" }).click();
+      check(await text(reader.locator(".feed-comment > div")) === saved, "cancel changed the saved memo");
+    });
+    await step("save a memo", async () => {
+      await openMemo();
+      await memo.fill("창가에서 다시 듣기");
+      await reader.getByRole("button", { name: "저장" }).click();
+      check(await text(reader.locator(".feed-comment > div")) === "창가에서 다시 듣기", "the memo was not saved");
+    });
+    await step("publish a post", async () => {
+      await openApp(page, "#/feed?view=timeline");
+      await page.getByRole("button", { name: "글쓰기" }).click();
+      const send = page.getByRole("button", { name: "게시" });
+      await send.waitFor();
+      check(await send.isDisabled(), "an empty post can be published");
+      await page.getByRole("textbox", { name: "글쓰기" }).fill("창가의 기타");
+      await send.click();
+      await page.locator(".feed-post").first().getByText("창가의 기타").waitFor();
+      await settled(page);
     });
   },
 
@@ -1896,7 +2109,7 @@ const drivers = {
       check(first === "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "the first row reads " + first);
       check((await row(1).getByTestId("talk-preview").count()) === 0, "a row with no message draws a second line");
       const previews = [first, ""];
-      // A row is the name, a mark while one of its goals runs, a dot when that agent waits, and one line. No count sits on the name (lina-app#339).
+      // A row is the name, one dot for its state (working, else waiting on the person), and one line. No count sits on the name (lina-app#339).
       const running = [];
       const waits = [];
       const widths = [];
@@ -1911,7 +2124,7 @@ const drivers = {
           check(await text(one.locator(".goal-agent-state")) === (index === 1 ? "결정 대기" : "진행 중"), "wrong agent status");
           check(Number(await text(one.locator("small"))) === await one.locator("..").locator(".goal-row").count(), "wrong goal count");
         }
-        check((await one.getByTestId("talk-wait").count()) === 1, "row " + index + " has no wait mark");
+        check((await one.getByTestId("talk-wait").count()) === Number(index === 1), "row " + index + " has the wrong wait mark");
         running.push(await one.getByTestId("talk-running").count());
         waits.push(shown);
         const preview = one.getByTestId("talk-preview");
@@ -2162,7 +2375,7 @@ const drivers = {
       const seen = [];
       for (const colorScheme of ["light", "dark"]) {
         await page.emulateMedia({ colorScheme });
-        for (const [hash, drawn] of [["#/talk", "talk-preview"], ["#/todos", "todo-row"], ["#/settings", "index-models"]]) {
+        for (const [hash, drawn] of [["#/talk", "talk-preview"], ["#/todos", "todo-row"], ["#/settings", "index-usage"]]) {
           await openApp(page, hash);
           await page.getByTestId(drawn).first().waitFor();
           // The current row's fill fades in (--motion): read the colours it settles on. The running mark's loop never ends.
@@ -2298,15 +2511,17 @@ const drivers = {
           return { id: node.dataset.item ?? node.className, aligned: box.left === column.left && box.right === column.right, backgroundColor, boxShadow, borderWidth, borderRadius };
         }));
         const background = colorScheme === "light" ? "rgb(255, 255, 255)" : "rgb(35, 37, 48)";
+        const attached = cards.filter((card) => card.id === "c-todo");
+        check(attached.length === 1 && attached[0].aligned && attached[0].borderRadius === "12px" && attached[0].backgroundColor === "rgba(0, 0, 0, 0)" && attached[0].boxShadow.includes("inset"), `${colorScheme} attached to-do: ${JSON.stringify(attached)}`);
         check(cards.filter((card) => card.id.includes("monitor-card")).length === 1, "the chat shows one monitor card");
-        for (const card of cards) check(card.aligned && card.borderWidth === (card.id.includes("monitor-card") ? "1px" : "0px") && card.borderRadius === "16px" && card.backgroundColor === background && card.boxShadow !== "none" && (colorScheme === "light" || card.boxShadow.includes("inset")), `${colorScheme} card: ${JSON.stringify(card)}`);
+        for (const card of cards.filter((each) => !attached.includes(each))) check(card.aligned && card.borderWidth === (card.id.includes("monitor-card") ? "1px" : "0px") && card.borderRadius === "16px" && card.backgroundColor === background && card.boxShadow !== "none" && (colorScheme === "light" || card.boxShadow.includes("inset")), `${colorScheme} card: ${JSON.stringify(card)}`);
       }
       await page.emulateMedia({ colorScheme: "light" });
       const look = await card("c-todo").evaluate((element) => {
         const style = (node) => getComputedStyle(node);
         const rowNode = element.querySelector(".item-card-row");
         const title = element.querySelector(".item-card-title");
-        const status = element.querySelector(".item-card-status");
+        const status = element.querySelector(".item-card-status, .item-card-due");
         // On phones the title's touch target extends over the status. Compare the text itself.
         const ink = document.createRange();
         ink.selectNodeContents(title);
@@ -2314,10 +2529,11 @@ const drivers = {
           padding: style(rowNode).padding, tall: rowNode.getBoundingClientRect().height, gap: style(rowNode).columnGap,
           start: title.getBoundingClientRect().left - element.getBoundingClientRect().left,
           title: `${style(title).fontSize} ${style(title).fontWeight}`, status: style(status).fontSize, under: status.getBoundingClientRect().top >= ink.getBoundingClientRect().bottom - 1,
+          beside: status.getBoundingClientRect().left >= title.getBoundingClientRect().left && status.getBoundingClientRect().bottom <= rowNode.getBoundingClientRect().bottom && status.getBoundingClientRect().top < ink.getBoundingClientRect().bottom,
           oneLine: status.offsetHeight === parseFloat(style(status).lineHeight), faces: status.querySelectorAll(".mark").length,
         };
       });
-      check(look.padding === "8px 16px" && look.tall >= 48 && look.gap === "12px" && look.start === (phone ? 48 : 47) && look.title === `${labelSize} ${phone ? 400 : 600}` && look.status === (phone ? "13px" : "12px") && look.under && look.oneLine && look.faces === 0, "the card reads " + JSON.stringify(look));
+      check(look.padding === "8px 16px" && look.tall >= (phone ? 48 : 54) && look.gap === "12px" && look.start === 48 && look.title === `${labelSize} 400` && look.status === (phone ? "13px" : "12px") && (phone ? look.under && look.oneLine && look.faces === 0 : look.beside && look.faces === 1), "the card reads " + JSON.stringify(look));
       return JSON.stringify(look);
     });
     await step("read the marks: checkbox, rings, done check, none on a question; no count or time on a face, a chevron on the monitor's card only", async () => {
@@ -2345,9 +2561,9 @@ const drivers = {
           timed: faces.filter((face) => /\d+\s*(초|분|시간|일)\s*전|방금|업데이트|소요/.test(face)),
         };
       }, phone);
-      check(marks.checkbox.tag === "BUTTON" && marks.checkbox.target === (phone ? "44x44" : "19x19") && marks.checkbox.size === "19px 19px" && /^1(\.\d+)?px solid$/.test(marks.checkbox.border) && marks.checkbox.radius === "50%", "the checkbox is " + JSON.stringify(marks.checkbox));
+      check(marks.checkbox.tag === "BUTTON" && marks.checkbox.target === (phone ? "44x44" : "20x20") && marks.checkbox.size === "20px 20px" && /^1(\.\d+)?px solid$/.test(marks.checkbox.border) && marks.checkbox.radius === "6px", "the checkbox is " + JSON.stringify(marks.checkbox));
       check(marks.questionMarks === 0, `${marks.questionMarks} questions carry a mark`);
-      check(marks.G6.size === "20x20" && !marks.G6.circle && marks.G6.dash && marks.G6.name === "진행률 미상", "the goal before its plan, with no count, has a short dash and no circle " + JSON.stringify(marks.G6));
+      check(marks.G6.size === (phone ? "20x20" : "32x32") && !marks.G6.circle && marks.G6.dash === phone && marks.G6.name === "진행률 미상", "the goal before its plan, with no count, has no ring " + JSON.stringify(marks.G6));
       check(marks.G7.circle && !marks.G7.dash && marks.G7.name === "33%", "a counted goal's ring is a circle named by its part " + JSON.stringify(marks.G7));
       check(Math.abs(marks.G7.part - 1 / 3) < 0.01 && marks.G7.stroke === "2.6px" && marks.G7.colour === marks.agentColour, `the planned goal's ring is ${JSON.stringify(marks.G7)}, the agent's colour ${marks.agentColour}`);
       check(Math.abs(marks.G8.part - 1 / 3) < 0.01 && marks.G8status.startsWith("문제 생김 · "), `the stuck goal keeps its ring ${JSON.stringify(marks.G8)} and reads "${marks.G8status}"`);
@@ -2361,45 +2577,45 @@ const drivers = {
       check(JSON.stringify(marks.chevrons) === JSON.stringify(["monitor-card"]) && marks.timed.length === 0, `chevrons on ${JSON.stringify(marks.chevrons)}; faces with a time: ${JSON.stringify(marks.timed)}`);
       return JSON.stringify(marks);
     });
-    await step("read the questions: the kind line, the reason under the options, round chips in a row, the recommended one first, filled and starred, pictures two in a row over the same chips, the rest control", async () => {
+    await step("read the questions: the kind line, round chips in a row, the recommended one first, filled and marked, the reason under them, pictures two in a row over the same chips, the rest control", async () => {
       const asks = await page.evaluate(() => {
         const of = (id) => document.querySelector(`[data-testid=item-card][data-item="${id}"]`);
         const style = (node) => getComputedStyle(node);
         const tiles = (id) => [...of(id).querySelectorAll(".item-card-tile")];
         const chip = (node) => node.querySelector("img + .item-card-word") ?? node;
         const filled = (node) => style(chip(node)).backgroundColor !== style(of("c-ask-3").querySelector(".item-card-tile")).backgroundColor;
+        const words = (node) => node.innerText.replace(/\s+/g, " ").trim();
         const text = tiles("c-ask-1").map((node) => node.getBoundingClientRect());
         const pictures = tiles("c-ask-2").map((node) => node.getBoundingClientRect());
         const images = [...of("c-ask-2").querySelectorAll(".item-card-tile img")].map((node) => node.getBoundingClientRect());
         const title = of("c-ask-1").querySelector(".item-card-title");
         return {
-          text: tiles("c-ask-1").map((node) => node.innerText.trim() + (filled(node) ? "*" : "")), radius: style(tiles("c-ask-1")[0]).borderTopLeftRadius, tall: [...tiles("c-ask-1"), ...tiles("c-ask-2")].map((node) => Math.round(chip(node).getBoundingClientRect().height)),
+          text: tiles("c-ask-1").map((node) => words(node) + (filled(node) ? "*" : "")), radius: style(tiles("c-ask-1")[0]).borderTopLeftRadius, tall: [...tiles("c-ask-1"), ...tiles("c-ask-2")].map((node) => Math.round(chip(node).getBoundingClientRect().height)),
           chipGap: Math.round(text[1].left - text[0].right), inRow: Math.round(text[0].top) === Math.round(text[1].top),
-          starred: tiles("c-ask-1").map((node) => node.querySelector(".item-card-star") !== null && style(node.querySelector(".item-card-star")).display !== "none"),
-          pictures: tiles("c-ask-2").map((node) => node.innerText.trim() + (filled(node) ? "*" : "")), pictureRow: Math.round(pictures[0].top) === Math.round(pictures[1].top), pictureGap: Math.round(pictures[1].left - pictures[0].right),
+          pictures: tiles("c-ask-2").map((node) => words(node) + (filled(node) ? "*" : "")), pictureRow: Math.round(pictures[0].top) === Math.round(pictures[1].top), pictureGap: Math.round(pictures[1].left - pictures[0].right),
           pictureAbove: images.every((image, index) => image.bottom <= tiles("c-ask-2")[index].querySelector("span").getBoundingClientRect().top + 1), ratios: images.map((image) => Number((image.width / image.height).toFixed(2))),
           plain: tiles("c-ask-3").map((node) => node.innerText.trim() + (filled(node) ? "*" : "")),
           rest: ["c-ask-1", "c-ask-2", "c-ask-3"].filter((id) => [...of(id).querySelectorAll("button")].some((node) => node.innerText.trim() === "나머지는 추천대로")),
-          status: of("c-todo").querySelector(".item-card-status > .one-line").innerText.trim(),
+          status: of("c-todo").querySelector(".item-card-status > .one-line")?.innerText.trim() ?? [of("c-todo").querySelector(".due-date").innerText.trim(), of("c-todo").querySelector(".item-card-due [role=img]").getAttribute("aria-label")].join(" · "),
           above: ["c-ask-1", "c-ask-3"].map((id) => of(id).querySelector(".item-card-above").innerText.trim()),
           aboveTitle: ["c-ask-1", "c-ask-3"].every((id) => of(id).querySelector(".item-card-above").getBoundingClientRect().bottom <= of(id).querySelector(".item-card-title").getBoundingClientRect().top),
           frame: `${style(of("c-ask-1")).borderLeftWidth} ${style(of("c-ask-1")).borderLeftStyle} ${style(of("c-ask-1")).borderTopLeftRadius}`,
           titleCut: title.scrollHeight > title.clientHeight + 1 || style(title).whiteSpace === "nowrap",
-          reasons: ["c-ask-1", "c-ask-3"].map((id) => {
+          reasons: ["c-ask-1", "c-ask-2", "c-ask-3"].map((id) => {
             const reason = of(id).querySelector(".item-card-reason"), box = reason.getBoundingClientRect();
             return { text: reason.innerText.trim(), size: style(reason).fontSize, whole: reason.scrollWidth <= reason.clientWidth + 1 && box.right <= of(id).getBoundingClientRect().right, placed: tiles(id).every((tile) => box.top >= tile.getBoundingClientRect().bottom) };
           }),
           fields: document.querySelectorAll("[data-testid=agent-talk] .talk-card input, [data-testid=agent-talk] .talk-card textarea").length,
         };
       });
-      check(JSON.stringify(asks.text) === JSON.stringify(["가족만*", "친구까지", "링크 받은 사람 모두"]) && asks.radius === "999px" && asks.chipGap === 8 && asks.inRow && JSON.stringify(asks.starred) === JSON.stringify([true, false, false]), "the text chips read " + JSON.stringify(asks));
-      check(asks.pictures[0] === "바다*" && asks.pictures[1] === "산" && asks.pictureRow && asks.pictureGap === 12 && asks.pictureAbove && asks.ratios.every((ratio) => Math.abs(ratio - 4 / 3) < 0.02), "the picture tiles read " + JSON.stringify(asks));
+      check(JSON.stringify(asks.text) === JSON.stringify(["가족만 추천*", "친구까지", "링크 받은 사람 모두"]) && asks.radius === "20px" && asks.chipGap === 8 && asks.inRow, "the text chips read " + JSON.stringify(asks));
+      check(asks.pictures[0] === "바다 추천*" && asks.pictures[1] === "산" && asks.pictureRow && asks.pictureGap === 12 && asks.pictureAbove && asks.ratios.every((ratio) => Math.abs(ratio - 4 / 3) < 0.02), "the picture tiles read " + JSON.stringify(asks));
       check(JSON.stringify(asks.plain) === JSON.stringify(["화요일 오전", "목요일 오후"]), "with no recommendation the tiles read " + JSON.stringify(asks.plain));
       check(JSON.stringify(asks.rest) === JSON.stringify(["c-ask-1", "c-ask-2"]), "the rest control sits under " + JSON.stringify(asks.rest));
       check(asks.tall.every((tall) => tall === (page.viewportSize().width < 900 ? 44 : 36)), "the chips are " + JSON.stringify(asks.tall) + " px tall");
       const name = asks.status.split(" · ")[1];
-      check(/^(오늘|\d+월 \d+일) · \S+/.test(asks.status) && JSON.stringify(asks.above) === JSON.stringify([`질문 · ${name} · 가족 사진첩 정리`, `질문 · ${name}`]) && asks.aboveTitle && asks.frame === "0px none 16px", "the kind lines read " + JSON.stringify(asks));
-      check(JSON.stringify(asks.reasons.map((reason) => reason.text)) === JSON.stringify(["아이 사진이 많아요. 가족만 열어 두면 나중에 넓히기 쉬워요.", "두 날 모두 비어 있어요."]) && asks.reasons.every((reason) => reason.size === (phone ? "14px" : "13px") && reason.whole && reason.placed), "the reasons read " + JSON.stringify(asks.reasons));
+      check(/^(오늘|내일|\d+일 남음|\d+월 \d+일) · \S+/.test(asks.status) && JSON.stringify(asks.above) === JSON.stringify([`질문 · ${name} · 가족 사진첩 정리`, `질문 · ${name}`]) && asks.aboveTitle && asks.frame === "0px none 16px", "the kind lines read " + JSON.stringify(asks));
+      check(JSON.stringify(asks.reasons.map((reason) => reason.text)) === JSON.stringify(["아이 사진이 많아요. 가족만 열어 두면 나중에 넓히기 쉬워요.", "바다 사진이 가장 많이 나온 여행이에요.", "두 날 모두 비어 있어요."]) && asks.reasons.every((reason) => reason.size === (phone ? "14px" : "13px") && reason.whole && reason.placed), "the reasons read " + JSON.stringify(asks.reasons));
       check(!asks.titleCut && asks.fields === 0, `the question's title is cut: ${asks.titleCut}; answer fields: ${asks.fields}`);
       return JSON.stringify(asks);
     });
@@ -2614,9 +2830,11 @@ const drivers = {
         const narrowed = await page.getByTestId("side-resize").evaluate((element) => ({ now: Number(element.getAttribute("aria-valuenow")), max: Number(element.getAttribute("aria-valuemax")) }));
         const narrowChat = await page.getByTestId("agent-talk").boundingBox();
         check(narrowed.now === narrowed.max && narrowChat.width >= 360, "at 1100 " + JSON.stringify(narrowed) + ", chat " + narrowChat.width + " px");
-        // At 1000 the desktop stays wide but the chat and inspector no longer fit side by side.
+        // At 1000 the goal list folds for the inspector. Unfolded by hand, it leaves the two no room side by side.
         const frame = page.getByTestId("side-panel");
         const asPage = async () => {
+          await page.getByTestId("goal-strip").waitFor();
+          await page.getByTestId("toggle-goals").click();
           await frame.and(page.locator('[data-form="page"]')).waitFor();
           await finishAnimations(frame);
           const look = await frame.evaluate((panel) => {
@@ -2639,10 +2857,11 @@ const drivers = {
         await page.getByTestId("report-card").first().click();
         await asPage();
         await page.setViewportSize({ width: 1010, height: size.height });
+        await page.getByTestId("toggle-goals").click();
         await page.getByTestId("side-resize").waitFor();
         const narrowest = await page.getByTestId("side-resize").evaluate((element) => Number(element.getAttribute("aria-valuenow")));
         const chat1010 = await page.getByTestId("agent-talk").boundingBox();
-        check(narrowest >= 320 && narrowest <= 340 && chat1010.width >= 360 && (await frame.getAttribute("data-form")) === "aside", "at 1010 the inspector is " + narrowest + " px, chat " + chat1010.width + " px");
+        check(narrowest >= 320 && chat1010.width >= 360 && (await frame.getAttribute("data-form")) === "aside", "at 1010 the inspector is " + narrowest + " px, chat " + chat1010.width + " px");
         await page.setViewportSize(size);
         await page.waitForFunction((width) => Number(document.querySelector("[data-testid=side-resize]").getAttribute("aria-valuenow")) === width, restored);
         return before + " -> " + after + " px; widest " + separator.max + " px, chat " + chat.width + " px; back to " + restored + "; at 1100 " + narrowed.now + " px, chat " + narrowChat.width + " px; at 1000 the page, closed and reopened; at 1010 the inspector at " + narrowest + " px, chat " + chat1010.width + " px";

@@ -364,7 +364,9 @@ async fn goal_rule_reaches_only_its_goal_and_settles_conflicts_without_narrowing
     // Run briefs use the same goal-scoped briefing resolution.
     let (g1_run_rules, g1_receipts) = s
         .scoped(&alpha, async |tx| {
-            lina_core::memory::briefing::rules_with_receipts_for_goal(tx, &alpha, g1).await
+            let timezone = lina_core::world::read::timezone(tx, &alpha).await?;
+            lina_core::memory::briefing::rules_with_receipts_for_goal(tx, timezone.as_deref(), g1)
+                .await
         })
         .await
         .unwrap();
@@ -376,7 +378,9 @@ async fn goal_rule_reaches_only_its_goal_and_settles_conflicts_without_narrowing
 
     let (g2_run_rules, _) = s
         .scoped(&alpha, async |tx| {
-            lina_core::memory::briefing::rules_with_receipts_for_goal(tx, &alpha, g2).await
+            let timezone = lina_core::world::read::timezone(tx, &alpha).await?;
+            lina_core::memory::briefing::rules_with_receipts_for_goal(tx, timezone.as_deref(), g2)
+                .await
         })
         .await
         .unwrap();

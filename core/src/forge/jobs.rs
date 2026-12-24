@@ -25,7 +25,8 @@ pub(super) fn test_report(log: &str) -> (bool, String) {
     }
 }
 
-const ELIGIBLE: &str = "r.head=j.head AND
+/// Whether the run `r` still stands behind the check `j`.
+pub(crate) const ELIGIBLE: &str = "r.head=j.head AND
     ((NOT j.candidate AND r.state='checking') OR
      (j.candidate AND r.state IN ('accepted','proven')
       AND EXISTS (SELECT FROM goals.pull_requests p WHERE r.pull_request='/forge/pulls/'||p.pull_request_id::text
@@ -91,7 +92,7 @@ pub(crate) async fn reclaim(
         )
         .await?
     {
-        if !crate::goals::drive::task_held(tx, crate::goals::TaskId(row.get(0))).await? {
+        if !crate::goals::held_queued(tx, crate::goals::TaskId(row.get(0)), machine).await? {
             return Ok(true);
         }
     }
@@ -134,6 +135,10 @@ pub async fn exchange(
             memory,
             cpus,
         } => {
+            // An offer also tells a publication that a machine of this platform can check it.
+            if !crate::nodes::takes_runs(tx, machine).await? {
+                return Ok(None);
+            }
             tx.execute(
                 "INSERT INTO goals.forge_offers(node_id,platform) VALUES ($1,$2)
                 ON CONFLICT(node_id) DO UPDATE SET platform=$2,seen_at=now()",

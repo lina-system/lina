@@ -17,8 +17,7 @@ test("an owner sends only changed fields, retains a refused edit, and sees the r
   const app = await openApp("#/talk/ag-2/settings", { source });
   const panel = within(await app.findByTestId("side-panel"));
   await panel.findByText("아직 관계 기록이 없어요.");
-  expect(panel.queryByText("취향")).toBeNull();
-  expect(Array.from(app.getByTestId("side-panel").querySelectorAll<HTMLInputElement | HTMLSelectElement>("input:not([type=radio], [type=color]), select"), (field) => field.name)).toEqual(["display_name", "specialty", "model", "reasoning_effort", "timezone"]);
+  expect(Array.from(app.getByTestId("side-panel").querySelectorAll<HTMLInputElement | HTMLSelectElement>("input:not([type=radio], [type=color]), select"), (field) => field.name)).toEqual(["display_name", "specialty", "timezone", "reasoning_effort"]);
   const name = panel.getByLabelText("이름"), color = panel.getByLabelText<HTMLInputElement>("다른 색"), save = panel.getByRole("button", { name: "저장" });
   const held = app.getByTestId("agent-talk-name").textContent;
   fireEvent.input(name, { target: { value: " " } });
@@ -32,6 +31,56 @@ test("an owner sends only changed fields, retains a refused edit, and sees the r
   await waitFor(() => expect(app.getByTestId("agent-talk-name").textContent).toBe("Leaf"));
   expect(write).toHaveBeenLastCalledWith("ag-2", { display_name: "Leaf", color: "#235680" });
   expect(panel.getByText("L").style.getPropertyValue("--dot")).toBe("#235680");
+});
+
+test("a role changed elsewhere is named before mine replaces it", async () => {
+  const source = new SyntheticSource();
+  const app = await openApp("#/talk/ag-2/settings", { source });
+  const panel = within(await app.findByTestId("side-panel"));
+  const role = await panel.findByLabelText<HTMLInputElement>("역할"), save = () => fireEvent.click(panel.getByRole("button", { name: "저장" }));
+  fireEvent.input(role, { target: { value: "Mine" } });
+  await act(async () => { await source.patchAgent("ag-2", { specialty: "Theirs" }); });
+  await waitFor(() => expect(app.store.get("agents")?.agents.find(({ id }) => id === "ag-2")?.specialty).toBe("Theirs"));
+  const write = vi.spyOn(source, "patchAgent");
+  save();
+  expect((await panel.findByRole("alert")).textContent).toContain("Theirs");
+  expect([role.value, write.mock.calls.length]).toEqual(["Mine", 0]);
+  save();
+  await waitFor(() => expect(write).toHaveBeenCalledExactlyOnceWith("ag-2", { specialty: "Mine" }));
+});
+
+test.each([
+  ["saved", "anthropic/model-a"], ["unset", null], ["no longer listed", "anthropic/model-retired"],
+])("an agent whose model is %s has no field for it, and saving its other fields neither sends nor changes it", async (_, model) => {
+  const source = new SyntheticSource(), card = source.scene.agents.agents[1];
+  Object.assign(card, { model, reasoning_effort: model && "medium" });
+  const app = await openApp(`#/settings/agent/${card.id}`, { source }), write = vi.spyOn(source, "patchAgent");
+  const depth = await app.findByLabelText("생각 깊이"), form = depth.closest("form")!;
+  expect(form.querySelector("[name=model]")).toBeNull();
+  fireEvent.change(depth, { target: { value: "low" } });
+  fireEvent.input(app.getByLabelText("역할"), { target: { value: "Notes" } });
+  fireEvent.submit(form);
+  await waitFor(() => expect(write).toHaveBeenCalledExactlyOnceWith(card.id, { specialty: "Notes", reasoning_effort: "low" }));
+  await waitFor(() => expect(form.querySelector("fieldset")!.disabled).toBe(false));
+  await act(async () => { await app.store.invalidate([["agents"]]); });
+  expect(app.store.get("agents")?.agents.find(({ id }) => id === card.id)).toMatchObject({ specialty: "Notes", model });
+  expect(await source.agentSettings(card.id)).toMatchObject({ data: { reasoning_effort: "low" } });
+});
+
+test("saving mine over a role changed elsewhere keeps the model the other window's agent has", async () => {
+  const source = new SyntheticSource(), app = await openApp("#/settings/agent/ag-2", { source });
+  const role = await app.findByLabelText("역할"), form = role.closest("form")!;
+  fireEvent.input(role, { target: { value: "Mine" } });
+  await act(async () => { await source.patchAgent("ag-2", { specialty: "Theirs", model: "openai/model-c" }); });
+  await waitFor(() => expect(app.store.get("agents")?.agents.find(({ id }) => id === "ag-2")?.specialty).toBe("Theirs"));
+  const write = vi.spyOn(source, "patchAgent");
+  fireEvent.submit(form);
+  const named = (await within(form).findByRole("alert")).textContent;
+  expect(named).toContain("Theirs");
+  expect(named).not.toContain("model-c");
+  fireEvent.submit(form);
+  await waitFor(() => expect(write).toHaveBeenCalledExactlyOnceWith("ag-2", { specialty: "Mine" }));
+  expect(source.scene.agents.agents.find(({ id }) => id === "ag-2")).toMatchObject({ specialty: "Mine", model: "openai/model-c" });
 });
 
 test("an agent without an explicit model keeps its saved depth even when the agent card omits it", async () => {
@@ -84,8 +133,17 @@ test("a pending or failed owner read cannot submit, and a late response cannot p
   expect((await panel.findByLabelText<HTMLSelectElement>("생각 깊이")).value).toBe("medium");
   await act(async () => { gate.open(); await gate.promise; });
   expect(panel.getByLabelText<HTMLSelectElement>("생각 깊이").value).toBe("medium");
-  expect(panel.queryByText("취향")).toBeNull();
+  expect(panel.getByText("아직 관계 기록이 없어요.")).toBeTruthy();
+  expect(panel.queryByText("요즘 함께 계획을 짜고 있어요.")).toBeNull();
   expect(write).not.toHaveBeenCalled();
+});
+
+test("the settings of an agent with tastes show its relationship line and leave the tastes to its page", async () => {
+  const app = await openApp("#/talk/ag-1/settings", { source: new SyntheticSource() });
+  const panel = within(await app.findByTestId("side-panel"));
+  await panel.findByText("요즘 함께 계획을 짜고 있어요.");
+  expect(panel.queryByText("취향")).toBeNull();
+  expect(panel.queryByText("짧은 목록을 좋아해요.")).toBeNull();
 });
 
 test("a device denied access sees no agent settings or summary", async () => {

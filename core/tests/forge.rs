@@ -481,6 +481,24 @@ async fn a_commit_that_fails_leaves_the_staged_files_and_rows_for_the_next_pass(
 }
 
 #[tokio::test]
+async fn a_staged_file_whose_bytes_changed_is_not_committed() {
+    let (c, g, r) = Ctx::setup("changed", &["album"], Some("album")).await;
+    let (_, uploaded) = FILES[0];
+    let staged = artifacts::blob(&c.home, r, &artifacts::sha256(uploaded));
+    fs::write(&staged, b"other bytes").unwrap();
+    c.drive().await;
+    assert!(c.commits("album").is_empty());
+    assert!(
+        c.rows(r)
+            .await
+            .iter()
+            .all(|(_, _, commit)| commit.is_none())
+    );
+    fs::write(&staged, uploaded).unwrap();
+    c.drive_to("album", g, r).await;
+}
+
+#[tokio::test]
 async fn the_read_path_returns_the_same_bytes_from_the_forge_once_the_staged_copy_is_gone() {
     let (c, _, r) = Ctx::setup("read", &["inbox"], None).await;
     let exp: Vec<Vec<u8>> = FILES.iter().map(|(_, b)| b.to_vec()).collect();

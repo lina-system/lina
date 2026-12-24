@@ -288,6 +288,23 @@ def test_the_reviewed_migration_may_not_cascade_delete_or_truncate(
     assert what in proc.stdout
 
 
+def test_a_forge_candidate_is_judged_on_every_commit_it_brings(repo: Path, tmp_path: Path):
+    """A candidate's first parent is the target's tip, so CI's two-deep checkout sees past the last commit."""
+    _git(repo, "checkout", "-q", "-b", "work")
+    _commit(repo, {ADDED: "DELETE FROM memory.notes;\n"})
+    head = _commit(repo, {"notes.txt": "harmless"})
+    _git(repo, "checkout", "-q", "main")
+    tip = _commit(repo, {"target.txt": "moved on"})
+    tree = _git(repo, "merge-tree", "--write-tree", tip, head)
+    candidate = _git(repo, "commit-tree", tree, "-p", tip, "-p", head, "-m", "candidate")
+    _git(repo, "branch", "lina-checks-1", candidate)
+    checkout = tmp_path / "checkout"
+    _git(tmp_path, "clone", "-q", "--depth=2", "-b", "lina-checks-1", repo.as_uri(), str(checkout))
+    proc = _run(checkout, "HEAD^1", "HEAD")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert f"::error file={ADDED},line=1::" in proc.stdout
+
+
 def test_a_bad_revision_is_a_usage_error(repo: Path):
     proc = _run(repo, "no-such-rev", "HEAD")
     assert proc.returncode == 2, proc.stdout + proc.stderr

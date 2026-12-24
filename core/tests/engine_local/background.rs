@@ -8,10 +8,13 @@ use serde_json::{Value, json};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
+use super::admission::{goal_and_chat, owner_message, queued};
 use super::magpie::Magpie;
 use super::server::{Core, TOKEN};
 use super::support;
-use super::{StandIn, alpha, answer_frame, api, client, owner_client, scalar, wait_until};
+use super::{
+    StandIn, alpha, answer_frame, api, client, meet, one_session, owner_client, scalar, wait_until,
+};
 
 async fn talk_history(core: &Core) -> String {
     let resp = client()
@@ -988,6 +991,41 @@ async fn wake_turn_delivers_newly_queued_result_at_next_tool_boundary() {
     );
 }
 
+#[tokio::test]
+async fn a_message_to_a_goal_and_a_background_result_of_it_both_go_through() {
+    for (name, message_first) in [("result_second", true), ("result_first", false)] {
+        let db = support::database(name);
+        let owner = owner_client(&db).await;
+        let agent = AgentId::new("alpha");
+        let (goal, conversation, turn, _) = goal_and_chat(&db, &owner).await;
+        let (store, pid) = one_session(&db).await;
+        let job = background::start_job(&store, &agent, conversation, turn, None, "c1", "Check")
+            .await
+            .unwrap();
+
+        let text = format!("Please update goal:{goal} with the new draft");
+        let message = owner_message(&db, text.clone()).await;
+        let result = (pid, async move {
+            let found = Ok("Finding.".into());
+            background::observe_and_queue(&store, &Background::default(), &agent, job, found)
+                .await
+                .map_err(|error| format!("{error:?}"))
+        });
+        let (message, result) = if message_first {
+            meet(&owner, message, result).await
+        } else {
+            let (result, message) = meet(&owner, result, message).await;
+            (message, result)
+        };
+
+        assert_eq!(message, Ok(()), "{name}");
+        assert_eq!(result, Ok(true), "{name}");
+        assert_eq!(queued(&owner, conversation, &text).await, 1, "{name}");
+        let state: String = scalar(&owner, "SELECT state FROM talk.background_jobs", &[]).await;
+        assert_eq!(state, "queued", "{name}");
+    }
+}
+
 /// The loop waits in its write of a request's usage while the rest queue behind it, and the stop is given before it goes on.
 /// That write does not look for a stop, so the loop must take the stop before what is queued.
 #[tokio::test]
@@ -1313,12 +1351,16 @@ async fn finding_of_a_stopped_turn(name: &str, rebuild: Rebuild) {
             sent.text().await.unwrap()
         })
     };
+    // A turn looks for findings only after it has said its message. The refused request shows that it has looked, so the
+    // first engine is not given the finding.
     let first = say(json!([
+        {"type": "detach_task", "id": "d0", "call": "c0", "label": "x", "task": "", "context": ""},
+        {"type": "wait", "for": "detach_accepted"},
         {"type": "wait", "file": go.to_str().unwrap()},
         answer_frame("a1", Some(1), "First."),
     ]));
-    wait_until("the first turn runs", async || {
-        (!stand_in.of("say").is_empty()).then_some(())
+    wait_until("the first turn has looked for findings", async || {
+        (!stand_in.of("detach_accepted").is_empty()).then_some(())
     })
     .await;
     // The finding comes while the first turn runs and belongs to no message, so stopping the second keeps it.
@@ -1350,7 +1392,7 @@ async fn finding_of_a_stopped_turn(name: &str, rebuild: Rebuild) {
     .await;
     std::fs::write(&go, "go").unwrap();
     wait_until("the second turn has the finding", async || {
-        (!stand_in.of("detach_accepted").is_empty()).then_some(())
+        (stand_in.of("detach_accepted").len() == 2).then_some(())
     })
     .await;
     let uid: String = scalar(
@@ -1420,7 +1462,7 @@ async fn finding_of_a_stopped_turn(name: &str, rebuild: Rebuild) {
                 {"type": "wait", "for": "stop"},
             ]));
             wait_until("the third turn runs", async || {
-                (stand_in.of("detach_accepted").len() == 2).then_some(())
+                (stand_in.of("detach_accepted").len() == 3).then_some(())
             })
             .await;
             assert_eq!(stand_in.of("background_result").len(), 1, "taken over");

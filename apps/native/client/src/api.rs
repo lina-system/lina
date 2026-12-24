@@ -184,6 +184,10 @@ fn talk_path(of: &ConversationKey) -> Vec<&str> {
     }
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "reqwest's feature `rustls` brings its own TLS provider here, so none has to be installed first"
+)]
 fn http() -> Result<Client, ApiError> {
     Client::builder()
         .connect_timeout(CONNECT)
@@ -231,6 +235,12 @@ async fn accept(response: Response) -> Result<Response, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No code of this workspace installs a TLS provider, so the one in reqwest's feature `rustls` has to do.
+    #[test]
+    fn a_client_is_built_without_an_installed_tls_provider() {
+        http().expect("reqwest brings its own TLS provider");
+    }
 
     #[test]
     fn a_printed_request_does_not_show_the_token() {

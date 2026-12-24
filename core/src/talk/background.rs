@@ -22,7 +22,9 @@ use crate::events;
 use crate::host::Host;
 use crate::model::{self, Embedding, Magpie, Purpose};
 use crate::panics;
+use crate::permissions::decision::Allowed;
 use crate::permissions::mcp_oauth::McpOAuthRuntime;
+use crate::permissions::policy::BlockRule;
 use crate::permissions::redact;
 use crate::permissions::secrets::Vault;
 use crate::services::{AppTools, Services};
@@ -270,6 +272,8 @@ pub async fn observe_and_queue(
     };
     let queued = store
         .scoped(agent, async |tx| {
+            // Lock order: events::LOCK, then the conversation's row, as intake takes them.
+            tx.execute(events::LOCK, &[]).await?;
             let Some(row) = tx
                 .query_opt(
                     "SELECT j.conversation_id, j.session_epoch, j.origin_message_uid, j.state, j.cancelled_at, c.session_epoch AS current_epoch
@@ -894,7 +898,7 @@ pub(super) async fn wake_ids(tx: &Transaction<'_>, turn_id: Uuid) -> Result<Vec<
 async fn agent_ids(store: &Store) -> Result<Vec<AgentId>, StoreError> {
     store
         .shared(async |tx| {
-            let mut ids: Vec<AgentId> = crate::goals::agents(tx)
+            let mut ids: Vec<AgentId> = crate::world::read::agents(tx)
                 .await?
                 .into_iter()
                 .map(|a| AgentId::new(a.id))
@@ -1203,6 +1207,7 @@ async fn run_detached(
         role: env.role.clone(),
         settling: Mutex::default(),
         staged_asks: Mutex::default(),
+        hosted: Mutex::default(),
         mutations_blocked: std::sync::atomic::AtomicBool::new(false),
     };
     handle.say(env.request.task.clone(), When::Now, None);
@@ -1219,28 +1224,25 @@ async fn run_detached(
             }
             report = reports.recv() => match report {
                 Some(Report::Event(Event::Ask(ask))) => {
-                    let verdict = if let Some(reason) = subagent::refusal(Kind::App, services.app_tools, &host.tools, &ask) {
-                        frame::Verdict::Block { reason: reason.to_owned() }
+                    // Its engine numbers calls on its own, so they are not the origin turn's calls of the same ids.
+                    let ask = frame::Ask { subagent: true, ..ask };
+                    let verdict: Result<Allowed, String> = if let Some(reason) = subagent::refusal(Kind::App, services.app_tools, &host.tools, &ask) {
+                        Err(host.refuse(&ask, BlockRule::TurnLimits, reason).await)
                     } else if let Some(reason) = host.block_reason(&ask).await {
-                        frame::Verdict::Block { reason }
+                        Err(reason)
                     } else if ask.tier != Tier::Read {
-                        frame::Verdict::Block { reason: subagent::GOAL_READS.to_owned() }
+                        Err(host.refuse(&ask, BlockRule::TurnLimits, subagent::GOAL_READS).await)
                     } else if host.tools.hosts(&ask.tool) {
-                        frame::Verdict::Allow
+                        host.allow_hosted(&ask).await
                     } else {
                         host.ask(&ask).await
                     };
-                    handle.verdict(ask.id, verdict, None);
+                    handle.verdict(ask.id, verdict.into(), None);
                 }
                 Some(Report::Event(Event::ToolCall(call))) => {
-                    if !subagent::TOOLS.contains(&call.tool.as_str()) {
-                        handle.tool_result(call.id, subagent::NOT_AVAILABLE, true, None);
-                    } else {
-                        let mut subagent_call = call.clone();
-                        subagent_call.subagent = true;
-                        let (text, is_error) = host.tool_call(&subagent_call).await;
-                        handle.tool_result(call.id, text, is_error, None);
-                    }
+                    let call = frame::Call { subagent: true, ..call };
+                    let (text, is_error) = host.tool_call(&call).await;
+                    handle.tool_result(call.id, text, is_error, None);
                 }
                 Some(Report::Event(Event::Line(line))) => {
                     for row in lines::derive(&line, None) {

@@ -122,7 +122,7 @@ test.each([[401, "실험 노트 접근 권한 없음"], [403, "실험 노트 접
   } });
   const source = new SyntheticSource();
   vi.spyOn(source, "notebook").mockImplementationOnce(agent => http.notebook(agent));
-  const { panel } = await notebook(source);
+  const app = await openApp("#/talk/ag-1/notebook", { source }), panel = within(await app.findByTestId("side-panel"));
   await panel.findByText(label);
   expect(new URL(requests[0].url).pathname).toBe("/api/lina/agents/ag-1/notebook");
   expect(requests[0].headers.get("X-Lina-Token")).toBe("test");

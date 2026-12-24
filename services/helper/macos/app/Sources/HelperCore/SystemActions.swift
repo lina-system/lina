@@ -19,24 +19,41 @@ public enum SystemActions {
         return false
     }
 
+    /// The OS permissions each action needs, in the order it asks for them. The action's own check and the machine
+    /// report both read this. `channels.read` has no check of its own and is listed for the report.
+    static let permissions: KeyValuePairs<String, [String]> = [
+        "ax.tree": ["accessibility"],
+        "screen.next": ["accessibility"],
+        "screen.outline": ["accessibility"],
+        "screen.values": ["accessibility"],
+        "screenshot": ["screen_recording"],
+        "screen.text": ["screen_recording", "accessibility"],
+        "channels.read": ["full_disk_access"],
+    ]
+
+    /// The OS permissions this app holds now.
+    @Sendable public static func grants() -> [String: JSONValue] {
+        [
+            "accessibility": .bool(AXIsProcessTrusted()),
+            "screen_recording": .bool(CGPreflightScreenCaptureAccess()),
+            "full_disk_access": .bool(fullDiskAccessGranted()),
+        ]
+    }
+
     public static func registry(
         home: String,
         outbox: Outbox? = nil,
         cua: CuaDriverSupervisor? = nil,
         channels: ChannelReaderScheduler? = nil,
-        probe: @escaping @Sendable () -> [String: JSONValue] = {
-            [
-                "accessibility": .bool(AXIsProcessTrusted()),
-                "screen_recording": .bool(CGPreflightScreenCaptureAccess()),
-                "full_disk_access": .bool(SystemActions.fullDiskAccessGranted()),
-            ]
-        },
+        capture: CaptureService? = nil,
+        probe: @escaping @Sendable () -> [String: JSONValue] = SystemActions.grants,
         openPane: @escaping @MainActor @Sendable (URL) -> Bool = { NSWorkspace.shared.open($0) }
     ) -> [String: Action] {
         let started = ProcessInfo.processInfo.systemUptime
         let alert = ScreenAlertState(path: home + "/screen-recording-first-grant.json")
         let outbox = outbox ?? Outbox(home: home)
-        return [
+        let screen = ScreenActions(probe: probe, dependencies: .system(probe: probe))
+        let actions: [String: Action] = [
             "cua.status": Action { context in
                 guard context.args.isEmpty else { throw HelperError(.badRequest, "cua.status takes no arguments") }
                 guard let cua else { throw HelperError(.internalError, "cua supervisor unavailable") }
@@ -102,12 +119,18 @@ public enum SystemActions {
             },
             "screenshot": ScreenshotAction.make(outbox: outbox, probe: probe),
             "ax.tree": AXTreeAction.make(probe: probe),
+            "screen.next": screen.next,
+            "screen.outline": screen.outline,
+            "screen.values": screen.values,
+            "screen.text": screen.text,
             "status": Action { context in
                 guard context.args.isEmpty else { throw HelperError(.badRequest, "status takes no arguments") }
                 let grants = probe()
-                return ["version": .string(version), "pid": .number(Double(ProcessInfo.processInfo.processIdentifier)),
+                var result: [String: JSONValue] = ["version": .string(version), "pid": .number(Double(ProcessInfo.processInfo.processIdentifier)),
                         "uptime": .number(ProcessInfo.processInfo.systemUptime - started), "grants": .object(grants),
                         "screen_recording": .object(["next_alert": alert.nextAlert(granted: grants["screen_recording"] == .bool(true))])]
+                if let capture { result["capture"] = .object(capture.status()) }
+                return result
             },
             "permissions": Action { context in
                 guard Set(context.args.keys).isSubset(of: ["open"]) else {
@@ -119,7 +142,8 @@ public enum SystemActions {
                     case "accessibility": target = "Privacy_Accessibility"
                     case "screen_recording": target = "Privacy_ScreenCapture"
                     case "full_disk_access": target = "Privacy_AllFiles"
-                    default: throw HelperError(.badRequest, "open must be accessibility, screen_recording, or full_disk_access")
+                    case "input_monitoring": target = "Privacy_ListenEvent"
+                    default: throw HelperError(.badRequest, "open must be accessibility, screen_recording, full_disk_access, or input_monitoring")
                     }
                     let done = DispatchSemaphore(value: 0)
                     let opened = Locked(false)
@@ -138,6 +162,7 @@ public enum SystemActions {
                 return probe()
             },
         ]
+        return actions.merging(CaptureActions.registry(capture)) { action, _ in action }
     }
 }
 

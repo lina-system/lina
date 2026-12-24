@@ -1113,7 +1113,13 @@ async fn exercise(name: &str, mode: Case) {
             let beta = AgentId::new("beta");
             let (beta_rules, _) = s
                 .scoped(&beta, async |tx| {
-                    lina_core::memory::briefing::rules_with_receipts_for_goal(tx, &beta, goal).await
+                    let timezone = lina_core::world::read::timezone(tx, &beta).await?;
+                    lina_core::memory::briefing::rules_with_receipts_for_goal(
+                        tx,
+                        timezone.as_deref(),
+                        goal,
+                    )
+                    .await
                 })
                 .await
                 .unwrap();
@@ -1124,7 +1130,8 @@ async fn exercise(name: &str, mode: Case) {
             let alpha = AgentId::new("alpha");
             let (alpha_rules, _) = s
                 .scoped(&alpha, async |tx| {
-                    lina_core::memory::briefing::rules_with_receipts(tx, &alpha).await
+                    let timezone = lina_core::world::read::timezone(tx, &alpha).await?;
+                    lina_core::memory::briefing::rules_with_receipts(tx, timezone.as_deref()).await
                 })
                 .await
                 .unwrap();
@@ -1694,6 +1701,72 @@ async fn outward() {
 #[tokio::test]
 async fn race() {
     exercise("transfer_race", Case::Race).await;
+}
+
+/// A message with a field `talk.handoff_origins` does not know is refused, so nothing unexpected is handed over.
+#[tokio::test]
+async fn only_a_message_with_known_fields_can_be_handed_over() {
+    let db = alpha_db("transfer_fields");
+    let model = Magpie::concurrent(|_| says("Received."));
+    let args = owner_args(&scratch("transfer_fields"));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let core = Core::start_with_args(&db, &model, &args);
+    let message = input(&core, &db, DATA[0]).await;
+    let mut admin = owner(&db).await;
+    let received_at = |at: Value| format!("native || '{}'::jsonb", json!({"received_at": at}));
+    let mut cases = vec![
+        ("native".to_owned(), true),
+        // As messages were stored before they carried the time they arrived.
+        ("native - 'received_at'".to_owned(), true),
+        (r#"native || '{"unknown": true}'::jsonb"#.to_owned(), false),
+        (received_at(json!(true)), false),
+        (received_at(json!("yesterday")), false),
+        (received_at(Value::Null), false),
+        (received_at(json!("2027-03-18T09:30:00+09:00")), false),
+        (received_at(json!("2027-03-18T00:30:00Z")), false),
+        (received_at(json!("2027-03-18T00:30:00.1234+00:00")), false),
+        (received_at(json!("on 2027-03-18T00:30:00+00:00")), false),
+        (received_at(json!("2027-03-18T00:30:00+00:00 sharp")), false),
+    ];
+    // Every length to_rfc3339 gives: no fraction, then three, six and nine digits.
+    for (nanos, digits) in [(0, 0), (120_000_000, 3), (123_456_000, 6), (123_456_789, 9)] {
+        let at = chrono::DateTime::from_timestamp(1_805_362_200, nanos)
+            .unwrap()
+            .to_rfc3339();
+        let fraction = at
+            .split_once('.')
+            .map_or(0, |(_, rest)| rest.len() - "+00:00".len());
+        assert_eq!(fraction, digits, "{at}");
+        cases.push((received_at(json!(at)), true));
+    }
+    for (native, accepted) in cases {
+        let tx = admin.transaction().await.unwrap();
+        let had_time: bool = tx
+            .query_one(
+                "SELECT native ? 'received_at' FROM talk.messages WHERE message_id = $1",
+                &[&message],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert!(had_time, "the core stored no time of arrival");
+        tx.execute(
+            &format!("UPDATE talk.messages SET native = {native} WHERE message_id = $1"),
+            &[&message],
+        )
+        .await
+        .unwrap();
+        let found: bool = tx
+            .query_one(
+                "SELECT EXISTS (SELECT FROM talk.handoff_origins('alpha', ARRAY[$1::bigint]))",
+                &[&message],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(found, accepted, "{native}");
+        tx.rollback().await.unwrap();
+    }
 }
 
 #[tokio::test]
