@@ -2,7 +2,7 @@
 
 > Architecture: [Cognition engine (Moirai)](../ARCHITECTURE.md#cognition-engine-moirai)
 
-An agent can propose an announcement it read on a public web page for the person's information feed. `memory.feed_contributions` (migration `0380`) keeps one row for each contributing agent and announcement. A contribution is not a learned fact or a rule. It never enters [Brain pages](pages.md), a notice, a to-do, a goal or the [World Timeline](world.md#world-timeline-and-information-feed).
+An agent can propose an announcement it read on a public web page for the person's information feed. `memory.feed_contributions` (migration `0391`) keeps one row for each contributing agent and announcement. A contribution is not a learned fact or a rule. It never enters [Brain pages](pages.md), a notice, a to-do, a goal or the [World Timeline](world.md#world-timeline-and-information-feed).
 
 Reading a page, a file or a chat publishes nothing. The agent calls `feed_propose` once for each announcement, in the turn that read the page.
 
@@ -115,7 +115,7 @@ Forgetting the source, its message or the passage deletes the contributions that
 
 ## What the person chooses
 
-The person chooses the topics and sources their agents follow, and says what they think of single items. Migration `0381` keeps both. Every row belongs to the person (`holder`), so the choices stay when the person changes agents.
+The person chooses the topics and sources their agents follow, and says what they think of single items. Migration `0402` keeps both. Every row belongs to the person (`holder`), so the choices stay when the person changes agents.
 
 | Table | Holds |
 | --- | --- |
@@ -154,7 +154,7 @@ A source named in words, such as a newspaper's title, keeps every word, also aft
 `memory.feed_owner_contributions` leaves out a contribution when an excluded address covers the page read, the page a redirect led to or the link, whichever agent proposed it. The core parses these addresses when it adds the contribution and keeps them in `feed_contributions.places`. The row stays, so an undo shows it again. There are two exceptions:
 
 - A read of several addresses in one call keeps no address after a redirect, so an exclusion of the page a redirect led to does not apply there.
-- A row from before migration `0381` gets its addresses when the person next excludes a source, or when its agent next adds an item. A person who joins a group after excluding a source can see such a row of the group until then.
+- A row from before migration `0402` gets its addresses when the person next excludes a source, or when its agent next adds an item. A person who joins a group after excluding a source can see such a row of the group until then.
 
 A contribution names no topic and no item id yet. Until [#818](https://github.com/lina-system/lina/issues/818) defines cards, an excluded topic, or a source excluded in words, acts only on what `feed_checks`, `feed_excluded` and `feed_publish_check` answer, and hiding acts only on what `feed_item_states` answers. The explanation of each signal says so.
 

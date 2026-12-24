@@ -18,6 +18,8 @@ mod contested_facts;
 mod corrections;
 #[path = "store_rules/dated_checks.rs"]
 mod dated_checks;
+#[path = "store_rules/decision_feedback.rs"]
+mod decision_feedback;
 #[path = "store_rules/feed.rs"]
 mod feed;
 #[path = "store_rules/feed_preferences.rs"]

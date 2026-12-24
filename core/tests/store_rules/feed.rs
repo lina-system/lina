@@ -1,4 +1,4 @@
-//! Feed contributions (migration 0380, lina#814): one row for each contributing agent and announcement, citing a public
+//! Feed contributions (migration 0391, lina#814): one row for each contributing agent and announcement, citing a public
 //! page the agent read in that turn and a passage that supports it. A replay has one effect, each agent's row is taken
 //! back on its own, and the owner's list of every agent's rows widens no agent's access.
 
@@ -793,7 +793,7 @@ async fn an_excluded_source_is_left_out_under_any_spelling_and_behind_a_redirect
     w.added("alpha", turn, source, &unlinked).await;
     let source = w.page(turn, "https://example.org/news", PAGE).await;
     let other = w.added("alpha", turn, source, &unlinked).await;
-    // A row from before migration 0381 says nothing of where it comes from.
+    // A row from before migration 0402 says nothing of where it comes from.
     let old = "UPDATE memory.feed_contributions SET places = NULL WHERE contribution_id = $1";
     run(&w.o, old, &[&(other - 1)]).await;
     w.store

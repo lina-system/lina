@@ -3,10 +3,13 @@
 //
 // `--desktop-apps <dir>` lets a run whose start names desktop apps start its own desktop from the executables in <dir>.
 //
+// Pages leave through the node's outbound gate, at the address and with the certificate authority the node gives every
+// run in HTTP_PROXY and NODE_EXTRA_CA_CERTS. Without a gate that holds pages back, the daemon does not start.
+//
 // `POST /v1/tasks` needs the host's own agent: `--engine <lina-agent-runtime>` and `--model <id> --model-url <base URL>`,
 // with the model's key, when it needs one, in BROWSER_HOST_MODEL_KEY. Without them that endpoint answers 501.
 import { parseArgs } from "node:util";
-import { chromium } from "playwright-core";
+import { launch } from "./egress.ts";
 import { linuxDesktop } from "./linux/desktop.ts";
 import { Runs } from "./run.ts";
 import { createServer, type TaskAgent } from "./server.ts";
@@ -35,7 +38,12 @@ const host = values.host ?? process.env.BROWSER_HOST_ADDR ?? "127.0.0.1";
 const port = Number(values.port ?? process.env.BROWSER_HOST_PORT ?? "7300");
 if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("the port is a number from 0 to 65535");
 
-const browser = await chromium.launch({ chromiumSandbox: true });
+const gate = process.env.HTTP_PROXY;
+if (!gate) {
+  console.error("refusing to start: HTTP_PROXY names no outbound gate, and pages have no other way out");
+  process.exit(1);
+}
+const browser = await launch(gate, process.env.NODE_EXTRA_CA_CERTS);
 // Without its browser the daemon serves nothing; exit so the container's supervisor starts a fresh one.
 browser.on("disconnected", () => {
   console.error("the browser disconnected");
