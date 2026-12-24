@@ -1016,7 +1016,7 @@ async fn a_verdict_that_replaces_another_stands_in_its_place() {
     let alpha = AgentId::new("alpha");
     let (chat, turn) = (Uuid::new_v4(), Uuid::new_v4());
     let own = owner(&db).await;
-    let mut ids = Vec::new();
+    let mut ids: Vec<i64> = Vec::new();
     for (kind, replaces) in [("allowed", false), ("allowed", false), ("blocked", true)] {
         let mut evidence = serde_json::json!({"call": "same", "turn": turn});
         if replaces {
@@ -1030,7 +1030,7 @@ async fn a_verdict_that_replaces_another_stands_in_its_place() {
             )
             .await
             .unwrap();
-        ids.push(row.get::<_, i64>(0));
+        ids.push(row.get(0));
     }
     let found = s
         .scoped(&alpha, async |tx| {
