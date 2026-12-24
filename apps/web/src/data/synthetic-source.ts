@@ -376,6 +376,7 @@ export class SyntheticSource implements Source {
     return url ? { ok: true, url, release: () => {} } : { ok: false, status: 404 };
   }
 
+  callDecision: Source["callDecision"] = async (id) => ({ kind: "data", at: 0, data: { id, agent: "ag-1", conversation_id: null, kind: "allowed", what: "", choice: "", evidence: {}, label: "읽기만 하는 명령", standing: false, at: 0, spent_by: null } });
   async goalSources(goal: string, _instruction?: string): Promise<ReadResult<GoalSources>> {
     return { kind: "data", data: { goal, sources: [] }, at: nowSeconds() };
   }

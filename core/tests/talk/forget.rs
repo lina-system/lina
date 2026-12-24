@@ -2491,6 +2491,68 @@ async fn forget_in_alpha_revalidates_inflight_beta_search_before_delivery() {
     .await;
     lacks! { &stored; FACT_GONE };
     has! { &stored; FACT_KEPT };
+    let verdicts = db_col::<String>(
+        &db,
+        "SELECT kind FROM permissions.decisions WHERE evidence ->> 'call' = 'call_search_inflight'",
+    )
+    .await;
+    assert_eq!(verdicts, ["allowed"], "the search run again keeps its verdict");
+}
+
+#[tokio::test]
+async fn a_search_whose_memory_freshness_cannot_be_read_stores_why_it_did_not_run() {
+    let (resume, gate) = std::sync::mpsc::channel();
+    let paused = Reply::PausedCall(
+        "call_unverified".into(),
+        "search".into(),
+        r#"{"query": "jasper"}"#.into(),
+        gate,
+    );
+    let (db, m, core) = start_alpha(
+        "talk_forget_unverified",
+        rs! { paused, says("I could not look it up.") },
+    );
+    // The turn has read the mark for its request, so the next read is the one before the search. Only that one fails.
+    let fail_next_read = async {
+        until_requests(&m, 1).await;
+        db_batch(
+            &db,
+            "ALTER FUNCTION memory.forget_mark() RENAME TO forget_mark_read;
+             CREATE SEQUENCE memory.mark_reads;
+             CREATE FUNCTION memory.forget_mark()
+                 RETURNS TABLE (forget_count bigint, max_forget_id bigint, shared_count bigint, shared_mark bigint)
+                 LANGUAGE plpgsql SECURITY DEFINER AS $$
+             BEGIN
+                 IF nextval('memory.mark_reads') = 1 THEN
+                     RAISE EXCEPTION 'simulated freshness read failure';
+                 END IF;
+                 RETURN QUERY SELECT * FROM memory.forget_mark_read();
+             END $$;
+             GRANT EXECUTE ON FUNCTION memory.forget_mark() TO lina_app;",
+        )
+        .await;
+        resume.send(()).unwrap();
+    };
+    let (frames, ()) = tokio::join!(say(&core, "Search jasper."), fail_next_read);
+    done(&frames);
+    has! { &result(&m, "call_unverified"); "Could not verify memory freshness" };
+    let stored = db_rows(
+        &db,
+        "SELECT evidence ->> 'rule', decision_id FROM permissions.decisions WHERE evidence ->> 'call' = 'call_unverified'",
+    )
+    .await;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].get::<_, String>(0), "policy.block.memory_unverified");
+    assert_eq!(
+        db_cnt(&db, "talk.tool_calls WHERE call_id = 'call_unverified'").await,
+        0
+    );
+    let shown: Vec<Value> = arr(&hist(&core).await["messages"])
+        .iter()
+        .flat_map(|m| m["tools"].as_array().cloned().unwrap_or_default())
+        .collect();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0]["decision"], stored[0].get::<_, i64>(1));
 }
 
 #[tokio::test]

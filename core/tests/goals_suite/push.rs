@@ -14,6 +14,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hkdf::Hkdf;
 use lina_core::goals::{self, EndedBy, NewTodo, Revision, TodoId};
 use lina_core::outgoing::{self, Kind, NewOutgoing, Purpose};
+use lina_core::permissions::floor::SECRET_SHARE;
 use lina_core::push;
 use lina_core::store::{AgentId, Store};
 use p256::ecdsa::signature::Verifier as _;
@@ -591,10 +592,10 @@ async fn an_approval_is_pushed_in_the_core_s_words_and_a_question_with_its_recom
     .unwrap();
     let share = &fixtures["secret-share"];
     let decide: Vec<String> = vec!["approve".into(), "reject".into()];
-    let approval = json!({"target": share["target"], "code": share["code"], "data": share["data"]});
+    let approval = json!({"target": share["target"], "data": share["data"]});
     let asked = sh! { &st.s, |tx| {
         let todo = goals::todo_open(tx, &AgentId::new("alpha"), NewTodo { options: &decide, ..urgent("secret_share") }).await?.unwrap();
-        goals::todo_approval(tx, todo, &approval).await?;
+        goals::todo_approval(tx, todo, SECRET_SHARE, &approval).await?;
         Ok(todo)
     } };
     let keep: Vec<String> = vec!["30일".into(), "90일".into()];

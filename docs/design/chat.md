@@ -38,7 +38,9 @@ drawn page.
 ## Widths
 
 - Text, tables, code, every card and the composer span the column. A goal or a to-do is a card of its own ([cards.md](cards.md#card-layout)).
-- The tool-steps summary is as wide as its content, at the same left edge.
+- The tool-steps summary is as wide as its content, at the same left edge. In the open list, a call with a recorded
+  decision opens to one line: whether it was allowed or not run, and the rule or approval behind it. The app reads the
+  decision only then.
 - The owner's messages are bubbles on the right, at most 75% of the column.
 - The pictures of an owner's message are 120 px squares (96 px on a phone), cropped to fill, in a row under its words at
   the right edge; its references are chips in a row under them. Both wrap inside the same 75%. A picture that is still

@@ -318,13 +318,12 @@ async fn the_assigned_and_prepared_migration_keeps_an_open_to_do_and_reads_it_as
         INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, shown_at)
         VALUES ('{OPEN_TODO}', 'alpha', 'Review the draft', 'It waits on it.', 'agent', now())") };
     let row = "SELECT to_jsonb(w) - 'assigned_agent' - 'prepared' - 'external_ref' - 'external_state' - 'external_revision'
-        - 'milestone' - 'labels' - 'import_key' - 'import_due' FROM goals.todos w";
+        - 'milestone' - 'labels' - 'import_key' - 'import_due' - 'on_hold_since' FROM goals.todos w";
     let before: Value = q1! { c, row };
     old.migrate("lina");
     let after: Value = q1! { c, row };
     eq! { after, before, "the row is as it was" };
-    let bare: bool =
-        q1! { c, "SELECT assigned_agent IS NULL AND prepared IS NULL FROM goals.todos" };
+    let bare: bool = q1! { c, "SELECT assigned_agent IS NULL AND prepared IS NULL AND on_hold_since IS NULL FROM goals.todos" };
     ok! { bare };
     let migrated = Store::connect(&old.app_dsn("lina"), 1).await.unwrap();
 
@@ -580,6 +579,30 @@ async fn allowed_decisions_migration_preserves_rows_and_excludes_allowed_from_st
         q1! { c, "SELECT count(*) FROM permissions.standing_decisions WHERE kind='refused' AND what='fixture'" },
     );
     assert_eq!((all_allowed, standing_allowed, standing_refused), (1, 0, 1));
+}
+
+#[tokio::test]
+async fn the_call_verdicts_migration_keeps_every_row_and_no_blocked_or_guarded_row_is_a_standing_ground()
+ {
+    let (store, c) = store_below(&number_of("_call_verdicts.sql")).await;
+    batch! { c, "INSERT INTO permissions.decisions (agent_id, kind, what, choice, evidence) VALUES
+        ('alpha', 'refused', 'rm engine.db', 'it would change the engine''s state', '{}'),
+        ('alpha', 'allowed', 'echo ok', 'allowed', '{\"rule\": \"policy.bash.read_only\", \"call\": \"c1\"}')" };
+    let held = "SELECT string_agg(to_jsonb(d)::text, E'\n' ORDER BY decision_id) FROM permissions.decisions AS d";
+    let before: String = q1! { c, held };
+    for _ in 0..2 {
+        store.migrate("lina");
+        let after: String = q1! { c, held };
+        assert_eq!(after, before);
+    }
+    let add = "INSERT INTO permissions.decisions (agent_id, kind, what, choice) VALUES ('alpha', $1, 'echo ok', 'fixture')";
+    for kind in ["blocked", "guarded"] {
+        eq! { c.execute(add, &[&kind]).await.unwrap(), 1 };
+    }
+    ok! { c.execute(add, &[&"guess"]).await.is_err(), "a kind the constraint does not name was written" };
+    let standing: String =
+        q1! { c, "SELECT string_agg(kind, ',') FROM permissions.standing_decisions" };
+    eq! { standing, "refused" };
 }
 
 #[tokio::test]

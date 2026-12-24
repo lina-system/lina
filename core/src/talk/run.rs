@@ -28,6 +28,8 @@ use crate::goals::session;
 use crate::host::Host;
 use crate::memory::sources::{self, Held, Original};
 use crate::model::{self, Call, Part, Purpose, cache};
+use crate::permissions::decision::Allowed;
+use crate::permissions::policy::BlockRule;
 use crate::permissions::redact;
 use crate::permissions::{keep, policy};
 use crate::playbook::Pair;
@@ -163,6 +165,7 @@ struct Validated {
 }
 
 const RACY_TOOL_NOTE: &str = "Memory changed while reading; try again.";
+const UNVERIFIED: &str = "Could not verify memory freshness; try again.";
 
 struct WorldRecheck {
     sent: Option<String>,
@@ -351,7 +354,8 @@ enum Answer {
         hard_hold: bool,
         id: String,
         call: String,
-        verdict: frame::Verdict,
+        /// Only a stored verdict lets a call run (lina#586).
+        verdict: Result<Allowed, String>,
         note: Option<String>,
         /// The ask, when what let it run can be taken back. Its answer is judged again when it was kept.
         again: Option<Box<frame::Ask>>,
@@ -381,7 +385,7 @@ impl Answer {
             hard_hold: true,
             gate: false,
             id,
-            text: r#"{"error":"Could not verify memory freshness; try again."}"#.to_owned(),
+            text: json!({"error": UNVERIFIED}).to_string(),
             is_error: true,
             note,
         }
@@ -391,7 +395,11 @@ impl Answer {
 /// What the count of repeats lets a call do.
 enum Gate {
     Open(Option<String>),
-    Shut { reason: String, ends: bool },
+    Shut {
+        rule: BlockRule,
+        reason: String,
+        ends: bool,
+    },
 }
 
 /// What was kept back for a summary when the turn is stopped, split into what goes before the stop and what goes after
@@ -403,25 +411,21 @@ fn kept_at_stop(kept: Vec<Answer>) -> (Vec<Answer>, Vec<Answer>) {
         .partition(|answer| matches!(answer, Answer::Result { .. }));
     for answer in &mut verdicts {
         if let Answer::Verdict { verdict, .. } = answer
-            && *verdict == frame::Verdict::Allow
+            && verdict.is_ok()
         {
-            *verdict = frame::Verdict::Block {
-                reason: STOPPED.into(),
-            };
+            *verdict = Err(STOPPED.into());
         }
     }
     (results, verdicts)
 }
 
 /// A block says why in its reason, so the note joins it there.
-fn noted(verdict: frame::Verdict, note: Option<String>) -> (frame::Verdict, Option<String>) {
+fn noted(
+    verdict: Result<Allowed, String>,
+    note: Option<String>,
+) -> (Result<Allowed, String>, Option<String>) {
     match (verdict, note) {
-        (frame::Verdict::Block { reason }, Some(note)) => (
-            frame::Verdict::Block {
-                reason: format!("{reason}\n{note}"),
-            },
-            None,
-        ),
+        (Err(reason), Some(note)) => (Err(format!("{reason}\n{note}")), None),
         pair => pair,
     }
 }
@@ -1033,6 +1037,7 @@ pub async fn run(
                 role: setup.role.clone(),
                 settling: std::sync::Mutex::default(),
                 staged_asks: std::sync::Mutex::default(),
+                hosted: std::sync::Mutex::default(),
                 mutations_blocked: std::sync::atomic::AtomicBool::new(false),
             };
             let mut c = Conversing {
@@ -2759,6 +2764,7 @@ impl<'a> Conversing<'a, '_> {
                         match gate {
                             Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
                                 let text = "Skipped because the person interrupted the report.".to_owned();
+                                host.refuse_call(&call, BlockRule::InterruptedReport, &text).await;
                                 self.push_answer(answers, &mut length, async move {
                                     Answer::Result { hold: false, hard_hold: false, gate: false, id: call.id, text, is_error: true, note: None }
                                 });
@@ -2801,7 +2807,8 @@ impl<'a> Conversing<'a, '_> {
                                     }
                                 });
                             }
-                            Gate::Shut { reason, ends } => {
+                            Gate::Shut { rule, reason, ends } => {
+                                host.refuse_call(&call, rule, &reason).await;
                                 let answer = Answer::Result { hold: false, hard_hold: false, gate: false, id: call.id, text: reason, is_error: true, note: None };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
                                     self.push_answer(answers, &mut length, async move { answer });
@@ -2827,15 +2834,16 @@ impl<'a> Conversing<'a, '_> {
                                     asks.closed().await;
                                 }
                                 let verdict = match refused {
-                                    Some(reason) => frame::Verdict::Block { reason: reason.to_owned() },
-                                    None if hosted => frame::Verdict::Allow,
+                                    Some(reason) => Err(host.refuse(&ask, BlockRule::TurnLimits, reason).await),
+                                    None if hosted => host.allow_hosted(&ask).await,
                                     None => host.ask(&ask).await,
                                 };
                                 let (verdict, note) = noted(verdict, note);
                                 Answer::Verdict { hold: false, hard_hold: false, id: ask.id.clone(), call: ask.call.clone(), verdict, note, again: host.can_lapse(&ask).then(|| Box::new(ask)), open }
                             }),
-                            Gate::Shut { reason, ends } => {
-                                let answer = Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None, again: None, open };
+                            Gate::Shut { rule, reason, ends } => {
+                                let verdict = Err(host.refuse(&ask, rule, &reason).await);
+                                let answer = Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict, note: None, again: None, open };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
                                     self.push_answer(answers, &mut length, async move { answer });
                                 }
@@ -3125,12 +3133,12 @@ impl<'a> Conversing<'a, '_> {
                     hard_hold,
                     id,
                     call,
-                    verdict: frame::Verdict::Allow,
+                    verdict: Ok(allowed),
                     note,
                     again: Some(ask),
                     open,
                 } => self.push_answer(answers, length, async move {
-                    let (verdict, note) = noted(host.ask_again(&ask).await, note);
+                    let (verdict, note) = noted(host.ask_again(&ask, allowed).await, note);
                     Answer::Verdict {
                         hold,
                         hard_hold,
@@ -3186,7 +3194,7 @@ impl<'a> Conversing<'a, '_> {
             .filter_map(|answer| match answer {
                 Answer::Verdict {
                     call,
-                    verdict: frame::Verdict::Allow,
+                    verdict: Ok(_),
                     ..
                 } if !self.told.contains(call) => Some(call.clone()),
                 _ => None,
@@ -3232,12 +3240,14 @@ impl<'a> Conversing<'a, '_> {
     fn gate(&mut self, tool: &str, args: &Map<String, Value>, course: Course) -> Gate {
         if self.setup.reset_reply {
             return Gate::Shut {
+                rule: BlockRule::TurnLimits,
                 reason: "Answer from the conversation only. No actions are authorized.".into(),
                 ends: false,
             };
         }
         if self.setup.final_record {
             return Gate::Shut {
+                rule: BlockRule::TurnLimits,
                 reason: "Only the final record is allowed. Write it in your answer.".into(),
                 ends: false,
             };
@@ -3251,6 +3261,7 @@ impl<'a> Conversing<'a, '_> {
                     self.repeated = Some(repeats::failure(tool));
                 }
                 Gate::Shut {
+                    rule: BlockRule::Repeated,
                     reason: repeats::refusal(tool),
                     ends,
                 }
@@ -3393,10 +3404,14 @@ impl<'a> Conversing<'a, '_> {
         let (services, turn) = (self.services, self.turn);
         answers.push(Box::pin(async move {
             let Ok(mut before) = load_forget_mark(&services.store, turn).await else {
+                host.refuse_call(&call, BlockRule::MemoryUnverified, UNVERIFIED)
+                    .await;
                 let answer = Answer::unverified(call.id, note);
                 return (answer, Ok(None), Ok(None), Ok(false), Memory::Failed);
             };
-            let (mut text, mut is_error) = host.tool_call(&call).await;
+            // Each attempt below runs on this one verdict.
+            let admitted = host.admit(&call).await;
+            let (mut text, mut is_error) = host.run(&call, &admitted).await;
             let heard = hear(services, turn, tz).await;
             let mut last_digests = None;
             let mut last_stale_world = Ok(false);
@@ -3441,7 +3456,7 @@ impl<'a> Conversing<'a, '_> {
                 // Unmark hits from the discarded attempt so the retry can return surviving hits.
                 pending.rollback();
                 before = after;
-                (text, is_error) = host.tool_call(&call).await;
+                (text, is_error) = host.run(&call, &admitted).await;
             }
             let answer = Answer::racy(call.id, note);
             (
@@ -3512,9 +3527,8 @@ impl<'a> Conversing<'a, '_> {
                 open,
             } => {
                 self.hold_for(hold, hard_hold);
-                self.stream
-                    .verdict(&call, matches!(verdict, frame::Verdict::Allow));
-                self.handle.verdict(id, verdict, note);
+                self.stream.verdict(&call, verdict.is_ok());
+                self.handle.verdict(id, verdict.into(), note);
                 self.told.insert(call);
                 drop(open);
             }
@@ -4830,9 +4844,9 @@ fn clear_held_state(
 #[cfg(test)]
 mod tests {
     use super::{
-        Answer, Label, STOPPED, Stream, changed_scoped_term, clear_held_state, frame, kept_at_stop,
-        opener_missing, rewrite_goal_tool_lines, should_defer_world_reopen, tool_digests_stale,
-        tool_result_digest,
+        Allowed, Answer, Label, STOPPED, Stream, changed_scoped_term, clear_held_state, frame,
+        kept_at_stop, opener_missing, rewrite_goal_tool_lines, should_defer_world_reopen,
+        tool_digests_stale, tool_result_digest,
     };
     use crate::store::AgentId;
     use crate::talk::Turn;
@@ -4866,15 +4880,15 @@ mod tests {
             note: None,
         };
         let (before, after) = kept_at_stop(vec![
-            verdict("allowed", frame::Verdict::Allow),
+            verdict("allowed", Ok(Allowed::unrecorded())),
             result,
-            verdict("refused", block("Not this file.")),
+            verdict("refused", Err("Not this file.".into())),
         ]);
         assert!(matches!(&before[..], [Answer::Result { id, .. }] if id == "done"));
         let after: Vec<_> = after
             .into_iter()
             .map(|answer| match answer {
-                Answer::Verdict { id, verdict, .. } => (id, verdict),
+                Answer::Verdict { id, verdict, .. } => (id, frame::Verdict::from(verdict)),
                 Answer::Result { id, .. } => panic!("the result {id} goes after the stop"),
             })
             .collect();

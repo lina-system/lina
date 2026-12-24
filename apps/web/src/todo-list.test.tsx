@@ -413,7 +413,7 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
 
   test("approval cards translate codes without exposing secret fields and submit approve option", async () => {
     const COMMAND = "find . -maxdepth 1 -name no-such-file -delete; echo approved-run";
-    const DEL = approvalOf("secret-delete");
+    const DEL = { ...approvalOf("secret-delete"), revision: "shown-request" };
     const cases: [string, Approval, string, string, RegExp][] = [
       ["secret_delete", DEL, "비밀 정보 삭제", "mail", / · test-vault$/],
       ["secret_share", approvalOf("secret-share"), "비밀 정보 공유", "mail", / · test-vault · mira\.ops · 7일 유효 · 한 번만 열림$/],
@@ -441,7 +441,7 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
       // Answered, it leaves the dock above the composer and is drawn folded where it was asked.
       const folded = await waitFor(() => { const each = within(v.getByTestId("agent-talk")).getByTestId("item-card"); expect(each.classList.contains("is-folded")).toBe(true); return each; });
       expect(folded.getAttribute("aria-label")).toBe(`${approval.words.text} · 승인`);
-      await waitFor(() => expect(answer).toHaveBeenCalledWith(row.id, { option: "approve" }), { timeout: 10_000 });
+      await waitFor(() => expect(answer).toHaveBeenCalledWith(row.id, { option: "approve", revision: approval.revision }), { timeout: 10_000 });
       v.unmount();
     }
 
