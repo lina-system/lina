@@ -561,8 +561,8 @@ export class SyntheticSource implements Source {
   async answer(id: string, body: Answer): Promise<WriteResult<Items>> {
     const row = this.scene.rows.find((each) => each.id === id);
     if (!row || row.kind !== "todo") return fail(404, `no wait ${id}`);
-    // A question that went ahead on its recommendation can still be answered: another option corrects it (lina#709).
     if (this.refusal(row)) return fail(403, "only an owner device answers this card", "not_owner_device");
+    // A question that went ahead on its recommendation can still be answered: another option corrects it (lina#709).
     if (!row.on_person && !row.todo.went_ahead) return fail(409, `${id} is not waiting on the person`);
     if (["option", "text", "rest"].filter((k) => k in body).length !== 1) return fail(400, "answer takes exactly one of option, text and rest");
     const at = Math.floor(nowSeconds()), closing: [TodoItem, string][] = [];

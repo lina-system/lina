@@ -72,6 +72,9 @@ test("a tick mark and the check of several to-dos follow the core's refusal (lin
     if (refused) refuseAll(source);
     const view = await openApp("#/todos", { source }), shown = await waitFor(() => view.getAllByTestId("todo-row").find((each) => each.dataset.id === row.id)!);
     expect(view.queryAllByTestId("todo-evidence-check")).toHaveLength(refused ? 0 : 1);
+    fireEvent.click(shown.querySelector(".row-button")!);
+    await waitFor(() => expect(within(shown).getByTestId("todo-talk")).toBeTruthy());
+    expect(within(shown).queryAllByTestId("todo-done")).toHaveLength(refused ? 0 : 1);
     const mark = shown.querySelector<HTMLElement>("button.item-card-mark")!;
     expect(mark.getAttribute("aria-disabled")).toBe(refused ? "true" : null);
     await press(mark);
