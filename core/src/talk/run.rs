@@ -4144,6 +4144,8 @@ async fn completed(
                     .await?
                     .is_some();
                 if running {
+                    // Lock order: events::LOCK, then the conversation's row, which each stored line locks.
+                    tx.execute(events::LOCK, &[]).await?;
                     tx.execute("SAVEPOINT presend_commit", &[]).await?;
                     if let Some(text) = &commit.replacement {
                         store_replacement(tx, &session, commit.rows, &commit.model, text).await?;

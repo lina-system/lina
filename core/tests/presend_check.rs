@@ -3676,3 +3676,97 @@ async fn a_late_scrub_and_a_forget_of_the_same_tool_result_both_go_through() {
         assert_eq!(lines, 0, "{name}: the session lines keep the text");
     }
 }
+
+#[tokio::test]
+async fn a_held_answer_and_a_message_to_the_same_chat_both_go_through() {
+    use lina_core::intake::{self, IntakeConfig, IntakeRequest, Source};
+    const TEXT: &str = "Please also look at the lemon tree.";
+    for (name, message_first) in [("held_end_second", true), ("held_end_first", false)] {
+        let db = support::database(name);
+        let own = owner(&db).await;
+        let turn = seed_turn(&own).await;
+        let eng = ScriptedEngine::new(
+            name,
+            json!([[
+                {"type": "line", "line": user_line("u1", "hello")},
+                {"type": "line", "line": assistant_line("a1", 100, "Good morning.")},
+                {"type": "touch", "file": "held"},
+                {"type": "wait_file", "file": "release"},
+                {"type": "settled", "says": 1, "outcome": "completed"}
+            ]]),
+        );
+        let boundary = Arc::new(ScriptedBoundary::new(
+            vec![CheckOutcome::Pass],
+            SafePath::HoldBack,
+        ));
+        let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+        let svc = services(store.clone(), eng.dir.join("home"), boundary);
+        let (running, _stop) = run_turn(&svc, &eng, &turn);
+        eng.wait_for("held").await;
+
+        let request = IntakeRequest {
+            request_key: Uuid::new_v4().to_string(),
+            agent: AGENT.into(),
+            source: Source::Owner,
+            sender: "owner".into(),
+            text: TEXT.into(),
+            outside: None,
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        };
+        let message = async move {
+            intake::receive(&store, &request, &IntakeConfig::default())
+                .await
+                .map(drop)
+                .map_err(|error| format!("{error:?}"))
+        };
+        let waiting = async |sides: i64| {
+            let sql = format!(
+                "SELECT count(*) = {sides} FROM pg_locks JOIN pg_database AS d ON d.oid = database
+                 WHERE datname = current_database() AND NOT granted AND locktype = 'advisory'
+                    AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('public.events', 0)"
+            );
+            until(&own, &sql, "a side never waited for the events' lock").await;
+        };
+
+        // Both queue up behind the events' lock before either gets it.
+        let locker = owner(&db).await;
+        locker
+            .batch_execute(
+                "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))",
+            )
+            .await
+            .unwrap();
+        let message = if message_first {
+            let message = tokio::spawn(message);
+            waiting(1).await;
+            eng.touch("release");
+            message
+        } else {
+            eng.touch("release");
+            waiting(1).await;
+            tokio::spawn(message)
+        };
+        waiting(2).await;
+        locker.batch_execute("COMMIT").await.unwrap();
+
+        assert_eq!(message.await.unwrap(), Ok(()), "{name}");
+        running.await.unwrap();
+        let ended = snapshot(&own, &svc, &turn).await;
+        assert_eq!(ended.turn_state, "complete", "{name}");
+        assert_eq!(ended.assistant_messages, 1, "{name}");
+        let queued: i64 = own
+            .query_one(
+                "SELECT count(*) FROM talk.turns JOIN talk.messages USING (turn_id)
+                 WHERE talk.turns.conversation_id = $1 AND state = 'queued' AND strpos(content, $2) > 0",
+                &[&turn.conversation, &TEXT],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(queued, 1, "{name}");
+    }
+}
