@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::permissions::outward::shown;
-use crate::wire::recipients::recipient_rank;
+use crate::wire::recipients::{is_envelope, recipient_rank};
 
 const SEP: &str = " · ";
 
@@ -74,28 +74,32 @@ const RULES: [(&str, &str); 58] = [
 /// The fields that say where a draft without a recipient goes, of which the first one here that the draft has is its
 /// `about`. The node's gate gives the request it holds under `body`, where a `url` is part of the message.
 const PLACES: [&str; 11] = [
-    "email",
-    "body.email",
     "target",
     "channel",
     "repo",
     "branch",
     "url",
+    "email",
+    "body.email",
     "body.target",
     "body.channel",
     "body.repo",
     "body.branch",
 ];
 
+/// The place among the recipients of a field the person reads (`body.message.to[0].email`), or `None` when it names none.
+fn recipient(name: &str) -> Option<usize> {
+    name.split(['.', '['])
+        .find(|part| !part.ends_with(']') && !is_envelope(part))
+        .and_then(recipient_rank)
+}
+
 /// Which of the fields the person reads say where the draft goes.
 fn destination(fields: &[(String, String)]) -> Vec<usize> {
     let mut recipients: Vec<(usize, usize)> = fields
         .iter()
         .enumerate()
-        .filter_map(|(at, (name, _))| {
-            let rank = name.split(['.', '[']).find_map(recipient_rank)?;
-            Some((rank, at))
-        })
+        .filter_map(|(at, (name, _))| Some((recipient(name)?, at)))
         .collect();
     if !recipients.is_empty() {
         recipients.sort_unstable();
@@ -436,6 +440,18 @@ mod tests {
             ),
             (r#"{"channel": "garden", "text": "Hi"}"#, Some("garden")),
             (
+                r#"{"channel": "garden", "text": "Hi", "translate": {"from": "ko", "to": "en"}}"#,
+                Some("garden"),
+            ),
+            (
+                r#"{"to": "friend@example.com", "text": "Hi", "when": {"from": "09:00", "to": "10:00"}}"#,
+                Some("friend@example.com"),
+            ),
+            (
+                r#"{"personalizations": [{"to": [{"email": "friend@example.com"}]}], "text": "Hi"}"#,
+                Some("friend@example.com"),
+            ),
+            (
                 r#"{"url": "https://files.example/guide", "text": "Hi"}"#,
                 None,
             ),
@@ -445,6 +461,41 @@ mod tests {
             let card = Card::new(Uuid::new_v4(), Uuid::new_v4(), 1, *kind, "k", &content);
             let w = of_approval(&card.approval(Uuid::new_v4(), 1)).unwrap();
             if w.about.as_deref() != about {
+                wrong.push(format!("{content}: {:?}", w.about));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_range_or_an_authors_address_does_not_replace_where_an_act_goes() {
+        let mut wrong = Vec::new();
+        for (kind, content, about) in [
+            (
+                "post_publish",
+                json!({"url": "https://blog.example", "text": "Hi", "event": {"from": "Mon", "to": "Fri"}}),
+                "https://blog.example",
+            ),
+            (
+                "post_publish",
+                json!({"url": "https://blog.example", "text": "Hi", "email": "author@example.com"}),
+                "https://blog.example",
+            ),
+            (
+                "comment_post",
+                json!({"repo": "acme/site", "text": "Hi", "email": "me@example.com"}),
+                "acme/site",
+            ),
+            (
+                "order_place",
+                json!({"to": "vendor", "amount_micros": 20, "delivery": {"to": "2026-12-30"}}),
+                "vendor",
+            ),
+        ] {
+            let kind = KINDS.iter().find(|k| k.as_str() == kind).unwrap();
+            let card = Card::new(Uuid::new_v4(), Uuid::new_v4(), 1, *kind, "k", &content);
+            let w = of_approval(&card.approval(Uuid::new_v4(), 1)).unwrap();
+            if w.about.as_deref() != Some(about) {
                 wrong.push(format!("{content}: {:?}", w.about));
             }
         }

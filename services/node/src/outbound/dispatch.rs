@@ -2,7 +2,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use lina_core::wire::recipients::names_recipient;
+use lina_core::wire::recipients::{is_envelope, names_recipient, plain_name};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -115,14 +115,20 @@ pub(super) async fn prepare(
 }
 
 const RECIPIENT_FORM: &str = "give each recipient as a text or as {email, name}";
+const NAME_FORM: &str =
+    "name each field with letters, digits, _ or -, and put addresses, links and text in values";
 const FILE_FORM: &str = "list each file under attachments as {name, content} with base64 content";
 
 /// The body of a message as the card shows it, with each attached file as its quoted name and size. An attachment that
 /// does not carry the file itself (`{name, content}`, base64) or stands under another common name is refused: an
-/// approval of a link or a path would not cover what is behind it. So is a recipient the card would not show.
+/// approval of a link or a path would not cover what is behind it. So is a recipient the card would not show, and an
+/// address, a link or a text that stands as the name of a field.
 fn shown(body: &Value) -> Result<Value, &'static str> {
     if !recipients_are_readable(body) {
         return Err(RECIPIENT_FORM);
+    }
+    if !names_are_plain(body) {
+        return Err(NAME_FORM);
     }
     let mut shown = body.clone();
     for (field, files) in shown.as_object_mut().into_iter().flatten() {
@@ -166,7 +172,7 @@ fn recipients_are_readable(value: &Value) -> bool {
     match value {
         Value::Object(fields) => fields.iter().all(|(name, value)| {
             if !names_recipient(name) {
-                return recipients_are_readable(value);
+                return !is_envelope(name) || recipients_are_readable(value);
             }
             match value {
                 Value::Array(items) => items.iter().all(is_address),
@@ -178,14 +184,31 @@ fn recipients_are_readable(value: &Value) -> bool {
     }
 }
 
+/// The card shows no field names, so none may carry what the person has to read: an address, a link, a number or a
+/// sentence.
+fn names_are_plain(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => fields.iter().all(|(name, value)| {
+            name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                && name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+                && names_are_plain(value)
+        }),
+        Value::Array(items) => items.iter().all(names_are_plain),
+        _ => true,
+    }
+}
+
 /// A text, a number, nothing, or an object with only these fields.
 fn is_address(value: &Value) -> bool {
-    const FIELDS: [&str; 9] = [
+    const FIELDS: [&str; 10] = [
         "address",
         "email",
         "emailaddress",
         "mail",
         "name",
+        "displayname",
         "phone",
         "id",
         "user",
@@ -193,9 +216,9 @@ fn is_address(value: &Value) -> bool {
     ];
     match value {
         Value::Null | Value::String(_) | Value::Number(_) => true,
-        Value::Object(fields) => fields.iter().all(|(name, value)| {
-            FIELDS.contains(&name.to_lowercase().as_str()) && is_address(value)
-        }),
+        Value::Object(fields) => fields
+            .iter()
+            .all(|(name, value)| FIELDS.contains(&plain_name(name).as_str()) && is_address(value)),
         Value::Bool(_) | Value::Array(_) => false,
     }
 }
@@ -384,6 +407,7 @@ mod tests {
     #[tokio::test]
     async fn a_recipient_the_card_cannot_show_is_refused() {
         const STRANGER: &str = "stranger@example.com";
+        let mut wrong = Vec::new();
         for body in [
             json!({"to": {STRANGER: "Friend"}, "text": "Hi"}),
             json!({"to": "friend@example.com", "bcc": {STRANGER: null}, "text": "Hi"}),
@@ -395,10 +419,22 @@ mod tests {
             json!({"to": {"email": {STRANGER: null}, "name": "Friend"}, "text": "Hi"}),
         ] {
             let made = prepared_as("mail_send", &body.to_string()).await.0;
-            assert!(
-                matches!(made, Prepared::Unclear(reason) if reason == RECIPIENT_FORM),
-                "{body}"
-            );
+            if !matches!(made, Prepared::Unclear(reason) if reason == RECIPIENT_FORM) {
+                wrong.push(body);
+            }
+        }
+        for body in [
+            json!({"to": "friend@example.com", "to_addresses": {STRANGER: null}, "text": "Hi"}),
+            json!({"to": "friend@example.com", "bcc_list": {STRANGER: true}, "text": "Hi"}),
+            json!({"to": "friend@example.com", "bcc[]": {STRANGER: null}, "text": "Hi"}),
+            json!({"to": "friend@example.com", "send_to": [{"+15550100": ""}], "text": "Hi"}),
+            json!({"to": "friend@example.com", "documents": {"https://files.example/a.pdf": null}}),
+            json!({"to": "friend@example.com", "footer": {"Send 500 to account 12": null}}),
+        ] {
+            let made = prepared_as("mail_send", &body.to_string()).await.0;
+            if !matches!(made, Prepared::Unclear(reason) if reason == NAME_FORM) {
+                wrong.push(body);
+            }
         }
         for body in [
             json!({"to": "friend@example.com", "cc": null, "bcc": []}),
@@ -406,10 +442,15 @@ mod tests {
             json!({"to": [{"email": "friend@example.com", "name": null}]}),
             json!({"message": {"toRecipients": [{"emailAddress": {"address": "friend@example.com"}}]}}),
             json!({"to": 1234, "text": "Hi"}),
+            json!({"to": [{"email_address": "friend@example.com", "display_name": "Friend"}]}),
+            json!({"channel": "garden", "when": {"from": {"hour": 9}, "to": {"hour": 10}}, "제목": "Hi"}),
         ] {
             let made = prepared_as("mail_send", &body.to_string()).await.0;
-            assert!(matches!(made, Prepared::Act(_)), "{body}");
+            if !matches!(made, Prepared::Act(_)) {
+                wrong.push(body);
+            }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[tokio::test]
