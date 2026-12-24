@@ -434,7 +434,7 @@ impl BenchCore {
             .unwrap(),
         )
         .map_err(|e| format!("writing stand-in cmd: {e}"))?;
-        let client = reqwest::Client::builder()
+        let client = lina_core::http_client::builder()
             .no_proxy()
             .default_headers(support::client_headers("web"))
             .build()
@@ -1804,7 +1804,7 @@ async fn run_cutover_and_refusal(script_dir: &Path) -> Value {
     )
     .unwrap();
     let talk_task = tokio::spawn(async move {
-        let client = reqwest::Client::builder()
+        let client = lina_core::http_client::builder()
             .no_proxy()
             .default_headers(support::client_headers("web"))
             .build()

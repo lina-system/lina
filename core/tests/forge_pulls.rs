@@ -1307,7 +1307,7 @@ async fn a_task_keeps_one_issue_number_through_a_race_a_second_branch_a_restart_
     );
     let base = core.agents.strip_suffix("/agents").unwrap().to_owned();
     let post = async |from: &str, body: Value| {
-        let sent = reqwest::Client::new()
+        let sent = lina_core::http_client::new()
             .post(format!("{base}/goals/items/{}/forge-issue", task.0))
             .header("x-lina-token", TOKEN)
             .header("x-forwarded-for", from)
@@ -1572,7 +1572,7 @@ async fn a_verdict_worked_out_before_the_person_took_the_branch_over_never_lands
 }
 
 async fn get(base: &str, path: &str, token: bool) -> (StatusCode, Value) {
-    let mut request = reqwest::Client::new().get(format!("{base}{path}"));
+    let mut request = lina_core::http_client::new().get(format!("{base}{path}"));
     if token {
         request = request.header("x-lina-token", TOKEN);
     }
@@ -1746,7 +1746,7 @@ impl Ctx {
 
 async fn decision(core: &Core, link: &str, body: Value) {
     let base = core.agents.strip_suffix("/agents").unwrap();
-    let response = reqwest::Client::new()
+    let response = lina_core::http_client::new()
         .post(format!("{base}{link}/decision"))
         .header("x-lina-token", TOKEN)
         .header("x-forwarded-for", server::OWNER_ADDRESS)

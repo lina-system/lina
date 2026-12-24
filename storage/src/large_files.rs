@@ -355,7 +355,7 @@ impl LargeFiles {
         key_id: String,
         secret: String,
     ) -> Self {
-        let client = Client::builder()
+        let client = crate::http_client::builder()
             .timeout(CALL_LIMIT)
             .build()
             .expect("a client with a time limit builds");

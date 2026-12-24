@@ -138,7 +138,7 @@ fn offer() -> Request {
 
 /// The regular poll of the node `box`, as a node of `build` with no free memory.
 async fn poll_as(base: &str, build: &str) -> reqwest::Response {
-    reqwest::Client::new().post(format!("{base}/node/poll"))
+    lina_core::http_client::new().post(format!("{base}/node/poll"))
         .bearer_auth("synthetic-token-box")
         .json(&serde_json::json!({
             "build":build,"room":0,"claims":[],"tools":["claude"],
@@ -160,7 +160,7 @@ async fn a_node_that_gets_no_new_work_ends_its_check_and_offers_for_no_other() {
     let core = c.reviewer(&magpie);
     let base = core.agents.strip_suffix("/agents").unwrap();
     let check = async |request: &Request| {
-        let sent = reqwest::Client::new()
+        let sent = lina_core::http_client::new()
             .post(format!("{base}/node/forge/check"))
             .bearer_auth("synthetic-token-box")
             .json(request)

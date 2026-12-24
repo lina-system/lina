@@ -25,10 +25,6 @@ updates:
   - package-ecosystem: cargo
     directory: /
     labels: [dependencies, rust, no-issue]
-    ignore:
-      # rustls 0.23.48 deprecates the ring provider lina-node uses; remove this once #1992 moves off ring.
-      - dependency-name: rustls
-        versions: [">=0.23.48"]
     schedule:
       interval: weekly
     groups:

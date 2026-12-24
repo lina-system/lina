@@ -2092,7 +2092,7 @@ async fn an_edit_of_a_running_turns_message_while_the_turn_records_reading_it_do
         "UPDATE talk.turns SET state = 'running' WHERE turn_id = $1",
         r.turn
     );
-    let edit = reqwest::Client::builder()
+    let edit = lina_core::http_client::builder()
         .no_proxy()
         .default_headers(crate::support::client_headers("web"))
         .build()
