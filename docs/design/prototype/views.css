@@ -87,9 +87,9 @@ header.view-bar {
   font-weight: var(--w-title);
 }
 .view-label > span {
-  color: var(--accent);
+  color: var(--label-2);
   font-size: var(--t-label);
-  font-weight: var(--w-strong);
+  font-weight: var(--w-row);
 }
 .view-input {
   display: flex;
