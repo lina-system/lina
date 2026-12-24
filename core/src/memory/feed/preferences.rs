@@ -706,8 +706,7 @@ impl FeedbackChange {
             Target::Item => "this item".to_owned(),
             Target::Topic | Target::Source => format!("the {} \"{target}\"", target_kind.as_str()),
         };
-        // The feed names addresses and events. A source named in words, or a topic no event is called by, is only kept from
-        // being checked until agents name both with what they propose.
+        // An address covers every page below it. A topic or a source named in words covers what agents name so.
         let pages = match target_kind {
             Target::Source => pages(target),
             Target::Item | Target::Topic => None,
@@ -734,11 +733,12 @@ impl FeedbackChange {
                 format!("Nothing from {pages} enters your feed, whichever agent finds it.")
             }
             (Signal::Exclude, false, None) if *target_kind == Target::Source => format!(
-                "No agent checks {what}. Items from its pages can still appear until you exclude its address too."
+                "No agent checks {what}, and what agents report under that name leaves your cards. Items from its pages can \
+                 still appear under another name until you exclude its address too."
             ),
             (Signal::Exclude, false, None) => format!(
-                "No agent checks {what}, and what agents report on an event of this name leaves your cards. Other items about \
-                 it can still appear."
+                "No agent checks {what}, and every event an agent reported under that topic or name leaves your cards. Items \
+                 about it that no agent named so can still appear."
             ),
             (Signal::Exclude, true, _) if self.state.excluded => format!(
                 "Undone, but your {others} still {} {}.",

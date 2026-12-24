@@ -14,6 +14,9 @@ use uuid::Uuid;
 
 use crate::*;
 
+#[path = "feed_entries.rs"]
+mod entries;
+
 const NEWS: &str = "https://example.com/news";
 const PAGE: &str = "# Harbor Hall 2027\n\
     Harbor Festival opens on 5 March 2027 at 19:00. Tickets cost 55,000 won. See https://example.com/harbor for seats.\n\
@@ -35,6 +38,9 @@ fn festival() -> Proposal<'static> {
         event_on: day(2027, 3, 5),
         summary: "2027년 3월 5일 19:00에 열리고 표는 55000원입니다.",
         reason: "You asked about concerts near the harbor.",
+        entry: None,
+        topics: &[],
+        publisher: "Harbor Hall",
     }
 }
 
@@ -48,6 +54,9 @@ fn gala() -> Proposal<'static> {
         event_on: day(2027, 2, 20),
         summary: "The gala of February 20 is off. Refunds come within 14 days.",
         reason: "You hold tickets.",
+        entry: None,
+        topics: &[],
+        publisher: "Harbor Hall",
     }
 }
 
@@ -62,6 +71,9 @@ fn plain<'a>(passage: &'a str, event: &'a str, summary: &'a str) -> Proposal<'a>
         event_on: None,
         summary,
         reason: "You live near the harbor.",
+        entry: None,
+        topics: &[],
+        publisher: "Harbor Hall",
     }
 }
 
@@ -764,8 +776,9 @@ async fn an_excluded_source_leaves_every_agents_contributions_out_until_it_is_un
         .unwrap()
         .unwrap();
     assert_eq!(w.ids("owner").await, [other]);
-    // What arrives after the exclusion stays out too.
-    let late = w.added("alpha", a_turn, a_page, &gala()).await;
+    // What arrives after the exclusion is refused.
+    let late = w.propose("alpha", a_turn, a_page, &gala()).await;
+    assert!(matches!(late, Err(Error::Excluded)), "{late:?}");
     assert_eq!(w.ids("owner").await, [other]);
 
     w.store
@@ -773,6 +786,8 @@ async fn an_excluded_source_leaves_every_agents_contributions_out_until_it_is_un
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(w.ids("owner").await, [other, second, first]);
+    let late = w.added("alpha", a_turn, a_page, &gala()).await;
     assert_eq!(w.ids("owner").await, [late, other, second, first]);
 }
 

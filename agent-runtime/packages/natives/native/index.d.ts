@@ -2256,6 +2256,32 @@ export interface RawExit {
   signal: number | null
 }
 
+/** The entries of a feed. */
+export interface ReaderFeed {
+  /** The entries `content` shows, in the feed's order. */
+  entries: Array<ReaderFeedEntry>
+  /** How many entries the feed holds, shown or not. */
+  total: number
+}
+
+/** One entry of a feed, as the feed states it. */
+export interface ReaderFeedEntry {
+  /** The feed's own identifier of the entry. */
+  key?: string
+  /** Title on one line; empty when the entry has none. */
+  title: string
+  /** Absolute HTTP(S) address. */
+  link?: string
+  /** Publication time as written; absent when the feed gives none. */
+  published?: string
+  /** Update time as written; never a publication time. */
+  updated?: string
+  /** First character (Unicode scalar value) of the entry in `content`. */
+  start: number
+  /** End of the entry in characters, exclusive. */
+  end: number
+}
+
 /** An HTTP header. Repeated header names are preserved in the header array. */
 export interface ReaderHeader {
   /** Header name. */
@@ -2334,6 +2360,8 @@ export interface ReaderOutput {
   extension?: string
   /** HTTP status of the failed response or the one a page came from. */
   status?: number
+  /** The entries of a page that is a feed. */
+  feed?: ReaderFeed
 }
 
 /** Configuration for one remote reader. */

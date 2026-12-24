@@ -159,13 +159,20 @@ END $$;
 CREATE TRIGGER feed_contributions_card BEFORE INSERT ON memory.feed_contributions
     FOR EACH ROW EXECUTE FUNCTION memory.set_feed_card();
 
--- The places of a report are the addresses of its page, then its link (0381). A link says nothing about where the page is.
+-- The places of a report are the addresses of its page, then its links (core/src/memory/feed.rs). A link says nothing about
+-- where the page is. An entry of a feed is one page wherever on its site the feed is read, and no other entry is.
 CREATE FUNCTION memory.set_feed_card_pages() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    SELECT NEW.places[:1 + count(r.landed)] INTO NEW.card_pages
+    SELECT NEW.places[:1 + count(r.landed)
+        + (SELECT count(d.final_url) FROM memory.source_reads AS d WHERE d.source_id = NEW.source_id)] INTO NEW.card_pages
     FROM memory.sources AS s CROSS JOIN LATERAL talk.web_page_read(s.turn_id, s.message_id, s.source_id) AS r
     WHERE s.source_id = NEW.source_id;
+    IF NEW.entry IS NOT NULL THEN
+        SELECT array_agg(DISTINCT substring(p.place FROM '^//[^/?#]+') || ' ' || e.entry_key) INTO NEW.card_pages
+        FROM unnest(NEW.card_pages) AS p(place)
+        JOIN memory.source_entries AS e ON e.source_id = NEW.source_id AND e.n = NEW.entry;
+    END IF;
     RETURN NEW;
 END $$;
 CREATE TRIGGER feed_contributions_pages BEFORE INSERT OR UPDATE OF places ON memory.feed_contributions
@@ -264,10 +271,17 @@ BEGIN
                         WHERE f.figure <> ALL (v_less) AND (f.figure ~ a_day OR (v_timed AND f.figure ~ a_time)));
 END $$;
 
--- The passage of a report and the page it stands on.
+-- The passage of a report and the page it stands on. For an entry of a feed that is the entry's title and words
+-- (0386): what another entry says, or the reader wrote around it, proves nothing.
 CREATE FUNCTION memory.feed_quote(p_report memory.feed_contributions) RETURNS TABLE (words text, page text)
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT substr(s.body, p.start_char + 1, p.end_char - p.start_char), s.body
+    SELECT substr(s.body, p.start_char + 1, p.end_char - p.start_char),
+        CASE WHEN p_report.entry IS NULL THEN s.body ELSE (
+            SELECT split_part(b.body, E'\n', 1) || E'\n' || CASE WHEN strpos(b.body, E'\n> ') > 0
+                THEN split_part(substr(b.body, strpos(b.body, E'\n> ') + 3), E'\n', 1) ELSE '' END
+            FROM memory.source_entries AS e
+            CROSS JOIN LATERAL (SELECT substr(s.body, e.start_char + 1, e.end_char - e.start_char) AS body) AS b
+            WHERE e.source_id = p_report.source_id AND e.n = p_report.entry) END
     FROM memory.spans AS p JOIN memory.sources AS s USING (source_id) WHERE p.span_id = p_report.span_id;
 $$;
 

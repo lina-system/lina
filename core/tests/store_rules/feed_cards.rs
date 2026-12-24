@@ -36,6 +36,10 @@ struct Report {
     title: String,
     summary: String,
     passage: String,
+    #[serde(default)]
+    topics: Vec<String>,
+    #[serde(default)]
+    publisher: String,
 }
 
 fn examples() -> Vec<Report> {
@@ -48,6 +52,14 @@ fn example(id: &str) -> Report {
 }
 
 impl Report {
+    fn about(self, topics: &[&str], publisher: &str) -> Self {
+        Self {
+            topics: topics.iter().map(|t| (*t).to_owned()).collect(),
+            publisher: publisher.to_owned(),
+            ..self
+        }
+    }
+
     fn proposal(&self) -> Proposal<'_> {
         Proposal {
             passage: &self.passage,
@@ -61,6 +73,9 @@ impl Report {
                 .map(|day| day.parse::<NaiveDate>().unwrap()),
             summary: &self.summary,
             reason: "You asked for news like this.",
+            entry: None,
+            topics: &self.topics,
+            publisher: &self.publisher,
         }
     }
 }
@@ -263,6 +278,12 @@ async fn every_example_is_on_its_reviewed_card_in_either_order() {
 #[tokio::test]
 async fn two_agents_that_report_at_once_make_one_card_with_both_reports() {
     let w = World::new("feed_cards_at_once").await;
+    // The first proposal for a person makes this row, and another waits for it.
+    exec(
+        &w.o,
+        "INSERT INTO memory.feed_settings (holder) VALUES ('owner')",
+    )
+    .await;
     let pair = [example("opening-venue"), example("opening-seller")];
     let pages = [
         w.reads("owner", &pair[0]).await,
@@ -647,19 +668,14 @@ async fn a_card_shows_each_reader_only_what_they_may_read() {
 #[tokio::test]
 async fn an_exclusion_applies_to_the_cards_of_every_agent_until_it_is_undone() {
     let w = World::new("feed_cards_excluded").await;
-    let venue = w.reported("opening-venue").await;
-    let paper = w.reported("opening-paper").await;
+    let news = example("opening-paper").about(&["Evenings out", "  Live   Music"], "Example  News");
+    let venue = example("opening-venue").about(&["Concerts"], "Harbor Hall");
+    let venue = w.reported_for("owner", &venue).await;
+    let paper = w.reported_for("owner", &news).await;
     let food = w.reported("food-festival").await;
-    w.label("alpha", venue, &["Concerts"], "Harbor Hall").await;
-    w.label(
-        "beta",
-        paper,
-        &["Evenings out", "  Live   Music"],
-        "Example  News",
-    )
-    .await;
     // The first answer stays, and nobody speaks for another agent.
-    w.label("beta", paper, &["Chess"], "Chess Weekly").await;
+    let again = news.about(&["Chess"], "Chess Weekly");
+    assert_eq!(w.reported_for("owner", &again).await, paper);
     w.label("alpha", food, &["Chess"], "Chess Weekly").await;
 
     let everything = BTreeSet::from([venue, paper, food]);
@@ -887,6 +903,9 @@ async fn a_pair_shares_a_card_only_where_one_report_says_less_and_neither_says_o
                 event_on: quote.event_on.as_ref().map(|day| day.parse().unwrap()),
                 summary: "It takes place.",
                 reason: "You asked.",
+                entry: None,
+                topics: &[],
+                publisher: "",
             };
             match w.propose_for(agent, &holder, turn, source, &proposal).await {
                 Ok(Contributed::Added(id)) => made.push(id),
@@ -1605,12 +1624,11 @@ async fn a_first_hide_covers_a_report_that_arrives_at_the_same_moment() {
 #[tokio::test]
 async fn an_exclusion_changes_no_hidden_card_for_the_time_after_it() {
     let w = World::new("feed_cards_excluded_hidden").await;
-    let short = w.harbor("alpha", "short", SHORT).await;
+    let short = harbor("alpha", "short", SHORT).about(&["Live Music"], "Harbor Hall");
+    let short = w.reported_for("owner", &short).await;
     w.say(Signal::Hide, Target::Item, &w.card_of(short).await.id)
         .await;
-    let topic = w
-        .say(Signal::Exclude, Target::Topic, "Harbor Festival")
-        .await;
+    let topic = w.say(Signal::Exclude, Target::Topic, "Live Music").await;
     w.harbor("beta", "priced", PRICED).await;
     w.take_back(topic.feedback.id).await;
     assert_eq!(w.shown().await, BTreeSet::new());
@@ -1629,9 +1647,9 @@ async fn an_exclusion_changes_no_hidden_card_for_the_time_after_it() {
 async fn an_excluded_topic_takes_every_card_of_its_event_whichever_report_named_it() {
     let w = World::new("feed_cards_excluded_event").await;
     let short = w.harbor("alpha", "short", SHORT).await;
-    let priced = w.harbor("beta", "priced", PRICED).await;
+    let priced = harbor("beta", "priced", PRICED).about(&["Live Music"], "Paper");
+    let priced = w.reported_for("owner", &priced).await;
     let food = w.reported("food-festival").await;
-    w.label("beta", priced, &["Live Music"], "Paper").await;
     let topic = w.say(Signal::Exclude, Target::Topic, "Live Music").await;
     assert_eq!(w.shown().await, BTreeSet::from([food]));
     // These take the card apart or are cards of their own, and name no topic.

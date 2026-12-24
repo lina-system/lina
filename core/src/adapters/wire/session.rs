@@ -8,8 +8,8 @@ use crate::permissions::redact;
 use crate::quoted::{self, Quoted};
 
 use super::frame::{
-    Ask, BackgroundDelivered, BackgroundItem, Body, Broken, Call, DetachTask, FromEngine, Open,
-    Outcome, Read, ReportCard, Retry, Settled, Subagent, SubagentProgress, ToEngine, Unasked,
+    Ask, BackgroundDelivered, BackgroundItem, Broken, Call, DetachTask, FromEngine, Open, Outcome,
+    Read, ReadFailed, ReportCard, Retry, Settled, Subagent, SubagentProgress, ToEngine, Unasked,
     Usage, VERSION, Verdict, When, Words,
 };
 
@@ -24,7 +24,7 @@ pub enum Event {
     Steered { ack: uuid::Uuid },
     Line(String), Rewrite { from: u64, lines: Vec<String>, size: u64 }, ToolCall(Call), Ask(Ask), Unasked(Unasked),
     ReportCard(ReportCard),
-    Piece { answer: String, text: String }, Usage(Usage), Read(Read), Settled { says: u32, outcome: Outcome }, Held,
+    Piece { answer: String, text: String }, Usage(Usage), Read(Read), ReadFailed(ReadFailed), Settled { says: u32, outcome: Outcome }, Held,
     Subagent(Subagent), SubagentProgress(SubagentProgress), Retry(Retry), CommandDeclared { call: String },
     CommandStarted { call: String, until: Option<i64> },
     DetachTask(DetachTask),
@@ -212,8 +212,14 @@ impl Session {
             FromEngine::CommandStarted { call, until } => emit(Event::CommandStarted { call, until }),
             FromEngine::Read(mut read) => {
                 read.source = redact::exact(&self.secrets, &read.source);
-                if let Body::Text { text } = &mut read.body { *text = redact::exact(&self.secrets, text); }
+                read.final_url = read.final_url.map(|url| redact::exact(&self.secrets, &url));
+                read.mask(|text| redact::exact(&self.secrets, text));
                 emit(Event::Read(read))
+            }
+            FromEngine::ReadFailed(mut failed) => {
+                failed.source = redact::exact(&self.secrets, &failed.source);
+                failed.final_url = failed.final_url.map(|url| redact::exact(&self.secrets, &url));
+                emit(Event::ReadFailed(failed))
             }
             FromEngine::ToolCall(call) => { self.calls.insert(call.id.clone()); emit(Event::ToolCall(call)) }
             FromEngine::Ask(ask) => { self.asks.insert(ask.id.clone()); emit(Event::Ask(ask)) }

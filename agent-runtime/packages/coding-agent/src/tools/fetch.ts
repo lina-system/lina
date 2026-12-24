@@ -1,5 +1,5 @@
 import { repairCollapsedScheme, tryExtractEmbeddedUrlSelector } from "./details/fetch";
-import { kReadOriginals } from "./details/read-originals";
+import { kReadOriginals, type ReadFailure, type ReadFailureCode } from "./details/read-originals";
 import type { ReadUrlToolDetails } from "./details/fetch";
 import type { Database } from "bun:sqlite";
 import * as fs from "node:fs/promises";
@@ -9,7 +9,7 @@ import type { AgentToolResult } from "@lina-agent-runtime/agent-core";
 import { getEnvApiKey, type ImageContent, type TextContent } from "@lina-agent-runtime/ai";
 import { resolveApiKeyOnce } from "@lina-agent-runtime/ai/auth-retry";
 import { resolveXaiBaseUrl, XAI_DEFAULT_BASE_URL } from "@lina-agent-runtime/ai/providers/xai-base-url";
-import { notebookToEditableText, type ReaderRemoteBackend } from "@lina-agent-runtime/natives";
+import { notebookToEditableText, type ReaderFeed, type ReaderRemoteBackend } from "@lina-agent-runtime/natives";
 import { $env, errorMessage, formatBytes, USER_AGENT } from "@lina-agent-runtime/utils";
 import {
 	type ArchiveFormat,
@@ -29,6 +29,7 @@ import { formatDimensionNote, resizeImage } from "../utils/image-resize";
 import { CONVERTIBLE_EXTENSIONS } from "../utils/markit";
 import { configuredFirecrawlBaseUrl, findFirecrawlApiKey } from "../web/firecrawl";
 import { findParallelApiKey } from "../web/parallel";
+import { retryAfterMs } from "../web/http-session";
 import { type ReadOutput, readUrl } from "../web/read";
 import { decodeBody } from "../web/response-body";
 import type { RenderResult } from "../web/scrapers/types";
@@ -81,18 +82,27 @@ const IMAGE_MIME_BY_EXTENSION = new Map([
 	[".gif", "image/gif"],
 	[".webp", "image/webp"],
 ]);
+/** Files that can be sound and still hold no text. */
+const TEXTLESS_MIME = /^(?:image|audio|video)\//;
 const INLINE_IMAGE_MIMES = new Set(IMAGE_MIME_BY_EXTENSION.values());
 const MAX_INLINE_IMAGE_SOURCE_BYTES = 20 * 1024 * 1024;
 const MAX_INLINE_IMAGE_OUTPUT_BYTES = 300 * 1024;
 const BINARY_SAMPLE_CHARS = 4096;
 const URL_LIST_LIMIT = 500;
+/** A year: a longer Retry-After says no more than this does. */
+const MAX_RETRY_AFTER_S = 31_536_000;
 
 interface FetchImagePayload {
 	data: string;
 	mimeType: string;
 }
 
-type FetchRenderResult = RenderResult & { image?: FetchImagePayload };
+type FetchRenderResult = RenderResult & {
+	image?: FetchImagePayload;
+	feed?: ReaderFeed;
+	failure?: ReadFailure;
+	needsJavascript?: boolean;
+};
 
 /** The request identity every rendered result carries. */
 type ResultBase = Pick<RenderResult, "url" | "finalUrl" | "fetchedAt" | "notes">;
@@ -350,6 +360,28 @@ async function renderBinaryPayload(
 	return binaryResult(base, mime, "binary", buildBinaryNotice(base.finalUrl, mime, bytes.byteLength, base.notes));
 }
 
+function failureCode({ verdict, status = 0, failure }: ReadOutput): ReadFailureCode {
+	if (verdict === "unreadable-feed") return "unreadable_feed";
+	if (verdict === "js-shell") return "needs_javascript";
+	if (status === 429) return "rate_limited";
+	if (verdict === "wall") return "blocked";
+	if (status === 0) return failure ?? "unreachable";
+	if (status === 401 || status === 403 || status === 451) return "refused";
+	if (status === 408) return "timeout";
+	if (status === 404 || status === 410) return "not_found";
+	return status >= 500 ? "server_error" : "http_error";
+}
+
+function readFailure(output: ReadOutput): ReadFailure {
+	const header = output.responseHeaders.find(({ name }) => name.toLowerCase() === "retry-after")?.value;
+	const waitMs = retryAfterMs(header);
+	return {
+		code: failureCode(output),
+		...(output.status && { status: output.status }),
+		...(waitMs !== undefined && { retryAfterS: Math.min(Math.ceil(waitMs / 1000), MAX_RETRY_AFTER_S) }),
+	};
+}
+
 /** Fetch a URL through the native reader and render it to text (or an inline image). */
 async function renderUrl(url: string, ctx: RenderContext): Promise<FetchRenderResult> {
 	const { session, raw, timeout, signal } = ctx;
@@ -385,20 +417,38 @@ async function renderUrl(url: string, ctx: RenderContext): Promise<FetchRenderRe
 	if (output.status === 204) {
 		return result({ ...base, notes: [...base.notes, "HTTP 204 No Content"] }, mime, "no-content", "");
 	}
-	if (output.kind === "blob") return renderBlob(base, output, ctx, { excludeWebP });
+	if (output.kind === "blob") {
+		const rendered = await renderBlob(base, output, ctx, { excludeWebP });
+		const { method, contentType } = rendered;
+		const unreadable = method === "image-invalid" || (method === "binary" && !TEXTLESS_MIME.test(contentType));
+		return unreadable
+			? { ...rendered, failure: { code: "unreadable_document", ...(output.status && { status: output.status }) } }
+			: rendered;
+	}
 	const wall = output.verdict === "wall";
 	if (output.kind === "failed" || (wall && !raw)) {
 		const status = output.status ?? 0;
+		const failure = readFailure(output);
 		const notes = [
-			output.status ? `Failed to fetch URL (HTTP ${output.status})` : "Failed to fetch URL",
+			...(failure.code === "unreadable_feed"
+				? []
+				: [output.status ? `Failed to fetch URL (HTTP ${output.status})` : "Failed to fetch URL"]),
 			...base.notes,
 			...(output.error ? [`Cause: ${output.error}`] : []),
 		];
 		const challenge = wall && status >= 200 && status < 300;
-		return result({ ...base, notes }, mime, challenge ? "blocked" : "failed", "");
+		return { ...result({ ...base, notes }, mime, challenge ? "blocked" : "failed", ""), failure };
 	}
 	const content = raw ? (output.content ?? "") : finalizeOutput(output.content ?? "");
-	return result(base, mime, output.strategy ?? (raw ? "raw" : "local"), content, output.truncated ?? false);
+	const method = output.strategy ?? (raw ? "raw" : "local");
+	// Text a page embeds for its scripts is the page; what stands around them, or a summary for link previews, is not.
+	const needsJavascript = output.verdict === "js-shell" && method !== "embedded";
+	return {
+		...result(base, mime, method, content, output.truncated ?? false),
+		feed: output.feed,
+		// The source of a challenge page is shown, and the address stays blocked.
+		...(wall || (needsJavascript && content === "") ? { failure: readFailure(output) } : { needsJavascript }),
+	};
 }
 
 async function renderBlob(
@@ -525,6 +575,8 @@ export async function fetchReadUrl(
 		? result.content
 		: `URL: ${result.finalUrl}\nContent-Type: ${result.contentType}\nMethod: ${result.method}\n${notes}\n---\n\n${result.content}`;
 	const artifact = options?.ensureArtifact ? await persistReadUrlArtifact(session, output) : undefined;
+	// A binary or image body is a notice about it, not the page.
+	const notice = result.method === "binary" || result.method === "failed" || result.method.startsWith("image");
 
 	return {
 		artifactId: artifact?.id,
@@ -538,11 +590,19 @@ export async function fetchReadUrl(
 			raw: raw || undefined,
 			truncated: result.truncated,
 			notes: result.notes,
-			// A binary or image body is a notice about it, not the page.
-			...(result.method !== "binary" &&
-				!result.method.startsWith("image") && {
-					[kReadOriginals]: [{ kind: "web_page", source: result.url, text: result.content }],
-				}),
+			[kReadOriginals]: [
+				{
+					kind: "web_page",
+					source: result.url,
+					text: notice ? "" : result.content,
+					finalUrl: result.finalUrl,
+					feed: result.feed,
+					failure: result.failure,
+					noText: notice && !result.failure,
+					raw,
+					needsJavascript: result.needsJavascript,
+				},
+			],
 		},
 		image: result.image,
 		output,
@@ -594,7 +654,7 @@ async function renderUrlJsonQuery(url: string, ctx: RenderContext): Promise<Fetc
 /**
  * A member of an archive URL (`https://…/pkg.whl:pkg/__init__.py`, `…/src.tar.gz:dir/`), read from the downloaded
  * archive as local archives are: a file's text, or a directory's listing. Null when the URL names no member or the
- * download is no archive, so the URL is fetched as written.
+ * download is no archive, so the URL is fetched as written. A member that is missing or cannot be read is a failed read.
  */
 async function renderUrlArchiveMember(url: string, ctx: RenderContext): Promise<FetchRenderResult | null> {
 	const candidate = parseArchivePathCandidates(url).find(
@@ -611,24 +671,46 @@ async function renderUrlArchiveMember(url: string, ctx: RenderContext): Promise<
 			getExtensionHint(archiveUrl, binary.contentDisposition),
 		);
 	if (!format) return null;
-	const archive = await openArchive({ bytes: binary.buffer, format });
-	const node = archive.getNode(subPath);
-	if (!node) throw new ToolError(`${archiveUrl} has no member ${JSON.stringify(subPath)}.`);
-	const base: ResultBase = {
-		url,
-		finalUrl: url,
-		fetchedAt: new Date().toISOString(),
-		notes: [`Read archive member ${subPath} of ${archiveUrl}`],
-	};
-	if (node.isDirectory) {
-		const lines = formatArchiveEntryLines(archive.listDirectory(subPath));
-		return result(base, "text/plain", "archive", lines.length > 0 ? lines.join("\n") : "(empty archive directory)");
+	const failed = (code: ReadFailureCode, message: string): FetchRenderResult => ({
+		...result(
+			{ url, finalUrl: url, fetchedAt: new Date().toISOString(), notes: [message] },
+			"text/plain",
+			"failed",
+			message,
+		),
+		failure: { code },
+	});
+	try {
+		const archive = await openArchive({ bytes: binary.buffer, format });
+		const node = archive.getNode(subPath);
+		if (!node) return failed("not_found", `${archiveUrl} has no member ${JSON.stringify(subPath)}.`);
+		const base: ResultBase = {
+			url,
+			finalUrl: url,
+			fetchedAt: new Date().toISOString(),
+			notes: [`Read archive member ${subPath} of ${archiveUrl}`],
+		};
+		if (node.isDirectory) {
+			const lines = formatArchiveEntryLines(archive.listDirectory(subPath));
+			return result(
+				base,
+				"text/plain",
+				"archive",
+				lines.length > 0 ? lines.join("\n") : "(empty archive directory)",
+			);
+		}
+		const file = await archive.readFile(subPath);
+		const text = decodeBody(
+			Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength),
+			"text/plain",
+		);
+		if (!sampleLooksBinary(text)) return result(base, "text/plain", "archive", text);
+		const octet = "application/octet-stream";
+		return result(base, octet, "binary", buildBinaryNotice(url, octet, file.size));
+	} catch (error) {
+		if (error instanceof ToolAbortError || ctx.signal?.aborted) throw error;
+		return failed("unreadable_document", `Could not read ${subPath} of ${archiveUrl}: ${errorMessage(error)}`);
 	}
-	const file = await archive.readFile(subPath);
-	const text = decodeBody(Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength), "text/plain");
-	if (!sampleLooksBinary(text)) return result(base, "text/plain", "archive", text);
-	const octet = "application/octet-stream";
-	return result(base, octet, "archive", buildBinaryNotice(url, octet, file.size));
 }
 
 /** Materialize rendered URL body text to a local file for tools that require filesystem paths. */

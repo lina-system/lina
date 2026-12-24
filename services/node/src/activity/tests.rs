@@ -999,3 +999,36 @@ fn a_part_s_own_progress_is_a_start_row_of_that_part_and_nothing_after_its_end()
         ]
     );
 }
+
+#[test]
+fn a_secret_in_the_address_of_a_web_read_or_a_failed_one_is_found() {
+    let base = Instant::now();
+    let held = format!("https://news.example/feed?key={SECRET_A}");
+    let read = |facts: Value| {
+        let mut frame = json!({"tool": "read", "call": "c1", "source": "https://news.example/old"});
+        let given = facts.as_object().unwrap().clone();
+        frame.as_object_mut().unwrap().extend(given);
+        frame
+    };
+    for (frame, found) in [
+        (
+            json!({"type": "read", "kind": "web_page", "text": "News", "final_url": held}),
+            true,
+        ),
+        (
+            json!({"type": "read_failed", "code": "not_found", "source": held}),
+            true,
+        ),
+        (
+            json!({"type": "read_failed", "code": "not_found", "final_url": held}),
+            true,
+        ),
+        (json!({"type": "read_failed", "code": "not_found"}), false),
+    ] {
+        let mut r = reducer();
+        for event in events(&mut engine(), &[read(frame.clone())]) {
+            r.event(&event, at(base, 0));
+        }
+        assert_eq!(r.leaked(), found.then_some("vault/a"), "{frame}");
+    }
+}
