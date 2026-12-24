@@ -22,6 +22,7 @@ export class Actions {
   private readonly ticks = new Map<string, ReturnType<typeof setTimeout> | null>();
   private current: Toast | null = null;
   private nextToast = 1;
+  private person = 0;
   version = 0;
 
   constructor(private readonly store: Store, private readonly onChange: () => void,
@@ -58,6 +59,16 @@ export class Actions {
 
   endToast() { this.finishToast(false); }
   undoToast() { this.finishToast(true); }
+
+  /** Someone else may sign in next: what still waits to go out is dropped, and no refused words are shown to them (lina#832). */
+  forget(): void {
+    this.person += 1;
+    if (this.current) this.timers.clearTimeout(this.current.timer);
+    this.current = null;
+    for (const timer of this.ticks.values()) if (timer !== null) this.timers.clearTimeout(timer);
+    this.ticks.clear(); this.hiddenKeys.clear(); this.errors.clear();
+    this.notify();
+  }
 
   answer(key: string, target: DecisionTarget, body: Answer): void {
     this.hiddenKeys.add(key);
@@ -108,9 +119,11 @@ export class Actions {
   async choose(id: string, body: Answer) { await this.guarded(cardKey(id), (s) => s.answer(id, body), (r) => { if (!r.ok) this.errors.set(cardKey(id), { line: writeError("answer", r) }); }); }
 
   private async sendAnswer(key: string, target: DecisionTarget, body: Answer): Promise<void> {
+    const person = this.person;
     this.busyKeys.add(key);
     const result = await this.store.write((s) => s.answer(target.id, body));
     this.busyKeys.delete(key);
+    if (person !== this.person) return this.notify();
     if (result.ok) this.closeNotifications({ tags: [`blocked:${target.id}`], prefixes: [`ask:${target.id}:`, `question:${target.id}:`] });
     else { this.hiddenKeys.delete(key); this.errors.set(key, { line: writeError("answer", result), text: "text" in body ? body.text : "option" in body ? body.option : undefined }); }
     this.notify();
