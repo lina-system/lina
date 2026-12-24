@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       actions: read
+      checks: read # the annotation that tells a job's timeout from a cancelled run
       contents: read
       issues: write
     steps:
