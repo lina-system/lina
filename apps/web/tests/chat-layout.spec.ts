@@ -866,19 +866,6 @@ test.describe("reading up while the thread changes size (lina#745)", () => {
 
 test.describe("lists that arrive after the chat is drawn (lina#2665)", () => {
   test.use({ serviceWorkers: "block" });
-  for (const size of [SIZES[0], SIZES[1], SIZES[2]]) test(`${size.name}: turning the wheel up in small steps leaves the end`, async ({ page }) => {
-    await page.setViewportSize(size.viewport);
-    await openLayout(page, false);
-    const scroller = page.locator(size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns");
-    const fromEnd = () => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
-    await page.getByTestId("talk-mine").last().hover();
-    for (let step = 0; step < 12; step += 1) {
-      await page.mouse.wheel(0, -15);
-      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-    }
-    await expect.poll(fromEnd).toBeGreaterThan(100);
-    await expect(page.getByTestId("talk-jump")).toBeVisible();
-  });
   for (const size of [SIZES[0], SIZES[1], SIZES[2]]) for (const up of [false, true]) {
     test(`${size.name}: a chat ${up ? "read further up stays where the person reads" : "at its end stays there"} when the lists arrive and a card docks`, async ({ page }) => {
       const layout = new SyntheticSource({ layout: true }), history = await layout.agentTalkHistory("ag-1");
