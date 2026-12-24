@@ -35,6 +35,9 @@ use crate::{
     parse_pairs, pg_connect, required,
 };
 
+/// The way out when the list beside the set is of no use.
+const NO_GOOD_LIST: &str = "Put the right file back. If there is none, move it out of the folder and add \
+     `--missing-withdrawals accept`: what was forgotten after the backup may then come back";
 /// Where the files are put together, in `LINA_HOME` so that giving them their names is a rename.
 const STAGE: &str = ".restoring";
 /// What this restore makes outside the database, written before it makes any of it.
@@ -128,7 +131,10 @@ pub async fn run(folder: &str, day: &str, flags: &[&str]) -> Result<(), Error> {
     let owner = owner_config()?;
     let database = owner.get_dbname().ok_or(Error::OwnerDsn)?.to_owned();
     let restore = Restore {
-        withdrawals: withdrawals::read(folder)?,
+        withdrawals: withdrawals::read(folder).map_err(|e| match e {
+            withdrawals::Error::Unreadable(_) => refused(&format!("{e}. {NO_GOOD_LIST}")),
+            e => e.into(),
+        })?,
         staging: format!("{database}_restoring"),
         app_dsn: required("LINA_STORE_DSN")?,
         home: home()?,
@@ -221,7 +227,7 @@ impl Restore<'_> {
             .is_some_and(|id| id != withdrawals.installation)
         {
             return Err(refused(&format!(
-                "{} is another installation's",
+                "{} is another installation's. {NO_GOOD_LIST}",
                 withdrawals::FILE
             )));
         }

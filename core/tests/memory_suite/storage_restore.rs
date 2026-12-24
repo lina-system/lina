@@ -1224,14 +1224,33 @@ async fn a_set_without_its_list_opens_only_when_the_person_accepts_that_or_the_s
     ex! { r.c, rename, newest, "0000-later" };
     cli_ok(&r.backup());
     ok! { !list.exists() };
+    let id: Uuid = q1!(r.c, "SELECT installation_id FROM public.installation");
+    let named = read_json(&r.set().join("manifest.json"))["installation"].clone();
+    eq! { named, Value::from(id.to_string()), "the set names its installation" };
     let said = cli_err(&r.restore());
     ok! { said.contains("withdrawals.json is not beside the set") && !r.opened().await, "{said}" };
-    ok! { said.contains("--missing-withdrawals accept"), "{said}" };
+    ex! { r.c, rename, "0000-later", newest };
 
-    // The server is lost, so nobody can write the list any more.
-    let mut accepted = r.restore_command(&r.day());
-    let out = accepted.args(["--missing-withdrawals", "accept"]).output();
-    let out = out.unwrap();
+    // The server is lost, and its list is damaged and then gone.
+    cli_ok(&r.same_day(|| r.backup()));
+    let accepted = || {
+        let mut command = r.restore_command(&r.day());
+        command.args(["--missing-withdrawals", "accept"]);
+        command.output().unwrap()
+    };
+    for (damaged, advice) in [
+        (&b"{"[..], "move it out of the folder"),
+        (b"\xff", "move it out of the folder"),
+        (b"{\"format\": 2}", "use a newer lina-core"),
+    ] {
+        fs::write(&list, damaged).unwrap();
+        let said = cli_err(&accepted());
+        ok! { said.contains(advice) && !r.opened().await, "{said}" };
+    }
+    fs::remove_file(&list).unwrap();
+    let said = cli_err(&r.restore());
+    ok! { said.contains("--missing-withdrawals accept") && !r.opened().await, "{said}" };
+    let out = accepted();
     cli_ok(&out);
     let said = String::from_utf8(out.stdout).unwrap();
     ok! { said.contains("withdrawals since the backup: not known"), "{said}" };
@@ -1245,13 +1264,10 @@ async fn a_set_without_its_list_opens_only_when_the_person_accepts_that_or_the_s
     fs::remove_dir_all(r.new_home()).unwrap();
 
     // A set from before installations had an id.
-    ex! { r.c, rename, "0000-later", newest };
-    cli_ok(&r.same_day(|| r.backup()));
     let manifest = r.set().join("manifest.json");
     let mut old = read_json(&manifest);
     old["installation"] = Value::Null;
     fs::write(&manifest, old.to_string()).unwrap();
-    fs::remove_file(&list).unwrap();
     cli_ok(&r.restore());
     let generation: i64 = q1!(
         r.restored().await,
