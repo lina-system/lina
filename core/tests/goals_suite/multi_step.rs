@@ -871,6 +871,15 @@ async fn a_saved_plan_leaves_the_sign_in_out_of_every_form_of_a_repository_addre
             "https://git.example.com/@shops/shop.git",
         ),
         ("/srv/git/shop@2.git", "/srv/git/shop@2.git"),
+        (
+            "https:///bot:synthetic-token@git.example.com/shop.git",
+            "https://git.example.com/shop.git",
+        ),
+        (
+            "other::https://bot:synthetic-token@git.example.com/shop.git",
+            "other::https://git.example.com/shop.git",
+        ),
+        ("file:///srv/a@b/shop.git", "file:///srv/a@b/shop.git"),
     ];
     let tasks = addresses.map(|(repo, _)| NewTask {
         kind: goals::TaskKind::Code {
