@@ -27,6 +27,7 @@ pub(crate) fn no_node() -> &'static str {
             "r.tool",
             "t.needs->'joined'",
         );
+        let takes = crate::nodes::takes_new_work_sql("able.facts");
         let pin = super::run::pin_allows_claim("r", "t", "able.node_id");
         let write =
             crate::permissions::write_grant::allows_claim_sql("t.task_id", "able.node_id", "r");
@@ -37,6 +38,7 @@ pub(crate) fn no_node() -> &'static str {
                 WHERE coalesce((able.facts->>'slots')::int, 0) > (
                       SELECT count(*) FROM goals.runs taken
                       WHERE taken.node_id = able.node_id AND taken.state = 'running')
+                  AND (r.started_runtime IS NOT NULL OR {takes})
                   AND {fit}
                   AND {pin}
                   AND {write})",

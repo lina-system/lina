@@ -859,6 +859,8 @@ async fn spend_gate_skips_requests_on_refusal_and_stop_and_reconciles_settled_us
 
 struct BlockingGate {
     reserve_gate: Option<Arc<tokio::sync::Notify>>,
+    /// Told when a reconcile has begun and waits at `reconcile_gate`.
+    reconciling: Arc<tokio::sync::Notify>,
     reconcile_gate: Arc<tokio::sync::Notify>,
     reconciled: Arc<std::sync::Mutex<Vec<Settlement>>>,
 }
@@ -881,9 +883,11 @@ impl SpendGate for BlockingGate {
     }
 
     fn reconcile<'a>(&'a self, _call_id: Uuid, settlement: Settlement) -> GateFuture<'a, ()> {
+        let reconciling = Arc::clone(&self.reconciling);
         let notify = Arc::clone(&self.reconcile_gate);
         let reconciled = Arc::clone(&self.reconciled);
         Box::pin(async move {
+            reconciling.notify_one();
             notify.notified().await;
             reconciled.lock().unwrap().push(settlement);
         })
@@ -905,6 +909,7 @@ async fn spend_gate_waits_respect_deadline_and_stop_without_blocking_reconciliat
     let late_reconciled = Arc::new(std::sync::Mutex::new(Vec::new()));
     let hung_reserve = Arc::new(BlockingGate {
         reserve_gate: Some(Arc::clone(&reserve_notify)),
+        reconciling: Arc::default(),
         reconcile_gate: Arc::clone(&reconcile_notify),
         reconciled: Arc::clone(&late_reconciled),
     });
@@ -941,6 +946,7 @@ async fn spend_gate_waits_respect_deadline_and_stop_without_blocking_reconciliat
     let stop_reconciled = Arc::new(std::sync::Mutex::new(Vec::new()));
     let stop_gate = Arc::new(BlockingGate {
         reserve_gate: Some(Arc::clone(&stop_reserve_notify)),
+        reconciling: Arc::default(),
         reconcile_gate: Arc::clone(&stop_reconcile_notify),
         reconciled: Arc::clone(&stop_reconciled),
     });
@@ -980,6 +986,7 @@ async fn spend_gate_waits_respect_deadline_and_stop_without_blocking_reconciliat
     let reconciled = Arc::new(std::sync::Mutex::new(Vec::new()));
     let hung_reconcile = Arc::new(BlockingGate {
         reserve_gate: None,
+        reconciling: Arc::default(),
         reconcile_gate: Arc::clone(&reconcile_notify),
         reconciled: Arc::clone(&reconciled),
     });
@@ -1000,7 +1007,7 @@ async fn spend_gate_waits_respect_deadline_and_stop_without_blocking_reconciliat
     .expect("reconcile wait must be bounded by the point deadline");
     assert_eq!(stands(&ruling), ("passing", By::Judge));
     assert!(reconciled.lock().unwrap().is_empty());
-    reconcile_notify.notify_waiters();
+    reconcile_notify.notify_one();
     tokio::time::timeout(Duration::from_secs(1), async {
         while reconciled.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1011,18 +1018,15 @@ async fn spend_gate_waits_respect_deadline_and_stop_without_blocking_reconciliat
     assert_eq!(*reconciled.lock().unwrap(), [Settlement::Confirmed(1_000)]);
 
     // A stop arriving during reconciliation returns immediately while reconciliation finishes separately.
+    // The reconcile itself fires the stop: a timer could also fire it before the model has answered.
+    let stop = Arc::new(tokio::sync::Notify::new());
     let reconcile_notify = Arc::new(tokio::sync::Notify::new());
     let reconciled = Arc::new(std::sync::Mutex::new(Vec::new()));
     let hung_reconcile = Arc::new(BlockingGate {
         reserve_gate: None,
+        reconciling: Arc::clone(&stop),
         reconcile_gate: Arc::clone(&reconcile_notify),
         reconciled: Arc::clone(&reconciled),
-    });
-    let stop = Arc::new(tokio::sync::Notify::new());
-    let trigger = Arc::clone(&stop);
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(40)).await;
-        trigger.notify_one();
     });
     let ok_mock = Mock::start(vec![Reply::Stream(
         vec![json!({"answer": "passing", "reason": "transient"}).to_string()],
@@ -1040,7 +1044,7 @@ async fn spend_gate_waits_respect_deadline_and_stop_without_blocking_reconciliat
     .await
     .expect("stop during reconcile must return immediately");
     assert_eq!(stands(&ruling), ("lasting", By::Default(Fallback::Stopped)));
-    reconcile_notify.notify_waiters();
+    reconcile_notify.notify_one();
     tokio::time::timeout(Duration::from_secs(1), async {
         while reconciled.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;

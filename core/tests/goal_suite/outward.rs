@@ -478,6 +478,34 @@ async fn the_card_shows_what_the_act_would_send_with_its_secrets_masked() {
     );
 }
 
+/// The person confirms this text, this recipient and these files, each time (lina#2513).
+#[tokio::test]
+async fn an_approval_of_a_message_covers_no_other_text_recipient_or_file() {
+    let (_db, s) = store("outward_message_bound").await;
+    let (_, _, task) = one_task(&s).await;
+    let (_, run, claim) = running(&s, task, "Send the guide.").await;
+    let held = |to: &str, text: &str, sha: &str| {
+        json!({"destination": "https://mail.example:443/messages", "request_sha256": sha,
+            "body": {"to": to, "text": text, "attachments": ["\"guide.pdf\" (3 bytes)"]}})
+    };
+    let approved = held("friend@example.com", "Here is the guide.", "a1");
+    let todo = card(ask(&s, run, claim, &approved).await);
+    approve(&s, todo, "approve").await;
+
+    let mut marked_final = held("friend@example.com", "Here is the guide.", "a5");
+    marked_final["body"]["status"] = json!("final");
+    for changed in [
+        held("stranger@example.com", "Here is the guide.", "a2"),
+        held("friend@example.com", "Here is the other guide.", "a3"),
+        held("friend@example.com", "Here is the guide.", "a4"),
+        marked_final,
+    ] {
+        assert_ne!(card(ask(&s, run, claim, &changed).await), todo, "{changed}");
+    }
+    assert!(acts(&s, task).await.is_empty());
+    assert_eq!(ask(&s, run, claim, &approved).await, Some(Begun::Go));
+}
+
 #[tokio::test]
 async fn reopening_an_approved_outward_card_revokes_its_unused_grant() {
     let (_db, s) = store("outward_reopen_revokes").await;

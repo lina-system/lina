@@ -32,6 +32,10 @@ pub struct Owner {
     /// How many lookups failed for each address. What such a request read may be wrong, so `/events` tells that address
     /// to read again once a lookup works.
     failed: Mutex<HashMap<IpAddr, u64>>,
+    /// The user id whose local programs may name the device a request comes from; unset, root's.
+    local_proxy: Option<u32>,
+    /// The port this core listens on.
+    port: u16,
 }
 
 /// `--owner-login` without `--owner-devices`, or the other way round: a gate that would admit nobody or anybody. It
@@ -48,6 +52,8 @@ impl Owner {
             login: String::new(),
             tailscale: "tailscale".into(),
             failed: Mutex::default(),
+            local_proxy: None,
+            port: 0,
         }
     }
 
@@ -61,7 +67,42 @@ impl Owner {
             login,
             tailscale,
             failed: Mutex::default(),
+            local_proxy: None,
+            port: 0,
         })
+    }
+
+    /// Believes a local proxy of the user `id` instead of root's. Naming the core's own user lets any program of that
+    /// user, an agent's command among them, name an owner device's address.
+    pub fn with_local_proxy(mut self, id: u32) -> Self {
+        self.local_proxy = Some(id);
+        self
+    }
+
+    pub(super) fn listening_on(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
+
+    /// The user id of the local proxy this core believes, if it believes one.
+    pub fn proxy_user(&self) -> Option<u32> {
+        // SAFETY: geteuid only returns a number.
+        proxy_user(self.local_proxy, unsafe { libc::geteuid() }, SEES_SENDERS)
+    }
+
+    /// Whether the program at the local address `sender` is that proxy.
+    async fn believes(&self, sender: SocketAddr) -> bool {
+        let Some(proxy) = self.proxy_user() else {
+            return false;
+        };
+        if !SEES_SENDERS {
+            return true;
+        }
+        let mut tables = String::new();
+        for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
+            tables.push_str(&tokio::fs::read_to_string(path).await.unwrap_or_default());
+        }
+        sent_by(&tables, sender, self.port, proxy)
     }
 
     pub(super) fn anybody(&self) -> bool {
@@ -155,20 +196,75 @@ impl Device {
 }
 
 /// Behind loopback `tailscale serve`, the client is the last `X-Forwarded-For` address; non-loopback peers ignore it.
-fn address(parts: &Parts) -> Option<IpAddr> {
-    let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>()?.0.ip();
-    if !peer.to_canonical().is_loopback() {
-        return Some(peer);
+/// An agent's command also reaches the core over loopback, so the address counts only from the believed proxy.
+async fn address(parts: &Parts, owner: &Owner) -> Option<IpAddr> {
+    let sender = parts.extensions.get::<ConnectInfo<SocketAddr>>()?.0;
+    let believed = owner.believes(sender).await;
+    Some(client(parts, sender.ip(), believed))
+}
+
+fn client(parts: &Parts, peer: IpAddr, believed: bool) -> IpAddr {
+    if !(believed && peer.to_canonical().is_loopback()) {
+        return peer;
     }
-    let forwarded = parts
+    parts
         .headers
         .get_all("x-forwarded-for")
         .iter()
         .next_back()
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.rsplit(',').next())
-        .and_then(|last| last.trim().parse().ok());
-    Some(forwarded.unwrap_or(peer))
+        .and_then(|last| last.trim().parse().ok())
+        .unwrap_or(peer)
+}
+
+/// Whether the core can look up who holds the other end of a local connection, in `/proc/net/tcp`.
+const SEES_SENDERS: bool = cfg!(target_os = "linux");
+
+/// The `named` user, or root. A core whose `own` user is root names none by default: its agents' commands may run as
+/// root too. A core that cannot see its senders believes only its own user, once named: whoever names that user already
+/// trusts any local program that knows the token.
+fn proxy_user(named: Option<u32>, own: u32, sees_senders: bool) -> Option<u32> {
+    if !sees_senders {
+        return named.filter(|id| *id == own);
+    }
+    named.or((own != 0).then_some(0))
+}
+
+/// Whether the kernel's TCP tables show a program of `user`, and of nobody else, at the local end `sender` of a
+/// connection to `port`. A socket no program holds any more has no inode and counts as nobody's, whatever user it shows.
+fn sent_by(tables: &str, sender: SocketAddr, port: u16, user: u32) -> bool {
+    let sender = SocketAddr::new(sender.ip().to_canonical(), sender.port());
+    let mut held = tables.lines().filter_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let inode = *fields.get(9)?;
+        let ours =
+            socket_address(fields[1])? == sender && socket_address(fields[2])?.port() == port;
+        ours.then(|| inode != "0" && fields[7].parse() == Ok(user))
+    });
+    held.next()
+        .is_some_and(|first| first && held.all(|other| other))
+}
+
+/// `0100007F:1F90`: an address in words of the machine's byte order, then the port.
+fn socket_address(text: &str) -> Option<SocketAddr> {
+    let (address, port) = text.split_once(':')?;
+    let bytes: Vec<u8> = (0..address.len())
+        .step_by(8)
+        .map(|at| u32::from_str_radix(address.get(at..at + 8)?, 16).ok())
+        .collect::<Option<Vec<u32>>>()?
+        .into_iter()
+        .flat_map(u32::to_ne_bytes)
+        .collect();
+    let ip = match bytes.len() {
+        4 => IpAddr::from(<[u8; 4]>::try_from(bytes).ok()?),
+        16 => IpAddr::from(<[u8; 16]>::try_from(bytes).ok()?),
+        _ => return None,
+    };
+    Some(SocketAddr::new(
+        ip.to_canonical(),
+        u16::from_str_radix(port, 16).ok()?,
+    ))
 }
 
 /// None when the lookup failed or took too long.
@@ -203,6 +299,14 @@ async fn whois(tailscale: &str, address: IpAddr) -> Option<(String, String)> {
 pub(super) struct Asker(Option<IpAddr>);
 
 impl Asker {
+    /// No address is looked up with no owner devices set.
+    async fn of(parts: &Parts, owner: &Owner) -> Self {
+        if !owner.anybody() {
+            return Self(None);
+        }
+        Self(address(parts, owner).await)
+    }
+
     /// The device at this address. Each call runs whois, and none runs with no owner devices set.
     pub(super) async fn device(&self, owner: &Owner) -> Lookup {
         if !owner.anybody() {
@@ -248,8 +352,8 @@ impl Asker {
 impl FromRequestParts<Arc<App>> for Asker {
     type Rejection = Infallible;
 
-    async fn from_request_parts(parts: &mut Parts, _: &Arc<App>) -> Result<Self, Infallible> {
-        Ok(Self(address(parts)))
+    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, Infallible> {
+        Ok(Self::of(parts, &app.owner).await)
     }
 }
 
@@ -260,10 +364,12 @@ impl OptionalFromRequestParts<Arc<App>> for Device {
         parts: &mut Parts,
         app: &Arc<App>,
     ) -> Result<Option<Self>, Infallible> {
-        Ok(match Asker(address(parts)).device(&app.owner).await {
-            Lookup::Owner(device) => Some(device),
-            Lookup::NotOwner | Lookup::NoOwner | Lookup::Unknown => None,
-        })
+        Ok(
+            match Asker::of(parts, &app.owner).await.device(&app.owner).await {
+                Lookup::Owner(device) => Some(device),
+                Lookup::NotOwner | Lookup::NoOwner | Lookup::Unknown => None,
+            },
+        )
     }
 }
 
@@ -379,25 +485,101 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     #[test]
-    fn peer_address_respects_x_forwarded_for_only_for_loopback() {
-        let client: IpAddr = "100.64.0.1".parse().unwrap();
-        let mapped_loopback = IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped());
-        let non_loopback = IpAddr::V6(Ipv6Addr::from(0x2001_0db8_0000_0000_0000_0000_0000_0001));
-        // Unmapping admits only 127.0.0.0/8; any other IPv4-mapped peer keeps its own address.
-        let mapped_other = IpAddr::V6(Ipv4Addr::new(100, 64, 0, 9).to_ipv6_mapped());
-        for (peer, xff, expected) in [
-            (mapped_loopback, "203.0.113.5, 100.64.0.1", client),
-            (non_loopback, "100.64.0.1", non_loopback),
-            (mapped_other, "100.64.0.1", mapped_other),
-        ] {
+    fn peer_address_respects_x_forwarded_for_only_behind_the_proxy() {
+        let device: IpAddr = "100.64.0.1".parse().unwrap();
+        let peer: IpAddr = "127.0.0.1".parse().unwrap();
+        for (behind_proxy, expected) in [(true, device), (false, peer)] {
             let parts = Request::builder()
-                .extension(ConnectInfo(SocketAddr::new(peer, 4000)))
-                .header("x-forwarded-for", xff)
+                .header("x-forwarded-for", "203.0.113.5, 100.64.0.1")
                 .body(())
                 .unwrap()
                 .into_parts()
                 .0;
-            assert_eq!(address(&parts), Some(expected));
+            assert_eq!(client(&parts, peer, behind_proxy), expected);
+        }
+    }
+
+    #[test]
+    fn only_a_peer_on_loopback_can_name_another_address() {
+        let device: IpAddr = "100.64.0.1".parse().unwrap();
+        let outside = IpAddr::V6(Ipv6Addr::from(0x2001_0db8_0000_0000_0000_0000_0000_0001));
+        // Unmapping admits only 127.0.0.0/8; any other IPv4-mapped peer keeps its own address.
+        let mapped = IpAddr::V6(Ipv4Addr::new(100, 64, 0, 9).to_ipv6_mapped());
+        for (peer, expected) in [
+            (outside, outside),
+            (mapped, mapped),
+            (IpAddr::V6(Ipv6Addr::LOCALHOST), device),
+            (IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()), device),
+        ] {
+            let parts = Request::builder()
+                .header("x-forwarded-for", "100.64.0.1")
+                .body(())
+                .unwrap()
+                .into_parts()
+                .0;
+            assert_eq!(client(&parts, peer, true), expected);
+        }
+    }
+
+    #[test]
+    fn root_s_proxy_is_believed_unless_the_core_runs_as_root_or_cannot_see_its_senders() {
+        for (named, own, sees_senders, believed) in [
+            (None, 1000, true, Some(0)),
+            (Some(1000), 1000, true, Some(1000)),
+            (Some(33), 1000, true, Some(33)),
+            (None, 0, true, None),
+            (Some(0), 0, true, Some(0)),
+            (None, 1000, false, None),
+            (Some(0), 1000, false, None),
+            (Some(1000), 1000, false, Some(1000)),
+        ] {
+            assert_eq!(proxy_user(named, own, sees_senders), believed);
+        }
+    }
+
+    #[test]
+    fn only_a_held_socket_of_the_named_user_on_a_connection_to_this_core_is_the_proxy() {
+        const CORE: u16 = 0x1F90;
+        let word = |bytes: [u8; 4]| format!("{:08X}", u32::from_ne_bytes(bytes));
+        let v4 = word([127, 0, 0, 1]);
+        let mapped = [[0; 4], [0; 4], [0, 0, 0xff, 0xff], [127, 0, 0, 1]]
+            .map(word)
+            .concat();
+        let row = |address: &str, port: u16, to: u16, user: u32, inode: u32| {
+            format!("0: {address}:{port:04X} {v4}:{to:04X} 01 0:0 00:0 0 {user} 0 {inode} 1\n")
+        };
+        let table = [
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n".into(),
+            row(&v4, 4001, CORE, 0, 71),
+            row(&mapped, 4002, CORE, 0, 72),
+            row(&v4, 4003, CORE, 1000, 73),
+            // A subordinate id of the core's user, which a command can take without being root.
+            row(&v4, 4004, CORE, 100_000, 74),
+            // Its program hung up: no inode, whichever user the kernel still shows.
+            row(&v4, 4005, CORE, 0, 0),
+            row(&v4, 4006, CORE, 0, 76),
+            row(&v4, 4006, CORE, 1000, 77),
+            row(&v4, 4007, 443, 0, 78),
+        ]
+        .concat();
+        for (port, user, proxy) in [
+            (4001, 0, true),
+            (4002, 0, true),
+            (4003, 0, false),
+            (4003, 1000, true),
+            (4004, 0, false),
+            (4005, 0, false),
+            (4006, 0, false),
+            (4007, 0, false),
+            (4008, 0, false),
+        ] {
+            for ip in [
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()),
+            ] {
+                let sender = SocketAddr::new(ip, port);
+                assert_eq!(sent_by(&table, sender, CORE, user), proxy, "{sender}");
+            }
         }
     }
 
@@ -406,6 +588,7 @@ mod tests {
         let devices = vec!["phone".into(), "laptop".into()];
         let owner = Owner::new("owner@example.com".into(), devices, "tailscale".into()).unwrap();
         assert!(owner.anybody());
+        assert_eq!(owner.local_proxy, None, "no user is named by default");
         for (login, device, admitted) in [
             ("owner@example.com", "phone", true),
             ("owner@example.com", "laptop", true),

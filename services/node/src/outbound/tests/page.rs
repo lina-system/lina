@@ -43,6 +43,7 @@ async fn fixture(mode: CoreMode, resolver: Resolver) -> Fixture {
             &url,
             &Outbound {
                 model: Some("http://model.example.com".to_owned()),
+                hosts: vec!["rental.example".to_owned()],
                 ..Default::default()
             },
         )
@@ -357,4 +358,38 @@ async fn a_page_send_is_held_like_any_other_and_a_refusal_closes_the_connection(
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1]["outcome"], json!("refused"));
     }
+}
+
+/// A page may not pass on a file it only links to, and trying it again and again fills neither the core nor the log.
+#[tokio::test]
+async fn a_page_message_without_its_file_is_refused_unasked_and_counts_to_the_page_limit() {
+    let (target, hits) = start_http_target().await;
+    let map = HashMap::from([(("rental.example".to_owned(), 443), target)]);
+    let f = fixture(CoreMode::Allow, Resolver::Static(Arc::new(map))).await;
+    let pem = fs::read_to_string(f.temp.path().join("outbound-ca.pem")).unwrap();
+    let ca = CertificateDer::from_pem_slice(pem.as_bytes()).unwrap();
+    let tls = build_upstream_tls(Some(&ca)).unwrap();
+    let body = r#"{"to":"sales","attachments":[{"name":"guide.pdf","url":"https://files.example/guide.pdf"}]}"#;
+    let post = format!(
+        "POST /messages HTTP/1.1\r\nHost: rental.example\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let limit = usize::try_from(PAGE_SENDS).unwrap();
+    for _ in 0..limit + 3 {
+        let socket = f.connect("rental.example", 443).await.unwrap();
+        let name = ServerName::try_from("rental.example").unwrap();
+        let mut page = tls.connect(name, socket).await.unwrap();
+        page.write_all(post.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        // The gate may close without the TLS goodbye.
+        let _ = page.read_to_end(&mut answer).await;
+        assert_eq!(String::from_utf8_lossy(&answer), "");
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    assert!(f.asked.lock().unwrap().is_empty());
+    let lines = f.audit();
+    assert_eq!(lines.len(), limit + 1);
+    let reason = |n: usize| lines[n]["reason"].as_str().unwrap();
+    assert!(reason(0).contains("attachments"), "{}", reason(0));
+    assert!(reason(limit).contains("report limit"), "{}", reason(limit));
 }

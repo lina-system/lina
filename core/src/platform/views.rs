@@ -788,10 +788,6 @@ fn check(d: &Definition) -> Result<(), Refused> {
     Ok(())
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// A version names the file, by its path and the commit that put it there, and then its content, by the forge's
 /// version of the bytes. So the version of one file never passes for another's: not for a file elsewhere with the
 /// same bytes, and not for one that later took its path with the same bytes.
@@ -802,7 +798,7 @@ fn version_of(file: &FileRef, born: &str, content: &str) -> String {
 /// The name of a file itself, whatever its content: its path and the commit that put it there.
 pub fn file_id(file: &FileRef, born: &str) -> String {
     let named = format!("{}\0{}\0{born}", file.repo, file.path);
-    hex(&artifacts::sha256(named.as_bytes())[..8])
+    base16ct::lower::encode_string(&artifacts::sha256(named.as_bytes())[..8])
 }
 
 fn version(file: &FileRef, now: &Kept) -> String {
@@ -1355,7 +1351,10 @@ fn fits(
 }
 
 fn record_id(request: &str) -> String {
-    format!("r_{}", hex(&artifacts::sha256(request.as_bytes())[..6]))
+    format!(
+        "r_{}",
+        base16ct::lower::encode_string(&artifacts::sha256(request.as_bytes())[..6])
+    )
 }
 
 /// One change to one records source, written only when the source is still the file and the content the caller

@@ -37,14 +37,7 @@ fn vec_text(v: &[f32]) -> String {
 }
 
 fn sha256_hex(s: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(s.as_bytes());
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
+    base16ct::lower::encode_string(&Sha256::digest(s.as_bytes()))
 }
 
 async fn put_msg_vector(owner: &Client, uid: &str, model: &str, vec: &[f32]) {

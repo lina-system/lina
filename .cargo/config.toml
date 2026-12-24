@@ -1,0 +1,4 @@
+[env]
+# aws-lc-sys links an AWS-LC it finds installed on the build machine unless told not to; build the bundled source, so a
+# binary does not depend on where it was built (lina#1992).
+AWS_LC_SYS_USE_SYSTEM = "0"

@@ -82,6 +82,15 @@ To name your devices, or to give `lina-core serve` any other flag, put the flags
 LINA_SERVE_FLAGS=--owner-login <your Tailscale login> --owner-devices <device,device>
 ```
 
+Name only devices you hold, never the server itself. The core believes `tailscale serve` when `tailscaled` runs as root
+and the core does not. Otherwise add `--local-proxy <the user id tailscaled runs as>`. When `tailscaled` is a system
+service, `ps -o uid= -p "$(systemctl show -p MainPID --value tailscaled)"` prints that id. Do not look it up by program
+name: a Tailscale SSH session can run a `tailscaled` process as the user who signed in. If the core runs as the same
+user as the service, any command an agent runs can then act as your device
+([docs/core/README.md](../core/README.md#owner-client-gate)). Without the flag, owner-only changes from the app answer `403`.
+Use Tailscale 1.98 or later, and do not make the user that runs the core the Tailscale operator: a command an agent runs
+could then reach the core through `tailscaled`.
+
 The install command never rewrites `env`, so the line stays through later runs.
 
 Files above 8 MiB go to the large-file store instead of Git. To move that limit, add `--large-files-threshold <bytes>` to
@@ -99,6 +108,11 @@ upgrade command with automated rollback is tracked in #554.
 If `LINA_SERVE_FLAGS` in `~/lina-server/env` names no owner device, set both `--owner-login` and `--owner-devices` before
 you upgrade, as shown above. Earlier releases took answers to approval requests without them. Now those answers are
 refused with `403`, so no approval card can be answered until both are set.
+
+If `tailscaled` does not run as root, or the core does, also add `--local-proxy` as shown above, but only after you stop
+the old core in step 1 and before you start the new one: an earlier release does not start with this flag. Remove it if
+you go back to one. Without it the new core answers `403` to every owner-only change from the app, answers to approval
+requests included.
 
 A goal's write outside its task folder that was approved before the upgrade, and that no run has used yet, stays approved
 for one run. To withdraw it, reopen its card from an owner device. A command or tool call of an agent that was approved on
@@ -195,10 +209,36 @@ withdraw it, reopen the question from an owner device.
    ```
 
    Then run `./lina-core storage check --forge "file://$HOME/lina-server/repos/{repo}.git"`, put back the previous
-   release binaries, `skills/`, and `apps/`, and start the previous build. A dump taken before store migration `0204` names a
+   release binaries, `skills/`, and `apps/`, remove `--local-proxy` from `LINA_SERVE_FLAGS` if that release does not know
+   it, and start the previous build. A dump taken before store migration `0204` names a
    database role that the migration drops: run `CREATE ROLE honcho NOLOGIN` in the database server before restoring it
    ([docs/store.md](../store.md)). Otherwise start `lina-server` and upgrade `lina-node` and `lina-agent-runtime` on each
-   node. Then [move memory search to 2,048 dimensions](#move-memory-search-to-2048-dimensions).
+   node. A Linux node that does not run from `/usr/local/bin/lina-node` first
+   [moves onto the installed layout](#move-a-node-onto-the-installed-layout). Then
+   [move memory search to 2,048 dimensions](#move-memory-search-to-2048-dimensions).
+
+### Move a node onto the installed layout
+
+On Linux, `install-node.sh` puts `lina-node` in `/usr/local/bin` and, where
+`kernel.apparmor_restrict_unprivileged_userns` is `1`, loads an AppArmor profile for that path only. A node set up
+before the script existed may run from a user's folder. Replacing its binary there leaves it without the permission, and
+its result checks run without a network. Do not point the profile at that folder: anyone who can write the file would get
+the permission. Move the node once instead:
+
+1. Wait until the node has no active run, then stop its service as the user who runs it, for example
+   `systemctl --user stop <node service>`.
+2. If you loaded a profile for the old path by hand from another file than `/etc/apparmor.d/lina-node`, remove it as
+   administrator: `apparmor_parser -R <file>`, then delete the file.
+3. Unpack the verified `lina-server` archive into a directory only the administrator can change, and run
+   `./install-node.sh install` there as administrator.
+4. In the service, change only the program path: `ExecStart=/usr/local/bin/lina-node run`, followed by the arguments it
+   had. Keep its user, its `PATH` and its node folder. The node keeps its `state.json`, so it does not join again.
+   `lina-agent-runtime` stays where the service's `PATH` finds it.
+5. Run `systemctl --user daemon-reload`, start the service, and check its log. It must not say
+   `result checks cannot get their private network`.
+6. On the server, run `lina-core node probe <name>`. A node that checks results on the host and still lacks the permission
+   fails with [`check_network`](../core/nodes.md#proving-a-node).
+7. Delete the old `lina-node` file.
 
 ### Move memory search to 2,048 dimensions
 
@@ -220,7 +260,7 @@ new install sets the same line before its first start: without it, memory search
 3. It is done when it prints `0 rows left` and the index search now uses. No restart is needed.
 
 To go back to the previous release after this migration, stop `lina-server`, put back the previous binaries, `skills/`
-and `apps/`, and start it. Do not restore the dump for this: the store still holds the 1,024-dimensional vectors, without
+and `apps/`, remove `--local-proxy` from `LINA_SERVE_FLAGS` if that release does not know it, and start it. Do not restore the dump for this: the store still holds the 1,024-dimensional vectors, without
 those of sources deleted or changed since, and the name of their model, which the previous release reads. The previous
 release embeds the rows added since in the background. Until it has, search finds those rows by their words. This holds between a release with `memory.embeddings_2048` and the one
 before it. For any other migration, follow [The way back](../core/engine.md#the-way-back).
