@@ -2750,6 +2750,22 @@ exec "$REAL_GIT" "$@"
         ended.recv_timeout(Duration::from_secs(60)).expect("the clone still runs");
     }
 
+    #[tokio::test]
+    async fn a_half_copy_of_a_killed_node_is_gone_before_the_next_set_up_writes_its_marker() {
+        let temp = TempDir::new("half-copy");
+        let (folder, mut given, _) = before_the_first_clone(temp.path(), "f");
+        given.tool = Some(ENGINE.to_owned());
+        let (half, marker) = (folder.root.join("work.partial"), folder.root.join(holder(given.run)));
+        write(&half.join("left"), "a part of a clone");
+        // With a folder at its name the marker cannot be written, as on a disk that the half copy filled.
+        write(&marker.join("in"), "the way");
+        assert!(matches!(folder.checkout(&given).await, Err(SetUp::Io(_))), "set-up: the marker was written");
+        assert!(!half.exists(), "the half copy still takes the room that the marker needs");
+        fs::remove_dir_all(&marker).unwrap();
+        folder.checkout(&given).await.unwrap();
+        assert!(marker.is_file() && folder.work.join("README.md").exists());
+    }
+
     #[test]
     fn a_copy_that_outlives_its_run_keeps_the_task_whatever_lies_in_place_of_the_log() {
         let temp = TempDir::new("copy-held");
