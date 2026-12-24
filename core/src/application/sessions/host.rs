@@ -168,13 +168,21 @@ impl Host<'_> {
         if call.subagent {
             let result = self.subagent_answer(call).await;
             let is_error = result.get("error").is_some();
-            return (self.tools.fit(&call.tool, result.to_string()), is_error);
+            return (
+                self.tools
+                    .fit(self.conversation, &call.tool, result.to_string()),
+                is_error,
+            );
         }
         let arguments = Value::Object(call.arguments.clone());
         let mutating = self.tools.mutating(&call.tool, &arguments);
         if mutating && self.mutations_blocked.load(Ordering::SeqCst) {
             let result = json!({"error": MUTATION_BLOCKED});
-            return (self.tools.fit(&call.tool, result.to_string()), true);
+            return (
+                self.tools
+                    .fit(self.conversation, &call.tool, result.to_string()),
+                true,
+            );
         }
         if mutating
             && call.tool != "exclude"
@@ -250,7 +258,11 @@ impl Host<'_> {
             Err(error) => unkept(&error),
         };
         let is_error = result.get("error").is_some();
-        (self.tools.fit(&call.tool, result.to_string()), is_error)
+        (
+            self.tools
+                .fit(self.conversation, &call.tool, result.to_string()),
+            is_error,
+        )
     }
 
     pub async fn close(&self) {

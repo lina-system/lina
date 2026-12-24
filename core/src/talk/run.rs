@@ -1821,8 +1821,8 @@ async fn launch(
     started.map_err(|e| fail(Cause::Unreachable, e.to_string()))
 }
 
-/// The folders where a turn of `conversation` leaves files: the core's long results, the engine's session, and the
-/// engine's own long results, which it saves under the folder it gets as `TMPDIR`.
+/// Where a turn of `conversation` leaves files: its long results in the core's shared folder, the engine's session, and
+/// the engine's own long results, which it saves under the folder it gets as `TMPDIR`.
 fn saved(home: &Path, conversation: Uuid) -> Vec<PathBuf> {
     let scratch = secrets::scratch(home, conversation);
     let results = scratch.join("tool-results");
@@ -1830,14 +1830,23 @@ fn saved(home: &Path, conversation: Uuid) -> Vec<PathBuf> {
     let own = [&scratch, &results]
         .into_iter()
         .all(|folder| fs::symlink_metadata(folder).is_ok_and(|about| about.is_dir()));
-    let mut folders = vec![
-        home.join("tool-results"),
+    let mut places = vec![
         home.join(policy::ENGINE)
             .join("sessions")
             .join(conversation.to_string()),
     ];
-    folders.extend(own.then_some(results));
-    folders
+    places.extend(own.then_some(results));
+    let prefix = crate::tools::file_prefix(conversation);
+    let shared = fs::read_dir(home.join("tool-results"));
+    places.extend(
+        shared
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+            .map(|entry| entry.path()),
+    );
+    places
 }
 
 /// Removes the files that a turn of `conversation` saved since `since` and that hold one of `values`.
@@ -1845,9 +1854,9 @@ async fn remove_saved(home: &Path, conversation: Uuid, values: Vec<String>, sinc
     if values.is_empty() {
         return;
     }
-    let folders = saved(home, conversation);
+    let home = home.to_owned();
     let removed = tokio::task::spawn_blocking(move || {
-        exclusion::remove_files(folders, &values, since);
+        exclusion::remove_files(saved(&home, conversation), &values, since);
     });
     if let Err(error) = removed.await {
         eprintln!("lina-core: removing the files that hold an excluded detail: {error}");

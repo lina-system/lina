@@ -78,7 +78,9 @@ async fn an_excluded_value_serves_its_turn_and_reaches_no_store_file_or_later_co
     // result, so the test puts one where the core saves its own and one where agent-runtime/lina/result-bound.ts does:
     // under the TMPDIR of an app conversation.
     let saved = [
-        c.stand_in.home.join("tool-results/long.txt"),
+        c.stand_in
+            .home
+            .join(format!("tool-results/{}-long.txt", conv.simple())),
         c.stand_in
             .home
             .join(format!("scratch/{conv}/tool-results/long.txt")),

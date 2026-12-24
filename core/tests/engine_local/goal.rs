@@ -607,10 +607,17 @@ async fn goal_turn_with_saved_results(
     let home = fs::canonicalize(&f.stand_in.home).unwrap();
     let name = |n: u8| format!("{}.txt", format!("{n:02x}").repeat(16));
     let results = home.join(format!("scratch/{}/tool-results", f.conversation));
-    let own = vec![results.join(name(1)), results.join(name(2))];
+    let of = |conversation: Uuid, n| format!("{}-{}", conversation.simple(), name(n));
+    let shared = home.join("tool-results");
+    let own = vec![
+        results.join(name(1)),
+        results.join(name(2)),
+        shared.join(of(f.conversation, 6)),
+    ];
     let elsewhere = home.parent().unwrap().join("elsewhere").join(name(3));
     let foreign = vec![
-        // Another conversation's file, a file that a result of this turn names, and one that a link leads to.
+        // Two files of other conversations, a file that a result of this turn names, and one that a link leads to.
+        shared.join(of(Uuid::new_v4(), 7)),
         home.join(format!("scratch/{}/tool-results", Uuid::new_v4()))
             .join(name(4)),
         elsewhere.clone(),
@@ -637,11 +644,11 @@ async fn goal_turn_with_saved_results(
     let environment = fs::read_to_string(home.parent().unwrap().join("env")).unwrap();
     let tmp = format!("TMPDIR={}", results.parent().unwrap().display());
     assert!(environment.lines().any(|line| line == tmp), "{environment}");
-    for file in own.iter().chain(&foreign[..2]) {
+    for file in own.iter().chain(&foreign[..3]) {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, "Room QZ4471 is upstairs.").unwrap();
     }
-    std::os::unix::fs::symlink(&elsewhere, &foreign[2]).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &foreign[3]).unwrap();
     (core, own, foreign)
 }
 

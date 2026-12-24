@@ -20,19 +20,28 @@ const BLOCK_OPEN: &str = "<lina-saved-result>";
 /// counts, and 32,000 stays well under its token limit. The engine takes the same number in `open` (docs/core/engine.md).
 pub const RESULT_MAX: usize = 32_000;
 
+/// The start of the name of every file a call of `conversation` saves in the folder all agents share.
+pub fn file_prefix(conversation: Uuid) -> String {
+    format!("{}-", conversation.simple())
+}
+
 /// Shortens `text` when it exceeds [`RESULT_MAX`] bytes or its tool's own `budget` in characters.
-pub fn fit(home: &Path, budget: Option<usize>, text: String) -> String {
+pub fn fit(home: &Path, conversation: Uuid, budget: Option<usize>, text: String) -> String {
     if text.len() > RESULT_MAX || budget.is_some_and(|b| text.chars().count() > b) {
-        shorten(home, &text)
+        shorten(home, conversation, &text)
     } else {
         text
     }
 }
 
-fn shorten(home: &Path, text: &str) -> String {
+fn shorten(home: &Path, conversation: Uuid, text: &str) -> String {
     let dir = home.join("tool-results");
     // Fresh UUID prevents any model-supplied call id from entering a filesystem path.
-    let path = dir.join(format!("{}.txt", Uuid::new_v4().simple()));
+    let path = dir.join(format!(
+        "{}{}.txt",
+        file_prefix(conversation),
+        Uuid::new_v4().simple()
+    ));
     let pageable = pageable(text);
     let place = if fs::create_dir_all(&dir)
         .and_then(|()| fs::write(&path, &*pageable))

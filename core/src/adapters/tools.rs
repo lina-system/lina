@@ -76,7 +76,7 @@ use crate::talk::frames::Frame;
 pub(crate) use crate::talk::frames::Step;
 use crate::talk::{Kind, Turn};
 pub(crate) use crate::text::one_line;
-pub use budget::RESULT_MAX;
+pub use budget::{RESULT_MAX, file_prefix};
 
 pub type Body = Box<dyn Fn(Value, String) -> BoxFuture<'static, Value> + Send + Sync>;
 pub type Ask = Box<dyn Fn(&Value) -> Option<Question> + Send + Sync>;
@@ -603,9 +603,10 @@ impl Tools {
         Ok(entry)
     }
 
-    pub fn fit(&self, name: &str, text: String) -> String {
+    pub fn fit(&self, conversation: Uuid, name: &str, text: String) -> String {
         budget::fit(
             &self.home,
+            conversation,
             self.entries.get(name).and_then(|e| e.budget),
             text,
         )
@@ -665,15 +666,17 @@ mod tests {
         let b: Body = Box::new(|a, _| Box::pin(future::ready(a)));
         tools.register("big", Entry::plain("", json!({"type": "object"}), Step::Other, Some(1_000), |_| String::new(), b));
         let text = "é line\n".repeat(300);
-        let fitted = tools.fit("big", text.clone());
+        let conversation = Uuid::new_v4();
+        let fitted = tools.fit(conversation, "big", text.clone());
+        assert!(fitted.contains(&format!("/tool-results/{}", file_prefix(conversation))));
         assert!(fitted.starts_with("<lina-saved-result>\nThis tool result was too large to show whole (2100 characters)."));
         assert!(fitted.contains("That file is yours to read: page through it with `read`") && fitted.chars().count() < 2_000);
         assert_eq!(saved(&fitted), text);
         let small = "x".repeat(32_000);
-        assert_eq!(tools.fit("search", small.clone()), small);
+        assert_eq!(tools.fit(conversation, "search", small.clone()), small);
         // 33,000 bytes in 11,000 characters: the bound counts bytes, as the route's own swap cannot count fewer.
         let wide = "가".repeat(11_000);
-        let capped = tools.fit("search", wide.clone());
+        let capped = tools.fit(conversation, "search", wide.clone());
         assert!(capped.starts_with("<lina-saved-result>") && saved(&capped) == wide);
     }
 

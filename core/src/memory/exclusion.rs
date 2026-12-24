@@ -308,37 +308,34 @@ pub(crate) async fn withholds(
     records::withholds(tx, turn, text).await
 }
 
-/// Removes the files under the folders `pending` written since `since` that hold one of `values`: long tool results and the engine
-/// session's own copies, which no row records. The folder of long results is shared by all agents, so only what
-/// [`withholds`] looks for belongs here.
+/// Removes the files among `pending`, and in the folders among it, that were written since `since` and hold one of
+/// `values`: long tool results and the engine session's own copies, which no row records. No link is followed.
 pub(crate) fn remove_files(mut pending: Vec<PathBuf>, values: &[String], since: SystemTime) {
     let written: Vec<(&String, Option<Regex>)> = values
         .iter()
         .map(|value| (value, as_written(value)))
         .collect();
-    while let Some(folder) = pending.pop() {
-        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let path = entry.path();
-            let Ok(about) = entry.metadata() else {
-                continue;
-            };
-            if about.is_dir() {
-                pending.push(path);
-                continue;
-            }
-            if !about.is_file() || about.modified().is_ok_and(|at| at < since) {
-                continue;
-            }
-            let holds = std::fs::read(&path).is_ok_and(|bytes| {
-                let text = String::from_utf8_lossy(&bytes);
-                written.iter().any(|(value, pattern)| match pattern {
-                    Some(pattern) => pattern.is_match(&text),
-                    None => text.contains(value.as_str()),
-                })
-            });
-            if holds && let Err(error) = std::fs::remove_file(&path) {
-                eprintln!("lina-core: removing {}: {error}", path.display());
-            }
+    while let Some(path) = pending.pop() {
+        let Ok(about) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if about.is_dir() {
+            let entries = std::fs::read_dir(&path).into_iter().flatten().flatten();
+            pending.extend(entries.map(|entry| entry.path()));
+            continue;
+        }
+        if !about.is_file() || about.modified().is_ok_and(|at| at < since) {
+            continue;
+        }
+        let holds = std::fs::read(&path).is_ok_and(|bytes| {
+            let text = String::from_utf8_lossy(&bytes);
+            written.iter().any(|(value, pattern)| match pattern {
+                Some(pattern) => pattern.is_match(&text),
+                None => text.contains(value.as_str()),
+            })
+        });
+        if holds && let Err(error) = std::fs::remove_file(&path) {
+            eprintln!("lina-core: removing {}: {error}", path.display());
         }
     }
 }
