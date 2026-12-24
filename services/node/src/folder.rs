@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use lina_core::artifacts;
-use lina_core::goals::contract::node_tools::{SHELL, Tool};
+use lina_core::goals::contract::node_tools::{ENGINE, SHELL, Tool};
 use lina_core::goals::contract::run_after::{self, AfterFile};
 use rustix::fs::{self as at, AtFlags, CWD, Mode, OFlags};
 use rustix::io::Errno;
@@ -722,6 +722,12 @@ pub enum Location {
     Warm,
 }
 
+/// The file in the task folder that names the claim which last made the work folder or opened the engine session there for
+/// the run.
+pub(crate) fn holder(run: Uuid) -> String {
+    format!("{run}.generation")
+}
+
 impl Folder {
     /// Opens the task folder under the disk gate so any concurrent sweep sees it running.
     pub fn open(folder: &Path, task: Uuid) -> io::Result<Self> {
@@ -844,6 +850,24 @@ impl Folder {
         Ok(())
     }
 
+    /// Whether an earlier claim of the run was here.
+    fn opened(&self, run: Uuid) -> bool {
+        self.in_use.kind(holder(run)).is_ok_and(|at| at.is_some())
+    }
+
+    pub(crate) fn hold(&self, given: &Given) -> io::Result<()> {
+        let generation = given.claim_generation.to_string();
+        self.in_use.write(holder(given.run), generation.as_bytes())
+    }
+
+    /// Sets the work folder aside for `resume::take_over`, which then clones the run's saved revision.
+    pub(crate) fn keep_work(&self, _run: Uuid) -> io::Result<()> {
+        self.set_aside(
+            &self.opened_work()?,
+            "the run goes back to its saved revision",
+        )
+    }
+
     pub async fn checkout(&self, given: &Given) -> Result<(bool, Option<Checkout>), SetUp> {
         if self.in_use.kind("work")? == Some(at::FileType::Symlink) {
             note(
@@ -855,8 +879,16 @@ impl Folder {
         // Opened once for the whole update, so that one swapped meanwhile is neither written nor removed.
         let old = self.in_use.folder("work")?;
         let mut continued = old.is_some();
+        // Before the work folder is there, so the next claim knows it was made for this run and not yet restored.
+        let hold = || match given.tool.as_deref() {
+            Some(ENGINE) => self.hold(given),
+            _ => Ok(()),
+        };
         let checkout = match &given.repo {
             None => {
+                if !continued {
+                    hold()?;
+                }
                 self.in_use.sub("work")?;
                 None
             }
@@ -916,6 +948,7 @@ impl Folder {
                     } else {
                         made.await?;
                     }
+                    hold()?;
                     // Across file systems this copies the checkout. The copy keeps the task locked when the run is
                     // stopped meanwhile, so that no later run meets it.
                     let (task, held) = (self.in_use.at("")?, self.held()?);
@@ -950,7 +983,11 @@ impl Folder {
                         .as_deref()
                         .ok_or_else(|| SetUp::Git("missing pinned checkout".into()))?;
                     let head = self.revision()?;
-                    if head != given.workspace_head.as_deref().unwrap_or(base) {
+                    // An earlier claim of this run was here, so it may have committed past the recorded revision
+                    // (lina#2092). `resume` moves that work aside or compares it before the engine starts.
+                    if !self.opened(given.run)
+                        && head != given.workspace_head.as_deref().unwrap_or(base)
+                    {
                         return Err(SetUp::Git("different checkout".into()));
                     }
                     if head != base {
@@ -969,6 +1006,30 @@ impl Folder {
             }
         };
         Ok((continued, checkout))
+    }
+    /// What `git ls-tree` says of every file of `revision`, ended by NUL each. A few small trees can name files without
+    /// end, so more than `most` bytes are an error.
+    pub async fn tracked(&self, revision: &str, most: u64) -> io::Result<Vec<u8>> {
+        let work = self.opened_work()?;
+        let seal = Seal::of(&self.node, &work.path()?)?;
+        let mut child = command(&seal)
+            .args(["ls-tree", "-r", "-z", revision])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut group = Group::of(&child);
+        let mut listing = Vec::new();
+        let listed = child.stdout.take().expect("ls-tree's stdout is piped");
+        listed.take(most + 1).read_to_end(&mut listing).await?;
+        if listing.len() as u64 > most {
+            return Err(io::Error::other("the commit names too many files"));
+        }
+        let status = child.wait().await?;
+        group.ended();
+        if !status.success() {
+            return Err(io::Error::other("git ls-tree failed"));
+        }
+        Ok(listing)
     }
     pub fn revision(&self) -> Result<String, SetUp> {
         let work = self.opened_work()?;

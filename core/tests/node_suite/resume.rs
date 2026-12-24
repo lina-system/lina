@@ -1,4 +1,5 @@
 use super::*;
+use lina_core::nodes::MachineId;
 
 fn command(id: &str, cmd: &str) -> Step {
     at_once(Reply::Asked(
@@ -176,6 +177,404 @@ async fn a_private_pair_is_restored_on_an_empty_node_and_mismatches_stop_before_
             }));
         }
     }
+}
+
+/// Has the node report heavy pressure, and waits until it has given up the evicted claim.
+async fn press(h: &Harness, db: &Client, key: &str, (task, run): (TaskId, RunId)) {
+    // Pressure moves only a run with a reservation, which a node with a fixed room never gets.
+    let size = json!({"memory_mib": 128, "parallelism": 1.0, "limit_mib": 4096, "disk_mib": 16384});
+    let claim: Uuid = db
+        .query_one(
+            "UPDATE goals.runs SET reservation=$2 WHERE run_id=$1 RETURNING claim",
+            &[&run.0, &size],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let mut poll = crate::live::capacity(0);
+    poll["claims"] = json!([{"run": run.0, "claim": claim}]);
+    poll["live"]["pressure"] = json!("drain");
+    poll["live"]["avail_cpus"] = json!(0);
+    let node = h.scripted(key);
+    let answer = node
+        .client
+        .post(format!("{}/poll", node.base))
+        .bearer_auth(&node.token)
+        .json(&poll)
+        .send()
+        .await
+        .unwrap();
+    let (status, body) = (answer.status(), answer.text().await.unwrap());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let answer: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(answer["stop"], json!([run.0]), "{body}");
+    let dir = h.task_dir("machine", task);
+    // The node holds the log's lock until it is done with the claim.
+    wait("the node still works on the evicted claim", async || {
+        let log = fs::File::open(dir.join("log.txt")).unwrap();
+        (engine_groups(&h.dir("machine")).is_empty() && log.try_lock().is_ok()).then_some(())
+    })
+    .await;
+}
+
+/// Evicts the run under pressure while its model request is open, and lets the same node take the run again.
+async fn evict(
+    h: &Harness,
+    db: &Client,
+    (machine, key): (MachineId, &str),
+    (task, run): (TaskId, RunId),
+    open: Sender<()>,
+) {
+    press(h, db, key, (task, run)).await;
+    open.send(()).unwrap();
+    // As if the node had stopped after the core kept the last usage report and before the journal said so.
+    let journal = h
+        .task_dir("machine", task)
+        .join(run.0.to_string())
+        .join("session.jsonl");
+    let text = fs::read_to_string(&journal).unwrap();
+    let (before, last) = text.rsplit_once("{\"recorded\"").unwrap();
+    let after = last.split_once('\n').unwrap().1;
+    fs::write(&journal, format!("{before}{after}")).unwrap();
+    let_back(db, machine, run).await;
+}
+
+async fn let_back(db: &Client, machine: MachineId, run: RunId) {
+    // A node with a fixed room never takes back a run it lost. Live placement does when no other node fits, so name
+    // another former node.
+    let moved = db
+        .execute(
+            "UPDATE goals.runs SET not_before=now(),requeue_from=gen_random_uuid()
+            WHERE run_id=$1 AND state='queued' AND requeue_reason='pressure' AND requeue_from=$2",
+            &[&run.0, &machine.0],
+        )
+        .await
+        .unwrap();
+    assert_eq!(moved, 1);
+}
+
+async fn queue_code(h: &Harness, brief: &str) -> (TaskId, RunId) {
+    for name in ["follow-playbook", "principle-prove-it-works", "tdd"] {
+        skill(h, name);
+    }
+    let repo = lina_node::origin(&h.scratch.0).display().to_string();
+    let kind = TaskKind::Code { repo, base: None };
+    let opts = TaskOpts {
+        brief,
+        kind,
+        ..Default::default()
+    };
+    queue_engine(h, opts).await
+}
+
+fn committed(id: &str, step: &str) -> Step {
+    command(
+        id,
+        &format!(
+            "echo {id}-output; printf {step} >> items; git add items; git -c user.name=Worker -c user.email=worker@example.invalid commit -qm {id}"
+        ),
+    )
+}
+
+/// Writes the report and commits it: a code run ends in a clean folder.
+fn reported() -> Step {
+    command(
+        "report",
+        &format!(
+            "{WRITE_REPORT}; git add report.md; git -c user.name=Worker -c user.email=worker@example.invalid commit -qm report"
+        ),
+    )
+}
+
+/// Waits until the run is saved at its usage limit, and lets the limit pass.
+async fn pass_limit(db: &Client, run: RunId) {
+    wait("the run did not wait at its limit", async || {
+        db.query_opt("SELECT 1 FROM goals.runs WHERE run_id=$1 AND state='queued' AND limit_until IS NOT NULL", &[&run.0])
+            .await
+            .unwrap()
+    })
+    .await;
+    db.execute("UPDATE goals.runs SET state_at=now()-interval '7 minutes',limit_until=now()-interval '6 minutes',not_before=now()-interval '6 minutes' WHERE run_id=$1", &[&run.0]).await.unwrap();
+}
+
+/// The rows of the run's model requests, once the core has settled the one the eviction broke off.
+async fn settled_calls(db: &Client, run: RunId) -> usize {
+    wait("a request of the ended run has no row", async || {
+        db.query_opt(
+            "SELECT 1 FROM goals.runs WHERE run_id=$1 AND requests='{}'",
+            &[&run.0],
+        )
+        .await
+        .unwrap()
+    })
+    .await;
+    calls_of(db, run).await.len()
+}
+
+/// The core has every usage report of the journal, the ones its own claim could no longer send included.
+fn acknowledged(journal: &str) {
+    let ids = |kind: &str| -> Vec<Value> {
+        journal
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter_map(|mut change| Some(change.get_mut(kind)?.take()))
+            .collect()
+    };
+    let sent: Vec<Value> = ids("usage")
+        .iter()
+        .map(|usage| usage["request_id"].clone())
+        .collect();
+    assert!(!sent.is_empty());
+    assert_eq!(sent, ids("recorded"));
+}
+
+/// Waits until the run ended and answers the folder its evicted claim left.
+async fn ended_after_eviction(
+    h: &Harness,
+    db: &Client,
+    task: TaskId,
+    run: RunId,
+    generation: i64,
+) -> PathBuf {
+    let deadline = Instant::now() + WAIT;
+    let (row, log) = loop {
+        let row: Value = db
+            .query_one(
+                "SELECT to_jsonb(r) FROM (SELECT state,cause,attempt,claim_generation,requeue_reason,requeue_count,
+                not_before FROM goals.runs WHERE run_id=$1) r",
+                &[&run.0],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let log = fs::read_to_string(h.task_dir("machine", task).join("log.txt")).unwrap();
+        if !["queued", "running", "checking"].contains(&row["state"].as_str().unwrap()) {
+            break (row, log);
+        }
+        let refused = log.matches("the set-up failed").count();
+        assert!(
+            refused < 2 && Instant::now() < deadline,
+            "the reclaimed run does not end: {row}\n{log}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    let work = h.task_dir("machine", task).join("work");
+    let left = Command::new("git")
+        .args(["status", "--porcelain", "--ignored"])
+        .current_dir(work)
+        .output()
+        .unwrap();
+    let log = format!("{log}\n{}", String::from_utf8_lossy(&left.stdout));
+    assert_eq!(row["state"], "unverified", "{row}\n{log}");
+    let cause = row["cause"].as_str().unwrap();
+    assert!(cause.contains("needs review"), "{row}\n{log}");
+    assert_eq!(row["attempt"], 1);
+    assert_eq!(row["claim_generation"], generation);
+    h.task_dir("machine", task)
+        .join(format!("{}.before-{generation}", run.0))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_evicted_code_run_starts_again_on_the_same_node_and_keeps_its_work() {
+    starts_again("evicted_fresh", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_evicted_code_run_starts_again_in_a_container_slot_of_the_same_node() {
+    starts_again("evicted_slot", true).await;
+}
+
+async fn starts_again(name: &str, container: bool) {
+    let (broken_off, open) = held(Reply::Stream(vec!["Late.".into()], Some(usage(1, 1))));
+    let steps = vec![
+        command("one", "echo one-output; printf 1 >> items"),
+        broken_off,
+        committed("two", "2"),
+        reported(),
+        at_once(Reply::Stream(vec!["Done.".into()], Some(usage(180, 3)))),
+    ];
+    let (h, _gate) = start(name, steps).await;
+    let (task, run) = queue_code(&h, "Finish both. evicted-brief").await;
+    let (node, key) = h.join("machine").await;
+    let slots = h.dir("slots");
+    fs::create_dir(&slots).unwrap();
+    let runtime = crate::container_slot::fake_container_runtime(
+        &slots,
+        &slots.join("state"),
+        &slots.join("log"),
+    );
+    let flags = [
+        "--container-image",
+        "lina-slot:test",
+        "--container-runtime",
+        runtime.to_str().unwrap(),
+    ];
+    let _node = h.runner("machine", &key, 1, if container { &flags } else { &[] });
+    let db = owner(&h).await;
+    wait("the second request did not come", async || {
+        (asks(&h).len() == 2).then_some(())
+    })
+    .await;
+    evict(&h, &db, (node, &key), (task, run), open).await;
+
+    let left = ended_after_eviction(&h, &db, task, run, 2).await;
+    let requests = asks(&h);
+    assert_eq!(requests.len(), 5);
+    let first = &requests[2].body;
+    let briefs = texts(first, &["user"]).join(" ");
+    assert_eq!(briefs.matches("evicted-brief").count(), 1);
+    assert!(texts(first, &["tool"]).is_empty(), "a mixed session");
+    let dir = h.task_dir("machine", task);
+    assert_eq!(fs::read(dir.join("work/items")).unwrap(), b"12");
+    let journal = |dir: PathBuf| fs::read_to_string(dir.join("session.jsonl")).unwrap();
+    let (old, new) = (journal(left), journal(dir.join(run.0.to_string())));
+    assert!(old.contains("one-output") && !old.contains("two-output"));
+    assert!(new.contains("two-output") && !new.contains("one-output"));
+    acknowledged(&old);
+    assert_eq!(settled_calls(&db, run).await, 5);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_run_evicted_on_the_same_node_goes_back_to_its_saved_revision() {
+    let (broken_off, open) = held(Reply::Stream(vec!["Late.".into()], Some(usage(1, 1))));
+    let steps = vec![
+        committed("one", "1"),
+        at_once(Reply::Limited(600)),
+        committed("two", "2"),
+        broken_off,
+        committed("three", "3"),
+        reported(),
+        at_once(Reply::Stream(vec!["Done.".into()], Some(usage(180, 3)))),
+    ];
+    let (h, _gate) = start("evicted_saved", steps).await;
+    let (task, run) = queue_code(&h, "Finish all. evicted-brief").await;
+    let (node, key) = h.join("machine").await;
+    let _node = h.runner("machine", &key, 1, &[]);
+    let db = owner(&h).await;
+    pass_limit(&db, run).await;
+    wait("the resumed run did not ask again", async || {
+        (asks(&h).len() == 4).then_some(())
+    })
+    .await;
+    evict(&h, &db, (node, &key), (task, run), open).await;
+
+    let left = ended_after_eviction(&h, &db, task, run, 3).await;
+    let requests = asks(&h);
+    assert_eq!(requests.len(), 7);
+    let resumed = &requests[4].body;
+    let briefs = texts(resumed, &["user"]).join(" ");
+    assert_eq!(briefs.matches("evicted-brief").count(), 1);
+    let tools = texts(resumed, &["tool"]).join(" ");
+    assert!(tools.contains("one-output") && !tools.contains("two-output"));
+    let dir = h.task_dir("machine", task);
+    assert_eq!(fs::read(dir.join("work/items")).unwrap(), b"13");
+    // What the evicted claim did after the saved revision stays beside the restored folder.
+    assert_eq!(fs::read(left.join("work/items")).unwrap(), b"12");
+    let old = fs::read_to_string(left.join("session.jsonl")).unwrap();
+    assert!(old.contains("two-output"));
+    acknowledged(&old);
+    let saved: String = db
+        .query_one(
+            "SELECT p.state FROM goals.resume_points p JOIN goals.runs r ON r.run_id=p.run_id AND r.resume_revision=p.revision WHERE r.run_id=$1",
+            &[&run.0],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(saved, "committed");
+    assert_eq!(settled_calls(&db, run).await, 7);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_evicted_after_its_clone_and_before_its_start_is_restored_by_the_same_node() {
+    let steps = vec![
+        committed("one", "1"),
+        at_once(Reply::Limited(600)),
+        reported(),
+        at_once(Reply::Stream(vec!["Done.".into()], Some(usage(180, 3)))),
+    ];
+    let (h, _gate) = start("evicted_unstarted", steps).await;
+    let (task, run) = queue_code(&h, "Finish it. evicted-brief").await;
+    let (_, first) = h.join("first").await;
+    let saving = h.runner("first", &first, 1, &[]);
+    let db = owner(&h).await;
+    pass_limit(&db, run).await;
+    drop(saving);
+    let (node, key) = h.join("machine").await;
+    let gate = h.gate().await;
+    let mut starts = gate.hold_starts();
+    let stopped = lina_node::Runner::start_at(&h.dir("machine"), &gate.base, &key, 1, &h.bin, &[]);
+    tokio::time::timeout(WAIT, starts.recv())
+        .await
+        .expect("the node did not ask to start the run")
+        .unwrap();
+    let dir = h.task_dir("machine", task);
+    assert!(dir.join("work/items").is_file() && !dir.join(run.0.to_string()).exists());
+    press(&h, &db, &key, (task, run)).await;
+    drop(stopped);
+    let_back(&db, node, run).await;
+    let _node = h.runner("machine", &key, 1, &[]);
+
+    ended_after_eviction(&h, &db, task, run, 3).await;
+    let requests = asks(&h);
+    assert_eq!(requests.len(), 4);
+    let tools = texts(&requests[2].body, &["tool"]).join(" ");
+    assert!(tools.contains("one-output"));
+    assert_eq!(fs::read(dir.join("work/items")).unwrap(), b"1");
+    assert_eq!(settled_calls(&db, run).await, 4);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_that_could_not_clone_ends_the_run_with_that_cause_and_keeps_its_revision() {
+    let steps = vec![committed("one", "1"), at_once(Reply::Limited(600))];
+    let (h, _gate) = start("clone_gave_up", steps).await;
+    let (_, run) = queue_code(&h, "Finish it.").await;
+    let (_, key) = h.join("machine").await;
+    let saving = h.runner("machine", &key, 1, &[]);
+    let db = owner(&h).await;
+    pass_limit(&db, run).await;
+    drop(saving);
+    let node = h.scripted(&key);
+    let post = async |path: String, body: Value| {
+        let url = format!("{}/{path}", node.base);
+        let sent = node.client.post(url).bearer_auth(&node.token).json(&body);
+        let answer = sent.send().await.unwrap();
+        (answer.status(), answer.text().await.unwrap())
+    };
+    let poll = json!({"build": lina_core::VERSION, "room": 1, "tools": ["lina-engine"],
+        "claims": [], "facts": super::super::facts()});
+    let (_, offer) = post("poll".into(), poll).await;
+    let offer: Value = serde_json::from_str(&offer).unwrap();
+    let p = &offer["prepare"];
+    assert_eq!(p["run"], json!(run.0), "{offer}");
+    let start = json!({"start": {"run": run.0, "claim": p["claim"], "observed": p["pinned"]}});
+    let (_, given) = post("poll".into(), start).await;
+    let given: Value = serde_json::from_str(&given).unwrap();
+    assert_eq!(given["run"]["run"], json!(run.0), "{given}");
+    let end = json!({"claim": p["claim"], "checks": false, "cause": "exit", "exit_code": null,
+        "result": null, "head": null, "resume_error": "repository"});
+    let (status, body) = post(format!("runs/{}/end", run.0), end).await;
+    assert!(
+        status.is_success(),
+        "the core refused the end: {status} {body}"
+    );
+    let row = db
+        .query_one(
+            "SELECT r.state,r.cause,p.state FROM goals.runs r JOIN goals.resume_points p
+             ON p.run_id=r.run_id AND p.revision=r.resume_revision WHERE r.run_id=$1",
+            &[&run.0],
+        )
+        .await
+        .unwrap();
+    let row: [String; 3] = [0, 1, 2].map(|i| row.get(i));
+    assert_eq!(
+        row,
+        [
+            "unverified",
+            "resume: could not clone the repository",
+            "committed"
+        ]
+    );
 }
 
 #[cfg(target_os = "linux")]
