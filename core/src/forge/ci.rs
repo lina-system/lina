@@ -70,7 +70,7 @@ impl Ci {
                 }
             })
             .collect::<Result<_, _>>()?;
-        let http = reqwest::Client::builder()
+        let http = crate::http_client::builder()
             .user_agent("lina-forge")
             .timeout(Duration::from_secs(10))
             .redirect(redirect::Policy::none())
