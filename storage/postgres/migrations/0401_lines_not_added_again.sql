@@ -1,6 +1,13 @@
 -- Reading an old message again must not bring back a line that was replaced, ended or forgotten since. A fact that cites
 -- an old message is refused, also when it cites a later one beside it: the later one may say nothing about it.
--- Rollback: restore memory.add_line from 0292_contested_facts.sql.
+-- Rollback: restore memory.add_line from 0292_contested_facts.sql, then drop talk.message_times.
+
+-- When each of these messages was sent. The memory domain asks here instead of reading talk's table.
+CREATE FUNCTION talk.message_times(ids bigint[]) RETURNS TABLE (message_id bigint, sent_at timestamptz)
+    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT m.message_id, coalesce(m.ts, m.observed_at) FROM talk.messages AS m WHERE m.message_id = ANY(ids)
+$$;
+REVOKE ALL ON FUNCTION talk.message_times(bigint[]) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION memory.add_line(
     page text,
@@ -34,7 +41,7 @@ BEGIN
         IF EXISTS (
             SELECT 1 FROM memory.lines AS l
             JOIN memory.line_events AS e ON e.line_id = l.line_id AND e.kind = l.state
-            JOIN talk.messages AS m ON m.message_id = ANY(add_line.sources)
+            CROSS JOIN talk.message_times(add_line.sources) AS m
             WHERE l.state IN ('replaced', 'ended')
                 AND l.agent_id IN ('*', public.lina_current_agent())
                 AND l.holder = public.lina_current_person()
@@ -44,9 +51,7 @@ BEGIN
                 AND (EXISTS (SELECT 1 FROM memory.line_sources AS s
                              WHERE s.line_id = l.line_id AND s.message_id = m.message_id)
                      OR (m.message_id <> ALL(e.sources)
-                         AND coalesce(m.ts, m.observed_at) <= (
-                             SELECT min(coalesce(k.ts, k.observed_at)) FROM talk.messages AS k
-                             WHERE k.message_id = ANY(e.sources))))) THEN
+                         AND m.sent_at <= (SELECT min(k.sent_at) FROM talk.message_times(e.sources) AS k)))) THEN
             RETURN NULL;
         END IF;
     END IF;
