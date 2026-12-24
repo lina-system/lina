@@ -64,7 +64,11 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
             "--store-container" => container = Some(value),
             "--record" => target = crate::storage_target(value)?,
             "--keep" => keep = value.parse().ok().filter(|d| *d > 0).ok_or(Error::Usage)?,
-            "--large-files" => large_files = Some(value),
+            "--large-files" => {
+                // Wrong arguments are no result, so they are refused before anything is taken.
+                Address::parse(value).ok_or(Error::Usage)?;
+                large_files = Some(value);
+            }
             "--large-files-region" => region = value,
             _ => return Err(Error::Usage),
         }
