@@ -37,7 +37,7 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | --- | --- | --- |
 | **Lint** | `ci.yml` | `check_migration_numbers.py`, `check_migration_data.py`, `check_scenarios.py` (official scenario IDs and versions against the base commit), `check_domain_boundaries.py` (known crossings in `.github/domain-boundary-allowlist.txt`; [Domain boundaries](#domain-boundaries)), `check_release_migrations.py`, `check_agent_text.sh`, `check_arch_doc_links.py`, `check_ported_notices.py`, `check_skill_homes.py`, `check_old_names.py` (also [the word `channel`](#the-word-channel)), `check_anti_slop.py`, `check_action_pins.sh`, `check_core_loop_stays_deleted.sh`, `check_changelog.py` (edits to `CHANGELOG.md` require a change to `[workspace.package] version` in `Cargo.toml`), `check_frame_drift.py`, `check_blob_size.py` (500 KiB cap; exceptions in `.github/blob-size-allowlist.txt`), `check_rust_toolchain_pin.sh`, the supply-chain diff audit, `ruff check .`, and `check-clean-worktree` (blocking) pass. |
 | **Rust tests (Linux)** | `ci.yml` | Every queue entry needs a Linux result. Pull requests follow the core lane. All three workspace partitions must pass, including `core/tests/prompt_contract.rs` and `services/node` prompt checks. The first runs doc tests and the second runs formatting and Clippy with warnings denied. The prompt contract compares the fixed parts of two turns byte for byte and holds each part it recognises in the tested prompts to its own size budget. A section it does not recognise is counted with a neighbouring part, so give a new prompt section its own part and budget there. |
-| **Rust tests (macOS)** | `ci.yml` | Builds `lina-node` (with `lina-node/test-tools`) and `lina-telegram`, then runs `scripts/ci/cargo_test_parallel.py --jobs 2 --workspace --features lina-node/test-tools` on macOS (Homebrew Postgres with pgvector, no locale) for [selected queue paths](#macos-jobs-run-in-the-merge-queue), repair PRs, manual runs and every [nightly run](#nightly-run). |
+| **Rust tests (macOS)** | `ci.yml` | Both partitions must pass. One macOS job builds the workspace with `lina-node/test-tools`, runs the doc tests and hands the build on; each partition runs its share of it with `scripts/ci/cargo_test_parallel.py --jobs 2` on macOS (Homebrew Postgres with pgvector, no locale) for [selected queue paths](#macos-jobs-run-in-the-merge-queue), repair PRs, manual runs and every [nightly run](#nightly-run). |
 | **CI script tests** | `ci.yml` | `pytest tests/ci` passes when `tests/ci/`, `scripts/ci/`, `.github/`, `core/tests/`, `core/Cargo.toml`, `storage/Cargo.toml`, `cognition-engine/Cargo.toml`, `services/node/Cargo.toml`, or `services/telegram/Cargo.toml` change. |
 | **Library script tests** | `ci.yml` | `check_library_tests.py` passes, and `node --test`, `bun test`, and `statechart` (with pinned TLC and Lean) pass when `toolbox/`, `tests/design-eval/`, `scripts/ci/check_library_tests.py`, `ci.yml`, or `.github/actions/` change. |
 | **LINA Helper (macOS)** | `ci.yml` | Swift tests, `unlock` native checks, and helper app build pass when `services/helper/`, `ci.yml`, or `.github/actions/` change in a merge-queue entry or a `main-red-fix` (or `dev-red-fix`) pull request. [Skipped on a pull request](#macos-jobs-run-in-the-merge-queue). |
@@ -72,13 +72,14 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 
 The lens and browser paths also apply to CI edits. An unknown diff runs both. The stage table describes ordinary runs without a red-fix label.
 
-### Linux workspace and goal partitions
+### Workspace and goal partitions
 
-Each runner builds with the dependency cache warmed on `main`. `cargo nextest list --partition` assigns
-tests by binary and test name. `scripts/ci/cargo_test_parallel.py` runs the selected cases together
+Each Linux runner builds with the dependency cache warmed on `main`; the macOS cache comes from the nightly run.
+`cargo nextest list --partition` assigns each test by its name, so it runs in exactly one partition. `scripts/ci/cargo_test_parallel.py` runs the selected cases together
 with `--exact` so they share one Postgres cluster per binary. An ignored or missing case fails the
 run. The forge timing test runs alone at the end of its partition. Only the required aggregate
-name can suppress a repeat on an identical queue tree.
+name can suppress a repeat on an identical queue tree. The macOS partitions share one build, which is kept for a day:
+after that, re-run all jobs instead of the failed ones.
 
 ### Engine-only tests
 
@@ -150,7 +151,7 @@ The following checks stay in effect throughout the switch.
 
 - Node capacity, placement, goals, workers, judge checks, scheduler scripts and their selected tests. Under `core/`, `_PLATFORM_CORE_PATHS` also includes `src/memory/pages/history.rs`, `src/memory/reembed.rs`, `src/platform/models/model/parts.rs`, `src/adapters/serve/oauth.rs`, `src/adapters/tools/skill_view.rs`, `tests/engine_local/reembed.rs` and the `tests/talk/secrets` prefix.
 - Locale and platform paths under `core/`, `storage/`, `cognition-engine/`, and `services/`, and paths containing `macos`, `darwin`, `launchd` or `keychain` outside `apps/`, `agent-runtime/`, `tests/browser/` and `tests/design-eval/`.
-- Rust toolchains, Cargo inputs, the core build script, engine native crates and build scripts, worker sources, package manifests, lockfiles and server packaging, plus `.github/workflows/ci.yml` and `.github/actions/`.
+- Rust toolchains, Cargo inputs, the core build script, engine native crates and build scripts, worker sources, package manifests, lockfiles and server packaging, plus `.github/workflows/ci.yml`, `.github/actions/`, `.config/` and `scripts/ci/cargo_test_parallel.py`.
 
 `Rust tests (macOS)`, `LINA Helper (macOS)`, and `Engine add-on and binary (darwin-arm64)` skip on ordinary pull requests. Their merge-queue entries run them on the lanes of the diff, and a failure there removes the entry from the queue, so they still block every merge. GitHub-hosted macOS runners are few: since 2026-12-18 pull requests used 158 of their minutes and the queue 102, running the same jobs twice ([lina#2003](https://github.com/lina-system/lina/issues/2003)). The Release workflow, which a pull request runs only when it changes the release, skips its macOS engine there too. Its [nightly run](#nightly-run) builds it. A pull request that touches macOS code can run them before the queue with a manual run (`gh workflow run ci.yml --ref <branch>`).
 

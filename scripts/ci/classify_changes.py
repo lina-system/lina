@@ -67,6 +67,8 @@ _PLATFORM_PREFIXES = (
     "agent-runtime/crates/", "agent-runtime/packages/natives/", "agent-runtime/scripts/bazel-natives.ts",
     "agent-runtime/bun.lock", "agent-runtime/package.json", "agent-runtime/lina/build.ts", "agent-runtime/lina/test/worker-package.test.ts",
     "agent-runtime/packages/coding-agent/scripts/build-binary.ts",
+    # Only the macOS jobs write and read a test archive.
+    ".config/", "scripts/ci/cargo_test_parallel.py",
 )
 _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
 _RUST_PLATFORM_TOKENS = ("locale", "linux", "arm64", "aarch64", "platform")
