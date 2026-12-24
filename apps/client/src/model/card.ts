@@ -72,6 +72,8 @@ export interface Card {
   readonly id: string; readonly mark: Mark; readonly title: string; readonly struck: boolean; readonly agent: string;
   /** An open question's small line above its title: that it is a question, whose it is and which goal it belongs to. */
   readonly above: string | null;
+  /** Why a question is asked, open or answered; null on every other card and when the agent gave none in words. */
+  readonly reason: string | null;
   readonly status: string; readonly folded: boolean; readonly options: readonly CardOption[]; readonly pictures: boolean;
   readonly rest: boolean; readonly approval: { readonly line: string | null; readonly code: boolean; readonly wraps: boolean } | null; readonly file: ResultFile | null;
   readonly spend: Spend | null;
@@ -83,7 +85,7 @@ const closed = (item: Item) => item.state === "done" || item.state === "dropped"
 
 export function cardOf(item: Item, context: CardContext): Card {
   const name = context.names.get(item.agent) ?? "";
-  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, above: null, status: item.line, folded: false, options: [], pictures: false, rest: false, approval: null, file: item.state === "done" ? resultFile(item, context.rows) : null, spend: null };
+  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, above: null, reason: null, status: item.line, folded: false, options: [], pictures: false, rest: false, approval: null, file: item.state === "done" ? resultFile(item, context.rows) : null, spend: null };
   if (item.kind === "task") return { ...card, mark: { kind: "task", step: item.state === "not_started" ? "not_started" : item.state === "done" ? "passed" : "going" } };
   if (item.kind === "goal") {
     const spend = spendOf(item);
@@ -102,13 +104,16 @@ export function cardOf(item: Item, context: CardContext): Card {
   // A question that went ahead on its recommendation stays a question the person can still answer (lina#709). The gate
   // never goes ahead (lina#112).
   const wentAhead = item.todo.went_ahead && !item.todo.approval;
+  // The core makes a question without options endable once its goal ends; one already answered stays a question.
+  const answered = closed(item) && !!item.todo.answer;
+  const reason = item.todo.approval || (endable(item) && !answered) || goalAsk(item) ? null : item.todo.reason || null;
 
   if (closed(item) && !wentAhead) {
     if (item.todo.answered_by === "agent" && item.todo.answer_source !== "this_turn") {
-      return { ...card, mark: { kind: "agent" }, folded: true, title: todoTitle(item, goal?.title), status: (item.todo.note ?? item.line).replace(/\s+/g, " ").trim() };
+      return { ...card, reason, mark: { kind: "agent" }, folded: true, title: todoTitle(item, goal?.title), status: (item.todo.note ?? item.line).replace(/\s+/g, " ").trim() };
     }
     const answer = item.todo.answer === null ? "" : optionOf(answerLabel(item, item.todo.answer)).label.replace(/\s+/g, " ").trim();
-    return { ...card, folded: true, struck: !answer, title: todoTitle(item, goal?.title), status: answer };
+    return { ...card, reason, folded: true, struck: !answer, title: todoTitle(item, goal?.title), status: answer };
   }
   const mark: Mark = endable(item) ? { kind: "checkbox", ticked: context.ticked } : { kind: "question" };
   const struck = endable(item) && context.ticked;
@@ -134,7 +139,7 @@ export function cardOf(item: Item, context: CardContext): Card {
   // A goal's ask with no line of its own has the goal's title in its own title, so only the agent names it.
   const owner = (asked && !item.line) || !goal?.title ? name : goal.title;
   return {
-    ...card, mark, struck, title: todoTitle(item, goal?.title),
+    ...card, reason, mark, struck, title: todoTitle(item, goal?.title),
     above: mark.kind === "question" ? [W.ask, name, owner === name ? null : owner].filter(Boolean).join(SEP) : null,
     status: wentAhead ? `${W.byDefault}${SEP}${taken}` : mark.kind === "question" ? "" : owner,
     options: [...options.filter((option) => option.recommended), ...options.filter((option) => !option.recommended)],

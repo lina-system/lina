@@ -27,6 +27,8 @@ mod intake_measure;
 mod limits;
 #[path = "engine_local/precheck.rs"]
 mod precheck;
+#[path = "engine_local/recorded_failure.rs"]
+mod recorded_failure;
 #[path = "engine_local/reembed.rs"]
 mod reembed;
 #[path = "engine_local/sweep.rs"]
