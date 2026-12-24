@@ -120,7 +120,7 @@ const BOARD: &str = concat!("WITH goal AS MATERIALIZED (
 static ROWS: LazyLock<String> = LazyLock::new(|| {
     BOARD
         .replace("RUN_LINE", super::activity::RUN_LINE)
-        .replace("PERSON_STOPPED", super::run::PERSON_STOPPED)
+        .replace("PERSON_STOPPED", super::run::STOPPED_BY_PERSON)
 });
 
 /// The groups, in the order they are shown.

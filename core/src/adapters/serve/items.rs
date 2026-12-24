@@ -697,11 +697,12 @@ async fn answer(
         ),
     };
     let todo = TodoId(id);
-    let (keeper, spend) = app
+    let (keeper, spend, resume) = app
         .shared(async |tx| {
             let keeper = goals::todo_keeper(tx, todo).await?;
             let spend = goals::spend::is_card(tx, todo).await?;
-            Ok((keeper, spend))
+            let resume = goals::is_resume_card(tx, todo).await?;
+            Ok((keeper, spend, resume))
         })
         .await?;
     if spend && device.is_none() {
@@ -711,7 +712,14 @@ async fn answer(
             "Only an owner device can answer a spending request.",
         ));
     }
-    if let Some(keeper) = keeper.filter(|_| !spend) {
+    if resume && device.is_none() {
+        return Err(Refusal::new(
+            StatusCode::FORBIDDEN,
+            "not_owner_device",
+            "Only an owner device can answer whether a stopped goal goes on.",
+        ));
+    }
+    if let Some(keeper) = keeper.filter(|_| !spend && !resume) {
         return answer_todo(&app, todo, given, expected, &keeper, client, device).await;
     }
     if expected.any() {
@@ -728,6 +736,9 @@ async fn answer(
             };
             if spend && todos.contains(&todo) {
                 goals::spend::answered(tx, todo).await?;
+            }
+            if resume && todos.contains(&todo) {
+                goals::resume_answered(tx, todo).await?;
             }
             Ok(Ok(load_items(tx, &todos, app.hold).await?))
         })
@@ -772,12 +783,58 @@ async fn check(State(app): AppState, body: Bytes) -> JsonRes {
     Ok(Json(json!({"items": items})))
 }
 
-async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
+/// Whether answering this to-do approves something.
+fn is_approval(told: &goals::Told) -> bool {
+    told.approval.is_some()
+        || told.once_key.as_deref().is_some_and(|k| {
+            k.starts_with("outward:")
+                || matches!(
+                    Key::parse(k),
+                    Some(Key::Question {
+                        kind: Kind::Approval,
+                        ..
+                    })
+                )
+        })
+}
+
+async fn reopen(
+    State(app): AppState,
+    device: Option<Device>,
+    Path(id): Path<String>,
+) -> JsonRes<Item> {
     let id = parse_uuid(&id, || unknown("to-do"))?;
     let mut item = app
         .shared(async |tx| {
+            // Reopening takes the answer back, and with it an approval that was not used yet.
+            let told = goals::todo_went(tx, TodoId(id)).await?;
+            let act = match &told {
+                Some(told) => {
+                    let key = told.once_key.as_deref().and_then(Key::parse);
+                    crate::store::within(tx, &told.keeper, async || {
+                        chat::tool_calls::named_act(tx, key.as_ref()).await
+                    })
+                    .await?
+                }
+                None => None,
+            };
+            if (act.is_some() || told.as_ref().is_some_and(is_approval)) && device.is_none() {
+                return Ok(Err(Refusal::new(
+                    StatusCode::FORBIDDEN,
+                    "not_owner_device",
+                    "Only an owner device can reopen an approval request or a question that lets an act run.",
+                )));
+            }
             Ok(match goals::todo_reopen(tx, TodoId(id)).await? {
-                Reopened::Open => Ok(load_item(tx, id, app.hold).await?),
+                Reopened::Open => {
+                    if let (Some(told), Some((conversation, act))) = (&told, &act) {
+                        crate::store::within(tx, &told.keeper, async || {
+                            grant::revoke_act(tx, *conversation, act).await
+                        })
+                        .await?;
+                    }
+                    Ok(load_item(tx, id, app.hold).await?)
+                }
                 Reopened::Unknown if goals::goal_known(tx, GoalId(id)).await? => {
                     Err(Refusal::conflict(
                         "goal_not_reopenable",
@@ -1184,20 +1241,7 @@ async fn answer_todo(
             }
             // Any to-do, since a goal's card that asks for a write in a folder has no once key.
             let pre_told = goals::todo_went(tx, todo).await?;
-            let is_approval = pre_told.as_ref().is_some_and(|told| {
-                told.approval.is_some()
-                    || told.once_key.as_deref().is_some_and(|k| {
-                        k.starts_with("outward:")
-                            || matches!(
-                                Key::parse(k),
-                                Some(Key::Question {
-                                    kind: Kind::Approval,
-                                    ..
-                                })
-                            )
-                    })
-            });
-            if is_approval && device.is_none() {
+            if pre_told.as_ref().is_some_and(is_approval) && device.is_none() {
                 return Ok(Err(Refusal::new(
                     StatusCode::FORBIDDEN,
                     "not_owner_device",
@@ -1326,18 +1370,8 @@ async fn answer_todo(
                     }
                 }
                 let native = Some(reply);
-                let act = match &key {
-                    Some(Key::Question {
-                        kind: crate::permissions::ask::todo::Kind::Clarify,
-                        conversation,
-                        content_version,
-                        secret: None,
-                    }) => chat::tool_calls::act_json(tx, *conversation, content_version)
-                        .await?
-                        .and_then(|v| serde_json::from_value(v).ok()),
-                    _ => None,
-                };
-                grant::grant_act(tx, keeper, key.as_ref(), &told.answer, act, device.is_some()).await?;
+                let act = chat::tool_calls::named_act(tx, key.as_ref()).await?;
+                grant::grant_act(tx, keeper, &told.answer, act, device.is_some()).await?;
                 let Some(row) = &row else { continue };
                 let conversation = match &key {
                     Some(Key::Question { conversation, .. }) => *conversation,

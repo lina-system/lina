@@ -16,9 +16,9 @@ async fn msg(o: &Client, uid: &str, room: &str) -> i64 {
 }
 
 async fn ch_msg(o: &Client, key: &str) -> i64 {
-    let q = "WITH account AS (INSERT INTO memory.channel_accounts (channel, key) VALUES ('signal', 'me') ON CONFLICT (channel, key) DO UPDATE SET key = excluded.key RETURNING account_id),
-                  room AS (INSERT INTO memory.channel_rooms (account_id, key) SELECT account_id, 'room' FROM account ON CONFLICT (account_id, key) DO UPDATE SET key = excluded.key RETURNING room_id, account_id)
-             INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live) SELECT room_id, $1, account_id, now(), 'the sailboat is red', true FROM room RETURNING message_id";
+    let q = "WITH account AS (INSERT INTO channels.accounts (channel, key) VALUES ('signal', 'me') ON CONFLICT (channel, key) DO UPDATE SET key = excluded.key RETURNING account_id),
+                  room AS (INSERT INTO channels.rooms (account_id, key) SELECT account_id, 'room' FROM account ON CONFLICT (account_id, key) DO UPDATE SET key = excluded.key RETURNING room_id, account_id)
+             INSERT INTO channels.messages (room_id, key, sender, ts, text, live) SELECT room_id, $1, account_id, now(), 'the sailboat is red', true FROM room RETURNING message_id";
     one(o, q, &[&key]).await
 }
 
@@ -71,7 +71,7 @@ async fn a_channel_line_records_its_channel_source_when_added_and_when_repeated(
     let (first, later) = (ch_msg(&o, "one").await, ch_msg(&o, "two").await);
     let alpha = agent(&db, "alpha").await;
     let p = page(&alpha).await;
-    let call = "SELECT memory.add_channel_line($1, NULL, current_date, $2, $3)";
+    let call = "SELECT channels.add_line($1, NULL, current_date, $2, $3)";
     let line: i64 = one(&alpha, call, &[&p, &SAIL, &first]).await;
     let again: Option<i64> = one(&alpha, call, &[&p, &SAIL, &later]).await;
     check! {
