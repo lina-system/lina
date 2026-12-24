@@ -1253,6 +1253,34 @@ exec "$REAL_GIT" "$@"
     }
 
     #[tokio::test]
+    async fn a_run_does_not_start_in_a_work_folder_that_is_a_link() {
+        let temp = TempDir::new("work-link");
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(),
+        }))
+        .unwrap();
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        assert!(!folder.checkout(&given).await.unwrap().0);
+        assert!(folder.checkout(&given).await.unwrap().0, "a later run goes on in the folder");
+        fs::remove_dir(&folder.work).unwrap();
+        let other = temp.path().join("other");
+        fs::create_dir(&other).unwrap();
+        symlink(&other, &folder.work).unwrap();
+        assert!(folder.checkout(&given).await.is_err(), "the run starts where the link leads");
+    }
+
+    #[test]
+    fn a_task_folder_that_is_a_link_is_not_opened() {
+        let temp = TempDir::new("task-link");
+        let (node, other, task) = (temp.path().join("node"), temp.path().join("other"), Uuid::new_v4());
+        fs::create_dir_all(node.join("tasks")).unwrap();
+        fs::create_dir(&other).unwrap();
+        symlink(&other, node.join("tasks").join(task.to_string())).unwrap();
+        assert!(Folder::open(&node, task).is_err(), "the task folder is the one the link leads to");
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
     async fn a_resumed_checkout_keeps_unpublished_work_unless_it_is_on_another_branch() {
         let temp = TempDir::new("resumed-branch");
         let origin = temp.path().join("origin");

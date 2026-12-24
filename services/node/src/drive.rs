@@ -2989,6 +2989,38 @@ esac
     }
 
     #[tokio::test]
+    async fn a_link_in_the_place_of_a_work_folder_lets_a_held_run_write_nowhere_else() {
+        if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
+            return;
+        }
+        let shell = lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == SHELL).unwrap();
+        for linked in ["nothing", "work", "task"] {
+            let node = TempDir::outside_tmp("linked");
+            let (task, other) = (node.path().join("tasks/one"), node.path().join("seals/other"));
+            let work = task.join("work");
+            fs::create_dir_all(other.join("work")).unwrap();
+            fs::create_dir_all(node.path().join("tasks")).unwrap();
+            match linked {
+                "work" => {
+                    fs::create_dir(&task).unwrap();
+                    std::os::unix::fs::symlink(other.join("work"), &work).unwrap();
+                }
+                "task" => std::os::unix::fs::symlink(&other, &task).unwrap(),
+                _ => fs::create_dir_all(&work).unwrap(),
+            }
+            let (own, reached) = (work.join("own"), other.join("work/reached"));
+            if let Ok(mut held) = held_command(Path::new("/bin/sh"), shell, Mode::Confined, &[&work], None, &[]) {
+                held.args(["-c", ": > \"$1\"; : > \"$2\"", "sh"]).args([&reached, &own]).stderr(Stdio::null());
+                held.status().await.unwrap();
+            }
+            if linked == "nothing" {
+                assert!(own.exists(), "set-up: a run cannot write its own work folder");
+            }
+            assert!(!reached.exists(), "a run wrote outside its task, with a link in the place of: {linked}");
+        }
+    }
+
+    #[tokio::test]
     async fn shell_runs_capture_exit_codes_output_and_isolate_concurrent_workspaces() {
         if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
             return;

@@ -1881,6 +1881,16 @@ pub(crate) mod test_support {
             fs::create_dir_all(&p).unwrap();
             Self(p)
         }
+        /// Beside the test program, for a test that needs a folder outside the temporary ones every held run may write.
+        pub fn outside_tmp(tag: &str) -> Self {
+            let program = fs::canonicalize(env::current_exe().unwrap()).unwrap();
+            let p = program.with_file_name(format!("lina-node-{tag}-{}", Uuid::new_v4()));
+            for open in [env::temp_dir(), "/tmp".into()] {
+                assert!(!p.starts_with(fs::canonicalize(open).unwrap()), "set-up: {} may be written anyway", p.display());
+            }
+            fs::create_dir(&p).unwrap();
+            Self(p)
+        }
         pub fn path(&self) -> &Path { &self.0 }
     }
     impl Drop for TempDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
