@@ -43,7 +43,7 @@ A resend carries the same key, and each new request has a key of its own.
 A message names the task it is for.
 
 - **Notes, yes:** the goal session names the task. The core stores the note for that task's running run, and `run` names it to the node.
-- **Requests, not yet:** `IntakeRequest` has no field for a task. A request can point to a goal or a to-do through `thread_key`, `reply_to` or an ID in its text. Otherwise the core chooses where it goes. The response names the result in `route` and `target_id`.
+- **Requests, not yet:** `IntakeRequest` has no field for a task. A request can point to an open goal through `thread_key`. A request from the owner or an agent can also point to a goal or a to-do through `reply_to` or an ID in its text. Otherwise the core chooses where it goes. The response names the result in `route` and `target_id`.
 
 ### Ended task
 
@@ -51,7 +51,7 @@ A message to a task that has ended is refused and returned to its sender. A note
 
 - **Refused, yes for notes from `run_note`:** the tool refuses a task without a running run, and a task whose tool cannot take notes while it runs. If the run ends or goes back to the queue before a note is handed over, the note becomes `refused`. The run does not get that note when it resumes, and neither does a later run. So `refused` does not prove that the task has ended.
 - **Returned, partly:** the caller gets a refusal at once when no run is running. A note refused later only shows its `note_id` and outcome in the task's run details, where the goal session has to look for it.
-- **Requests, not yet:** a request that names an ended goal by ID is still delivered to that goal's session. A request on the thread of an ended goal is routed like a new one. Neither is returned to its sender because the goal ended.
+- **Requests, not yet:** the core does not check whether a goal named by ID has ended. An owner's request is still delivered to that goal's session. An agent's request is delivered there only if the agent it is addressed to owns the goal. Otherwise it is only recorded as `filed`. An ID in an outside party's text is ignored. A request on the thread of an ended goal is routed as if it had no thread. None of these is returned to its sender because the goal ended.
 
 ### States
 
@@ -66,7 +66,7 @@ Received, read and finished are three separate states, and none implies the next
 
 **Proposal:** lina#2575 asks for a cancel rule but does not set its details. The details below may change before this is built.
 
-The sender cancels a note by its `note_id` or a request by its `request_key`. For a request, "handed over" means that the core has recorded where it goes. The sender is told which of these happened:
+The sender cancels a note by its `note_id` or a request by its `request_key`. A request counts as handed over once a turn that carries it has started, or once it has opened work such as a goal or a to-do. The sender is told which of these happened:
 
 - **Not handed over yet:** the message is cancelled and the worker never gets it.
 - **Already handed over:** it is too late to cancel. The message stays as it is, and a correction is a new message with a key of its own.
