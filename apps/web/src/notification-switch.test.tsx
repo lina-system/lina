@@ -261,9 +261,12 @@ test.each(PLACES)("on %s, a saved choice whose new setting cannot be read shows 
   expect(write).toHaveBeenCalledTimes(1);
 });
 
-test.each([["the menu itself, as WebKit does on a pointer press", "profile-menu", "notification-switch"], ["another control", "bell", "bell"]])("after a retry the focus on %s ends on the right control", async (_, stands, ends) => {
-  const source = new SyntheticSource(), read = source.read.bind(source), { view, toggle } = await openSwitch(source, "the profile menu"), menu = view.getByTestId("profile-menu");
-  const part = (id: string) => (id === "profile-menu" ? menu : within(menu).getByTestId(id));
+test.each([
+  ["the profile menu", "the menu itself, as WebKit does on a pointer press", "profile-menu", "notification-switch"],
+  ["the profile menu", "another control", "bell", "bell"], ["Me", "another control", "person", "person"],
+] as const)("on %s, after a retry the focus on %s ends on the right control", async (place, _, stands, ends) => {
+  const source = new SyntheticSource(), read = source.read.bind(source), { view, toggle } = await openSwitch(source, place), menu = view.getByTestId("profile-menu");
+  const part = (id: string) => (id === "profile-menu" ? menu : id === "person" ? view.getByTestId(id) : placed(view, place).getByTestId(id));
   await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
   let down = true;
   source.read = (async (name, id) => name === "settings" && down ? { kind: "failed", offline: false, at: 1 } : read(name, id)) as SyntheticSource["read"];
@@ -271,8 +274,9 @@ test.each([["the menu itself, as WebKit does on a pointer press", "profile-menu"
   // A browser can focus an open dialog; jsdom needs the attribute for it.
   menu.tabIndex = -1;
   down = false;
-  fireEvent.click(within(menu).getByRole("button", { name: W.retry }));
+  fireEvent.click(placed(view, place).getByRole("button", { name: W.retry }));
   part(stands).focus();
+  expect(document.activeElement).toBe(part(stands));
   await waitFor(() => expect(toggle.getAttribute("role")).toBe("switch"));
   expect(document.activeElement).toBe(part(ends));
 });
