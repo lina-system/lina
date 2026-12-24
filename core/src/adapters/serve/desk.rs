@@ -649,6 +649,8 @@ pub(super) async fn copying(app: Arc<App>, mut sync: OutsideSync) {
         .as_deref()
         .expect("the core copies only a forge");
     let mut interval = tokio::time::interval(TICK);
+    // A pass can take many ticks. Made up for, they would let the next passes follow without a pause.
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
         sync.drive(&app.services.store, forge).await;

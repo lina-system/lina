@@ -396,6 +396,30 @@ async fn a_commit_that_arrives_after_its_refusal_is_kept_and_not_claimed() {
 }
 
 #[tokio::test]
+async fn a_branch_somebody_else_may_have_moved_during_a_push_is_not_deleted_later() {
+    let h = Hosts::setup("sync_race").await;
+    push(&h.album, "work", "b.txt", "one");
+    h.sync().drive(&h.store, &h.forge).await;
+    let two = push(&h.album, "work", "b.txt", "two");
+    let to = h.outside.join("album.git").display().to_string();
+    let beside = format!("{two}:refs/heads/beside");
+    git(&h.album, &["push", "--quiet", &to, &beside]);
+    // Somebody else moves the branch to the same commit while the copy's push runs, which then gets no answer.
+    let moved = format!(
+        "grep -q refs/heads/work || exit 0\nenv -u GIT_QUARANTINE_PATH git update-ref refs/heads/work {two}\nkill -9 $PPID"
+    );
+    hook(&h.outside, "pre-receive", &moved);
+    h.sync().drive(&h.store, &h.forge).await;
+    assert!(h.copied("work"));
+    assert_eq!(h.refused().await, []);
+
+    fs::remove_file(h.outside.join("album.git/hooks/pre-receive")).unwrap();
+    h.delete("work");
+    h.sync().drive(&h.store, &h.forge).await;
+    assert_eq!(h.at("work"), Some(two));
+}
+
+#[tokio::test]
 async fn a_branch_the_host_takes_too_long_over_holds_back_no_other() {
     let h = Hosts::setup("sync_hang").await;
     h.sync().drive(&h.store, &h.forge).await;

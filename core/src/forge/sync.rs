@@ -160,6 +160,8 @@ pub(super) struct Change {
 pub(super) enum Took {
     Made,
     Moved,
+    /// The host holds what the change wants, but nobody confirmed that this push did it.
+    There,
     Refused(String),
 }
 
@@ -243,6 +245,7 @@ pub(super) async fn push(
             }
             let answer = match flag {
                 "*" => Took::Made,
+                "=" => Took::There,
                 "!" if declined(summary) => Took::Refused("the outside host refused it".to_owned()),
                 "!" if summary.starts_with("[rejected]") => Took::Refused(THEIRS.to_owned()),
                 "!" => Took::Refused("the outside host did not take it".to_owned()),
@@ -264,8 +267,7 @@ pub(super) async fn push(
         left.retain(|change| {
             let arrived = there.get(&change.name) == change.object.as_ref();
             if arrived {
-                // Not `Made`: nobody confirmed that it was this push that made the ref.
-                took.insert(change.name.clone(), Took::Moved);
+                took.insert(change.name.clone(), Took::There);
             }
             !arrived
         });
@@ -548,7 +550,7 @@ impl OutsideSync {
                         }
                         row.refused = Some(why);
                     }
-                    Took::Made | Took::Moved => {
+                    Took::Made | Took::Moved | Took::There => {
                         // The only trace of the commit, so that the branch can be put back.
                         eprintln!(
                             "lina-core: copying {repo} to the outside host: deleted {name}, which was at {}",
@@ -626,10 +628,12 @@ impl OutsideSync {
                                 refused: Some(why.clone()),
                             }
                         }
-                        Took::Made | Took::Moved => SyncRef {
+                        Took::Made | Took::Moved | Took::There => SyncRef {
                             source,
                             commit: Some(object.clone()),
-                            ours: mine || matches!(answer, Took::Made),
+                            // Somebody else may have put the commit there, so the ref is no longer said to be this copy's.
+                            ours: matches!(answer, Took::Made)
+                                || mine && !matches!(answer, Took::There),
                             refused: None,
                         },
                     };

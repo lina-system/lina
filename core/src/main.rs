@@ -135,7 +135,7 @@ enum Error {
     #[error("no outside check was asked for the run {0}")]
     NoOutsideCheck(Uuid),
     #[error(
-        "attempt {} of the outside check for the run {} is still to be sent, so no other is recorded ({}). A core that serves with --forge-ci for {} sends it by itself, about five minutes at most after nothing holds it back. Until its result is in, no earlier attempt passes a check that still waits. A merge candidate on a newer tip of {} does not wait for it",
+        "attempt {} of the outside check for the run {} is still to be sent, so no other is recorded ({}). A core that serves with --forge-ci for {} sends it by itself, about five minutes at most after nothing holds it back, but only while a check of its candidate still waits. Until its result is in, no earlier attempt passes a check that still waits. A merge candidate on a newer tip of {} does not wait for it",
         .0.attempt, .0.run.0, .0.detail.as_deref().unwrap_or("no core has tried to send it yet"), .0.repo, .0.base
     )]
     UnsentOutsideCheck(Box<lina_core::forge::ci::Requested>),
