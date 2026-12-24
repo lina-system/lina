@@ -2215,7 +2215,11 @@ async fn storage_reapply(folder: &Path) -> Result<(), Error> {
             withdrawals::FILE
         )));
     }
-    let applied = kept.apply(&mut client, withdrawals::Brain::Kept).await?;
+    // The store is the dump as it was put back: this command migrates nothing.
+    let settings_at = withdrawals::settings_at(&client).await?;
+    let applied = kept
+        .apply(&mut client, withdrawals::Brain::Kept, settings_at)
+        .await?;
     println!(
         "withdrawals since the backup: {} forgotten, {} rooms left out, {} access revoked, known through {}",
         applied.forgotten,

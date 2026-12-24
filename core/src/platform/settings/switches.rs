@@ -6,12 +6,17 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
+use tokio_postgres::Client;
 use tokio_postgres::types::Json;
 
 use super::{EVENT, INSERT, SettingsRevision, changes, intake_config, merge, newest};
 use crate::events;
 use crate::intake::{AcceptMode, Source};
 use crate::store::{StoreError, Transaction};
+
+/// Without the functions of [`super::NEWEST`], which an older store lacks.
+const NEWEST_AT: &str =
+    "SELECT extract(epoch FROM at)::float8 FROM public.settings ORDER BY rev DESC LIMIT 1";
 
 /// What the newest settings of a store allow.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -65,16 +70,28 @@ pub(crate) async fn mark(tx: &Transaction<'_>) -> Result<i32, StoreError> {
     Ok(newest(tx).await?.rev)
 }
 
-/// Answers how many were on. Settings of the store that are as new stay. The rest of the document is not checked, so an
-/// older one that this program would refuse does not stop the restore.
+/// When the newest settings of a store were written, in seconds since the epoch, or 0 without any. A restore asks before
+/// it migrates the store, because a migration can write a revision, which has the time of the restore.
+pub async fn settings_at(client: &Client) -> Result<f64, StoreError> {
+    let kept = "SELECT to_regclass('public.settings') IS NOT NULL";
+    if !client.query_one(kept, &[]).await?.get::<_, bool>(0) {
+        return Ok(0.0);
+    }
+    let row = client.query_opt(NEWEST_AT, &[]).await?;
+    Ok(row.map_or(0.0, |row| row.get(0)))
+}
+
+/// Answers how many were on. Settings of the store that are as new stay; `held_at` is their time in the backup. The rest
+/// of the document is not checked, so an older one that this program would refuse does not stop the restore.
 pub(crate) async fn switch_off_again(
     tx: &Transaction<'_>,
     known: &Switches,
+    held_at: f64,
 ) -> Result<u64, StoreError> {
-    let held = switches(tx, None).await?;
-    if held.at >= known.at {
+    if held_at >= known.at {
         return Ok(0);
     }
+    let held = switches(tx, None).await?;
     let mut off = 0;
     let mut patch = json!({});
     for (name, from) in &held.reading {

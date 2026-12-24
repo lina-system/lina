@@ -28,6 +28,7 @@ use crate::memory::forget::withdrawn::{self, Forgotten};
 use crate::permissions::withdrawn::{self as access, Revoked, SignedOut, revoke_again, revoked};
 use crate::permissions::{PairingId, passkey};
 use crate::platform::nodes::withdrawn::{self as nodes, Nodes};
+pub use crate::settings::switches::settings_at;
 use crate::settings::switches::{self, Switches};
 use crate::store::{StoreError, Transaction};
 use crate::world::agent;
@@ -365,8 +366,14 @@ impl Withdrawals {
     }
 
     /// Applies to a restored store what it lacks, all of it or nothing. `client` is the store owner's connection. A
-    /// Brain repository that was put back still has to drop what the store lists as pending.
-    pub async fn apply(&self, client: &mut ClientWrapper, brain: Brain) -> Result<Applied, Error> {
+    /// Brain repository that was put back still has to drop what the store lists as pending. `settings_at` is what
+    /// [`settings_at`] answered before the store was migrated.
+    pub async fn apply(
+        &self,
+        client: &mut ClientWrapper,
+        brain: Brain,
+        settings_at: f64,
+    ) -> Result<Applied, Error> {
         let tx = client.transaction().await?;
         for (name, last) in &self.sequences {
             tx.execute(ADVANCE, &[name, last]).await?;
@@ -378,7 +385,7 @@ impl Withdrawals {
             left_out += usize::from(intake::leave_out_again(&tx, room).await?);
         }
         let switched_off = match &self.switches {
-            Some(known) => switches::switch_off_again(&tx, known).await?,
+            Some(known) => switches::switch_off_again(&tx, known, settings_at).await?,
             None => 0,
         };
         let revoked = revoke_again(&tx, &self.revoked).await?

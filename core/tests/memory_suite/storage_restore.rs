@@ -30,6 +30,7 @@ use uuid::Uuid;
 
 use crate::forget::insert_turn_msg;
 use crate::magpie::{Magpie, Reply};
+use crate::migrate::{move_ledger, number_of, store_below};
 use crate::milestones::{MAKE, WRITE, line, project};
 use crate::storage_check::run_in_films;
 use crate::storage_schedule::{calls, program, raised};
@@ -1871,6 +1872,45 @@ async fn reading_and_accept_modes_switched_off_after_the_backup_are_off_in_the_r
     let (read, accept) = intake_switches(&r.restored().await).await;
     eq! { read, ["discord"] };
     eq! { accept, serde_json::json!({"outside": "observe", "agent": "observe"}) };
+}
+
+#[tokio::test]
+async fn reading_and_accept_modes_stay_off_when_a_migration_of_the_restore_writes_settings() {
+    let r = Rig::new("restore_migrated_settings").await;
+    // The backup is of a store whose next migration replaces a switch in the settings, in a revision of its own.
+    let (old, c) = store_below(&number_of("_notification_switch.sql")).await;
+    move_ledger(&c).await;
+    let of_old = |mut command: Command| {
+        command
+            .env("LINA_STORE_OWNER_DSN", old.owner_dsn("lina"))
+            .env("LINA_STORE_DSN", old.app_dsn("lina"));
+        cli_ok(&command.output().unwrap())
+    };
+    let settings = |mail: bool, outside: &str| {
+        serde_json::json!({"channels": {"mail": mail}, "channel_readers": {"mail": {"item": "Mail"}},
+            "intake": {"accept_mode": {"outside": outside}}})
+    };
+    let mut before = settings(true, "auto");
+    before["dnd"] = serde_json::json!({"enabled": false});
+    set_settings(&c, &before).await;
+    of_old(r.backup_command());
+    old.migrate("lina");
+    set_settings(&c, &settings(false, "observe")).await;
+    let folder = r.backups();
+    of_old(r.command(&["storage", "withdrawals", folder.to_str().unwrap()]));
+
+    // The first try stops after its migrations, and the second starts over.
+    r.stop_a_restore().await;
+    cli_ok(&r.restore());
+    let c = r.restored().await;
+    let migrated: i64 = q1!(
+        c,
+        "SELECT count(*) FROM public.settings WHERE by->>'principal' = 'lina-core migrate'"
+    );
+    eq! { migrated, 1, "the restore's migration wrote settings" };
+    let (read, accept) = intake_switches(&c).await;
+    eq! { read, Vec::<String>::new() };
+    eq! { accept, serde_json::json!({"outside": "observe"}) };
 }
 
 #[tokio::test]
