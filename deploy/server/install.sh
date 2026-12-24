@@ -355,6 +355,10 @@ forgotten() {
 }
 # The access a store gives. A used approval gives none.
 in_force() {
+    local passkeys
+    passkeys=$(sql "$1" "SELECT to_regclass('permissions.passkeys')") || return 1
+    # An older store has none.
+    [[ -z $passkeys ]] || passkeys="UNION ALL SELECT 'passkey', encode(credential_id, 'hex'), '', '' FROM permissions.passkeys WHERE removed_at IS NULL"
     sql "$1" "SELECT 'device', pairing_id::text, encode(token_sha256, 'hex'), '' FROM permissions.pairings
             WHERE removed_at IS NULL AND token_sha256 IS NOT NULL
         UNION ALL SELECT 'node', node_id::text, encode(token_sha256, 'hex'), '' FROM public.nodes
@@ -365,7 +369,8 @@ in_force() {
         UNION ALL SELECT 'approval', conversation_id::text, md5(content_version), granted_at::text FROM permissions.call_grants AS g
             WHERE used_at IS NULL AND to_jsonb(g)->>'revoked_at' IS NULL
         UNION ALL SELECT 'write', todo_id::text, granted_at::text, '' FROM permissions.write_grants
-            WHERE granted_at IS NOT NULL AND run_id IS NULL" | LC_ALL=C sort
+            WHERE granted_at IS NOT NULL AND run_id IS NULL
+        $passkeys" | LC_ALL=C sort
 }
 # What the store set aside has withdrawn and the store put back has not. Fails when one of them cannot be read.
 withdrawn() {
