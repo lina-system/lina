@@ -7,7 +7,7 @@ use lina_core::goals::browser_profiles::{self, Closing, Lease, Need};
 use lina_core::goals::{self, Claimed, GoalId, NewTask, RunId, TaskNeeds};
 use lina_core::nodes::{self, MachineId, Os};
 use lina_core::store::{AgentId, Store};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::support::Database;
 use crate::{db_init, facts, new_task, open_goal, plan, queue, store};
@@ -198,6 +198,65 @@ async fn a_run_goes_only_to_the_node_that_holds_its_profile() {
     ex!(&r.s, "UPDATE goals.runs SET pin = $1", stranger.0);
     assert!(r.claim(stranger).await.is_none());
     assert_eq!(r.claim(holder).await.expect("the holder").run, run);
+}
+
+/// Makes the roster exactly these machines.
+async fn roster(s: &Store, machines: Value) {
+    sh! { s, |tx| {
+        let now = nodes::roster::current(tx).await?;
+        let edit = nodes::roster::Edit::Replace(&machines);
+        let written = nodes::roster::edit(tx, now.rev, edit, &json!({"kind": "test"}), "Synthetic").await?;
+        assert!(matches!(written, nodes::roster::Written::Written(_)), "{written:?}");
+        Ok(())
+    } }
+}
+
+#[tokio::test]
+async fn a_new_profile_goes_to_a_machine_that_takes_runs_and_is_no_users_computer() {
+    let r = Rec::new("browser_profile_roster").await;
+    let own = join(&r.s, "own", true).await;
+    let place = async || sh! { &r.s, |tx| browser_profiles::place(tx).await };
+    let set = async |holder: &[&str], own: &[&str]| {
+        roster(
+            &r.s,
+            json!([
+                {"name": "holder", "roles": holder, "lifecycle": "joined"},
+                {"name": "own", "roles": own, "lifecycle": "joined"}
+            ]),
+        )
+        .await;
+    };
+    // The name decides between equals, so "holder" would win each of these but for its role.
+    let build = ["linux_build_server"];
+    for roles in [
+        &["user_computer"][..],
+        &["main_core"],
+        &["main_core", "user_computer"],
+    ] {
+        set(roles, &build).await;
+        ex!(
+            &r.s,
+            "UPDATE public.nodes SET facts = facts || '{\"beside_server\": true}' WHERE node_id = $1",
+            r.node.0
+        );
+        assert_eq!(place().await, Some(own.0), "{roles:?}");
+    }
+    set(&["user_computer"], &["main_core"]).await;
+    assert_eq!(place().await, None, "no machine can keep a profile");
+    // A node one release behind gets no new run until it is upgraded, so it comes after one that does.
+    set(&build, &build).await;
+    ex!(
+        &r.s,
+        "UPDATE public.nodes SET facts = facts || '{\"no_new_work\": true}' WHERE node_id = $1",
+        r.node.0
+    );
+    assert_eq!(place().await, Some(own.0));
+    ex!(
+        &r.s,
+        "UPDATE public.nodes SET removed_at = now() WHERE node_id = $1",
+        own.0
+    );
+    assert_eq!(place().await, Some(r.node.0), "better than none");
 }
 
 #[tokio::test]
