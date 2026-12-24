@@ -1,7 +1,11 @@
--- A restart keeps the queued turn that the core opened in a chat and never began: the report of an ended goal, a question
--- that went ahead on its recommendation, and a due dated check. Nothing else opens such a turn again.
--- A turn the person stopped does not come back: the stop marked its message as carried by that turn.
--- Rollback: restore talk.recover_turns() from 0401_recover_agent_deliveries.sql; DROP FUNCTION talk.pending_opener(talk.turns);
+-- A restart keeps queued turns that never began and that nothing else would open again:
+-- 1. The turn of an agent delivery nobody has read yet. talk.recover_turns() interrupted it before the core reloaded unread
+--    deliveries, so the message was never delivered while its receipt said it was queued.
+-- 2. A turn the core opened in a chat: the report of an ended goal, a question that went ahead on its recommendation, and a
+--    due dated check.
+-- A turn the person stopped before it began does not come back: the stop marked its message as carried by that turn.
+-- A turn whose message was forgotten does not come back either: forgetting clears that mark and the words.
+-- Rollback: restore talk.recover_turns() from 0356_talk_call_dispatch.sql; DROP FUNCTION talk.pending_opener(talk.turns);
 
 CREATE FUNCTION talk.pending_opener(t talk.turns) RETURNS boolean
     LANGUAGE sql STABLE AS $$
