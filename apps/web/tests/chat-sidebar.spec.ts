@@ -39,15 +39,37 @@ test.describe("the chat list", () => {
     for (const [i, name] of [[0, "Pesk"], [2, "Quenna"], [1, "Mirel"]] as const) expect(await navLink(page, i).getAttribute("aria-label")).toBe(`${name} 대화`);
   });
 
-  test("the selected agent's name takes the row's ink, and the unpressed everyone button the label colour", async ({ page }) => {
+  test("the selected agent's name takes the row's ink, and the fold and unpressed everyone buttons the label colour", async ({ page }) => {
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
       await page.goto(`${LIST}#/talk${phoneViewport(page) ? "" : "/ag-1"}`);
       const token = (name: string) => page.evaluate((each) => { const probe = document.body.appendChild(document.createElement("i")); probe.style.color = `var(${each})`; const colour = getComputedStyle(probe).color; probe.remove(); return colour; }, name);
-      if (!phoneViewport(page)) await expect(navLink(page, 0).locator(".goal-agent-name")).toHaveCSS("color", await token("--flat-ink"));
+      if (!phoneViewport(page)) {
+        await expect(navLink(page, 0).locator(".goal-agent-name")).toHaveCSS("color", await token("--flat-ink"));
+        await expect(byId(page, "toggle-goals")).toHaveCSS("color", await token("--label"));
+      }
       await page.getByRole("button", { name: "Pesk 목표만 보기" }).click();
       await expect(page.locator(".goal-everyone")).toHaveCSS("color", await token("--label"));
     }
+  });
+
+  for (const way of ["forward", "notification"] as const) test(`Settings reached by ${way} stands without the home list and as the one current rail item`, async ({ page }) => {
+    test.skip(phoneViewport(page), "wide layout only");
+    await page.goto(CHAT);
+    const list = page.locator(".split > .goal-list"), menu = page.locator(".settings-side");
+    await expect(list).toBeVisible();
+    if (way === "forward") {
+      await byId(page, "nav-preferences").click();
+      await expect(menu).toBeVisible();
+      await page.goBack();
+      await expect(list).toBeVisible();
+      await page.goForward();
+    } else await page.evaluate(() => navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { type: "lina-open", hash: "#/settings" } })));
+    await expect(page).toHaveURL(/#\/settings$/);
+    await expect(menu).toBeVisible();
+    await expect(list).toHaveCount(0);
+    await expect(byId(page, "sidebar").locator("[aria-current=page]")).toHaveCount(1);
+    await expect(byId(page, "nav-preferences")).toHaveAttribute("aria-current", "page");
   });
 
   test("the current conversation or rail item has a flat tint in its own ink, with no box and no ring", async ({ page }) => {

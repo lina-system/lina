@@ -76,7 +76,7 @@
 .goals-head, .goal-filters, .goal-agent, .goal-row, .thread-head, .thread-head a { display: flex; align-items: center; }
 .goals-head { flex: none; gap: 8px; min-height: var(--toolbar); padding-inline: 20px 13px; border-bottom: var(--line) solid var(--separator); background: var(--bar); }
 .goals-head > h2 { flex: 1; font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--w-title); }
-.goal-list .goals-head > .tool { width: 34px; border-radius: var(--r-ctl); }
+.goal-list .goals-head > .tool { width: 34px; border-radius: var(--r-ctl); color: var(--label); }
 .goals-head > .tool > .icon { width: 16px; height: 16px; }
 
 /* A mark's count, a dot for how an agent stands and a pill for how a goal stands: one form each across the screens. */

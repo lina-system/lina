@@ -172,6 +172,9 @@ body:has(#goal-board) .agent-panel {
   padding: 0;
   color: var(--label-2);
 }
+#goal-layer .g-resize {
+  color: var(--label);
+}
 /* Folded, the list leaves its to-dos and one face per agent. */
 .g-strip {
   align-items: center;
