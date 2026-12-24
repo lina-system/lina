@@ -332,7 +332,7 @@ async fn a_run_whose_profile_went_with_its_node_says_so_and_a_new_profile_takes_
     let found = sc! { &r.s, "alpha", |tx| browser_profiles::find(tx, SITE, "work").await };
     assert_eq!(found, None);
     assert_eq!(r.shown(next).await["line"], GONE, "also once it is retired");
-    r.end(next).await;
+    // The first run still waits and is passed over.
     let replaced = r.run("read them there", r.profile("work").await).await;
     assert_eq!(r.claim(other).await.expect("the new profile").run, replaced);
 }

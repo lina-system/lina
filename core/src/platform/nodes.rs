@@ -1316,7 +1316,12 @@ pub(crate) const BROWSER_HOSTS: &str = concat!(
 );
 
 /// Registry projection for telling what went with a removed node.
-pub(crate) const REMOVED: &str = "(SELECT node_id FROM public.nodes WHERE removed_at IS NOT NULL)";
+macro_rules! removed_nodes {
+    () => {
+        "(SELECT node_id FROM public.nodes WHERE removed_at IS NOT NULL)"
+    };
+}
+pub(crate) use removed_nodes;
 
 /// Registry projection for naming any node, including removed ones.
 pub(crate) const NODE_NAMES: &str = "(SELECT node_id, name FROM public.nodes)";
