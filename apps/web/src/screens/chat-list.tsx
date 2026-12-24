@@ -13,9 +13,10 @@ import { PageHeader } from "../ui/page-header";
 import { destinations, phoneTabs } from "./destinations";
 import { ListFilters, waitingCount } from "../ui/list-filters";
 import { NoMatch } from "../ui/no-match";
-import { AgentMark, CountPair, useApp, useDismiss } from "../ui/parts";
+import { AgentMark, CountPair, useApp } from "../ui/parts";
 import { APP_VERSION } from "../version";
 import { SEP, THREAD_WORD, WORK_GROUP, W } from "../../../client/src/words";
+import { useReturnFocus } from "./side-panel";
 import { clearPreviews, hasMessage } from "./talk";
 
 export function NavRow({ to, icon, label, name, count, current, testid, children }: { to: Route; icon?: ComponentChildren; label: string; name?: string; count?: number; current: boolean; testid: string; children?: ComponentChildren }) {
@@ -79,6 +80,19 @@ function TalkRow({ match, name, onPick }: { match: TalkMatch; name: string; onPi
   );
 }
 
+// These stand over every other layer, whose own listeners leave a key that is already taken.
+function useTopEscape(open: boolean, onClose: () => void) {
+  useLayoutEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
+      e.preventDefault(); onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open]);
+}
+
 function SearchPalette({ current, onClose }: { current?: Route; onClose: () => void }) {
   const { model } = useApp(), [text, setText] = useState(() => new URLSearchParams(location.hash.split("?")[1]).get("q") ?? ""), work = useWorkSearch(text), { remote, pick } = useTalkSearch(text.trim(), current);
   const chips = [THREAD_WORD.all, W.talk, W.goal, WORK_GROUP.file, W.feed];
@@ -90,7 +104,7 @@ function SearchPalette({ current, onClose }: { current?: Route; onClose: () => v
     ? model.agentGoals.flatMap(({ agent, goals }) => goals.map(({ id, title }) => ({ kind: "goal" as const, id, title, agent: agent.id })))
     : work?.kind === "found" ? work.matches : [];
   const matches = results.filter(hit => chip === 0 || (chip === 2 && hit.kind === "goal") || (chip === 3 && (hit.kind === "file" || hit.kind === "idea")));
-  useDismiss(true, onClose, { preventDefault: true });
+  useTopEscape(true, onClose);
   const names = new Map(model.agents.map((a) => [a.id, a.name])), talks = conversation && remote?.kind === "found" ? remote.matches.filter((m) => names.has(m.agent)) : [];
   return (
       <div class="search-palette" role="dialog" aria-label={W.search} data-testid="search-palette" data-search>
@@ -126,6 +140,7 @@ function closeSearch() {
 
 export function SearchLayer() {
   const open = useApp().page === "search";
+  useReturnFocus(open, "[data-testid=chat-search]");
   useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key.toLowerCase() !== "k" || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
@@ -184,10 +199,16 @@ export function AppSidebar({ rail: wide = true, action = <SearchButton /> }: { r
     stack.addEventListener("scroll", onScroll, true);
     return () => stack.removeEventListener("scroll", onScroll, true);
   }, [wide, active, address]);
-  const [recent, setRecent] = useState<Destination | null>(null), hold = useRef(0);
+  const [recent, setRecent] = useState<Destination | null>(null), hold = useRef(0), opener = useRef<HTMLElement | null>(null);
   const cancel = () => window.clearTimeout(hold.current);
   useEffect(() => cancel, []);
-  useDismiss(!!recent, () => setRecent(null));
+  // Closed without a choice, the list hands the focus back. A chosen screen takes it as any destination does.
+  const dismissRecent = () => {
+    const at = document.activeElement;
+    if (at === document.body || at?.closest(".recent-tabs")) opener.current?.focus({ preventScroll: true });
+    setRecent(null);
+  };
+  useTopEscape(!!recent, dismissRecent);
   const name = (address: string) => {
     const route = parse(address);
     if (route.name === "talk") return model.names.get(route.id) ?? W.talk;
@@ -210,13 +231,13 @@ export function AppSidebar({ rail: wide = true, action = <SearchButton /> }: { r
           <SearchButton />
           <button type="button" title={W.settings} aria-label={W.settings} data-testid="nav-preferences" aria-current={inSettings && page !== "search" ? "page" : undefined} onClick={() => selectTab("settings", href({ name: "settings" }))}><GearIcon /></button>
         </>}<button type="button" title={wide ? label : undefined} aria-label={waits ? label + " " + count : label} data-testid={"nav-" + id} aria-current={shown === id && page !== "search" && !(wide && id === "settings" && inSettings) ? "page" : undefined}
-          onPointerDown={() => { cancel(); if (id !== "todos") hold.current = window.setTimeout(() => { if (recentFor(id).length) setRecent(id); }, 500); }}
+          onPointerDown={({ currentTarget: tab }) => { cancel(); if (id !== "todos") hold.current = window.setTimeout(() => { if (recentFor(id).length) { opener.current = tab; setRecent(id); } }, 500); }}
           onPointerLeave={cancel} onPointerCancel={cancel} onPointerUp={cancel} onClick={open}><Icon />{!wide && <span>{label}</span>}{waits && shown !== id && <i class="tab-dot" data-testid="todos-dot" aria-hidden="true" />}</button></Fragment>;
       })}
     </div>
     {recent && <section class="recent-tabs" aria-label={W.recentScreens}>
       {recentFor(recent).map(hash => <a key={hash} href={hash} onClick={e => { linkClick(e, recent); setRecent(null); }}>{name(hash)}</a>)}
-      <button type="button" onClick={() => setRecent(null)}>{W.close}</button>
+      <button type="button" onClick={dismissRecent}>{W.close}</button>
     </section>}
     {!wide && action}
   </nav>;

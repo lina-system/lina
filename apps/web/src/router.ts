@@ -346,8 +346,13 @@ function narrow() {
   const path = currentPath(), hash = currentHash(), route = parse(hash);
   // Settings links already follow the same parent hierarchy at both widths.
   if (path.length < 3 || route.name === "setting" || path.some(entry => pageOf(entry))) return;
-  const stack = [path[0]], todos = path.slice(1, -1).find(entry => parse(entry).name === "todos");
-  if (todos && route.name !== "todos") stack.push(todos);
+  const stack = [path[0]];
+  // A detail keeps the details under it and the screen they opened over, and to-dos stay a step of their own under both.
+  let from = path.length - 1;
+  while (from > 0 && isFrame(parse(path[from]))) from -= 1;
+  const todos = path.slice(1, from).find(entry => parse(entry).name === "todos");
+  if (todos && parse(path[from]).name !== "todos") stack.push(todos);
+  stack.push(...path.slice(Math.max(from, 1), -1));
   if (route.name === "talk" && route.side) stack.push(href({ name: "talk", id: route.id }));
   if (route.name === "scenario") stack.push("#/scenarios");
   stack.push(hash);

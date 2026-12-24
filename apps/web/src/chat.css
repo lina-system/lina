@@ -47,13 +47,13 @@
 [data-layout="wide"] [data-room~="gutter"] .is-agent > .talk-lines > :not(.talk-by) { grid-column: 2; }
 /* The name row grows to fit the phone reply target. */
 .talk-by { grid-row: 1; display: flex; align-items: center; gap: 8px; min-height: 28px; }
-.talk-name { color: var(--label); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
+.talk-name { min-width: 0; overflow-wrap: anywhere; color: var(--label); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 /* A continuation after a card can omit the byline only when it carries no reply action. */
 .talk > .talk-card + .talk-group.is-agent:not(:has(.talk-by .talk-reply-button)) > .mark,
 .talk > .talk-card + .talk-group.is-agent .talk-by:not(:has(.talk-reply-button)) { display: none; }
 .talk-turn { display: flex; min-width: 0; max-width: 100%; }
 .talk-turn.is-agent { flex-direction: column; align-items: stretch; gap: var(--chat-inside); width: 100%; }
-.talk-reply-button { flex: none; }
+.talk-by > .talk-time, .talk-reply-button { flex: none; }
 .talk-turn > .talk-reply-button { align-self: flex-start; margin-top: calc(-1 * var(--chat-inside)); }
 .stack .agent-talk :is(.talk-reply-button, button.item-card-title, .prepared-file, .item-card-spend a, .item-card-rest) { min-width: var(--hit); min-height: var(--hit); }
 .stack .agent-talk .item-card-spend a { display: inline-flex; align-items: center; max-width: 100%; }
@@ -140,9 +140,9 @@
 [data-layout="wide"] [data-room~="beside"] .talk-dock > .item-card.is-docked.is-approval > * { grid-column: 1 / -1; }
 [data-layout="wide"] [data-room~="beside"] .talk-dock > .item-card.is-docked.is-approval > .item-card-row { grid-column: 1; grid-row: 1; background: none; }
 [data-layout="wide"] [data-room~="beside"] .talk-dock > .item-card.is-docked.is-approval > .item-card-tiles { grid-column: 2; grid-row: 1; gap: 6px; padding: 0 16px 0 0; }
-[data-layout="wide"] [data-room~="beside"] .talk-dock > .item-card.is-docked.is-approval .item-card-tile { flex: none; min-width: 74px; min-height: 36px; padding: 0 15px; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
+[data-layout="wide"] [data-room~="beside"] .talk-dock > .item-card.is-docked.is-approval .item-card-tile { flex: none; min-width: 74px; min-height: 36px; padding: 0 15px; font-size: var(--t-label); line-height: max(var(--lh-label), 1.25em); letter-spacing: var(--ls-label); }
 .agent-talk .item-card.is-approval .item-card-tile:not(:first-child) { color: var(--label-2); }
-[data-layout="wide"] [data-room~="beside"] .talk-dock > .item-card.is-docked.is-approval .item-card-command { font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
+[data-layout="wide"] [data-room~="beside"] .talk-dock > .item-card.is-docked.is-approval .item-card-command { font-size: var(--t-label); line-height: max(var(--lh-label), 1.25em); letter-spacing: var(--ls-label); }
 
 /* The composer: one surface the column's width. A line across its top says where the next message goes or what the
    agent is doing; under it the tools, the field and the send button share one row. Its surface is drawn under the field,
@@ -366,7 +366,7 @@ button.steps-row { min-height: 26px; }
 
 /* Kind label: the kind of request the agent took on, 8 px above the reply or card it belongs to; display only. A flat
    pill: a tint with no edge. */
-.kind-label { align-self: flex-start; box-sizing: border-box; max-width: 100%; padding: 2px 8px; overflow: hidden; border-radius: var(--r-pill); background: var(--chat-block); color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-weight: var(--w-regular); white-space: nowrap; text-overflow: ellipsis; }
+.kind-label { align-self: flex-start; box-sizing: border-box; max-width: 100%; padding: 2px 8px; overflow: hidden; border-radius: var(--r-pill); background: var(--chat-block); color: var(--label-2); font-size: var(--t-meta); line-height: max(var(--lh-meta), 1.25em); letter-spacing: var(--ls-small); font-weight: var(--w-regular); white-space: nowrap; text-overflow: ellipsis; }
 .talk-turn.is-agent > .kind-label { margin-bottom: calc(var(--chat-related) - var(--chat-inside)); }
 .talk-card > .kind-label { display: block; width: fit-content; margin-bottom: var(--chat-related); }
 

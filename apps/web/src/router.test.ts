@@ -235,6 +235,19 @@ describe("router parsing, work-only remapping, motion, base/chatSide and side st
       await settle(selectHome);
       expect(currentPath()).toEqual(["#/talk?agent=a"]);
     });
+
+    test("it stays under a goal and the report open over it when the window narrows", async () => {
+      const media = Object.assign(new EventTarget(), { matches: true });
+      vi.stubGlobal("matchMedia", () => media);
+      start("#/talk?agent=a");
+      await settle(() => navigate("#/talk/a"));
+      await settle(() => navigate("#/todos"));
+      await settle(() => navigate("#/threads/a/G1"));
+      await settle(() => navigate("#/reports/R1"));
+      await settle(() => { media.matches = false; media.dispatchEvent(new Event("change")); });
+      expect(currentPath()).toEqual(["#/talk?agent=a", "#/todos", "#/threads/a/G1", "#/reports/R1"]);
+      expect(todosTab()).toBe(true);
+    });
   });
 
   test("Feed remembers its view, replaces on switch and pushes articles", async () => {
