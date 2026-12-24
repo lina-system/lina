@@ -10,6 +10,8 @@ Cargo workspace for the native desktop and mobile apps.
 - `app/` (`lina-native-app`): the screens, drawn with [GPUI](https://crates.io/crates/gpui), and one small entry
   point per platform. The screens read from the `ConversationSource` trait. On macOS and iPhone `LiveSource` implements it
   over a `Session`. `SyntheticSource` holds invented data and is what the web build shows.
+- `dirs/`: stands in for the crate of that name, so that `option-ext` (MPL-2.0) stays out. `[patch.crates-io]` in `Cargo.toml`
+  says why and when to remove it.
 
 The state crate stays free of I/O. Its whole dependency tree is `serde`, and it builds for the web too:
 

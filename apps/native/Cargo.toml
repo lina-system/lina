@@ -3,7 +3,7 @@
 
 [workspace]
 resolver = "3"
-members = ["client", "client/fake-core", "client/state", "app"]
+members = ["client", "client/fake-core", "client/state", "app", "dirs"]
 
 [workspace.package]
 version = "0.0.1"
@@ -27,6 +27,12 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tokio = "1.49.0"
 unicode-segmentation = "1.13.3"
+
+# zed-font-kit uses two functions of `dirs`, which brings `option-ext` (MPL-2.0) into the Mac and iPhone builds. Our own
+# `dirs/` has those two and keeps it out. Remove both when a GPUI update no longer needs `dirs`, or `dirs` no longer
+# needs `option-ext`. If zed-font-kit asks for another major version, this patch stops applying and a test in `dirs/` fails.
+[patch.crates-io]
+dirs = { path = "dirs" }
 
 [profile.release]
 strip = "debuginfo"
