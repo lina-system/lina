@@ -272,6 +272,8 @@ Only the user who runs the command can open the day's folder, also when others c
 
 After a successful backup, the [command](../../core/src/cli/storage_backup.rs) removes leftover `*.partial` folders and backup folders older than `--keep` (default `30` days). Even with a longer `--keep`, it prunes `db.dump` and `brain.bundle` after `30` days. The same 30 days end `files/` and `manifest.json`. This cleanup runs when the command runs.
 
+Run by hand or by a timer of your own, the command stores its result under the name `--record` gives, `main` without it ([stored results](#stored-results)). Give each backup folder a name of its own, or a good backup in one closes the alert of the other. A backup the core starts by its [schedule](#lina-core-storage-schedule) stores none here: `public.backup_runs` keeps it, and the core tells you of a failure by a to-do, so one failure is told once.
+
 ## `lina-core storage schedule`
 
 ```sh
@@ -345,8 +347,6 @@ is on and none is left, no approval can be given: the restore says so, and `lina
 
 The restored server is not held: routines and notices that came due since the backup can run again when it starts (#587).
 
-Run by hand or by a timer of your own, the command stores its result under the name `--record` gives, `main` without it ([stored results](#stored-results)). Give each backup folder a name of its own, or a good backup in one closes the alert of the other. A backup the core starts by its [schedule](#lina-core-storage-schedule) stores none here: `public.backup_runs` keeps it, and the core tells you of a failure by a to-do, so one failure is told once.
-
 ## `lina-core storage check`
 
 ```sh
@@ -358,8 +358,8 @@ Compares the database, the Forge and the large files, after a restore or at any 
 
 ## Stored results
 
-`public.storage_results` keeps the last result of each backup and each recorded check by name: when it was last good, when it last failed and why (`dump_failed`, `bundle_failed`, `folder_failed` or `set_failed` for a backup, `lost` or `unfinished` for a check). A name has at most 64 lower-case letters, digits and hyphens, so no path or address is stored. Wrong arguments are no result. If the store cannot take the result, the command says so and still ends as the backup or the check did.
+`public.storage_results` keeps the last result of each backup you run yourself and each recorded check by name: when it was last good, when it last failed and why (`dump_failed`, `bundle_failed`, `folder_failed` or `set_failed` for a backup, `lost` or `unfinished` for a check). A name has at most 64 lower-case letters, digits and hyphens, so no path or address is stored. Wrong arguments are no result. A backup counts as good once its set is complete, also when removing old sets or updating the withdrawals fails after it; the command still ends with that error. If the store cannot take the result, the command says so and still ends as the backup or the check did.
 
-The first failure after a good result is one incident: a notice from the person's LINA agent and one [`risk` alert](goals.md#outgoing-notifications-and-pacing), stored with the result. Further failures add nothing. The next good result of the same name closes it. `lost` means that the check listed a row or a pointer with nothing behind it. A check that could not reach the Forge or the large files is `unfinished`: it shows no loss and no recovery, so it neither opens nor closes an incident.
+The first failure after a good result is one incident: a notice from the person's LINA agent and one [`risk` alert](goals.md#outgoing-notifications-and-pacing), stored with the result. Further failures add nothing. The next good result of the same name closes it. A good backup the core started does not: after a failed backup by hand, run one by hand again, because until then later failures by hand give no new alert. `lost` means that the check listed a row or a pointer with nothing behind it. A check that could not reach the Forge or the large files is `unfinished`: it shows no loss and no recovery, so it neither opens nor closes an incident.
 
 Nothing in a store tells reliably whether it is a restored copy. A restore keeps the database's name and rows, and a copied volume keeps its identifiers too. So the check never guesses: leave `--record` out when you check a copy. The command refuses it together with `--snapshot`.

@@ -187,8 +187,10 @@ async fn a_failed_backup_is_one_incident_until_a_good_one_and_stores_no_path() {
         (row.get(0), row.get(1), row.get(2))
     };
 
-    let bad = cli_err(&backup(&db, &backups, &forge, &["--record", "../usb"]));
-    assert!(bad.contains("usage"), "{bad}");
+    for wrong in [["--record", "../usb"], ["--large-files", "nowhere"]] {
+        let bad = cli_err(&backup(&db, &backups, &forge, &wrong));
+        assert!(bad.contains("usage"), "{bad}");
+    }
     eq! { cnt!(c, "public.storage_results"), 0 };
 
     for _ in 0..2 {
