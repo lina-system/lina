@@ -2341,11 +2341,20 @@ async fn the_channel_records_migration_moves_every_row_id_reference_and_rule() {
     let points = "SELECT (SELECT account_id FROM memory.person_links), (SELECT message_id FROM memory.line_channel_sources)";
     let refs = c.query_one(points, &[]).await.unwrap();
     let refs: (i64, i64) = (refs.get(0), refs.get(1));
-    let rules = "SELECT count(*) FROM pg_constraint WHERE conrelid = ANY (ARRAY[$1, $2, $3, $4, $5]::text[]::regclass[])";
-    let rule_count = async |names: [&str; 5]| -> i64 {
-        q1! { c, rules, names[0], names[1], names[2], names[3], names[4] }
+    // Without NOT NULL, which only PostgreSQL 18 keeps in pg_constraint: the migration adds a column that has it.
+    let rules = async |table: &str| -> Vec<String> {
+        rows! { c, "SELECT contype::text || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
+        WHERE conrelid = $1::text::regclass AND contype <> 'n' ORDER BY 1", table }
     };
-    let ruled = rule_count(CHANNEL_TABLES.map(|(old, _)| old)).await;
+    let mut ruled = Vec::new();
+    for (old, _) in CHANNEL_TABLES {
+        let named = |rule: String| {
+            CHANNEL_TABLES
+                .iter()
+                .fold(rule, |r, (old, new)| r.replace(old, new))
+        };
+        ruled.push(rules(old).await.into_iter().map(named).collect::<Vec<_>>());
+    }
 
     store.migrate("lina");
 
@@ -2356,7 +2365,9 @@ async fn the_channel_records_migration_moves_every_row_id_reference_and_rule() {
     }
     let now = c.query_one(points, &[]).await.unwrap();
     eq! { (now.get::<_, i64>(0), now.get::<_, i64>(1)), refs };
-    eq! { rule_count(CHANNEL_TABLES.map(|(_, new)| new)).await, ruled };
+    for ((_, new), ruled) in CHANNEL_TABLES.iter().zip(ruled) {
+        eq! { rules(new).await, ruled, "{new}" };
+    }
     eq! { left(&c).await, Vec::<String>::new() };
     let open: Vec<String> = rows! { c, "SELECT relname::text FROM pg_class WHERE relnamespace = 'channels'::regnamespace
     AND relkind = 'r' AND has_table_privilege('lina_app', oid, 'SELECT, INSERT, UPDATE, DELETE')" };
