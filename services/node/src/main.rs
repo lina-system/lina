@@ -857,18 +857,32 @@ impl Runner {
             };
             // Deliver in a detached task so a slow core does not block the task's next run.
             tokio::spawn(async move {
+                let mut stale = false;
                 loop {
                     tokio::select! {
                         _ = &mut stopped => break,
                         res = pending.deliver(&core) => match res {
-                            Ok(_) => break,
-                            Err(e) => eprintln!("lina-node: run {}: {e}", held.run),
+                            Ok(_) => {
+                                stale = false;
+                                break;
+                            }
+                            Err(e) => {
+                                stale = matches!(e, CallError::StaleEnd);
+                                eprintln!("lina-node: run {}: {e}", held.run);
+                            }
                         },
                     }
                     tokio::select! {
                         _ = &mut stopped => break,
                         () = tokio::time::sleep(PAUSE) => {}
                     }
+                }
+                // Refused and then stopped: the run is another's or over, so its report is of no use.
+                if stale && let Err(e) = outbox::clear(pending.file.as_deref()) {
+                    eprintln!(
+                        "lina-node: run {}: could not remove its end report: {e}",
+                        held.run
+                    );
                 }
                 let _ = reported.send(held);
             });

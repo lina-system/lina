@@ -58,6 +58,9 @@ public final class ChannelReaderScheduler: @unchecked Sendable {
     public func start() {
         queue.sync {
             guard timer == nil else { return }
+            if StoreSnapshotCopy.removeLeftovers() > 0 {
+                logger.error("a store copy of an earlier run could not be removed")
+            }
             let source = DispatchSource.makeTimerSource(queue: queue)
             let interval = max(1, Int(settings.intervalSeconds))
             source.schedule(deadline: .now() + .seconds(interval), repeating: .seconds(interval))
@@ -91,14 +94,17 @@ public final class ChannelReaderScheduler: @unchecked Sendable {
 
         if let kakao = settings.kakao {
             let report = await runChannel(name: "kakao") { cursor in
-                try KakaoTalkReader.readNewRecords(config: kakao, afterRowID: cursor)
+                let leftOut = try await self.answered { try await self.transport.leftOutRooms(channel: "kakao") }
+                return try KakaoTalkReader.readNewRecords(config: kakao, afterRowID: cursor, leftOut: leftOut)
             }
             reports.append(report)
         }
 
         if let messages = settings.messages {
             let report = await runChannel(name: "messages") { cursor in
-                try MessagesReader.readNewRecords(config: messages, afterRowID: cursor)
+                try await MessagesReader.readNewRecords(config: messages, afterRowID: cursor) { rooms in
+                    try await self.answered { try await self.transport.leftOut(of: rooms, channel: "messages") }
+                }
             }
             reports.append(report)
         }
@@ -108,17 +114,27 @@ public final class ChannelReaderScheduler: @unchecked Sendable {
 
     private struct Batch {
         let messages: [ChannelMessage]
-        let maxRowID: Int64
+        /// The last row of which nothing is left for a later batch.
+        let doneRowID: Int64
+    }
+
+    /// Whatever keeps the core from answering means that nobody knows which rooms are left out.
+    private func answered<T>(_ ask: () async throws -> T) async throws -> T {
+        do {
+            return try await ask()
+        } catch {
+            throw ChannelReadError.roomsUnknown
+        }
     }
 
     private func runChannel(
         name: String,
-        read: (Int64) throws -> (records: [ChannelMessageRecord], nextRowID: Int64)
+        read: (Int64) async throws -> (records: [ChannelMessageRecord], nextRowID: Int64)
     ) async -> ChannelPassReport {
         let passTime = now()
         let cursor = cursors.cursor(for: name)
         do {
-            let (records, nextRowID) = try read(cursor)
+            let (records, nextRowID) = try await read(cursor)
             if records.isEmpty {
                 let report = ChannelPassReport.ok(
                     channel: name,
@@ -143,16 +159,22 @@ public final class ChannelReaderScheduler: @unchecked Sendable {
             )
             var delivered: [ChannelMessage] = []
             for batch in batches {
+                // The owner may have left a room out since the read.
+                var named: Set<Data> = []
+                let rooms = batch.messages.map(\.room).filter { named.insert(Data($0.utf8)).inserted }
+                let answer = try await answered { try await transport.leftOut(of: rooms, channel: name) }
+                let leftOut = Set(answer.map { Data($0.utf8) })
+                let messages = batch.messages.filter { !leftOut.contains(Data($0.room.utf8)) }
                 let report = ChannelPassReport.ok(
                     channel: name,
                     machine: settings.machine,
                     at: passTime,
-                    messages: batch.messages
+                    messages: messages
                 )
                 do {
                     try await transport.submit(report)
-                    try? cursors.advance(channel: name, to: batch.maxRowID)
-                    delivered.append(contentsOf: batch.messages)
+                    try? cursors.advance(channel: name, to: batch.doneRowID)
+                    delivered.append(contentsOf: messages)
                 } catch {
                     logger.error("channel intake delivery failed")
                     break
@@ -220,7 +242,10 @@ public final class ChannelReaderScheduler: @unchecked Sendable {
             let messageBytes = (try? encoder.encode(fitted).count) ?? budget
             let separatorBytes = currentMessages.isEmpty ? 0 : 1
             if !currentMessages.isEmpty && currentBytes + separatorBytes + messageBytes > budget {
-                batches.append(Batch(messages: currentMessages, maxRowID: currentMaxRowID))
+                // A message in several chats has a row for each, all with one row ID. Until the last of them is handed in, the
+                // cursor stays before it, and the core drops the ones it is given again.
+                let done = min(currentMaxRowID, record.rowID - 1)
+                batches.append(Batch(messages: currentMessages, doneRowID: done))
                 currentMessages = []
                 currentBytes = envelopeBytes
                 currentMaxRowID = 0
@@ -232,7 +257,7 @@ public final class ChannelReaderScheduler: @unchecked Sendable {
             }
         }
         if !currentMessages.isEmpty {
-            batches.append(Batch(messages: currentMessages, maxRowID: currentMaxRowID))
+            batches.append(Batch(messages: currentMessages, doneRowID: currentMaxRowID))
         }
         return batches
     }
