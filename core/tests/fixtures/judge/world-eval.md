@@ -11,7 +11,7 @@ Frozen evaluation specification, case taxonomy, deterministic test results, and 
   - `bond_reply`: switch `ON`, limit `3s`, answers `["ok", "cruel", "unheld"]`, fixed default `"ok"`, bound `Free`
   - `quarrel_leak`: switch `ON`, limit `3s`, answers `["ok", "leak"]`, fixed default `"ok"`, bound `Free`
 - **Production-caller status** (verified via `git grep` on `be1200160`; updated `2026-12-22` on `3aaf003c4`/`98b625a33` after `#2314`):
-  - Before `#179`, only `Point::NotifyOrWait` had a live production caller (`core/src/platform/outgoing/dispatch.rs`). `#179` adds one for `Point::BondReply` and one for the new `Point::MoreOwed` (`core/src/talk/awaiting.rs`).
+  - Before `#179`, no point had a live production caller: `core/src/platform/outgoing/dispatch.rs` can ask `Point::NotifyOrWait`, but the server passes it no judge. `#179` adds one for `Point::BondReply` and one for the new `Point::MoreOwed` (`core/src/talk/awaiting.rs`).
   - `Point::BondReply` now has an opt-in pre-send guard merged in `core/src/talk/bond_guard.rs` (`BondReplyBoundary`, `#2314` / `0358_world_bonds.sql`), enforcing `ruling.by == By::Judge && ruling.answer == "ok"`; `core/src/adapters/serve.rs` wires it since `#179`: it asks while World is on and a judge model is set.
   - `may_delay`, `request_done`, and `quarrel_leak` still have zero production callers.
   - All four run directly through the existing `Judge::decide` / `Case::fixed` interface and `lina-core judge check`; no new judge interface is required.
