@@ -5,8 +5,8 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::{
-    GoalId, Kind, Output, PlannedKind, RunId, RunWhen, TaskId, TodoId, deadline, emit, exec_hit,
-    goal_stop, lock, run, steps,
+    GoalId, Kind, Output, PlannedKind, RunId, RunWhen, TaskId, TodoId, Uses, deadline, emit,
+    exec_hit, goal_stop, lock, run, steps,
 };
 use crate::goals::handoff::{Outward, Proof};
 use crate::goals::node_tools;
@@ -187,6 +187,12 @@ pub struct TaskNeeds {
     /// The typed fields a run of this task records for later steps (lina#675).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<Output>,
+    /// What this task takes from the tasks in its `after`, each compared by the core with a field of its own outputs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<Uses>,
+    /// The tasks in its `after` that it only waits for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order_only: Vec<i32>,
     /// The condition on an earlier step's outputs this task starts on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_when: Option<RunWhen>,
@@ -227,6 +233,8 @@ impl TaskNeeds {
         self.delivery_check = previous.delivery_check.clone();
         self.planned_kind = previous.planned_kind;
         self.outputs = previous.outputs.clone();
+        self.uses = previous.uses.clone();
+        self.order_only = previous.order_only.clone();
         self.run_when = previous.run_when.clone();
         self
     }

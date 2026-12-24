@@ -113,6 +113,10 @@ fn check(
         Some(Recorded::Invalid(why)) => {
             return Found::Rejected(format!("{ended}: {OUTPUTS_FILE}: {why}"));
         }
+        // Another attempt would read the same result, so the goal session decides. It cannot accept the run.
+        Some(Recorded::Failed(why)) => {
+            return Found::Unverified(format!("{ended}: {OUTPUTS_FILE}: {why}"));
+        }
         Some(Recorded::Unread(why)) => {
             return Found::Unverified(format!("{ended}: {OUTPUTS_FILE} was not read: {why}"));
         }

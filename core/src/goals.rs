@@ -278,7 +278,7 @@ pub use run::{
 };
 pub use session::of_goal_for_share;
 pub use stall::{STALL, Stall, runs_stall};
-pub use steps::{Output, OutputType, PlannedKind, RunWhen};
+pub use steps::{Output, OutputType, PlannedKind, RunWhen, Uses};
 pub use todo::{
     Answer, Answered, ApprovalCardMeta, AskedIn, EndedBy, Ending, Held, NewTodo, OpenQuestion,
     OpenedBy, Prepared, QuestionCard, Reopened, Revision, Same, Source, approval_card_meta,

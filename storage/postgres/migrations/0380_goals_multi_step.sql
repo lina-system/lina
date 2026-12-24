@@ -108,7 +108,8 @@ CREATE FUNCTION goals.plan_graph(goal uuid) RETURNS jsonb LANGUAGE sql STABLE AS
         'at_delivery', t.needs -> 'at_delivery',
         'secrets', (SELECT coalesce(jsonb_agg(DISTINCT s ->> 'item'), '[]') FROM jsonb_array_elements(t.secrets) s),
         'proof', t.proof, 'outward', t.outward,
-        'outputs', t.needs -> 'outputs', 'run_when', t.needs -> 'run_when')) ORDER BY t.n), '[]')
+        'outputs', t.needs -> 'outputs', 'uses', t.needs -> 'uses', 'order_only', t.needs -> 'order_only',
+        'run_when', t.needs -> 'run_when')) ORDER BY t.n), '[]')
     FROM goals.tasks t WHERE t.goal_id = goal AND t.state <> 'dropped'
 $$;
 
@@ -204,6 +205,10 @@ BEGIN
         SELECT a.n, d.task_id, d.n AS current_n, d.title, d.state, d.state_why, d.needs ->> 'planned_kind' AS planned_kind,
                goals.step_first_kind(d.task_id) AS first_kind, b.source_task,
                act.summary AS unknown, again.summary AS again,
+               -- A step that declares the verdict of a check, one passing text, and last ended without being proven.
+               CASE WHEN d.state = 'planned' AND jsonb_path_exists(d.needs, '$.outputs[*] ? (@.values.size() == 1)') THEN (
+                   SELECT CASE WHEN r.state IN ('unverified', 'rejected') THEN r.cause END FROM goals.runs r
+                   WHERE r.task_id = d.task_id ORDER BY r.attempt DESC LIMIT 1) END AS unpassed,
                CASE WHEN t.needs #>> '{run_when,task}' = a.n::text THEN t.needs -> 'run_when' END AS run_when,
                goals.step_reads(step, a.n, retry) AS outputs
         FROM t CROSS JOIN LATERAL (SELECT DISTINCT unnest(t.after) AS n) a
@@ -248,12 +253,14 @@ BEGIN
             (3, s.first_kind <> s.planned_kind, 'kind_changed',
                 format('it comes after "%s", whose kind changed from %s to %s after the work had started',
                        s.title, s.first_kind, s.planned_kind)),
-            (4, s.state <> 'done', 'after', format('it comes after "%s", which is not done', s.title)),
-            (5, s.again IS NOT NULL, 'act_again',
+            (4, s.unpassed IS NOT NULL, 'check_failed',
+                format('it comes after the check "%s", which has not passed: %s', s.title, s.unpassed)),
+            (5, s.state <> 'done', 'after', format('it comes after "%s", which is not done', s.title)),
+            (6, s.again IS NOT NULL, 'act_again',
                 format('the person asked "%s" to do this again, and it has not been done since: %s', s.title, s.again)),
-            (6, s.run_when IS NOT NULL AND NOT coalesce(s.outputs ? (s.run_when ->> 'field'), false), 'output_missing',
+            (7, s.run_when IS NOT NULL AND NOT coalesce(s.outputs ? (s.run_when ->> 'field'), false), 'output_missing',
                 format('its condition cannot be read: "%s" recorded no %s', s.title, s.run_when ->> 'field')),
-            (7, NOT retry AND s.source_task <> s.task_id
+            (8, NOT retry AND s.source_task <> s.task_id
                     AND (SELECT o.recheck FROM goals.tasks o WHERE o.task_id = s.source_task), 'input_outdated',
                 format('its recorded input from step %s no longer counts, since the target or method was corrected; a retry takes the one from step %s',
                        (SELECT o.n FROM goals.tasks o WHERE o.task_id = s.source_task), s.current_n))

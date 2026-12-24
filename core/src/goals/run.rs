@@ -63,7 +63,7 @@ static CONDITIONS: LazyLock<String> = LazyLock::new(|| {
                     jsonb_agg(jsonb_build_array(i.after_n, a.name, encode(a.sha256, 'hex')) ORDER BY i.after_n, a.name)::text,
                     'UTF8')), 'hex'))
                 FROM goals.step_inputs i JOIN goals.artifacts a ON a.run_id = i.source_run
-                WHERE i.task_id = t.task_id HAVING count(*) > 0), '{{}}') AS fingerprint,
+                WHERE i.task_id = t.task_id AND {} HAVING count(*) > 0), '{{}}') AS fingerprint,
         failed.fingerprint, failed.failure_kind
     FROM goals.tasks t JOIN goals.goals g USING (goal_id)
     LEFT JOIN LATERAL (SELECT fingerprint, failure_kind FROM goals.runs WHERE task_id = t.task_id
@@ -71,7 +71,8 @@ static CONDITIONS: LazyLock<String> = LazyLock::new(|| {
     WHERE t.task_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND g.state = 'open'
       AND (t.branch_holder = 'run' OR ($3 = 'person' AND t.handed_head IS NOT NULL))
       AND NOT EXISTS (SELECT FROM goals.runs WHERE task_id = t.task_id AND state IN ('queued','running','checking','unverified'))",
-        super::answers::GIVEN_SHA256
+        super::answers::GIVEN_SHA256,
+        super::steps::takes_files!()
     )
 });
 const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, fingerprint, branch_n, pin,

@@ -87,10 +87,15 @@ async fn verify(
                 ensure!(
                     !steps::outputs_missing(tx, run).await?,
                     format!(
-                        "task {n} is not accepted: its run recorded no valid {}, and later tasks can read its fields. Retry the task",
+                        "task {n} is not accepted: its run recorded no valid {}: a field is missing or mistyped, does not repeat the earlier result it uses, or its verdict is not the passing one. Retry the task",
                         steps::OUTPUTS_FILE
                     )
                 );
+                if let Some(why) = steps::outdated(tx, run).await? {
+                    return super::refuse(format!(
+                        "task {n} is not accepted: {why}. Retry the task"
+                    ));
+                }
                 let unread = goals::run_unread(tx, run).await?;
                 ensure!(
                     unread.is_empty(),

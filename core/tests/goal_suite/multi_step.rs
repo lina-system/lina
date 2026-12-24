@@ -1,12 +1,13 @@
 //! A goal as a multi-step run on a real core (lina#675): what a killed core goes on with, what a retry runs, and which
 //! outputs and files a later step reads.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::common::*;
 use lina_core::goals::run_after::AfterFile;
 use lina_core::goals::{
-    BlockerKind, NewOwnerRequest, Output, OutputType, PlannedKind, RunWhen, TaskNeeds, ledger,
+    BlockerKind, NewOwnerRequest, Output, OutputType, PlannedKind, RunWhen, TaskNeeds, Uses, ledger,
 };
 use reqwest::StatusCode;
 
@@ -67,11 +68,16 @@ struct Steps {
 
 impl Steps {
     async fn start(name: &str, tasks: &[NewTask], replies: Vec<(&'static str, Reply)>) -> Self {
+        let mut steps = Self::planned(name, tasks, replies).await;
+        steps.start_core();
+        steps
+    }
+    /// The goal is planned and no core is up yet.
+    async fn planned(name: &str, tasks: &[NewTask], replies: Vec<(&'static str, Reply)>) -> Self {
         let (db, s) = store(name).await;
         let (_, token) = invite_join(&s, "box").await;
         let (home, magpie) = (temp_dir(name), keyed(replies));
         let (goal, conv, tasks) = open_goal(&s, "alpha", "Tell the vendors", "do it", tasks).await;
-        let core = driver_home(&db, &magpie, &home);
         Self {
             db,
             s,
@@ -81,7 +87,7 @@ impl Steps {
             token,
             home,
             magpie,
-            core: Some(core),
+            core: None,
         }
     }
     /// The process is killed with SIGKILL and gone when this returns.
@@ -321,6 +327,363 @@ async fn an_uploaded_output_of_the_wrong_type_goes_back_and_a_valid_one_picks_th
     assert!(g.magpie.requests().is_empty(), "no model was asked");
 }
 
+/// A step that records `count`, which must repeat the count of step 1 when it comes after that one.
+fn counting(title: &str, after: &[i32]) -> NewTask {
+    let mut task = step(title, after);
+    task.needs.outputs = vec![Output {
+        name: "count".into(),
+        kind: OutputType::Integer,
+        values: Vec::new(),
+    }];
+    let used = after.iter().map(|n| Uses {
+        task: *n,
+        output: Some("count".into()),
+        file: None,
+        field: "count".into(),
+    });
+    task.needs.uses = used.collect();
+    task
+}
+
+#[tokio::test]
+async fn a_step_that_uses_an_earlier_result_is_proven_only_by_an_output_made_from_the_version_it_was_given()
+ {
+    let collect = counting("Collect", &[]);
+    let report = counting("Report", &[1]);
+    // It names the file it read by its hash instead.
+    let mut print = step("Print", &[1]);
+    print.needs.outputs = vec![Output {
+        name: "read".into(),
+        kind: OutputType::String,
+        values: Vec::new(),
+    }];
+    print.needs.uses = vec![Uses {
+        task: 1,
+        output: None,
+        file: Some("notes.md".into()),
+        field: "read".into(),
+    }];
+    let mut announce = step("Announce", &[1]);
+    announce.needs.order_only = vec![1];
+    let mut again = counting("Collect again", &[]);
+    again.needs.replaces = Some(1);
+    let retry =
+        json!({"task": 2, "verdict": "retry", "note": "The list grew.", "brief": NEW_BRIEF});
+    let replies = vec![
+        ("goal", call("verify", retry)),
+        ("goal", text("It reads the newer list.")),
+        ("goal", text("The report still names the old count.")),
+    ];
+    let tasks = [collect, report, print, announce];
+    let g = Steps::start("steps_uses", &tasks, replies).await;
+    let runner = g.runner();
+    // Every worker here claims success. Returns how the core judged the run.
+    let record = async |given: &Given, outputs: &'static [u8]| -> (String, String) {
+        runner.upload(given, "notes.md", b"counted").await;
+        runner.upload(given, "outputs.json", outputs).await;
+        runner.exit(given, REVIEWED).await;
+        let sql = "SELECT state, cause FROM goals.runs WHERE run_id = $1";
+        let mut judged = (String::new(), String::new());
+        until("the run is not judged", async || {
+            judged = row2(&g.s, sql, &[&given.run.0]).await;
+            judged.0 != "checking"
+        })
+        .await;
+        judged
+    };
+    let first = runner.take().await;
+    assert_eq!(record(&first, br#"{"count": 3}"#).await.0, "proven");
+
+    let mut next = HashMap::new();
+    for _ in 0..3 {
+        let given = runner.take().await;
+        next.insert(given.task.0, given);
+    }
+    let [_, report, print, announce] = g.tasks[..] else {
+        unreachable!()
+    };
+    let told = &next[&announce.0];
+    assert!(told.after.is_empty(), "it only waits, so it gets no files");
+    runner.upload(told, "notes.md", b"told").await;
+    runner.exit(told, NOTES).await;
+    until("a step that only waits is not done", async || {
+        task_state(&g.s, announce).await == "done"
+    })
+    .await;
+    let read = json!({"read": sha256_hex(b"counted")}).to_string();
+    let judged = record(&next[&print.0], read.leak().as_bytes()).await;
+    assert_eq!(judged.0, "proven", "{}", judged.1);
+    let brief = &next[&report.0].brief;
+    assert!(
+        brief.contains("the count in after/1/outputs.json"),
+        "{brief}"
+    );
+    let ignored = "exit: outputs.json: count must be the count task 1 recorded, 3, and is 4";
+    let judged = record(&next[&report.0], br#"{"count": 4}"#).await;
+    assert_eq!(judged, ("rejected".into(), ignored.into()));
+
+    // The core's own second attempt is given the same input. Then the input is replaced and the session asks again.
+    let second = runner.take().await;
+    assert_eq!(second.task, report);
+    let newer = g.add(&[again]).await[0];
+    let source = runner.take().await;
+    assert_eq!(source.task, newer);
+    assert_eq!(record(&source, br#"{"count": 5}"#).await.0, "proven");
+    runner.exit(&second, BLOCKED).await;
+    let third = runner.take().await;
+    assert_eq!(third.task, report);
+    let replaced = "exit: outputs.json: count must be the count task 1 recorded, 5, and is 3";
+    let judged = record(&third, br#"{"count": 3}"#).await;
+    assert_eq!(judged, ("rejected".into(), replaced.into()));
+    assert_ne!(task_state(&g.s, report).await, "done");
+}
+
+#[tokio::test]
+async fn a_step_planned_before_uses_existed_gets_the_earlier_files_and_is_proven_as_before() {
+    let tasks = [step("Collect", &[]), step("Send", &[1])];
+    let g = Steps::start("steps_older", &tasks, Vec::new()).await;
+    g.finish(g.tasks[0], b"the list").await;
+    let send = g.finish(g.tasks[1], b"sent").await;
+    let given = AfterFile {
+        task: 1,
+        name: "notes.md".into(),
+        content: b"the list".to_vec(),
+    };
+    assert_eq!(send.after, [given]);
+}
+
+#[tokio::test]
+async fn a_result_made_from_an_input_that_was_corrected_since_is_neither_proven_nor_accepted() {
+    let review = NewTask {
+        done_when: "The review names the count.".into(),
+        ..counting("Review", &[1])
+    };
+    let tasks = [counting("Collect", &[]), review, counting("Report", &[1])];
+    let accept = json!({"task": 2, "verdict": "accept", "note": "It names the count."});
+    let replies = vec![
+        ("goal", text("I read it later.")),
+        ("goal", call_id("accept", "verify", accept)),
+        ("goal", text("It waits for the new count.")),
+        ("goal", text("The report waits too.")),
+    ];
+    let g = Steps::start("steps_corrected", &tasks, replies).await;
+    let runner = g.runner();
+    let record = async |given: &Given| {
+        runner.upload(given, "notes.md", b"counted").await;
+        runner
+            .upload(given, "outputs.json", br#"{"count": 3}"#)
+            .await;
+        runner.exit(given, REVIEWED).await;
+    };
+    let collect = runner.take().await;
+    record(&collect).await;
+    let (one, two) = (runner.take().await, runner.take().await);
+    let (review, report) = if one.task == g.tasks[1] {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    record(&review).await;
+    wait_asked(&g.magpie, "goal", 1).await;
+    wait_settled(&g.s, g.conv).await;
+
+    // The person corrects what is counted. Step 1 no longer counts, and the step that replaces it is not done.
+    let sql = "UPDATE goals.tasks SET recheck = true WHERE task_id = $1";
+    exec(&g.s, sql, &[&collect.task.0]).await;
+    let mut again = counting("Collect again", &[]);
+    again.needs.replaces = Some(1);
+    g.add(&[again]).await;
+    let replaced = runner.take().await;
+    runner.exit(&replaced, BLOCKED).await;
+    wait_asked(&g.magpie, "goal", 3).await;
+    let why = "its input from task 1 no longer counts, since the target or method was corrected; \
+               a retry takes the result of the task that replaces it";
+    let refused = tool_result_text(&asked(&g.magpie, "goal")[2], "accept");
+    assert!(refused.contains(why), "{refused}");
+    assert_eq!(runs(&g.s, review.task).await[0].state, "unverified");
+
+    record(&report).await;
+    until("the report is not judged", async || {
+        runs(&g.s, report.task).await[0].state != "checking"
+    })
+    .await;
+    let judged = &runs(&g.s, report.task).await[0];
+    let why = format!("exit: outputs.json: {why}");
+    assert_eq!((judged.state.as_str(), &judged.cause), ("rejected", &why));
+}
+
+fn handed_part() -> NewTask {
+    NewTask {
+        kind: TaskKind::Other {
+            doer: Some(alpha()),
+        },
+        tool: None,
+        ..step("Ask the vendors", &[])
+    }
+}
+
+#[tokio::test]
+async fn a_failed_check_of_a_handed_part_holds_the_step_that_uses_it_and_the_card_says_why() {
+    let verdict = || {
+        vec![Output {
+            name: "verdict".into(),
+            kind: OutputType::String,
+            values: vec!["passed".into()],
+        }]
+    };
+    let mut check = step("Check prices", &[1]);
+    check.needs.order_only = vec![1];
+    check.needs.outputs = verdict();
+    let mut order = step("Order", &[2]);
+    order.needs.outputs = verdict();
+    order.needs.uses = vec![Uses {
+        task: 2,
+        output: Some("verdict".into()),
+        file: None,
+        field: "verdict".into(),
+    }];
+    let accept = json!({"task": 2, "verdict": "accept", "note": "The agent said it is done."});
+    let replies = vec![
+        ("goal", call_id("accept", "verify", accept)),
+        ("goal", text("The prices are not right.")),
+        ("goal", text("The order goes on.")),
+    ];
+    let tasks = [handed_part(), check, order];
+    let mut g = Steps::planned("steps_check", &tasks, replies).await;
+    let [part, check, order] = g.tasks[..] else {
+        unreachable!()
+    };
+    // The other agent's goal ends and says that it is done, which ends the part.
+    let agent = alpha();
+    let ended = g.s.scoped(&agent, async |tx| {
+        let taker = goals::handoff::taker(tx, &alpha()).await?.unwrap();
+        let title = goals::GoalTitle::parse("Ask the vendors").unwrap();
+        let goal = goals::handoff::hand_part(tx, &taker, part, title, "Ask them.").await?;
+        goals::goal_done(tx, goal, Some("Acme asks 40 a chair."), &[], &[]).await
+    });
+    assert!(ended.await.unwrap());
+    g.start_core();
+
+    let runner = g.runner();
+    let record = async |given: &Given, outputs: &'static [u8]| {
+        runner.upload(given, "notes.md", b"checked").await;
+        runner.upload(given, "outputs.json", outputs).await;
+        runner.exit(given, REVIEWED).await;
+        until("the check is not judged", async || {
+            runs(&g.s, given.task).await.last().unwrap().state != "checking"
+        })
+        .await;
+    };
+    let given = runner.take().await;
+    assert_eq!(given.task, check);
+    let reported = "- task 1 (Ask the vendors), done by alpha: Acme asks 40 a chair.";
+    assert!(given.brief.contains(reported), "{}", given.brief);
+    record(&given, br#"{"verdict": "failed"}"#).await;
+    let judged = &runs(&g.s, check).await[0];
+    let cause = "exit: outputs.json: verdict must be one of: passed";
+    assert_eq!(
+        (judged.state.as_str(), judged.cause.as_str()),
+        ("unverified", cause)
+    );
+    wait_asked(&g.magpie, "goal", 2).await;
+    let refused = tool_result_text(&asked(&g.magpie, "goal")[1], "accept");
+    assert!(
+        refused.contains("its verdict is not the passing one"),
+        "{refused}"
+    );
+    wait_settled(&g.s, g.conv).await;
+    let why = format!("it comes after the check \"Check prices\", which has not passed: {cause}");
+    assert_eq!(g.waits("held").await, [wait("Order", &why)]);
+    assert!(runs(&g.s, order).await.is_empty(), "it is held");
+    assert_eq!(goal_state(&g.s, g.goal).await, "open");
+
+    // A check that passes lets it go on.
+    let again = NewRun {
+        brief: NEW_BRIEF,
+        started_by: StartedBy::Agent,
+        tool: tasks[1].tool.as_deref(),
+    };
+    let queued = shared(&g.s, async |tx| {
+        let rejected = goals::Verdict::Rejected;
+        assert!(goals::run_verdict(tx, given.run, &alpha(), rejected, "Ask again.").await?);
+        goals::run_queue(tx, check, again).await
+    });
+    assert!(queued.await.is_some());
+    record(&runner.take().await, br#"{"verdict": "passed"}"#).await;
+    assert_eq!(runner.take().await.task, order);
+}
+
+#[tokio::test]
+async fn a_plan_is_refused_until_each_step_says_what_it_uses_of_the_ones_before_it() {
+    let task = |title: &str, more: Value| {
+        let mut task = json!({
+            "title": title, "purpose": title, "kind": "other", "done_when": NOTES_CONDITION,
+            "proof": [{"kind": "file", "what": "the notes"}], "brief": title,
+            "outputs": [{"name": "count", "type": "integer"}],
+        });
+        let fields = task.as_object_mut().unwrap();
+        fields.extend(more.as_object().unwrap().clone());
+        task
+    };
+    let plan = |more: Value| {
+        let mut report = task("Report", json!({"after": [2]}));
+        let fields = report.as_object_mut().unwrap();
+        fields.extend(more.as_object().unwrap().clone());
+        json!({"add": [task("Collect", json!({})), report]})
+    };
+    let uses = |n: i32| json!([{"task": n, "output": "count", "field": "count"}]);
+    let through = json!({"add": [
+        task("Read prices", json!({"after": [1], "order_only": [1]})),
+        task("Report", json!({"after": [2], "uses": uses(2)})),
+    ]});
+    let refusals = [
+        (
+            "used",
+            plan(json!({"after": [1], "uses": uses(1)})),
+            "the task 'Report' comes after task 1 ('Ask the vendors'), which is handed to an agent, and that agent's word is no proof",
+        ),
+        (
+            "silent",
+            plan(json!({"after": [1]})),
+            "the task 'Report' comes after task 1 ('Ask the vendors'), which is handed to an agent, and that agent's word is no proof",
+        ),
+        (
+            "through",
+            through,
+            "'Report' reads task 2 ('Read prices'), which comes after 'Ask the vendors', a part handed to an agent, so 'Read prices' has to check",
+        ),
+        (
+            "unsaid",
+            plan(json!({})),
+            "the task 'Report' comes after task 2: when its result needs that task's result, name it in uses",
+        ),
+    ];
+    let mut replies: Vec<_> = refusals
+        .iter()
+        .map(|(id, args, _)| ("goal", call_id(id, "plan", args.clone())))
+        .collect();
+    replies.push((
+        "goal",
+        call_id("said", "plan", plan(json!({"uses": uses(2)}))),
+    ));
+    replies.push(("goal", text("It is planned.")));
+    let g = Steps::start("steps_unsaid", &[handed_part()], replies).await;
+    wait_asked(&g.magpie, "goal", 6).await;
+    let last = &asked(&g.magpie, "goal")[5];
+    for (id, _, why) in &refusals {
+        let refused = tool_result_text(last, id);
+        assert!(refused.contains(why), "{id}: {refused}");
+    }
+    let sql = "SELECT s -> 'uses' FROM goals.plan_versions v, jsonb_array_elements(v.graph) s
+        WHERE v.goal_id = $1 AND s ->> 'title' = 'Report'";
+    let saved: Vec<Value> = col1(&g.s, sql, &[&g.goal.0]).await;
+    assert_eq!(
+        saved,
+        [uses(2)],
+        "only the last plan is saved, with its uses"
+    );
+}
+
 #[tokio::test]
 async fn a_plan_whose_condition_names_a_field_no_step_records_is_refused_whole() {
     let task = |title: &str, more: Value| {
@@ -336,7 +699,7 @@ async fn a_plan_whose_condition_names_a_field_no_step_records_is_refused_whole()
         let outputs = json!([{"name": "approved", "type": "boolean"}]);
         let when = json!({"task": 1, "field": field, "equals": true});
         let review = task("Review", json!({"outputs": outputs}));
-        json!({"add": [review, task("Publish", json!({"after": [1], "run_when": when}))]})
+        json!({"add": [review, task("Publish", json!({"after": [1], "order_only": [1], "run_when": when}))]})
     };
     let replies = vec![
         ("goal", call_id("signed", "plan", plan("signed"))),

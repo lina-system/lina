@@ -11,8 +11,8 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::{
-    GoalId, NewTask, RunId, StartedBy, TaskId, TaskNeeds, artifact, exec, exists, query_col,
-    query_map, query_opt_col,
+    GoalId, NewTask, RunId, StartedBy, TaskId, TaskKind, TaskNeeds, artifact, exec, exists,
+    query_col, query_map, query_opt_col,
 };
 use crate::artifacts;
 use crate::forge::Git;
@@ -25,26 +25,43 @@ const MAX_OUTPUTS: usize = 16;
 const MAX_OUTPUTS_BYTES: i64 = 64 * 1024;
 const MAX_TEXT_CHARS: usize = 200;
 
+/// Whether step `t` takes the files of input `i`. One it only waits for gives it none, so it cannot use them unsaid.
+macro_rules! takes_files {
+    () => {
+        "NOT coalesce(t.needs->'order_only' @> to_jsonb(i.after_n), false)"
+    };
+}
+pub(super) use takes_files;
+
 const SAVE_VERSION: &str = "INSERT INTO goals.plan_versions (goal_id, version, graph, turn_id)
     SELECT $1, coalesce(max(version), 0) + 1, goals.plan_graph($1), $2 FROM goals.plan_versions WHERE goal_id = $1";
 const BIND: &str = "SELECT goals.bind_step_inputs($1)";
 const REBIND: &str =
     "SELECT goals.bind_step_inputs(goal_id, task_id) FROM goals.tasks WHERE task_id = $1";
-const KEEP_INPUTS: &str =
+const KEEP_INPUTS: &str = concat!(
     "INSERT INTO goals.run_inputs (run_id, after_n, source_task, source_run, name, sha256)
     SELECT r.run_id, i.after_n, i.source_task, i.source_run, a.name, a.sha256
-    FROM goals.runs r JOIN goals.step_inputs i ON i.task_id = r.task_id
-    JOIN goals.artifacts a ON a.run_id = i.source_run WHERE r.run_id = $1";
+    FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.step_inputs i ON i.task_id = r.task_id
+    JOIN goals.artifacts a ON a.run_id = i.source_run WHERE r.run_id = $1 AND ",
+    takes_files!()
+);
 const BLOCKED: &str = "SELECT string_agg(why, '; ' ORDER BY after_n NULLS FIRST, kind DESC) FROM goals.step_blocks($1, $2)";
 const RUN_HELD: &str = "SELECT 1 FROM goals.run_blocks($1) LIMIT 1";
 const CURRENT: &str = "SELECT c.task_id, c.n, c.title,
         (SELECT string_agg(b.why, '; ' ORDER BY b.kind DESC) FROM goals.step_blocks(c.task_id, true) b WHERE b.after_n IS NULL)
     FROM goals.tasks t JOIN goals.tasks c ON c.task_id = goals.step_current(t.goal_id, t.n)
     WHERE t.task_id = $1";
-const PLANNED: &str =
-    "SELECT task_id, n, title, state, needs, after FROM goals.tasks WHERE goal_id = $1 ORDER BY n";
+const PLANNED: &str = "SELECT task_id, n, title, state, needs, after, doer IS NOT NULL FROM goals.tasks WHERE goal_id = $1 ORDER BY n";
 const DECLARED: &str = "SELECT t.needs FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.run_id = $1 AND r.state = 'checking' AND r.outputs IS NULL AND t.needs ? 'outputs'";
+/// What this run was given, from the evidence that is never rewritten.
+const GIVEN: &str = "SELECT i.after_n, f.outputs, jsonb_object_agg(i.name, encode(i.sha256, 'hex'))
+    FROM goals.run_inputs i JOIN goals.runs f ON f.run_id = i.source_run
+    WHERE i.run_id = $1 GROUP BY i.after_n, f.run_id";
+const OUTDATED: &str = "SELECT string_agg(DISTINCT format('its input from task %s no longer counts, since the target or method was corrected; a retry takes the result of the task that replaces it', d.n), '; ')
+    FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.run_inputs i USING (run_id)
+    JOIN goals.tasks d ON d.task_id = i.source_task
+    WHERE r.run_id = $1 AND t.needs ? 'uses' AND d.recheck AND d.task_id <> goals.step_current(t.goal_id, i.after_n)";
 const KEEP_OUTPUTS: &str =
     "UPDATE goals.runs SET outputs = $2 WHERE run_id = $1 AND state = 'checking'";
 const OUTPUTS_MISSING: &str = "SELECT r.outputs IS NULL AND t.needs ? 'outputs'
@@ -85,6 +102,11 @@ pub struct Output {
 }
 
 impl Output {
+    /// The verdict of a check: its only text is the passing one, so a check that failed leaves its step undone.
+    pub(super) fn is_verdict(&self) -> bool {
+        self.kind == OutputType::String && self.values.len() == 1
+    }
+
     fn refuses(&self, value: &Value) -> Option<String> {
         let name = &self.name;
         match (self.kind, value) {
@@ -124,6 +146,55 @@ pub struct RunWhen {
     pub equals: Value,
 }
 
+/// What a step takes from step `task`, which it comes after: `output`, a field that step records, or `file`, one of
+/// its files. The core compares it with `field` of this step's own outputs: the recorded value, or the SHA-256 of the
+/// file. So the check fails on a result made without the earlier one, or from another version of it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Uses {
+    pub task: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub field: String,
+}
+
+/// What a run was given from one earlier step: the outputs recorded there, and the SHA-256 of each file by name.
+struct Source {
+    outputs: Option<Value>,
+    files: Value,
+}
+
+/// Why the outputs of a run do not show that it used the earlier results it was given, `None` when they do.
+fn unused(uses: &[Uses], values: &Value, given: &HashMap<i32, Source>) -> Option<String> {
+    uses.iter().find_map(|used| {
+        let (n, field) = (used.task, &used.field);
+        let source = given.get(&n);
+        let (what, expected) = match (&used.output, &used.file) {
+            (Some(output), _) => (
+                format!("the {output} task {n} recorded"),
+                source.and_then(|s| s.outputs.as_ref()?.get(output)),
+            ),
+            (None, file) => {
+                let file = file.as_deref().unwrap_or_default();
+                (
+                    format!("the SHA-256 of {file} from task {n}"),
+                    source.and_then(|s| s.files.get(file)),
+                )
+            }
+        };
+        match expected {
+            None => Some(format!("{field} must be {what}, and there is none")),
+            Some(expected) if values.get(field) != Some(expected) => Some(format!(
+                "{field} must be {what}, {expected}, and is {}",
+                values.get(field).unwrap_or(&Value::Null)
+            )),
+            Some(_) => None,
+        }
+    })
+}
+
 /// Refuses outputs no file could satisfy.
 pub(crate) fn check_outputs(outputs: &[Output]) -> Result<(), String> {
     if outputs.len() > MAX_OUTPUTS {
@@ -155,10 +226,32 @@ pub(crate) fn check_outputs(outputs: &[Output]) -> Result<(), String> {
 }
 
 /// What the brief tells the worker about the outputs it must record.
-pub(super) fn outputs_note(outputs: &[Output]) -> String {
+pub(super) fn outputs_note(outputs: &[Output], uses: &[Uses]) -> String {
+    let taken = |name: &str| {
+        let used = uses.iter().find(|u| u.field == name)?;
+        Some(match (&used.output, &used.file) {
+            (Some(output), _) => format!(
+                ", the {output} in {}",
+                super::run_after::path(used.task, OUTPUTS_FILE)
+            ),
+            (None, file) => format!(
+                ", the SHA-256 in lowercase hex of {}",
+                super::run_after::path(used.task, file.as_deref().unwrap_or_default())
+            ),
+        })
+    };
     let fields: Vec<String> = outputs
         .iter()
-        .map(|o| format!("\n- {}: {}", o.name, o.describe()))
+        .map(|o| {
+            let taken = taken(&o.name).unwrap_or_default();
+            let honest = if o.is_verdict() {
+                ", only when the check passed. When it did not, write failed here and say why in RESULT.md. Never write the \
+                 passing text to get through: the tasks after this one rest on it"
+            } else {
+                ""
+            };
+            format!("\n- {}: {}{taken}{honest}", o.name, o.describe())
+        })
         .collect();
     format!(
         "\nOutputs to record: write {OUTPUTS_FILE}, one JSON object with exactly these fields, and name it in `artifacts`. \
@@ -190,11 +283,22 @@ fn parse(outputs: &[Output], bytes: &[u8]) -> Result<Value, String> {
     }
 }
 
+/// Whether the file names another verdict than the passing one, which is an answer and no broken file.
+fn not_passed(outputs: &[Output], bytes: &[u8]) -> bool {
+    let given: Value = serde_json::from_slice(bytes).unwrap_or_default();
+    let mut verdicts = outputs.iter().filter(|o| o.is_verdict());
+    verdicts.any(
+        |o| matches!(given.get(&o.name), Some(Value::String(text)) if !o.values.contains(text)),
+    )
+}
+
 /// The declared outputs of a run in `checking`, read from its upload.
 pub(super) enum Recorded {
     Valid(Value),
-    /// The file breaks what the task declared.
+    /// The file breaks what the task declared, or does not show the earlier results the run was given.
     Invalid(String),
+    /// The file holds another verdict than the passing one.
+    Failed(String),
     /// The core could not read the file, which says nothing about it.
     Unread(String),
 }
@@ -213,12 +317,25 @@ pub(super) async fn read_outputs(
                 return Ok(None);
             };
             let file = artifact::artifact(tx, run, OUTPUTS_FILE).await?;
-            Ok(Some((needs.0.outputs, file)))
+            let (stale, given) = if needs.0.uses.is_empty() {
+                (None, HashMap::new())
+            } else {
+                let given = query_map(tx, GIVEN, &[&run.0], |row| {
+                    let (outputs, files) = (row.get(1), row.get(2));
+                    (row.get(0), Source { outputs, files })
+                })
+                .await?;
+                (outdated(tx, run).await?, given.into_iter().collect())
+            };
+            Ok(Some((needs.0, file, stale, given)))
         })
         .await?;
-    let Some((outputs, file)) = found else {
+    let Some((needs, file, stale, given)) = found else {
         return Ok(None);
     };
+    if let Some(why) = stale {
+        return Ok(Some(Recorded::Invalid(why)));
+    }
     let Some(file) = file else {
         return Ok(Some(Recorded::Invalid("it was not uploaded".to_owned())));
     };
@@ -227,8 +344,12 @@ pub(super) async fn read_outputs(
     }
     let read = artifacts::read_settled(store, home, forge, run, OUTPUTS_FILE, &file).await?;
     Ok(Some(match read {
-        Ok(bytes) => match parse(&outputs, &bytes) {
-            Ok(values) => Recorded::Valid(values),
+        Ok(bytes) => match parse(&needs.outputs, &bytes) {
+            Ok(values) => match unused(&needs.uses, &values, &given) {
+                Some(why) => Recorded::Invalid(why),
+                None => Recorded::Valid(values),
+            },
+            Err(why) if not_passed(&needs.outputs, &bytes) => Recorded::Failed(why),
             Err(why) => Recorded::Invalid(why),
         },
         Err(unread) => Recorded::Unread(unread.to_string()),
@@ -246,6 +367,14 @@ pub(super) async fn keep_outputs(
 /// Whether the run's task declares outputs that the run did not record.
 pub(crate) async fn outputs_missing(tx: &Transaction<'_>, run: RunId) -> Result<bool, StoreError> {
     query_col(tx, OUTPUTS_MISSING, &[&run.0]).await
+}
+
+/// Why an earlier result the run used no longer counts, so that its own does not either; `None` while it does.
+pub(crate) async fn outdated(
+    tx: &Transaction<'_>,
+    run: RunId,
+) -> Result<Option<String>, StoreError> {
+    query_col(tx, OUTDATED, &[&run.0]).await
 }
 
 /// Keeps the plan as it stands after a change as the goal's next version, in the transaction of the change.
@@ -359,6 +488,7 @@ pub(crate) async fn check_plan(
                 waits: row.get::<_, &str>(3) == "planned" && !removed,
                 needs: row.get::<_, Json<TaskNeeds>>(4).0,
                 after: row.get(5),
+                handed: row.get(6),
             },
         );
     }
@@ -371,6 +501,7 @@ pub(crate) async fn check_plan(
                 waits: true,
                 needs: task.needs.clone(),
                 after: task.after.clone(),
+                handed: matches!(task.kind, TaskKind::Other { doer: Some(_) }),
             },
         );
     }
@@ -383,6 +514,8 @@ struct Step {
     waits: bool,
     needs: TaskNeeds,
     after: Vec<i32>,
+    /// Another agent's goal does it, so no run of it records anything here.
+    handed: bool,
 }
 
 /// The step that stands for step `n`, as `goals.step_current` finds it.
@@ -435,6 +568,7 @@ fn check_steps(steps: &BTreeMap<i32, Step>, first_new: i32) -> Result<(), String
         ));
     }
     for (n, step) in steps.iter().filter(|(_, step)| step.waits) {
+        check_uses(steps, first_new, *n, step)?;
         let Some(when) = &step.needs.run_when else {
             continue;
         };
@@ -449,6 +583,7 @@ fn check_steps(steps: &BTreeMap<i32, Step>, first_new: i32) -> Result<(), String
         if *n < first_new && source < first_new {
             continue;
         }
+        check_verdict(steps, &step.title, source)?;
         let declared = &steps[&source].needs.outputs;
         let Some(output) = declared.iter().find(|o| o.name == when.field) else {
             return Err(format!(
@@ -460,6 +595,128 @@ fn check_steps(steps: &BTreeMap<i32, Step>, first_new: i32) -> Result<(), String
             return Err(format!(
                 "run_when of '{}' can never hold: {why}",
                 step.title
+            ));
+        }
+    }
+    Ok(())
+}
+
+// Work handed to another agent is never proof here. PROVISIONAL, an open choice (lina#675): such a part records no
+// outputs the core could compare, so it may only make later steps wait, and a step that uses its result needs a checking
+// step between them. The alternative is that handed parts record outputs too.
+
+/// Refuses a part handed to an agent that says what it uses.
+pub(crate) fn refuse_handed(part: &str) -> String {
+    format!(
+        "the part '{part}' is handed to an agent and records no outputs here, so the core cannot check what it used: leave \
+         uses out of it, and plan a checking task after it when a later task uses its result"
+    )
+}
+
+/// Refuses step `title`, which has no checking step between itself and the handed part `part`.
+fn refuse_unchecked(title: &str, n: i32, part: &str) -> String {
+    format!(
+        "the task '{title}' comes after task {n} ('{part}'), which is handed to an agent, and that agent's word is no proof. \
+         When '{title}' uses its result, plan a checking task between them: it names task {n} in after and order_only and \
+         declares its verdict, a string output whose values hold only the passing text, and '{title}' comes after that task \
+         and uses its outputs. When '{title}' only has to wait, name task {n} in order_only"
+    )
+}
+
+/// Refuses step `title` that reads the outputs of `source` when that one comes after a handed part and declares no verdict
+/// on what the agent brought.
+fn check_verdict(steps: &BTreeMap<i32, Step>, title: &str, source: i32) -> Result<(), String> {
+    let from = &steps[&source];
+    let mut before = from
+        .after
+        .iter()
+        .filter_map(|a| steps.get(&newest(steps, *a)));
+    let Some(part) = before.find(|before| before.handed) else {
+        return Ok(());
+    };
+    if from.needs.outputs.iter().any(Output::is_verdict) {
+        return Ok(());
+    }
+    Err(format!(
+        "'{title}' reads task {source} ('{}'), which comes after '{}', a part handed to an agent, so '{}' has to check what \
+         that agent brought: let it declare its verdict, a string output whose values hold only the passing text. The core \
+         tests it, and holds '{title}' until it passed",
+        from.title, part.title, from.title
+    ))
+}
+
+/// Holds a new step to say, for each step it comes after, whether it uses that result or only waits for it, and holds
+/// each use to a field the core can compare. A step saved before is checked only when this plan replaces what it uses.
+fn check_uses(
+    steps: &BTreeMap<i32, Step>,
+    first_new: i32,
+    n: i32,
+    step: &Step,
+) -> Result<(), String> {
+    let (title, needs) = (&step.title, &step.needs);
+    if n >= first_new {
+        for a in &step.after {
+            let used = needs.uses.iter().any(|u| u.task == *a);
+            let source = newest(steps, *a);
+            if used == needs.order_only.contains(a) {
+                if steps[&source].handed {
+                    return Err(refuse_unchecked(title, source, &steps[&source].title));
+                }
+                return Err(format!(
+                    "the task '{title}' comes after task {a}: when its result needs that task's result, name it in uses \
+                     with the output or file it takes and the field of its own outputs that must repeat it; when it only \
+                     has to wait, name it in order_only, and it is given none of its files. Name it in one of the two"
+                ));
+            }
+        }
+        let named = needs.uses.iter().map(|u| u.task);
+        if let Some(a) = named
+            .chain(needs.order_only.iter().copied())
+            .find(|a| !step.after.contains(a))
+        {
+            return Err(format!(
+                "uses or order_only of '{title}' names task {a}, so name that task in its after"
+            ));
+        }
+    }
+    for used in &needs.uses {
+        let source = newest(steps, used.task);
+        if n < first_new && source < first_new {
+            continue;
+        }
+        let from = &steps[&source];
+        if from.handed {
+            return Err(refuse_unchecked(title, source, &from.title));
+        }
+        check_verdict(steps, title, source)?;
+        let field = &used.field;
+        let Some(own) = needs.outputs.iter().find(|o| o.name == *field) else {
+            return Err(format!(
+                "uses of '{title}' compares {field}, which '{title}' does not declare in outputs"
+            ));
+        };
+        let fits = match (&used.output, &used.file) {
+            (Some(output), None) => {
+                let Some(theirs) = from.needs.outputs.iter().find(|o| o.name == *output) else {
+                    return Err(format!(
+                        "uses of '{title}' reads {output}, which task {source} ('{}') does not declare in outputs",
+                        from.title
+                    ));
+                };
+                theirs.kind == own.kind
+            }
+            (None, Some(_)) => own.kind == OutputType::String && own.values.is_empty(),
+            _ => {
+                return Err(format!(
+                    "uses of '{title}' takes either an output or a file of task {}, and names both or none",
+                    used.task
+                ));
+            }
+        };
+        if !fits {
+            return Err(format!(
+                "uses of '{title}' can never hold: {field} must have the type of the output it repeats, and be a string \
+                 with no values for a file"
             ));
         }
     }
@@ -532,13 +789,136 @@ mod tests {
         assert!(check_outputs(&[listed]).is_err());
     }
 
-    fn step(after: &[i32], needs: TaskNeeds) -> Step {
+    /// A step that only waits for the steps it comes after, unless its needs say more.
+    fn step(after: &[i32], mut needs: TaskNeeds) -> Step {
+        let used: Vec<i32> = needs.uses.iter().map(|u| u.task).collect();
+        needs.order_only = after
+            .iter()
+            .copied()
+            .filter(|a| !used.contains(a))
+            .collect();
         Step {
             title: "step".into(),
             waits: true,
             needs,
             after: after.to_vec(),
+            handed: false,
         }
+    }
+
+    fn uses(source: Value, field: &str) -> TaskNeeds {
+        let mut used = source;
+        used["task"] = json!(1);
+        used["field"] = json!(field);
+        TaskNeeds {
+            outputs: serde_json::from_value(json!([
+                {"name": "total", "type": "integer"},
+                {"name": "read", "type": "string"},
+            ]))
+            .unwrap(),
+            uses: vec![serde_json::from_value(used).unwrap()],
+            ..TaskNeeds::default()
+        }
+    }
+
+    #[test]
+    fn a_new_step_says_what_it_takes_from_each_step_before_it_in_a_field_the_core_compares() {
+        let source = TaskNeeds {
+            outputs: outputs(),
+            ..TaskNeeds::default()
+        };
+        let plan = |second: Step, first_new| {
+            let first = step(&[], source.clone());
+            check_steps(&BTreeMap::from([(1, first), (2, second)]), first_new)
+        };
+        for good in [
+            uses(json!({"output": "count"}), "total"),
+            uses(json!({"file": "notes.md"}), "read"),
+            TaskNeeds::default(),
+        ] {
+            assert_eq!(plan(step(&[1], good), 1), Ok(()));
+        }
+        let mut unsaid = step(&[1], TaskNeeds::default());
+        unsaid.needs.order_only.clear();
+        let mut both = step(&[1], uses(json!({"output": "count"}), "total"));
+        both.needs.order_only.push(1);
+        for (bad, why) in [
+            (both, "in one of the two"),
+            (
+                step(&[], uses(json!({"output": "count"}), "total")),
+                "in its after",
+            ),
+            (
+                step(&[1], uses(json!({"output": "count"}), "sum")),
+                "'step' does not declare",
+            ),
+            (
+                step(&[1], uses(json!({"output": "sum"}), "total")),
+                "does not declare in outputs",
+            ),
+            (
+                step(&[1], uses(json!({"output": "approved"}), "total")),
+                "can never hold",
+            ),
+            (
+                step(&[1], uses(json!({"file": "notes.md"}), "total")),
+                "can never hold",
+            ),
+            (step(&[1], uses(json!({}), "total")), "both or none"),
+        ] {
+            let refused = plan(bad, 1).unwrap_err();
+            assert!(refused.contains(why), "{refused}");
+        }
+        assert!(plan(unsaid, 1).unwrap_err().contains("order_only"));
+        // Another agent's part has nothing the core could compare, but a step may wait for it.
+        let after_handed = |second: Step| {
+            let mut first = step(&[], TaskNeeds::default());
+            first.handed = true;
+            check_steps(&BTreeMap::from([(1, first), (2, second)]), 1)
+        };
+        for used in [json!({"output": "count"}), json!({"file": "notes.md"})] {
+            let refused = after_handed(step(&[1], uses(used, "read"))).unwrap_err();
+            assert_eq!(refused, refuse_unchecked("step", 1, "step"));
+        }
+        let mut unsaid = step(&[1], TaskNeeds::default());
+        unsaid.needs.order_only.clear();
+        assert_eq!(
+            after_handed(unsaid),
+            Err(refuse_unchecked("step", 1, "step"))
+        );
+        assert_eq!(after_handed(step(&[1], TaskNeeds::default())), Ok(()));
+        // A result that came through that part is used only from a step that declares its verdict.
+        let through = |middle: Vec<Output>| {
+            let mut first = step(&[], TaskNeeds::default());
+            first.handed = true;
+            let mut check = step(&[1], TaskNeeds::default());
+            check.title = "Check".into();
+            check.needs.outputs = middle;
+            let mut last = uses(json!({"output": "count"}), "total");
+            last.uses[0].task = 2;
+            let last = step(&[2], last);
+            check_steps(&BTreeMap::from([(1, first), (2, check), (3, last)]), 1)
+        };
+        let refused = through(outputs()).unwrap_err();
+        assert!(refused.contains("'Check' has to check"), "{refused}");
+        let mut verdict = outputs();
+        verdict[2].values = vec!["passed".into()];
+        assert_eq!(through(verdict.clone()), Ok(()));
+        let answer = |verdict: Value| {
+            let file = json!({"approved": true, "count": 3, "verdict": verdict});
+            file.to_string().into_bytes()
+        };
+        assert!(not_passed(&verdict, &answer(json!("failed"))));
+        assert!(!not_passed(&verdict, &answer(json!("passed"))));
+        assert!(
+            !not_passed(&verdict, &answer(json!(1))),
+            "a broken file is no answer"
+        );
+        assert!(!not_passed(&outputs(), &answer(json!("later"))));
+        // A goal from before the rule goes on: its saved steps are not held to it.
+        let mut saved = step(&[1], TaskNeeds::default());
+        saved.needs.order_only.clear();
+        assert_eq!(plan(saved, 3), Ok(()));
     }
 
     fn when(field: &str, equals: Value) -> TaskNeeds {

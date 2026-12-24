@@ -129,6 +129,10 @@ struct Add {
     at_delivery: bool,
     #[serde(default)]
     outputs: Vec<goals::Output>,
+    #[serde(default)]
+    uses: Vec<goals::Uses>,
+    #[serde(default)]
+    order_only: Vec<i32>,
     run_when: Option<goals::RunWhen>,
 }
 
@@ -278,8 +282,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave"},
                     "skills": {"type": "array", "items": {"type": "string"}, "description": "Only for an explicit multi-model request from the [LINA skills] index: arena, swarm or interrogate."},
                     "tool": {"type": "string", "description": "A machine tool the work needs, one a joined machine offers as proven, e.g. 'transcribe'; left out, the worker engine runs it. An outside coding app named here is replaced by the engine; an external agent ('omo', for long orchestration) runs as named, on a machine that enabled it, and only when named"},
-                    "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after. Never an agent that handed this goal's work down to you, and a chain goes at most three hand-offs deep"},
-                    "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"},
+                    "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool, after, uses or order_only. Never an agent that handed this goal's work down to you, and a chain goes at most three hand-offs deep"},
+                    "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first. Name each one in uses or in order_only too"},
                     "waits_on": {"type": "array", "items": {"type": "string"}, "description": "Held judgements this task waits on: the said text of an agent tier 3 decided entry (in this call or an earlier call on this goal) or a judgement to-do id. Pass [] only when this task does not depend on any judgement in this call; leave it out when unclear, and the task waits on every judgement this call opens or reuses."},
                     "needs": {
                         "type": "object",
@@ -314,9 +318,20 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         "items": obj!({
             "name": {"type": "string", "description": "Lowercase letters, digits and _, e.g. 'approved'"},
             "type": {"type": "string", "enum": ["boolean", "integer", "string"]},
-            "values": {"type": "array", "items": {"type": "string"}, "description": "For a string: the only texts it may hold"}
+            "values": {"type": "array", "items": {"type": "string"}, "description": "For a string: the only texts it may hold. With one text it is the verdict of a check: name the passing text alone, and any other verdict leaves the task undone and holds the tasks after it"}
         }, "name", "type")
     });
+    task["properties"]["uses"] = json!({
+        "type": "array",
+        "description": "What the result takes from tasks in after. The core compares it with a field of this task's own outputs, and a run whose field differs is sent back, whatever its report says. Give output or file, not both. Not on a part handed to an agent, nor of its result",
+        "items": obj!({
+            "task": {"type": "integer", "minimum": 1, "description": "The number of a task that is also in after"},
+            "output": {"type": "string", "description": "One of that task's outputs, which field must repeat"},
+            "file": {"type": "string", "description": "One of that task's files, whose SHA-256 field must hold; then field is a string"},
+            "field": {"type": "string", "description": "The field of this task's own outputs"}
+        }, "task", "field")
+    });
+    task["properties"]["order_only"] = json!({"type": "array", "items": {"type": "integer"}, "description": "The tasks in after that this one only waits for, taking nothing from their result. The run is given none of their files. A task that checks what a part handed to an agent brought names that part here and declares a verdict in outputs, and a task that uses the result comes after the check; the check's brief gets what that agent reported"});
     let mut run_when = obj!({
         "task": {"type": "integer", "minimum": 1, "description": "The number of a task that is also in after"},
         "field": {"type": "string", "description": "One of that task's outputs"},
@@ -1072,7 +1087,8 @@ fn tasks_with_agent(
         };
         if task.agent.is_some() {
             ensure!(!matches!(task.kind, AddKind::Code), format!("only a part of kind other is handed to an agent, and '{}' is code", task.title));
-            ensure!(task.tool.is_none() && task.after.is_empty(), "a handed part takes no tool or after; hand a part when it can start: plan it in a later stage");
+            ensure!(task.uses.is_empty(), steps::refuse_handed(&task.title));
+            ensure!(task.tool.is_none() && task.after.is_empty() && task.order_only.is_empty(), "a handed part takes no tool, after or order_only; hand a part when it can start: plan it in a later stage");
             ensure!(needs.is_empty(), format!("the part '{}' is handed to an agent and takes no needs", task.title));
         }
         ensure!(task.secrets.is_empty() || task.agent.is_none(), format!("the part '{}' is handed to an agent and takes no secrets", task.title));
@@ -1118,6 +1134,8 @@ fn tasks_with_agent(
         steps::check_outputs(&task.outputs)
             .map_err(|why| err(format!("the outputs of '{}': {why}", task.title)))?;
         needs.outputs = task.outputs.clone();
+        needs.uses = task.uses.clone();
+        needs.order_only = task.order_only.clone();
         needs.run_when = task.run_when.clone();
         needs.planned_kind = Some(match task.kind {
             AddKind::Code => goals::PlannedKind::Code,
@@ -1491,6 +1509,26 @@ mod tests {
             let refused = got.err().unwrap_or_else(|| panic!("{extra} was planned"));
             assert!(refused.contains(why), "{extra}: {refused}");
         }
+    }
+
+    #[test]
+    fn a_part_handed_to_an_agent_cannot_claim_to_use_an_earlier_result() {
+        let part = |more: Value| {
+            let mut part = json!({
+                "title": "Ask the vendors", "purpose": "Their prices", "brief": "Ask them.", "kind": "other",
+                "agent": "beta", "done_when": "Every vendor answered", "proof": [{"kind": "file", "what": "the prices"}],
+            });
+            let fields = part.as_object_mut().unwrap();
+            fields.extend(more.as_object().unwrap().clone());
+            refusal(part)
+        };
+        let uses = json!([{"task": 1, "file": "vendors.csv", "field": "read"}]);
+        for more in [json!({"uses": uses}), json!({"after": [1], "uses": uses})] {
+            assert_eq!(part(more), steps::refuse_handed("Ask the vendors"));
+        }
+        // Its goal opens at once, so it cannot wait for a task either.
+        let waits = part(json!({"after": [1], "order_only": [1]}));
+        assert!(waits.contains("plan it in a later stage"), "{waits}");
     }
 
     #[test]

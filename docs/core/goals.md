@@ -87,8 +87,23 @@ A task goes to its run by one handoff contract (lina#167, `core/src/goals/handof
 | `outward` | The outward steps the task allows: `push`, `pull_request`, `comment`. | Optional, none when left out. Refused on a part handed to an agent. |
 | `repo`, `base` | The repository and the branch a code task starts from. | `repo` required for `code`. |
 | `paths` | The files and folders, from the repository root, a code task's branch may change. | Optional, any file when left out. Only on `code`; each is relative, with no `.` or `..` part. Kept in the task's `needs`. |
+| `outputs` | Fields the run records in `outputs.json`, each with a name, a type and optional values. | Optional. Refused on a part handed to an agent. |
+| `after` | Numbers of the tasks that must be done first. | Optional. Each one also stands in `uses` or in `order_only`, in one of the two. |
+| `uses` | What the result takes from a task in `after`: `{task, output or file, field}`. | `field` is one of the task's own `outputs`. It has the type of the output it repeats, or is a string for a file's SHA-256. Refused on a part handed to an agent, and of its result. |
+| `order_only` | The tasks in `after` it only waits for. | Optional. The run is given none of their files. Refused on a part handed to an agent, like `after`: its goal opens at once. |
 
 For a direct worker, a `test` proof requires a `command` condition. A `branch` proof requires a `code` task on a [Forge area repository](storage.md#current-storage-layout), where the core records the push. An incompatible proof refuses the whole batch before any task is written. A linked agent makes its own worker plan. The goal session sends independent tasks together within the live limit and orders dependencies and overlapping writes with `after`. The worker chooses the procedure. The person needs no setup.
+
+**A step proves that it used an earlier result (lina#675).** The order of the steps and the word of the worker are no proof. When a run that `uses` an earlier result ends, the core compares each `field` in its `outputs.json` with what that run was given: the value the earlier run recorded, or the SHA-256 of its file. The source is `goals.run_inputs`, which is never rewritten. A field that differs sends the run back with both values, and `accept` is refused. A retry the session or the person asks for is given the newest version, so an output made from the replaced one no longer passes. When a correction of the method or target made the earlier result stop counting and another task replaces it, a run made from the old one goes back, and `accept` is refused. A step that only waits is given none of the earlier files. No model judges any of this, so it proves which version was read, not that the text made from it is right. A task planned before this rule names its earlier tasks only in `after`. It keeps their files and runs as before, and the core does not compare what it used.
+
+**A part handed to another agent (provisional, an open choice, lina#675).** It records no outputs here, so the core does not check what it used, and that agent's word that it is done is never the proof. It may only make later tasks wait. A task that uses its result needs a check between them:
+
+- The check names the part in `after` and `order_only`, and declares its verdict in `outputs`: a string whose `values` hold only the passing text. Its brief quotes the line the other goal ended with, marked as unchecked. The files of that goal do not reach it.
+- The task that uses the result comes after the check and names the check's outputs in `uses`.
+- `plan` refuses a task that names a handed part in `uses` or in neither field, and one that reads the outputs of a task after a handed part that declares no verdict. The reason names the task.
+- Any other verdict than the passing text leaves the check undone and its run `unverified`. The core does not repeat it by itself and `accept` is refused. The tasks after it are `held`, and `goal.waits[].why` names the check and its cause.
+
+The core knows a use only when the plan declares it. It cannot see a task that names a part in `order_only` and takes its result from its brief anyway, and it trusts the check's worker to name an honest verdict.
 
 `outward` is a ceiling that the brief states. It approves nothing: the rules of the run and the approval floor still decide each step.
 
