@@ -1091,13 +1091,14 @@ mod tests {
         write(&outside.join("private.md"), "private");
         symlink(outside.join("private.md"), work.join("file")).unwrap();
         symlink(&outside, work.join("folder")).unwrap();
+        symlink("out", work.join("inside")).unwrap();
         assert!(std::process::Command::new("mkfifo").arg(work.join("pipe")).status().unwrap().success());
         let text = |path: &str| {
             written(&work, path).unwrap().map(|file| io::read_to_string(file).unwrap())
         };
         assert_eq!(text("out/own.md").as_deref(), Some("own"));
         assert_eq!(text("./out/own.md").as_deref(), Some("own"));
-        for path in ["file", "folder/private.md", "pipe", "out", "../outside/private.md", "none", ""] {
+        for path in ["file", "folder/private.md", "inside/own.md", "pipe", "out", "../outside/private.md", "none", ""] {
             assert_eq!(text(path), None, "{path:?} is no file of the worker's own");
         }
         assert!(Dir::open(&work, "").unwrap().read("pipe").is_err(), "a pipe is no file to read");
