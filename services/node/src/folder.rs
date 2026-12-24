@@ -1,7 +1,7 @@
 //! Task folder layout (brief.md, log.txt, work/) and safe no-symlink writes inside
 //! tool-writable directories.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
 use std::fs::{self, File, OpenOptions};
@@ -915,35 +915,51 @@ async fn sealed(work: &Path, repo: &str, log: &File) -> Result<Seal, SetUp> {
     Ok(seal)
 }
 
-/// Whether the checkout, whose git `seal` holds, and every submodule in it have nothing unsaved. Git would look into a
-/// submodule with the submodule's own config, which can name any program. So it leaves submodules out here, and each
-/// gets a seal of its own. One that cannot be sealed counts as not clean.
+/// Whether the checkout, whose git `seal` holds, and every submodule in it have nothing unsaved. The files are compared
+/// with the commit through an index the node builds from it, because a worker can make its own index claim anything
+/// about them. The worker's index is used only as a list: for staged changes, submodules, and files that a sparse
+/// checkout left out. Git would look into a submodule with the submodule's own config, which can name any program. So it
+/// leaves submodules out here, and each gets a seal of its own. One that cannot be sealed counts as not clean.
 async fn clean(work: &Path, seal: Seal) -> Result<bool, SetUp> {
     let (root, top) = (Dir::open(work, "")?, fs::canonicalize(work)?);
     let mut left = vec![(PathBuf::new(), seal)];
     while let Some((at, seal)) = left.pop() {
-        let mut status = command(&seal);
-        status.arg("--work-tree").arg(top.join(&at)).args([
-            "status",
-            "--porcelain",
-            "--untracked-files=normal",
-            "--ignore-submodules=all",
-        ]);
-        if git_bytes(&mut status)
+        let built = fs::canonicalize(seal.git_dir())?.join("index-of-commit");
+        let from_commit = |args: &[&str]| {
+            let mut git = command(&seal);
+            git.env("GIT_INDEX_FILE", &built)
+                .arg("--work-tree")
+                .arg(top.join(&at))
+                .args(args);
+            git
+        };
+        let list = ["ls-files", "--stage", "-z"];
+        if git_bytes(&mut from_commit(&["read-tree", "HEAD"]))
             .await
-            .is_none_or(|out| !out.is_empty())
+            .is_none()
         {
             return Ok(false);
         }
-        let index = git_bytes(command(&seal).args(["ls-files", "--stage", "-z"])).await;
-        let head = git_bytes(command(&seal).args(["ls-tree", "-r", "-z", "HEAD"])).await;
-        let (Some(index), Some(head)) = (index, head) else {
+        let commit = git_bytes(&mut from_commit(&list)).await;
+        let index = git_bytes(command(&seal).args(list)).await;
+        let marks = git_bytes(command(&seal).args(["ls-files", "-v", "-z"])).await;
+        let status = git_bytes(&mut from_commit(&[
+            "status",
+            "--porcelain",
+            "-z",
+            "--no-renames",
+            "--untracked-files=normal",
+            "--ignore-submodules=all",
+        ]))
+        .await;
+        let (Some(commit), Some(index), Some(marks), Some(status)) = (commit, index, marks, status)
+        else {
             return Ok(false);
         };
-        let parts = submodules(&index);
-        if parts != submodules(&head) {
+        if index != commit || !only_left_out(&top.join(&at), &status, &marks) {
             return Ok(false);
         }
+        let parts = submodules(&index);
         for (path, commit) in parts {
             let at = at.join(path);
             let Some(folder) = root.below(&at)? else {
@@ -965,7 +981,38 @@ async fn clean(work: &Path, seal: Seal) -> Result<bool, SetUp> {
     Ok(true)
 }
 
-/// Path and commit of each submodule in the `-z` output of `git ls-files --stage` or `git ls-tree`.
+/// Whether `status` (`git status --porcelain -z`) names only files that are gone and that a sparse checkout leaves out by
+/// `marks` (`git ls-files -v -z`). A file that is there is never excused by a mark.
+fn only_left_out(work: &Path, status: &[u8], marks: &[u8]) -> bool {
+    let left_out: BTreeSet<&[u8]> = marks
+        .split(|byte| *byte == 0)
+        .filter_map(|line| line.strip_prefix(b"S ").or(line.strip_prefix(b"s ")))
+        .collect();
+    status
+        .split(|byte| *byte == 0)
+        .filter(|line| !line.is_empty())
+        .all(|line| {
+            line.strip_prefix(b" D ")
+                .is_some_and(|path| left_out.contains(path) && absent(work, path))
+        })
+}
+
+/// Whether nothing stands at `path` below `work`. Git also calls a file gone when a link or a file is in the place of a
+/// folder above it, and that counts as something. So does what cannot be looked at.
+fn absent(work: &Path, path: &[u8]) -> bool {
+    let mut at = work.to_owned();
+    for part in Path::new(OsStr::from_bytes(path)).components() {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Err(e) => return e.kind() == io::ErrorKind::NotFound,
+            Ok(found) if found.is_dir() => {}
+            Ok(_) => return false,
+        }
+    }
+    false
+}
+
+/// Path and commit of each submodule in the `-z` output of `git ls-files --stage`.
 fn submodules(listing: &[u8]) -> BTreeMap<PathBuf, String> {
     listing
         .split(|byte| *byte == 0)
@@ -1396,6 +1443,85 @@ mod tests {
             if checkout.clean_at_push(&folder.log).await.unwrap() { missed.push(claim); }
         }
         assert!(missed.is_empty(), "unsaved work in {changed:?} is taken for clean: {missed:?}");
+    }
+
+    #[tokio::test]
+    async fn staged_ignored_and_left_out_files_keep_their_answer() {
+        let temp = TempDir::new("index-lists");
+        let origin = temp.path().join("origin");
+        for (name, text) in [("a.md", "one\n"), ("d/b.md", "one\n"), (".gitignore", "ignored\n/d\n")] {
+            write(&origin.join(name), text);
+        }
+        git_at(&origin, &["init", "-q", "-b", "main"]);
+        git_at(&origin, &["add", "-f", "."]);
+        git_at(&origin, &["commit", "-qm", "one"]);
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "repo": origin, "base": "main",
+        }))
+        .unwrap();
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let work = &folder.work;
+        let clean = async || checkout.clean_at_push(&folder.log).await.unwrap();
+        write(&work.join("ignored"), "one\n");
+        assert!(clean().await, "an ignored file is no unsaved work");
+
+        write(&work.join("a.md"), "two\n");
+        git_at(work, &["add", "a.md"]);
+        write(&work.join("a.md"), "one\n");
+        assert!(!clean().await, "a change that is only staged is seen");
+        git_at(work, &["reset", "-q", "--hard"]);
+        git_at(work, &["rm", "-q", "--cached", "a.md"]);
+        assert!(!clean().await, "a staged removal is seen");
+        git_at(work, &["reset", "-q", "--hard"]);
+        assert!(clean().await);
+
+        for kind in ["--no-sparse-index", "--sparse-index"] {
+            git_at(work, &["sparse-checkout", "set", "--cone", kind]);
+            assert!(!work.join("d/b.md").exists());
+            assert!(clean().await, "{kind}: a sparse checkout is clean");
+            write(&work.join("d/b.md"), "two\n");
+            assert!(!clean().await, "{kind}: a changed file outside the sparse checkout is seen");
+            fs::remove_dir_all(work.join("d")).unwrap();
+            fs::remove_file(work.join("a.md")).unwrap();
+            assert!(!clean().await, "{kind}: a missing file inside the sparse checkout is seen");
+            write(&work.join("a.md"), "one\n");
+            assert!(clean().await);
+            // Git ignores what is in the folder's place and calls the file gone.
+            std::os::unix::fs::symlink(temp.path(), work.join("d")).unwrap();
+            assert!(!clean().await, "{kind}: a link in place of a folder that was left out is seen");
+            fs::remove_file(work.join("d")).unwrap();
+            write(&work.join("d"), "two\n");
+            assert!(!clean().await, "{kind}: a file in place of a folder that was left out is seen");
+            fs::remove_file(work.join("d")).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_checkout_whose_index_cannot_be_read_is_not_clean() {
+        let temp = TempDir::new("index-unreadable");
+        let origin = temp.path().join("origin");
+        write(&origin.join("a.md"), "one\n");
+        git_at(&origin, &["init", "-q", "-b", "main"]);
+        git_at(&origin, &["add", "."]);
+        git_at(&origin, &["commit", "-qm", "one"]);
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "repo": origin, "base": "main",
+        }))
+        .unwrap();
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        let index = folder.work.join(".git/index");
+        let whole = fs::read(&index).unwrap();
+        assert!(checkout.clean_at_push(&folder.log).await.unwrap());
+        for broken in [&b"no index"[..], &whole[..whole.len() / 2], b""] {
+            write(&index, broken);
+            assert!(!matches!(checkout.clean_at_push(&folder.log).await, Ok(true)), "{} bytes", broken.len());
+        }
+        fs::remove_file(&index).unwrap();
+        assert!(!matches!(checkout.clean_at_push(&folder.log).await, Ok(true)), "no index");
+        write(&index, &whole);
+        assert!(checkout.clean_at_push(&folder.log).await.unwrap());
     }
 
     #[tokio::test]
