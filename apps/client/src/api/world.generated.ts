@@ -54,6 +54,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/person/assignments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Who leads, keeps the person's to-dos and watches progress, and the person's time zone */
+        get: operations["readAssignments"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Change only the named assignments, without moving goals, to-dos, grants or the person's time zone */
+        patch: operations["changeAssignments"];
+        trace?: never;
+    };
     "/person/avatar": {
         parameters: {
             query?: never;
@@ -118,6 +136,25 @@ export interface components {
             relationship: string;
             taste_summary?: string;
             timezone: string;
+        };
+        Assignments: {
+            /** @description Answers what names no agent. The same agent as `lina_agent` of the settings read. */
+            lead: string | null;
+            /** @description The IANA time zone the person's days and due dates are read in. It follows the time zone of the first lead until it is set or the lead changes, and stays from then on. */
+            timezone: string;
+            /** @description Keeps the to-dos the person adds without naming an agent. Until one is chosen this is the first lead, also after the lead changes. */
+            todo_agent: string | null;
+            /** @description Is told of every goal that stalls. Null when nobody watches. */
+            watch_agent: string | null;
+        };
+        /** @description A field left out keeps its saved value. */
+        AssignmentsChange: {
+            lead?: string;
+            timezone?: string;
+            /** @description Null takes the choice back. */
+            todo_agent?: string | null;
+            /** @description Null leaves nobody watching. */
+            watch_agent?: string | null;
         };
         Error: {
             error: {
@@ -290,6 +327,57 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
+        };
+    };
+    readAssignments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Assignments"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    changeAssignments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssignmentsChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Assignments"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+            503: components["responses"]["ErrorResponse"];
         };
     };
     getPersonAvatar: {

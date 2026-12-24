@@ -155,6 +155,21 @@ pub fn approval_binding(
     })
 }
 
+/// Whether a to-do asks for an approval, which only its own approve or reject ends.
+pub(crate) fn is_approval(approval: Option<&Value>, once_key: Option<&str>) -> bool {
+    approval.is_some()
+        || once_key.is_some_and(|key| {
+            key.starts_with("outward:")
+                || matches!(
+                    Key::parse(key),
+                    Some(Key::Question {
+                        kind: Kind::Approval,
+                        ..
+                    })
+                )
+        })
+}
+
 pub fn prefix(conversation: Uuid) -> String {
     format!("question:{conversation}:")
 }

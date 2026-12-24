@@ -49,6 +49,12 @@ public enum Transport {
         }
     }
 
+    /// Asks for POLLOUT alone: with POLLIN a client that only finished writing reads as closed too.
+    static func isClosed(_ fd: Int32) -> Bool {
+        var item = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        return poll(&item, 1, 0) > 0 && item.revents & Int16(POLLHUP | POLLNVAL) != 0
+    }
+
     public static func readLine(_ fd: Int32, timeout: TimeInterval = ioTimeout, maximumBytes: Int = LineFrame.limit) throws -> Data {
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         var frame = LineFrame(maximumBytes: maximumBytes)
@@ -94,14 +100,22 @@ public enum Transport {
         } catch { close(fd); throw error }
     }
 
+    /// Includes the server's action deadline and its 3-second response write budget.
+    static func answerTimeout(_ action: String) -> TimeInterval {
+        switch action {
+        case "screen.next": return 30
+        case "screenshot", "screen.text": return 18
+        default: return 13
+        }
+    }
+
     public static func exchange(_ request: Request, path: String) throws -> Response {
         let fd = try connect(path: path)
         defer { close(fd) }
         let line = try WireJSON.encode(request)
         guard line.count <= LineFrame.limit else { throw HelperError(.badRequest, "request exceeds 64 KiB") }
         try write(line, to: fd)
-        // Includes the server's action deadline and its 3-second response write budget.
-        let data = try readLine(fd, timeout: request.action == "screenshot" ? 18 : 13, maximumBytes: responseLimit)
+        let data = try readLine(fd, timeout: answerTimeout(request.action), maximumBytes: responseLimit)
         guard let response = try? JSONDecoder().decode(Response.self, from: data), response.v == 1,
               response.id == request.id || (!response.ok && response.id.isEmpty),
               response.ok ? (response.result != nil && response.error == nil) : response.error != nil else {

@@ -998,11 +998,19 @@ fn a_path_through_a_symlink_is_judged_where_it_leads() {
         ),
         Err(Unkept::Inside(room.home.clone()))
     );
-    for named in [core.join("engine"), room.scratch.join("draft")] {
-        let handle = room.kept(&format!("rm -rf {}", via(&named).display()));
-        let roots: Vec<&Path> = handle.roots.iter().map(|r| r.path.as_path()).collect();
-        assert_eq!(roots, [room.work.as_path()], "{}", named.display());
-    }
+    let handle = room.kept(&format!(
+        "rm -rf {}",
+        via(&room.scratch.join("draft")).display()
+    ));
+    let roots: Vec<&Path> = handle.roots.iter().map(|r| r.path.as_path()).collect();
+    assert_eq!(roots, [room.work.as_path()]);
+    assert_eq!(
+        command(
+            &format!("rm -rf {}", via(&core.join("engine")).display()),
+            &room.place()
+        ),
+        Err(Unkept::Inside(core.join("engine")))
+    );
     fs::remove_file(link).unwrap();
 }
 
@@ -1021,7 +1029,11 @@ fn a_delete_in_a_conversations_work_folder_is_kept_and_the_engines_folder_is_not
         scratch: Some(&room.scratch),
         kept: &room.kept,
     };
-    assert_eq!(command("rm notes.txt", &at(&engine)), Ok(None));
+    assert_eq!(command("echo done", &at(&engine)), Ok(None));
+    assert_eq!(
+        command("rm notes.txt", &at(&engine)),
+        Err(Unkept::Inside(engine.join("notes.txt")))
+    );
     let mut handle = command("rm notes.txt", &at(&work)).unwrap().unwrap();
     fs::remove_file(work.join("notes.txt")).unwrap();
     handle.after = Some(prints(&room.kept, &handle));
@@ -1030,6 +1042,196 @@ fn a_delete_in_a_conversations_work_folder_is_kept_and_the_engines_folder_is_not
         fs::read_to_string(work.join("notes.txt")).unwrap(),
         "old notes"
     );
+}
+
+/// No snapshot holds the core's own files, so a command that names one is not told to be undoable: it asks.
+#[test]
+fn a_command_that_names_a_file_of_the_core_is_not_kept() {
+    let room = Room::new();
+    let core = room.kept.parent().unwrap();
+    let work = core.join(WORK).join("c1");
+    for d in [&work, &core.join("artifacts/run")] {
+        fs::create_dir_all(d).unwrap();
+    }
+    for f in [
+        "mcp.json",
+        "artifacts/run/hash",
+        "last-panic.json",
+        "work/c1/new.txt",
+    ] {
+        fs::write(core.join(f), "old").unwrap();
+    }
+    symlink(core.join("artifacts"), work.join("led")).unwrap();
+    let place = Place {
+        workdir: &work,
+        home: Some(&room.home),
+        scratch: Some(&room.scratch),
+        kept: &room.kept,
+    };
+    let core = core.display();
+    let mut kept = Vec::new();
+    for text in [
+        format!("echo new > {core}/mcp.json"),
+        "echo new > ../../mcp.json".into(),
+        format!("cp new.txt {core}/mcp.json"),
+        format!("sed -i s/old/new/ {core}/mcp.json"),
+        format!("tee {core}/mcp.json < new.txt"),
+        format!("rm {core}/mcp.json"),
+        format!("mv new.txt {core}/mcp.json"),
+        format!("python3 -c \"open('{core}/mcp.json','w').write('new')\""),
+        format!("echo new > {core}/artifacts/run/hash"),
+        format!("echo new > {core}/last-panic.json"),
+        // Right after an operator.
+        format!("echo new >{core}/mcp.json"),
+        format!("echo new 2>{core}/mcp.json"),
+        "echo new >../../mcp.json".into(),
+        "echo new >$LINA_HOME/mcp.json".into(),
+        format!("echo new >&{core}/mcp.json"),
+        format!("(echo new) >{core}/mcp.json"),
+        format!("case a in a) echo new >{core}/mcp.json;; esac"),
+        format!("diff <(echo a) <(echo b) >{core}/mcp.json"),
+        format!("bash -c 'echo new >{core}/mcp.json'"),
+        // Not there yet, through a variable, and through a link.
+        "echo new > led/later/hash".into(),
+        format!("echo new > {core}/later.json"),
+        "cp new.txt ../../later.json".into(),
+        "cp new.txt $LINA_HOME/mcp.json".into(),
+        "cp new.txt ${LINA_AGENT_RUNTIME_HOME}/../mcp.json".into(),
+        "echo new > led/run/hash".into(),
+    ] {
+        if !matches!(command(&text, &place), Err(Unkept::Inside(_))) {
+            kept.push(text);
+        }
+    }
+    assert!(kept.is_empty(), "{kept:#?}");
+    fs::write(room.scratch.join("draft"), "x").unwrap();
+    for text in [
+        "echo new > new.txt".to_owned(),
+        "echo later.json > later.txt".into(),
+        "sed -i 's|/|_|g' new.txt".into(),
+        "echo '</>' > later.txt".into(),
+        format!("cp new.txt {core}/work/c1/copy.txt"),
+        "rm $LINA_HOME/work/c1/new.txt".into(),
+        "cp new.txt $TMPDIR/draft".into(),
+    ] {
+        assert!(matches!(command(&text, &place), Ok(Some(_))), "{text}");
+    }
+}
+
+#[test]
+fn a_command_that_makes_a_file_in_the_cores_folder_below_its_own_is_not_kept() {
+    let room = Room::new();
+    let core = room.kept.parent().unwrap();
+    let place = Place {
+        workdir: &room.root,
+        home: Some(&room.home),
+        scratch: Some(&room.scratch),
+        kept: &room.kept,
+    };
+    for text in [
+        "echo new > core/later.json".to_owned(),
+        format!("echo new > {}/later.json", core.display()),
+    ] {
+        assert!(
+            matches!(command(&text, &place), Err(Unkept::Inside(_))),
+            "{text}"
+        );
+    }
+}
+
+/// A skill's script is the core's too, and running it is no write to it: only the place of the program passes.
+#[test]
+fn a_skills_script_is_run_without_asking_and_never_written() {
+    let room = Room::new();
+    let core = room.kept.parent().unwrap();
+    let work = core.join(WORK).join("c1");
+    let own = core.join("skills/standup/scripts");
+    let agents = core.join("agents/beta/skills/my notes");
+    for d in [&work, &own, &agents] {
+        fs::create_dir_all(d).unwrap();
+    }
+    for f in [
+        own.join("run.sh"),
+        agents.join("run.py"),
+        core.join("mcp.json"),
+        work.join("a.txt"),
+    ] {
+        fs::write(f, "old").unwrap();
+    }
+    symlink(core.join("mcp.json"), own.join("led.sh")).unwrap();
+    symlink(own.join("run.sh"), work.join("short")).unwrap();
+    let place = Place {
+        workdir: &work,
+        home: Some(&room.home),
+        scratch: Some(&room.scratch),
+        kept: &room.kept,
+    };
+    let (run, led, mcp) = (
+        own.join("run.sh"),
+        own.join("led.sh"),
+        core.join("mcp.json"),
+    );
+    let (run, led, mcp, agents) = (
+        run.display(),
+        led.display(),
+        mcp.display(),
+        agents.display(),
+    );
+    let mut wrong = Vec::new();
+    for text in [
+        format!("{run}"),
+        format!("{run} --day today > a.txt 2>&1"),
+        format!("cd . && {run} a.txt; echo done"),
+        format!("cat a.txt | {run}"),
+        format!("if {run}; then {run} again; fi"),
+        "$LINA_HOME/skills/standup/scripts/run.sh".into(),
+        "../../skills/standup/scripts/run.sh".into(),
+        format!("\"{agents}/run.py\" a.txt"),
+        format!("bash {run} a.txt"),
+        format!("python3 '{agents}/run.py' a.txt"),
+    ] {
+        if !matches!(command(&text, &place), Ok(Some(_))) {
+            wrong.push(format!("asks: {text}"));
+        }
+    }
+    for text in [
+        format!("echo new > {run}"),
+        format!("echo new >& {run}"),
+        format!("echo new >| {run}"),
+        format!("echo new >{run}"),
+        format!("cp a.txt {run}"),
+        format!("rm {run}"),
+        format!("{run} {run}"),
+        format!("{run} > {run}"),
+        format!("{run} {mcp}"),
+        format!("{run}; rm {mcp}"),
+        format!("bash {run} {mcp}"),
+        format!("bash < {run} > {run}"),
+        format!("{led}"),
+        format!("bash {led}"),
+        format!("{mcp}"),
+        format!("bash {mcp}"),
+        format!("rm {own}", own = own.display()),
+        // Its place is not sure here, so it asks as any other path.
+        format!("bash -x {run}"),
+        format!("env {run}"),
+        format!("bash -c '{run}'"),
+        format!("f=( {run} ); echo new > $f"),
+        format!("cat > a.txt <<END\n{run}\nEND"),
+        format!("{run}; echo new > $_"),
+        format!("tee {{ {run} < a.txt"),
+        format!("rm -f {{ {run}"),
+        format!("[[ a = b || {run} =~ .* ]]; echo new > $BASH_REMATCH"),
+        format!("trap 'echo new > a.txt' DEBUG; {run}"),
+        format!("alias bash=rm; bash {run}"),
+    ] {
+        if !matches!(command(&text, &place), Err(Unkept::Inside(_))) {
+            wrong.push(format!("passes: {text}"));
+        }
+    }
+    let shown = room.root.display().to_string();
+    let wrong: Vec<String> = wrong.iter().map(|w| w.replace(&shown, "ROOM")).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
@@ -1348,4 +1550,34 @@ async fn a_finish_waits_for_another_conversations_snapshot_on_the_same_node() {
         );
     };
     tokio::select! { biased; _ = worker => panic!("node stopped"), _ = conversations => {} }
+}
+
+/// A copy kept before the digests moved to one encoder (lina#1995). Its print, its file hash and the digest of the
+/// whole copy were computed outside this crate, and each of the first two starts with a zero digit.
+#[test]
+fn a_copy_stored_before_still_matches_its_digests_and_packs_to_the_same_bytes() {
+    const ID: Uuid = Uuid::from_u128(0x4000_8000_0000_0000_1995);
+    const FILE: &str = "088731927ffa81af20c17bc926b4c87c2ff9dc2b96bf0610f1d5e84d85c26ffc";
+    const PRINT: &str = "02667436eefb55d674f4284390a85a045d0b730d19a7aeb1117927c89e1a5e6e";
+    const DIGEST: &str = "62a71eea9d80279e9913080fc3951d74d3eabadb24cfd7f4c5a161107a521874";
+    const STORED: &str = concat!(
+        r#"{"handle":{"id":"00000000-0000-4000-8000-000000001995","roots":[{"path":"/srv/synthetic","git":false}],"#,
+        r#""after":["02667436eefb55d674f4284390a85a045d0b730d19a7aeb1117927c89e1a5e6e"]},"#,
+        r#""snapshot":{"id":"00000000-0000-4000-8000-000000001995","scopes":[{"root":"/srv/synthetic","git":false,"#,
+        r#""files":[{"path":"note.txt","kind":"file","mode":420,"size":14,"changed":1766000000123456789,"#,
+        r#""modified":1766000000123456789,"#,
+        r#""hash":"088731927ffa81af20c17bc926b4c87c2ff9dc2b96bf0610f1d5e84d85c26ffc","inode":7,"tracked":false}]}]},"#,
+        r#""after":[{"files":[{"path":"note.txt","kind":"file","mode":420,"size":14,"changed":1766000000123456789,"#,
+        r#""modified":1766000000123456789,"inode":7,"tracked":false}]}]}"#,
+        "\nkept before 4\n",
+    );
+    let room = Room::new();
+    let handle = archive::unpack(&room.kept, ID, DIGEST, STORED.as_bytes()).unwrap();
+    assert_eq!(handle.after, Some(vec![Some(PRINT.to_owned())]));
+
+    let kept = object(&room.kept, FILE);
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "kept before 4\n");
+    assert_eq!(put(&room.kept, &kept).unwrap(), FILE);
+    let packed = archive::pack(&room.kept, &handle).unwrap();
+    assert_eq!(String::from_utf8(packed).unwrap(), STORED);
 }

@@ -15,14 +15,18 @@ use crate::talk::{self, Turn};
 
 const HEAD: usize = 2;
 
-const TRIGGER: &str = "SELECT agents.context_window, conversations.stale,
+const TRIGGER: &str = concat!(
+    "SELECT agents.context_window, conversations.stale,
         (SELECT (last.usage ->> 'prompt_tokens')::numeric::bigint FROM talk.turns AS last
          WHERE last.conversation_id = turns.conversation_id AND last.seq < turns.seq
              AND jsonb_typeof(last.usage -> 'prompt_tokens') = 'number'
          ORDER BY last.seq DESC LIMIT 1)
     FROM talk.turns JOIN talk.conversations USING (conversation_id)
-        JOIN world.agents ON agents.agent_id = turns.agent_id
-    WHERE turns.turn_id = $1";
+        ",
+    crate::world::read::join_settings!("turns.agent_id"),
+    "
+    WHERE turns.turn_id = $1"
+);
 const CONVERSATION: &str = "SELECT c.after_turn, c.stale,
         ({cut}),
         turns.seq
@@ -42,6 +46,8 @@ pub(super) struct Placed {
     pub prompt: String,
     pub rules: Vec<RuleReceipt>,
     pub base: usize,
+    /// Findings whose lines the rebuild dropped, to be given to the turn again.
+    pub released: Vec<uuid::Uuid>,
 }
 
 pub(super) async fn compact(
@@ -64,6 +70,7 @@ pub(super) async fn compact(
             return Ok(None);
         };
         lines::replace(tx, &turn.session(), &image.lines).await?;
+        super::background::release_carried(tx, turn.conversation, turn.id, &[]).await?;
         Ok(Some((system, rules, image.lines)))
     })
     .await
@@ -102,6 +109,7 @@ pub(super) async fn place_running(
     services: &Services,
     turn: &Turn,
     base: usize,
+    adopted: &[uuid::Uuid],
 ) -> Result<Option<Placed>, StoreError> {
     let session = turn.session();
     turn.scoped(&services.store, async |tx| {
@@ -134,11 +142,14 @@ pub(super) async fn place_running(
         placed.push(first.to_string());
         placed.extend_from_slice(&own[1..]);
         lines::replace(tx, &session, &placed).await?;
+        let released =
+            super::background::release_carried(tx, turn.conversation, turn.id, adopted).await?;
         Ok(Some((
             Placed {
                 prompt,
                 rules,
                 base,
+                released,
             },
             placed,
         )))

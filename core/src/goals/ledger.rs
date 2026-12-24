@@ -599,7 +599,7 @@ pub async fn record_failure(
 ) -> Result<FailureOutcome, StoreError> {
     let Some(row) = tx
         .query_opt(
-            "SELECT state, no_progress_count, last_failure_sig
+            "SELECT state, no_progress_count, last_failure_sig, blocker_kind, blocker_reason
              FROM goals.request_ledger WHERE ledger_id = $1 FOR UPDATE",
             &[&ledger_id],
         )
@@ -629,6 +629,17 @@ pub async fn record_failure(
         Cause::MissingBinary => Some(BlockerKind::MissingBinary),
         _ => None,
     };
+    // Lost access lets the goal's independent steps go on, so it must not take the place of a blocker that stops them.
+    if immediate_blocker.is_some()
+        && state == LedgerState::Blocked
+        && row.get::<_, Option<&str>>(3) == Some(BlockerKind::NoProgress.as_str())
+    {
+        return Ok(FailureOutcome::Blocked {
+            kind: BlockerKind::NoProgress,
+            reason: row.get(4),
+            attempts: prev_count,
+        });
+    }
     let blocker_kind = immediate_blocker
         .or_else(|| (count >= MAX_NO_PROGRESS_FAILURES).then_some(BlockerKind::NoProgress));
     if let Some(kind) = blocker_kind {
@@ -764,19 +775,24 @@ pub(super) async fn clear_blocker_for_goal(
         .await?)
 }
 
-/// Returns the first surfaced blocker reason on any owner request linked to `goal`.
+/// Returns the first surfaced blocker reason that stops all of `goal`, on any owner request linked to it. Lost access
+/// holds only the steps that need it (crate::goals::access).
 pub(super) async fn blocked_reason_for_goal(
     tx: &Transaction<'_>,
     goal: GoalId,
 ) -> Result<Option<String>, StoreError> {
     Ok(tx
         .query_opt(
-            "SELECT l.blocker_reason
+            concat!(
+                "SELECT l.blocker_reason
              FROM goals.request_ledger_goals lg
              JOIN goals.request_ledger l USING (ledger_id)
-             WHERE lg.goal_id = $1 AND l.state = 'blocked'
+             WHERE lg.goal_id = $1 AND l.state = 'blocked' AND coalesce(l.blocker_kind, '') NOT IN ",
+                super::access::kinds!(),
+                "
              ORDER BY l.updated_at DESC, l.ledger_id
-             LIMIT 1",
+             LIMIT 1"
+            ),
             &[&goal.0],
         )
         .await?
@@ -1811,7 +1827,8 @@ pub async fn compare_for_end(
                         WHERE child.task_id = q.task_id
                           AND child.state = 'done'
                           AND q.evidence_ref = 'goal:' || child.goal_id::text
-                    )) AS linked_goal_done
+                    )) AS linked_goal_done,
+                    goals.step_skipped(q.task_id) IS NOT NULL AS skipped
              FROM goals.goal_requests q
              LEFT JOIN goals.tasks t ON t.task_id = q.task_id
              LEFT JOIN goals.runs r ON r.run_id = q.evidence_run_id
@@ -1850,6 +1867,8 @@ pub async fn compare_for_end(
                 withdrawn.push(req_key);
             }
             RequestStatus::PersonEnded => {}
+            // Its task's condition is false, so there is no result to compare (lina#675).
+            RequestStatus::Planned if row.get("skipped") => {}
             RequestStatus::Satisfied => {
                 let backing_ok = evidence_valid
                     && evidence_ref

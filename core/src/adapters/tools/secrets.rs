@@ -14,6 +14,7 @@ use super::{Ctx, Entry, Needs, Step, Tools, arg_str, decision, err};
 use crate::goals::session;
 use crate::goals::{self, Content, Origin};
 use crate::permissions::ask::Question;
+use crate::permissions::floor;
 use crate::permissions::secrets::{Field, Secret, Secrets as _, SecretsError, Vault};
 use crate::permissions::{self, SecretAction, SecretBy, SecretUse};
 use crate::talk::{self, Notice};
@@ -129,9 +130,9 @@ fn schema(description: &str) -> Value {
 fn question(args: &Value, vault: &Vault) -> Option<Question> {
     let v = vault.name();
     let (code, data) = match parse(args.clone()).ok()? {
-        Call::Delete { title } => ("secret_delete", json!({"title": title, "vault": v})),
+        Call::Delete { title } => (floor::SECRET_DELETE, json!({"title": title, "vault": v})),
         Call::Share(s) => (
-            "secret_share",
+            floor::SECRET_SHARE,
             json!({"title": s.title, "vault": v, "addresses": s.addresses, "expires_in": s.expires_in, "once": s.once}),
         ),
         _ => return None,
@@ -139,8 +140,8 @@ fn question(args: &Value, vault: &Vault) -> Option<Question> {
     let target = data["title"].as_str()?.to_owned();
     Some(Question::Approval {
         target,
-        summary: code.to_owned(),
-        code: Some(code),
+        summary: code.as_str().to_owned(),
+        code,
         data: Some(data),
     })
 }

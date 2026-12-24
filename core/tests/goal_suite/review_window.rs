@@ -914,6 +914,7 @@ async fn cleanup_failure_is_recorded_separately_from_verification_outcome() {
 
     // Report cleanup failure through the real node /poll endpoint.
     let poll_body = json!({
+        "build": lina_core::VERSION,
         "tools": ["claude"],
         "free_gpus": [],
         "room": 0,

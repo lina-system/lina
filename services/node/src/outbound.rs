@@ -661,12 +661,13 @@ fn build_upstream_tls(extra_root: Option<&[u8]>) -> io::Result<TlsConnector> {
             .add(CertificateDer::from(der.to_vec()))
             .map_err(|e| io::Error::other(format!("invalid root cert: {e}")))?;
     }
-    let cfg =
-        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .map_err(io::Error::other)?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+    let cfg = ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(io::Error::other)?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     Ok(TlsConnector::from(Arc::new(cfg)))
 }
 
@@ -839,12 +840,13 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let leaf = state.ca.leaf_for(strip_ipv6_brackets(&origin.host));
-    let server_cfg =
-        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .map_err(io::Error::other)?
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(LeafResolver(leaf)));
+    let server_cfg = ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(io::Error::other)?
+    .with_no_client_auth()
+    .with_cert_resolver(Arc::new(LeafResolver(leaf)));
     let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
     let mut tls = acceptor.accept(stream).await?;
     serve_request(&mut tls, origin, page, state).await
@@ -1026,9 +1028,16 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
         Verdict::Read => None,
         Verdict::Listed => Some(Outcome::Listed),
         Verdict::Act(kind) => {
-            act = dispatch::prepare(client, &mut req, &origin, &path, size, kind).await?;
-            if act.is_none() {
-                return dispatch::unsupported(client, from_page, state, &origin_text, size).await;
+            match dispatch::prepare(client, &mut req, &origin, &path, size, kind).await? {
+                dispatch::Prepared::Act(held) => act = Some(held),
+                dispatch::Prepared::Unsupported => {
+                    return dispatch::unsupported(client, from_page, state, &origin_text, size)
+                        .await;
+                }
+                dispatch::Prepared::Unclear(reason) => {
+                    return dispatch::refused(client, from_page, state, &origin_text, size, reason)
+                        .await;
+                }
             }
             None
         }
@@ -1408,7 +1417,10 @@ mod tests {
     use axum::routing::{get, post};
     use axum::{Json, Router};
     use lina_core::nodes::outbound::Outbound;
+    use rustls::NamedGroup;
+    use rustls::pki_types::pem::PemObject as _;
     use serde_json::{Value, json};
+    use sha2::{Digest as _, Sha256};
     use tokio::net::TcpListener;
 
     use super::*;
@@ -1527,11 +1539,13 @@ mod tests {
         let h = Arc::clone(&hits);
         let leaf = ca.leaf_for(host);
         let server_cfg = Arc::new(
-            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_no_client_auth()
-                .with_cert_resolver(Arc::new(LeafResolver(leaf))),
+            ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(LeafResolver(leaf))),
         );
         let acceptor = TlsAcceptor::from(server_cfg);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1561,9 +1575,11 @@ mod tests {
                     }
                     hits.fetch_add(1, Ordering::SeqCst);
                     let body = format!("{}:{}", req.method, req.target);
+                    let group = tls.get_ref().1.negotiated_key_exchange_group().unwrap();
                     let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nX-Group: {:?}\r\nConnection: close\r\n\r\n{body}",
+                        body.len(),
+                        group.name()
                     );
                     let _ = tls.write_all(resp.as_bytes()).await;
                     let _ = tls.flush().await;
@@ -1576,7 +1592,7 @@ mod tests {
 
     fn client_via_proxy(proxy_url: &str, ca_pem: &str) -> reqwest::Client {
         let cert = reqwest::Certificate::from_pem(ca_pem.as_bytes()).unwrap();
-        reqwest::Client::builder()
+        lina_core::http_client::builder()
             .proxy(reqwest::Proxy::all(proxy_url).unwrap())
             .add_root_certificate(cert)
             .build()
@@ -1636,6 +1652,68 @@ mod tests {
         assert_eq!(upload.status(), StatusCode::FORBIDDEN);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         assert!(asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn both_tls_legs_are_post_quantum_and_the_worker_sees_the_ca_it_pins() {
+        let temp = TempDir::new("outbound-hybrid");
+        let (core, _) = start_mock_core(CoreMode::Allow).await;
+        let url = format!("http://{core}");
+        let upstream_ca = OutboundCa::generate();
+        let (target, _) = start_https_target(&upstream_ca, "read.example").await;
+        let gate = OutboundGate::start_with(
+            Held {
+                run: Uuid::new_v4(),
+                claim: Uuid::nil(),
+            },
+            build_reads(&url).unwrap(),
+            Core::new(&url, "token".into()).unwrap(),
+            temp.path().join("ca.pem"),
+            temp.path().join(AUDIT_LOG_FILE),
+            false,
+            Duration::from_secs(2),
+            build_upstream_tls(Some(upstream_ca.ca_der())).unwrap(),
+            Resolver::Static(Arc::new(HashMap::from([(
+                ("read.example".into(), 443),
+                target,
+            )]))),
+        )
+        .await
+        .unwrap();
+
+        let pinned = CertificateDer::from_pem_file(gate.ca_path()).unwrap();
+        let mut tcp = TcpStream::connect(("127.0.0.1", gate.proxy_port().unwrap()))
+            .await
+            .unwrap();
+        tcp.write_all(b"CONNECT read.example:443 HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut established = [0u8; b"HTTP/1.1 200 Connection Established\r\n\r\n".len()];
+        tcp.read_exact(&mut established).await.unwrap();
+        let mut tls = build_upstream_tls(Some(&pinned))
+            .unwrap()
+            .connect(ServerName::try_from("read.example").unwrap(), tcp)
+            .await
+            .unwrap();
+        let (_, session) = tls.get_ref();
+        assert_eq!(
+            session.negotiated_key_exchange_group().unwrap().name(),
+            NamedGroup::X25519MLKEM768
+        );
+        assert_eq!(
+            Sha256::digest(&session.peer_certificates().unwrap()[1]),
+            Sha256::digest(&pinned)
+        );
+
+        tls.write_all(b"GET /data HTTP/1.1\r\nHost: read.example\r\n\r\n")
+            .await
+            .unwrap();
+        let mut reply = Vec::new();
+        // The gate ends a relayed exchange without close_notify, which reads as an unexpected end.
+        let _ = tls.read_to_end(&mut reply).await;
+        let reply = String::from_utf8(reply).unwrap();
+        assert!(reply.contains("X-Group: X25519MLKEM768\r\n"), "{reply}");
+        assert!(reply.ends_with("GET:/data"), "{reply}");
     }
 
     #[tokio::test]
@@ -1807,6 +1885,16 @@ mod tests {
                 kind
             );
         }
+        // An attachment given by reference asks the person nothing: the approval could not cover the file.
+        let asked = core_asked.lock().unwrap().len();
+        let response = client
+            .post("https://rental.example/messages")
+            .body(r#"{"to":"sales","attachments":[{"name":"guide.pdf","url":"https://files.example/guide.pdf"}]}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(core_asked.lock().unwrap().len(), asked);
         let response = client
             .delete("https://rental.example/upload")
             .send()

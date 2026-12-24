@@ -205,6 +205,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/machines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Every machine of the installation. entry is what a person declared. node and report are what the machine reported, are read-only and are not part of an edit. */
+        get: operations["getMachines"];
+        /** @description Only the owner's device can replace the list. base is the revision the edit was made on, and an older one returns 409 stale. An invalid list returns 422 invalid_roster with the path of each offending field, such as machines[1].roles[0]. A list that changes nothing adds no revision. */
+        put: operations["replaceMachines"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/machines/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMachinesHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/machines/history/{rev}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMachinesRevision"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/machines/reports/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description The helper on a user computer reports for that computer only. The report changes the shown status. It makes no node, takes no work and adds no revision. */
+        put: operations["reportMachine"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/machines/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Only the owner's device can undo. It adds a revision that brings back restore, or the revision before the newest, and adds none when nothing would change. A node invited or joined since keeps an entry, the one of the restored revision or, when that was retired, the newest one. A removed one stays retired unless it is a user computer, and a renamed one gets its old name back. When another entry has that name now, it returns 422 invalid_roster. */
+        post: operations["undoMachines"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/models/state": {
         parameters: {
             query?: never;
@@ -379,7 +463,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Replaces a pending invite. Reusing a removed name creates a new node ID. A joined node with this name returns 409 node_exists. */
+        /** @description Replaces a pending invite. Reusing a removed name creates a new node ID. A joined node with this name returns 409 node_exists. The invite creates or reuses the machine's roster entry. Without roles, a new entry's role is assumed until the owner or the node's first report settles it. Roles that do not stack with the roster return 422 invalid_roster. */
         post: operations["inviteNode"];
         delete?: never;
         options?: never;
@@ -394,7 +478,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Count open now-class outgoing notifications excluding reach_out. */
+        /** @description Count the open now items for the app icon, excluding reach_out. A question, an approval or a hand-over counts until it is answered, withdrawn or closed, whether or not it was opened; any other item counts until it is seen. */
         get: operations["getOutgoingBadge"];
         put?: never;
         post?: never;
@@ -430,7 +514,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Drop unsent pending or held outgoing rows for an item the person opened. */
+        /** @description Drop the unsent outgoing notifications of an item the person opened and withdraw its sent ones. An open now item still counts in /outgoing/badge until it is answered. */
         post: operations["markOutgoingSeen"];
         delete?: never;
         options?: never;
@@ -552,17 +636,16 @@ export interface paths {
         patch: operations["patchWorkSettings"];
         trace?: never;
     };
-    "/settings/dnd": {
+    "/settings/approvals/passkey": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** @description Read the single do-not-disturb state that every notification delivery follows. */
-        get: operations["getDnd"];
-        /** @description Update the single do-not-disturb state and append one settings event on change. */
-        put: operations["putDnd"];
+        get?: never;
+        /** @description An owner device turns the passkey check on approvals on or off. Turning it on, and turning it off while it is on, needs passkey, which signed a challenge with purpose switch: 403 passkey_required without it, 403 passkey_invalid when it does not hold. Either also needs a core started with --passkey-origin (409 no_passkey_origin), and turning it on needs a registered passkey (409 no_passkey). PATCH /settings and a rollback do not change this setting. */
+        put: operations["putPasskeyApprovals"];
         post?: never;
         delete?: never;
         options?: never;
@@ -842,6 +925,11 @@ export interface components {
             device: string;
             /** @enum {string} */
             kind: "cli" | "app" | "outside" | "rollback";
+            /**
+             * Format: date-time
+             * @description Only on a change ordered in chat: when the core received the order, or saved its last edit. The change itself can be later.
+             */
+            ordered_at?: string;
             principal: string;
         } | null;
         CacheBreak: {
@@ -999,6 +1087,7 @@ export interface components {
             item: string;
         };
         CloseMessage: {
+            badge?: number;
             tag: string;
             /** @enum {string} */
             type: "close";
@@ -1087,29 +1176,6 @@ export interface components {
             account: string;
             field?: string;
             item: string;
-        };
-        DndState: {
-            daily_end?: string | null;
-            daily_start?: string | null;
-            enabled?: boolean;
-            /** Format: date-time */
-            override_until_next_window?: string | null;
-            /** Format: date-time */
-            until?: string | null;
-            zone?: string | null;
-        };
-        DndStatus: {
-            active: boolean;
-            daily_end?: string;
-            daily_start?: string;
-            enabled: boolean;
-            /** Format: date-time */
-            ends_at?: string;
-            /** Format: date-time */
-            override_until_next_window?: string;
-            /** Format: date-time */
-            until?: string;
-            zone?: string;
         };
         Error: {
             error: {
@@ -1237,6 +1303,103 @@ export interface components {
              */
             pointer_threshold: number;
         };
+        MachineAddOn: {
+            /**
+             * Format: date
+             * @description Since when.
+             */
+            date: string;
+            /** @enum {string} */
+            drains: "gpus" | "node";
+            /** @enum {string} */
+            kind: "owner_window";
+            /** @description Why the machine has it. */
+            reason: string;
+        } | {
+            /**
+             * Format: date
+             * @description Since when.
+             */
+            date: string;
+            /** @enum {string} */
+            kind: "attachable_accelerator";
+            name: string;
+            /** @description Why the machine has it. */
+            reason: string;
+        } | {
+            /**
+             * Format: date
+             * @description Since when.
+             */
+            date: string;
+            /** @description The name of the scoped key, never the key. */
+            key_name?: string;
+            /** @enum {string} */
+            kind: "extra_service";
+            name: string;
+            /** @description Why the machine has it. */
+            reason: string;
+            reservation: {
+                cpus: number;
+                memory_mib: number;
+            };
+        } | {
+            /**
+             * Format: date
+             * @description Since when.
+             */
+            date: string;
+            /** @enum {string} */
+            kind: "unsteady_link";
+            /** @description Why the machine has it. */
+            reason: string;
+        };
+        MachineEntry: {
+            add_ons?: components["schemas"]["MachineAddOn"][];
+            data?: {
+                id: string;
+                /** @enum {string} */
+                kind: "original" | "rebuildable";
+            }[];
+            exceptions?: {
+                /** Format: date */
+                date: string;
+                item: string;
+                reason: string;
+            }[];
+            identity?: {
+                address?: string;
+                /** @description The name of the key, never the key. */
+                gateway_key_name?: string;
+                /** @description The public host key. */
+                host_key?: string;
+                network_name?: string;
+                tags?: string[];
+            };
+            /**
+             * @default preparing
+             * @enum {string}
+             */
+            lifecycle: "preparing" | "conformed" | "joined" | "draining" | "retired";
+            name: string;
+            proofs?: {
+                capability: string;
+                check?: string;
+                /** Format: date */
+                date?: string;
+                /** @enum {string} */
+                level: "declared" | "partial" | "proven";
+                step?: string;
+            }[];
+            /** @description The machine whose node reports a read-only check of this one. */
+            read_by?: string;
+            /** @description One machine at most holds main_core. user_computer combines only with main_core. mac_build_machine combines with neither linux_build_server nor gpu_server. */
+            roles: components["schemas"]["MachineRole"][];
+            /** @description Nobody chose the roles yet. The first report of the machine's node settles them. */
+            roles_assumed?: boolean;
+        };
+        /** @enum {string} */
+        MachineRole: "main_core" | "user_computer" | "gpu_server" | "linux_build_server" | "mac_build_machine";
         MailCountDeclaration: {
             account: string;
             /** Format: int64 */
@@ -1355,7 +1518,7 @@ export interface components {
             result: "passed";
         } | {
             elapsed_ms: number;
-            /** @description missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup or timeout. */
+            /** @description missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup, check_network or timeout. */
             reason: string;
             /** @enum {string} */
             result: "failed";
@@ -1467,7 +1630,7 @@ export interface components {
             /** Format: date-time */
             deliver_after_rfc3339?: string;
             /** @enum {string} */
-            delivery_kind?: "single" | "dnd_summary" | "later_digest";
+            delivery_kind?: "single" | "later_digest";
             delivery_tag?: string | null;
             /** Format: date-time */
             due_at_rfc3339?: string;
@@ -1485,6 +1648,17 @@ export interface components {
             /** @enum {string} */
             state: "pending" | "sent" | "held" | "dropped";
             title: string;
+        };
+        PasskeyApprovals: {
+            on: boolean;
+            passkey?: components["schemas"]["PasskeyAssertion"];
+        };
+        /** @description What navigator.credentials.get returned for a challenge of POST /passkeys/challenge. Each field is base64url without padding: rawId, response.authenticatorData, response.clientDataJSON and response.signature. */
+        PasskeyAssertion: {
+            authenticator_data: string;
+            client_data: string;
+            credential_id: string;
+            signature: string;
         };
         PathError: {
             message: string;
@@ -1570,6 +1744,8 @@ export interface components {
             osOnly: boolean;
             /** @description Unix seconds of the last passing probe. A failed or timed-out probe sets it to null. */
             provenAt: number | null;
+            /** @description Why the node gets no new work because of the version it last joined or polled with, and which side to upgrade. A node one release behind the core still joins, polls and finishes its runs; any other version named here is refused. Absent when the node has the release of the core, and after a core restart until the node asks again. */
+            refused?: string;
             /** @description The current registration has reported. A renewed node can retain a historical seenAt before its first report. */
             reported: boolean;
             running: number;
@@ -1629,6 +1805,49 @@ export interface components {
             revision: components["schemas"]["Revision"];
             settings: components["schemas"]["Settings"];
             version: number;
+        };
+        RosterDocument: {
+            at: number;
+            machines: components["schemas"]["MachineEntry"][];
+            revision: components["schemas"]["RosterRevision"];
+            /** @enum {integer} */
+            version: 1;
+        };
+        RosterHistory: {
+            at: number;
+            revisions: components["schemas"]["RosterRevision"][];
+            /** @enum {integer} */
+            version: 1;
+        };
+        RosterRev: string;
+        RosterRevision: {
+            at?: number;
+            base: components["schemas"]["RosterRev"];
+            /** @description Who made the edit: an owner device (app), the command line (cli), a node, the core or the upgrade (migration). */
+            by: Record<string, unknown>;
+            changes: components["schemas"]["Change"][];
+            reason: string;
+            restores?: components["schemas"]["RosterRev"];
+            rev: components["schemas"]["RosterRev"];
+        };
+        RosterView: {
+            at: number;
+            machines: {
+                entry: components["schemas"]["MachineEntry"];
+                node: (components["schemas"]["RecordNode"] | null) | null;
+                /** @description The last report of a machine without a node, kept until the server restarts. */
+                report: {
+                    at: number;
+                    from: string;
+                    line: string;
+                    ok: boolean;
+                    /** @enum {string} */
+                    via: "helper" | "check";
+                } | null;
+            }[];
+            revision: components["schemas"]["RosterRevision"];
+            /** @enum {integer} */
+            version: 1;
         };
         RouteRequest: {
             labels?: string[];
@@ -1709,6 +1928,14 @@ export interface components {
             ok: true;
         };
         Settings: {
+            /** @description Use PUT /settings/approvals/passkey to change this entry. */
+            approvals?: {
+                /**
+                 * @description An approval also needs a registered passkey.
+                 * @default false
+                 */
+                passkey: boolean;
+            };
             /** @description One message a day when the day's known prompt-cache rewrite cost passes the threshold. Off unless set. */
             cache_break_alert?: {
                 /** @default false */
@@ -1736,7 +1963,6 @@ export interface components {
                     [key: string]: components["schemas"]["Device"];
                 };
             };
-            dnd?: components["schemas"]["DndState"];
             intake?: components["schemas"]["IntakeSettings"];
             /** @description Owner preferences for built-in work kits, constrained to each kit's manifest ceiling. Unset kits use their sample config. */
             kits?: {
@@ -1898,7 +2124,7 @@ export interface components {
             requests: number | null;
             tokens: components["schemas"]["UsageTokens"];
         };
-        /** @description Tokens counted from the usage the gateway sent in the person's day, week and month, and per window the calls those tokens leave out. `unmeasured` calls answered with no token count; `failed` calls did not answer. The tokens are the whole spend only when both are zero. */
+        /** @description Tokens counted from the usage the gateway sent in the person's day, week and month, and per window the calls whose tokens may be missing. `unmeasured` calls answered with no token count; `failed` calls did not answer in full, and the sums hold only the tokens the gateway still gave for them. The tokens are the whole spend only when both are zero. */
         UsageSums: {
             failed: components["schemas"]["UsageCounts"];
             month: number;
@@ -2413,6 +2639,184 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
         };
     };
+    getMachines: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RosterView"];
+                };
+            };
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    replaceMachines: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    base: components["schemas"]["RosterRev"];
+                    machines: components["schemas"]["MachineEntry"][];
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RosterDocument"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    getMachinesHistory: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RosterHistory"];
+                };
+            };
+            400: components["responses"]["CoreRefused"];
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    getMachinesRevision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rev: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RosterDocument"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["CoreRefused"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    reportMachine: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    line: string;
+                    ok: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Recorded */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    undoMachines: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    base: components["schemas"]["RosterRev"];
+                    reason: string;
+                    restore?: components["schemas"]["RosterRev"];
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RosterDocument"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
+        };
+    };
     getModelsState: {
         parameters: {
             query?: never;
@@ -2720,6 +3124,7 @@ export interface operations {
             content: {
                 "application/json": {
                     name: string;
+                    roles?: components["schemas"]["MachineRole"][];
                 };
             };
         };
@@ -2736,6 +3141,7 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };
@@ -3079,51 +3485,29 @@ export interface operations {
             500: components["responses"]["StoreError"];
         };
     };
-    getDnd: {
+    putPasskeyApprovals: {
         parameters: {
             query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DndStatus"];
-                };
+            header: {
+                "If-Match": components["parameters"]["IfMatch"];
             };
-            401: components["responses"]["Unauthorized"];
-            500: components["responses"]["StoreError"];
-        };
-    };
-    putDnd: {
-        parameters: {
-            query?: never;
-            header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DndState"];
+                "application/json": components["schemas"]["PasskeyApprovals"];
             };
         };
         responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DndStatus"];
-                };
-            };
-            400: components["responses"]["CoreRefused"];
+            200: components["responses"]["Written"];
+            400: components["responses"]["ErrorResponse"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            412: components["responses"]["Stale"];
             422: components["responses"]["InvalidSettings"];
+            428: components["responses"]["PreconditionRequired"];
             500: components["responses"]["StoreError"];
         };
     };

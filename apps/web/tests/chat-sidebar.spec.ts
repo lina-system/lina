@@ -33,25 +33,60 @@ test.describe("the chat list", () => {
   test("rows in order: tasks, conversations by newest message, environment and owner", async ({ page }) => {
     await page.goto(`${LIST}#/talk`);
     await expect(page.locator(".goal-agent-name")).toHaveText(["Pesk", "Quenna", "Mirel"]);
-    expect(await page.locator(".destinations button").evaluateAll(buttons => buttons.map(b => b.getAttribute("data-testid")))).toEqual(["nav-home", "nav-feed", "nav-desk", "nav-settings"]);
-    await expect(byId(page, "home-count")).toHaveText(/^\d+$/);
+    expect(await page.locator(".destinations button").evaluateAll(buttons => buttons.map(b => b.getAttribute("data-testid")))).toEqual(["nav-home", "nav-feed", "nav-desk", ...(phoneViewport(page) ? [] : ["chat-search", "nav-preferences"]), "nav-settings"]);
+    await expect(page.getByTestId("home-todos").locator("small")).toHaveText(/^\d+$/);
     await expect(byId(page, "nav-feed").locator("small")).toHaveCount(0);
     for (const [i, name] of [[0, "Pesk"], [2, "Quenna"], [1, "Mirel"]] as const) expect(await navLink(page, i).getAttribute("aria-label")).toBe(`${name} 대화`);
   });
 
+  test("the selected agent's name takes the row's ink, and the fold and unpressed everyone buttons the label colour", async ({ page }) => {
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await page.goto(`${LIST}#/talk${phoneViewport(page) ? "" : "/ag-1"}`);
+      const token = (name: string) => page.evaluate((each) => { const probe = document.body.appendChild(document.createElement("i")); probe.style.color = `var(${each})`; const colour = getComputedStyle(probe).color; probe.remove(); return colour; }, name);
+      if (!phoneViewport(page)) {
+        await expect(navLink(page, 0).locator(".goal-agent-name")).toHaveCSS("color", await token("--flat-ink"));
+        await expect(byId(page, "toggle-goals")).toHaveCSS("color", await token("--label"));
+      }
+      await page.getByRole("button", { name: "Pesk 목표만 보기" }).click();
+      await expect(page.locator(".goal-everyone")).toHaveCSS("color", await token("--label"));
+    }
+  });
+
+  for (const way of ["forward", "notification"] as const) test(`Settings reached by ${way} stands without the home list and as the one current rail item`, async ({ page }) => {
+    test.skip(phoneViewport(page), "wide layout only");
+    await page.goto(CHAT);
+    const list = page.locator(".split > .goal-list"), menu = page.locator(".settings-side");
+    await expect(list).toBeVisible();
+    if (way === "forward") {
+      await byId(page, "nav-preferences").click();
+      await expect(menu).toBeVisible();
+      await page.goBack();
+      await expect(list).toBeVisible();
+      await page.goForward();
+    } else await page.evaluate(() => navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { type: "lina-open", hash: "#/settings" } })));
+    await expect(page).toHaveURL(/#\/settings$/);
+    await expect(menu).toBeVisible();
+    await expect(list).toHaveCount(0);
+    await expect(byId(page, "sidebar").locator("[aria-current=page]")).toHaveCount(1);
+    await expect(byId(page, "nav-preferences")).toHaveAttribute("aria-current", "page");
+  });
+
   test("the current conversation or rail item has a flat tint in its own ink, with no box and no ring", async ({ page }) => {
     test.skip(phoneViewport(page), "wide rail only");
-    for (const [hash, row] of [["#/talk/ag-1", "goal-talk-0"], ["#/todos", "nav-home"], ["#/settings", "nav-settings"]] as const) {
+    for (const [hash, row] of [["#/talk/ag-1", "goal-talk-0"], ["#/todos", "nav-home"], ["#/settings", "nav-preferences"], ["#/me", "nav-settings"]] as const) {
       await page.goto(`${APP}${hash}`);
       const link = row.startsWith("goal-") ? byId(page, row).getByRole("link") : byId(page, row);
       await expect(link).toHaveAttribute("aria-current", "page");
       await settledAnimations(page);
       const look = await link.evaluate((el) => {
         const token = (name: string) => { const probe = document.body.appendChild(document.createElement("i")); probe.style.color = `var(${name})`; const colour = getComputedStyle(probe).color; probe.remove(); return colour; };
-        const own = getComputedStyle(el);
-        return { tint: own.backgroundColor === token("--flat-select"), ink: own.color === token("--flat-ink"), box: [own.boxShadow, own.borderTopStyle, own.outlineStyle], rings: [...el.querySelectorAll(".mark")].map((mark) => getComputedStyle(mark).boxShadow) };
+        const probe = document.body.appendChild(document.createElement("i")); probe.style.boxShadow = "var(--shadow-face)"; const face = getComputedStyle(probe).boxShadow; probe.remove();
+        // An agent's tint covers its whole row, the fold arrow included.
+        const own = getComputedStyle(el), tinted = getComputedStyle(el.closest(".goal-agent") ?? el);
+        return { tint: tinted.backgroundColor === token("--flat-select"), ink: own.color === token("--flat-ink"), box: [own.boxShadow, own.borderTopStyle, own.outlineStyle], edge: face !== "none", faces: [...el.querySelectorAll(".mark")].map((mark) => getComputedStyle(mark).boxShadow === face) };
       });
-      expect(look, hash).toEqual({ tint: true, ink: true, box: ["none", "none", "none"], rings: look.rings.map(() => "none") });
+      expect(look, hash).toEqual({ tint: true, ink: true, box: ["none", "none", "none"], edge: true, faces: look.faces.map(() => true) });
     }
   });
 
@@ -60,7 +95,7 @@ test.describe("the chat list", () => {
     for (const [index, name, preview] of [[0, "Pesk", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요."], [2, "Quenna", "금요일까지 정리해서 올릴게요."]] as const) {
       const one = agentRow(page, index), last = one.getByTestId("talk-preview");
       await expectCounts([[one.locator(".mark"), 1]]);
-      await expectTexts([[one.locator(".talk-name-line .one-line"), name], [last, preview]]);
+      await expectTexts([[one.locator(".goal-agent-name"), name], [last, preview]]);
       await expect(last).toHaveCSS("font-size", phoneViewport(page) ? "14px" : "13px");
       const look = await last.evaluate((el) => ({ tall: el.getBoundingClientRect().height, line: parseFloat(getComputedStyle(el).lineHeight), right: el.getBoundingClientRect().right }));
       expect(look.tall).toBeLessThanOrEqual(look.line * 2);
@@ -78,7 +113,7 @@ test.describe("the chat list", () => {
   test("the dot is on a chat this device has not shown, gone after opening it and still gone after a reload", async ({ page }) => {
     const phone = phoneViewport(page);
     await page.goto(LIST);
-    const dotted = () => page.locator(".goal-agent, [data-testid^=nav-talk-]").evaluateAll(rows => rows.filter(r => r.querySelector("[data-testid=talk-unseen]")).map(r => r.querySelector(".talk-name-line .one-line")!.textContent));
+    const dotted = () => page.locator(".goal-agent, [data-testid^=nav-talk-]").evaluateAll(rows => rows.filter(r => r.querySelector("[data-testid=talk-unseen]")).map(r => r.querySelector(".goal-agent-name")!.textContent));
     await expect.poll(dotted).toEqual(phone ? ["Pesk", "Quenna"] : ["Quenna"]);
     await navLink(page, 2).click();
     await expect(byId(page, "agent-talk-name")).toHaveText("Quenna");
@@ -403,10 +438,12 @@ test("a window too narrow for the chat and the sidebar covers the chat with a pa
   await page.setViewportSize({ width: 1024, height: 800 });
   await expect(side(page)).toHaveAttribute("data-form", "aside");
   await expect(chat(page)).toBeVisible();
-  await page.setViewportSize({ width: 901, height: 800 });
-  await expect(side(page)).toHaveAttribute("data-form", "page");
-  await expect(chat(page)).toBeHidden();
+  // The goal list folds to its strip first, which leaves both their room down to the narrowest wide window.
   await page.setViewportSize({ width: 900, height: 800 });
+  await expect(side(page)).toHaveAttribute("data-form", "aside");
+  await expect(chat(page)).toBeVisible();
+  await page.getByTestId("toggle-goals").click();
+  await expect(page.getByTestId("goal-list")).toBeVisible();
   await expect(side(page)).toHaveAttribute("data-form", "page");
   await expect(chat(page)).toBeHidden();
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -430,7 +467,7 @@ test("agent settings follow the shared radii on every corner", async ({ page }) 
   await follows("--r-block", entry, 1);
   await entry.click();
   const body = side(page).getByTestId("side-body");
-  await follows("--r-block", body.locator("input:not([type=radio], [type=color]), select, button[type=submit]"), 6);
+  await follows("--r-block", body.locator("input:not([type=radio], [type=color]), select, button[type=submit]"), 5);
   await follows("--r-ctl", body.getByRole("button", { name: "대화로 바꾸기" }), 1);
   await follows("--r-round", body.locator("label:has([type=radio], [type=color])"), 7);
 });
@@ -458,11 +495,14 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
     const date = new Date(at * 1000);
     return `${date.getMonth() + 1}월 ${date.getDate()}일 ${date.toTimeString().slice(0, 5)}`;
   }), [Math.min(...[routine, monitor].flatMap((each) => each.next_run ?? [])), routine.fires[0].at, monitor.fires[0].at, crossed.fires[0].at]);
-  const state = routine.state === "on" ? "정기 실행 · 사용 중" : "정기 실행 · 일시 중지됨";
+  const next = await page.evaluate((at) => {
+    const date = new Date(at * 1000);
+    return `${date.getMonth() + 1}월 ${date.getDate()}일 (${"일월화수목금토"[date.getDay()]}) ${date.toTimeString().slice(0, 5)}`;
+  }, routine.next_run!);
   const surfaceLabels: Readonly<Record<string, readonly string[]>> = {
     search: ["에이전트", ...new SyntheticSource({ now }).scene.agents.agents.map((each) => `목표 · ${each.name}`)],
-    agent: ["기록과 설정", "반복 작업", `사용 중 2 · 다음 실행 ${stamps[0]}`, "실험 노트"],
-    routines: ["반복 작업", routine.name, state, monitor.name, monitor.when, "모니터 · 사용 중", crossed.name, crossed.when, "모니터 · 조건 도달", "매일 08:00 Asia/Seoul", ...stamps.slice(1).map((at) => `최근 실행 · ${at}`)],
+    agent: ["메시지", "취향", "짧은 목록을 좋아해요.", "기록과 설정", "반복 작업", `사용 중 2 · 다음 실행 ${stamps[0]}`, "실험 노트", "3개 · 진행 중 1", "이름 · 얼굴 색 · 생각 깊이 · 시간대"],
+    routines: ["반복 작업", `사용 중 2 · 다음 실행 ${stamps[0]}`, "정기 실행", "모니터", routine.name, monitor.name, "사용 중", "다음 실행", next, `매일 08:00 Asia/Seoul · 최근 실행 ${stamps[1]}`, `${monitor.when} · 최근 실행 ${stamps[2]} · 실패`, crossed.name, "조건 도달", `${crossed.measure} ${crossed.threshold} ${crossed.unit} 미만 · 최근 실행 ${stamps[3]}`],
   };
   const data = new Set([...raw, "도윤", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "금요일까지 정리해서 올릴게요."]);
   const head = await visibleLines(page.locator(phone ? ".navbar" : ".toolbar"));
@@ -472,7 +512,7 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
   await expect(routinesRow).toContainText(stamps[0]);
   const agent = await visibleLines(side(page));
   await routinesRow.click();
-  await expect(side(page).getByRole("list", { name: "반복 작업", exact: true })).toContainText(routine.name);
+  await expect(side(page).getByRole("list", { name: "정기 실행", exact: true })).toContainText(routine.name);
   const routines = await visibleLines(side(page));
   await sideId(page, "side-close").click();
   await byId(page, "doing-line").click();
@@ -499,12 +539,12 @@ test.describe("talk tab and sidebar rows", () => {
     if (phoneViewport(page)) await expect(chat(page)).toBeHidden(); else await expectVisible(chat(page));
   });
 
-  test("on a wide window the agent's waiting dot stays inside the goal list", async ({ page }) => {
+  test("on a wide window the agent's one state dot stays inside the goal list", async ({ page }) => {
     test.skip(phoneViewport(page), "wide sidebar only");
     await page.goto(`${APP}#/talk`);
     const row = page.getByTestId("goal-talk-1");
-    await expectCounts([[row.getByTestId("talk-preview"), 0], [row.getByTestId("talk-running"), 1], [row.getByTestId("talk-stopped"), 0]]);
-    const [sidebar, dot] = await Promise.all([page.getByTestId("goal-list").boundingBox(), row.getByTestId("talk-wait").boundingBox()]);
+    await expectCounts([[row.getByTestId("talk-preview"), 0], [row.locator(".state-dot"), 1], [row.getByTestId("talk-running"), 1], [row.getByTestId("talk-wait"), 0], [row.getByTestId("talk-stopped"), 0]]);
+    const [sidebar, dot] = await Promise.all([page.getByTestId("goal-list").boundingBox(), row.getByTestId("talk-running").boundingBox()]);
     expect(dot!.x >= sidebar!.x && dot!.x + dot!.width <= sidebar!.x + sidebar!.width).toBe(true);
     expect(await navLink(page, 1).getAttribute("aria-label")).not.toMatch(/진행 중|중단됨/);
   });
@@ -512,7 +552,7 @@ test.describe("talk tab and sidebar rows", () => {
   test("an agent row with no last line draws no preview (lina-app#219)", async ({ page }) => {
     await page.goto(`${APP}#/talk`);
     await expect(agentRow(page, 0).getByTestId("talk-preview")).toHaveText("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
-    await expectCounts([[agentRow(page, 1).getByTestId("talk-preview"), 0], [agentRow(page, 1).getByTestId("talk-stopped"), 0], [agentRow(page, 1).getByTestId("talk-wait"), 1], [page.getByTestId("agent-card"), 0]]);
+    await expectCounts([[agentRow(page, 1).getByTestId("talk-preview"), 0], [agentRow(page, 1).getByTestId("talk-stopped"), 0], [agentRow(page, 1).getByTestId("talk-running"), 1], [agentRow(page, 1).getByTestId("talk-wait"), 0], [page.getByTestId("agent-card"), 0]]);
   });
 
   test("the current sidebar row's words reach 4.5:1 as drawn in dark at 1280 (lina-app#232)", async ({ page }, info) => {

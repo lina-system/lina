@@ -30,6 +30,7 @@ macro_rules! changed_at {
     };
 }
 
+pub(crate) mod access;
 pub mod activity;
 mod acts;
 pub mod agent_skills;
@@ -37,6 +38,7 @@ mod answers;
 mod artifact;
 pub mod assign;
 pub(crate) mod attempts;
+mod board;
 pub(crate) mod branch;
 pub(crate) mod cards;
 pub mod check;
@@ -51,6 +53,7 @@ mod evidence;
 mod fit;
 pub(crate) mod follow_up;
 mod forge_issue;
+pub mod forge_outside;
 mod goal;
 mod grounds;
 pub(crate) mod guidance;
@@ -89,6 +92,7 @@ pub(crate) mod session;
 pub mod sizing;
 pub mod spend;
 mod stall;
+pub(crate) mod steps;
 mod todo;
 pub(crate) mod transfer;
 #[cfg(feature = "test-tools")]
@@ -232,6 +236,7 @@ use crate::events;
 use crate::store::{AgentId, StoreError, Transaction};
 
 pub use crate::wire::worker::ROUND_LIMIT;
+pub use crate::world::read::{Agent, Person, agent_served, agents, person};
 pub use acts::{
     AGAIN, ActEvidence, ActLookup, Begun, DEFAULT_READ_LIMIT, DEFAULT_READ_WINDOW, NewAct, Outcome,
     OutcomeSource, PriorReceipt, Reported, Seen, Standing, Unknown, WAS_DONE, account_ref,
@@ -246,6 +251,7 @@ pub use artifact::{
     artifact_add, artifact_blob_used, artifact_claim_holds, artifact_kept, artifact_lookup,
     artifacts_after, result_keepers,
 };
+pub use board::{Board, board};
 pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
 pub use dated_checks::{
     CheckDirection, CheckOrigin, CheckOutcome, DatedCheck, NewDatedCheck, ParsedCheck,
@@ -266,10 +272,10 @@ pub use goal::{
     decision_add_id, goal_area, goal_area_by_person, goal_area_kept, goal_closed, goal_done,
     goal_done_and_verified, goal_done_by_person, goal_done_rechecked, goal_expect, goal_folders,
     goal_follow, goal_known, goal_open, goal_pause, goal_rename, goal_rename_by_person,
-    goal_resume, goal_set_work_plan, goal_stop, goal_stop_at, goal_stop_with_reason,
+    goal_resume, goal_seen, goal_set_work_plan, goal_stop, goal_stop_at, goal_stop_with_reason,
     goal_undo_done, goal_wake, item_has_active_run, line_set, standalone_shell_run, valid_area,
 };
-pub(crate) use goal::{goal_playbook, task_recheck, uncovered};
+pub(crate) use goal::{goal_playbook, task_recheck, uncovered, unfinished};
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
 pub use import::{External, ExternalState, todo_import};
 pub use internal_refs::{
@@ -290,9 +296,8 @@ pub use pull_request::{
     merge_ready, merge_record, pull_request, pull_request_link, pull_request_record,
 };
 pub use read::{
-    Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, decision_belongs,
-    goal_belongs, item, items, person, question_todo_in, stand, todo_belongs, todo_keeper,
-    todo_told, todo_went, todos_raised,
+    Filter, Item, Reading, Stand, Told, decision_belongs, goal_belongs, item, items,
+    question_todo_in, stand, todo_belongs, todo_keeper, todo_told, todo_went, todos_raised,
 };
 pub(crate) use read::{has_running_goal, item_for_board, items_with_contacts};
 pub use recheck::{
@@ -305,9 +310,9 @@ pub(crate) use resume_card::{
     answered as resume_answered, declined as resume_declined, is_card as is_resume_card,
 };
 pub(crate) use run::{
-    Availability, claim_queued, confirm_exit, leave_note, machine_can_take, pin_allows_claim,
-    recover_with_contacts, row_kit_pin, run_check_opt, run_round_limit, runs_recover_revoked,
-    take_with_contacts,
+    Availability, claim_queued, confirm_exit, held_queued, leave_note, machine_can_take,
+    pin_allows_claim, recover_with_contacts, row_kit_pin, run_check_opt, run_round_limit,
+    runs_recover_revoked, take_with_contacts,
 };
 pub use run::{
     Check, Claimed, CleanupOutcome, End, NewRun, Noted, REVIEW_WINDOW, RunNote, StartedBy, Verdict,
@@ -320,18 +325,19 @@ pub use run::{
 };
 pub use session::of_goal_for_share;
 pub use stall::{STALL, Stall, runs_stall};
+pub use steps::{Output, OutputType, PlannedKind, RunWhen, Uses};
 pub use todo::{
-    Answer, Answered, ApprovalCardMeta, AskedIn, EndedBy, Ending, Held, NewTodo, OpenQuestion,
-    OpenedBy, Prepared, QuestionCard, Reopened, Revision, Same, Source, approval_card_meta,
-    goal_busy, open_questions, question_answered_before, question_open, question_wait, todo_answer,
-    todo_answered_before, todo_approval, todo_ask_again, todo_asked_in, todo_assign, todo_close,
-    todo_default, todo_held, todo_line, todo_open, todo_prepare, todo_release, todo_reopen,
-    todo_revise, todo_same, todo_show, todo_wait, todos_default_due, todos_due, todos_idle,
-    went_ahead,
+    Answer, Answered, ApprovalCardMeta, AskedIn, EndedBy, Ending, Held, HoldSet, NewTodo,
+    OpenQuestion, OpenedBy, Prepared, QuestionCard, Reopened, Revision, Same, Source,
+    approval_card_meta, goal_busy, open_questions, question_answered_before, question_open,
+    question_wait, todo_answer, todo_answered_before, todo_approval, todo_ask_again, todo_asked_in,
+    todo_assign, todo_close, todo_default, todo_held, todo_hold, todo_line, todo_open,
+    todo_prepare, todo_release, todo_reopen, todo_revise, todo_same, todo_show, todo_wait,
+    todos_default_due, todos_due, todos_idle, went_ahead,
 };
 pub(crate) use todo::{
     OpenTitle, approved_mcp, judgement_todos, todo_check_off, todo_defer, todo_lock_reply,
-    todos_titled, tomorrow,
+    todos_closed, todos_hidden, todos_titled, tomorrow,
 };
 
 macro_rules! id_types {

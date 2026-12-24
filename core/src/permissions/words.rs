@@ -5,11 +5,13 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::permissions::outward::shown;
+use crate::permissions::policy::{AllowRule, BlockRule};
+use crate::wire::recipients::{is_envelope, recipient_rank};
 
 const SEP: &str = " · ";
 
-/// Every rule code an approval names (`contracts/openapi/talk.yaml`), in words.
-const RULES: [(&str, &str); 58] = [
+/// Every code an approval in a chat names (`contracts/openapi/talk.yaml`), in words.
+const RULES: [(&str, &str); 64] = [
     ("delete_in_root", "루트 경로 삭제"),
     ("recursive_delete", "폴더째 삭제"),
     ("world_writable", "모두에게 쓰기 권한"),
@@ -68,9 +70,15 @@ const RULES: [(&str, &str); 58] = [
     ("order_place", "주문하기"),
     ("payment", "결제"),
     ("delete_for_good", "되돌릴 수 없게 삭제"),
+    ("mcp_connect", "MCP 서버 연결"),
+    ("mcp_write", "MCP 도구 실행"),
+    ("unkept", "되돌릴 수 없는 명령"),
+    ("write_unkept", "되돌릴 수 없는 파일 쓰기"),
+    ("git_config_write", "Git 설정 파일 쓰기"),
+    ("private_read", "내부 네트워크 주소 읽기"),
 ];
 
-/// The fields of an outward act's draft that say where it goes, of which the first one the draft has is its `about`.
+/// The fields that say where a draft goes, for its `about`.
 const TO: [&str; 7] = [
     "to",
     "recipient",
@@ -80,6 +88,52 @@ const TO: [&str; 7] = [
     "branch",
     "url",
 ];
+
+/// The fields that say where a request held by the node's gate goes when it has no recipient, the first one here first.
+/// The gate gives the request under `body`, where a `url` is part of the message.
+const PLACES: [&str; 5] = [
+    "body.email",
+    "body.target",
+    "body.channel",
+    "body.repo",
+    "body.branch",
+];
+
+/// The place among the recipients of a field the person reads (`body.message.to[0].email`), or `None` when it names none.
+fn recipient(name: &str) -> Option<usize> {
+    name.split(['.', '['])
+        .find(|part| !part.ends_with(']') && !is_envelope(part))
+        .and_then(recipient_rank)
+}
+
+/// Which of the fields the person reads say where the draft goes.
+fn destination(fields: &[(String, String)]) -> Vec<usize> {
+    let gated = fields.iter().any(|(name, _)| name == "request_sha256");
+    if !gated {
+        let to = fields
+            .iter()
+            .position(|(name, _)| TO.contains(&name.as_str()));
+        return to.into_iter().collect();
+    }
+    let mut recipients: Vec<(usize, usize)> = fields
+        .iter()
+        .enumerate()
+        .filter_map(|(at, (name, _))| Some((recipient(name)?, at)))
+        .collect();
+    if !recipients.is_empty() {
+        recipients.sort_unstable();
+        return recipients.into_iter().map(|(_, at)| at).collect();
+    }
+    PLACES
+        .iter()
+        .find_map(|place| {
+            fields
+                .iter()
+                .position(|(name, _)| name.to_lowercase() == *place)
+        })
+        .into_iter()
+        .collect()
+}
 
 /// An approval in the owner's words.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -99,6 +153,61 @@ pub struct Words {
 
 pub fn rule(code: &str) -> Option<&'static str> {
     RULES.iter().find(|(c, _)| *c == code).map(|(_, w)| *w)
+}
+
+/// The short label of the rule a call's verdict names, by its stored id (lina#586).
+pub fn verdict(id: &str) -> Option<&'static str> {
+    AllowRule::parse(id)
+        .map(allowed)
+        .or_else(|| BlockRule::parse(id).map(blocked))
+}
+
+fn allowed(rule: AllowRule) -> &'static str {
+    match rule {
+        AllowRule::FreeTool => "승인이 필요 없는 도구",
+        AllowRule::BashAllowed => "위험 규칙에 걸리지 않은 명령",
+        AllowRule::BashReadOnly => "읽기만 하는 명령",
+        AllowRule::BashScratchHeld => "임시 폴더 안에서만 실행",
+        AllowRule::CopyOwnHost => "내 기계로 복사",
+        AllowRule::ReadAllowed => "허용된 읽기",
+        AllowRule::WriteAllowed => "허용된 쓰기",
+        AllowRule::McpRead => "MCP 읽기 도구",
+        AllowRule::KeptCopy => "사본을 남기고 실행",
+        AllowRule::KeptOnNode => "노드에 사본을 남기고 실행",
+        AllowRule::NothingToKeep => "사본이 필요 없는 명령",
+        AllowRule::HostTool => "LINA 기본 도구",
+        AllowRule::ApprovalGrant => "카드에서 승인함",
+        AllowRule::ApprovalActGrant => "질문에 동의함",
+    }
+}
+
+fn blocked(rule: BlockRule) -> &'static str {
+    match rule {
+        BlockRule::KeptStore => "되돌리기용 사본 보호",
+        BlockRule::EngineState => "엔진 상태 보호",
+        BlockRule::NoCommand => "명령이 없는 호출",
+        BlockRule::NoTargets => "대상 파일을 알 수 없는 도구",
+        BlockRule::RunsProgram => "파일로 프로그램을 실행하는 호출",
+        BlockRule::McpNotGiven => "이 턴에 없는 MCP 서버",
+        BlockRule::McpRemoved => "담당에게서 뺀 MCP 서버",
+        BlockRule::McpUnread => "MCP 서버 권한을 확인하지 못함",
+        BlockRule::NodeStore => "노드의 사본 보호",
+        BlockRule::HardLine => "항상 막는 명령",
+        BlockRule::ReadRefused => "읽을 수 없는 대상",
+        BlockRule::WriteRefused => "쓸 수 없는 대상",
+        BlockRule::UnknownTarget => "판단할 수 없는 대상",
+        BlockRule::OutsideScratch => "임시 폴더 밖 쓰기",
+        BlockRule::TurnLimits => "이 턴에서 쓸 수 없는 도구",
+        BlockRule::Repeated => "같은 호출을 너무 많이 반복함",
+        BlockRule::InterruptedReport => "중단된 보고서",
+        BlockRule::MemoryUnverified => "기억이 최신인지 확인하지 못함",
+        BlockRule::ReusedCall => "이미 쓴 호출 번호",
+        BlockRule::UnsavedResult => "앞선 호출의 결과를 저장하지 못함",
+        BlockRule::Unrecorded => "기록을 남기지 못해 실행하지 않음",
+        BlockRule::TakenBack => "실행 전에 승인을 거둠",
+        BlockRule::UnreadYes => "승인이 아직 유효한지 확인하지 못함",
+        BlockRule::AwaitsApproval => "승인이 필요한 호출",
+    }
 }
 
 /// The words of an approval to-do's `approval` (`{target, code?, data?}`), or of a history entry's same fields.
@@ -191,19 +300,20 @@ pub fn words(code: Option<&str>, target: &str, data: &Value) -> Words {
     // An outward act's card (crate::permissions::outward) shows the masked draft it would send: where it goes, then
     // the rest of its fields.
     let draft = data.get("draft").filter(|d| d.is_object()).map(shown);
-    let to = draft.as_ref().and_then(|fields| {
-        fields
-            .iter()
-            .position(|(name, _)| TO.contains(&name.as_str()))
-    });
+    let to = draft.as_deref().map(destination).unwrap_or_default();
     let about = match &draft {
-        Some(fields) => to.map(|at| fields[at].1.clone()),
+        Some(fields) => {
+            let named: Vec<&str> = to.iter().map(|at| fields[*at].1.as_str()).collect();
+            (!named.is_empty()).then(|| named.join(", "))
+        }
         None => rule.map(|_| title.unwrap_or(target).to_owned()),
     };
-    let command = draft.is_none() && about.is_some() && title.is_none();
+    // An MCP card is about a server, whose name is no command.
+    let command =
+        draft.is_none() && about.is_some() && title.is_none() && code != Some("mcp_write");
     let mut beside: Vec<String> = text("vault").map(str::to_owned).into_iter().collect();
     if let Some(fields) = &draft {
-        let rest = fields.iter().enumerate().filter(|(at, _)| Some(*at) != to);
+        let rest = fields.iter().enumerate().filter(|(at, _)| !to.contains(at));
         beside.extend(rest.map(|(_, (_, value))| value.clone()));
         if data.get("digest").is_some() && data.get("run").is_some() {
             beside.push("실행 전 담당 작업과 승인한 내용 재확인".to_owned());
@@ -264,6 +374,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::{RULES, of_approval, rule};
+    use crate::permissions::floor;
     use crate::permissions::outward::{Card, KINDS};
 
     #[test]
@@ -293,6 +404,16 @@ mod tests {
         assert_eq!(
             of_approval(&ssh).unwrap().text,
             "폴더째 삭제 · ssh box 'rm -rf /srv/old'"
+        );
+    }
+
+    #[test]
+    fn an_mcp_tool_card_names_the_act_and_the_server_which_is_no_command() {
+        let asked = json!({"target": "MCP server 'shut'", "code": "mcp_write", "data": {"action": "mcp__shut_send"}});
+        let w = of_approval(&asked).unwrap();
+        assert_eq!(
+            (w.text.as_str(), w.command),
+            ("MCP 도구 실행 · MCP server 'shut'", false)
         );
     }
 
@@ -342,6 +463,170 @@ mod tests {
                         .contains("body.text: We take the blue chairs.")
             );
         }
+    }
+
+    #[test]
+    fn a_message_held_by_the_gate_names_its_recipient_text_and_files() {
+        let content = json!({"destination": "https://mail.example:443/mail", "body": {"text": "Here is the guide.",
+            "to": "friend@example.com", "attachments": ["\"guide.pdf\" (3 bytes)"]}, "request_sha256": "ab"});
+        let kind = KINDS.iter().find(|k| k.as_str() == "mail_send").unwrap();
+        let card = Card::new(Uuid::new_v4(), Uuid::new_v4(), 1, *kind, "k", &content);
+        let w = of_approval(&card.approval(Uuid::new_v4(), 1)).unwrap();
+        assert_eq!(w.about.as_deref(), Some("friend@example.com"));
+        for shown in ["Here is the guide.", "\"guide.pdf\" (3 bytes)"] {
+            assert!(w.beside.iter().any(|b| b == shown), "{:?}", w.beside);
+        }
+    }
+
+    #[test]
+    fn a_held_message_names_its_recipient_and_shows_no_secret_under_a_secret_name() {
+        let content = json!({"destination": "https://mail.example:443/mail", "body": {"to": "friend@example.com",
+            "text": "Here is the guide.", "pin": 4821, "password": {"ghp_aaaaaaaaaa1": "orchard", "ghp_aaaaaaaaaa2": ["harbor"]}},
+            "request_sha256": "ab"});
+        let kind = KINDS.iter().find(|k| k.as_str() == "mail_send").unwrap();
+        let card = Card::new(Uuid::new_v4(), Uuid::new_v4(), 1, *kind, "k", &content);
+        let approval = card.approval(Uuid::new_v4(), 1);
+        let w = of_approval(&approval).unwrap();
+        assert_eq!(w.about.as_deref(), Some("friend@example.com"));
+        assert!(
+            w.beside.iter().any(|b| b == "Here is the guide."),
+            "{:?}",
+            w.beside
+        );
+        let body = &approval["data"]["draft"]["body"];
+        assert_eq!(body["password"].as_object().unwrap().len(), 2, "{body}");
+        for secret in ["orchard", "harbor", "4821", "ghp_aaaaaaaaaa"] {
+            assert!(!body.to_string().contains(secret), "{secret}: {body}");
+            assert!(
+                !format!("{:?}{}", w.beside, w.text).contains(secret),
+                "{secret}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gated_message_names_everyone_who_receives_it_and_nothing_else_as_where_it_goes() {
+        let kind = KINDS.iter().find(|k| k.as_str() == "mail_send").unwrap();
+        let mut wrong = Vec::new();
+        for (body, about) in [
+            (
+                r#"{"url": "https://files.example/guide", "text": "Hi", "recipient": "friend@example.com"}"#,
+                Some("friend@example.com"),
+            ),
+            (
+                r#"{"text": "Hi", "channel": "sms", "recipient": "friend@example.com"}"#,
+                Some("friend@example.com"),
+            ),
+            (
+                r#"{"To": "friend@example.com", "text": "Hi", "channel": "mail"}"#,
+                Some("friend@example.com"),
+            ),
+            (
+                r#"{"to": [{"email": "stranger@example.com"}], "text": "Hi", "channel": "mail"}"#,
+                Some("stranger@example.com"),
+            ),
+            (
+                r#"{"to": {"email": "stranger@example.com"}, "text": "Hi", "recipient": "friend@example.com"}"#,
+                Some("stranger@example.com, friend@example.com"),
+            ),
+            (
+                r#"{"cc": "team@example.com", "to": ["friend@example.com", "mira@example.com"], "bcc": ["stranger@example.com"], "text": "Hi"}"#,
+                Some(
+                    "friend@example.com, mira@example.com, team@example.com, stranger@example.com",
+                ),
+            ),
+            (
+                r#"{"to": "friend@example.com", "message": {"bcc": ["stranger@example.com"]}, "text": "Hi"}"#,
+                Some("friend@example.com, stranger@example.com"),
+            ),
+            (
+                r#"{"message": {"to": "stranger@example.com"}, "channel": "garden"}"#,
+                Some("stranger@example.com"),
+            ),
+            (
+                r#"{"to": "friend@example.com", "bcc_recipients": ["stranger@example.com"], "text": "Hi"}"#,
+                Some("friend@example.com, stranger@example.com"),
+            ),
+            (
+                r#"{"email": "stranger@example.com", "channel": "mail", "text": "Hi"}"#,
+                Some("stranger@example.com"),
+            ),
+            (
+                r#"{"recipients": {"to": [{"address": "friend@example.com"}]}, "text": "Hi"}"#,
+                Some("friend@example.com"),
+            ),
+            (r#"{"channel": "garden", "text": "Hi"}"#, Some("garden")),
+            (
+                r#"{"channel": "garden", "text": "Hi", "translate": {"from": "ko", "to": "en"}}"#,
+                Some("garden"),
+            ),
+            (
+                r#"{"to": "friend@example.com", "text": "Hi", "when": {"from": "09:00", "to": "10:00"}}"#,
+                Some("friend@example.com"),
+            ),
+            (
+                r#"{"personalizations": [{"to": [{"email": "friend@example.com"}]}], "text": "Hi"}"#,
+                Some("friend@example.com"),
+            ),
+            (
+                r#"{"url": "https://files.example/guide", "text": "Hi"}"#,
+                None,
+            ),
+        ] {
+            let body: serde_json::Value = serde_json::from_str(body).unwrap();
+            let content = json!({"destination": "https://mail.example:443/mail", "body": body, "request_sha256": "ab"});
+            let card = Card::new(Uuid::new_v4(), Uuid::new_v4(), 1, *kind, "k", &content);
+            let w = of_approval(&card.approval(Uuid::new_v4(), 1)).unwrap();
+            if w.about.as_deref() != about {
+                wrong.push(format!("{content}: {:?}", w.about));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_range_or_an_authors_address_does_not_replace_where_an_act_goes() {
+        let mut wrong = Vec::new();
+        for (kind, content, about) in [
+            (
+                "post_publish",
+                json!({"url": "https://blog.example", "text": "Hi", "event": {"from": "Mon", "to": "Fri"}}),
+                "https://blog.example",
+            ),
+            (
+                "post_publish",
+                json!({"url": "https://blog.example", "text": "Hi", "email": "author@example.com"}),
+                "https://blog.example",
+            ),
+            (
+                "comment_post",
+                json!({"repo": "acme/site", "text": "Hi", "email": "me@example.com"}),
+                "acme/site",
+            ),
+            (
+                "order_place",
+                json!({"to": "vendor", "amount_micros": 20, "delivery": {"to": "2026-12-30"}}),
+                "vendor",
+            ),
+            (
+                "post_publish",
+                json!({"url": "https://blog.example", "text": "Hi", "cc": "team@example.com"}),
+                "https://blog.example",
+            ),
+            (
+                "comment_post",
+                json!({"repo": "acme/site", "text": "Hi", "cc": "mira"}),
+                "acme/site",
+            ),
+        ] {
+            let kind = KINDS.iter().find(|k| k.as_str() == kind).unwrap();
+            let card = Card::new(Uuid::new_v4(), Uuid::new_v4(), 1, *kind, "k", &content);
+            let w = of_approval(&card.approval(Uuid::new_v4(), 1)).unwrap();
+            if w.about.as_deref() != Some(about) {
+                wrong.push(format!("{content}: {:?}", w.about));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
@@ -403,5 +688,20 @@ mod tests {
             .collect();
         assert_eq!(codes.len(), RULES.len());
         assert!(codes.iter().all(|c| rule(c).is_some()), "{codes:?}");
+        // Cards of a goal, which no chat shows.
+        let goal_only = [
+            "spend_budget",
+            "spend_standing",
+            "spend_limits",
+            "spend_call",
+            "spend_review",
+            "goal_resume",
+            "run_write",
+            "routine_proposal",
+        ];
+        let floor = floor::FLOOR.iter().flat_map(|(_, codes)| codes.iter());
+        for code in floor.chain(floor::RESERVED).chain(floor::PENDING) {
+            assert_eq!(rule(code).is_none(), goal_only.contains(code), "{code}");
+        }
     }
 }

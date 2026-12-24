@@ -85,10 +85,7 @@ fn file(g: GoalId, n: &str, b: &[u8]) -> (String, Vec<u8>) {
     (forge::path(g.0, n), b.to_vec())
 }
 fn hex(b: &[u8]) -> String {
-    artifacts::sha256(b)
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect()
+    base16ct::lower::encode_string(&artifacts::sha256(b))
 }
 fn forge_url(dir: &Path) -> String {
     format!("file://{}/{{repo}}.git", dir.display())
@@ -98,7 +95,7 @@ async fn read_artifacts(core: &Core, run: RunId) -> Vec<Vec<u8>> {
     let base = core.agents.strip_suffix("/agents").unwrap();
     let mut out = Vec::new();
     for (n, _) in FILES {
-        let r = reqwest::Client::new()
+        let r = lina_core::http_client::new()
             .get(format!("{base}/runs/{}/artifacts/{n}", run.0))
             .header("x-lina-token", TOKEN)
             .send()
@@ -480,6 +477,24 @@ async fn a_commit_that_fails_leaves_the_staged_files_and_rows_for_the_next_pass(
     }
     assert!(c.commits("album").is_empty());
     fs::remove_file(&hook).unwrap();
+    c.drive_to("album", g, r).await;
+}
+
+#[tokio::test]
+async fn a_staged_file_whose_bytes_changed_is_not_committed() {
+    let (c, g, r) = Ctx::setup("changed", &["album"], Some("album")).await;
+    let (_, uploaded) = FILES[0];
+    let staged = artifacts::blob(&c.home, r, &artifacts::sha256(uploaded));
+    fs::write(&staged, b"other bytes").unwrap();
+    c.drive().await;
+    assert!(c.commits("album").is_empty());
+    assert!(
+        c.rows(r)
+            .await
+            .iter()
+            .all(|(_, _, commit)| commit.is_none())
+    );
+    fs::write(&staged, uploaded).unwrap();
     c.drive_to("album", g, r).await;
 }
 

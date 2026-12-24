@@ -1,5 +1,6 @@
 use super::{
     Core, Harness, ScriptedRunner, TaskOpts, facts, goals, lina_node::Runner, live::capacity,
+    releases,
 };
 use serde_json::{Value, json};
 use std::{
@@ -96,6 +97,37 @@ async fn a_gap_commit_is_visible_to_both_waiters_but_only_one_poll_claims() {
     assert_eq!(grants, [run.0.to_string()]);
     assert!(hint(&a, &first).await.is_null());
     assert!(hint(&b, &second).await.is_null());
+}
+
+#[tokio::test]
+async fn an_idle_node_of_the_previous_release_is_woken_only_for_a_run_of_its_version() {
+    // An unanswered wait ends after a third of the lease.
+    let h = Harness::with_args("wake_previous", &["--lease", "6"]).await;
+    let node = h.scripted(&h.join("older").await.1);
+    let mut idle = request();
+    idle["build"] = json!(releases::previous());
+    let answer = node
+        .client
+        .post(format!("{}/poll", node.base))
+        .bearer_auth(&node.token)
+        .json(&idle)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let epoch = answer.json::<Value>().await.unwrap()["queue_epoch"].take();
+    assert!(epoch.is_string());
+    let (_, _, run) = h.queue_one("new", TaskOpts::default()).await;
+    assert!(hint(&node, &epoch).await.is_null());
+
+    h.shared(async |tx| {
+        let sql = "UPDATE goals.runs SET started_runtime = jsonb_build_object('node', $2::text) WHERE run_id = $1";
+        assert_eq!(tx.execute(sql, &[&run.0, &releases::previous()]).await?, 1);
+        Ok(())
+    })
+    .await;
+    assert_eq!(hint(&node, &epoch).await, epoch);
 }
 
 #[tokio::test]
