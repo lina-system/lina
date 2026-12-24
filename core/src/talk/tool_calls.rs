@@ -7,6 +7,10 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::goals;
+use crate::permissions::ask::{
+    Act,
+    todo::{Key, Kind},
+};
 use crate::store::{StoreError, Transaction};
 
 /// A call id comes from the model. For mutating calls, an insert conflict grants no execution right.
@@ -230,15 +234,23 @@ pub async fn agent_of(
         .map(|r| r.get(0)))
 }
 
-pub(crate) async fn act_json(
+/// The conversation and the act of a clarification that names one. Reads as the agent that asked.
+pub(crate) async fn named_act(
     tx: &Transaction<'_>,
-    conversation: Uuid,
-    version: &str,
-) -> Result<Option<Value>, StoreError> {
-    Ok(tx
-        .query_opt(ACT, &[&conversation, &version])
-        .await?
-        .map(|r| r.get(0)))
+    key: Option<&Key>,
+) -> Result<Option<(Uuid, Act)>, StoreError> {
+    let Some(Key::Question {
+        kind: Kind::Clarify,
+        conversation,
+        content_version,
+        secret: None,
+    }) = key
+    else {
+        return Ok(None);
+    };
+    let row = tx.query_opt(ACT, &[conversation, content_version]).await?;
+    let act = row.and_then(|r| serde_json::from_value(r.get(0)).ok());
+    Ok(act.map(|act| (*conversation, act)))
 }
 
 /// Closes open to-dos from an interrupted turn so later answers cannot fire or grant.
