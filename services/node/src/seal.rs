@@ -194,8 +194,12 @@ fn open_seals(node: &Path) -> io::Result<(PathBuf, UnlockOnDrop)> {
     Ok((seals, UnlockOnDrop(gate)))
 }
 
-/// Removes the seals a crash left in the folder `node` of the node. One that a live process uses stays.
+/// Removes the seals a crash left in the folder `node` of the node. One that a live process uses stays. A node that never
+/// made a seal has no folder of them, and gets none here.
 pub fn sweep(node: &Path) -> io::Result<()> {
+    if !node.join(SEALS).try_exists()? {
+        return Ok(());
+    }
     let remove = |dir: &Path| -> io::Result<()> {
         // A live seal can go at any time.
         if let Some(in_use) = present(File::open(dir))?
@@ -566,6 +570,8 @@ mod tests {
     fn a_sweep_goes_on_past_what_it_cannot_remove() {
         let temp = TempDir::new("seal-odd");
         let seals = temp.path().join(SEALS);
+        sweep(temp.path()).unwrap();
+        assert!(!seals.exists(), "a sweep with nothing to remove made the folder");
         for left in 0..20 { fs::create_dir_all(seals.join(left.to_string())).unwrap(); }
         write(&seals.join("file"), "no seal");
         sweep(temp.path()).unwrap();

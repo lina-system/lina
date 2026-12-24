@@ -281,7 +281,8 @@ impl Dir {
                 folder.copy_into(&to.sub(&name)?)?;
             } else if let Some(mut file) = self.regular(&name)? {
                 let meta = file.metadata()?;
-                let mode = Mode::from_raw_mode(meta.mode() & 0o777);
+                // From fstat, because the type of a mode differs between Linux and macOS.
+                let mode = Mode::from_raw_mode(at::fstat(&file)?.st_mode & 0o777);
                 to.put(&name, mode, |to| {
                     io::copy(&mut file, to)?;
                     to.set_modified(meta.modified()?)
