@@ -443,6 +443,12 @@ async fn a_newer_import_without_an_agent_keeps_who_prepares_the_to_do() {
     let (status, again) = delivered(2).await;
     eq! { (status, &again["id"], &again["title"]), (200, &first["id"], &json!("Fix the gate, revision 2")) };
     eq! { again["todo"]["assignedAgent"], "beta" };
+
+    // An import that names its agent chooses nobody to prepare it.
+    let body =
+        json!({"text": "Oil the hinge", "agent": "beta", "once_key": "github:conn-1:issue:9002"});
+    let (status, named) = team.send(Method::POST, "/goals/items", Some(&body)).await;
+    eq! { (status, &named["agent"], &named["todo"]["assignedAgent"]), (201, &json!("beta"), &Value::Null) };
 }
 
 /// The arguments of a core whose engine is the stand-in with its record in `dir`.
