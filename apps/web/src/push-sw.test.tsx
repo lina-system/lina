@@ -576,6 +576,36 @@ describe("push and the sign-in: the browser holds one subscription and one icon 
     expect([await manager.getSubscription(), push.state]).toEqual([null, "unknown"]);
   });
 
+  test("a second start finds the key when the core answers unchanged", async () => {
+    const fetch: typeof globalThis.fetch = async (_url, init) => new Headers(init?.headers).get("If-None-Match") ? new Response(null, { status: 304 })
+      : new Response(JSON.stringify({ version: 1, enabled: true, publicKey: SYNTHETIC_PUSH_KEY }), { headers: { "Content-Type": "application/json", ETag: '"k1"' } });
+    const push = new Push(as("token-a", fetch), hostOf(new SyntheticPushManager()), () => {});
+    await push.start();
+    expect(push.state).toBe("ready");
+    push.signedOut();
+    await push.start();
+    expect(push.state).toBe("ready");
+  });
+
+  test("turning off refused after the device was forgotten does not show notifications as on", async () => {
+    const manager = new SyntheticPushManager(), gate = openGate(), core = pushCore({ "token-a": saved });
+    await manager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlBytes(SYNTHETIC_PUSH_KEY) });
+    const push = new Push(as("token-a", async (url, init) => {
+      if (!String(url).endsWith("/remove")) return core(url, init);
+      await gate.promise;
+      return json({}, 503);
+    }), hostOf(manager), () => {});
+    await push.start();
+    const turning = push.turnOff();
+    await settle();
+    window.localStorage.clear();
+    push.signedOut();
+    await settle();
+    gate.open();
+    await turning;
+    expect([await manager.getSubscription(), push.state]).toEqual([null, "unknown"]);
+  });
+
   test("turning notifications off late leaves the subscription of the sign-in stored since", async () => {
     const manager = new SyntheticPushManager(), gate = openGate(), core = pushCore({ "token-a": saved, "token-b": saved });
     await manager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlBytes(SYNTHETIC_PUSH_KEY) });

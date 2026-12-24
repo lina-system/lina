@@ -190,7 +190,7 @@ export class HttpSource implements Source {
     } catch { return { ok: false, status: 0 }; }
   }
 
-  pushKey = () => this.get<PushKey>(PUSH_KEY_PATH);
+  pushKey = () => this.get<PushKey>(PUSH_KEY_PATH, undefined, false);
   savePushSubscription = (body: PushSubscriptionRequest) => this.post<PushSubscriptionResult>(PUSH_SUBSCRIPTIONS_PATH, body);
   removePushSubscription = (body: PushRemoveRequest) => this.post<PushRemoveResult>(PUSH_REMOVE_PATH, body);
   outgoingBadge = () => this.get<OutgoingBadge>(OUTGOING_BADGE_PATH, undefined, false);

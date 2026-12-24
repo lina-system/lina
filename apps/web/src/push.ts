@@ -108,8 +108,10 @@ export class Push {
   async turnOff(): Promise<void> {
     const subscription = this.subscription;
     if (this.busy || this.state !== "on" || !subscription) return;
+    const signOuts = this.signOuts;
     this.busy = true; this.error = null; this.onChange();
     const removed = await this.source.removePushSubscription({ endpoint: subscription.endpoint });
+    if (signOuts !== this.signOuts) return;
     if (!removed.ok) return this.set("on", W.pushOffFailed);
     if (mayChange(this.source)) await subscription.unsubscribe();
     this.subscription = null; this.set("ready");
