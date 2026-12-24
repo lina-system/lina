@@ -21,17 +21,24 @@ public protocol MachineReportTransport: Sendable {
 }
 
 public struct HTTPMachineReportClient: MachineReportTransport {
-    private let endpoint: URL
+    private let endpoint: URL?
     private let token: String
     private let session: URLSession
 
     public init(baseURL: URL, machine: String, token: String, session: URLSession = .shared) {
-        endpoint = baseURL.appendingPathComponent("api/lina/machines/reports").appendingPathComponent(machine)
+        // A machine's name can hold a slash, and the core reads the name from one segment of the path.
+        let segment = machine.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(["/"]))!
+        var parts = URLComponents(
+            url: baseURL.appendingPathComponent("api/lina/machines/reports"), resolvingAgainstBaseURL: true
+        )
+        parts?.percentEncodedPath += "/" + segment
+        endpoint = parts?.url
         self.token = token
         self.session = session
     }
 
     public func submit(_ report: MachineReport) async throws {
+        guard let endpoint else { throw ChannelIntakeError.invalidEndpoint }
         var request = URLRequest(url: endpoint)
         request.httpMethod = "PUT"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -96,11 +103,13 @@ public final class MachineReportScheduler: @unchecked Sendable {
 
     @discardableResult
     public func runPass() async -> MachineReport {
-        // The cua driver needs the first two, and the only profile that runs it allows both actions.
+        // The cua driver needs Accessibility and Screen Recording, and the only profile that runs it allows ax.tree
+        // and screenshot, which need the same.
         let policy = policyProvider()
-        let needed = [
-            ("ax.tree", "accessibility"), ("screenshot", "screen_recording"), ("channels.read", "full_disk_access"),
-        ].filter { policy.allows($0.0) }.map { $0.1 }
+        var needed: [String] = []
+        for (action, permissions) in SystemActions.permissions where policy.allows(action) {
+            needed += permissions.filter { !needed.contains($0) }
+        }
         let report = MachineReport(version: SystemActions.version, grants: grants(), needed: needed)
         do {
             try await transport.submit(report)
