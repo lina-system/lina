@@ -1367,7 +1367,7 @@ async fn a_simulated_event_never_creates_removes_or_renames_an_agent() {
     let state = friendships::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
         .await
         .unwrap();
-    let met = friendships::record_private_exchange(
+    friendships::record_private_exchange(
         &otx,
         Some(state.generation),
         &exchange(
