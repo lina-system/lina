@@ -671,7 +671,7 @@ struct Quoting {
 
 impl Quoting {
     fn new(prefix: &str, message: i64, words: &str, outside: Option<(i64, String)>) -> Self {
-        // A quoted line must not pass for one of the digest's own summary lines, which migration 0412 rewrites.
+        // A quoted line must not pass for one of the digest's own summary lines, which migration 0430 rewrites.
         let nested = |text: &str| text.replace("\n- [sum:", "\n  - [sum:");
         let mut words = nested(words);
         let mut quotes = Vec::new();
