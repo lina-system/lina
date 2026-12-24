@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-# The one place that picks the Rust toolchain for native/. gpui 0.2.2 is edition
-# 2024 and builds on stable; no nightly is needed.
+# The one place that picks the Rust toolchain for apps/native/. gpui 0.3.0 does not build on Rust
+# older than 1.100; every target, the web included, builds on stable.
 [toolchain]
-channel = "1.99.1"
+channel = "1.100.1"
 profile = "minimal"
 components = ["clippy", "rustfmt"]

@@ -1,0 +1,8 @@
+{
+  "says": "alder can no longer be used",
+  "items": {
+    "synthetic/alder": {
+      "available": false
+    }
+  }
+}

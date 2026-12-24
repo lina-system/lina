@@ -2211,7 +2211,8 @@ export class MCPManager implements MCPManagerApi {
 		if (elsewhere) {
 			await link.retarget(spec, signal);
 		} else if (options.manual || (options.staleSession && link.status?.era === "legacy")) {
-			await link.restart();
+			// The words of a lost session prove nothing about the calls of others that still run on it.
+			await link.restart(!options.manual);
 		}
 		await this.#reloadServer(name, connection, signal, options.manual);
 	}

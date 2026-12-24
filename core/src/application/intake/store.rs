@@ -72,6 +72,9 @@ pub(crate) enum PendingCrossAgent {
         quoted_payload: String,
         #[serde(default)]
         target_item: Option<Uuid>,
+        /// False in a delivery stored before this field, whose words then count as from no owner device.
+        #[serde(default)]
+        owner_device: bool,
     },
 }
 
@@ -767,6 +770,7 @@ fn choose_placement_sql() -> &'static str {
             "NULL::text",
             "'{}'::jsonb",
         );
+        let takes = crate::nodes::takes_new_work_sql("m.facts");
         format!(
             "SELECT m.node_id, m.name
              FROM public.nodes m
@@ -774,6 +778,7 @@ fn choose_placement_sql() -> &'static str {
                AND m.token_sha256 IS NOT NULL
                AND m.seen_at IS NOT NULL
                AND m.seen_at > now() - interval '5 minutes'
+               AND {takes}
                AND {fit}
                AND greatest(coalesce((m.facts->>'slots')::bigint, 1) - (
                    SELECT count(*) FROM goals.runs r
@@ -828,4 +833,22 @@ pub(crate) async fn list_decisions(
         }
     };
     Ok(rows.iter().map(decision_from_row).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_delivery_stored_before_the_owner_device_field_counts_as_from_no_owner_device() {
+        let stored = serde_json::json!({
+            "kind": "goal_delivery", "goal_agent": "beta", "conversation_id": Uuid::nil(), "speaker_kind": "owner",
+            "owner_text": "Yes, run it", "quoted_payload": "",
+        });
+        let read: PendingCrossAgent = serde_json::from_value(stored).unwrap();
+        let PendingCrossAgent::GoalDelivery { owner_device, .. } = read else {
+            panic!("{read:?}");
+        };
+        assert!(!owner_device);
+    }
 }

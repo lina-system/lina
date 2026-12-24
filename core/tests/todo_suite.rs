@@ -147,7 +147,7 @@ async fn q_all<T: Send + 'static>(
     .await
 }
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
+    lina_core::http_client::builder()
         .no_proxy()
         .default_headers(support::client_headers("web"))
         .build()
@@ -406,11 +406,11 @@ impl Ch {
         self.client.query_one(sql, &[]).await.unwrap().get(0)
     }
     async fn count(&self) -> i64 {
-        self.scalar("SELECT count(*) FROM memory.channel_passes")
-            .await
+        self.scalar("SELECT count(*) FROM channels.passes").await
     }
     async fn row(&self) -> String {
-        let q = "SELECT p::text FROM memory.channel_passes AS p WHERE channel = 'talk' AND node = 'mac-a'";
+        let q =
+            "SELECT p::text FROM channels.passes AS p WHERE channel = 'talk' AND node = 'mac-a'";
         self.scalar(q).await
     }
     async fn notices(&self) -> Vec<Notice> {
@@ -474,8 +474,7 @@ async fn a_failed_pass_is_one_notice_until_a_good_pass_and_the_row_holds_both() 
     ch.bad("0 seconds", "no_access").await;
     assert!(ch.until_told(2).await.len() == 2 && ch.settled_len().await == 2);
 
-    let sql =
-        "SELECT good_messages, failed_code, good_at < failed_at, told FROM memory.channel_passes
+    let sql = "SELECT good_messages, failed_code, good_at < failed_at, told FROM channels.passes
                WHERE channel = 'talk' AND node = 'mac-a'";
     let r = ch.client.query_one(sql, &[]).await.unwrap();
     assert!(r.get::<_, i32>(0) == 0 && r.get::<_, String>(1) == "no_access");
@@ -500,7 +499,7 @@ async fn notices_fall_back_to_core_sentence_and_warn_on_silent_channel() {
     let s = "talk has not been read since a while.";
     let (m2, _c2) = ch2.boot(vec![text(s), text(s)]);
     let got = ch2.until_told(1).await;
-    let q = "SELECT extract(epoch FROM good_at)::bigint FROM memory.channel_passes";
+    let q = "SELECT extract(epoch FROM good_at)::bigint FROM channels.passes";
     let since: i64 = ch2.scalar(q).await;
     let d = json!({"channel": "talk", "since": since});
     let exp = ("channel_silent".into(), d, Some(s.into()));
@@ -523,7 +522,7 @@ async fn quiet_and_unswitched_channels_give_no_notice() {
         ch.ok("2 days", "5").await;
         ch.bad("1 hour", "no_access").await;
         let (m, _c) = ch.boot(vec![]);
-        let told: bool = ch.scalar("SELECT told FROM memory.channel_passes").await;
+        let told: bool = ch.scalar("SELECT told FROM channels.passes").await;
         let settled = ch.settled().await.is_empty();
         assert!(settled && !told && m.requests().is_empty(), "{s}");
     }
@@ -580,7 +579,7 @@ async fn a_refused_pass_holds_the_channel_with_one_notice_until_the_person_lifts
     let at = ch.ago("0 seconds").await;
     ch.pass(&at, "2");
     assert!(ch.settled_len().await == 1);
-    let sql = "SELECT good_at = $1::text::timestamptz AND good_messages = 2, held_at IS NULL FROM memory.channel_passes";
+    let sql = "SELECT good_at = $1::text::timestamptz AND good_messages = 2, held_at IS NULL FROM channels.passes";
     let r = ch.client.query_one(sql, &[&at]).await.unwrap();
     assert!(r.get::<_, bool>(0) && r.get::<_, bool>(1));
 }
@@ -618,7 +617,7 @@ async fn lift_replay_fault_escalation_and_non_hold_faults() {
     assert!(t3[0].1 == failing("store_unreadable", false) && ch3.held() == "not held");
     ch3.ok("0 seconds", "1").await;
     let gm: i32 = ch3
-        .scalar("SELECT good_messages FROM memory.channel_passes")
+        .scalar("SELECT good_messages FROM channels.passes")
         .await;
     assert!(gm == 1);
 }
@@ -635,7 +634,7 @@ async fn an_older_report_neither_moves_a_time_back_nor_tells_a_told_fault_again(
 
     ch.pass(&t1, "9");
     let at = async |col: &str, time: &str| {
-        let sql = format!("SELECT {col} = $1::text::timestamptz, told FROM memory.channel_passes");
+        let sql = format!("SELECT {col} = $1::text::timestamptz, told FROM channels.passes");
         let r = ch.client.query_one(&sql, &[&time]).await.unwrap();
         (r.get::<_, bool>(0), r.get::<_, bool>(1))
     };
@@ -649,12 +648,13 @@ async fn an_older_report_neither_moves_a_time_back_nor_tells_a_told_fault_again(
 async fn a_delayed_good_pass_after_a_lift_preserves_lifted_and_tells_the_next_fault() {
     let ch = Ch::start("channel_pass_delayed_good_after_lift", Some(true)).await;
     let due = async || -> Vec<(String, Value)> {
-        let q = "SELECT kind, data FROM memory.channel_notices_due(now())";
+        let q = "SELECT kind, data FROM channels.notices_due(now())";
         let rs = ch.client.query(q, &[]).await.unwrap();
         rs.into_iter().map(|r| (r.get(0), r.get(1))).collect()
     };
     let state = async || -> (bool, bool) {
-        let q = "SELECT told, lifted FROM memory.channel_passes WHERE channel = 'talk' AND node = 'mac-a'";
+        let q =
+            "SELECT told, lifted FROM channels.passes WHERE channel = 'talk' AND node = 'mac-a'";
         let r = ch.client.query_one(q, &[]).await.unwrap();
         (r.get(0), r.get(1))
     };
@@ -1521,6 +1521,8 @@ fn held<'a>(g: Option<GoalId>, what: &'a str, opts: &'a [String]) -> NewTodo<'a>
     }
 }
 
+/// Covers older records: before lina#114 a judgement could carry a recommendation and go ahead on it, and such a
+/// record still reads so. The tools now refuse a recommendation on a judgement.
 #[tokio::test]
 async fn a_held_judgement_can_go_ahead_before_it_is_shown() {
     let (_db, s) = store("todo_shown_after_default").await;
@@ -2540,6 +2542,112 @@ async fn a_question_merged_into_a_judgement_loses_its_recommendation_its_wait_an
         0,
         "the judgement's push still recommends"
     );
+}
+
+/// A question that went ahead and was then asked as a judgement stays one when it is asked as an ordinary question
+/// again (lina#2033): its old default does not come back, so it waits on the person and holds its task.
+#[tokio::test]
+async fn a_judgement_asked_again_with_a_recommendation_does_not_go_ahead_on_its_old_default() {
+    let (db, s) = store("todo_judgement_old_default").await;
+    // Both later tasks become ready at once when the first is done; only the second waits on the question.
+    let after_first = |title: &str| NewTask {
+        after: vec![1],
+        ..one_task(title)
+    };
+    let plan = [
+        one_task("Measure the room"),
+        after_first("Cut the top"),
+        after_first("Sand the legs"),
+    ];
+    let (goal, _, tasks) = desk(&s, &plan).await;
+    let ask = |id: &str, options: &[&str], recommend: Option<&str>| {
+        let mut args = json!({"what": "Which wood?", "why": "The cut waits on it.", "task": 2,
+            "options": options, "judgement": recommend.is_none()});
+        if let Some(recommend) = recommend {
+            args["recommend"] = json!(recommend);
+        }
+        ("goal", call(id, "todo_open", args))
+    };
+    let replies = vec![
+        ask("call-first", &["Oak", "Pine"], Some("Oak")),
+        ask("call-judged", &["Oak", "Pine", "Ash"], None),
+        ask("call-again", &["Oak", "Pine", "Birch"], Some("Oak")),
+        says("Asked again."),
+    ];
+    let m = Magpie::keyed(session, replies);
+    let c = Core::start_with_args(&db, &m, GOAL_DRIVER_ON);
+    post_goal(&c, goal, "Ask me which wood the desk gets.").await;
+    asked_count(&s, 1).await;
+    drop(c);
+    let told = asked(&m, "goal").pop().unwrap();
+    assert_eq!(tool_result(&told, "call-first")["go_on_with"], "Oak");
+    let todo = todo_by_what(&s, "Which wood?").await;
+    let again = tool_result(&told, "call-again");
+    assert_eq!(again["todo"], todo.to_string(), "{again}");
+    assert!(again.get("go_on_with").is_none(), "{again}");
+    let origins: Vec<String> = decided(&s, TodoId(todo))
+        .await
+        .into_iter()
+        .map(|d| d.0)
+        .collect();
+    assert_eq!(origins, ["default"]);
+
+    let done = "UPDATE goals.tasks SET state = 'done' WHERE task_id = $1";
+    exec(&s, done, &[&tasks[0].0]).await;
+    let c = Core::start_with_args(&db, &m, GOAL_DRIVER_ON);
+    // One pass queues every ready task in one transaction, so the held task had its chance once the other started.
+    until("the other task", async || runs(&s, tasks[2]).await == 1).await;
+    let item = read_item(&c, todo).await;
+    let read = json!({
+        "judgement": item["todo"]["judgement"],
+        "went_ahead": item["todo"]["went_ahead"],
+        "on_person": item["on_person"],
+        "listed": listed(&s).await,
+        "held_task_runs": runs(&s, tasks[1]).await,
+    });
+    let waits = json!({"judgement": true, "went_ahead": false, "on_person": true,
+        "listed": ["Which wood?"], "held_task_runs": 0});
+    assert_eq!(read, waits, "{item}");
+}
+
+/// An older card can be a judgement that still carries the recommendation it went ahead on. Merging a judgement or an
+/// ordinary question into it clears that, so the card waits on the person again (lina#2033).
+#[tokio::test]
+async fn an_older_judgement_that_went_ahead_waits_again_once_a_question_is_merged_into_it() {
+    let (_db, s) = store("todo_same_old_default").await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    let opts = ["Oak".to_owned(), "Pine".to_owned()];
+    for (what, judgement) in [("Which wood?", true), ("Which stain?", false)] {
+        let mut new = new_todo(Some(goal), None, what, &opts);
+        (new.why, new.recommend) = ("The cut waits on it.", "Oak");
+        let todo = insert_todo(&s, new).await;
+        shared(&s, async |tx| {
+            goals::went_ahead(tx, goal, todo, what, "Oak").await
+        })
+        .await;
+        let judged = "UPDATE goals.todos SET judgement = true WHERE todo_id = $1";
+        exec(&s, judged, &[&todo.0]).await;
+        let read = async || {
+            let item = shared(&s, async |tx| goals::item(tx, todo.0, Duration::ZERO).await).await;
+            let item = serde_json::to_value(item.unwrap()).unwrap();
+            json!([
+                item["todo"]["judgement"],
+                item["todo"]["went_ahead"],
+                item["on_person"]
+            ])
+        };
+        assert_eq!(read().await, json!([true, true, false]), "{what}");
+        new.judgement = judgement;
+        if judgement {
+            new.recommend = "";
+        }
+        let merged = shared(&s, async |tx| {
+            goals::todo_same(tx, &AgentId::new(AGENT), todo, new).await
+        })
+        .await;
+        assert!(matches!(merged, Same::Merged(kept) if kept == todo));
+        assert_eq!(read().await, json!([true, false, true]), "{what}");
+    }
 }
 
 #[tokio::test]

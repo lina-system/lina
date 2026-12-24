@@ -28,7 +28,9 @@ impl Manifest {
         }
         let mut sizes = BTreeMap::new();
         for (i, scope) in self.snapshot.scopes.iter().enumerate() {
-            let digest = hex(Sha256::digest(serde_json::to_vec(&self.after[i])?));
+            let digest = base16ct::lower::encode_string(&Sha256::digest(serde_json::to_vec(
+                &self.after[i],
+            )?));
             if roots[i].path != scope.root
                 || roots[i].git != scope.git
                 || prints[i].as_ref() != Some(&digest)
@@ -70,7 +72,9 @@ pub fn pack(kept: &Path, handle: &Handle) -> io::Result<Vec<u8>> {
         fs::File::open(object(kept, hash))?
             .take(size as u64)
             .read_to_end(&mut bytes)?;
-        if bytes.len() - start != size || hex(Sha256::digest(&bytes[start..])) != hash {
+        if bytes.len() - start != size
+            || base16ct::lower::encode_string(&Sha256::digest(&bytes[start..])) != hash
+        {
             return Err(invalid());
         }
     }
@@ -92,7 +96,7 @@ fn parse(id: Uuid, bytes: &[u8]) -> io::Result<Archive<'_>> {
     let mut objects = Vec::new();
     for (hash, size) in manifest.objects(id)? {
         let data = rest.split_off(..size).ok_or_else(invalid)?;
-        if hex(Sha256::digest(data)) != hash {
+        if base16ct::lower::encode_string(&Sha256::digest(data)) != hash {
             return Err(invalid());
         }
         objects.push((hash.to_owned(), data));
@@ -109,7 +113,7 @@ pub(crate) fn valid(id: Uuid, bytes: &[u8]) -> bool {
 
 /// The digest must come from the node's original upload, independently of the returned bytes.
 pub fn unpack(kept: &Path, id: Uuid, digest: &str, bytes: &[u8]) -> io::Result<Handle> {
-    if hex(Sha256::digest(bytes)) != digest {
+    if base16ct::lower::encode_string(&Sha256::digest(bytes)) != digest {
         return Err(invalid());
     }
     let Archive { manifest, objects } = parse(id, bytes)?;

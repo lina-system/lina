@@ -6,7 +6,7 @@ import { Live } from "../../client/src/data/live";
 import type { ReadResult } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
 import { STORED_TALK_MESSAGES, storedCopy, storedKey, storedTalk, storedTalksKey, type StoredCopy } from "../../client/src/data/stored";
-import { TOKEN_KEY } from "../../client/src/data/token";
+import { TOKEN_KEY, writeToken } from "../../client/src/data/token";
 import { W } from "../../client/src/words";
 import { App } from "./app";
 import { SyntheticSource } from "./data/synthetic-source";
@@ -340,6 +340,28 @@ test.each(["signOut", "credentialRefused"] as const)("%s clears the conversation
   await store.readTalk("agent:ag-1");
   expect(kept()).toContain(SAID);
   expect(localStorage.getItem(LISTS)).not.toBeNull();
+});
+
+test("one person's conversations are never the next person's, and the first one's page neither writes nor clears theirs", () => {
+  const page = (token: string) => { const source = new HttpSource("web", { fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch }); source.signInAs(token); return { source, copy: copyOf(source) }; };
+  const talk = (content: string) => ({ "agent:ag-1": storedTalk({ agent: "ag-1", session_id: "s", messages: [{ id: "m1", role: "assistant", content, timestamp: 1 }] } as AgentTalkHistory, NOW) });
+  writeToken("token-a");
+  const first = page("token-a");
+  first.copy.saveTalks(talk("of the first"));
+  expect(page("token-a").copy.loadTalks()).toEqual(talk("of the first"));
+
+  writeToken("token-b");
+  const next = page("token-b");
+  expect(next.copy.loadTalks()).toEqual({});
+  next.copy.saveTalks(talk("of the next"));
+  next.copy.save({ cursor: "s.1", owner: null, routes: {} });
+  expect(first.copy.loadTalks()).toEqual({});
+  first.copy.saveTalks(talk("of the first"));
+  new Store(first.source, { stored: first.copy }).signOut();
+  expect(next.copy.loadTalks()).toEqual(talk("of the next"));
+  expect(next.copy.load()?.cursor).toBe("s.1");
+  next.copy.clear();
+  expect([kept(), localStorage.getItem(LISTS)]).toEqual(["", null]);
 });
 
 test("the button that forgets this device clears what it kept", async () => {

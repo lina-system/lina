@@ -1,10 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { talkText, type AgentTalkEvent, type AgentTalkHistory, type TalkRequest } from "../../client/src/api/client";
+import { talkText, type AgentTalkEvent, type AgentTalkHistory, type RouteName, type Routes, type TalkRequest } from "../../client/src/api/client";
 import { App, WIDE_QUERY } from "./app";
 import { routesFor } from "../../client/src/data/live";
 import { SEEN_KEY } from "./data/seen";
-import { nowSeconds } from "../../client/src/data/source";
+import { nowSeconds, type ReadResult } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
 import { APP_FIRST_LINE, SyntheticSource, syntheticAgentTalkFrames } from "./data/synthetic-source";
 import { approvalOf } from "./fixtures/approvals";
@@ -12,7 +12,7 @@ import { generateScene, SYNTHETIC_SEED } from "./fixtures/synthetic";
 import { navigate } from "./router";
 import { keptLines, lapsedInPlace, threadOf, withTurns, type Sent, type ThreadLine } from "./screens/talk";
 import { FAKE_TIMERS, makeTodo, openApp, openGate, setWide, typeText } from "./test/helpers";
-import { SEP, W } from "../../client/src/words";
+import { DETAIL_WORD, SEP, W } from "../../client/src/words";
 
 test("choosing the same waiting question again returns to its card without adding history", async () => {
   const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ layout: true }) });
@@ -32,6 +32,91 @@ test("choosing the same waiting question again returns to its card without addin
     await waitFor(() => expect(scroll).toHaveBeenCalledTimes(count));
     expect(window.history.length).toBe(historyLength);
   }
+});
+
+test("the message field keeps the focus and its words when the history comes before the lists", async () => {
+  setWide(false);
+  const source = new SyntheticSource(), lists = openGate(), history = openGate(), read = source.read.bind(source), readHistory = source.agentTalkHistory.bind(source);
+  vi.spyOn(source, "read").mockImplementation(async (name, id) => { if (name === "agents") await lists.promise; return read(name, id); });
+  vi.spyOn(source, "agentTalkHistory").mockImplementation(async (agent) => { await history.promise; return readHistory(agent); });
+  window.history.replaceState(null, "", "/app/#/talk/ag-1");
+  const view = render(<App store={new Store(source)} />), field = view.getByRole("textbox", { name: W.talkField }) as HTMLTextAreaElement;
+  field.focus();
+  typeText(field, "일찍 쓴 글");
+  field.setSelectionRange(2, 2);
+  await act(async () => { history.open(); });
+  await waitFor(() => expect(view.getByTestId("agent-talk").textContent).toContain("어디까지 왔어요?"));
+  expect(document.activeElement).toBe(field);
+  await act(async () => { lists.open(); });
+  await waitFor(() => expect(view.getByTestId("agent-talk-name").textContent).not.toBe(""));
+  expect(document.activeElement).toBe(field);
+  expect([field.value, field.selectionStart, field.selectionEnd]).toEqual(["일찍 쓴 글", 2, 2]);
+  expect((view.getByRole("button", { name: W.send }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+test.each([["at its end follows it", 1373, true, false], ["whose window the browser lowers first follows it", 1373, true, true], ["that only just overflows follows it", 505, true, true], ["read further up stays there", 1373, false, false]] as const)("a chat %s when the waiting line comes in after the history", async (_name, height, end, lowers) => {
+  const resized = new Set<() => void>();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private readonly resize: () => void) {}
+    observe() { resized.add(this.resize); }
+    disconnect() { resized.delete(this.resize); }
+  });
+  const source = new SyntheticSource({ layout: true }), lists = openGate(), read = source.read.bind(source);
+  vi.spyOn(source, "read").mockImplementation(async (name, id) => { if (name === "agents") await lists.promise; return read(name, id); });
+  setWide(true);
+  window.history.replaceState(null, "", "/app/#/talk/ag-1");
+  const view = render(<App store={new Store(source)} />), chat = within(view.getByTestId("agent-talk"));
+  await waitFor(() => expect(chat.getAllByTestId("talk-mine").length).toBeGreaterThan(0));
+  expect(chat.queryByTestId("talk-waiting")).toBeNull();
+  const pane = view.getByTestId("agent-talk").querySelector<HTMLElement>(".agent-talk-turns")!;
+  // The line shortens the thread and its window. A browser leaves the window at its old end, or lowers it in between: a
+  // forced order, not one seen in a browser. Nobody scrolled.
+  let top = height - 490, lowered = false;
+  const drawn = () => { const line = chat.queryByTestId("talk-waiting") !== null; if (line && lowers && !lowered) { lowered = true; top = Math.min(top, Math.max(0, height - 22 - 490)); } return line; };
+  pane.style.overflowY = "auto";
+  Object.defineProperty(pane, "scrollHeight", { configurable: true, get: () => (drawn() ? height - 22 : height) });
+  Object.defineProperty(pane, "clientHeight", { configurable: true, get: () => (drawn() ? 381 : 490) });
+  Object.defineProperty(pane, "scrollTop", { configurable: true, get: () => { drawn(); return top; }, set: (to: number) => { top = Math.max(0, Math.min(to, pane.scrollHeight - pane.clientHeight)); } });
+  pane.scrollTop = pane.scrollHeight;
+  fireEvent.scroll(pane);
+  if (!end) { pane.scrollTop = 300; fireEvent.scroll(pane); await chat.findByTestId("talk-jump"); }
+  await act(async () => { lists.open(); });
+  await waitFor(() => expect(chat.getByTestId("talk-waiting")).toBeTruthy());
+  // The word of the new sizes comes with a later frame, on a busy machine seconds later: the place is right before it.
+  expect(pane.scrollTop).toBe(end ? height - 22 - 381 : 300);
+  await act(async () => { fireEvent.scroll(pane); for (const resize of [...resized]) resize(); });
+  expect(pane.scrollTop).toBe(end ? height - 22 - 381 : 300);
+  expect(chat.queryAllByTestId("talk-jump")).toHaveLength(end ? 0 : 1);
+});
+
+test("scrolling up from the end in small steps leaves the end", async () => {
+  // Set before the chat is drawn, so that everything that listens to scrolling listens to the thread's own window.
+  const style = document.head.appendChild(document.createElement("style"));
+  style.textContent = ".agent-talk-turns { overflow-y: auto; }";
+  try {
+    const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ layout: true }) }), chat = view.getByTestId("agent-talk");
+    await within(chat).findByTestId("talk-dock");
+    const box = scrollBox(chat.querySelector<HTMLElement>(".agent-talk-turns")!, 1351, 381);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => { box.to(970); vi.advanceTimersByTime(20); });
+    for (let step = 1; step <= 10; step += 1) {
+      await act(async () => { box.to(box.top - 10); });
+      await act(async () => { vi.advanceTimersByTime(20); });
+      expect(box.top).toBe(970 - 10 * step);
+    }
+    expect(within(chat).queryByTestId("talk-jump")).toBeTruthy();
+  } finally { vi.useRealTimers(); style.remove(); }
+});
+
+test("the open chat of an agent that was removed says that it is gone", async () => {
+  const source = new (class extends SyntheticSource {
+    remove(id: string) { const { agents } = this.scene.agents; agents.splice(agents.findIndex((each) => each.id === id), 1); this.changed({ source: "agents", kind: "agents", id }); }
+  })();
+  const view = await openApp("#/talk/ag-1", { source });
+  expect(view.getByRole("textbox", { name: W.talkField })).toBeTruthy();
+  await act(async () => source.remove("ag-1"));
+  await waitFor(() => expect(view.getByTestId("talk-missing").textContent).toContain(W.talkMissing));
+  expect(view.queryByRole("textbox", { name: W.talkField })).toBeNull();
 });
 
 test("the chat lists pending work and the composer targets one of this agent's goals without losing text", async () => {
@@ -609,6 +694,69 @@ describe("talk folded questions, header, failures, focus, reconnect, reload and 
     const folded = await liveView.findByRole("group", { name: "앨범 표지는 어느 사진으로 할까요? · 바다" });
     expect(folded.classList.contains("is-folded")).toBe(true);
     expect(within(folded).getByRole("button", { name: "앨범 표지는 어느 사진으로 할까요?" })).toBeTruthy();
+  });
+
+  test("a question's reason stands under its options while it is open and under its title once it is answered and after a reload, and the to-do list says it once (lina#1670)", async () => {
+    const ID = "ask-why", TITLE = "원본 사진은 언제 지울까요?", REASON = "원본이 디스크의 절반을 써요. 일주일이면 사본을 확인할 수 있어요.";
+    class Asking extends SyntheticSource {
+      /** As when the answered question is older than what the lists hold. */
+      unlisted = false;
+      override async read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> {
+        const res = await super.read(name, id);
+        if (this.unlisted && name === "items" && res.kind === "data") { const body = res.data as Routes["items"]; body.items = body.items.filter((row) => row.id !== ID); }
+        return res;
+      }
+      override async agentTalkHistory(agent: string) {
+        const res = await super.agentTalkHistory(agent), todo = this.scene.rows.find((row) => row.id === ID);
+        if (res.kind === "data" && todo?.kind === "todo") res.data.messages = [
+          askedMsg("call_1", "clarify", TITLE, ["일주일 뒤", "그대로 두기"], "일주일 뒤", todo.todo.answer),
+          { id: "card-1", role: "assistant", content: "", timestamp: AT, ref: { kind: "item", id: ID } },
+        ];
+        return res;
+      }
+    }
+    const source = new Asking({ now: Math.floor(Date.now() / 1000) });
+    source.scene.rows.push(makeTodo({ id: ID, title: TITLE, agent: "ag-1", since: source.scene.now, todo: { options: ["일주일 뒤", "그대로 두기"], recommend: "일주일 뒤", reason: REASON } }));
+    const again = () => new Asking({ scene: source.scene });
+    const underTitle = (card: Element) => card.querySelector(".item-card-title")?.nextElementSibling?.textContent;
+
+    const list = await openApp("#/todos", { source });
+    const entry = list.getAllByTestId("todo-row").find((row) => row.dataset.id === ID)!;
+    fireEvent.click(within(entry).getByRole("button", { name: DETAIL_WORD.openDecision }));
+    expect(within(entry).getAllByText(REASON)).toHaveLength(1);
+    list.unmount();
+
+    const view = await openApp("#/talk/ag-1", { source: again() }), chat = within(view.getByTestId("agent-talk"));
+    const open = await chat.findByTestId("item-card");
+    expect(within(open).getByRole("group", { name: TITLE }).nextElementSibling?.textContent).toBe(REASON);
+    expect(within(open).getAllByText(REASON)).toHaveLength(1);
+    fireEvent.click(within(open).getByRole("button", { name: "그대로 두기" }));
+    expect(underTitle(await chat.findByRole("group", { name: `${TITLE}${SEP}그대로 두기` }))).toBe(REASON);
+    view.unmount();
+
+    const older = again();
+    older.unlisted = true;
+    const reloaded = await openApp("#/talk/ag-1", { source: older });
+    const answered = await within(reloaded.getByTestId("agent-talk")).findByTestId("talk-answered");
+    await waitFor(() => expect(underTitle(answered)).toBe(REASON));
+    expect(answered.querySelector(".item-card-answer")?.textContent).toBe("그대로 두기");
+  });
+
+  test("only a question with a reason in words draws the line: none when it is empty, on an approval or for a goal's code (lina#1670)", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), approval = approvalOf("find-delete");
+    const ask = (id: string, todo: Partial<ReturnType<typeof makeTodo>["todo"]>, fields: Parameters<typeof makeTodo>[0] = {}) => makeTodo({ id, title: `${id} 질문`, agent: "ag-1", since: source.scene.now, ...fields, todo: { options: ["네", "아니요"], ...todo } });
+    const rows = [
+      ask("why", { reason: "사본이 아직 없어요." }),
+      ask("bare", { reason: "" }),
+      ask("gate", { reason: "사본이 아직 없어요.", options: ["approve", "reject"], approval }),
+      ask("stuck", { reason: "no_progress", options: ["change", "stop"] }, { title: "stuck", goal_id: "G1" }),
+    ];
+    source.scene.rows.push(...rows);
+    vi.spyOn(source, "agentTalkHistory").mockResolvedValue({ kind: "data", at: AT, data: { agent: "ag-1", session_id: "s", messages: rows.map(({ id }) => ({ id: `card-${id}`, role: "assistant", content: "", timestamp: AT, ref: { kind: "item", id } })) } });
+    const view = await openApp("#/talk/ag-1", { source }), chat = view.getByTestId("agent-talk");
+    await waitFor(() => expect(within(chat).getAllByTestId("item-card")).toHaveLength(rows.length));
+    const reasons = Object.fromEntries(within(chat).getAllByTestId("item-card").map((card) => [card.dataset.item, card.querySelector(".item-card-reason")?.textContent ?? null]));
+    expect(reasons).toEqual({ why: "사본이 아직 없어요.", bare: null, gate: null, stuck: null });
   });
 
   test("an approval the history lists as its card and then its entry is drawn once, under its kind label, waiting and answered (lina#551)", async () => {

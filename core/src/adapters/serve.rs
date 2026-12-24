@@ -26,6 +26,7 @@ mod preview;
 mod push;
 mod queued_edit;
 mod receipt;
+mod scenarios;
 mod settings;
 pub(crate) mod talk;
 mod views;
@@ -69,6 +70,7 @@ use crate::{
     large_files::LargeFiles,
     memory::refine,
     model::Magpie,
+    panics,
     permissions::{self, PairingId, secrets::Vault},
     removal,
     services::{AppTools, Services},
@@ -126,6 +128,8 @@ pub(crate) struct App {
     /// Random id made in memory at each core start so event cursors from before a restart resync.
     events_boot: String,
     hold: Duration,
+    /// Held while an import of earlier channel messages runs.
+    importing: Mutex<()>,
     pub(crate) large_files: LargeFiles,
     lease: Duration,
     activity: Arc<Notify>,
@@ -257,13 +261,18 @@ impl IntoResponse for Refusal {
 }
 
 pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
-    serve_with_readers(listener, core, crate::memory::readers::Endpoints::default()).await
+    serve_with_readers(
+        listener,
+        core,
+        crate::channels::readers::Endpoints::default(),
+    )
+    .await
 }
 
 pub async fn serve_with_readers(
     listener: TcpListener,
     core: Core,
-    endpoints: crate::memory::readers::Endpoints,
+    endpoints: crate::channels::readers::Endpoints,
 ) -> io::Result<()> {
     serve_with_routine_clock(listener, core, endpoints, SystemTime::now).await
 }
@@ -271,7 +280,7 @@ pub async fn serve_with_readers(
 pub async fn serve_with_routine_clock(
     listener: TcpListener,
     mut core: Core,
-    endpoints: crate::memory::readers::Endpoints,
+    endpoints: crate::channels::readers::Endpoints,
     routine_now: impl Fn() -> SystemTime + Send + Sync + 'static,
 ) -> io::Result<()> {
     for agent in crate::world::folders::adopt(&core.home)? {
@@ -320,11 +329,12 @@ pub async fn serve_with_routine_clock(
         large_files: core.large_files,
         lease: core.lease,
         activity: Arc::default(),
+        importing: Mutex::default(),
         night: Notify::new(),
         mail_recovery: Mutex::default(),
         mail_periods: Mutex::default(),
         mail_endpoint: endpoints.mail.clone(),
-        owner: core.owner,
+        owner: core.owner.listening_on(listener.local_addr()?.port()),
         owner_store: core.owner_store,
         previews: preview::Previews::new(core.preview_life),
         push_key: vapid.as_ref().map(|v| v.public.clone()),
@@ -377,6 +387,7 @@ pub async fn serve_with_routine_clock(
         .route("/events", get(changes))
         .merge(intake::routes())
         .merge(items::routes())
+        .merge(large_files::app_routes())
         .route("/goals/search", post(work_search::search))
         .merge(magpie::routes())
         .merge(notebook::routes())
@@ -385,6 +396,7 @@ pub async fn serve_with_routine_clock(
         .merge(preview::routes())
         .merge(push::routes())
         .merge(queued_edit::routes())
+        .merge(scenarios::routes())
         .merge(settings::routes())
         .merge(talk::routes())
         .merge(crate::talk::routes::routes())
@@ -437,35 +449,43 @@ pub async fn serve_with_routine_clock(
         Err(error) => crate::store::report(&error),
     }
     if let Some(vapid) = vapid {
-        tokio::spawn(push::sender(Arc::clone(&app), vapid));
+        panics::spawn("push notices", push::sender(Arc::clone(&app), vapid));
     }
-    tokio::spawn(push::dispatcher(Arc::clone(&app)));
-    tokio::spawn(talk::background_wakes(Arc::clone(&app)));
+    panics::spawn("push dispatch", push::dispatcher(Arc::clone(&app)));
+    panics::spawn("background wakes", talk::background_wakes(Arc::clone(&app)));
     if goal_driver {
-        tokio::spawn(talk::goals(Arc::clone(&app)));
+        panics::spawn("goal driver", talk::goals(Arc::clone(&app)));
     } else {
         eprintln!("lina-core: the goal driver is off; no goal is driven");
     }
     if app.services.forge.is_some() {
-        tokio::spawn(desk::committing(Arc::clone(&app), forge_sync));
-        tokio::spawn(desk::indexing(Arc::clone(&app)));
+        panics::spawn(
+            "Desk commits",
+            desk::committing(Arc::clone(&app), forge_sync),
+        );
+        panics::spawn("Desk indexing", desk::indexing(Arc::clone(&app)));
     }
-    tokio::spawn(preview::sweeping(Arc::clone(&app)));
-    tokio::spawn(node::requests_settling(Arc::clone(&app)));
-    tokio::spawn(devices::expire_sign_ins(Arc::clone(&app)));
+    panics::spawn("preview sweep", preview::sweeping(Arc::clone(&app)));
+    panics::spawn("node requests", node::requests_settling(Arc::clone(&app)));
+    panics::spawn(
+        "device sign-ins",
+        devices::expire_sign_ins(Arc::clone(&app)),
+    );
     let refining = Arc::clone(&app);
-    tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });
+    panics::spawn("refining", async move {
+        refine::run(&refining.services, &refining.night).await
+    });
     let reading = Arc::clone(&app);
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(crate::memory::readers::PASS_INTERVAL);
+    panics::spawn("channel readers", async move {
+        let mut interval = tokio::time::interval(crate::channels::readers::PASS_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let state_path = reading.services.home.join("channel-readers-state.json");
-        let mut state = crate::memory::readers::ReaderState::load(&state_path);
+        let mut state = crate::channels::readers::ReaderState::load(&state_path);
         loop {
             interval.tick().await;
             let now = chrono::DateTime::<chrono::Utc>::from(SystemTime::now());
             let before = state.clone();
-            let reports = crate::memory::readers::run_once(
+            let reports = crate::channels::readers::run_once(
                 &reading.services.store,
                 &reading.owner_store,
                 reading.services.secrets.as_deref(),
@@ -496,15 +516,15 @@ pub async fn serve_with_routine_clock(
         }
     });
     let removing = Arc::clone(&app);
-    tokio::spawn(async move {
+    panics::spawn("daily removal", async move {
         let s = &removing.services;
         removal::daily(&s.store, &s.home, s.forge.as_deref(), &removing.large_files).await;
     });
-    tokio::spawn(crate::goals::activity::notifications(
-        app.services.store.clone(),
-        app.activity.clone(),
-    ));
-    tokio::spawn(talk::routines(app, routine_now));
+    panics::spawn(
+        "goal activity",
+        crate::goals::activity::notifications(app.services.store.clone(), app.activity.clone()),
+    );
+    panics::spawn("routines", talk::routines(app, routine_now));
     // The gate checks the direct peer, so each request carries the address it came from.
     axum::serve(
         listener,
@@ -582,13 +602,10 @@ fn json_trimmed(body: Result<Bytes, BytesRejection>, name: &str) -> Option<Strin
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
 }
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
 fn mint() -> String {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("the system random source");
-    hex(&bytes)
+    base16ct::lower::encode_string(&bytes)
 }
 fn now() -> f64 {
     SystemTime::now()

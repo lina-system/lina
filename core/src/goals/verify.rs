@@ -199,12 +199,7 @@ async fn upload_mismatch(
     for (item, reading) in pairs {
         if let (Condition::File { path, .. }, check::Reading::File { sha256, .. }) = (item, reading)
             && let Some(file) = goals::artifact(tx, run, path).await?
-            && !file
-                .sha256
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-                .eq_ignore_ascii_case(sha256)
+            && !base16ct::lower::encode_string(&file.sha256).eq_ignore_ascii_case(sha256)
         {
             return Ok(Some(format!(
                 "the uploaded {path} differs from the checked file"

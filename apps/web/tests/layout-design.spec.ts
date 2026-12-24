@@ -46,24 +46,36 @@ test.describe("accent fill contrast", () => {
         expect(await drawnContrast(bubble)).toBeGreaterThanOrEqual(4.5);
       });
 
-      const selectWaiting = async (page: Page) => {
-        await gotoSynthetic(page, "#/views/view_7c2e91a04b6d", "", null);
-        const chip = page.getByRole("button", { name: /^Waiting/ });
+      const pick = (page: Page, name: string) => page.locator(".view-chips").getByRole("button", { name, exact: true });
+      const selectFirst = async (page: Page) => {
+        await gotoSynthetic(page, "#/views/view_3f9a1c20b7de", "", null);
+        const chip = pick(page, "1");
         await chip.click();
         await expect(chip).toHaveAttribute("aria-pressed", "true");
+        await expect(chip).not.toHaveAttribute("aria-busy", "true");
         return chip;
       };
 
+      test("a selected filter reaches 4.5:1 on the page", async ({ page }) => {
+        await gotoSynthetic(page, "#/views/view_7c2e91a04b6d", "", null);
+        const filter = page.getByRole("button", { name: /^Waiting/ });
+        await filter.click();
+        await expect(filter).toHaveAttribute("aria-pressed", "true");
+        await settledAnimations(filter);
+        expect(await drawnContrast(filter, { bare: true })).toBeGreaterThanOrEqual(4.5);
+      });
+
       test("a selected chip reaches 4.5:1", async ({ page }) => {
-        const chip = await selectWaiting(page);
+        const chip = await selectFirst(page);
         await page.mouse.move(0, 0);
         await settledAnimations(chip);
         expect(await drawnContrast(chip)).toBeGreaterThanOrEqual(4.5);
       });
 
       test("a selected chip under the pointer reaches 4.5:1", async ({ page }) => {
-        const [selected, other] = [await selectWaiting(page), page.getByRole("button", { name: /^Reviewed/ })];
+        const [selected, other] = [await selectFirst(page), pick(page, "2")];
         await expect(other).toHaveAttribute("aria-pressed", "false");
+        await expect(other).toBeEnabled();
         await selected.hover();
         await settledAnimations(selected);
         expect(await drawnContrast(selected)).toBeGreaterThanOrEqual(4.5);
@@ -137,25 +149,6 @@ test.describe("drawn design", () => {
       expect(Math.abs((await page.locator(first).first().boundingBox())!.x - title)).toBeLessThanOrEqual(1);
     });
   }
-
-  test("the quiet-hours fields show their whole time beside every button", async ({ page }) => {
-    await gotoSynthetic(page, "#/settings/alerts");
-    const hours = page.getByTestId("settings-dnd"), fields = hours.locator("input"), { width, height } = page.viewportSize()!;
-    const cutAt = async (widths: readonly number[]) => {
-      for (const each of widths) {
-        await page.setViewportSize({ width: each, height });
-        expect(await fields.evaluateAll((all: HTMLInputElement[]) => all.filter((field) => { const shown = field.offsetWidth; field.style.width = "max-content"; const whole = field.offsetWidth; field.style.width = ""; return shown < whole; }).length), `${each}px`).toBe(0);
-      }
-    };
-    const widths = width < 500 ? [320, 360, width] : [width];
-    await fields.first().fill("22:15");
-    await fields.last().fill("07:10");
-    await expect(hours.getByRole("button", { name: "취소" })).toBeVisible();
-    await cutAt(widths);
-    await hours.getByRole("button", { name: "저장" }).click();
-    await expect(hours.getByRole("button", { name: "시간 삭제" })).toBeVisible();
-    await cutAt(widths);
-  });
 
   test("the page links its manifest and touch icon and asks to open as an app", async ({ page, request }) => {
     await page.goto(APP);

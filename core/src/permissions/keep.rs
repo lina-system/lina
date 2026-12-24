@@ -370,7 +370,7 @@ pub fn stored(kept: &Path, id: Uuid) -> PathBuf {
 fn latest(kept: &Path, root: &Path) -> PathBuf {
     kept.join(LATEST).join(format!(
         "{}.json",
-        hex(Sha256::digest(root.as_os_str().as_encoded_bytes()))
+        base16ct::lower::encode_string(&Sha256::digest(root.as_os_str().as_encoded_bytes()))
     ))
 }
 
@@ -975,7 +975,7 @@ fn put(kept: &Path, path: &Path) -> Result<String, Unkept> {
             to.write_all(&buf[..n])?;
         }
         to.sync_all()?;
-        Ok(hex(hash.finalize()))
+        Ok(base16ct::lower::encode_string(&hash.finalize()))
     })();
     let hash = match copied {
         Ok(h) => h,
@@ -1193,7 +1193,7 @@ pub struct RepoState {
 }
 
 fn index_digest(repo: &Path) -> String {
-    hex(Sha256::digest(
+    base16ct::lower::encode_string(&Sha256::digest(
         git(repo, &["ls-files", "-s", "-z"])
             .unwrap_or_default()
             .as_bytes(),
@@ -1280,13 +1280,9 @@ pub fn prints(kept: &Path, handle: &Handle) -> Vec<Option<String>> {
         .map(|s| {
             s.as_ref()
                 .and_then(|s| serde_json::to_vec(s).ok())
-                .map(|b| hex(Sha256::digest(b)))
+                .map(|b| base16ct::lower::encode_string(&Sha256::digest(b)))
         })
         .collect()
-}
-
-fn hex(bytes: impl AsRef<[u8]>) -> String {
-    bytes.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Whether two looks at one entry are the same. A folder's time moves with anything written into it, so a folder is

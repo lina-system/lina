@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::large_files::{FileBody, header_claim, pointer_as_file, stored};
-use super::{App, AppState, JsonRes, Refusal, Res, hex, mint};
+use super::{App, AppState, JsonRes, Refusal, Res, mint};
 use crate::artifacts::{self, KeepError};
 use crate::goals::activity::{self, Append, Line};
 use crate::goals::recovery::ReportCause as Cause;
@@ -48,6 +48,8 @@ use crate::store::{self, AgentId, Store, StoreError, Transaction};
 const SECRETS_WAIT: Duration = Duration::from_secs(5 * 60);
 /// Under the node's 30s request timeout so the node gets the poll's answer before giving up.
 const READ_LIMIT: Duration = Duration::from_secs(20);
+/// The longest review diff handed to a run in the poll's answer. It is not the large-file threshold.
+const REVIEW_DIFF_LIMIT: usize = 8 * 1024 * 1024;
 /// Under lina-node's 5m poll timeout so what is left carries the files to it.
 const AFTER_READ_LIMIT: Duration = Duration::from_secs(120);
 pub(super) const TICK: Duration = Duration::from_secs(10);
@@ -80,6 +82,7 @@ fn start_kit_matches(observed: &str, private_hash: Option<&str>, folder: Option<
 #[derive(Deserialize)]
 struct Join {
     code: String,
+    build: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -242,6 +245,9 @@ struct Given {
 struct SendAsked {
     host: String,
     size: Option<u64>,
+    /// A page of the run's browser asked (lina#1206). A node without page traffic leaves it out.
+    #[serde(default)]
+    page: bool,
 }
 
 #[derive(Serialize)]
@@ -1094,7 +1100,7 @@ async fn read_after(
         let reviewed = crate::forge::pulls::review_diff(forge, &diff).await.map_err(|_| {
             Err(format!("review_of: cannot read task {} from {} to {}. Check both commits are still available on the Forge.", diff.task, diff.base, diff.head))
         })?;
-        if reviewed.diff.len() as u64 > crate::large_files::POINTER_LIMIT {
+        if reviewed.diff.len() > REVIEW_DIFF_LIMIT {
             return Err(Err(format!(
                 "review_of: the diff of task {} is too large to hand over. Split the change.",
                 diff.task
@@ -1201,6 +1207,11 @@ fn recorded_cause(kind: &str, engine: bool, report: &Report) -> String {
     cause
 }
 
+/// 426, whose name a node too old to read the reason still prints.
+fn refused(reason: String) -> Refusal {
+    Refusal::new(StatusCode::UPGRADE_REQUIRED, "node_version", reason)
+}
+
 fn unauthorized() -> Refusal {
     Refusal::new(
         StatusCode::UNAUTHORIZED,
@@ -1298,6 +1309,11 @@ async fn forge_check(
     let token = bearer(&headers)?;
     if let crate::forge::jobs::Request::Offer { live, .. } = &request {
         live.validate()?;
+        // A check is new work. The offer names no version, so the last poll decides; a running check can still end.
+        // The offer is not recorded either: the Forge reads it as a node that serves this platform.
+        if !app.reports.lock().await.takes(machine) {
+            return Ok(Json(None));
+        }
     }
     app.shared(async |tx| {
         if !nodes::poll_authorized(tx, machine, token).await? {
@@ -1331,18 +1347,32 @@ async fn next_snapshot(
 }
 
 async fn join(State(app): AppState, Json(join): Json<Join>) -> JsonRes<Joined> {
+    let bad_code = || {
+        Refusal::new(
+            StatusCode::UNAUTHORIZED,
+            "bad_code",
+            "the join code is unknown, used or past its time",
+        )
+    };
     let token = mint();
     let mut reports = app.reports.lock().await;
+    // The releases up to 0.1.0-alpha.2 join with the code alone. Their first poll names the version.
+    if let Some(reason) = join
+        .build
+        .as_deref()
+        .and_then(|build| nodes::window::refusal(Some(build)))
+    {
+        let machine = app
+            .shared(async |tx| nodes::machine_join_refused(tx, &join.code).await)
+            .await?
+            .ok_or_else(bad_code)?;
+        reports.limit(machine, Some(&reason));
+        return Err(refused(reason));
+    }
     let machine = app
         .shared(async |tx| nodes::machine_join(tx, &join.code, &token).await)
         .await?
-        .ok_or_else(|| {
-            Refusal::new(
-                StatusCode::UNAUTHORIZED,
-                "bad_code",
-                "the join code is unknown, used or past its time",
-            )
-        })?;
+        .ok_or_else(bad_code)?;
     reports.forget(machine);
     Ok(Json(Joined {
         node: machine.0,
@@ -1483,6 +1513,12 @@ async fn poll(
         RequestPoll::Regular(poll) => reports.offer(machine, received, app.lease, poll),
         _ => None,
     };
+    let limit = match &request {
+        RequestPoll::Regular(poll) => nodes::window::limit(poll.build.as_deref()),
+        _ => None,
+    };
+    let limited = limit.as_ref().map(|l| l.reason.as_str());
+    let is_refused = limit.as_ref().is_some_and(|l| l.refused);
     let mut displaced = None;
     let (stop, notes, run, prepare, probe, sign_in, active_sign_ins) = app
         .shared(async |tx| {
@@ -1564,7 +1600,6 @@ async fn poll(
             for exit in poll.exited.iter().flatten() {
                 goals::confirm_exit(tx, machine, RunId(exit.run), &exit.claim_hash).await?;
             }
-            let probe = nodes::probe_give(tx, machine).await?;
             // machine_tools reads tools as the set that was working, before this poll replaces it.
             nodes::machine_tools(tx, machine, &poll.failing).await?;
             nodes::machine_report(
@@ -1573,7 +1608,8 @@ async fn poll(
                 &poll.tools,
                 &poll.facts,
                 poll.live.is_none(),
-                !reports.has_report(machine),
+                limit.is_none(),
+                !reports.has_report(machine) || reports.changes(machine, limited),
             )
             .await?;
             for report in &poll.reclaims {
@@ -1587,6 +1623,11 @@ async fn poll(
                 )
                 .await?;
             }
+            // A refused node finishes the runs it holds. After them its poll answers the refusal, which can carry nothing.
+            if is_refused && poll.claims.is_empty() {
+                return Ok(Some((Vec::new(), Vec::new(), None, None, None, None, None)));
+            }
+            let probe = nodes::probe_give(tx, machine).await?;
             let (mut kept, mut stop) = (Vec::new(), Vec::new());
             if let Some(report) = &offer
                 && report.live.pressure == goals::sizing::capacity::Pressure::Drain
@@ -1642,7 +1683,7 @@ async fn poll(
                         && (live.avail_cpus > 0.0 || !live.free_gpus.is_empty())
                 })
                 && !poll.tools.is_empty()
-                && !build.is_empty()
+                && !is_refused
             {
                 let (tools, free, lease) = (
                     &poll.tools,
@@ -1680,8 +1721,9 @@ async fn poll(
                     reclaim_check = Some(true);
                 }
                 // Wait one lease after start before taking silent runs; unread skills also skip taking so
-                // skill runs do not fail immediately with `skills: ...`.
-                if build == crate::VERSION
+                // skill runs do not fail immediately with `skills: ...`. Taking ends the silent run before its next
+                // attempt is claimed, so a node that takes no new work must not get here.
+                if limit.is_none()
                     && may_take(
                         allows_take,
                         claimed.is_some(),
@@ -1698,7 +1740,7 @@ async fn poll(
                         free,
                         app.hold,
                         lease,
-                        Some((&contacts, fleet.as_ref())),
+                        Some((&contacts, fleet.as_ref(), build)),
                     )
                     .await?;
                 }
@@ -1765,6 +1807,10 @@ async fn poll(
     if let RequestPoll::Regular(poll) = &request {
         reports.record_reclaims(machine, &poll.reclaims);
         reports.record(machine, received, offer);
+        reports.limit(machine, limited);
+        if let Some(limit) = limit.filter(|l| l.refused && poll.claims.is_empty()) {
+            return Err(refused(limit.reason));
+        }
     }
     let queue_epoch = idle.map(|idle| idle.register(&mut reports));
     drop(reports);
@@ -1787,11 +1833,19 @@ async fn poll(
         }
         None => (None, Vec::new()),
     };
-    // Older nodes treat a host alone as permission for every write.
-    if headers.get("x-lina-write-policy").is_none_or(|v| v != "1")
-        && let Some(given) = &mut run
-    {
-        given.outbound.hosts.clear();
+    // Without a policy a node treats a host alone as permission for every write. Policy 1 allows a host the writes of
+    // the bundled kit that names it, and does not read the fewer writes a private kit may declare; policy 2 does.
+    if let Some(given) = &mut run {
+        let policy = headers
+            .get("x-lina-write-policy")
+            .and_then(|v| v.to_str().ok());
+        let holds = match given.outbound.writes {
+            None => matches!(policy, Some("1" | "2")),
+            Some(_) => policy == Some("2"),
+        };
+        if !holds {
+            given.outbound.hosts.clear();
+        }
     }
     if let Some(given) = &mut run
         && given.tool.as_deref() != Some(goals::node_tools::SHELL)
@@ -1994,9 +2048,16 @@ async fn send(
             {
                 return Ok(None);
             }
-            goals::blocked_send(tx, RunId(run), claim, &to.to_string(), asked.size)
-                .await
-                .map(Some)
+            goals::blocked_send(
+                tx,
+                RunId(run),
+                claim,
+                &to.to_string(),
+                asked.size,
+                asked.page,
+            )
+            .await
+            .map(Some)
         })
         .await?;
     let (answer, reason) = answered.ok_or_else(stale_claim)?;
@@ -2095,7 +2156,7 @@ async fn push(
     let (head, pushing) = (push.head.as_deref(), push.pushing.as_deref());
     let may = app
         .shared(async |tx| {
-            if !goals::runtime::authorized(tx, machine.0, run, push.claim).await? {
+            if !goals::runtime::claimed(tx, machine.0, run, push.claim).await? {
                 return Ok(false);
             }
             goals::run_may_push(tx, RunId(run), Claim(push.claim), head, pushing).await
@@ -2120,7 +2181,8 @@ async fn upload(
     }
     let sha256 = artifacts::sha256(&body);
     let sent = headers.get("x-lina-sha256").and_then(|v| v.to_str().ok());
-    if sent.is_none_or(|sent| !sent.eq_ignore_ascii_case(&hex(&sha256))) {
+    if sent.is_none_or(|sent| !sent.eq_ignore_ascii_case(&base16ct::lower::encode_string(&sha256)))
+    {
         return Err(Refusal::unprocessable(
             "hash_mismatch",
             "x-lina-sha256 is not the hash of the body",
@@ -2128,7 +2190,7 @@ async fn upload(
     }
     let claim = header_claim(&headers)?;
     if !app
-        .shared(async |tx| goals::runtime::authorized(tx, machine.0, run, claim.0).await)
+        .shared(async |tx| goals::runtime::claimed(tx, machine.0, run, claim.0).await)
         .await?
     {
         return Err(stale_claim());
@@ -2168,7 +2230,6 @@ async fn upload(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::large_files::POINTER_LIMIT;
     use crate::permissions::secrets::StandIn;
     use axum::Extension;
     use axum::body::Bytes;
@@ -2274,6 +2335,7 @@ mod tests {
 
     #[tokio::test]
     async fn unauthenticated_large_put_is_rejected_before_reading_body() {
+        const LIMIT: usize = 8 * 1024 * 1024;
         let called = Arc::new(AtomicBool::new(false));
         async fn handler(_machine: Machine, body: RejectOverLimit) -> StatusCode {
             let _ = body.0;
@@ -2282,7 +2344,7 @@ mod tests {
         let router = Router::new()
             .route(
                 "/runs/{run}/artifacts/{*name}",
-                put(handler).layer(DefaultBodyLimit::max(POINTER_LIMIT as usize)),
+                put(handler).layer(DefaultBodyLimit::max(LIMIT)),
             )
             .layer(Extension(Arc::clone(&called)))
             .with_state(Store::unconnected());
@@ -2290,7 +2352,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let path = format!("/runs/{}/artifacts/a", Uuid::new_v4());
-        let length = POINTER_LIMIT as usize + 1;
+        let length = LIMIT + 1;
         for (token, status, code) in [
             (None, StatusCode::UNAUTHORIZED, "unauthorized"),
             (

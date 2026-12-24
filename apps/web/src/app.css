@@ -215,6 +215,12 @@ button:disabled { cursor: default; }
 .text-button.is-plain:not(:disabled) { color: var(--accent); font-weight: var(--w-regular); }
 .toast-slot { position: fixed; left: 0; right: 0; bottom: calc(24px + var(--safe-bottom)); z-index: 20; display: flex; justify-content: center; pointer-events: none; }
 .stack ~ .toast-slot { bottom: calc(var(--phone-end) + 12px); }
+:has(.talk-controls) > .toast-slot:has(.update-offer) { bottom: calc(var(--chat-controls-height, 0px) + 44px + var(--safe-bottom)); }
+/* On a phone the offer and the lists it lies over read its lower edge from one place. */
+.stack, .stack ~ .toast-slot { --offer-bottom: calc(var(--phone-end) + 12px); }
+.stack:has(.talk-controls), .stack:has(.talk-controls) ~ .toast-slot { --offer-bottom: calc(var(--chat-controls-height, 0px) + 20px + var(--phone-end)); }
+.stack:has(> .app-sidebar[data-mode=bar]), .stack:has(> .app-sidebar[data-mode=bar]) ~ .toast-slot { --offer-bottom: var(--scroll-end); }
+.stack ~ .toast-slot:has(.update-offer) { bottom: var(--offer-bottom); }
 .toast { display: flex; align-items: center; gap: 14px; padding: 10px 16px; border-radius: var(--r-box); background: var(--toast-bg); color: var(--on-toast); box-shadow: var(--shadow-float); pointer-events: auto; animation: pop var(--motion-enter); }
 .toast-undo { color: var(--toast-action); font-weight: var(--w-strong); }
 .note, .bell { position: relative; }
@@ -239,6 +245,8 @@ button:disabled { cursor: default; }
 .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: var(--r-round); background: var(--raised); box-shadow: var(--shadow-knob); transition: transform var(--motion), background-color var(--motion); }
 [role="switch"][aria-checked="true"] > .switch { background: var(--accent-fill); }
 [role="switch"][aria-checked="true"] > .switch::after { background: var(--on-accent); transform: translateX(16px); }
+/* A setting not read yet, or not readable: the knob stands between off and on, in a disabled button without the switch role. */
+.switch.is-unknown::after { transform: translateX(8px); }
 .push-line { padding-bottom: 6px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); color: var(--label-2); }
 .stack .push-switch { min-height: 44px; }
 @keyframes pop { from { opacity: 0; transform: translateY(-4px); } }
@@ -253,7 +261,7 @@ html:has(.stack), html:has(.stack) body { overflow: hidden; overscroll-behavior:
 .navbar > .toolbar-name { flex: 1; margin-inline: calc(var(--inset) - 8px); }
 .navbar > .toolbar-tools { flex: none; }
 .navbar :is(.toolbar-name, .side-title).one-line { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.phone-main { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: var(--scroll-end); scroll-padding-bottom: var(--scroll-end); padding-left: var(--safe-left); padding-right: var(--safe-right); background: var(--bg); }
+.phone-main { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: var(--list-end); scroll-padding-bottom: var(--list-end); padding-left: var(--safe-left); padding-right: var(--safe-right); background: var(--bg); }
 .stack .rows, .stack .nav-group { background: var(--bg); border-radius: var(--r-box); margin-left: var(--inset); margin-right: var(--inset); }
 .rows, .stack .rows, .stack .nav-group { overflow: hidden; }
 .stack .rows .row > a, .stack .rows .row > .row-body { padding-left: 12px; padding-right: 12px; }
@@ -263,6 +271,8 @@ html:has(.stack), html:has(.stack) body { overflow: hidden; overscroll-behavior:
 .stack .box .rows { margin: 0; }
 :root { --bottom-strip: 44px; --phone-end: calc(var(--bottom-strip) + var(--safe-bottom) + var(--keyboard-inset, 0px)); }
 .stack { --scroll-end: calc(var(--phone-end) + var(--bar-height, 0px) + 16px); }
+/* Without an offer --offer-height is unset, so --offer-end is invalid and every use of it falls back. */
+.stack { --offer-end: calc(var(--offer-bottom) + var(--offer-height) + var(--control-gap)); --list-end: max(var(--scroll-end), var(--offer-end, 0px)); --chat-offer-end: calc(var(--offer-height) + 12px + var(--control-gap)); }
 :root:has(.stack .bottombar .freshness[data-quiet]) { --bottom-strip: 0px; }
 .stack .bottombar:has(.freshness[data-quiet]) { display: none; }
 .bottombar { position: fixed; left: 0; right: 0; bottom: var(--keyboard-inset, 0px); display: grid; grid-template-columns: var(--hit) 1fr var(--hit); align-items: center; gap: 8px; height: calc(var(--bottom-strip) + var(--safe-bottom)); padding: 0 calc(8px + var(--safe-right)) var(--safe-bottom) calc(8px + var(--safe-left)); background: var(--bar); backdrop-filter: saturate(180%) blur(20px); -webkit-backdrop-filter: saturate(180%) blur(20px); border-top: var(--line) solid var(--separator); text-align: center; }
@@ -291,7 +301,7 @@ html:has(.stack), html:has(.stack) body { overflow: hidden; overscroll-behavior:
 .stack > .phone-page { position: absolute; inset: 0; z-index: 31; display: flex; flex-direction: column; background: var(--bg); }
 .phone-page > .navbar { justify-content: flex-start; }
 .navbar > .side-title, .navbar > .side-agent { margin-inline: 8px; }
-.phone-page-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--control-gap) var(--safe-right) calc(16px + var(--safe-bottom)) var(--safe-left); }
+.phone-page-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--control-gap) var(--safe-right) max(16px + var(--safe-bottom), var(--offer-end, 0px)) var(--safe-left); scroll-padding-bottom: var(--offer-end, auto); }
 .detail-sheet-bar { position: relative; flex: none; display: flex; align-items: center; justify-content: flex-end; min-height: var(--hit); padding: 6px calc(8px + var(--safe-right)) 0 calc(8px + var(--safe-left)); }
 @keyframes fade-in { from { opacity: 0; } }
 /* A push or pop moves only sideways (lina#665): the whole phone screen, its bar included, is the one moving box, so the list
@@ -501,6 +511,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .item-card-above, .item-card-status, .item-card-answer { min-width: 0; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
 .item-card-status { display: flex; }
 .item-card.is-question .item-card-status { font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+.item-card-reason { min-width: 0; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); word-break: keep-all; overflow-wrap: anywhere; }
 .item-card-answer { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .item-card-mark { --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2.5 6.2 2.3 2.3 4.7-5'/%3E%3C/svg%3E"); --cross: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='1.6' stroke-linecap='round'%3E%3Cpath d='M3 3l6 6M9 3l-6 6'/%3E%3C/svg%3E"); flex: none; box-sizing: border-box; width: 19px; height: 19px; padding: 0; border: 1.6px solid var(--field-line); border-radius: var(--r-round); background: none; }
 .item-card-mark.is-checkbox { position: relative; z-index: 1; cursor: pointer; }
@@ -533,6 +544,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .item-card-tiles:not(.is-pictures) .item-card-tile.is-recommended, .is-recommended > img + .item-card-word, .item-card.is-approval .item-card-tile:first-child { border-color: var(--accent-fill); background: var(--choice-bg); color: var(--choice-ink); }
 .item-card.is-approval .item-card-tile { flex: 1; }
 .item-card-tile:disabled, .item-card-rest:disabled { opacity: 0.6; cursor: default; }
+.item-card > .item-card-reason { display: block; margin: 0 16px 12px; }
 .item-card-rest { display: block; margin: 0 16px 12px; color: var(--accent); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .item-card-spend, .item-card-prepared { position: relative; overflow-wrap: anywhere; padding: 0 16px 12px; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
 .item-card.is-row > :is(.item-card-spend, .item-card-prepared, .write-error) { margin: 0; padding: 0 4px 8px 36px; }
@@ -731,7 +743,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .search-bar > .note { flex: 1; min-width: 0; margin: 0; }
 .search-bar > .note.is-inline input { height: var(--control); padding-inline: var(--gap); background: var(--bg-2); border: var(--line) solid var(--separator); border-radius: var(--r-block); font-weight: var(--w-regular); }
 .search-bar > .note.is-inline input:focus { border-color: var(--ring); outline: none; box-shadow: none; }
-.search-list { margin: 0; padding: 0 var(--inset) var(--safe-bottom); list-style: none; overflow-y: auto; }
+.search-list { margin: 0; padding: 0 var(--inset) max(var(--safe-bottom), var(--offer-end, 0px)); scroll-padding-bottom: var(--offer-end, auto); list-style: none; overflow-y: auto; }
 .search-list > li:not(.search-heading) { border-bottom: var(--line) solid var(--separator); }
 .search-heading h2 { margin-block: var(--section-top) var(--section-bottom); font-size: var(--t-label); line-height: var(--lh-label); font-weight: var(--w-strong); }
 .search-heading + li .search-row { padding-top: 0; }
@@ -769,7 +781,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .split > .side-sheet { left: var(--sidebar-width); }
 .side-grab { flex: none; display: flex; justify-content: center; padding: 8px 0 4px; cursor: grab; touch-action: none; }
 .stack { position: relative; --chat-controls: calc(var(--chat-controls-height, 60px) + var(--phone-end) + 16px); }
-.phone-page > .side-body { overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--safe-right) calc(24px + var(--safe-bottom)) var(--safe-left); }
+.phone-page > .side-body { overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--safe-right) max(24px + var(--safe-bottom), var(--offer-end, 0px)) var(--safe-left); scroll-padding-bottom: var(--offer-end, auto); }
 .stack .side-body > :is(.rows, .detail, .side-activity), .stack .side-body > .agent-work > .rows { margin-top: var(--list-start); }
 @media (hover: hover) { .row > .row-button:hover, .todo-line > .row-button:hover, .item-card-row:hover, .flat-row:hover, .output-card:is(a, button):hover, a.report-card:hover { background: var(--fill); } .choice:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 16%, transparent); } .choice.is-filled:hover:not(:disabled) { background: var(--accent-fill); } }
 @media (prefers-reduced-motion: reduce) {

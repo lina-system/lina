@@ -404,7 +404,7 @@ pub async fn get_public(raw: &str) -> Result<(u16, String), &'static str> {
 
 /// Connects to `addrs` when there are any, so a second DNS answer cannot move the request.
 async fn get_at(url: Url, addrs: &[SocketAddr]) -> Result<(u16, String), &'static str> {
-    let mut builder = reqwest::Client::builder()
+    let mut builder = crate::http_client::builder()
         .no_proxy()
         .redirect(Policy::none());
     if let (Some(host), false) = (url.host_str(), addrs.is_empty()) {

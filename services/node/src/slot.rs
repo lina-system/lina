@@ -18,7 +18,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -720,9 +720,22 @@ pub struct SweepReport {
     pub remaining_ids: Vec<String>,
     pub reports: Vec<CleanupReport>,
     pub errors: Vec<String>,
+    /// The entries of `errors` that name a failed runtime listing.
+    pub listing_errors: Vec<String>,
 }
 
 impl SweepReport {
+    /// The errors to log, given the failed listings of the sweep before, which this replaces.
+    /// A stopped runtime fails every listing on every poll, so only a new or changed failure is logged.
+    pub fn errors_to_log(&self, known: &mut Vec<String>) -> Vec<String> {
+        let before = std::mem::replace(known, self.listing_errors.clone());
+        self.errors
+            .iter()
+            .filter(|e| !(self.listing_errors.contains(e) && before.contains(e)))
+            .cloned()
+            .collect()
+    }
+
     pub fn total_removed(&self) -> usize {
         self.removed_containers.len()
             + self.removed_volumes.len()
@@ -829,7 +842,7 @@ where
     let mut networks: BTreeMap<String, (Uuid, i64, i64, u64)> = BTreeMap::new();
     let mut images: BTreeMap<String, (Uuid, i64, i64, u64)> = BTreeMap::new();
     let mut temp_dirs: BTreeMap<PathBuf, (Uuid, i64, i64, u64)> = BTreeMap::new();
-    let mut protected_temp_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut live_ids: HashSet<(ObjectKind, String)> = HashSet::new();
     let mut processes: BTreeMap<String, (Uuid, i64, i64, Option<ProcessIdentity>)> =
         BTreeMap::new();
 
@@ -843,11 +856,7 @@ where
                     is_active_assignment,
                     now,
                 ) {
-                    // Remember active temp dirs so the runs/ scan cannot delete them before owner.json exists.
-                    if entry.kind == ObjectKind::TempDir {
-                        let path = PathBuf::from(&entry.id);
-                        protected_temp_dirs.insert(fs::canonicalize(&path).unwrap_or(path));
-                    }
+                    live_ids.insert((entry.kind, entry.id));
                     continue;
                 }
                 let meta = (
@@ -893,7 +902,23 @@ where
     }
 
     if query_runtime && let Some(rt) = runtime {
-        for (name, run, expires, claim_gen) in query_labelled_containers(rt, &node_id) {
+        // A failed listing is reported and skipped: the ledger still names what this node recorded.
+        // It cannot show who owns a name now, so the stale entry and its object stay until no live
+        // assignment has recorded that name.
+        let mut listed = |kind: ObjectKind,
+                          stale: &mut BTreeMap<String, (Uuid, i64, i64, u64)>,
+                          rows: Result<Vec<_>, String>| {
+            rows.unwrap_or_else(|err| {
+                report.listing_errors.push(format!("list {kind}s: {err}"));
+                stale.retain(|name, _| !live_ids.contains(&(kind, name.clone())));
+                Vec::new()
+            })
+        };
+        for (name, run, expires, claim_gen) in listed(
+            ObjectKind::Container,
+            &mut containers,
+            query_labelled_containers(rt, &node_id),
+        ) {
             if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                 containers
                     .entry(name)
@@ -902,27 +927,40 @@ where
                 containers.remove(&name);
             }
         }
-        for (name, run, expires, claim_gen) in query_labelled_volumes(rt, &node_id) {
+        for (name, run, expires, claim_gen) in listed(
+            ObjectKind::Volume,
+            &mut volumes,
+            query_labelled_volumes(rt, &node_id),
+        ) {
             if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                 volumes.entry(name).or_insert((run, claim_gen, expires, 0));
             } else {
                 volumes.remove(&name);
             }
         }
-        for (name, run, expires, claim_gen) in query_labelled_networks(rt, &node_id) {
+        for (name, run, expires, claim_gen) in listed(
+            ObjectKind::Network,
+            &mut networks,
+            query_labelled_networks(rt, &node_id),
+        ) {
             if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                 networks.entry(name).or_insert((run, claim_gen, expires, 0));
             } else {
                 networks.remove(&name);
             }
         }
-        for (name, run, expires, claim_gen) in query_labelled_images(rt, &node_id) {
+        for (name, run, expires, claim_gen) in listed(
+            ObjectKind::Image,
+            &mut images,
+            query_labelled_images(rt, &node_id),
+        ) {
             if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                 images.entry(name).or_insert((run, claim_gen, expires, 0));
             } else {
                 images.remove(&name);
             }
         }
+        report.errors.extend_from_slice(&report.listing_errors);
     }
 
     let runs_dir = node_folder.join(RUNS_DIR);
@@ -930,10 +968,6 @@ where
         for entry in entries.flatten() {
             let path = entry.path();
             if !path.is_dir() {
-                continue;
-            }
-            let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if protected_temp_dirs.contains(&canon) {
                 continue;
             }
             let meta = match RunTemp::read_owner(&path) {
@@ -947,6 +981,7 @@ where
             if let Some((run, claim_gen, expires)) = meta
                 && should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now)
             {
+                let canon = fs::canonicalize(&path).unwrap_or(path);
                 temp_dirs
                     .entry(canon)
                     .or_insert((run, claim_gen, expires, 0));
@@ -1246,7 +1281,10 @@ where
         let key = (run, claim_gen);
         let id = dir.to_string_lossy().into_owned();
         touched_ids.insert((run, claim_gen, ObjectKind::TempDir, id.clone()));
-        outcomes.entry(key).or_default();
+        // A folder known only by its name has no expiry, and no generation to report on unless it is removed.
+        if expires != 0 {
+            outcomes.entry(key).or_default();
+        }
         let safe_dir = match crate::owner::owned_run_temp_dir(node_folder, &dir) {
             Ok(Some(safe)) => safe,
             Ok(None) => {
@@ -1260,11 +1298,33 @@ where
                 continue;
             }
         };
-        // Protect a reassigned live generation whose ledger entry exists before owner.json is written.
-        if protected_temp_dirs.contains(&safe_dir) {
-            reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
-            continue;
-        }
+        // Ask the ledger now, not when the sweep began: a run may have created this folder since.
+        let _claim = match ledger.claim_dead_temp_dir(&safe_dir, |owner| {
+            !should_reclaim_assignment(
+                owner.run,
+                owner.claim_generation,
+                owner.expires,
+                is_active_assignment,
+                now,
+            )
+        }) {
+            Ok(Some(claim)) => claim,
+            Ok(None) => {
+                reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
+                continue;
+            }
+            Err(err) => {
+                record_remaining(
+                    &mut outcomes,
+                    &mut report.remaining_ids,
+                    &mut report.errors,
+                    key,
+                    id,
+                    Some(format!("check temp dir {}: {err}", safe_dir.display())),
+                );
+                continue;
+            }
+        };
         // Protect a reassigned live generation that now owns this per-run path.
         if let Ok(disk_owner) = RunTemp::read_owner(&safe_dir)
             && !should_reclaim_assignment(
@@ -1448,7 +1508,10 @@ where
     !is_active_assignment(run, claim_generation) || (expires > 0 && expires <= now)
 }
 
-fn query_labelled_containers(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64, i64)> {
+fn query_labelled_containers(
+    runtime: &Runtime,
+    node_id: &str,
+) -> Result<Vec<(String, Uuid, i64, i64)>, String> {
     let format = format!(
         "{{{{.Names}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}\t{{{{.Label \"{CLAIM_GEN_LABEL}\"}}}}"
     );
@@ -1470,7 +1533,10 @@ fn query_labelled_containers(runtime: &Runtime, node_id: &str) -> Vec<(String, U
     )
 }
 
-fn query_labelled_volumes(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64, i64)> {
+fn query_labelled_volumes(
+    runtime: &Runtime,
+    node_id: &str,
+) -> Result<Vec<(String, Uuid, i64, i64)>, String> {
     let format = format!(
         "{{{{.Name}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}\t{{{{.Label \"{CLAIM_GEN_LABEL}\"}}}}"
     );
@@ -1492,7 +1558,10 @@ fn query_labelled_volumes(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid
     )
 }
 
-fn query_labelled_networks(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64, i64)> {
+fn query_labelled_networks(
+    runtime: &Runtime,
+    node_id: &str,
+) -> Result<Vec<(String, Uuid, i64, i64)>, String> {
     let format = format!(
         "{{{{.Name}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}\t{{{{.Label \"{CLAIM_GEN_LABEL}\"}}}}"
     );
@@ -1514,13 +1583,17 @@ fn query_labelled_networks(runtime: &Runtime, node_id: &str) -> Vec<(String, Uui
     )
 }
 
-fn query_labelled_images(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64, i64)> {
+fn query_labelled_images(
+    runtime: &Runtime,
+    node_id: &str,
+) -> Result<Vec<(String, Uuid, i64, i64)>, String> {
     // Docker's `image ls --format` does not expose `.Label`, so list matching image IDs first
     // and read labels via `image inspect --format` (supported by both Docker and Podman).
     let run_filter = format!("label={RUN_LABEL}");
     let node_filter = format!("label={NODE_LABEL}={node_id}");
-    let Ok(list_output) = Command::new(&runtime.binary)
-        .args([
+    let listing = query_stdout(
+        runtime,
+        &[
             "image",
             "ls",
             "-q",
@@ -1529,25 +1602,18 @@ fn query_labelled_images(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid,
             &run_filter,
             "--filter",
             &node_filter,
-        ])
-        .stdin(Stdio::null())
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !list_output.status.success() {
-        return Vec::new();
-    }
+        ],
+    )?;
     let mut ids = Vec::new();
     let mut seen = HashSet::new();
-    for line in String::from_utf8_lossy(&list_output.stdout).lines() {
+    for line in listing.lines() {
         let id = line.trim();
         if !id.is_empty() && seen.insert(id.to_owned()) {
             ids.push(id.to_owned());
         }
     }
     if ids.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let format = format!(
         "{{{{.Id}}}}\t{{{{index .Config.Labels \"{RUN_LABEL}\"}}}}\t{{{{index .Config.Labels \"{EXPIRES_LABEL}\"}}}}\t{{{{index .Config.Labels \"{NODE_LABEL}\"}}}}\t{{{{index .Config.Labels \"{CLAIM_GEN_LABEL}\"}}}}\t{{{{range .RepoTags}}}}{{{{.}}}},{{{{end}}}}"
@@ -1556,17 +1622,20 @@ fn query_labelled_images(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid,
     for id in &ids {
         args.push(id);
     }
-    let Ok(inspect_output) = Command::new(&runtime.binary)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !inspect_output.status.success() {
-        return Vec::new();
+    let output = query(runtime, &args)?;
+    // An image can vanish after the listing. Docker ("No such image") and Podman ("image not known")
+    // then exit non-zero, but still print the rows of the others.
+    let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    let mut problems = stderr.lines().filter(|l| !l.trim().is_empty()).peekable();
+    let only_vanished = problems.peek().is_some()
+        && problems.all(|l| l.contains("no such image") || l.contains("image not known"));
+    if !output.status.success() && !only_vanished {
+        return Err(failure(&output));
     }
-    parse_inspected_image_rows(&String::from_utf8_lossy(&inspect_output.stdout), node_id)
+    Ok(parse_inspected_image_rows(
+        &String::from_utf8_lossy(&output.stdout),
+        node_id,
+    ))
 }
 
 fn parse_inspected_image_rows(stdout: &str, expected_node: &str) -> Vec<(String, Uuid, i64, i64)> {
@@ -1619,18 +1688,35 @@ fn query_labelled(
     runtime: &Runtime,
     args: &[&str],
     expected_node: &str,
-) -> Vec<(String, Uuid, i64, i64)> {
-    let Ok(output) = Command::new(&runtime.binary)
+) -> Result<Vec<(String, Uuid, i64, i64)>, String> {
+    let listing = query_stdout(runtime, args)?;
+    Ok(parse_labelled_rows(&listing, expected_node))
+}
+
+fn query_stdout(runtime: &Runtime, args: &[&str]) -> Result<String, String> {
+    let output = query(runtime, args)?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(failure(&output))
+    }
+}
+
+fn query(runtime: &Runtime, args: &[&str]) -> Result<Output, String> {
+    Command::new(&runtime.binary)
         .args(args)
         .stdin(Stdio::null())
         .output()
-    else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
+        .map_err(|e| e.to_string())
+}
+
+fn failure(output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if stderr.is_empty() {
+        output.status.to_string()
+    } else {
+        stderr
     }
-    parse_labelled_rows(&String::from_utf8_lossy(&output.stdout), expected_node)
 }
 
 fn parse_labelled_rows(stdout: &str, expected_node: &str) -> Vec<(String, Uuid, i64, i64)> {
@@ -2450,6 +2536,245 @@ esac
     }
 
     #[test]
+    fn sweep_once_reports_a_runtime_that_cannot_list_its_objects() {
+        let temp = TestDir::new("slot_list_failure");
+        let node = temp.path().join("node");
+        fs::create_dir_all(&node).unwrap();
+        let refusing = temp.path().join("refusing-docker");
+        write_exec(&refusing, "#!/bin/sh\necho 'daemon is down' >&2\nexit 1\n");
+
+        // One runtime starts and fails, the other cannot be started at all.
+        for binary in [refusing, temp.path().join("absent-docker")] {
+            let runtime = Runtime::new(&binary);
+            let report = sweep_once(&node, Some(&runtime), &HashSet::new(), unix_now());
+            assert_eq!(report.total_removed(), 0);
+            for kind in ["container", "volume", "network", "image"] {
+                assert!(
+                    report.errors.iter().any(|e| e.contains(kind)),
+                    "{} must report the failed {kind} listing: {:?}",
+                    binary.display(),
+                    report.errors
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_lasting_listing_failure_is_logged_once_until_it_changes_or_returns() {
+        let temp = TestDir::new("slot_list_log");
+        let down = temp.path().join("down");
+        let bin = temp.path().join("docker");
+        write_exec(
+            &bin,
+            &format!(
+                "#!/bin/sh\n[ -f '{0}' ] || exit 0\ncat '{0}' >&2\nexit 1\n",
+                down.display()
+            ),
+        );
+        let runtime = Runtime::new(&bin);
+        let mut known = Vec::new();
+        for (reason, logged) in [
+            (Some("stopped"), 4),
+            (Some("stopped"), 0),
+            (Some("refused"), 4),
+            (None, 0),
+            (Some("refused"), 4),
+        ] {
+            match reason {
+                Some(text) => fs::write(&down, text).unwrap(),
+                None => fs::remove_file(&down).unwrap(),
+            }
+            let mut report = sweep_once(temp.path(), Some(&runtime), &HashSet::new(), unix_now());
+            let failed = if reason.is_some() { 4 } else { 0 };
+            assert_eq!(report.errors.len(), failed, "{:?}", report.errors);
+            report.errors.push("remove container c: busy".to_owned());
+            let lines = report.errors_to_log(&mut known);
+            // Any other error is logged every time.
+            assert_eq!(lines.len(), logged + 1, "{reason:?}: {lines:?}");
+            assert_eq!(lines.last(), report.errors.last());
+        }
+    }
+
+    /// Names of the container, volume and network that both attempts recorded.
+    const SHARED: [(ObjectKind, &str); 3] = [
+        (ObjectKind::Container, "custom-c"),
+        (ObjectKind::Volume, "custom-v"),
+        (ObjectKind::Network, "custom-n"),
+    ];
+
+    /// A node whose ledger holds `SHARED` for attempts 1 and 2 of one run, in the given order. The
+    /// objects carry the labels of attempt 2. Every listing fails while `down` exists; removals work.
+    struct SharedNames {
+        temp: TestDir,
+        run: Uuid,
+        now: i64,
+    }
+
+    impl SharedNames {
+        fn new(order: [i64; 2]) -> Self {
+            let temp = TestDir::new("slot_shared_names");
+            let (dir, run, now) = (temp.path(), Uuid::new_v4(), unix_now());
+            let state = dir.join("state");
+            let inner = fake_slot_runtime(dir, &state, &dir.join("log"));
+            write_exec(
+                &dir.join("docker"),
+                &format!(
+                    "#!/bin/sh\ncase \"$*\" in 'ps '*|*' ls '*) [ ! -f '{}' ] || {{ echo 'listing refused' >&2; exit 1; }} ;; esac\nexec '{}' \"$@\"\n",
+                    dir.join("down").display(),
+                    inner.display()
+                ),
+            );
+            fs::write(dir.join("down"), "").unwrap();
+            let shared = Self { temp, run, now };
+            for claim_gen in order {
+                for (kind, name) in SHARED {
+                    shared.record(kind, name, claim_gen);
+                }
+            }
+            let node = node_id_for_folder(shared.temp.path());
+            for (kind, name) in SHARED {
+                fs::write(
+                    state.join(format!("{name}.{kind}")),
+                    format!("{name}\t{run}\t{}\t{node}\t2\n", now + 3600),
+                )
+                .unwrap();
+            }
+            shared
+        }
+
+        fn ledger(&self) -> Ledger {
+            Ledger::in_folder(self.temp.path())
+        }
+
+        fn record(&self, kind: ObjectKind, name: &str, claim_gen: i64) {
+            let owner = Owner::new(self.run, Some(self.run), self.now + 3600)
+                .unwrap()
+                .with_node(node_id_for_folder(self.temp.path()))
+                .with_claim_generation(claim_gen);
+            self.ledger()
+                .record_with_size(kind, name, &owner, 1)
+                .unwrap();
+        }
+
+        /// Sweeps once and returns the report with the removal commands the runtime got.
+        fn sweep(&self, live: Option<i64>) -> (SweepReport, Vec<String>) {
+            let log = self.temp.path().join("log");
+            let _ = fs::remove_file(&log);
+            let report = sweep_once_with_assignments(
+                self.temp.path(),
+                Some(&Runtime::new(self.temp.path().join("docker"))),
+                true,
+                &|run, claim_gen| run == self.run && Some(claim_gen) == live,
+                &OsProcessTable,
+                self.now,
+            );
+            let removals = fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .filter(|call| call.split(' ').any(|word| word == "rm"))
+                .map(str::to_owned)
+                .collect();
+            (report, removals)
+        }
+    }
+
+    #[test]
+    fn a_failed_listing_never_removes_names_a_live_attempt_recorded() {
+        for order in [[1, 2], [2, 1]] {
+            let shared = SharedNames::new(order);
+            let before = shared.ledger().read_all().unwrap().len();
+            // Names only the ended attempt recorded are still cleaned up during the failure.
+            for (kind, name) in [
+                (ObjectKind::Container, "old-c"),
+                (ObjectKind::Volume, "old-v"),
+                (ObjectKind::Network, "old-n"),
+            ] {
+                shared.record(kind, name, 1);
+            }
+            let (report, removals) = shared.sweep(Some(2));
+            assert_eq!(
+                removals,
+                ["rm -f old-c", "volume rm -f old-v", "network rm old-n"],
+                "ledger order {order:?}: only names without a live owner may be removed"
+            );
+            assert_eq!(report.total_removed(), 3);
+            assert_eq!(report.errors, report.listing_errors);
+
+            // The stale entries wait: nothing is removed, reported or added as an error again.
+            let (report, removals) = shared.sweep(Some(2));
+            assert_eq!(removals, [""; 0]);
+            assert_eq!(report.total_removed(), 0);
+            assert!(report.reports.is_empty(), "{:?}", report.reports);
+            assert_eq!(report.errors, report.listing_errors);
+            assert_eq!(shared.ledger().read_all().unwrap().len(), before);
+        }
+    }
+
+    #[test]
+    fn names_kept_during_a_failed_listing_are_removed_once_nobody_owns_them() {
+        for order in [[1, 2], [2, 1]] {
+            let shared = SharedNames::new(order);
+            let (_, removals) = shared.sweep(Some(2));
+            assert_eq!(
+                removals, [""; 0],
+                "ledger order {order:?}: a failed listing must keep the live names"
+            );
+            fs::remove_file(shared.temp.path().join("down")).unwrap();
+
+            // The listing works again while the attempt still runs.
+            let (report, removals) = shared.sweep(Some(2));
+            assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+            assert_eq!(removals, [""; 0]);
+
+            let (report, removals) = shared.sweep(None);
+            assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+            assert_eq!(
+                removals,
+                [
+                    "rm -f custom-c",
+                    "volume rm -f custom-v",
+                    "network rm custom-n"
+                ]
+            );
+            // One sweep retires one entry per name, so the other attempt's entries go in the next.
+            shared.sweep(None);
+            assert!(shared.ledger().read_all().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn sweep_once_tells_a_vanished_image_from_a_failed_inspect() {
+        let run = Uuid::new_v4();
+        for (stderr, removed) in [
+            ("Error response from daemon: No such image: gone", true),
+            ("Error: gone: image not known", true),
+            ("Cannot connect to the daemon", false),
+        ] {
+            let temp = TestDir::new("slot_image_inspect");
+            let bin = temp.path().join("docker");
+            let row = format!(
+                "kept\\t{run}\\t0\\t{}\\t0\\tkept:1,",
+                node_id_for_folder(temp.path())
+            );
+            // Two images are listed; an inspect that names `gone` fails after the row of the other.
+            write_exec(
+                &bin,
+                &format!(
+                    "#!/bin/sh\ncase \"$*\" in\n'image ls '*) printf 'gone\\nkept\\n' ;;\n'image inspect '*)\n  printf '{row}\\n'\n  case \"$*\" in *gone*) echo '{stderr}' >&2; exit 1 ;; esac ;;\nesac\n"
+                ),
+            );
+            let runtime = Runtime::new(&bin);
+            let report = sweep_once(temp.path(), Some(&runtime), &HashSet::new(), unix_now());
+            if removed {
+                assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+                assert_eq!(report.removed_images, ["kept:1"]);
+            } else {
+                assert_eq!(report.errors, [format!("list images: {stderr}")]);
+            }
+        }
+    }
+
+    #[test]
     fn sweep_once_rechecks_active_runs_before_removing_newly_started_run() {
         use std::sync::{Arc, Mutex};
 
@@ -2581,6 +2906,11 @@ esac
             run_dir.exists(),
             "active gen1 temp dir must survive before owner.json is written"
         );
+        assert!(
+            report.reports.is_empty(),
+            "nothing of the live run was reclaimed: {:?}",
+            report.reports
+        );
         assert_eq!(ledger.read_all().unwrap().len(), 1);
 
         // Stale gen1 ledger entry must retire without removing active gen2's unlabelled temp dir.
@@ -2598,5 +2928,82 @@ esac
         let remaining = ledger.read_all().unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].owner.claim_generation, 2);
+    }
+
+    #[test]
+    fn sweep_once_keeps_a_run_dir_created_after_its_ledger_read() {
+        let temp = TestDir::new("slot_sweep_mid_create");
+        let node = fs::canonicalize(temp.path()).unwrap();
+        let ledger = Ledger::in_folder(&node);
+        let now = unix_now();
+        let owner = |run, claim_generation| {
+            Owner::new(run, Some(Uuid::new_v4()), now + 3600)
+                .unwrap()
+                .with_claim_generation(claim_generation)
+        };
+        // The live run is new to the node, or follows an ended generation that used the same path.
+        for (ended, run) in [(Uuid::new_v4(), Uuid::new_v4()), {
+            let run = Uuid::new_v4();
+            (run, run)
+        }] {
+            let dir = |run: Uuid| node.join(RUNS_DIR).join(run.to_string());
+            let record = |run, claim_generation| {
+                let id = dir(run).to_string_lossy().into_owned();
+                ledger
+                    .record(ObjectKind::TempDir, id, &owner(run, claim_generation))
+                    .unwrap();
+            };
+            record(ended, 1);
+            let created = std::cell::Cell::new(false);
+            // The first check comes from an entry the sweep has read. Do there what
+            // prepare_run_temp does up to the write of owner.json.
+            let is_active = |r: Uuid, claim_generation: i64| {
+                if !created.replace(true) {
+                    record(run, 2);
+                    fs::create_dir_all(dir(run)).unwrap();
+                }
+                r == run && claim_generation == 2
+            };
+            let report =
+                sweep_once_with_assignments(&node, None, false, &is_active, &OsProcessTable, now);
+            assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+            assert!(dir(run).exists(), "the sweep removed a live run's dir");
+            let kept = ledger.read_all().unwrap();
+            assert!(kept.iter().any(|e| e.owner.run == run));
+            assert!(kept.iter().all(|e| e.owner.claim_generation == 2));
+        }
+    }
+
+    #[test]
+    fn sweep_once_keeps_a_run_dir_reassigned_at_any_point() {
+        let temp = TestDir::new("slot_sweep_reassigned");
+        crate::owner::tests::reassign_at_every_check(temp.path(), |node, is_active| {
+            let active = |run, claim_generation| is_active(run, claim_generation);
+            let report = sweep_once_with_assignments(
+                node,
+                None,
+                false,
+                &active,
+                &OsProcessTable,
+                unix_now(),
+            );
+            assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        });
+    }
+
+    #[test]
+    fn sweep_once_removes_a_run_dir_that_a_process_locks() {
+        let temp = TestDir::new("slot_sweep_held");
+        crate::owner::tests::sweep_a_folder_a_process_locks(temp.path(), |node| {
+            sweep_once_with_assignments(
+                node,
+                None,
+                false,
+                &|_, _| false,
+                &OsProcessTable,
+                unix_now(),
+            )
+            .errors
+        });
     }
 }
