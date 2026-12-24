@@ -83,8 +83,9 @@ LINA_SERVE_FLAGS=--owner-login <your Tailscale login> --owner-devices <device,de
 ```
 
 Name only devices you hold, never the server itself. The core believes `tailscale serve` when `tailscaled` runs as root
-and the core does not. Otherwise add `--local-proxy <the user id tailscaled runs as>`
-([docs/core/README.md](../core/README.md#owner-client-gate)). Without it changes from the app answer `403`.
+and the core does not. Otherwise add `--local-proxy <the user id tailscaled runs as>`; `ps -o uid= -C tailscaled` prints
+that id. If the core runs as the same user, any command an agent runs can then act as your device
+([docs/core/README.md](../core/README.md#owner-client-gate)). Without the flag, owner-only changes from the app answer `403`.
 Use Tailscale 1.98 or later, and do not make the user that runs the core the Tailscale operator: a command an agent runs
 could then reach the core through `tailscaled`.
 
@@ -100,8 +101,10 @@ If `LINA_SERVE_FLAGS` in `~/lina-server/env` names no owner device, set both `--
 you upgrade, as shown above. Earlier releases took answers to approval requests without them. Now those answers are
 refused with `403`, so no approval card can be answered until both are set.
 
-If `tailscaled` does not run as root, or the core does, also add `--local-proxy` before you upgrade, as shown above.
-Without it every change from the app answers `403`.
+If `tailscaled` does not run as root, or the core does, also add `--local-proxy` as shown above, but only after you stop
+the old core in step 1 and before you start the new one: an earlier release does not start with this flag. Remove it if
+you go back to one. Without it the new core answers `403` to every owner-only change from the app, answers to approval
+requests included.
 
 A goal's write outside its task folder that was approved before the upgrade, and that no run has used yet, stays approved
 for one run. To withdraw it, reopen its card. A command or tool call of an agent that was approved on its card also
