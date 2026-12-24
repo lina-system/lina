@@ -4456,9 +4456,7 @@ async fn completed(
     let session = turn.session();
     let committed = turn
         .scoped(&services.store, async |tx| {
-            // Held across commit_in_tx and mark() as well, so a concurrent forget either commits before mark() or waits
-            // until held tool rows are visible to talk.forget_quoted_results.
-            crate::goals::drive::lock_quotes(tx).await?;
+            super::records::lock_to_erase(tx, turn.id).await?;
             let replaced = held_commit
                 .as_ref()
                 .is_some_and(|commit| commit.replacement.is_some());
@@ -4466,6 +4464,16 @@ async fn completed(
             if let Some(commit) = &held_commit {
                 let has_held_tools = commit.replacement.is_none()
                     && (!commit.racy_held_tools.is_empty() || !commit.held_tool_marks.is_empty());
+                if has_held_tools {
+                    // Hold the forget scrub lock across commit_in_tx and mark() so a concurrent
+                    // forget either commits before mark() or waits until held tool rows are visible
+                    // to talk.forget_quoted_results.
+                    tx.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
+                        &[],
+                    )
+                    .await?;
+                }
                 let running = tx
                     .query_opt(
                         "SELECT 1 FROM talk.turns WHERE turn_id = $1 AND state = 'running' FOR UPDATE",
@@ -4864,7 +4872,7 @@ fn mended(message: &Value) -> Option<Value> {
 async fn interrupt(services: &Services, turn: &Turn) -> String {
     let res = turn
         .scoped(&services.store, async |tx| {
-            crate::goals::drive::lock_quotes(tx).await?;
+            super::records::lock_to_erase(tx, turn.id).await?;
             // Withdraw opened cards before updating turn state (goals mutations take events lock first).
             crate::talk::tool_calls::withdraw(tx, turn.id).await?;
             super::approval::interrupted(tx, turn.id).await?;

@@ -487,7 +487,7 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                     };
                     let _ = dummy
                         .scoped(&app.services.store, async |tx| {
-                            crate::goals::drive::lock_quotes(tx).await?;
+                            talk::records::lock_to_erase(tx, dummy.id).await?;
                             talk::awaiting::stopped(tx, &dummy).await?;
                             if talk::interrupted(tx, &dummy).await? {
                                 crate::events::append(tx, &dummy.agent).await?;

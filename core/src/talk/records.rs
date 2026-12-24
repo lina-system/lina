@@ -688,6 +688,19 @@ pub(crate) async fn withhold_named(
         .get(0))
 }
 
+/// Taken first by a transaction that ends `turn`, when the turn withholds something: `talk.erase_withheld` then rewrites
+/// the turn's messages at the commit, with the events' lock held, while a forget holds this lock and such a message when it
+/// asks for the events' lock.
+pub(crate) async fn lock_to_erase(tx: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))
+         WHERE EXISTS (SELECT FROM talk.withheld_values($1))",
+        &[&turn],
+    )
+    .await?;
+    Ok(())
+}
+
 /// The person's own words in a live message of the caller. The answer to a card quotes the agent's title, so it is none.
 pub(crate) async fn message_words(
     tx: &Transaction<'_>,
