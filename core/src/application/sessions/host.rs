@@ -660,6 +660,31 @@ impl Host<'_> {
         Some(())
     }
 
+    /// The rule for one call of an MCP server. The person may take the server off the agent's list while the turn runs,
+    /// so each call reads the list again, and a list that cannot be read refuses the call.
+    async fn served(&self, ask: &Ask, server: &str) -> Rule {
+        let agent = self.agent.as_str();
+        let listed = self
+            .scoped(async |tx| {
+                let sql = crate::world::agent::allowed_mcp_agent!();
+                Ok(tx.query_opt(sql, &[&agent, &server]).await?.is_some())
+            })
+            .await;
+        match listed {
+            Ok(true) => policy::served(ask, server, &self.servers),
+            Ok(false) => Rule::Block(format!(
+                "The tool {} is not available here: the agent no longer has the MCP server '{server}'.",
+                ask.tool
+            )),
+            Err(error) => {
+                report(&error);
+                Rule::Block(format!(
+                    "This call did not run: the core could not check that the agent still has the MCP server '{server}'."
+                ))
+            }
+        }
+    }
+
     /// Evaluates hardline/denial policy rules without opening an approval card or writing to `talk.tool_calls`.
     pub async fn block_reason(&self, ask: &Ask) -> Option<String> {
         let text = (ask.server.is_none() && ask.tool == "bash")
@@ -674,7 +699,7 @@ impl Host<'_> {
             own: &own,
         };
         let rule = match &ask.server {
-            Some(server) => policy::served(ask, server, &self.servers),
+            Some(server) => self.served(ask, server).await,
             None => policy::rule(ask, &roots),
         };
         match rule {
@@ -698,7 +723,7 @@ impl Host<'_> {
             own: &own,
         };
         let rule = match &ask.server {
-            Some(server) => policy::served(ask, server, &self.servers),
+            Some(server) => self.served(ask, server).await,
             None => policy::rule(ask, &roots),
         };
         if let (Some(text), Some((host, inner))) = (text, ssh)

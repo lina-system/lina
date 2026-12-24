@@ -257,7 +257,7 @@ final class ChannelReadersTests: XCTestCase {
         }
     }
 
-    func testMessagesReadsIMessageRCSAndParticipatedSMSOnlyAndPreservesOriginalStore() throws {
+    func testMessagesReadsEveryIMessageRCSAndSMSRoomAndPreservesOriginalStore() throws {
         let dir = try makeTempDir()
         let dbURL = try buildMessagesStore(in: dir, walMode: true)
         let originalAttrs = try FileManager.default.attributesOfItem(atPath: dbURL.path)
@@ -273,9 +273,8 @@ final class ChannelReadersTests: XCTestCase {
         XCTAssertEqual(afterAttrs[.size] as? NSNumber, originalSize)
 
         let ids = result.messages.map(\.id)
-        // Includes iMessage (including WAL message), RCS, and SMS where owner wrote (sms-ok-1, sms-ok-2).
-        // Excludes SMS room where owner never wrote (sms-otp-1).
-        XCTAssertEqual(ids, ["im-1", "rcs-1", "sms-ok-1", "sms-ok-2", "im-wal-2"])
+        // Includes iMessage (including WAL message), RCS, and SMS, also the SMS room where the owner never wrote (sms-otp-1).
+        XCTAssertEqual(ids, ["im-1", "rcs-1", "sms-ok-1", "sms-ok-2", "sms-otp-1", "im-wal-2"])
         XCTAssertEqual(result.messages[0].attachments, [ChannelAttachment(name: "menu.pdf", kind: "application/pdf")])
         XCTAssertEqual(result.messages[0].account, "owner@example.com")
         XCTAssertEqual(result.messages[1].senderMail, "rcs-peer@example.com")
@@ -347,7 +346,7 @@ final class ChannelReadersTests: XCTestCase {
         XCTAssertEqual(first[0].status, "ok")
         XCTAssertEqual(first[0].messages?.count, 1)
         XCTAssertEqual(first[1].status, "ok")
-        XCTAssertEqual(first[1].messages?.count, 4)
+        XCTAssertEqual(first[1].messages?.count, 5)
 
         // Second pass: nothing new, still reported to core with 0 messages.
         let second = await scheduler.runPass()
