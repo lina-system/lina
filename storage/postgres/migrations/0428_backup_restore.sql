@@ -1,5 +1,8 @@
 -- Scheduled backups and a restore that keeps newer withdrawals (lina#2225).
--- Rollback: DROP TABLE public.backup_runs, public.installation;
+-- Rollback: DROP TRIGGER keep_server_changes ON world.agents; DROP FUNCTION world.keep_server_changes();
+--     DELETE FROM goals.spend_cards WHERE goal_id IS NULL; ALTER TABLE goals.spend_cards
+--         DROP CONSTRAINT spend_cards_goal, ALTER COLUMN goal_id SET NOT NULL;
+--     DROP TABLE world.agent_server_changes, public.backup_runs, public.installation;
 --     recreate memory.forget_check_order(bigint, text) as in 0321_forget_source.sql;
 --     recreate memory.extraction_page(text, text, text, bigint) as in 0384_channel_records.sql;
 --     DROP TRIGGER forgotten_keep_source_keys ON memory.forgotten;
@@ -39,6 +42,34 @@ GRANT SELECT, INSERT, UPDATE ON public.backup_runs TO lina_app;
 -- The digest of each token a removal or a renewal took back. The row itself forgets the old token, and a backup made
 -- before still has it in force.
 ALTER TABLE public.nodes ADD COLUMN withdrawn_tokens bytea[] NOT NULL DEFAULT '{}';
+
+-- When a tool server last came onto an agent's list or left it. The list itself keeps no time, and a backup made before a
+-- removal still has the server on it. A trigger writes this, so no way to change the list can leave it out.
+CREATE TABLE world.agent_server_changes (
+    agent_id text NOT NULL REFERENCES world.agents (agent_id),
+    route text NOT NULL,
+    listed boolean NOT NULL,
+    changed_at timestamptz NOT NULL,
+    PRIMARY KEY (agent_id, route)
+);
+CREATE FUNCTION world.keep_server_changes() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    INSERT INTO world.agent_server_changes AS c (agent_id, route, listed, changed_at)
+    SELECT NEW.agent_id, s.route, s.route = ANY (NEW.mcp_servers), clock_timestamp()
+    FROM (SELECT DISTINCT unnest(OLD.mcp_servers || NEW.mcp_servers)) AS s(route)
+    WHERE (s.route = ANY (OLD.mcp_servers)) IS DISTINCT FROM (s.route = ANY (NEW.mcp_servers))
+    ON CONFLICT (agent_id, route) DO UPDATE SET listed = excluded.listed, changed_at = excluded.changed_at;
+    RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION world.keep_server_changes() FROM PUBLIC;
+CREATE TRIGGER keep_server_changes AFTER INSERT OR UPDATE OF mcp_servers ON world.agents
+    FOR EACH ROW EXECUTE FUNCTION world.keep_server_changes();
+
+-- An allowance or limit lowered after a backup is lowered again by the restore. The goal it was approved in can be newer
+-- than the backup, and both hold for all goals.
+ALTER TABLE goals.spend_cards ALTER COLUMN goal_id DROP NOT NULL,
+    ADD CONSTRAINT spend_cards_goal CHECK (goal_id IS NOT NULL OR kind IN ('standing', 'caps'));
 
 -- A withdrawal made after a backup is replayed into the restored store, which lacks the message that ordered it.
 ALTER TABLE memory.forgotten ALTER COLUMN order_message_id DROP NOT NULL;
