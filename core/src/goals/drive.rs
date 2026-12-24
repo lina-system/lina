@@ -639,7 +639,7 @@ pub(crate) async fn zone_in_tx(
     keeper: &AgentId,
 ) -> Result<String, StoreError> {
     let person = goals::person(tx).await?;
-    if let Some(lina) = person.lina_agent.map(AgentId::new)
+    if let Some(lina) = person.lina_agent.as_deref().map(AgentId::new)
         && let Some(zone) = world::read::timezone(tx, &lina).await?
     {
         return Ok(zone);
