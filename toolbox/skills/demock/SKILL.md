@@ -1,6 +1,7 @@
 ---
 name: demock
 description: "Find the mocks, stubs, fakes, hidden fallbacks and placeholder implementations standing on a real code path outside the tests, where nothing real runs and a success report is false, and propose the real dependency or an honest failure for each. Use when a change or a named file, directory or diff may ship a test double or a swallowed error into production, when a catch or except returns an empty list, None, a default or true, when a guard lets a request through because its key, config or input is missing, when a function raises NotImplementedError or returns a TODO value on a live path, when a feature reports success but nothing seems to happen, or before calling work done that touched error handling, integrations or service clients."
+session-note: "Find mocks, stubs and fake paths left in real code. (가짜 구현, 목 데이터 찾기)"
 ---
 
 Find candidates for a test double, a swallowed failure or a placeholder on the real code path with the bundled script, read each one, propose the real dependency or an honest failure, then fix each finding the real path is shown to reach.

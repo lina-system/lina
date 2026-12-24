@@ -800,12 +800,15 @@ async fn roster_briefing_and_consolidation_use_active_person_and_skip_group_page
                 &[&s.other_holder],
             )
             .await?;
-            let rendered = briefing::render(tx, &alpha).await?;
+            let timezone = lina_core::world::read::timezone(tx, &alpha).await?;
+            let rendered = briefing::render(tx, &alpha, timezone.as_deref()).await?;
             let joined = rendered.sections().join("\n\n");
             let next = Consolidate::default().next(tx).await?;
             let promote = Promote::default().next(tx).await?;
             let summary = Summary::NIGHT.next(tx).await?;
-            let person = Person::NIGHT.next(tx).await?;
+            let person = Person::nightly(lina_core::world::read::served)
+                .next(tx)
+                .await?;
             Ok((
                 joined,
                 next.is_some(),

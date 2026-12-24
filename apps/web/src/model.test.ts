@@ -258,8 +258,19 @@ describe("plainText, nowMayShow, deskNodes", () => {
         { path: "quote.pdf", kind: "file", size: 10, changed_at: 1_796_000_000, changed_by: { kind: "agent", name: "LINA" } },
       ],
     });
-    expect(nodes.map(({ name, path }) => [name, path])).toEqual([["scans", "scans"], ["싱글 발매 준비", id], ["quote.pdf", "quote.pdf"]]);
-    expect(nodes[1].children.map((node) => node.name)).toEqual(["result.md"]);
+    expect(nodes.map(({ name, path }) => [name, path])).toEqual([["싱글 발매 준비", id], ["scans", "scans"], ["quote.pdf", "quote.pdf"]]);
+    expect(nodes[0].children.map((node) => node.name)).toEqual(["result.md"]);
+  });
+
+  // Numbers count too, so the old order, which followed the machine's language, fails this in every language.
+  test("deskNodes puts folders and files in one order, whatever language the machine has", () => {
+    const names = ["scans", "10차 녹음", "싱글", "2차 녹음"], sorted = ["2차 녹음", "10차 녹음", "싱글", "scans"], changed_at = 1_796_000_000;
+    const order = (direction: 1 | -1) => deskNodes({ repo: "inbox", entries: names.flatMap((name) => [
+      { path: `${name}.md`, kind: "file" as const, size: 1, changed_at }, { path: name, kind: "folder" as const, changed_at },
+    ]) }, { column: "name", direction }).map((node) => node.name);
+    expect(order(1)).toEqual([...sorted, ...sorted.map((name) => `${name}.md`)]);
+    const back = [...sorted].reverse();
+    expect(order(-1)).toEqual([...back, ...back.map((name) => `${name}.md`)]);
   });
 });
 
@@ -281,6 +292,9 @@ describe("todos, cards, goals, and agents", () => {
     const inGoal = makeTodo({ id: "q1", title: "어느 카드로 할까요?", goal_id: goal.id, todo: { options: ["신한", "국민"] } });
     expect(cardOf(inGoal, ctx([goal, inGoal]))).toMatchObject({ above: "질문 · 리나 · 가계부 자동 정리", status: "" });
     expect(cardOf(lapsed, ctx([lapsed]))).toMatchObject({ above: "질문 · 리나", status: "" });
+    // A judgement says so, gives its reason and recommends nothing, even when a recommendation is recorded.
+    const judged = makeTodo({ id: "q2", title: "원안으로 낼까요?", todo: { options: ["원안", "수정본"], recommend: "수정본", reason: "원작자의 동의가 아직 없어요.", judgement: true } });
+    expect(cardOf(judged, ctx([judged]))).toMatchObject({ above: "판단 · 리나", reason: "원작자의 동의가 아직 없어요.", options: [{ value: "원안", recommended: false }, { value: "수정본", recommended: false }] });
     // The person's own to-do is a row with its mark: nothing stands above its title.
     expect(cardOf(own, ctx([own])).above).toBeNull();
     const approval = makeTodo({ id: "ap", title: "secret_share", todo: { options: ["reject", "approve"], approval: approvalOf("secret-share") } });

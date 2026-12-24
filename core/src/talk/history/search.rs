@@ -4,9 +4,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{CONVERSATION, Entry, History, entries};
-use crate::goals;
 use crate::permissions::redact::stored;
 use crate::store::{AgentId, Store, StoreError};
+use crate::world;
 
 const LIMIT: usize = 50;
 
@@ -93,7 +93,9 @@ fn excerpt(text: &str, query: &Regex) -> Option<String> {
 }
 
 pub(crate) async fn search(store: &Store, query: &Regex) -> Result<Vec<Hit>, StoreError> {
-    let agents = store.shared(async |tx| goals::agents(tx).await).await?;
+    let agents = store
+        .shared(async |tx| world::read::agents(tx).await)
+        .await?;
     let mut matches = Vec::new();
     for agent in agents {
         let id = AgentId::new(&agent.id);

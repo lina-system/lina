@@ -1,6 +1,7 @@
 ---
 name: re0-work
 description: "Restart a project or artifact from v0 while preserving only proven lessons, contracts, gates, vocabulary, real-surface tests, and negative corpus. Use when the foundation is wrong, accumulated code is misleading progress, or a new pass should learn from the old one without inheriting its accidental architecture."
+session-note: "Restart from v0, keeping only proven parts. (처음부터 다시 만들기)"
 ---
 Restart a project or artifact at v0, carrying forward only what the previous cycle proved.
 

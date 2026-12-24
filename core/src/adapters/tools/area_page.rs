@@ -11,7 +11,7 @@ use crate::memory::corrections;
 use crate::memory::pages::{self, AreaPageError};
 use crate::permissions::redact;
 use crate::talk::{Kind, records};
-use crate::world::agent as world_agent;
+use crate::world::agent;
 
 const BUDGET: usize = 2_000;
 
@@ -121,10 +121,7 @@ async fn lookup(ctx: &Ctx, kind: Kind, requested: Option<Uuid>) -> Result<Found,
                 Kind::App => (requested.map(GoalId), None),
             };
             let missing = || err("This turn has no message from the person.");
-            let tz = world_agent::settings_view(tx, &ctx.agent)
-                .await?
-                .and_then(|v| v["timezone"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| "UTC".to_owned());
+            let tz = agent::turn_zone(tx, &ctx.agent).await?;
             let source = records::turn_owner_message(
                 tx,
                 ctx.turn,

@@ -12,6 +12,6 @@
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSUIElement</key><true/>
     <key>NSAccessibilityUsageDescription</key><string>LINA Helper uses Accessibility for authorized interface inspection and input actions.</string>
-    <key>NSScreenCaptureUsageDescription</key><string>LINA Helper captures the screen only for authorized screenshot requests.</string>
+    <key>NSScreenCaptureUsageDescription</key><string>LINA Helper captures the screen only for authorized screenshot and text recognition requests.</string>
 </dict>
 </plist>

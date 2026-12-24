@@ -67,7 +67,7 @@ const KEPT: &[&str] = &[
 const SCRATCH: &str = "/var/lina/scratch/c1";
 
 fn stops(rule: &Rule) -> bool {
-    matches!(rule, Rule::Card(_) | Rule::Block(_))
+    matches!(rule, Rule::Card(_) | Rule::Block(..))
 }
 
 #[test]

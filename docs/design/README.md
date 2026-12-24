@@ -13,6 +13,7 @@ Start UI changes in the [canonical prototype](prototype/README.md). Run its [che
 | Lay out a card or show an approval request | [Cards in the app](cards.md) and [questions and approvals](cards.md#questions-and-approvals) |
 | Adjust messages or the composer | [The chat window](chat.md) and [layout tests](../../apps/web/tests/chat-layout.spec.ts) |
 | Route multi-agent threads or run blind parallel replies | [Multi-agent routing and independent replies](multi-agent-routing.md) |
+| Change how a goal's steps start, retry or resume | [Multi-step goals](multi-step-execution.md) |
 
 ## Assignment examples
 

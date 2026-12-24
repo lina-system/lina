@@ -475,8 +475,7 @@ fn fake_container_runtime_preserves_claim_generation_across_sweep() {
     // assignment must not be treated as a legacy gen-0 container by sweep.
     let report = super::slot::sweep_once_with_assignments(
         &node_dir,
-        Some(&runtime),
-        true,
+        &super::slot::OciRuntimes::only(&runtime),
         &|r, g| r == run && g == 1,
         &super::reclaim::OsProcessTable,
         now,

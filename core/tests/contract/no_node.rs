@@ -3,6 +3,7 @@ use super::{
     seq, setup_core, task,
 };
 use lina_core::nodes;
+use serde_json::json;
 
 const GPU_TOOL: &str = "gpu-stand-in";
 const LEASE: Duration = Duration::from_secs(600);
@@ -142,10 +143,12 @@ async fn a_generic_run_does_not_fall_back_to_an_os_only_node_and_reads_no_node()
         .unwrap();
     queue_run(&s, generic, None).await;
     let mac = join_os(&s, "mac", nodes::Os::Macos, &["codex"], &[]).await;
-    s.shared(async |tx| nodes::machine_update(tx, "mac", None, None, Some(true)).await)
-        .await
-        .unwrap()
-        .unwrap();
+    s.shared(async |tx| {
+        nodes::machine_update(tx, "mac", None, None, Some(true), &json!({"kind": "cli"})).await
+    })
+    .await
+    .unwrap()
+    .unwrap();
 
     // Only an os_only node is alive: generic task must not fall back to it.
     assert_no_node(&c, generic, true).await;

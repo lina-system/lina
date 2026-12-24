@@ -139,12 +139,15 @@ async fn unread_view(core: &Core, op: &str, path: &str) -> Value {
 async fn a_magpie_that_cannot_be_read_leaves_the_models_quota_and_usage_unknown_not_zero() {
     let db = support::database("contract_magpie_unread");
     revisions(&db, &[settings()]).await;
-    let port = TcpListener::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let base = format!("http://127.0.0.1:{port}/v1");
+    // It closes every connection without an answer. It keeps its port, so no other test's mock is given that port and
+    // gets this core's reads.
+    let unread = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let base = format!("http://{}/v1", unread.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for connection in unread.incoming() {
+            drop(connection);
+        }
+    });
     let core = Core::start_with(&db, &Magpie::start(vec![]), &[("MAGPIE_BASE_URL", &base)]);
     let (state, quota, usage, view) = (
         unread_view(&core, "GET /models/state", "/models/state").await,
@@ -165,5 +168,5 @@ async fn a_range_that_is_not_today_7d_or_30d_is_refused() {
     let db = support::database("contract_magpie_range");
     let magpie = Magpie::start(vec![]);
     let core = Core::start(&db, &magpie);
-    seq! { assert_err(&get(&core, "GET /usage", "/usage?range=year").await, 400, "invalid_range"); assert!(magpie.requests().is_empty()); }
+    seq! { assert_err(&get(&core, "GET /usage", "/usage?range=year").await, 400, "invalid_range"); assert!(magpie.requests().is_empty(), "{:?}", magpie.requests()); }
 }

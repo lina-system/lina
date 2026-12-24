@@ -45,9 +45,10 @@ impl Store {
             .map_err(io::Error::other)?
             .with_node(owner::node_id_for_folder(&self.node));
         let store = self.clone();
+        let rt = cfg.resolve_runtime().map_err(io::Error::other)?;
         let image = cfg.image.clone();
         let (dir, owner) = tokio::task::spawn_blocking(move || {
-            store.reserve(&owner, &image, None).map(|d| (d, owner))
+            store.reserve(&owner, &rt, &image, None).map(|d| (d, owner))
         })
         .await
         .map_err(io::Error::other)??;

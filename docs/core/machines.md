@@ -90,13 +90,13 @@ These checks accept the boundary. Each needs its own test where the behavior is 
 
 ### Add-ons
 
-An add-on adds items to one machine without being a role.
+An add-on adds items to one machine without being a role. The roster refuses one without a `reason` and the `date` it was added, as it does an exception.
 
 | Add-on | What it adds |
 | --- | --- |
 | Owner window | The person sometimes uses a build machine directly, for example for games. Starting the person's session drains the GPUs or the whole node, as the add-on says. |
 | Attachable accelerator | A GPU or other device that moves between machines. It must pass a ready check on attach before its host offers it, and then the GPU proof in [nodes.md](nodes.md#gpu-tools-and-services). |
-| Extra service | A long-running service the person runs on the machine for their own reasons, such as a bot for other people. It has a `why`, a resource reservation taken before build capacity, and a scoped key. |
+| Extra service | A long-running service the person runs on the machine for their own reasons, such as a bot for other people. It has a resource reservation taken before build capacity, and a scoped key. |
 | Unsteady, slow link | The existing node marks (`facts.steady`, `facts.fast_link` in [nodes.md](nodes.md#what-a-node-offers)). |
 
 A storage appliance or a cloud bucket that LINA does not run on is a backup target, not a machine. A credential lent to someone else's device is a lent access record, not a machine.
@@ -263,7 +263,7 @@ Each OS computes the level from its own signals, and enforces it with its own me
 | | Signals | Enforcement |
 | --- | --- | --- |
 | Linux | Latency of the core's services (on the main core), available memory, CPU and memory pressure stall information (PSI) | All build runs under one cgroup v2 slice with a joint memory limit. Services on their own cpuset. Stopping the slice stops every running build. |
-| macOS | The system's memory pressure level, and whether the person is active (input idle time) on a machine that is also their user computer | No new admission, then eviction of the newest run. |
+| macOS | The system's memory pressure level, and whether the person is active (input idle time, or any audio input in use) on a machine that is also their user computer | No new admission, then eviction of the newest run. |
 
 The node recovers to `ok` only after every signal stays inside its recovery limit for 30 seconds. If a signal crosses again within the hold, the hold doubles, up to 240 seconds. On a single machine, a run that the node just evicted cannot land on the same node again until that node reports `ok`.
 
@@ -305,8 +305,8 @@ This is the central rule of the build roles, and of the main core's build share.
 
 "No services" means exactly this: nothing a run starts may outlive it as a long-running process, an open port, a database or a schedule that something else comes to depend on. A test database that starts inside a run's container and ends with it is allowed.
 
-- **Owner labels, written first.** Every object a run creates carries an owner label (run, goal, expiry): containers, volumes, networks, images it builds, and its temporary folder. The node writes the label to a local ledger before it creates the object, so an object created just before a crash is still known.
-- **Reclaim after any end.** The node reclaims every labelled object whose run has ended, whose claim the core no longer holds, or whose expiry has passed. It sweeps at start, after every run, and on every poll, so a kill, a node daemon crash, a container runtime restart and a reboot all end the same way. This follows Kubernetes owner references and garbage collection, and ephemeral CI runners. On Linux, before the sweep signals a leftover host process from the ledger, the node compares the recorded boot id, PID, start time and executable with the live process, and sends no signal when any of them differs or when one of the first three cannot be read. Those three name one process instance. The executable cannot be read of a process that is not dumpable, as the [engine](engine.md) is, and then does not count. A macOS account slot is cleaned by account instead: the node ends every process of the run's own account, then removes the account.
+- **Owner labels, written first.** Every object a run creates carries an owner label (run, goal, expiry): containers, volumes, networks, images it builds, and its temporary folder. The node writes the label to a local ledger before it creates the object, so an object created just before a crash is still known. For a container, volume, network or image, the entry also names the container runtime (Docker or Podman) that creates it. The node also keeps the names of the runtimes its runs have used, in `container-runtimes` beside the ledger. The sweep of a node without container slots runs only those. It runs every installed runtime when an entry of one of these four kinds names none, or when either file cannot be read.
+- **Reclaim after any end.** The node reclaims every labelled object it can reach through these records whose run has ended, whose claim the core no longer holds, or whose expiry has passed. It sweeps at start, after every run, and on every poll, so a kill, a node daemon crash, a container runtime restart and a reboot all end the same way. This follows Kubernetes owner references and garbage collection, and ephemeral CI runners. Each entry is checked and removed in the runtime it names. When that runtime is no longer installed or does not answer, the entry stays and keeps its capacity until the runtime can be asked again. An entry written before entries named a runtime is looked up in every installed runtime, by its labels when there are several, and the object is removed wherever it is found. If none holds it, the entry is cleared only when all of them answer. On Linux, before the sweep signals a leftover host process from the ledger, the node compares the recorded boot id, PID, start time and executable with the live process, and sends no signal when any of them differs or when one of the first three cannot be read. Those three name one process instance. The executable cannot be read of a process that is not dumpable, as the [engine](engine.md) is, and then does not count. A macOS account slot is cleaned by account instead: the node ends every process of the run's own account, then removes the account.
 - **Declared caches with caps.** Build caches, package caches, model files and container images may outlive runs. The role baseline declares each one's path, size cap and eviction rule (oldest first by last use). Images the baseline pins are never evicted.
 - **Allowlist drift.** Anything on the host that the baselines do not name and no live run owns is a violation: a service or timer, a listening port, a container, a volume, a cron entry, or a folder over the size floor in the home, the temporary areas or the work volume. A violating service, timer or container is stopped without asking. A violating file or folder is reported, and deleting it needs approval.
 
@@ -343,7 +343,29 @@ Each command reads the state that exists and does only what is missing, so runni
 
 ## The roster
 
-The roster is one document in the person's storage. Each machine has a name, its roles, its add-ons, its identity (network name, address, tags, host key, gateway key name), its exceptions with reason and date, its data areas (`original` or `rebuildable`), and its capability proofs. Its live capacity and pressure level are shown beside it and are not edited.
+The roster is one document in the person's storage. Each machine has a name, its roles, its add-ons with reason and date, its identity (network name, address, tags, host key, gateway key name), its exceptions with reason and date, its data areas (`original` or `rebuildable`), and its capability proofs. Its live capacity and pressure level are shown beside it and are not edited.
+
+`public.machine_roster` keeps the document as revisions. Each records who made the edit, the reason, the time, the changes and the revision it was made on. An edit made on an older revision is refused. An undo adds a revision that brings back an earlier one, and never rewrites history. When nothing would change, it adds none. An invalid edit is refused with the path of each offending field, such as `machines[1].roles[0]`. At most one machine holds `main_core`. An upgraded installation has none until the person names it.
+
+| Do | On the server | From an owner device |
+| --- | --- | --- |
+| See every machine with what it reports | `lina-core machine list` (without live capacity, which only the running server knows) | `GET /api/lina/machines` |
+| Read the entries, or those of a revision | `lina-core machine show [<revision>]` | `GET /api/lina/machines/history/{rev}` |
+| Replace the list | `lina-core machine edit <file> --base <revision> --reason <text>` | `PUT /api/lina/machines` |
+| Review the edits | `lina-core machine history [<count>]` | `GET /api/lina/machines/history` |
+| Undo | `lina-core machine undo --base <revision> --reason <text> [--restore <revision>]` | `POST /api/lina/machines/undo` |
+
+The file of an edit is the JSON list under `machines` in the output of `machine show`.
+
+**Entries of nodes.** An invite creates the entry of its name or reuses it, and the caller can give the roles. Without them `linux_build_server` is assumed, the entry says `roles_assumed`, and the owner's edit or the node's first report settles it. Joining, renaming, renewing and removing a node add their own revisions when they change its entry. An invited or joined node cannot lose its entry through an edit or an undo. An undo brings back the roles that entry had in the earlier revision, unless it was retired there: then the newest entry stays. An undo does not withdraw an invite; removing the node does. An undo past a rename gives the node its old name back, in the node registry too. It is refused when another entry has that name now. A new token does not end a drain. A user computer stays in use when its node is removed, because the person still works on it. The upgrade gave each existing node an entry from what it had reported.
+
+**Who takes runs.** A machine with a build or GPU role takes runs and Forge checks. A machine that is only a user computer or only the main core reports and takes none, and neither does one that is draining or retired. On a computer that is both, only the node that finds the server beside it (`facts.beside_server`) takes runs, and its [pressure](#pressure-eviction-and-requeue) closes admission while the person is active. A run that needs `screen_recording` or `accessibility` never goes to a user computer. Its node's grants are not offered to runs, because only the helper controls that screen.
+
+**Who reports.** A work machine reports through its node's polls. A user computer reports for itself through the helper, at start and every 10 minutes (`PUT /api/lina/machines/reports/{name}`). The report is `ok` while the helper holds the OS permissions its policy needs. The helper must run under the entry's name (`LINA_HELPER_MACHINE`), on an owner device whose name is the entry's name or network name.
+
+For a device with neither a node nor the helper, the entry names in `read_by` the machine whose node checks it. The node asks for its list at start and every 10 minutes (`GET /api/lina/node/machine-reports`). It opens one TCP connection to port 22 of the entry's address, network name or name, sends nothing, and hands in the result (`PUT /api/lina/node/machine-reports/{name}`). A refused connection counts as an answer. The check says that the machine is reachable and nothing about its state.
+
+Either report changes only the shown status. The server keeps the last one in memory until it restarts.
 
 ### Rendered places
 
@@ -416,7 +438,7 @@ The measurements in this note came from the transition tools on real build machi
 | Name | Deliverable | Prerequisites |
 | --- | --- | --- |
 | Remove | One owner command and route remove a node or replace its token. [#1019](https://github.com/lina-system/lina/issues/1019) | none |
-| Roster | One roster of machines with roles, add-ons, identity and data. [#1020](https://github.com/lina-system/lina/issues/1020) | none |
+| Roster | One roster of machines with roles, add-ons, identity and data. Done in [#1020](https://github.com/lina-system/lina/issues/1020). | none |
 | Baseline | One declarative baseline per role, and the lint. [#1021](https://github.com/lina-system/lina/issues/1021) | Roster |
 | Conformance | `lina-node conform` and the upkeep pass run the role's checks. [#1022](https://github.com/lina-system/lina/issues/1022) | Baseline |
 | Converge | Safe differences converge. Others wait for one approval of the plan. [#1023](https://github.com/lina-system/lina/issues/1023) | Conformance |

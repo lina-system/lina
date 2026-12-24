@@ -5,6 +5,7 @@ use crate::{
     server::{Core, TOKEN},
     store, tmp_dir,
 };
+use lina_core::permissions::floor::POST_PUBLISH;
 use serde_json::json;
 use std::{fs, os::unix::fs::PermissionsExt};
 use uuid::Uuid;
@@ -40,7 +41,7 @@ async fn fresh_delivery_and_lost_ack_follow_the_original_goal() {
     request.options = &options;
     let approval = crate::open_todo(&s, "alpha", request).await.unwrap();
     s.scoped(&lina_core::store::AgentId::new("alpha"), async |tx| {
-        lina_core::goals::todo_approval(tx, approval, &json!({"code":"publish","target":"address"}))
+        lina_core::goals::todo_approval(tx, approval, POST_PUBLISH, &json!({"target":"address"}))
             .await
     })
     .await

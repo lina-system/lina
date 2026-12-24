@@ -1,10 +1,9 @@
 use super::*;
 use lina_core::permissions::keep::Caps;
 use lina_core::store::{AgentId, Store};
-use lina_core::wire::frame::Verdict;
 use lina_core::{Host, Tools};
 
-async fn answer(c: &TurnCtx, card: &Value, choice: &str) {
+pub(super) async fn answer(c: &TurnCtx, card: &Value, choice: &str) {
     let count = c.turns().await.len();
     let id = card["id"].as_str().unwrap();
     c.stand_in.next(&[answer_frame(id, None, "Noted.")]);
@@ -62,11 +61,12 @@ async fn deletion(name: &str, clarify: bool) {
         role: "planner".into(),
         settling: Default::default(),
         staged_asks: Default::default(),
+        hosted: Default::default(),
         mutations_blocked: Default::default(),
     };
     let attempt = async |id: &str| {
         let ask = serde_json::from_value(command(id, text)).unwrap();
-        let allowed = matches!(host.ask(&ask).await, Verdict::Allow);
+        let allowed = host.ask(&ask).await.is_ok();
         if allowed {
             fs::remove_dir_all(&dir).unwrap();
         }
@@ -151,10 +151,11 @@ async fn a_command_on_a_file_of_the_core_asks_only_where_no_hold_is() {
             role: "planner".into(),
             settling: Default::default(),
             staged_asks: Default::default(),
+            hosted: Default::default(),
             mutations_blocked: Default::default(),
         };
         let ask = serde_json::from_value(command(id, text)).unwrap();
-        let allowed = matches!(host.ask(&ask).await, Verdict::Allow);
+        let allowed = host.ask(&ask).await.is_ok();
         host.ended(&result_line(id, id, "bash", false)).await;
         allowed
     };
