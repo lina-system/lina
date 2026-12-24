@@ -721,13 +721,22 @@ async fn move_run(
         State::Checking | State::Unverified | State::Rejected
     ) && tx.query_opt(HELD_BACK, &[&run.0]).await?.is_some()
     {
+        // Handing back again does not mend a refused address, so that cause stays.
+        let refused = super::branch::SIGN_IN_REFUSED;
+        let cause = m.cause.filter(|cause| *cause == refused);
         (
             m.enters,
             m.cause,
             m.verified_by,
             m.end,
             m.review_window_secs,
-        ) = (State::Cancelled, Some(NOT_HANDED), None, None, None);
+        ) = (
+            State::Cancelled,
+            cause.or(Some(NOT_HANDED)),
+            None,
+            None,
+            None,
+        );
     }
     let leaves: Vec<&str> = m.leaves.iter().map(|s| s.as_str()).collect();
     let failure = match m.enters {

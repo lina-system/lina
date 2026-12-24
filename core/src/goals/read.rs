@@ -494,11 +494,11 @@ impl Item {
             let blocked = result
                 .and_then(RunResult::parse)
                 .is_some_and(|r| r.result == Outcome::Blocked);
-            run["line"] = if run["state"] == "unverified" && !blocked {
-                cause
-                    .as_ref()
-                    .and_then(Value::as_str)
-                    .and_then(super::handoff::proof_line)
+            let cause = cause.as_ref().and_then(Value::as_str);
+            run["line"] = if cause == Some(branch::SIGN_IN_REFUSED) {
+                cause.map(str::to_owned)
+            } else if run["state"] == "unverified" && !blocked {
+                cause.and_then(super::handoff::proof_line)
             } else {
                 RunResult::line(run["line"].as_str(), result)
             }

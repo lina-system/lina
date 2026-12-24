@@ -96,6 +96,16 @@ pub(crate) async fn reserve(
     machine: Uuid,
     tracks_exit: bool,
 ) -> Result<Option<Value>, StoreError> {
+    // A node of the previous release would take the address (lina#2733).
+    if claim
+        .repo
+        .as_deref()
+        .is_some_and(super::branch::carries_sign_in)
+    {
+        let why = super::branch::SIGN_IN_REFUSED;
+        super::run_unstarted(tx, claim.run, claim.claim, why).await?;
+        return Ok(None);
+    }
     let setup = setup(
         claim.tool.as_deref(),
         claim.repo.as_deref(),
