@@ -1256,7 +1256,7 @@ async fn unsaved(node: &Path, work: &Path, seal: Seal) -> Result<Option<String>,
 fn unfinished(stderr: &[u8]) -> Option<String> {
     if stderr.len() >= 4000 {
         return Some(
-            "git printed too many warnings to tell whether it looked at everything".to_owned(),
+            "git's answer is too long to tell whether it looked at everything".to_owned(),
         );
     }
     let lines = String::from_utf8_lossy(stderr);
