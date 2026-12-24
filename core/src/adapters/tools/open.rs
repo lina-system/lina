@@ -47,15 +47,17 @@ const PAGE: &str = "WITH entries AS (
         SELECT l.line_id, l.at,
             '[line:' || l.line_id || '] ' || l.at || ' ' || l.grade
                 || CASE l.state
-                       WHEN 'replaced' THEN ' replaced' || coalesce(' by line:' || l.replaced_by, '')
+                       WHEN 'replaced' THEN ' replaced' || coalesce(' by line:' || successor.line_id, '')
                        WHEN 'ended' THEN ' ended ' || to_char(l.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
                                          || ' ' || l.end_reason
-                       ELSE CASE WHEN l.state = 'contested' THEN ' contested with line:' || l.contested_with
+                       ELSE CASE WHEN rival.line_id IS NOT NULL THEN ' contested with line:' || rival.line_id
                                  ELSE '' END
                             || CASE WHEN l.grade = 'external' THEN '' ELSE ' ' || l.text END
                    END AS entry
         FROM memory.pages AS p
         JOIN memory.lines AS l ON l.page_slug = p.slug
+        LEFT JOIN memory.lines AS successor ON successor.line_id = l.replaced_by
+        {rival}
         WHERE p.slug = $1
     ), spanned AS (
         SELECT e.line_id,
@@ -186,7 +188,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         needs.services.learned_findings,
     );
     let mut desc = format!(
-        "Open the whole text behind the ref of a search hit ({REFS}), at most {PAGE_CHARS} characters per call. A sum: ref is a summary of older turns: it opens to the messages it stands for, or to the summaries under it, each behind its own ref. A line: ref is a line of a brain page: it gives its page's ref and the msg: refs of its sources. A page: ref is a brain page: it opens to its text, then its lines, each behind its own ref; a replaced or ended line shows its state in place of its text. A replaced line: ref gives its immediate replacement as 'replaced_by', and as 'current' and 'now' the ref and text of the line that holds today; a 'now_next' beside a long 'now' is the position to pass as 'at' when you open 'current' for the rest. A null 'current' means no value is known to hold today: 'last' and 'last_state' then name the last correction and whether it was ended, is contested or was itself replaced. A goal, to-do or decision ref is a row of the work record, and every agent may open every one of them. Its text is the text search indexes. A decision's grade says who made it: owner the person, agent the agent's assumption, default the default. A goal ref may carry the goal's title instead of its id: one goal of that title opens, several answer with their refs. A file:<run id>/<name> ref is a file a proven run of a goal of yours handed in, by the name its result gives; its text comes in pages like a message, and only the goal's own agent may open it. When 'next' is a number, call again with at=next for the rest. A person's shared page and your own page about the same person are two pages, and opening one names the other when it exists."
+        "Open the whole text behind the ref of a search hit ({REFS}), at most {PAGE_CHARS} characters per call. A sum: ref is a summary of older turns: it opens to the messages it stands for, or to the summaries under it, each behind its own ref. A line: ref is a line of a brain page: it gives its page's ref and the msg: refs of its sources. A page: ref is a brain page: it opens to its text, then its lines, each behind its own ref; a replaced or ended line shows its state in place of its text. A replaced line: ref gives its immediate replacement as 'replaced_by', and as 'current' and 'now' the ref and text of the line that holds today; a 'now_next' beside a long 'now' is the position to pass as 'at' when you open 'current' for the rest. A null 'current' means no value is known to hold today: 'last' and 'last_state' then name the last correction you may read, if there is one, and whether it was ended, is contested or was itself replaced. A goal, to-do or decision ref is a row of the work record, and every agent may open every one of them. Its text is the text search indexes. A decision's grade says who made it: owner the person, agent the agent's assumption, default the default. A goal ref may carry the goal's title instead of its id: one goal of that title opens, several answer with their refs. A file:<run id>/<name> ref is a file a proven run of a goal of yours handed in, by the name its result gives; its text comes in pages like a message, and only the goal's own agent may open it. When 'next' is a number, call again with at=next for the rest. A person's shared page and your own page about the same person are two pages, and opening one names the other when it exists."
     );
     if needs.services.learned_findings {
         desc.push_str(
@@ -328,7 +330,7 @@ pub(super) async fn open(
             }
             Target::Line(id) => crate::memory::lines::open(tx, id, at, READ_CHARS).await?,
             Target::Span(id) => tx.query_opt(SPAN, &[&id, &at, &READ_CHARS]).await?,
-            Target::Page(slug) => tx.query_opt(PAGE, &[&slug, &at, &READ_CHARS]).await?,
+            Target::Page(slug) => tx.query_opt(&PAGE.replace("{rival}", trust::RIVAL), &[&slug, &at, &READ_CHARS]).await?,
             Target::Goal(id) => tx.query_opt(GOAL, &[&id, &at, &READ_CHARS]).await?,
             Target::Todo(id) => tx.query_opt(TODO, &[&id, &at, &READ_CHARS]).await?,
             Target::Decision(id) => tx.query_opt(DECISION, &[&id, &at, &READ_CHARS]).await?,

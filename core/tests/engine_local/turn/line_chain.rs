@@ -385,6 +385,11 @@ async fn a_chain_that_ends_in_no_standing_value_revives_none_and_quotes_none() {
         );
         let said = opened.to_string();
         assert!(words.iter().all(|w| !said.contains(w)), "{id}: {opened}");
+        assert_eq!(
+            opened.get("replaced_by").is_none(),
+            id == "withdrawn",
+            "{opened}"
+        );
         if id == "loop" {
             assert_eq!(opened["last_state"], "replaced");
             continue;
@@ -400,6 +405,30 @@ async fn a_chain_that_ends_in_no_standing_value_revives_none_and_quotes_none() {
             "{id}"
         );
     }
+
+    // A last line disputed only by a line of another agent reads as current, and that line is not named.
+    let before_shown = shared("The bus is late.").await;
+    let shown = shared("The bus is on time.").await;
+    let unseen = line("The bus is UNSEEN.", "beta-notes", "agent").await;
+    replace(before_shown, shown).await;
+    let contest =
+        "UPDATE memory.lines SET state = 'contested', contested_with = $2 WHERE line_id = $1";
+    c.owner.execute(contest, &[&shown, &unseen]).await.unwrap();
+    let opened = open("unseen-rival", before_shown).await;
+    assert_eq!(
+        (&opened["current"], &opened["now"]),
+        (&json!(refer(shown)), &json!("The bus is on time."))
+    );
+    assert!(!opened.to_string().contains(&refer(unseen)), "{opened}");
+    let calls = [("seen-rival", "open", json!({"ref": refer(before_shown)}))];
+    let opened = turn(&c.core, &c.stand_in, "beta", "Look it up.", &calls)
+        .await
+        .remove(0);
+    assert_eq!(
+        (&opened["current"], &opened["last"], &opened["last_state"]),
+        (&Value::Null, &json!(refer(shown)), &json!("contested"))
+    );
+    assert!(opened.get("now").is_none(), "{opened}");
 
     // Outside material is named and never quoted as the person's own fact.
     let opened = open("notice", before_notice).await;
