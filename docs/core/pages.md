@@ -41,13 +41,22 @@ The tool checks the size, secret mask, arguments and source message first. It re
 
 1. Refuse a command to a future agent (`instruction`).
 2. Hold an unresolved date (`relative_time`). Give the event an absolute date and try again.
-3. Hold an existing current or contested line on the same page (`duplicate`). The `kept` reference names the original. The attempt adds no source or event.
-4. Hold a calculated result (`derived`).
-5. Apply the store's existing checks for similar lines, replacements and protected lines.
+3. Refuse a line the person's own words do not state (`acknowledgement`, `forwarded`, `suggestion`; see [Whose words a line rests on](#whose-words-a-line-rests-on)).
+4. Hold an existing current or contested line on the same page (`duplicate`). The `kept` reference names the original. The attempt adds no source or event.
+5. Hold a calculated result (`derived`).
+6. Apply the store's existing checks for similar lines, replacements and protected lines.
 
 Setting `about` to another served agent's exact ID writes the line to `agent:<id>` in the same turn, using the same source, duplicate, `similar`, `replaces`, and `keeps` rules; naming the calling agent or an unserved ID is refused with the served agent IDs.
 
 The local checks recognize common English and Korean command and date forms. They catch arithmetic equations and a new total that sums the whole numbers in the source message. They cannot establish the meaning of every paraphrase or trace calculations across earlier messages.
+
+### Whose words a line rests on
+
+`core/src/memory/admission.rs` applies the same check to `remember` and to the person refiner. A word that appears only in forwarded text or in the agent's preceding reply is refused, and a bare acknowledgement states nothing.
+
+A bare yes or no is an answer, not an acknowledgement, when the preceding reply closes on its only question and that question asks for a listed fact about the person ("Do you have a dog?", "강아지 키우세요?"). The short English and Korean lists in `core/src/memory/admission/answers.rs` cover pets and family, home, work or school, marriage, smoking and places visited. A yes to any other question stays an acknowledgement, because it may be an offer, a proposal, a request for consent or the agent's own reading ("So you love pottery?"). A Korean question must also be the whole reply, because Korean leaves out whom it is about; the check does not see what the person said before. A yes after a reply that shows signs of a quote or a draft, or one that goes on ("Yes, sounds good."), stays an acknowledgement too.
+
+The line must restate the whole question in its tense, affirmed after a yes and denied after a no: "Were you married?" does not support "is married", and "more than two kids" does not support "two kids". A verb in the answer must fit the question as well: "Yes, I was." does not answer "Are you married?". A Korean question may ask with 도 (also), as in "고양이도 키우세요?"; the line then states the fact without 도. `remember` checks the whole preceding reply. The person refiner checks it too, while its model reads at most 2,000 characters of that reply: a longer one is sent as its start and its end, with a marker for the cut.
 
 ## Reading reactions (proposal)
 

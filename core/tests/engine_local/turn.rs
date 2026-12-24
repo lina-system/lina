@@ -30,6 +30,8 @@ mod learned_findings;
 mod node_undo;
 #[path = "notebook.rs"]
 mod notebook;
+#[path = "remember.rs"]
+mod remember;
 #[path = "turn/source_dates.rs"]
 mod source_dates;
 #[path = "turn/unkept.rs"]
