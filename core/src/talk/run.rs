@@ -3080,6 +3080,8 @@ impl<'a> Conversing<'a, '_> {
                         if work_ends && lines::starts_work(&line) {
                             self.drop_words().await;
                             self.starts_over = true;
+                            // An engine that replaces this one before the result gets no private feeling either.
+                            self.setup.worked = true;
                         }
                         if lines::is_tool_result(&line) {
                             self.setup.worked = true;

@@ -627,6 +627,86 @@ async fn a_message_about_an_item_waits_for_a_command_that_runs() {
     assert_eq!(count(&own, &told).await, 1);
 }
 
+/// Checks social replies until the turn works, as `BondReplyBoundary` does while a feeling is live.
+struct Social;
+
+impl Boundary for Social {
+    fn needs_check<'a>(&'a self, turn: &'a TurnContext) -> NeedsCheck<'a> {
+        Box::pin(async { turn.checked })
+    }
+
+    fn check<'a>(
+        &'a self,
+        _turn: &'a TurnContext,
+        _draft: &'a DraftReply,
+    ) -> Pin<Box<dyn Future<Output = CheckOutcome> + Send + 'a>> {
+        Box::pin(async { CheckOutcome::Pass })
+    }
+}
+
+/// A message that changes a scoped term cuts off a command that runs. The call already made the turn work, so the engine
+/// that goes on is told nothing of what the agent feels (lina#1955).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_that_replaces_one_at_its_first_command_gets_no_private_feeling() {
+    const REPLY: &str = "It is due on Friday.";
+    let db = support::database("world_switch_term_at_command");
+    let own = owner(&db).await;
+    seed_agent(&own, "alpha").await;
+    switch(&own, true).await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let asked = "When is the payment schedule due?";
+    let turn = seed_turn(&own, "alpha", None, asked, None).await;
+    let services = services(&store, "term-at-command", Arc::new(Social));
+    let (meeting, port) = Meeting::open().await;
+    let steps = [
+        json!({"do": "ask", "tool": "bash", "tier": "exec", "arguments": {"command": "true"}, "cut_off": true}),
+        say(REPLY),
+    ];
+    let engine = Engine::new("term-at-command", &steps, port);
+    let runs = talk::test_engine(engine.program(), Engine::home("term-at-command-engine"));
+    let (frames, _kept) = mpsc::unbounded_channel();
+    let person = async {
+        let here = meeting.arrived().await;
+        own.execute(
+            "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail)
+             SELECT gen_random_uuid(), 'alpha', conversation_id::uuid, uid, content, 'work',
+                 jsonb_build_object('terms', jsonb_build_array(jsonb_build_object(
+                     'id', gen_random_uuid(), 'avoid', 'slot', 'use', 'time', 'subject', 'payment schedule',
+                     'person', coalesce(nullif(btrim(speaker_ref), ''), speaker), 'status', 'active', 'source_uid', uid)))
+             FROM talk.messages WHERE role = 'user' ORDER BY message_id LIMIT 1",
+            &[],
+        )
+        .await
+        .unwrap();
+        let more = "The payment schedule of this month.";
+        (here, talk::test_steer(&services, &turn, more, None))
+    };
+    let running = talk::test_run_turn(
+        &services,
+        &runs,
+        turn.clone(),
+        frames,
+        std::future::pending(),
+    );
+    let whole = async { tokio::join!(running, person) };
+    let _ = tokio::time::timeout(WAIT, whole)
+        .await
+        .expect("the turn ends in time");
+    let sent: Vec<String> = engine
+        .played()
+        .frames
+        .iter()
+        .map(|frames| serde_json::to_string(frames).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 2, "the engine is replaced once");
+    for felt in &PRIVATE[..3] {
+        assert!(sent[0].contains(felt), "{felt}");
+        assert!(!sent[1].contains(felt), "{felt}");
+    }
+    let told = format!("SELECT count(*) FROM talk.messages WHERE content = '{REPLY}'");
+    assert_eq!(count(&own, &told).await, 1);
+}
+
 /// The engine may have written its last reply when such a message comes: it settles and does not pause. The person has
 /// been told that the turn took the message, so the turn goes on with it and answers it, once (lina#1955).
 #[tokio::test(flavor = "multi_thread")]

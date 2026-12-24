@@ -150,6 +150,11 @@ def called(n, step, frame, answer, result):
         reply = receive()
         if reply["type"] == answer and reply["id"] == frame["id"]:
             break
+    # The tool runs until the core ends the engine.
+    if step.get("cut_off") and not attempt:
+        with socket.create_connection(("127.0.0.1", plan["port"])):
+            while True:
+                receive()
     # The tool runs until the core asks for the pause, which it must wait for.
     if step.get("until_held") and not attempt:
         with socket.create_connection(("127.0.0.1", plan["port"])):
