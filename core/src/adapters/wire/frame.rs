@@ -851,10 +851,10 @@ pub enum Broken {
 /// Decode one engine line (without trailing newline); inspects `type` first to distinguish unknown vs malformed frames.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
     #[rustfmt::skip]
-    const KNOWN: [&str; 23] = [
+    const KNOWN: [&str; 24] = [
         "noted", "steered",
         "hello", "line", "rewrite", "tool_call", "ask", "unasked", "mask",
-        "piece", "report_card", "usage", "read", "settled", "held", "subagent", "subagent_progress", "retry", "command_declared", "command_started", "detach_task", "background_delivered", "error",
+        "piece", "report_card", "usage", "read", "settled", "held", "subagent", "subagent_progress", "retry", "mcp_listed", "command_declared", "command_started", "detach_task", "background_delivered", "error",
     ];
     if line.len() > FRAME_LIMIT {
         return Err(Broken::Oversize);
@@ -914,6 +914,12 @@ mod tests {
         assert_eq!((r.id.as_str(), r.from.as_str(), r.to.as_str(), r.reason), ("1-A", "m", "lead", RetryReason::LowConfidence));
         assert!(matches!(decode(br#"{"type":"subagent","id":"0-A","agent":"code","state":"paused","model":"m","tokens":0}"#), Err(Broken::Malformed(_))));
         assert!(matches!(decode(br#"{"type":"retry","id":"0-A","from":"m","to":"n","reason":"cheaper"}"#), Err(Broken::Malformed(_))));
+    }
+
+    #[test]
+    fn what_a_server_listed_decodes() {
+        let Ok(FromEngine::McpListed(l)) = decode(br#"{"type":"mcp_listed","server":"notes","ok":true,"tools":[{"name":"find","read_only":true}]}"#) else { panic!("mcp_listed"); };
+        assert!(l.server == "notes" && l.ok && l.tools.len() == 1);
     }
 
     #[test]
