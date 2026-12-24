@@ -2347,8 +2347,13 @@ async fn what_the_store_does_today_around_a_kept_interpretation() {
 
 /// Forgets a message through the production order while a World event and a view rest on it.
 async fn forget_a_cited_message(lab: &Lab) -> String {
-    lab._db
-        .lina_core(&["agent", "set", "probe", "--model", "test-model"]);
+    lab.owner
+        .execute(
+            "INSERT INTO world.agents (agent_id, model) VALUES ('probe', 'test-model')",
+            &[],
+        )
+        .await
+        .unwrap();
     let conversation = Uuid::new_v4();
     lab.owner
         .execute(
