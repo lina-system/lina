@@ -28,6 +28,31 @@ const HAD_BRAIN: &str =
 const LOCK: &str = "SELECT pg_advisory_xact_lock(hashtextextended('memory.index', 0))";
 const LIST_PENDING_PURGES: &str = "SELECT purge_id, kind, page_id, page_path, include_history, line_digest FROM memory.list_pending_repo_purges()";
 const COMPLETE_PENDING_PURGE: &str = "SELECT memory.complete_repo_purge($1)";
+/// Each forgotten page. One made again under the same path since is another page, unless the Brain, whose pages are `$1`,
+/// has the very file there that was forgotten.
+const PURGE_PAGES_AGAIN: &str =
+    "SELECT memory.enqueue_repo_purge('page', f.page_id, f.page_path, bool_or(f.kind = 'page_history'), NULL)
+    FROM memory.forgotten AS f
+    WHERE f.kind IN ('page', 'page_history') AND f.page_id IS NOT NULL
+        AND (f.kind = 'page_history' OR NOT EXISTS (SELECT FROM memory.pages AS p WHERE p.path = f.page_path)
+            OR EXISTS (SELECT FROM jsonb_array_elements($1::jsonb) AS g(page)
+                WHERE g.page->>'path' = f.page_path AND g.page->>'sha256' = f.content_sha256))
+        AND NOT EXISTS (SELECT FROM memory.list_pending_repo_purges() AS q WHERE q.kind = 'page'
+            AND q.page_id = f.page_id AND q.page_path IS NOT DISTINCT FROM f.page_path
+            AND q.include_history >= (f.kind = 'page_history'))
+    GROUP BY f.page_id, f.page_path";
+/// The forgotten lines among those of the pages in `$1`, by the page's path.
+const FORGOTTEN_LINES: &str = "SELECT DISTINCT f.page->>'path', l.line->>'text'
+    FROM jsonb_array_elements($1::jsonb) AS f(page)
+    CROSS JOIN LATERAL jsonb_array_elements(f.page->'lines') AS l(line)
+    JOIN memory.forgotten AS g ON g.kind = 'line' AND g.page_slug = f.page->>'slug'
+        AND g.content_sha256 = encode(sha256(convert_to(memory.fold(l.line->>'text'), 'UTF8')), 'hex')
+    WHERE NOT EXISTS (SELECT FROM memory.lines AS b
+        WHERE b.in_file AND b.page_slug = g.page_slug AND b.text = l.line->>'text')";
+const PURGE_LINE_AGAIN: &str =
+    "SELECT memory.enqueue_repo_purge('line', NULL, $1::text, false, $2::text)
+    WHERE NOT EXISTS (SELECT FROM memory.list_pending_repo_purges() AS q
+        WHERE q.kind = 'line' AND q.page_path = $1::text AND q.line_digest = $2::text)";
 
 #[derive(Debug, thiserror::Error)]
 pub enum IndexError {
@@ -65,6 +90,7 @@ pub(crate) fn line_digest(text: &str) -> String {
 }
 
 pub async fn sync(store: &Store, forge: &Git) -> Result<(), IndexError> {
+    purge_again(store, forge).await?;
     let synced = drain_pending(store, forge).await?;
     if !synced {
         sync_inner(store, forge).await?;
@@ -95,8 +121,46 @@ struct PendingPurge {
     line_digest: Option<String>,
 }
 
-async fn drain_pending(store: &Store, forge: &Git) -> Result<bool, IndexError> {
-    let pending: Vec<PendingPurge> = store
+/// The commit the index was last made from.
+async fn indexed(store: &Store) -> Result<Option<String>, StoreError> {
+    store
+        .shared(async |tx| Ok(tx.query_opt(MARK, &[]).await?.map(|r| r.get(0))))
+        .await
+}
+
+/// A Brain that does not have the indexed commit is another one than the index knows. One put back from a backup still
+/// holds what was forgotten since, whose purge is long done, so all of it is queued once more. Answers whether it was.
+async fn purge_again(store: &Store, forge: &Git) -> Result<bool, IndexError> {
+    let Some(mark) = indexed(store).await? else {
+        return Ok(false);
+    };
+    let head = match forge.head(BRAIN).await {
+        Err(error) if repository_absent(&error) => return Ok(false),
+        found => found?,
+    };
+    let Some(head) = head.filter(|head| *head != mark) else {
+        return Ok(false);
+    };
+    if forge.descends(BRAIN, &mark).await? {
+        return Ok(false);
+    }
+    let pages = page::pages(forge.files(BRAIN, &head, ".md").await?);
+    store
+        .shared(async |tx| {
+            tx.execute(PURGE_PAGES_AGAIN, &[&Json(&pages)]).await?;
+            for row in tx.query(FORGOTTEN_LINES, &[&Json(&pages)]).await? {
+                let (path, text): (&str, &str) = (row.get(0), row.get(1));
+                tx.execute(PURGE_LINE_AGAIN, &[&path, &page::line_digest(text)])
+                    .await?;
+            }
+            Ok(())
+        })
+        .await?;
+    Ok(true)
+}
+
+async fn pending(store: &Store) -> Result<Vec<PendingPurge>, StoreError> {
+    store
         .shared(async |tx| {
             let rows = tx.query(LIST_PENDING_PURGES, &[]).await?;
             Ok(rows
@@ -111,13 +175,18 @@ async fn drain_pending(store: &Store, forge: &Git) -> Result<bool, IndexError> {
                 })
                 .collect())
         })
-        .await?;
-    if pending.is_empty() {
+        .await
+}
+
+async fn drain_pending(store: &Store, forge: &Git) -> Result<bool, IndexError> {
+    if pending(store).await?.is_empty() {
         return Ok(false);
     }
+    // Before a purge moves the index on to this Brain.
+    purge_again(store, forge).await?;
 
     let mut sync_ids = Vec::new();
-    for item in pending {
+    for item in pending(store).await? {
         match item.kind.as_str() {
             "page" => {
                 if let Some(page_id) = item.page_id {
@@ -165,15 +234,7 @@ async fn complete_purge(store: &Store, purge_id: i64) -> Result<(), StoreError> 
 }
 
 async fn index(store: &Store, forge: &Git, head: &str) -> Result<(), IndexError> {
-    let mark = store
-        .shared(async |tx| {
-            Ok(tx
-                .query_opt(MARK, &[])
-                .await?
-                .map(|r| r.get::<_, String>(0)))
-        })
-        .await?;
-    if mark.as_deref() == Some(head) {
+    if indexed(store).await?.as_deref() == Some(head) {
         return Ok(());
     }
     store
@@ -341,6 +402,9 @@ pub async fn append_area_line(
     text: &str,
 ) -> Result<AreaPageWrite, AreaPageError> {
     let path = area_path(area);
+    if purge_again(store, forge).await? {
+        drain_pending(store, forge).await?;
+    }
     for attempt in 0..2 {
         let (existing, was) = match forge.read_version(BRAIN, None, &path).await {
             Ok((bytes, oid)) => {

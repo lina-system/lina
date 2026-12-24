@@ -819,6 +819,16 @@ impl Git {
         Ok((scratch, dir, head))
     }
 
+    /// Whether the head of `repo` is `commit` or comes after it. A commit the repository does not have is an error to git.
+    pub(crate) async fn descends(&self, repo: &str, commit: &str) -> Result<bool, ForgeError> {
+        let (_s, dir, head) = self.open_clone(repo, NO_CONTENTS).await?;
+        let Some(head) = head else {
+            return Ok(false);
+        };
+        let ancestor = ["merge-base", "--is-ancestor", commit, &head];
+        Ok(git(&dir, &ancestor).await.is_ok())
+    }
+
     async fn open_fetch(
         &self,
         repo: &str,
