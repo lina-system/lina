@@ -9,7 +9,7 @@ const WEDNESDAY: &str = "The delivery is on Wednesday.";
 const PAGE: &str = "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES
     ('delivery', '*', 'concept', 'Delivery', ''), ('beta-notes', 'beta', 'concept', 'Notes', '')";
 
-fn parsed(stand_in: &StandIn, id: &str) -> Value {
+pub(super) fn parsed(stand_in: &StandIn, id: &str) -> Value {
     let answer = stand_in.answer(id);
     let text = answer["text"].as_str().unwrap();
     serde_json::from_str(text).unwrap_or_else(|e| panic!("{id}: {e}: {text}"))
@@ -17,7 +17,7 @@ fn parsed(stand_in: &StandIn, id: &str) -> Value {
 
 /// One turn of `agent` that makes `calls`, and their results. The core runs the calls of a turn at the same time, so a
 /// change and a read that depends on it belong in separate turns.
-async fn turn(
+pub(super) async fn turn(
     core: &Core,
     stand_in: &StandIn,
     agent: &str,

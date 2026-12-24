@@ -32,6 +32,8 @@ mod line_chain;
 mod node_undo;
 #[path = "notebook.rs"]
 mod notebook;
+#[path = "turn/open_budget.rs"]
+mod open_budget;
 #[path = "turn/source_dates.rs"]
 mod source_dates;
 #[path = "turn/unkept.rs"]
