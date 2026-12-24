@@ -778,18 +778,21 @@ async fn outcome(own: &Client, run: &Run, protected: bool, unchecked: bool) -> O
             );
         }
         // Words after a cut turn are an ordinary message, whatever the work was.
-        let mut open = played.last_open().clone();
-        // An engine that goes on after the check ended says so to its shell only: the model is not told. Any other
-        // engine that says it is a fault.
-        if open.get("takes_over").is_some() {
-            assert!(
-                unchecked && played.prompts().len() > 1,
-                "{agent}: an engine takes over from none"
+        // An engine that goes on after work ended the check is told so for its shell, not for the model. It is so for
+        // each engine after the first of such a turn, and for no other.
+        for (nth, frames) in played.frames.iter().enumerate() {
+            let open = frames.iter().find(|f| f["type"] == "open").unwrap();
+            let expected = (unchecked && nth > 0).then_some(json!(true));
+            assert_eq!(
+                open.get("takes_over"),
+                expected.as_ref(),
+                "{agent}: takes_over of engine {nth}"
             );
-            // `retain` keeps the order of the other fields, which are compared as text.
-            let fields = open.as_object_mut().unwrap();
-            fields.retain(|name, _| name != "takes_over");
         }
+        let mut open = played.last_open().clone();
+        // `retain` keeps the order of the other fields, which are compared as text.
+        let fields = open.as_object_mut().unwrap();
+        fields.retain(|name, _| name != "takes_over");
         let request = compared_request(&open, protected && n == 0);
         add(Part::Quality, request);
         // The notes that go with the person's words. World text has its place in the prompt, never here.
