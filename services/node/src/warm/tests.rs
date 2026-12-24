@@ -382,3 +382,85 @@ async fn stopped_or_killed_layer_owner_needs_only_one_sweep() {
         );
     }
 }
+
+/// What the recipe or a worker leaves in its folder starts no program of the node's git. The test runs itself again with
+/// a `git` in front of the real one that leaves it in every folder the recipe can write by then, before each call.
+#[tokio::test]
+async fn no_git_call_of_a_build_uses_what_lies_in_a_folder_the_recipe_can_write() {
+    use std::process::Command;
+    const CHILD: &str = "LINA_TEST_PLANTED_CHILD";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let (ran, calls) = (Path::new(&dir).join("ran"), Path::new(&dir).join("calls"));
+        let (_temp, store, cfg, job) = fixture();
+        let checkout = job.source.clone();
+        let planted = Command::new("plant").arg(&checkout).status().unwrap();
+        assert!(planted.success());
+        fs::remove_file(&calls).unwrap();
+        let run = Uuid::new_v4();
+        store.build(job, cfg, core(), run).await.unwrap();
+        assert!(!ran.exists(), "git ran a program that was left for it");
+        let calls = fs::read_to_string(calls).unwrap();
+        let work = store.root.join(format!("runs/warm-{run}/source"));
+        assert!(calls.contains("/source.partial\n"), "{calls}");
+        for folder in [&work, &checkout] {
+            let mut lines = calls.lines();
+            assert!(
+                lines.all(|at| Path::new(at) != folder),
+                "git ran in a folder that the recipe or a worker can write: {calls}"
+            );
+        }
+        for folder in [work, checkout] {
+            git(&folder, &["status"]);
+            assert!(ran.exists(), "set-up: nothing was left in {folder:?}");
+            fs::remove_file(&ran).unwrap();
+        }
+        return;
+    }
+    let temp = TempDir::new("planted");
+    let dir = temp.path().canonicalize().unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|folder| folder.join("git"))
+        .find(|git| git.is_file())
+        .unwrap();
+    script(&dir, "program", "#!/bin/sh\n: > \"$TMPDIR/ran\"\n");
+    script(
+        &dir,
+        "plant",
+        r#"#!/bin/sh
+set -eu
+printf '[core]\n\tfsmonitor = %s\n' "$TMPDIR/program" >> "$1/.git/config"
+mkdir -p "$1/.git/hooks"
+for hook in post-checkout post-index-change reference-transaction; do
+  cp "$TMPDIR/program" "$1/.git/hooks/$hook"
+done
+"#,
+    );
+    script(
+        &dir,
+        "git",
+        &format!(
+            r#"#!/bin/sh
+for work in "$TMPDIR"/*/warm/runs/*/source; do
+  if test -d "$work/.git"; then plant "$work" || exit 97; fi
+done
+pwd -P >> "$TMPDIR/calls"
+exec '{}' "$@"
+"#,
+            real.display()
+        ),
+    );
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "warm::tests::no_git_call_of_a_build_uses_what_lies_in_a_folder_the_recipe_can_write",
+            "--nocapture",
+        ])
+        .env(CHILD, &dir)
+        .env("TMPDIR", &dir)
+        .env("PATH", format!("{}:{path}", dir.display()))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
+}
