@@ -940,5 +940,51 @@ async fn a_run_whose_goal_stops_while_its_files_are_read_is_not_handed_out() {
     assert_eq!(r.h.run_state(next).await, "cancelled");
 }
 
+/// What the run of the second task ends with, when `change` has touched the first task's stored file before it starts.
+async fn started_after(name: &str, change: impl FnOnce(&Path)) -> (String, String, bool) {
+    let mut r = researched(name).await;
+    r._runner = None;
+    let (run, sha): (Uuid, Vec<u8>) = r.h.shared(async |tx| {
+        let row = tx.query_one("SELECT a.run_id, a.sha256 FROM goals.artifacts a JOIN goals.runs r USING (run_id) WHERE r.task_id = $1 AND a.name = 'lund.md'", &[&r.research.0]).await?;
+        Ok((row.get(0), row.get(1)))
+    }).await;
+    change(&artifacts::blob(&r.h.core.home, RunId(run), &sha));
+    let next = r.h.queue_run(r.report, REPORT, None).await;
+    let _node = r.h.runner("machine", &r.token, 1, &[]);
+    eventually("task 2's run did not end", async || {
+        let state = r.h.run_state(next).await;
+        (!matches!(state.as_str(), "queued" | "running" | "checking")).then_some(())
+    })
+    .await;
+    let handed =
+        r.h.task_dir("machine", r.report)
+            .join("work/after/1/lund.md");
+    let (state, cause, ..) = run_info(&r.h.store, next).await;
+    (state, cause, handed.exists())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_is_not_handed_a_stored_file_whose_bytes_changed() {
+    let (state, cause, handed) = started_after("run_after_changed", |file| {
+        fs::write(file, "Lund has 129000 people.\n").unwrap();
+    })
+    .await;
+    assert!(
+        !handed
+            && cause.contains("lund.md of task 1 was not read: its staged copy is not the file"),
+        "{state}: {cause}, handed over: {handed}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_whose_stored_file_is_gone_ends_with_its_name() {
+    let (state, cause, handed) =
+        started_after("run_after_gone", |file| fs::remove_file(file).unwrap()).await;
+    assert!(
+        !handed && cause.contains("lund.md of task 1 was not read: its staged copy is gone"),
+        "{state}: {cause}, handed over: {handed}"
+    );
+}
+
 #[path = "node_suite/end_delivery.rs"]
 mod end_delivery;
