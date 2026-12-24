@@ -141,7 +141,9 @@ public enum StoreSnapshotCopy {
             let folder = files.temporaryDirectory.appendingPathComponent(name)
             guard let lock = lockIfAbandoned(folder) else { continue }
             defer { close(lock) }
-            do { try remove(folder) } catch { failed += 1 }
+            do { try remove(folder) } catch where files.fileExists(atPath: folder.path) { failed += 1 } catch {
+                // Its owner or another start had just removed it.
+            }
         }
         return failed
     }

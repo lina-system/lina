@@ -77,13 +77,18 @@ async fn final_count(root: &str) -> Option<Result<Count, ReadError>> {
         DateTime::from_timestamp(3, 0).unwrap(),
     );
     let (excluded, progress) = (HashSet::from(["out".to_owned()]), Progress::default());
-    loop {
-        let mailbox = Mailbox::open(root, &token, &[]).await.unwrap();
-        let counted = mailbox.count(start, end, &excluded, &progress).await;
-        if !matches!(counted, Some(Ok(Count::Pending))) {
-            return counted;
+    let counting = async {
+        loop {
+            let mailbox = Mailbox::open(root, &token, &[]).await.unwrap();
+            let counted = mailbox.count(start, end, &excluded, &progress).await;
+            if !matches!(counted, Some(Ok(Count::Pending))) {
+                return counted;
+            }
         }
-    }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), counting)
+        .await
+        .expect("the count stays pending")
 }
 
 #[tokio::test]
