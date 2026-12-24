@@ -144,7 +144,8 @@ impl Lock {
         present(fs::remove_file(&next))?;
         let file = File::create_new(&next)?;
         made(&next);
-        file.lock()?;
+        // Any process of this user can lock the new file first. The disk lock is held, so never wait here.
+        file.try_lock()?;
         let mut record = UnlockOnDrop(file);
         write!(record.0, "{by} (pid {})", process::id())?;
         fs::rename(next, path)?;
