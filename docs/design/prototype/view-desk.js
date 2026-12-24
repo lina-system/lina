@@ -117,6 +117,8 @@ const deskCard = (f) =>
   )
 const deskFile = (f, depth = 0) =>
   `<div class="deskLine" style="--depth:${depth}">${btn('file:' + f.id, `<span>${icon('deskFile')}${esc(f.name)}</span>${by(f.a)}<span>${f.date}</span><span>${f.size} KB</span><span>${kindOf(f)}</span>`, 'deskRow')}${btn('pin:' + f.id, icon('star'), 'deskStar' + (f.pin ? ' isOn' : ''), f.name + (f.pin ? ' 핀 해제' : ' 핀 고정'))}</div>`
+const deskTools = (row) =>
+  tools.map((t, i) => `<div class="deskLine">${row(t, i)}${btn('pinTool:' + i, icon('star'), 'deskStar' + (t.pin ? ' isOn' : ''), t.title + (t.pin ? ' 핀 해제' : ' 핀 고정'))}</div>`).join('')
 function deskFolder(goal) {
   const inside = files.filter((f) => f.goal === goal && !isTool(f)),
     open = folder === goal
@@ -158,7 +160,8 @@ function deskTable() {
     group('영역', goals.filter((g) => !inboxGoals.includes(g)).map(deskFolder).join('')) +
     group(
       '도구',
-      files.filter(isTool).map((f) => btn('file:' + f.id, `<span>${icon('nodes')}${f.name}</span>`, 'deskRow deskFolder')).join(''),
+      files.filter(isTool).map((f) => btn('file:' + f.id, `<span>${icon('nodes')}${f.name}</span>`, 'deskRow deskFolder')).join('') +
+        deskTools((t, i) => btn('tool:' + i, `<span>${icon('panel')}${t.title}</span>`, 'deskRow deskFolder')),
     )
   )
 }
@@ -191,7 +194,7 @@ function deskColumn(f) {
   const place = (goal) => branch(goal, goal, 1, found.filter((x) => x.goal === goal).map((x) => leaf(x, 2)).join(''))
   return `<div class="deskSide"><div class="deskSideTools">${deskBtn('find', icon('search'), 'square', `aria-label="파일 검색" aria-expanded="${finding}"`)}${deskBtn('filter', icon('funnel'), 'square', `aria-label="필터" aria-expanded="${filtering}"`)}</div>${finding ? deskField() : ''}${filtering ? deskFilters() : ''}
   <div class="deskTree"><h2>파일</h2>${branch('inbox', '인박스', 0, goals.filter((g) => inboxGoals.includes(g)).map(place).join('') + found.filter((x) => !x.goal).map((x) => leaf(x, 1)).join(''))}${branch('areas', '영역', 0, goals.filter((g) => !inboxGoals.includes(g)).map(place).join(''))}</div>
-  ${deskHead('도구')}${files.filter(isTool).map((x) => btn('file:' + x.id, icon('nodes') + `<span class="grow">${x.name}</span>`, 'deskLeaf' + (x === f ? ' isOpen' : ''))).join('')}</div>`
+  ${deskHead('도구')}${files.filter(isTool).map((x) => btn('file:' + x.id, icon('nodes') + `<span class="grow">${x.name}</span>`, 'deskLeaf' + (x === f ? ' isOpen' : ''))).join('')}${deskTools((t, i) => btn('tool:' + i, icon('panel') + `<span class="grow">${t.title}</span>`, 'deskLeaf'))}</div>`
 }
 // Two texts side by side: the lines they share, in order, stand level; the rest is removed on the left or added on the right.
 function deskPairs(before, after) {

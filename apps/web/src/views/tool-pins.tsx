@@ -3,8 +3,10 @@ import { readJson, writeJson } from "../../../client/src/data/storage";
 import { VIEW_WORD, W } from "../../../client/src/words";
 import type { ViewSummary } from "../../../client/src/views/view-model";
 import { href, navigate } from "../router";
+import { StarIcon } from "../screens/desk-icons";
 import { Group, SettingRow } from "../screens/settings-parts";
 import { PanelIcon } from "../ui/icons";
+import { useApp } from "../ui/parts";
 import { RailMenu } from "../ui/rail-menu";
 import { useViews } from "./view-route";
 
@@ -37,8 +39,8 @@ function usePinnedTools(pins: readonly string[]): readonly ViewSummary[] {
 }
 
 export function ToolPin({ view }: { view: ViewSummary }) {
-  const pinned = usePins().includes(view.id);
-  return <button type="button" class="desk-pin" aria-label={`${view.title} ${W.pinned}`} aria-pressed={pinned} onClick={() => toggle(view.id)}>{pinned ? "★" : "☆"}</button>;
+  const { wide } = useApp(), pinned = usePins().includes(view.id);
+  return <button type="button" class="desk-pin" aria-label={`${view.title} ${W.pinned}`} aria-pressed={pinned} onClick={() => toggle(view.id)}>{wide ? <StarIcon /> : pinned ? "★" : "☆"}</button>;
 }
 
 function RailTools({ pins }: { pins: readonly string[] }) {

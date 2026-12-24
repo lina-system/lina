@@ -19,6 +19,7 @@
 .desk-scroll { margin-top: var(--heading-before); overflow-x: auto; background: var(--bg); }
 .desk .view-list { --pin-width: 32px; }
 .stack .desk .view-list { --pin-width: var(--touch-min); }
+.stack .desk .view-list .desk-row { padding-right: var(--pin-width); }
 .desk-table { --pin-width: 32px; --desk-columns: 2fr 1fr 1.2fr 0.8fr 0.9fr; }
 .stack .desk-table { --pin-width: var(--touch-min); }
 .desk .desk-table .desk-tree { margin: 0; border-radius: 0; overflow: visible; }
@@ -187,8 +188,8 @@
   .split .desk-holds { display: block; grid-column: 2 / -1; padding-left: 27px; color: var(--label-2); font-weight: var(--w-regular); }
 }
 .split .desk .desk-scroll + .list-section { margin-inline: var(--inset); }
-.split .desk .view-list .desk-row { gap: 8px; min-height: 36px; padding-inline: 20px var(--gap); }
-.split .desk .desk-scroll + .list-section .view-list { border-top: 0; }
+.split .desk .view-list .desk-row { gap: 8px; min-height: 36px; padding-inline: 20px var(--pin-width); }
+.split .desk .desk-scroll + .list-section .view-list { --pin-width: 48px; border-top: 0; }
 .split .desk .view-list .desk-row > .icon { width: 17px; height: 17px; color: var(--accent); }
 
 /* An open file or tool: the Desk is one column under its own title, and the rest of the window is the file's. */
@@ -223,7 +224,7 @@
 .desk .desk-files + .list-section .section-head { align-items: center; min-height: 44px; margin: 0; font-size: var(--t-body); line-height: var(--lh-body); }
 .desk .desk-files + .list-section .rows.view-list { display: grid; gap: 2px; margin-inline: var(--inset); border: 0; }
 .desk .desk-files + .list-section .view-list .row { border: 0; }
-.split .desk .desk-files + .list-section .desk-row { gap: 10px; min-height: 40px; padding-inline: 12px; border-radius: var(--r-ctl); }
+.split .desk .desk-files + .list-section .desk-row { gap: 10px; min-height: 40px; padding-inline: 12px var(--pin-width); border-radius: var(--r-ctl); }
 .desk .desk-files + .list-section .desk-name { font-weight: var(--w-row); }
 .split .desk .desk-files + .list-section .desk-row:not([aria-current]) > .icon { color: var(--label-2); }
 .desk .desk-files + .list-section .desk-row[aria-current] { background: var(--flat-select); color: var(--flat-ink); }

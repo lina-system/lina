@@ -29,6 +29,22 @@ test("a pinned tool opens from the menu after a reload and is found by part of i
   await expect(page.getByRole("textbox", { name: "검색" })).toHaveValue("queue");
 });
 
+test("a long tool name ends before its star, in the Desk and beside an open file", async ({ page }, info) => {
+  test.skip(!["wide", "phone"].includes(info.project.name));
+  for (const place of info.project.name === "wide" ? ["#/desk", "#/desk/home/list.md"] : ["#/desk"]) {
+    await gotoSynthetic(page, place);
+    const row = page.getByTestId("desk-views").getByRole("listitem").first();
+    if (place !== "#/desk") await expect(page.locator(".desk-files")).toBeVisible();
+    const [name, star] = await row.evaluate((el) => {
+      const label = el.querySelector(".desk-name")!;
+      label.textContent = "A tool with a long name ".repeat(12);
+      return [label.getBoundingClientRect(), el.querySelector(".desk-pin")!.getBoundingClientRect()].map(({ left, right }) => ({ left, right }));
+    });
+    expect(name.right, place).toBeGreaterThan(star.left - 60);
+    expect(name.right, place).toBeLessThanOrEqual(star.left);
+  }
+});
+
 test("the pinned tools stay inside a short window", async ({ page }, info) => {
   test.skip(info.project.name !== "wide");
   await page.addInitScript(() => localStorage.setItem("lina-app:tool-pins", JSON.stringify(["view_7c2e91a04b6d", "view_3f9a1c20b7de"])));

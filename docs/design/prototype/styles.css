@@ -3860,6 +3860,9 @@ main:has(> .fileDetail > .deskSide) {
   color: var(--label);
   font-weight: 400;
 }
+.deskLine > .deskLeaf {
+  padding-right: 44px;
+}
 .deskLeaf.isFolder {
   font-weight: 600;
 }
