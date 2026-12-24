@@ -959,4 +959,15 @@ final class CuaGateTests: XCTestCase {
         try assertAllRefused([call("browser_prepare", #"{"strategy":{"kind":"existing_profile"},"pid":500,"window_id":61}"#)],
                              "is excluded from screen control", exitCode: .number(77))
     }
+
+    func testKeysReachTheDriverOnlyInTheBackground() throws {
+        let key = #""pid":500,"key":"a""#
+        let modes = [#""foreground""#, #""Foreground""#, #""auto""#, "null", "true"]
+        try assertAllRefused(modes.flatMap { mode in ["delivery_mode", "dispatch"].flatMap { field in
+            [call("press_key", "{\(key),\"\(field)\":\(mode)}"), call("hotkey", "{\(key),\"\(field)\":\(mode)}"),
+             call("run_steps", "{\"steps\":[{\"key\":{\(key),\"\(field)\":\(mode)}}]}"),
+             call("run_steps", "{\"\(field)\":\(mode),\"steps\":[{\"return\":{\"pid\":500}}]}")]
+        } } + [call("run_steps", "{\"foreground_fallback\":true,\"steps\":[{\"hotkey\":{\(key)}}]}")],
+                             "keys can reach any app in the foreground", exitCode: .number(77))
+    }
 }

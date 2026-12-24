@@ -25,7 +25,7 @@ struct WindowOwners: Sendable {
 
 /// Fixed sentences: the audit log writes them as they are, so they never quote the request.
 enum CuaTargetRefusal: Error {
-    case ownWindow, excludedApp, unknownTarget, freeCode, foreground, drag, browserDrag
+    case ownWindow, excludedApp, unknownTarget, freeCode, foreground, foregroundKeys, drag, browserDrag
 
     /// Not the lease's 75: trying again does not help.
     static let exitCode = 77
@@ -36,6 +36,7 @@ enum CuaTargetRefusal: Error {
         case .unknownTarget: "hands.excluded_app: the target window could not be determined"
         case .freeCode: "hands.excluded_app: this tool can reach any window and is not allowed"
         case .foreground: "hands.excluded_app: the pointer can hit any window in the foreground; leave delivery_mode out or use background, without foreground_fallback"
+        case .foregroundKeys: "hands.excluded_app: keys can reach any app in the foreground; leave delivery_mode out or use background, without foreground_fallback"
         case .drag: "hands.excluded_app: drag is not available, because its end point cannot be checked"
         case .browserDrag: "hands.excluded_app: a drag in a web page works only with input_route \"dom_event\" and refs, as a single call"
         }
@@ -47,6 +48,7 @@ enum CuaTargetRefusal: Error {
         case .unknownTarget: "hands.excluded_app: unresolved"
         case .freeCode: "hands.excluded_app: free code"
         case .foreground: "hands.excluded_app: foreground pointer"
+        case .foregroundKeys: "hands.excluded_app: foreground keys"
         case .drag: "hands.excluded_app: drag"
         case .browserDrag: "hands.excluded_app: browser drag"
         }
@@ -116,6 +118,27 @@ struct CuaTargetGuard: Sendable {
         let needsFront = ["run_steps", "run_actions"].contains(name)
             ? try Self.stepsNeedFront(args) : try Self.needsFront(name, args, Self.named(args, target: Self.targetTools.contains(name)))
         if needsFront { try check(owners.front()) }
+        try Self.refuseForegroundKeys(name, args)
+    }
+
+    /// In the foreground the driver posts these keys to the queue of the whole Mac, which names no process. What holds the
+    /// keyboard gets them, and that can be an open panel of another app than the one in front. `type_text` is posted to the
+    /// named process, except for Screen Sharing and the iOS Simulator.
+    private static func refuseForegroundKeys(_ name: String, _ args: [String: JSONValue]) throws {
+        var calls = [(name, args)], batch: [String: JSONValue]?
+        if ["run_steps", "run_actions"].contains(name), case .array(let steps) = args["steps"] {
+            calls = try steps.compactMap { step in try action(of: step.object ?? [:]) }
+            batch = args
+        }
+        for (tool, args) in calls where ["press_key", "hotkey"].contains(tool) {
+            guard onlyBackground(args, batch: batch) else { throw CuaTargetRefusal.foregroundKeys }
+        }
+    }
+
+    private static func onlyBackground(_ args: [String: JSONValue], batch: [String: JSONValue]?) -> Bool {
+        let modes = [args["delivery_mode"], args["dispatch"], batch?["delivery_mode"], batch?["dispatch"]]
+        let fallback = batch?["foreground_fallback"]
+        return modes.allSatisfy { $0 == nil || $0 == .string("background") } && (fallback == nil || fallback == .bool(false))
     }
 
     /// Provisional: the driver does not check that a drag ends in the named window, and macOS lets a drop follow the
@@ -181,16 +204,12 @@ struct CuaTargetGuard: Sendable {
     /// the named window, and another window can lie over it. `dispatch` is its old name for `delivery_mode`. A batch
     /// passes its mode on to its steps, and `foreground_fallback` repeats a step in the foreground.
     private static func refuseForeground(_ tool: String, _ args: [String: JSONValue], batch: [String: JSONValue]?) throws {
-        let fallback = batch?["foreground_fallback"]
         if pointerTools.contains(tool) {
-            let modes = [args["delivery_mode"], args["dispatch"], batch?["delivery_mode"], batch?["dispatch"]]
-            guard modes.allSatisfy({ $0 == nil || $0 == .string("background") }), fallback == nil || fallback == .bool(false) else {
-                throw CuaTargetRefusal.foreground
-            }
+            guard onlyBackground(args, batch: batch) else { throw CuaTargetRefusal.foreground }
         } else if ["type_text", "type_text_chars", "press_key", "hotkey"].contains(tool), has(args, "x") || has(args, "y") {
             // With a point, the keyboard tools click there first.
             var modes: [JSONValue?] = [args["dispatch"], batch?["delivery_mode"], batch?["dispatch"]]
-            if ![nil, .null, .bool(false)].contains(fallback) { modes.append(.string("foreground")) }
+            if ![nil, .null, .bool(false)].contains(batch?["foreground_fallback"]) { modes.append(.string("foreground")) }
             if let own = args["delivery_mode"], batch == nil || own.string != nil { modes = [own] }
             if modes.contains(where: { $0?.string?.lowercased() == "foreground" }) { throw CuaTargetRefusal.foreground }
         }
