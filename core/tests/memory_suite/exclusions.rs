@@ -3726,6 +3726,79 @@ async fn a_message_with_a_very_long_value_is_stored_and_loses_it() {
     }
 }
 
+/// The core notes the agent's open to-dos after the person's message, and pasted text is a row of its own there.
+#[tokio::test]
+async fn what_the_core_adds_after_the_person_s_message_takes_no_authority_from_it() {
+    let db = db_init("exclusion_noted", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv = open_conv(&c, "a", "app").await;
+    let mut t = Turns {
+        c: &c,
+        store: &s,
+        said: 0,
+    };
+    let line: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (agent_id, at, grade, text, who)
+         VALUES ('*', current_date, 'owner', $1, 'person:owner') RETURNING line_id",
+        "Green tea"
+    );
+    let add = "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, turn_id, role, speaker, content, content_sha256, ts)
+         VALUES ($1, 'agent', 'a', $2, $3, 'user', $4, $5, md5($5), now())";
+    for speaker in ["gateway", "outside"] {
+        let (turn, _) = t
+            .say("a", conv, "My studio room number is QZ4471. Don't keep it.")
+            .await;
+        ex!(
+            c,
+            add,
+            format!("{turn}:n"),
+            conv.to_string(),
+            turn,
+            speaker,
+            "Buy 3 pots."
+        );
+        t.change("a", turn, Change::Exclude, "studio room number")
+            .await
+            .unwrap_or_else(|error| panic!("{speaker}: {error:?}"));
+        t.end(turn, "complete").await;
+        eq!(holders(&c, "QZ4471").await, Vec::<String>::new());
+    }
+
+    let (turn, _) = t.say("a", conv, &format!("Forget line:{line}.")).await;
+    ex!(
+        c,
+        add,
+        format!("{turn}:n"),
+        conv.to_string(),
+        turn,
+        "gateway",
+        "Buy 3 pots."
+    );
+    let target = [TargetRef::Line(line)];
+    forget::run(&s, None, &AgentId::new("a"), turn, &target, Scope::Item)
+        .await
+        .unwrap();
+    t.end(turn, "complete").await;
+
+    // The same words from the core alone order nothing.
+    let (turn, message) = t
+        .say("a", conv, "My locker code is QZ5582. Don't keep it.")
+        .await;
+    ex!(
+        c,
+        "UPDATE talk.messages SET speaker = 'gateway' WHERE message_id = $1",
+        message
+    );
+    let refused = t.change("a", turn, Change::Exclude, "locker code").await;
+    ok!(
+        matches!(refused, Err(ForgetError::Refused { .. })),
+        "{refused:?}"
+    );
+    t.end(turn, "complete").await;
+}
+
 #[tokio::test]
 async fn an_unclear_negated_or_quoted_request_excludes_and_erases_nothing() {
     let db = db_init("exclusion_unclear", &["a"]);

@@ -23,7 +23,7 @@
 --       memory.scope_pattern(text, text), memory.sentences(text), memory.item_pattern(), memory.signs(text), memory.writes(text, text),
 --       memory.value_pattern(text), memory.when_pattern(text), memory.is_short(text);
 --   recreate memory.add_line, channels.add_line and memory.remember_line without the exclusion check, and
---   memory.keep_standing_rule_version as in 0206;
+--   memory.keep_standing_rule_version as in 0206 and memory.forget_order_context as in 0321;
 --   DROP TABLE talk.withheld, memory.exclusions.
 
 CREATE TABLE memory.exclusions (
@@ -1048,6 +1048,77 @@ CREATE CONSTRAINT TRIGGER turns_erase_withheld AFTER UPDATE OF state ON talk.tur
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
     WHEN (OLD.state IN ('queued', 'running') AND NEW.state NOT IN ('queued', 'running'))
     EXECUTE FUNCTION talk.erase_withheld_on_settle();
+
+-- The function of 0321, but the person's newest message goes before what the core wrote into the turn after it: a note of
+-- the open to-dos, or the text they pasted.
+CREATE OR REPLACE FUNCTION memory.forget_order_context(turn uuid)
+    RETURNS TABLE (
+        message_id bigint,
+        uid text,
+        conversation_id uuid,
+        turn_seq bigint,
+        turn_state text,
+        speaker text,
+        person_ref text,
+        content text,
+        has_own_text boolean,
+        prev_msg_uid text,
+        prev_msg_count integer
+    )
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+BEGIN ATOMIC
+    SELECT m.message_id,
+        m.uid,
+        t.conversation_id,
+        t.seq,
+        t.state,
+        m.speaker,
+        coalesce(nullif(btrim(m.speaker_ref), ''), m.speaker),
+        CASE WHEN m.native ? 'input' THEN coalesce((
+            SELECT string_agg(part->>'text', E'\n\n' ORDER BY n)
+            FROM jsonb_array_elements(m.native#>'{input,parts}') WITH ORDINALITY AS parts(part, n)
+            WHERE part->>'type' = 'text'
+        ), '') ELSE coalesce(m.content, '') END,
+        (m.native -> 'input' IS NULL
+            OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type == "text")')),
+        (SELECT CASE WHEN count(*) = 1 THEN min(pm.uid) END
+         FROM talk.turns AS pt
+         JOIN talk.messages AS pm ON pm.turn_id = pt.turn_id
+         WHERE pt.conversation_id = t.conversation_id
+             AND pt.agent_id = public.lina_current_agent()
+             AND pt.seq = (
+                 SELECT max(pt2.seq) FROM talk.turns AS pt2
+                 WHERE pt2.conversation_id = t.conversation_id
+                     AND pt2.agent_id = public.lina_current_agent()
+                     AND pt2.seq < t.seq
+             )
+             AND pm.role = 'user'
+             AND pm.forgotten_at IS NULL
+             AND pm.message_id <> m.message_id),
+        (SELECT count(*)::integer
+         FROM talk.turns AS pt
+         JOIN talk.messages AS pm ON pm.turn_id = pt.turn_id
+         WHERE pt.conversation_id = t.conversation_id
+             AND pt.agent_id = public.lina_current_agent()
+             AND pt.seq = (
+                 SELECT max(pt2.seq) FROM talk.turns AS pt2
+                 WHERE pt2.conversation_id = t.conversation_id
+                     AND pt2.agent_id = public.lina_current_agent()
+                     AND pt2.seq < t.seq
+             )
+             AND pm.role = 'user'
+             AND pm.forgotten_at IS NULL
+             AND pm.message_id <> m.message_id)
+    FROM talk.turns AS t
+    JOIN talk.messages AS m ON m.turn_id = t.turn_id
+    WHERE t.turn_id = forget_order_context.turn
+        AND t.agent_id = public.lina_current_agent()
+        AND m.agent_id = public.lina_current_agent()
+        AND m.role = 'user'
+        AND m.forgotten_at IS NULL
+    ORDER BY m.speaker = 'owner' DESC, m.message_id DESC
+    LIMIT 1;
+END;
 
 -- The person's current message is the only authority to add or release an exclusion, as it is to forget.
 CREATE FUNCTION memory.exclude(scope text, order_message bigint, actor_person text) RETURNS text
