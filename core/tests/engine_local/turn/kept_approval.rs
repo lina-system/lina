@@ -1086,6 +1086,45 @@ async fn a_yes_that_waits_for_the_turn_lets_no_call_of_a_removed_server_run() {
     assert_no_server(c, "a1");
 }
 
+/// A yes to a question still grants an MCP write, which is on the approval floor, but not while approvals need a passkey.
+#[tokio::test]
+async fn a_yes_to_an_mcp_write_lets_nothing_run_while_an_approval_needs_a_passkey() {
+    for (name, passkey) in [("mcp_yes_button", false), ("mcp_yes_passkey", true)] {
+        let kept = Kept::new(name).await;
+        let c = &kept.c;
+        let servers = json!({"mcpServers": {"fixture": {"command": "true"}}});
+        fs::write(c.stand_in.home.join("mcp.json"), servers.to_string()).unwrap();
+        kept.servers(&["fixture"]).await;
+        let question = json!({"question": "May I move it?", "choices": ["Yes", "No"], "recommend": "No",
+            "reason": "The task may not need it.", "act": {"tool": "mcp__fixture_move"}, "yes": "Yes"});
+        c.post(&awaiting(&json!([tool_call("q1", "clarify", question)])))
+            .await;
+        let card = c.on_person().await[0]["id"].as_str().unwrap().to_owned();
+        c.stand_in.next(&[answer_frame("t4", Some(4), "Noted.")]);
+        assert_eq!(kept.choose(&card, "answer", "Yes").await, 200);
+        c.settled(4).await;
+        assert_eq!(unused(&kept).await, 1, "{name}");
+        if passkey {
+            c.owner
+                .batch_execute(
+                    r#"INSERT INTO public.settings (rev, by, base, settings)
+                    VALUES (1, '{"kind": "cli", "principal": "owner", "device": "local"}', 0,
+                        '{"approvals": {"passkey": true}}')"#,
+                )
+                .await
+                .unwrap();
+        }
+        c.post(&awaiting(&json!([kept.remote("a1", "move")]))).await;
+        if passkey {
+            c.assert_one_card("a1").await;
+        } else {
+            assert_eq!(c.answer("a1")["verdict"], "allow");
+        }
+        assert_eq!(kept.ran(REMOTE), usize::from(!passkey), "{name}");
+        assert_eq!(unused(&kept).await, 0, "{name}");
+    }
+}
+
 /// The card is reopened while the summary is made, and the engine that asked is still there.
 #[tokio::test]
 async fn a_kept_yes_whose_card_is_reopened_lets_nothing_run() {

@@ -39,7 +39,7 @@ Every approval card names a code of `floor.rs`, and a code exists only on one of
 
 A new card needs a `floor::Code`. A constant for a code on no list does not compile, and a unit test compares the danger rules and the kinds of outward act with the lists. An MCP tool not marked read-only is `mcp_write`, under delivery, because the core cannot see whom it reaches.
 
-`mcp_write`, `git_config_write` and `write_unkept` are on the floor list, but a yes to an agent's question about the act still grants it (`YES_STILL_GRANTS`).
+`mcp_write`, `git_config_write` and `write_unkept` are on the floor list, but a yes to an agent's question about the act still grants it (`YES_STILL_GRANTS`), unless [the passkey check](#the-passkey-check-on-approvals) is on.
 
 ## Writes of the file tools
 
