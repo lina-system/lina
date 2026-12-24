@@ -45,17 +45,39 @@ final class MachineReportTests: XCTestCase {
         )
     }
 
+    func testAPolicyWithOnlyScreenActionsNeedsTheirPermissions() async {
+        let transport = RecordingMachineTransport()
+        let none: [String: JSONValue] = [
+            "accessibility": .bool(false), "screen_recording": .bool(false), "full_disk_access": .bool(false),
+        ]
+        let cases = [
+            ("screen.next", "accessibility"), ("screen.outline", "accessibility"), ("screen.values", "accessibility"),
+            ("screen.text", "screen_recording, accessibility"),
+        ]
+        for (action, missing) in cases {
+            let policy = parsePolicy(#"{"actions":{"\#(action)":{}}}"#)
+            let report = await MachineReportScheduler(
+                transport: transport, policyProvider: { policy }, grants: { none }
+            ).runPass()
+            XCTAssertFalse(report.ok, action)
+            XCTAssertEqual(report.line, "Helper \(SystemActions.version), not granted: \(missing)", action)
+        }
+    }
+
     func testTheReportGoesToThisMachinesEntryInTheRoster() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [CapturingProtocol.self]
-        let client = HTTPMachineReportClient(
-            baseURL: URL(string: "http://core.example")!, machine: "My laptop", token: "synthetic",
-            session: URLSession(configuration: configuration)
-        )
-        try await client.submit(MachineReport(version: "1", grants: [:], needed: []))
-        let request = try XCTUnwrap(CapturingProtocol.seen.withLock { $0.last })
-        XCTAssertEqual(request.httpMethod, "PUT")
-        XCTAssertEqual(request.url?.absoluteString, "http://core.example/api/lina/machines/reports/My%20laptop")
-        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Lina-Token"), "synthetic")
+        for (machine, segment) in [("My laptop", "My%20laptop"), ("Home/Mac", "Home%2FMac"), ("Home/", "Home%2F"),
+                                   ("50%2F?#", "50%252F%3F%23")] {
+            let client = HTTPMachineReportClient(
+                baseURL: URL(string: "http://core.example")!, machine: machine, token: "synthetic",
+                session: URLSession(configuration: configuration)
+            )
+            try await client.submit(MachineReport(version: "1", grants: [:], needed: []))
+            let request = try XCTUnwrap(CapturingProtocol.seen.withLock { $0.last })
+            XCTAssertEqual(request.httpMethod, "PUT")
+            XCTAssertEqual(request.url?.absoluteString, "http://core.example/api/lina/machines/reports/\(segment)")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Lina-Token"), "synthetic")
+        }
     }
 }

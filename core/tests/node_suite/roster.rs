@@ -117,9 +117,12 @@ async fn a_read_only_report_is_shown_and_makes_no_node_out_of_the_machine() {
     let other = h.scripted(&h.join("other").await.1);
     let mut tablet = machine("tablet", &["user_computer"]);
     tablet["read_by"] = json!("shed");
+    let mut slashed = machine("Home/phone", &["user_computer"]);
+    slashed["identity"] = json!({"network_name": "phone"});
     set(
         &h,
         json!([
+            slashed,
             machine("shed", &["linux_build_server"]),
             machine("other", &["linux_build_server"]),
             machine("phone", &["user_computer"]),
@@ -138,6 +141,8 @@ async fn a_read_only_report_is_shown_and_makes_no_node_out_of_the_machine() {
         api(&h, Method::PUT, &path, Some(body.clone())).await.0
     };
     assert_eq!(helper("phone", &said).await, StatusCode::NO_CONTENT);
+    // A name with a slash is one segment of the path.
+    assert_eq!(helper("Home%2Fphone", &said).await, StatusCode::NO_CONTENT);
     assert_eq!(helper("desk", &said).await, StatusCode::FORBIDDEN);
     assert_eq!(helper("shed", &said).await, StatusCode::FORBIDDEN);
     assert_eq!(helper("nowhere", &said).await, StatusCode::NOT_FOUND);
@@ -159,6 +164,7 @@ async fn a_read_only_report_is_shown_and_makes_no_node_out_of_the_machine() {
     };
     let (phone, tablet) = (shown("phone"), shown("tablet"));
     assert_eq!(phone["report"]["line"], said["line"]);
+    assert_eq!(shown("Home/phone")["report"]["line"], said["line"]);
     assert_eq!(
         (&phone["report"]["via"], &phone["report"]["from"]),
         (&json!("helper"), &json!("phone"))
