@@ -223,17 +223,18 @@ If it is cut short, run it again; the install command refuses until it has finis
 **What you made LINA forget, left out or revoked after the backup stays that way.** The script sets the store in place
 aside, puts the old one back and makes sure of this before the server can start. When the old release and the one in place
 both keep the [list of withdrawals](../core/storage.md#lina-core-storage-withdrawals), the old release applies it. Releases
-up to `v0.1.0-alpha.2` cannot, so there the script compares the two stores and goes back only when nothing that the old one
-holds was withdrawn since.
+up to `v0.1.0-alpha.2` cannot, so there the script compares the two stores and goes back only when nothing was forgotten and
+no room left out since, and the store in place still has every access that the old one gives.
 
-If it cannot make sure, it says why, the old store stays closed, and the server goes on with the store and programs it had.
-That happens when:
+If it cannot make sure, it says why, the old store stays closed, and the store and programs in place stay as they were. A
+server that was running is started again. That happens when:
 
 - you withdrew something after the upgrade, or LINA used an approval that you had given before it, and the old release
   cannot repeat that;
-- `withdrawals.json` beside the backup is damaged or belongs to another installation;
+- `withdrawals.json` beside the backup is damaged, cannot be brought up to date or belongs to another installation;
 - the old store cannot be put back, for example on a full disk. During the restore the disk holds both stores;
-- you went back to an earlier release that keeps no list, and then use a newer backup whose release does.
+- you went back with an older backup in between. The newer one is then refused when it gives access that the older store
+  never had, or when what you had withdrawn until then could not be written beside it.
 
 Finish a restore that was cut short before you start one with another backup: that one refuses and names the command.
 

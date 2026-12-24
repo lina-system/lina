@@ -333,16 +333,25 @@ drop() {
 lists() {
     [[ $("$1" 2>&1 || true) == *"lina-core storage reapply "* ]]
 }
-forgotten() {
-    sql "$1" "SELECT kind, target_key, forgotten_at FROM memory.forgotten" | LC_ALL=C sort
+# Whether that release can do so with the store $2. One whose migrations never ran has no such list.
+can_apply() {
+    lists "$1" && [[ -n $(sql "$2" "SELECT to_regclass('public.installation')") ]]
 }
-# The access a store gives and the chat rooms it reads. A used approval gives none.
-in_force() {
+# The chat rooms of a store, those it reads or those left out.
+rooms() {
     local rooms=channels.rooms accounts=channels.accounts
     if [[ -z $(sql "$1" "SELECT to_regclass('$rooms')") ]]; then
         rooms=memory.channel_rooms accounts=memory.channel_accounts
     fi
-    sql "$1" "SELECT 'room', own.channel, own.key, r.key FROM $rooms AS r JOIN $accounts AS own USING (account_id) WHERE NOT r.left_out
+    echo "SELECT 'room', own.channel, own.key, r.key FROM $rooms AS r JOIN $accounts AS own USING (account_id) WHERE $2"
+}
+# An older store reads a room it does not know, so one left out since counts also when that store never had it.
+forgotten() {
+    sql "$1" "$(rooms "$1" r.left_out) UNION ALL SELECT kind, target_key, forgotten_at::text, '' FROM memory.forgotten" | LC_ALL=C sort
+}
+# The access a store gives and the chat rooms it reads. A used approval gives none.
+in_force() {
+    sql "$1" "$(rooms "$1" 'NOT r.left_out')
         UNION ALL SELECT 'device', pairing_id::text, encode(token_sha256, 'hex'), '' FROM permissions.pairings
             WHERE removed_at IS NULL AND token_sha256 IS NOT NULL
         UNION ALL SELECT 'node', node_id::text, encode(token_sha256, 'hex'), '' FROM public.nodes
@@ -365,13 +374,20 @@ nothing_withdrawn() {
 }
 # Brings the list beside a backup up to the store in place. Before its migrations that store fits the older release only.
 bring_up_to_date() {
-    "$root/lina-core" storage withdrawals "$1" || "$folder/release/lina-core" storage withdrawals "$1"
+    "$root/lina-core" storage withdrawals "$1" >/dev/null 2>&1 || "$folder/release/lina-core" storage withdrawals "$1"
+}
+# The Brain repository is not put back, so it still has to drop what it had to before, and nothing that the backup lists.
+owed_by_brain() {
+    local columns="kind, page_id, page_path, include_history, line_digest, agent_id"
+    sql lina_aside "COPY (SELECT $columns FROM memory.pending_repo_purges ORDER BY purge_id) TO STDOUT" |
+        docker exec -i "$container" psql -U lina -d lina -v ON_ERROR_STOP=1 -q -c "DELETE FROM memory.pending_repo_purges" \
+            -c "COPY memory.pending_repo_purges ($columns) FROM STDIN"
 }
 
 # Where this script is, for a run after one that was cut short:
 #   begun     nothing but the service was touched
-#   list      the store in place is lina, or set aside as lina_aside; the list is applied to the store put back
-#   compare   the same, but one of the two releases keeps no list, so the two stores are compared
+#   list      the store in place is lina, or set aside as lina_aside, and all it withdrew is in the list
+#   compare   the same, but it keeps no list, so the store put back is compared with it
 #   ready     the store put back can be opened
 note() {
     phase=$1
@@ -381,24 +397,34 @@ note() {
 # The store in place has its name again.
 refuse() {
     trap - EXIT
-    echo "restore: $1. The backup was not opened, and lina-server goes on with the store and programs it had" >&2
+    echo "restore: $1. The backup was not opened, and the store and programs in place are as they were" >&2
     [[ ! -e $folder/unit ]] || mv "$folder/unit" "$unit"
     systemctl --user daemon-reload
-    [[ $was != active ]] || systemctl --user start lina-server
-    if [[ -n $before ]]; then echo "$before" >"$unfinished"; else rm -f "$unfinished"; fi
+    if [[ $was == inactive || $was == failed ]]; then
+        echo "restore: lina-server is stopped, as it was before. To start it with them, run the install command of docs/operations/install.md again" >&2
+    else
+        systemctl --user start lina-server
+    fi
+    if [[ -n $before ]]; then
+        echo "$before" >"$unfinished.new"
+        mv "$unfinished.new" "$unfinished"
+    else
+        rm -f "$unfinished"
+    fi
     rm -f "$folder/.going-back"
     exit 1
 }
 
+databases=$(sql postgres "SELECT datname FROM pg_database") ||
+    { echo "restore: the store does not answer, so this run changed nothing. Run it again once it does. After a run that was cut short, lina-server is stopped until then" >&2; exit 1; }
 docker exec -i "$container" pg_restore --list <"$backup/db.dump" >/dev/null
-databases=$(sql postgres "SELECT datname FROM pg_database") || { echo "restore: the store does not answer: nothing was changed" >&2; exit 1; }
 load_env
 begun='' other='' before=''
 [[ ! -e $unfinished ]] || read -r begun other _ <"$unfinished"
 if [[ $begun != restore ]]; then
     [[ -z $begun ]] || before=$(<"$unfinished")
     if [[ -e $folder/.incomplete ]]; then
-        echo "restore: an earlier release ran in between and kept no list of what was forgotten, so this backup cannot be opened: nothing was changed" >&2
+        echo "restore: another backup was put back since, and what had been forgotten until then could not be written beside this one, so it cannot be opened: nothing was changed" >&2
         exit 1
     fi
     was=$(systemctl --user is-active lina-server || true)
@@ -420,11 +446,9 @@ systemctl --user daemon-reload
 if [[ $phase != ready ]]; then
     if ! grep -qx lina_aside <<<"$databases"; then
         now=compare
-        if lists "$folder/release/lina-core" && { lists "$root/lina-core" || [[ ! -x $root/lina-core ]]; }; then
+        if can_apply "$folder/release/lina-core" lina && { lists "$root/lina-core" || [[ ! -x $root/lina-core ]]; }; then
             now=list
             bring_up_to_date "$folder" || refuse "the list of what was forgotten since the backup could not be brought up to date"
-            [[ $(sql lina "SELECT count(*) FROM memory.pending_repo_purges") == 0 ]] ||
-                refuse "LINA is still removing a forgotten page from the Brain. Try again in a few minutes"
         fi
         # The store in place goes, and with it all that the lists of the other backups lack.
         : >"$folder/.outdated"
@@ -440,11 +464,17 @@ if [[ $phase != ready ]]; then
     why=
     if ! docker exec -i "$container" pg_restore -U lina --create --dbname postgres <"$backup/db.dump"; then
         why="the store of the backup could not be put back"
-    elif [[ $phase == list ]]; then
+    elif can_apply "$folder/release/lina-core" lina; then
         "$folder/release/lina-core" storage reapply "$folder" ||
             why="lina-server $installed could not apply the list of what was forgotten since the backup"
-    elif ! nothing_withdrawn; then
-        why="something was forgotten, left out, revoked or used up since the backup, and lina-server $installed cannot repeat that"
+    else
+        phase=compare
+    fi
+    if [[ -z $why && $phase == compare ]] && ! nothing_withdrawn; then
+        why="something was forgotten, left out, revoked or used up since the backup, or the store in place never had it, and lina-server $installed cannot repeat that"
+    fi
+    if [[ -z $why ]] && ! owed_by_brain; then
+        why="what the Brain still has to remove could not be kept"
     fi
     if [[ -n $why ]]; then
         drop lina

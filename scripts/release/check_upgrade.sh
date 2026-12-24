@@ -23,7 +23,7 @@
 #     also after going back to the release that never finished, and the run which then finishes all print that same backup and restore command, however old the backup is, that the
 #     command gives back the previous release, and that the next upgrade which finishes removes the old backup;
 #   - runs the command on the upgraded server, and asserts that it removes a backup of more than 30 days ago;
-#   - removes a device, then leaves a chat room out after the upgrade, and asserts that no restore brings either back: a
+#   - removes a device, forgets a message and leaves a chat room out after the upgrade, and asserts that no restore brings one back: a
 #     previous release that cannot apply the list of them is refused, and the store in place stays; one that can comes back
 #     without them, also after a list of another installation, a restore that failed and one that was cut short, during
 #     which the server does not start and another backup is refused.
@@ -122,7 +122,9 @@ engine_marks() {
 
 # rooms <text>: how many stored messages of a chat room say it
 rooms() {
-    db "SELECT count(*) FROM talk.messages WHERE content LIKE '%$1%'"
+    local messages=channels.messages
+    [[ -n $(db "SELECT to_regclass('$messages')") ]] || messages=memory.channel_messages
+    db "SELECT count(*) FROM $messages WHERE text LIKE '%$1%'"
 }
 
 devices() {
@@ -548,10 +550,21 @@ remove_device
 refused "$old_restore" "cannot repeat that" "after a device was removed"
 [[ $(devices) == 0 ]] || fail "a refused restore brought the device back"
 db "UPDATE permissions.pairings SET removed_at = NULL, token_sha256 = sha256('check') WHERE name = 'check-upgrade'" >/dev/null
+db "INSERT INTO memory.forgotten (kind, target_key, agent_id, person_ref, order_message_id) SELECT 'msg', uid, 'lina', 'person:owner', message_id FROM talk.messages ORDER BY message_id LIMIT 1" >/dev/null
+[[ $(db "SELECT count(*) FROM memory.forgotten") == 1 ]] || fail "no message is recorded as forgotten"
+refused "$old_restore" "cannot repeat that" "after a message was forgotten"
+db "DELETE FROM memory.forgotten" >/dev/null
 owner_core keep channels leave-out talk t-check r-one >/dev/null
 [[ $(rooms heron) == 0 ]] || fail "the room is still there after it was left out"
 refused "$old_restore" "cannot repeat that" "after a room was left out"
 [[ $(rooms heron) == 0 ]] || fail "a refused restore brought the room back"
+# The previous release would read a room it does not know, so its store must not open without the choice either.
+db "UPDATE channels.rooms SET left_out = false WHERE key = 'r-one'" >/dev/null
+sed -n 1p "$tmp/rooms.jsonl" | sed 's/r-one/r-new/' >"$tmp/new-room.jsonl"
+owner_core keep channels "$tmp/new-room.jsonl" >/dev/null
+owner_core keep channels leave-out talk t-check r-new >/dev/null
+refused "$old_restore" "cannot repeat that" "after a room it never had was left out"
+owner_core keep channels leave-out talk t-check r-one >/dev/null
 expect "a way back to $old_version, which cannot repeat what was withdrawn since, is refused"
 
 install_from "$tmp/later" >"$tmp/list.out" 2>&1 || fail "the upgrade from a release that keeps the list failed"
@@ -560,6 +573,8 @@ list=$(dirname "$(printed Backup "$tmp/list.out")")/withdrawals.json
 person set --name After
 owner_core keep channels leave-out talk t-check r-two >/dev/null
 remove_device
+# Without a Brain repository a removal from it stays open, which must neither stop the way back nor be lost.
+db "INSERT INTO memory.pending_repo_purges (kind, agent_id) VALUES ('sync', 'lina')" >/dev/null
 [[ $(rooms kettle) == 0 && -s $list ]] || fail "the second room is still there, or no list lies beside the backup"
 cp "$list" "$tmp/list.json"
 installation=$(db "SELECT installation_id FROM public.installation")
@@ -595,5 +610,6 @@ bash -c "$list_restore" >"$tmp/restore.out" 2>&1 || fail "the way back to a rele
 heard || fail "the restored store lost what was said"
 [[ $("$root/lina-core" --version) == "$new_version" && $(systemctl --user is-active lina-server) == active && $(asides) == 0 ]] || fail "the way back did not end with the server of $new_version"
 systemctl --user is-enabled --quiet lina-server || fail "after a restore the server no longer starts with the machine"
+[[ $(db "SELECT count(*) FROM memory.pending_repo_purges") == 1 ]] || fail "the restored store does not know what the Brain still has to remove"
 expect "a way back to a release that applies the list keeps what was withdrawn out"
 echo "check_upgrade: passed from $old_version to $new_version"

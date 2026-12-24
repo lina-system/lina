@@ -205,6 +205,7 @@ ALLOWED = {
     "core/src/main.rs": {"store"},
     # Before it goes back to an older release, the restore script reads that release's store.
     "deploy/server/install.sh": {"store"},
+    "scripts/release/check_upgrade.sh": {"store"},
     "core/tests/memory_suite/migrate.rs": {"store", "settings key", "events source"},
     "core/tests/memory_suite/data_report.rs": {"store", "events source"},
     # The core moves each agent's folder once, and the notes say where it was.
