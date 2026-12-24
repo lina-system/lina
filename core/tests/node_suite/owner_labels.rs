@@ -21,7 +21,7 @@ use super::owner::{
     ContainerOp, EXPIRES_LABEL, GOAL_LABEL, Ledger, ObjectKind, ObjectSpec, Owner, OwnerError,
     RUN_LABEL, RunTemp, Runtime,
 };
-use super::{Harness, LEASE, TaskOpts, eventually, write_executable};
+use super::{Harness, JoinedChild, LEASE, TaskOpts, eventually, write_executable};
 
 /// Stand-in container runtime that supports `--label` and records every create invocation.
 fn fake_runtime(dir: &Path, log_file: &Path, created_dir: &Path) -> Runtime {
@@ -817,13 +817,15 @@ async fn relative_node_folder_resolves_absolute_temp_dir_for_child() {
     .unwrap();
     let path_env =
         std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
-    let mut child = std::process::Command::new(crate::support::sibling_bin("lina-node"))
-        .current_dir(&scratch.0)
-        .args(["run", "rel-node"])
-        .env("PATH", path_env)
-        .env("HOME", &home_dir)
-        .spawn()
-        .unwrap();
+    let _node = JoinedChild(
+        std::process::Command::new(crate::support::sibling_bin("lina-node"))
+            .current_dir(&scratch.0)
+            .args(["run", "rel-node"])
+            .env("PATH", path_env)
+            .env("HOME", &home_dir)
+            .spawn()
+            .unwrap(),
+    );
 
     let seen_tmp = scratch.0.join("rel-seen-tmp.txt");
     let release_rel = scratch.0.join("release-rel");
@@ -880,8 +882,6 @@ printf 'result: done\nstands: relative node folder resolved.\nnext: none.\nartif
         (!expected_root.exists()).then_some(())
     })
     .await;
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 #[tokio::test]
