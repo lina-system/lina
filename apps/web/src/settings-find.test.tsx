@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ReadResult } from "../../client/src/data/source";
 import type { Routes, Settings, SettingsChange, SettingsModel, SettingsView } from "../../client/src/api/client";
 import { Store } from "../../client/src/data/store";
-import { changedValues, changesLine, diffFields, mergePatch, parseModel, ruleLabel, runnerName, runnerTable, undoValues } from "../../client/src/model/settings";
+import { changedValues, changesLine, diffFields, mergePatch, parseModel, ruleLabel, runnerName, runnerTable, undoValues, withEffort } from "../../client/src/model/settings";
 import { findPlaces, settingPlaces } from "../../client/src/model/settings-places";
 import { SETTINGS_WORD as S } from "../../client/src/settings-words";
 import { AUTOMATION, SCENARIO_WORD, W } from "../../client/src/words";
@@ -407,6 +407,15 @@ describe("a change another window beat to the save", () => {
     edits.saveHeld();
     await waitFor(() => expect(edits.error("device:a:off")).toBeTruthy());
     await waitFor(() => expect(edits.held?.mine).toHaveLength(2));
+  });
+
+  test("a refused thinking level is said when another window removed the model meanwhile", async () => {
+    const at = (id: string, runner: object) => ({ writable: true, revision: { id }, settings: { worker: { runners: { claude: runner } } } }) as unknown as SettingsView;
+    let view = at("r1", { type: "claude", model: "anthropic/model-a" });
+    const store = { get: () => view, status: () => "ok", write: async () => ({ ok: false, status: 503, detail: "refused" }), invalidate: async () => { view = at("r2", { type: "claude" }); } } as unknown as Store;
+    const note = vi.fn(), edits = new SettingsEdits(store, { note }, () => {});
+    edits.change("runner:claude:effort", (saved) => withEffort(saved, "claude", "high"));
+    await waitFor(() => expect(note.mock.calls).toEqual([["refused"]]));
   });
 
   test("a newer choice for the same field, made while a refusal is read again, replaces the kept one", async () => {

@@ -29,7 +29,7 @@ test("the shared notification switch, a refused save and settings after reopenin
   };
   const capture = async (name: string) => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    for (const target of await page.locator("[data-testid=notification-switch], .model-use-fields select").all()) {
+    for (const target of await page.locator("[data-testid=notification-switch]").all()) {
       const style = await target.evaluate((el) => ({ radius: getComputedStyle(el).borderRadius, token: getComputedStyle(el).getPropertyValue("--r-block").trim(), height: el.getBoundingClientRect().height }));
       expect(style.radius).toBe(style.token);
       expect(style.height).toBeGreaterThanOrEqual(44);

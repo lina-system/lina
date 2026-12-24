@@ -1,6 +1,6 @@
 # Settings and notifications
 
-The `나` tab and the owner's profile menu both offer the light or dark choice and `설정`; the menu also holds the notification switch. Settings lists seven pages in three groups. Each row shows its page's current value.
+The `나` tab and the owner's profile menu both offer the light or dark choice and `설정`; the menu also holds the notification switch. Settings lists eight pages in three groups. Each row shows its page's current value.
 
 ## Platforms
 

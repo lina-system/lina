@@ -10,6 +10,7 @@ import type { Actions } from "./actions";
 import { needContext } from "./parts";
 
 export const ROLLBACK_KEY = "rollback";
+export const NOTIFICATIONS_KEY = "notifications";
 export const settingsError = (result: Extract<WriteResult<unknown>, { ok: false }>) =>
   result.status === 429 ? W.errTooMany : (result.detail ?? W.writeFailed);
 
@@ -18,6 +19,12 @@ type Change = SettingsPatch | ((saved: Settings) => SettingsPatch);
 interface Edit { readonly id: number; readonly key: string; readonly patch: Change; readonly held?: boolean; }
 const patchOn = (saved: Settings, patch: Change) => (typeof patch === "function" ? patch(saved) : patch);
 const withEdits = (saved: Settings, edits: readonly Edit[]) => edits.reduce((s, { patch }) => mergePatch(s, patchOn(s, patch)), saved);
+
+/** Each change as it was sent: worked out on what it built on, not on a copy read later. */
+function patchesOn(saved: Settings, edits: readonly Edit[]): SettingsPatch[] {
+  let at = saved;
+  return edits.map(({ patch }) => { const sent = patchOn(at, patch); at = mergePatch(at, sent); return sent; });
+}
 
 /** Why a save was refused, the setting the core named, and the revisions it still speaks of: the one it was sent on and those written here after it. */
 interface Refusal { readonly text: string; readonly path?: string; readonly revisions: Set<string>; }
@@ -113,11 +120,11 @@ export class SettingsEdits {
     }
     else if (result.status === 412) await this.stale();
     else {
-      const text = settingsError(result), asked = this.edits;
+      const text = settingsError(result), asked = patchesOn(this.basisSettings, this.edits);
       this.errors.set(key, { text, path: result.status === 422 ? result.detail?.split(":")[0] : undefined, revisions: new Set([revision]) }); await this.refused();
       // A newer state already hides the reason, so it is said once instead, unless that state holds every choice: the save may have landed.
       // A rollback has no choice to compare, so only one without an answer may have landed.
-      const now = this.view?.settings ?? {}, landed = diffSettings(now, withEdits(now, asked)).length === 0;
+      const now = this.view?.settings ?? {}, landed = diffSettings(now, asked.reduce<Settings>((s, patch) => mergePatch(s, patch), now)).length === 0;
       if (!(landed && (key !== ROLLBACK_KEY || result.status === 0)) && this.view && this.view.revision.id !== revision) this.actions.note(text);
     }
   }
@@ -133,7 +140,9 @@ export class SettingsEdits {
 
   private async dropQueued(): Promise<void> { this.generation += 1; this.edits = []; await this.store.invalidate(SETTINGS_REVISED); }
   private async stale(): Promise<void> {
-    const lost = this.edits.length ? { edits: [...(this.lost?.edits ?? []), ...this.edits], before: this.lost?.before ?? this.basisSettings } : this.lost;
+    // The profile menu shows no kept change, so its switch goes back to the saved value, and the note says why.
+    const kept = this.edits.filter(({ key }) => key !== NOTIFICATIONS_KEY);
+    const lost = kept.length ? { edits: [...(this.lost?.edits ?? []), ...kept], before: this.lost?.before ?? this.basisSettings } : this.lost;
     await this.dropQueued();
     // Shown only once the saved copy is read again: saving it earlier would lose to the same revision a second time.
     // A newer choice for the same field, made during that read, takes the place of the lost one.
