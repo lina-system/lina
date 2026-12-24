@@ -67,7 +67,7 @@ fn whole(core: &Core, url: &str) -> String {
 async fn put_signed(core: &Core, asked: reqwest::Response, bytes: &[u8]) {
     assert_eq!(asked.status(), StatusCode::ACCEPTED);
     let upload: Value = asked.json().await.unwrap();
-    let mut put = reqwest::Client::new()
+    let mut put = lina_core::http_client::new()
         .put(whole(core, upload["url"].as_str().unwrap()))
         .body(bytes.to_vec());
     for (name, value) in upload["headers"].as_object().unwrap() {
