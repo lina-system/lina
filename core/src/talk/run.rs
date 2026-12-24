@@ -37,7 +37,7 @@ use crate::playbook::Pair;
 use crate::prompt;
 use crate::services::{AppTools, Services};
 use crate::skills;
-use crate::store::{CoreLock, STORE_FAILED, StoreError, Transaction};
+use crate::store::{CoreLock, STORE_FAILED, Store, StoreError, Transaction};
 use crate::talk::before;
 use crate::talk::failure::{self, Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
@@ -1985,10 +1985,103 @@ async fn remove_saved(home: &Path, conversation: Uuid, values: Vec<String>, sinc
 
 /// Removes such files of the turns a stopped core left open. It runs before those turns are settled, which erases the values.
 pub async fn remove_saved_at_start(lock: &CoreLock, home: &Path) -> Result<(), StoreError> {
-    for row in lock.query("SELECT * FROM talk.withheld_at_start()").await? {
-        remove_saved(home, row.get(0), row.get(2), row.get(1)).await;
+    for row in lock.query(WITHHELD_TURNS).await? {
+        let turn = Withholding::from(row);
+        if !turn.ended {
+            remove_saved(home, turn.conversation, turn.values, turn.since).await;
+        }
     }
     Ok(())
+}
+
+const WITHHELD_TURNS: &str =
+    "SELECT turn, conversation, since, ended, gone FROM talk.withheld_turns()";
+
+/// A turn that withholds something of an excluded detail.
+pub(crate) struct Withholding {
+    pub(crate) turn: Uuid,
+    conversation: Uuid,
+    since: SystemTime,
+    ended: bool,
+    values: Vec<String>,
+}
+
+impl From<Row> for Withholding {
+    fn from(row: Row) -> Self {
+        Self {
+            turn: row.get(0),
+            conversation: row.get(1),
+            since: row.get(2),
+            ended: row.get(3),
+            values: row.get(4),
+        }
+    }
+}
+
+pub(crate) async fn withholding(tx: &Transaction<'_>) -> Result<Vec<Withholding>, StoreError> {
+    let rows = tx.query(WITHHELD_TURNS, &[]).await?;
+    Ok(rows.into_iter().map(Withholding::from).collect())
+}
+
+/// Erases what those of `turns` that have ended still withhold, and removes their files. An open turn does it at its own
+/// end. Returns whether every ended one is done; a failure is reported, and its rows stay for the next start.
+pub(crate) async fn finish_withheld(store: &Store, home: &Path, turns: Vec<Withholding>) -> bool {
+    let mut done = true;
+    for turn in turns {
+        if let Err(error) = finish_one(store, home, turn).await {
+            crate::store::report(&error);
+            done = false;
+        }
+    }
+    done
+}
+
+async fn finish_one(store: &Store, home: &Path, turn: Withholding) -> Result<(), StoreError> {
+    const BOUND: &str = "SET LOCAL lock_timeout = '5s'";
+    // A transaction of its own, so nothing waits for the turn's row with the forget lock held.
+    let ended = store
+        .shared_quiet(async |tx| {
+            tx.batch_execute(BOUND).await?;
+            let row = tx
+                .query_one("SELECT talk.has_ended($1)", &[&turn.turn])
+                .await?;
+            Ok(row.get::<_, Option<bool>>(0).unwrap_or(true))
+        })
+        .await?;
+    if !ended {
+        return Ok(());
+    }
+    // Before the rows go: a core that stops in between still finds the values.
+    remove_saved(home, turn.conversation, turn.values, turn.since).await;
+    store
+        .shared(async |tx| {
+            tx.batch_execute(BOUND).await?;
+            // The order of a turn's end: the forget lock, the events' lock, then the rows.
+            crate::goals::drive::lock_quotes(tx).await?;
+            tx.execute(events::LOCK, &[]).await?;
+            tx.execute("SELECT talk.finish_withheld($1)", &[&turn.turn])
+                .await?;
+            Ok(())
+        })
+        .await
+}
+
+/// Finishes the ended turns a stopped core or a failure left. It never keeps the core from starting.
+pub async fn finish_withheld_at_start(store: &Store, home: &Path) {
+    const BOUND: Duration = Duration::from_secs(30);
+    let finish = async {
+        match store.shared_quiet(async |tx| withholding(tx).await).await {
+            Ok(turns) => {
+                finish_withheld(store, home, turns).await;
+            }
+            Err(error) => crate::store::report(&error),
+        }
+    };
+    if tokio::time::timeout(BOUND, finish).await.is_err() {
+        eprintln!(
+            "lina-core: erasing what ended turns withhold took too long; the next start goes on with it"
+        );
+    }
 }
 
 fn scratch(services: &Services, turn: &Turn) -> Result<PathBuf, Failure> {

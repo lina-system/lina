@@ -1,10 +1,13 @@
 //! Keeping a detail out from now on (lina#2323): only the scope is stored, the value serves the open turn and then
 //! leaves every managed copy, every agent honors it, and what was kept before stays.
 
+use std::fs;
+use std::path::{Path, PathBuf};
+
 use lina_core::intake::{self, IntakeConfig, IntakeDecision, IntakeRequest, Route, Source};
 use lina_core::memory::exclusion::{self, Change};
 use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
-use lina_core::store::{AgentId, Store};
+use lina_core::store::{AgentId, CoreLock, Store};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
@@ -16,6 +19,11 @@ use crate::{db_init, open_conv, owner, store, support};
 /// The columns of the whole store that hold `text`. No column is left out.
 pub(crate) async fn holders(c: &Client, text: &str) -> Vec<String> {
     rows!(c, support::HOLDERS, text)
+}
+
+/// A home without files.
+fn no_files() -> &'static Path {
+    Path::new("/nonexistent")
 }
 
 struct Turns<'a> {
@@ -91,7 +99,16 @@ impl Turns<'_> {
         change: Change,
         detail: &str,
     ) -> Result<Value, ForgetError> {
-        exclusion::change(self.store, &AgentId::new(agent), turn, change, detail, &[]).await
+        exclusion::change(
+            self.store,
+            no_files(),
+            &AgentId::new(agent),
+            turn,
+            change,
+            detail,
+            &[],
+        )
+        .await
     }
 
     /// A row the core writes into the turn after the person's message. It names the person, so only its speaker tells it apart.
@@ -2433,9 +2450,17 @@ async fn what_an_excluded_sentence_takes_along_narrows_with_the_distance() {
     let (turn, message) = t.say("a", conv, asks).await;
     let named = ["312".to_owned(), "baker house".to_owned()];
     let agent = AgentId::new("a");
-    let done = exclusion::change(&s, &agent, turn, Change::Exclude, "therapist", &named)
-        .await
-        .unwrap();
+    let done = exclusion::change(
+        &s,
+        no_files(),
+        &agent,
+        turn,
+        Change::Exclude,
+        "therapist",
+        &named,
+    )
+    .await
+    .unwrap();
     eq!(done["sentences_withheld"], 1, "{done}");
     eq!(done["values_withheld"], 4, "{done}");
     let refused: Vec<String> = srows!(
@@ -3041,7 +3066,7 @@ async fn a_turn_keeps_what_an_excluded_sentence_only_happens_to_share() {
         let (turn, message) = t.say("a", conv, said).await;
         if !named.is_empty() {
             let named: Vec<String> = named.iter().map(|value| (*value).to_owned()).collect();
-            exclusion::change(&s, &agent, turn, Change::Exclude, scope, &named)
+            exclusion::change(&s, no_files(), &agent, turn, Change::Exclude, scope, &named)
                 .await
                 .unwrap();
         }
@@ -3578,9 +3603,17 @@ async fn a_named_value_that_cannot_be_withheld_is_reported() {
     let (turn, _) = t.say("a", conv, asks).await;
     let named = ["4471", "number", "QZ4471", "Dana O'Brien"].map(str::to_owned);
     let agent = AgentId::new("a");
-    let done = exclusion::change(&s, &agent, turn, Change::Exclude, "room number", &named)
-        .await
-        .unwrap();
+    let done = exclusion::change(
+        &s,
+        no_files(),
+        &agent,
+        turn,
+        Change::Exclude,
+        "room number",
+        &named,
+    )
+    .await
+    .unwrap();
     eq!(
         done["values_not_withheld"],
         json!(["4471", "number"]),
@@ -3588,6 +3621,7 @@ async fn a_named_value_that_cannot_be_withheld_is_reported() {
     );
     let done = exclusion::change(
         &s,
+        no_files(),
         &agent,
         turn,
         Change::Exclude,
@@ -3663,6 +3697,7 @@ async fn a_row_the_core_reads_back_stays_readable() {
     let agent = AgentId::new("a");
     exclusion::change(
         &s,
+        no_files(),
         &agent,
         turn,
         Change::Exclude,
@@ -3972,17 +4007,23 @@ async fn until_waits<T>(
         .expect("the session neither ended nor waited")
 }
 
-/// An exclusion covers the turns that are open. One that ends at the same moment is covered too, in either order.
-#[tokio::test]
-async fn a_turn_that_ends_beside_an_exclusion_keeps_nothing_of_the_detail() {
-    /// The advisory lock an exclusion waits for once it has read the open turns.
-    const HOLD: i64 = 7303;
-    let mut left = Vec::new();
-    for order in ["the end erased first", "the exclusion read first"] {
-        let name = format!("exclusion_beside_end_{}", order.len());
-        let db = db_init(&name, &["a", "b"]);
-        let c = owner(&db).await;
-        let (ending, holder) = (owner(&db).await, owner(&db).await);
+/// Two conversations of the person: a turn that states a detail and is about to end, and one that excludes the detail.
+struct Beside {
+    db: crate::support::Database,
+    c: Client,
+    s: Store,
+    ending: Client,
+    home: PathBuf,
+    /// A long result of the turn that ends.
+    file: PathBuf,
+    other: Uuid,
+    asking: Uuid,
+}
+
+impl Beside {
+    async fn new(name: &str) -> Self {
+        let db = db_init(name, &["a", "b"]);
+        let (c, ending) = (owner(&db).await, owner(&db).await);
         let s = store(&db, 1).await;
         let mut t = Turns {
             c: &c,
@@ -3995,69 +4036,263 @@ async fn a_turn_that_ends_beside_an_exclusion_keeps_nothing_of_the_detail() {
         let (asking, _) = t
             .say("a", here, "From now on, don't keep my studio room number.")
             .await;
-        // The store has one connection, so the exclusion runs on this one.
-        let excluding: i32 = sc!(s, "a", |tx| {
-            Ok(tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0))
-        });
-        let ends: i32 = q1!(ending, "SELECT pg_backend_pid()");
-        let agent = AgentId::new("a");
-        let mut exclude = std::pin::pin!(exclusion::change(
-            &s,
-            &agent,
+        let home = std::env::temp_dir().join(format!("lina-{name}-{}", Uuid::new_v4()));
+        let file = home.join(format!("tool-results/{}-long.txt", there.simple()));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "Room QZ4471 is upstairs").unwrap();
+        Self {
+            db,
+            c,
+            s,
+            ending,
+            home,
+            file,
+            other,
             asking,
+        }
+    }
+
+    async fn exclude(&self) -> Result<Value, ForgetError> {
+        let agent = AgentId::new("a");
+        let detail = "studio room number";
+        exclusion::change(
+            &self.s,
+            &self.home,
+            &agent,
+            self.asking,
             Change::Exclude,
-            "studio room number",
+            detail,
             &[],
-        ));
-        let end = format!("UPDATE talk.turns SET state = 'complete' WHERE turn_id = '{other}'");
-        let done = if order == "the end erased first" {
-            // The erasure of the turn's end has run, and its transaction is still open.
-            ending
-                .batch_execute(&format!("BEGIN; {end}; SET CONSTRAINTS ALL IMMEDIATE"))
-                .await
-                .unwrap();
-            let done = until_waits(&c, excluding, &mut exclude).await;
-            ending.batch_execute("COMMIT").await.unwrap();
-            done
-        } else {
-            holder
-                .batch_execute(&format!(
-                    "CREATE FUNCTION talk.hold_withheld() RETURNS trigger LANGUAGE plpgsql AS $$
-                        BEGIN PERFORM pg_advisory_xact_lock({HOLD}); RETURN NULL; END $$;
-                    CREATE TRIGGER hold_withheld AFTER INSERT ON talk.withheld
-                        FOR EACH STATEMENT EXECUTE FUNCTION talk.hold_withheld();
-                    SELECT pg_advisory_lock({HOLD})"
-                ))
-                .await
-                .unwrap();
-            let done = until_waits(&c, excluding, &mut exclude).await;
-            ok!(done.is_none(), "the exclusion never read the open turns");
-            let mut ended = std::pin::pin!(ending.batch_execute(&end));
-            let early = until_waits(&c, ends, &mut ended).await;
-            holder
-                .batch_execute(&format!("SELECT pg_advisory_unlock({HOLD})"))
-                .await
-                .unwrap();
-            let done = exclude.as_mut().await;
-            match early {
-                Some(ended) => ended,
-                None => ended.await,
-            }
-            .unwrap();
-            Some(done)
-        };
-        match done {
+        )
+        .await
+    }
+
+    fn end(&self) -> String {
+        format!(
+            "UPDATE talk.turns SET state = 'complete' WHERE turn_id = '{}'",
+            self.other
+        )
+    }
+
+    /// The erasure of the turn's end has run, and its transaction is still open.
+    async fn end_erased(&self) {
+        let end = format!("BEGIN; {}; SET CONSTRAINTS ALL IMMEDIATE", self.end());
+        self.ending.batch_execute(&end).await.unwrap();
+    }
+
+    /// The exclusion while the turn ends too early to see it.
+    async fn exclude_beside_the_end(&self) -> Result<Value, ForgetError> {
+        self.end_erased().await;
+        let excluding = backend(&self.s).await;
+        let mut exclude = std::pin::pin!(self.exclude());
+        let early = until_waits(&self.c, excluding, &mut exclude).await;
+        self.ending.batch_execute("COMMIT").await.unwrap();
+        match early {
             Some(done) => done,
             None => exclude.await,
         }
-        .unwrap();
-        let state: String = q1!(c, "SELECT state FROM talk.turns WHERE turn_id = $1", other);
-        eq!(state, "complete");
-        for place in holders(&c, "QZ4471").await {
-            left.push(format!("{order}: {place}"));
-        }
     }
+
+    async fn withheld(&self) -> i64 {
+        q1!(
+            self.c,
+            "SELECT count(*) FROM talk.withheld WHERE turn_id = $1",
+            self.other
+        )
+    }
+
+    /// Where the value still stands.
+    async fn left(&self) -> Vec<String> {
+        let mut left = holders(&self.c, "QZ4471").await;
+        left.extend(self.file.exists().then(|| "a file of the turn".to_owned()));
+        left
+    }
+}
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.home);
+    }
+}
+
+/// The session of a store that has one connection.
+async fn backend(s: &Store) -> i32 {
+    sc!(s, "a", |tx| {
+        Ok(tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0))
+    })
+}
+
+/// An exclusion covers the turns that are open. One that ends at the same moment is covered too, in either order.
+#[tokio::test]
+async fn a_turn_that_ends_beside_an_exclusion_keeps_nothing_of_the_detail() {
+    /// The advisory lock an exclusion waits for once it has read the open turns.
+    const HOLD: i64 = 7303;
+    let mut left = Vec::new();
+
+    let b = Beside::new("exclusion_beside_end_first").await;
+    let done = b.exclude_beside_the_end().await.unwrap();
+    ok!(done["not_finished"].is_null(), "{done}");
+    left.extend(
+        b.left()
+            .await
+            .iter()
+            .map(|at| format!("the end erased first: {at}")),
+    );
+
+    let b = Beside::new("exclusion_beside_end_last").await;
+    let holder = owner(&b.db).await;
+    batch!(
+        holder,
+        &format!(
+            "CREATE FUNCTION talk.hold_withheld() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM pg_advisory_xact_lock({HOLD}); RETURN NULL; END $$;
+            CREATE TRIGGER hold_withheld AFTER INSERT ON talk.withheld
+                FOR EACH STATEMENT EXECUTE FUNCTION talk.hold_withheld();
+            SELECT pg_advisory_lock({HOLD})"
+        )
+    );
+    let excluding = backend(&b.s).await;
+    let ends: i32 = q1!(b.ending, "SELECT pg_backend_pid()");
+    let mut exclude = std::pin::pin!(b.exclude());
+    let early = until_waits(&b.c, excluding, &mut exclude).await;
+    ok!(early.is_none(), "the exclusion never read the open turns");
+    let end = b.end();
+    let mut ended = std::pin::pin!(b.ending.batch_execute(&end));
+    let early = until_waits(&b.c, ends, &mut ended).await;
+    batch!(holder, &format!("SELECT pg_advisory_unlock({HOLD})"));
+    let (done, ended) = tokio::join!(exclude, async {
+        match early {
+            Some(ended) => ended,
+            None => ended.await,
+        }
+    });
+    ended.unwrap();
+    let done = done.unwrap();
+    ok!(done["not_finished"].is_null(), "{done}");
+    left.extend(
+        b.left()
+            .await
+            .iter()
+            .map(|at| format!("the exclusion read first: {at}")),
+    );
     eq!(left, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_exclusion_does_not_wait_for_a_turn_that_runs() {
+    let b = Beside::new("exclusion_beside_running").await;
+    let done = tokio::time::timeout(std::time::Duration::from_secs(20), b.exclude())
+        .await
+        .expect("the exclusion waited for a running turn")
+        .unwrap();
+    ok!(done["not_finished"].is_null(), "{done}");
+    ok!(b.withheld().await > 0);
+    ok!(b.file.exists(), "a file of a running turn is still in use");
+    batch!(b.ending, &b.end());
+    eq!(holders(&b.c, "QZ4471").await, Vec::<String>::new());
+}
+
+/// The core stops after the exclusion is stored and before the turn that ended beside it is erased.
+#[tokio::test]
+async fn the_next_start_finishes_an_exclusion_that_a_stop_cut_short() {
+    let b = Beside::new("exclusion_cut_short").await;
+    b.end_erased().await;
+    let excluding = backend(&b.s).await;
+    {
+        let mut exclude = Box::pin(b.exclude());
+        let early = until_waits(&b.c, excluding, &mut exclude.as_mut()).await;
+        ok!(early.is_none(), "the exclusion did not wait for the end");
+    }
+    batch!(b.ending, "COMMIT");
+    ok!(b.withheld().await > 0);
+    ok!(b.left().await.len() > 1);
+
+    drop(CoreLock::take(&b.db.app_dsn()).await.unwrap());
+    lina_core::talk::finish_withheld_at_start(&b.s, &b.home).await;
+    eq!(b.left().await, Vec::<String>::new());
+    eq!(b.withheld().await, 0);
+}
+
+#[tokio::test]
+async fn an_exclusion_that_cannot_finish_says_so_and_a_later_start_finishes_it() {
+    let b = Beside::new("exclusion_not_finished").await;
+    batch!(
+        b.c,
+        &format!(
+            "CREATE FUNCTION talk.refuse_erase() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'refused'; END $$;
+            CREATE TRIGGER refuse_erase BEFORE DELETE ON talk.withheld
+                FOR EACH ROW WHEN (OLD.turn_id = '{}') EXECUTE FUNCTION talk.refuse_erase()",
+            b.other
+        )
+    );
+    let done = b.exclude_beside_the_end().await.unwrap();
+    eq!(done["excluded"], "studio room number");
+    ok!(done["not_finished"].is_string(), "{done}");
+    let kept = b.withheld().await;
+    ok!(kept > 0);
+
+    lina_core::talk::finish_withheld_at_start(&b.s, &b.home).await;
+    eq!(b.withheld().await, kept);
+    batch!(b.c, "DROP TRIGGER refuse_erase ON talk.withheld");
+    lina_core::talk::finish_withheld_at_start(&b.s, &b.home).await;
+    eq!(b.left().await, Vec::<String>::new());
+    eq!(b.withheld().await, 0);
+}
+
+#[tokio::test]
+async fn an_exclusion_and_a_forget_of_the_message_that_ended_beside_it_both_finish() {
+    let b = Beside::new("exclusion_beside_forget").await;
+    let (holder, forgets) = (owner(&b.db).await, store(&b.db, 1).await);
+    let said: String = q1!(
+        b.c,
+        "SELECT uid FROM talk.messages WHERE turn_id = $1",
+        b.other
+    );
+    let conv = open_conv(&b.c, "b", "app").await;
+    let words = format!("Forget msg:{said}.");
+    let (order, ..) = insert_turn_msg(
+        &b.c,
+        conv,
+        "b",
+        "running",
+        "b:order",
+        Some("person:owner"),
+        &words,
+    )
+    .await;
+    batch!(
+        holder,
+        &format!("BEGIN; SELECT FROM talk.messages WHERE uid = '{said}' FOR UPDATE")
+    );
+    b.end_erased().await;
+    let (excluding, forgetting) = (backend(&b.s).await, backend(&forgets).await);
+    let mut exclude = std::pin::pin!(b.exclude());
+    let early = until_waits(&b.c, excluding, &mut exclude).await;
+    ok!(early.is_none(), "the exclusion did not wait for the end");
+    let (agent, target) = (AgentId::new("b"), [TargetRef::Message(said)]);
+    let mut forget = std::pin::pin!(forget::run(
+        &forgets,
+        None,
+        &agent,
+        order,
+        &target,
+        Scope::Item
+    ));
+    let early = until_waits(&b.c, forgetting, &mut forget).await;
+    ok!(early.is_none(), "the forget did not wait for the message");
+    batch!(b.ending, "COMMIT");
+    let early = until_waits(&b.c, excluding, &mut exclude).await;
+    ok!(early.is_none(), "the exclusion did not meet the forget");
+    batch!(holder, "ROLLBACK");
+    let both = async { tokio::join!(exclude, forget) };
+    let (excluded, forgot) = tokio::time::timeout(std::time::Duration::from_secs(20), both)
+        .await
+        .expect("the two wait for each other");
+    let done = excluded.unwrap();
+    ok!(done["not_finished"].is_null(), "{done}");
+    forgot.unwrap();
+    eq!(b.left().await, Vec::<String>::new());
 }
 
 #[tokio::test]

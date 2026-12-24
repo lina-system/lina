@@ -587,3 +587,35 @@ async fn the_end_of_an_excluding_turn_and_a_forget_of_its_message_both_finish() 
         assert_eq!(copies(&c, VALUE).await, Vec::<String>::new(), "{state}");
     }
 }
+
+/// A stopped core left the rows of a turn that had ended. The start erases them, and a failure of that keeps no core down.
+#[tokio::test]
+async fn a_core_that_starts_erases_what_an_ended_turn_withholds() {
+    let mut c = TurnCtx::new("exclusion_start").await;
+    c.stand_in
+        .next(&[answer_frame("n0", Some(2), "QZ4471, noted.")]);
+    c.post("My studio room number is QZ4471.").await;
+    c.core.terminate();
+    c.owner
+        .batch_execute(
+            "INSERT INTO talk.withheld (turn_id, scope, reach, value)
+                SELECT turn_id, 'studio room number', 'wide', 'QZ4471' FROM talk.turns;
+            CREATE FUNCTION talk.refuse_erase() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'refused'; END $$;
+            CREATE TRIGGER refuse_erase BEFORE DELETE ON talk.withheld
+                FOR EACH ROW EXECUTE FUNCTION talk.refuse_erase()",
+        )
+        .await
+        .unwrap();
+    c.core = c.stand_in.core(&c.database, &c.magpie, &[]);
+    let rows: i64 = c.scalar("SELECT count(*) FROM talk.withheld", &[]).await;
+    assert_eq!(rows, 1, "a refused erasure keeps the row");
+
+    c.core.terminate();
+    c.owner
+        .batch_execute("DROP TRIGGER refuse_erase ON talk.withheld")
+        .await
+        .unwrap();
+    c.core = c.stand_in.core(&c.database, &c.magpie, &[]);
+    assert_eq!(copies(&c, VALUE).await, Vec::<String>::new());
+}

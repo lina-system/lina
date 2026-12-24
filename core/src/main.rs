@@ -645,6 +645,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             }
             Err(error) => lina_core::store::report(&error),
         }
+        lina_core::talk::finish_withheld_at_start(&store, &home).await;
         let owner_store = OwnerStore::connect(owner_config()?, 2).await?;
         let model = {
             let client = owner_store.client().await?;

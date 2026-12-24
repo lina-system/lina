@@ -4,7 +4,7 @@
 //! open turn states of it and erases that when the turn ends (`0415_memory_exclusions.sql`). This module decides whether
 //! the person's message asks for an exclusion or its release, and never touches what was kept before.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::SystemTime;
 
@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::forget::{self, ForgetError, korean};
 use crate::removal::remove_session_file;
 use crate::store::{AgentId, Store, StoreError, Transaction};
-use crate::talk::records;
+use crate::talk::{records, run};
 
 const ACTIVE: &str =
     "SELECT scope, to_char(excluded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') FROM memory.exclusions
@@ -107,8 +107,12 @@ pub async fn active(tx: &Transaction<'_>) -> Result<Value, StoreError> {
 
 /// Adds or releases the exclusion of `detail` on the authority of the message `turn` answers. `values` are the words
 /// of that message that state the detail now, for a sentence that does not name the detail beside its value.
+///
+/// An exclusion covers the other open turns too. One that ends at the same moment may miss it at its own end, so once the
+/// exclusion is stored its rows and its files under `home` are erased here.
 pub async fn change(
     store: &Store,
+    home: &Path,
     agent: &AgentId,
     turn: Uuid,
     change: Change,
@@ -117,11 +121,19 @@ pub async fn change(
 ) -> Result<Value, ForgetError> {
     let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut refused = None;
+    let mut others = Vec::new();
     let done = store
         .scoped(agent, async |tx| {
             tx.batch_execute("SAVEPOINT exclusion").await?;
             match change_tx(tx, turn, change, &detail, values).await {
-                Ok(done) => Ok(Some(done)),
+                Ok(done) => {
+                    if change == Change::Exclude {
+                        // Read here: a turn that ends right after this transaction erases the values, not its files.
+                        others = run::withholding(tx).await?;
+                        others.retain(|other| other.turn != turn);
+                    }
+                    Ok(Some(done))
+                }
                 Err(ForgetError::Store(error)) => Err(error),
                 Err(error) => {
                     tx.batch_execute("ROLLBACK TO SAVEPOINT exclusion").await?;
@@ -131,7 +143,13 @@ pub async fn change(
             }
         })
         .await?;
-    done.ok_or_else(|| refused.expect("no result means a refusal"))
+    let mut done = done.ok_or_else(|| refused.expect("no result means a refusal"))?;
+    if !run::finish_withheld(store, home, others).await {
+        done["not_finished"] = json!(
+            "a turn that ended at this moment still holds the detail; LINA erases it when it next starts. Tell the person that this is not finished yet"
+        );
+    }
+    Ok(done)
 }
 
 async fn change_tx(

@@ -37,8 +37,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         Step::Memory,
         Some(BUDGET),
         |args| arg_str(args, "detail").to_owned(),
-        Ctx::new(needs),
-        |ctx, args, _| async move {
+        (Ctx::new(needs), needs.services.home.clone()),
+        |(ctx, home), args, _| async move {
             let arguments = parse_args::<Arguments>("exclude", args)?;
             let change = match arguments.action {
                 Action::Exclude => Change::Exclude,
@@ -52,6 +52,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             };
             match exclusion::change(
                 &ctx.store,
+                &home,
                 &ctx.agent,
                 ctx.turn,
                 change,
