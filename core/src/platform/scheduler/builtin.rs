@@ -6,7 +6,6 @@ use std::time::SystemTime;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use super::cron::RoutineError;
@@ -16,6 +15,7 @@ use crate::outgoing;
 use crate::permissions::redact;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::{self, Notice, NoticeId, failure::Cause};
+use crate::text::derived_id;
 
 pub(super) const HEADER: &str = "\u{1e}lina-check-v1 ";
 const TITLE_LIMIT: usize = 120;
@@ -157,18 +157,8 @@ fn clean_single_line(raw: &str, max_chars: usize) -> String {
 }
 
 fn deterministic_id(scope: &str, routine_id: Uuid, slot: DateTime<Utc>) -> Uuid {
-    let mut hasher = Sha256::new();
-    hasher.update(scope.as_bytes());
-    hasher.update(b":");
-    hasher.update(routine_id.as_bytes());
-    hasher.update(b":");
-    hasher.update(slot.timestamp_micros().to_be_bytes());
-    let digest = hasher.finalize();
-    let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&digest[..16]);
-    bytes[6] = (bytes[6] & 0x0f) | 0x50;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    Uuid::from_bytes(bytes)
+    let slot = slot.timestamp_micros().to_be_bytes();
+    derived_id(&[scope.as_bytes(), b":", routine_id.as_bytes(), b":", &slot].concat())
 }
 
 pub(super) fn failure_cause(cause: Cause) -> &'static str {

@@ -9,7 +9,9 @@ use lina_core::goals::{self, GoalId};
 use lina_core::store::AgentId;
 use uuid::Uuid;
 
-use crate::{cli_err, cli_ok, git_cfg, lina_cli, owner_cli, set_agents, store, support, tmp_dir};
+use crate::{
+    cli_err, cli_ok, git_cfg, lina_cli, owner, owner_cli, set_agents, store, support, tmp_dir,
+};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     git_cfg(dir, &[], args)
@@ -140,6 +142,47 @@ async fn a_backup_that_cannot_reach_the_forge_says_so_and_leaves_no_days_folder(
         "{said}"
     );
     eq! { names(&backups), [format!("{}.partial", today())] };
+}
+
+#[tokio::test]
+async fn a_failed_backup_is_one_incident_until_a_good_one_and_stores_no_path() {
+    let db = support::database("storage_backup_incident");
+    set_agents(&db, &["alpha"]);
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    let c = owner(&db).await;
+    let (forge, backups) = (
+        tmp_dir("storage_backup_incident_forge"),
+        tmp_dir("storage_backup_incident_folder"),
+    );
+    let open = async || -> Vec<bool> {
+        rows! { c, "SELECT resolved_at IS NULL FROM public.outgoing WHERE kind = 'risk' ORDER BY created_at" }
+    };
+    let result = async || -> (String, Option<String>, bool) {
+        let sql = "SELECT target, code, failing_since IS NOT NULL FROM public.storage_results WHERE operation = 'backup'";
+        let row = c.query_one(sql, &[]).await.unwrap();
+        (row.get(0), row.get(1), row.get(2))
+    };
+
+    let bad = cli_err(&backup(&db, &backups, &forge, &["--record", "../usb"]));
+    assert!(bad.contains("usage"), "{bad}");
+    eq! { cnt!(c, "public.storage_results"), 0 };
+
+    for _ in 0..2 {
+        cli_err(&backup(&db, &backups, &forge, &[]));
+        eq! { result().await, ("main".into(), Some("bundle_failed".into()), true) };
+        eq! { open().await, [true] };
+    }
+    let stored: String = q1! { c, "SELECT string_agg(r::text, '') || (SELECT string_agg(title || body, '') FROM public.outgoing) FROM public.storage_results r" };
+    assert!(!stored.contains('/'), "{stored}");
+
+    repo(&forge, "inbox");
+    cli_ok(&backup(&db, &backups, &forge, &[]));
+    eq! { result().await, ("main".into(), None, false) };
+    eq! { open().await, [false] };
+
+    fs::remove_dir_all(forge.join("inbox.git")).unwrap();
+    cli_err(&backup(&db, &backups, &forge, &[]));
+    eq! { open().await, [false, true] };
 }
 
 /// What a backup looks like to others each time it starts `pg_dump` or `git` and once it is complete. The listing needs GNU

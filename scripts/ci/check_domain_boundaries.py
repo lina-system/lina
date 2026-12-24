@@ -83,6 +83,7 @@ PLATFORM = {
     "scheduler": {("public", "routines"), ("public", "fires")},
     "nodes": {("public", "nodes"), ("public", "node_asks"), ("public", "node_probes"),
               ("public", "machine_roster")},
+    "storage_results": {("public", "storage_results")},
 }
 SRC = "core/src"
 NODE_SRC = "services/node/src"

@@ -719,6 +719,7 @@ const PLATFORM_TABLES: [&str; 11] = [
     "pushes",
     "routines",
     "settings",
+    "storage_results",
 ];
 
 #[tokio::test]
@@ -3056,4 +3057,29 @@ async fn the_channel_records_migration_moves_every_row_id_reference_and_rule() {
     // Ids go on after the ones used, a deleted one too.
     let next: i64 = q1! { c, "INSERT INTO channels.accounts (channel, key) VALUES ('talk', 'next') RETURNING account_id" };
     eq! { next, 4 };
+}
+
+/// A refusal the person was not told of before the upgrade still has a start that names it (lina#1589).
+#[tokio::test]
+async fn the_risk_sources_migration_keeps_the_channel_passes_and_names_the_failures_among_them() {
+    let (store, c) = store_below(&number_of("_risk_sources.sql")).await;
+    batch! { c, "INSERT INTO channels.passes (channel, node, good_at, good_messages, failed_at, failed_code, held_at)
+    VALUES ('discord', 'core', '2026-01-03', 1, NULL, NULL, NULL),
+           ('mail', 'core', '2026-01-01', 1, '2026-01-02', 'sign_in_refused', '2026-01-02'),
+           ('slack', 'core', '2026-01-03', 1, '2026-01-02', 'network_error', NULL),
+           ('talk', 'mac-a', NULL, NULL, '2026-01-02', 'signed_out', '2026-01-02');" };
+    let rows = "SELECT jsonb_agg(to_jsonb(p) - 'failing_since' ORDER BY channel) FROM channels.passes AS p";
+    let before: Value = q1! { c, rows };
+    store.migrate("lina");
+    let after: Value = q1! { c, rows };
+    eq! { after, before };
+    let refusals: Vec<(String, bool, bool, bool)> = rows! { c,
+        "SELECT channel, failing_since = '2026-01-02', worked, recovered FROM channels.refusals() ORDER BY channel"
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3))
+    };
+    eq! { refusals, vec![
+        ("mail".to_owned(), true, true, false),
+        ("slack".to_owned(), true, true, true),
+        ("talk".to_owned(), true, false, false),
+    ] };
 }

@@ -87,6 +87,8 @@ mod home;
 mod image_kit;
 #[path = "goals_suite/impact.rs"]
 mod impact;
+#[path = "goals_suite/incidents.rs"]
+mod incidents;
 #[path = "goals_suite/judge_calls.rs"]
 mod judge_calls;
 #[path = "goals_suite/lead.rs"]

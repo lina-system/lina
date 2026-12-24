@@ -20,6 +20,7 @@ use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, Res};
 use crate::goals;
 use crate::goals::drive;
+use crate::nodes;
 use crate::panics;
 use crate::scheduler::{self, Automation, Job, Move, RoutineId, tick};
 use crate::store::{AgentId, StoreError};
@@ -281,6 +282,8 @@ pub(super) async fn goals(app: Arc<App>) {
     let mut cursor = drive::Cursor::default();
     let mut after_report = (SystemTime::UNIX_EPOCH, Uuid::nil(), Uuid::nil());
     let mut looked = Instant::now();
+    let mut listening = app.started;
+    let mut last_look = (SystemTime::now(), Instant::now());
     loop {
         let ticked = tokio::select! {
             _ = interval.tick() => true,
@@ -312,6 +315,20 @@ pub(super) async fn goals(app: Arc<App>) {
             for id in revoked {
                 reports.forget(id);
             }
+            // An `Instant` stands still while the host sleeps. The core heard nobody then, so it listens anew.
+            let look = (SystemTime::now(), Instant::now());
+            let passed = look.0.duration_since(last_look.0).unwrap_or_default();
+            if passed > look.1.duration_since(last_look.1) + TICK {
+                listening = look.1;
+            }
+            last_look = look;
+            // Its own transaction: a failure here undoes no recovery of a run.
+            drive::shared_or(store, async |tx| {
+                let silence = app.lease + app.hold;
+                let heard = Some((&contacts, look.1.duration_since(listening)));
+                nodes::record_quiet_with_contacts(tx, look.0, silence, heard).await
+            })
+            .await;
             drop(reports);
             drive::shared_or(store, async |tx| {
                 goals::runs_stall(tx, SystemTime::now(), app.stall).await
@@ -320,6 +337,7 @@ pub(super) async fn goals(app: Arc<App>) {
         }
         let driving = app.driving.lock().await;
         crate::upkeep::channel_notices(store, SystemTime::now().into()).await;
+        drive::shared_or(store, async |tx| talk::refusals_over(tx).await).await;
         let (turns, says) = drive::pass(&app.services, &mut cursor, last).await;
         if !turns.is_empty() {
             let mut waiting = app.waiting.lock().await;

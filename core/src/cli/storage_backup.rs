@@ -9,6 +9,8 @@ use std::time::SystemTime;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use lina_core::forge::{self, ForgeError};
+use lina_core::storage_results::{self, Operation, Outcome};
+use lina_core::store::{OwnerStore, StoreError};
 use tokio::process::Command;
 use tokio_postgres::Config;
 use tokio_postgres::config::Host;
@@ -18,12 +20,16 @@ use crate::{Error, area_repos, owner_client, owner_config, parse_pairs};
 /// DB dumps and brain bundles are pruned after 30 days to enforce forgetting regardless of `--keep`.
 const FORGET_DAYS: i64 = 30;
 
+/// What a backup is called in the store when the caller gives it no name.
+const TARGET: &str = "main";
+
 pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
-    let (mut url, mut keep, mut container) = (None, FORGET_DAYS, None);
+    let (mut url, mut keep, mut container, mut target) = (None, FORGET_DAYS, None, TARGET);
     parse_pairs(flags, |flag, value| {
         match flag {
             "--forge" => url = Some(value),
             "--store-container" => container = Some(value),
+            "--record" => target = crate::storage_target(value)?,
             "--keep" => keep = value.parse().ok().filter(|d| *d > 0).ok_or(Error::Usage)?,
             _ => return Err(Error::Usage),
         }
@@ -33,29 +39,69 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
     let config = owner_config()?;
     let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
     let folder = Path::new(folder);
+    let taken = take(&config, url, container, folder, today).await;
+    let outcome = taken
+        .as_ref()
+        .map_or_else(|(outcome, _)| *outcome, |()| Outcome::Good);
+    // The backup stands or falls by itself: a store that cannot keep its result changes neither.
+    if let Err(error) = record(config, target, outcome).await {
+        eprintln!("lina-core: the result of this backup was not stored: {error}");
+    }
+    taken.map_err(|(_, error)| error)?;
+    Ok(prune(folder, today, keep)?)
+}
+
+/// Writes the folder of `today`, or says at which step it failed.
+async fn take(
+    config: &Config,
+    url: &str,
+    container: Option<&str>,
+    folder: &Path,
+    today: NaiveDate,
+) -> Result<(), (Outcome, Error)> {
+    let in_folder = |error: io::Error| (Outcome::FolderFailed, Error::from(error));
+    let in_bundle = |error| (Outcome::BundleFailed, error);
     let partial = folder.join(format!("{today}.partial"));
-    absent_is_removed(fs::remove_dir_all(&partial))?;
+    absent_is_removed(fs::remove_dir_all(&partial)).map_err(in_folder)?;
     // The dump holds the whole store without its row security, so nothing here or from pg_dump and git is ever open to
     // others. The umask is the process's own, and this command is all it runs.
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
-    fs::create_dir_all(folder)?;
+    fs::create_dir_all(folder).map_err(in_folder)?;
     // A default ACL on the folder replaces the umask, so the mode is asked for as well.
-    fs::DirBuilder::new().mode(0o700).create(&partial)?;
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&partial)
+        .map_err(in_folder)?;
 
     // Dump DB before bundling repos so bundles contain every commit named by dumped rows.
-    dump(&config, container, &partial.join("db.dump")).await?;
-    let client = owner_client().await?;
-    let (current, areas) = area_repos(&client).await?;
+    dump(config, container, &partial.join("db.dump"))
+        .await
+        .map_err(|error| (Outcome::DumpFailed, error))?;
+    let client = owner_client().await.map_err(in_bundle)?;
+    let (current, areas) = area_repos(&client).await.map_err(in_bundle)?;
     for name in &areas {
-        bundle(url, name, &partial, current.iter().any(|c| c == name)).await?;
+        bundle(url, name, &partial, current.iter().any(|c| c == name))
+            .await
+            .map_err(in_bundle)?;
     }
-    bundle(url, forge::INBOX, &partial, true).await?;
-    bundle(url, forge::BRAIN, &partial, false).await?;
+    for (name, required) in [(forge::INBOX, true), (forge::BRAIN, false)] {
+        bundle(url, name, &partial, required)
+            .await
+            .map_err(in_bundle)?;
+    }
 
     let day = folder.join(today.to_string());
-    absent_is_removed(fs::remove_dir_all(&day))?;
-    fs::rename(&partial, &day)?;
-    Ok(prune(folder, today, keep)?)
+    absent_is_removed(fs::remove_dir_all(&day)).map_err(in_folder)?;
+    fs::rename(&partial, &day).map_err(in_folder)
+}
+
+async fn record(config: Config, target: &str, outcome: Outcome) -> Result<(), StoreError> {
+    let store = OwnerStore::connect(config, 1).await?;
+    let mut client = store.client().await?;
+    let tx = client.transaction().await?;
+    let now = SystemTime::now();
+    storage_results::record(&tx, Operation::Backup, target, outcome, now).await?;
+    Ok(tx.commit().await?)
 }
 
 /// `pg_dump` of this machine, or with `container` the one in the store's container: an install whose store runs in
