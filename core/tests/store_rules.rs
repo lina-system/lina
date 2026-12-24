@@ -6,6 +6,8 @@
 mod agent_skills;
 #[path = "store_rules/ask_cache.rs"]
 mod ask_cache;
+#[path = "store_rules/capture.rs"]
+mod capture;
 #[path = "store_rules/channel_confirmation.rs"]
 mod channel_confirmation;
 #[path = "store_rules/channel_search.rs"]
@@ -20,6 +22,8 @@ mod corrections;
 mod dated_checks;
 #[path = "store_rules/decision_feedback.rs"]
 mod decision_feedback;
+#[path = "store_rules/feed.rs"]
+mod feed;
 #[path = "store_rules/figure_checks.rs"]
 mod figure_checks;
 #[path = "store_rules/grants.rs"]

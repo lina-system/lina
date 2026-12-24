@@ -30,7 +30,7 @@ pub(super) async fn api(
     path: &str,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
-    let mut request = reqwest::Client::new()
+    let mut request = lina_core::http_client::new()
         .request(
             method,
             format!("{}/api/lina{path}", lina_node::base(&h.core)),
@@ -550,4 +550,7 @@ async fn editing_a_node_keeps_its_token_and_running_claim_and_publishes_each_cha
 mod ledger_proof;
 
 #[path = "probe.rs"]
-mod probe;
+pub(super) mod probe;
+
+#[path = "version_window.rs"]
+mod version_window;

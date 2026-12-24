@@ -1,5 +1,7 @@
 # Conversation Model Lifetime (Issue #2167)
 
+> Not adopted. The owner decided that an open conversation answers with the new model after a change in the settings ([#2291](https://github.com/lina-system/lina/issues/2291)). The rest of this note is kept as it was written.
+
 This note decides how long an ordinary `app` conversation keeps the `(model, reasoning_effort)` it started with, where that guarantee ends, and how it stays separate from persona edits, per-goal model choices (`#951`), direct subagent routing (`#952`), and prompt-cache lifetime (`#128`).
 
 Base commit: `84c943d20`.

@@ -12,7 +12,7 @@ import { ItemActions } from "../ui/canon/item-actions";
 import { CardMark, ItemCard, useCards } from "../ui/card";
 import { ChevronIcon, LockIcon } from "../ui/icons";
 import { ListFilters } from "../ui/list-filters";
-import { AgentMark, agentName, CloseButton, Empty, ErrorLine, useApp } from "../ui/parts";
+import { AgentMark, agentName, CloseButton, Empty, ErrorLine, useApp, useOutgoingSeen } from "../ui/parts";
 import { PreparedLines } from "../ui/prepared";
 import { QuickAddForm } from "../ui/quick-add";
 import { DueDate, MoreRow } from "../ui/rows";
@@ -105,6 +105,7 @@ function TodoRowView({ row, card, open, onToggle, picked, onPick }: { row: TodoR
   const { model } = useApp(), actions = useActions(), openItem = useOpen(), name = agentName(model, row.keeper), question = row.kind === "question", evidence = row.item.todo.evidence;
   const assigned = assignedOther(row.item), assignedName = agentName(model, assigned);
   const decision = card.mark.kind === "question";
+  useOutgoingSeen("todo", open ? row.id : null);
   const talk = () => openChat(row.keeper, row.id);
   const mark = decision ? (
     <button type="button" class="todo-decision" aria-label={DETAIL_WORD.openDecision} aria-expanded={open} onClick={onToggle}>
@@ -117,8 +118,8 @@ function TodoRowView({ row, card, open, onToggle, picked, onPick }: { row: TodoR
       {evidence && picked !== undefined ? <label class="sub" data-testid="todo-evidence"><input type="checkbox" checked={picked} onChange={onPick} aria-label={W.checkWith(row.title)} />{`${W.evidenceKind[evidence.kind]}${SEP}${evidence.line}`}</label> : null}
       {open ? (
         <div class="decision-panel" data-testid="todo-open">
-          {!card.approval && row.note ? <p class="box-text">{row.note}</p> : null}
-          {decision ? <ItemCard id={row.id} selected /> : <PreparedLines item={row.item} class="prepared" />}
+          {!card.approval && row.note && !(card.options.length && card.reason) ? <p class="box-text">{row.note}</p> : null}
+          {decision ? <ItemCard id={row.id} selected reasonShown={!card.options.length} /> : <PreparedLines item={row.item} class="prepared" />}
           <span class="sub">{W.kept(name)}</span>
           <ItemActions onOriginal={() => openItem({ kind: "item", id: row.id })} onDone={card.mark.kind === "checkbox" && !card.mark.ticked ? () => actions.tick(row.id) : undefined} onReply={talk} replyLabel={ROUND9_WORD.talkWith(name)} />
         </div>
@@ -154,5 +155,8 @@ export function TodoPanelHead({ panel, bar = false }: { panel: TodoPanel; bar?: 
   return <div class="todo-panel-head"><div class="talk-head">{known ? <AgentMark id={agent} /> : null}<h2 class="one-line" data-testid="panel-name">{known ? agentName(model, agent) : W.talk}</h2></div>{tools}</div>;
 }
 
-export const TodoPanelBody = ({ panel }: { panel: TodoPanel }) =>
-  panel.kind === "chat" ? <AgentTalk key={panel.agent} agent={panel.agent} card={panel.card} /> : <GoalScreen key={panel.id} id={panel.id} />;
+export function TodoPanelBody({ panel }: { panel: TodoPanel }) {
+  const { store } = useApp(), card = panel.kind === "chat" ? panel.card : undefined, kind = card && store.item(card)?.kind;
+  useOutgoingSeen(kind === "goal" ? "goal" : "todo", card && (kind === "goal" || kind === "todo") ? card : null);
+  return panel.kind === "chat" ? <AgentTalk key={panel.agent} agent={panel.agent} card={panel.card} /> : <GoalScreen key={panel.id} id={panel.id} />;
+}

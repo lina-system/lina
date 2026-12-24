@@ -4,7 +4,7 @@
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_postgres::{Client, Row};
 
-use super::refine::{embed::Batch, served_rows};
+use super::refine::{ReadServed, embed::Batch};
 use crate::model::{Embedding, Index, Magpie, ModelError, Width};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 
@@ -186,7 +186,12 @@ async fn finish(owner: &mut Client, target: &Index) -> Result<bool, Error> {
 }
 
 /// The command owns this connection until exit, including on a failed batch.
-pub async fn run(owner: &mut Client, store: &Store, embedding: &Embedding) -> Result<(), Error> {
+pub async fn run(
+    owner: &mut Client,
+    store: &Store,
+    embedding: &Embedding,
+    read_served: ReadServed,
+) -> Result<(), Error> {
     let lock = "SELECT pg_try_advisory_lock(hashtextextended('lina.reembed', 0))";
     if !owner.query_one(lock, &[]).await?.get::<_, bool>(0) {
         return Err(Error::Busy);
@@ -227,10 +232,11 @@ pub async fn run(owner: &mut Client, store: &Store, embedding: &Embedding) -> Re
         eprintln!("lina-core: {left} rows left");
         let agent = if id == "*" {
             store
-                .shared(async |tx| served_rows(tx).await)
+                .shared(async |tx| read_served(tx).await)
                 .await?
                 .into_iter()
                 .next()
+                .map(|(id, _)| id)
                 .ok_or(Error::Unreadable)?
         } else {
             AgentId::new(id)

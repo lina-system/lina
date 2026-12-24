@@ -9,19 +9,26 @@ use super::{Content, Decision, GoalId, Origin, TaskId, decision_add, session};
 use crate::permissions::secrets::{self, Entry, Ground, Words};
 use crate::store::{self, AgentId, StoreError, Transaction};
 
-/// A task that would be queued now and names vault items.
+/// A task that would be queued now and names vault items, or with `$2` one whose queued run would be given out.
 const TASK: &str = "SELECT t.n, t.secrets, g.goal_id, g.agent FROM goals.tasks t JOIN goals.goals g USING (goal_id)
     WHERE t.task_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND g.state = 'open'
       AND jsonb_array_length(t.secrets) > 0
-      AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id
-                      AND r.state IN ('queued', 'running', 'checking', 'unverified'))";
+      AND ($2 OR NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id
+                      AND r.state IN ('queued', 'running', 'checking', 'unverified')))";
+const QUEUED: &str = "SELECT t.task_id FROM goals.runs r JOIN goals.tasks t USING (task_id)
+    WHERE t.goal_id = $1 AND r.state = 'queued' AND jsonb_array_length(t.secrets) > 0";
 const LAST: &str = "SELECT data -> 'secret_grounds' FROM goals.decisions
     WHERE goal_id = $1 AND data #>> '{secret_grounds,task}' = $2::int::text AND data #>> '{secret_grounds,item}' = $3
     ORDER BY decision_id DESC LIMIT 1";
 
-/// Whether the task's run may be queued now. A task with no vault item, or that would not be queued anyway, is clear.
-pub(super) async fn clear(tx: &Transaction<'_>, task: TaskId) -> Result<bool, StoreError> {
-    let Some(row) = tx.query_opt(TASK, &[&task.0]).await? else {
+/// Whether the task's run may be queued now, or with `queued` given to a node. A task with no vault item, or that would
+/// not be queued anyway, is clear.
+pub(super) async fn clear(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    queued: bool,
+) -> Result<bool, StoreError> {
+    let Some(row) = tx.query_opt(TASK, &[&task.0, &queued]).await? else {
         return Ok(true);
     };
     let (n, entries, goal, agent): (i32, Json<Vec<Entry>>, uuid::Uuid, String) =
@@ -58,6 +65,14 @@ pub(super) async fn clear(tx: &Transaction<'_>, task: TaskId) -> Result<bool, St
         record(tx, goal, n, item, verdict).await?;
     }
     Ok(clear)
+}
+
+/// Brings the verdicts on the goal's queued runs up to date, which `goals.run_blocks` reads.
+pub(super) async fn refresh(tx: &Transaction<'_>, goal: GoalId) -> Result<(), StoreError> {
+    for row in tx.query(QUEUED, &[&goal.0]).await? {
+        clear(tx, TaskId(row.get(0)), true).await?;
+    }
+    Ok(())
 }
 
 /// Writes the verdict unless it is the one already standing for this task and item.

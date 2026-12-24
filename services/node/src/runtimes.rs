@@ -43,6 +43,7 @@ impl Runtimes {
             let Some(program) = find_on_path(path, name, Path::new("")) else {
                 continue;
             };
+            let program = fs::canonicalize(&program).unwrap_or(program);
             let files = files(&program);
             if private
                 .iter()

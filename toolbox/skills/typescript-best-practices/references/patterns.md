@@ -1,5 +1,5 @@
 # TypeScript patterns
-Code examples for `SKILL.md`. See [`type-system-discipline`](../../principle-type-system-discipline/SKILL.md) and [`boundary-discipline`](../../principle-boundary-discipline/SKILL.md).
+Code examples for `SKILL.md`.
 
 ## Branded types & Discriminated unions
 Validate once at boundary; trust `readonly __brand: "X"`. Use one discriminant (`kind`/`type`/`tag`) and total types (`NonEmpty<T>`, `[T, T][]`, `{ start: Date; durationMs: number }`) instead of `!`, `arr[0] as T`, or repeated length guards (keep `T[]` only when all ops are total like `sum`).

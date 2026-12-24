@@ -15,12 +15,14 @@ use futures_util::stream::FuturesUnordered;
 pub(super) struct Calls<'a, T, C>(Mutex<State<'a, T, C>>);
 
 struct State<'a, T, C> {
-    /// The process id of the engine that asks now.
-    engine: Option<u32>,
-    /// Each call gives its answer and the engine that asked.
-    running: FuturesUnordered<BoxFuture<'a, (T, Option<u32>)>>,
+    /// The generation of asks that is open now. An engine that settled over its asks starts another too.
+    generation: u32,
+    /// Each call gives its answer and the generation that asked.
+    running: FuturesUnordered<BoxFuture<'a, (T, u32)>>,
     /// The answers not taken yet, in the order their calls ended, and whether the loop let each wait.
-    ended: VecDeque<((T, Option<u32>), bool)>,
+    ended: VecDeque<((T, u32), bool)>,
+    /// What undoes a dropped answer. It can wait for a lock that a call holds, and it is no answer in flight.
+    undoing: FuturesUnordered<BoxFuture<'a, ()>>,
     /// The cover that runs, unless its [`Cover`] was dropped.
     cover: Weak<Mutex<Covering<'a, C>>>,
 }
@@ -80,9 +82,10 @@ impl<T, C> State<'_, T, C> {
 impl<'a, T: 'a, C: 'a> Calls<'a, T, C> {
     pub(super) fn new() -> Self {
         Self(Mutex::new(State {
-            engine: None,
+            generation: 0,
             running: FuturesUnordered::new(),
             ended: VecDeque::new(),
+            undoing: FuturesUnordered::new(),
             cover: Weak::new(),
         }))
     }
@@ -91,17 +94,27 @@ impl<'a, T: 'a, C: 'a> Calls<'a, T, C> {
         lock(&self.0)
     }
 
-    /// Names the engine that asks from now on.
-    pub(super) fn asked_by(&self, engine: Option<u32>) {
-        self.state().engine = engine;
+    /// Names the generation that asks from now on.
+    pub(super) fn asked_by(&self, generation: u32) {
+        self.state().generation = generation;
     }
 
     pub(super) fn push(&self, call: BoxFuture<'a, T>) {
         let state = self.state();
-        let engine = state.engine;
+        let generation = state.generation;
         state
             .running
-            .push(Box::pin(async move { (call.await, engine) }));
+            .push(Box::pin(async move { (call.await, generation) }));
+    }
+
+    /// Goes on with `undo` beside the calls.
+    pub(super) fn undo(&self, undo: BoxFuture<'a, ()>) {
+        self.state().undoing.push(undo);
+    }
+
+    /// Drops every undo that has not ended.
+    pub(super) fn end_undoing(&self) {
+        self.state().undoing.clear();
     }
 
     /// Starts `cover`. A turn has one at a time.
@@ -117,14 +130,14 @@ impl<'a, T: 'a, C: 'a> Calls<'a, T, C> {
         state.running.is_empty() && state.ended.is_empty()
     }
 
-    /// The next answer, whether it had to wait for the loop since its call ended, and whether the engine that asked was
-    /// replaced. It comes only inside [`Calls::during`], which polls the calls and then its work again.
+    /// The next answer, whether it had to wait for the loop since its call ended, and whether it was asked in
+    /// an earlier generation. It comes only inside [`Calls::during`], which polls the calls and then its work again.
     pub(super) async fn next(&self) -> (T, bool, bool) {
         poll_fn(|_| {
             let mut state = self.state();
             match state.ended.pop_front() {
-                Some(((answer, engine), waited)) => {
-                    Poll::Ready((answer, waited, engine != state.engine))
+                Some(((answer, generation), waited)) => {
+                    Poll::Ready((answer, waited, generation != state.generation))
                 }
                 None => Poll::Pending,
             }
@@ -159,8 +172,10 @@ impl<'a, T: 'a, C: 'a> Calls<'a, T, C> {
                 // Also what the work started since.
                 if over {
                     state.running.clear();
+                    state.undoing.clear();
                     state.end_cover();
                 }
+                while let Poll::Ready(Some(())) = state.undoing.poll_next_unpin(cx) {}
                 let covered = state.poll_cover(cx);
                 match state.running.poll_next_unpin(cx) {
                     Poll::Ready(Some(answer)) => state.ended.push_back((answer, false)),
@@ -209,7 +224,7 @@ mod tests {
             assert_eq!(calls.next().await, ("pushed first", false, false));
             assert!(calls.is_empty());
             calls.push(Box::pin(future::ready("no wait")));
-            calls.asked_by(Some(2));
+            calls.asked_by(2);
             assert_eq!(calls.next().await, ("no wait", false, true));
         };
         timeout(BOUND, calls.during(future::pending(), work))
@@ -248,6 +263,27 @@ mod tests {
         timeout(BOUND, calls.during(future::ready(()), work))
             .await
             .expect("the stop frees what a later call holds");
+    }
+
+    #[tokio::test]
+    async fn an_undo_goes_on_during_a_wait_and_is_no_call_in_flight() {
+        let (free, freed) = oneshot::channel();
+        let (held, dropped) = oneshot::channel::<()>();
+        let calls = Calls::<(), ()>::new();
+        calls.undo(Box::pin(async move { free.send(()).unwrap() }));
+        let work = async {
+            assert!(calls.is_empty());
+            freed.await.unwrap();
+            calls.undo(Box::pin(async move {
+                let _held = held;
+                future::pending::<()>().await
+            }));
+            calls.end_undoing();
+            assert!(dropped.await.is_err());
+        };
+        timeout(BOUND, calls.during(future::pending(), work))
+            .await
+            .expect("the wait ends once the undo frees what it waits for");
     }
 
     #[tokio::test]

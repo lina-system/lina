@@ -30,7 +30,7 @@ This directory is the maintained source for verifying what people see and do in 
 ## Never press
 
 - On a disposable instance (`?source=synthetic`) every control may be pressed: writes go to the page's copy of the scene and a reload undoes them.
-- On a live core (a read-only pass after a deploy), never press `완료 표시` (a check box), `되돌리기`, `보내기` (in `댓글` or `대화`), `다시 시도`, `모두 읽음`, the `알림 받기` switch, the profile menu's `방해 금지` switch or the rollback's `되돌리기` (설정's `기록` page), and never choose a notice in the profile menu's `알림` list or an answer button. They write to the owner's record (the rollback to the owner's work settings), and a read-only pass must leave it as it found it.
+- On a live core (a read-only pass after a deploy), never press `완료 표시` (a check box), `되돌리기`, `보내기` (in `댓글` or `대화`), `다시 시도`, `모두 읽음`, the `알림 받기` switch, the profile menu's `모든 기기 알림` switch or the rollback's `되돌리기` (설정's `기록` page), and never choose a notice in the profile menu's `알림` list or an answer button. They write to the owner's record (the rollback to the owner's work settings), and a read-only pass must leave it as it found it.
 
 ## Feature entry contract
 
@@ -74,12 +74,14 @@ A card's run history is `기록`, whether the card runs or stopped. A card with 
 - [대화 tab](./talk-tab.md) covers the chat list and talking with one agent in its own app window.
 - [검색](./search.md) covers the search palette: opening it, work hits in one list that names each kind, a Korean substring, and a hit opening its item.
 - [Sidebar](./sidebar.md) covers what opens from a chat: the agent's stack of pages and items beside the chat, or on a full-screen phone page, and the chat that never moves.
+- [Agent panel](./agent-panel.md) covers what the agent's page says: its card with the goal it works on, its tastes, and its routines and watches with pause and resume.
 - [대화](./talk.md) covers a goal's one way to the agent's chat; it has no talk box.
 - [Item card](./item-card.md) covers an item's card in the chat: its row, marks, ring, checkbox pause, question tiles, rest control, typed answer, folded line and file strip.
 - [보고서](./reports.md) covers a report's card in the chat, the report in the agent's sidebar and its phone page, reading layout, images, blocks, updates and versions.
 - [Owner actions](./actions.md) covers done, undo, done with open to-dos, answers and retry.
+- [Feed](./feed.md) covers the timeline, the article list, the reader with its memos, and writing a post.
 - [Desk](./desk.md) covers the inbox, nested file links and preview errors.
-- [Settings](./settings.md) covers the index and its pages: quiet hours, the profile menu's do-not-disturb switch and its light or dark choice, model choices, token usage and connections.
+- [Settings](./settings.md) covers the index and its pages: search, the profile menu's notification switch and its light or dark choice, token usage, connections and the model gateway's status.
 - [Nodes](./nodes.md) covers the nodes screen: the work nodes with their connection and failing tools, and the one button that joins a new node.
 - [Scenarios](./scenarios.md) covers the scenario catalog and one scenario's page, both without a service yet.
 - [Navigation](./phone-nav.md) covers the phone navigation stack, the wide split view and back.

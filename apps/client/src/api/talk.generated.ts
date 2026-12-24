@@ -694,7 +694,7 @@ export interface components {
             /** @enum {string} */
             cause?: "refused" | "unreachable" | "limit" | "ended_early" | "repeated" | "store";
             /** @enum {string} */
-            code?: "delete_in_root" | "recursive_delete" | "world_writable" | "chown_root" | "format_filesystem" | "disk_copy" | "block_device" | "sql_drop" | "sql_delete" | "sql_truncate" | "system_config" | "system_service" | "kill_all" | "force_kill" | "kill_by_regex" | "fork_bomb" | "pipe_to_shell" | "process_substitution" | "command_substitution" | "cloud_metadata" | "obfuscated_shell" | "secret_upload" | "hidden_unicode" | "overwrite_system_file" | "overwrite_project_config" | "xargs_rm" | "find_exec_rm" | "find_dynamic" | "find_delete" | "dynamic_exec" | "kill_expansion" | "copy_system_config" | "sensitive_path" | "edit_sensitive" | "edit_system_config" | "shell_heredoc" | "git_reset_hard" | "git_force_push" | "git_remote_delete" | "repo_delete" | "cloud_delete" | "data_send" | "package_publish" | "remote_copy" | "git_clean" | "git_branch_force" | "chmod_execute" | "sudo_privilege" | "package_uninstall" | "mail_send" | "secret_delete" | "secret_share" | "message_send" | "post_publish" | "comment_post" | "order_place" | "payment" | "delete_for_good";
+            code?: "delete_in_root" | "recursive_delete" | "world_writable" | "chown_root" | "format_filesystem" | "disk_copy" | "block_device" | "sql_drop" | "sql_delete" | "sql_truncate" | "system_config" | "system_service" | "kill_all" | "force_kill" | "kill_by_regex" | "fork_bomb" | "pipe_to_shell" | "process_substitution" | "command_substitution" | "cloud_metadata" | "obfuscated_shell" | "secret_upload" | "hidden_unicode" | "overwrite_system_file" | "overwrite_project_config" | "xargs_rm" | "find_exec_rm" | "find_dynamic" | "find_delete" | "dynamic_exec" | "kill_expansion" | "copy_system_config" | "sensitive_path" | "edit_sensitive" | "edit_system_config" | "shell_heredoc" | "git_reset_hard" | "git_force_push" | "git_remote_delete" | "repo_delete" | "cloud_delete" | "data_send" | "package_publish" | "remote_copy" | "git_clean" | "git_branch_force" | "chmod_execute" | "sudo_privilege" | "package_uninstall" | "mail_send" | "secret_delete" | "secret_share" | "message_send" | "post_publish" | "comment_post" | "order_place" | "payment" | "delete_for_good" | "mcp_connect" | "mcp_write" | "unkept" | "write_unkept" | "git_config_write" | "private_read";
             content: string;
             data?: {
                 [key: string]: unknown;
@@ -792,7 +792,7 @@ export interface components {
             id?: string;
             /** @description At least one part has content. The text parts, the file names and media types and the reference targets together hold at most 4000 characters, and the images and files together at most 20 MiB as sent. */
             parts: components["schemas"]["TalkPart"][];
-            /** @description The history id of the agent message this one answers (lina#7). A numbered reply such as "1 done, 2 tomorrow" is then written only on a list of that message. Without it, the reply binds to the newest list in the conversation, or to the one it names before a colon. If the numbers do not point into exactly one list, nothing is written. It has no effect on any other message. */
+            /** @description The history id of the agent message this one answers (lina#7). A numbered reply such as "1 done, 2 tomorrow" is then written only on a list of that message. Without it, the reply binds to the newest list in the conversation, or to the one it names before a colon. If the numbers do not point into exactly one list, nothing is written. Any other message with it is an ordinary message, except that it never counts as an order to turn notifications on or off, even when the id names a forgotten message or none in this conversation. */
             reply_to?: string;
             /**
              * Format: uuid
@@ -865,6 +865,11 @@ export interface components {
         ToolStep: "searching_the_web" | "reading_a_page" | "running_a_command" | "reading_a_file" | "writing_a_file" | "todo_list" | "goal" | "memory" | "report" | "asking_the_person" | "making_a_view" | "opening_a_view" | "changing_a_view" | "removing_a_view" | "other";
         UsedTool: {
             call_id: string;
+            /**
+             * Format: int64
+             * @description The decision that says why the call ran or did not (getDecision), read when the owner opens the call. Absent for a call made before verdicts were stored, one the engine ended without asking the core, and one whose refusal could not be stored.
+             */
+            decision?: number;
             found?: components["schemas"]["Found"];
             ms?: number;
             preview: string;

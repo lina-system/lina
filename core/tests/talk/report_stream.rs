@@ -109,7 +109,7 @@ async fn report_stream_keeps_a_steered_call_cancelled_when_its_id_is_repaired() 
         Reply::PausedCall("plan".into(), "report".into(), PLAN.into(), gate),
         says("Skipped the plan."),
     ];
-    let (_db, m, core) = start_alpha("report_steer_reused_id", replies);
+    let (db, m, core) = start_alpha("report_steer_reused_id", replies);
     let mut response = send(&core, "alpha", "Plan the move.").await;
     let mut body = String::new();
     read(&mut response, &mut body, Some("Read the plan")).await;
@@ -128,6 +128,12 @@ async fn report_stream_keeps_a_steered_call_cancelled_when_its_id_is_repaired() 
     assert!(for_call(&all, "plan_dup1").is_empty());
     assert_eq!(data(&all, "tool.failed").len(), 1);
     assert!(result(&m, "plan_dup1").contains("interrupted the report"));
+    let verdicts = db_col::<String>(
+        &db,
+        "SELECT evidence ->> 'rule' FROM permissions.decisions WHERE evidence ->> 'call' = 'plan_dup1'",
+    )
+    .await;
+    assert_eq!(verdicts, ["policy.block.interrupted_report"]);
 }
 
 #[tokio::test]

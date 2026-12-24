@@ -1,6 +1,7 @@
 ---
 name: re0-style
 description: "Fix code in a named change or file list so it matches the conventions its own repository already keeps: run the project's configured formatter and linter in fix mode through the project's own toolchain, then fix by hand what no tool decides (naming, import order, file layout, error style) toward the dominant pattern in neighbouring files, behavior preserved, and ask with counts where the repository keeps two competing conventions. Use for 'make this match the codebase', formatter or linter setup, naming consistency, or a style pass on a change under review. Acts only inside the change or files the person names."
+session-note: "Match changed code to its repo's conventions. (코드 스타일, 린트 맞추기)"
 ---
 Fix a named change or set of files to match the conventions its repository already keeps, changing style and nothing else.
 
