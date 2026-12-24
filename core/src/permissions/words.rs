@@ -287,6 +287,7 @@ pub fn words(code: Option<&str>, target: &str, data: &Value) -> Words {
             false,
             vec![
                 "OAuth 로그인 필요".to_owned(),
+                "기능은 로그인 뒤에 확인".to_owned(),
                 format!("계정 {account}"),
                 "신뢰하지 않음".to_owned(),
                 format!("지원 권한 {supported}"),

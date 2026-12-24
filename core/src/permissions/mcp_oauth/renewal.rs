@@ -17,11 +17,33 @@ async fn refresh(State(c): State<Arc<Calls>>) -> axum::response::Response {
     }
 }
 
+/// Down for the first refresh, back for the second, and refusing the third.
+async fn recovering(State(c): State<Arc<Calls>>) -> axum::response::Response {
+    match c.refresh.fetch_add(1, SeqCst) {
+        0 => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        1 => Json(json!({"access_token":"renewed-value","expires_in":3600})).into_response(),
+        _ => StatusCode::UNAUTHORIZED.into_response(),
+    }
+}
+
+/// Holds the first refresh until the test releases it.
+async fn held(State(c): State<Arc<Calls>>) -> axum::response::Response {
+    if c.refresh.fetch_add(1, SeqCst) == 0 {
+        c.started.notify_one();
+        c.release.notified().await;
+    }
+    Json(json!({"access_token":"renewed-value","expires_in":3600})).into_response()
+}
+
 async fn list(
     State(c): State<Arc<Calls>>,
     headers: HeaderMap,
     Json(req): Json<Value>,
 ) -> axum::response::Response {
+    // The check of the old access after a sign-out.
+    if req["method"] == "server/discover" {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     c.calls.fetch_add(1, SeqCst);
     if req["method"] != "resources/list" || req["params"]["cursor"] != "saved-position" {
         return StatusCode::BAD_REQUEST.into_response();
@@ -62,6 +84,8 @@ impl Provider {
         let calls = Arc::new(Calls::default());
         let mock = Router::new()
             .route("/token", token)
+            .route("/recovering", post(recovering))
+            .route("/held", post(held))
             .route("/mcp", post(list))
             .with_state(calls.clone());
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
@@ -79,10 +103,13 @@ impl Provider {
             key,
             upstream_url: url,
             token_endpoint: Some(format!("{base}/token")),
+            revocation_endpoint: None,
             client_id: None,
             client_secret: None,
+            sign_in: None,
             generation: 1,
             active: true,
+            ended: None,
             tokens: TokenPair {
                 access_token: "initial-value".into(),
                 refresh_token: Some("renewal-value".into()),
@@ -110,6 +137,38 @@ fn read(route: &proxy::ProxyRouteGrant, id: u64) -> reqwest::RequestBuilder {
     crate::http_client::builder().no_proxy().timeout(Duration::from_secs(10)).build().unwrap()
         .post(&route.proxy_url).bearer_auth(&route.bearer)
         .json(&json!({"jsonrpc":"2.0","id":id,"method":"resources/list","params":{"cursor":"saved-position"}}))
+}
+
+/// The JSON-RPC error code a read ends with; None when it succeeds.
+async fn code(route: &proxy::ProxyRouteGrant) -> Option<i64> {
+    let reply = read(route, 1).send().await.unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+    reply.json::<Value>().await.unwrap()["error"]["code"].as_i64()
+}
+
+fn reply(status: &str, body: &str) -> String {
+    let length = body.len();
+    format!("HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}")
+}
+
+/// A token endpoint that answers each refresh with the next of these raw replies and closes the connection.
+async fn answering(replies: [String; 2]) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/token", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        for reply in replies {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut asked = Vec::new();
+            // The refresh token is the last field of the form.
+            while !asked.ends_with(b"refresh_token=renewal-value") {
+                assert!(socket.read_buf(&mut asked).await.unwrap() > 0);
+            }
+            socket.write_all(reply.as_bytes()).await.unwrap();
+            socket.shutdown().await.unwrap();
+        }
+    });
+    url
 }
 
 #[tokio::test]
@@ -354,6 +413,116 @@ async fn a_caller_that_leaves_during_a_refresh_does_not_lose_the_new_tokens() {
         saved.tokens.refresh_token.as_deref(),
         Some("next-renewal-value")
     );
+    fs::remove_dir_all(p.home).unwrap();
+}
+
+#[tokio::test]
+async fn an_unreachable_provider_keeps_the_grant_and_a_refusal_ends_it() {
+    let mut p = Provider::start().await;
+    p.record.tokens.expires_at = Some(0);
+
+    // Nothing listens on this port any more, so the request never reaches a provider.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = closed.local_addr().unwrap();
+    drop(closed);
+    let provider = p
+        .record
+        .token_endpoint
+        .replace(format!("http://{address}/token"));
+    p.rt.store.commit(&p.record).unwrap();
+    let route = p.route().await;
+    for _ in 0..2 {
+        assert_eq!(code(&route).await, Some(-32002));
+    }
+
+    // The same session reads again once the provider is back, without a new sign-in.
+    p.record.token_endpoint = provider.map(|url| url.replace("/token", "/recovering"));
+    p.record.generation = 2;
+    p.rt.proxy.publish(p.record.clone(), 1).await.unwrap();
+    let route = p.route().await;
+    assert_eq!(code(&route).await, Some(-32002));
+    assert_eq!(code(&route).await, None);
+    assert_eq!(p.calls.refresh.load(SeqCst), 2);
+
+    p.record.generation = 4;
+    p.rt.proxy.publish(p.record.clone(), 3).await.unwrap();
+    let route = p.route().await;
+    assert_eq!(code(&route).await, Some(-32001));
+    assert_eq!(
+        read(&route, 1).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(p.calls.refresh.load(SeqCst), 3);
+    fs::remove_dir_all(p.home).unwrap();
+}
+
+#[tokio::test]
+async fn only_a_reply_that_refuses_ends_the_grant() {
+    let mut p = Provider::start().await;
+    p.record.tokens.expires_at = Some(0);
+    let cut = "HTTP/1.1 200 OK\r\ncontent-length: 100\r\nconnection: close\r\n\r\n{\"access";
+    let refusal = r#"{"error":"invalid_grant"}"#;
+    for (first, ends) in [
+        (cut.to_owned(), false),
+        (reply("200 OK", "<p>Down for maintenance</p>"), false),
+        (reply("200 OK", r#"{"status":"maintenance"}"#), false),
+        (reply("403 Forbidden", "<p>Blocked</p>"), false),
+        (reply("503 Service Unavailable", refusal), true),
+        (reply("403 Forbidden", refusal), true),
+        (reply("200 OK", r#"{"error":"bad_refresh_token"}"#), true),
+    ] {
+        let renewed = reply(
+            "200 OK",
+            r#"{"access_token":"renewed-value","expires_in":3600}"#,
+        );
+        p.record.token_endpoint = Some(answering([first.clone(), renewed]).await);
+        let saved = p.rt.store.get_by_key(&p.record.key).unwrap();
+        let previous = saved.map_or(0, |saved| saved.generation);
+        p.record.generation = previous + 1;
+        p.rt.proxy
+            .publish(p.record.clone(), previous)
+            .await
+            .unwrap();
+        let route = p.route().await;
+        let expected = if ends { -32001 } else { -32002 };
+        assert_eq!(code(&route).await, Some(expected), "{first}");
+        if ends {
+            let next = read(&route, 1).send().await.unwrap();
+            assert_eq!(next.status(), StatusCode::FORBIDDEN, "{first}");
+        } else {
+            assert_eq!(code(&route).await, None, "{first}");
+        }
+        assert_eq!(p.rt.proxy.stands(p.record.grant_id).await, !ends, "{first}");
+    }
+    fs::remove_dir_all(p.home).unwrap();
+}
+
+#[tokio::test]
+async fn a_server_switched_off_during_a_refresh_keeps_its_sign_in() {
+    let mut p = Provider::start().await;
+    p.record.tokens.expires_at = Some(0);
+    p.record.token_endpoint = p
+        .record
+        .token_endpoint
+        .map(|url| url.replace("/token", "/held"));
+    p.rt.store.commit(&p.record).unwrap();
+    let route = p.route().await;
+    let config = p.home.join("mcp.json");
+    let on = fs::read_to_string(&config).unwrap();
+    let mut off: Value = serde_json::from_str(&on).unwrap();
+    off["mcpServers"]["library"]["disabled"] = json!(true);
+    let switched = async {
+        tokio::time::timeout(Duration::from_secs(5), p.calls.started.notified())
+            .await
+            .unwrap();
+        fs::write(&config, off.to_string()).unwrap();
+        p.calls.release.notify_one();
+    };
+    let (first, ()) = tokio::join!(code(&route), switched);
+    assert_eq!(first, Some(-32002));
+    fs::write(&config, on).unwrap();
+    assert_eq!(code(&route).await, None);
+    assert_eq!(p.calls.refresh.load(SeqCst), 2);
     fs::remove_dir_all(p.home).unwrap();
 }
 

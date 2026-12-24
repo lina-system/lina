@@ -158,6 +158,8 @@ macro_rules! item_select {
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'purpose', t.purpose, 'done_when', t.done_when, 'after', t.after,
                     'branch_holder', t.branch_holder, 'repo', t.repo, 'branch_n', t.branch_n, 'branch_start', t.branch_start,
                     'branch_pushing', t.branch_pushing,
+                    'waits_for_connection', (SELECT ", super::connection::named_in!("w.once_key"), " FROM goals.todos w
+                        WHERE w.todo_id = ANY(t.held_by) AND w.state = 'open' AND starts_with(w.once_key, 'connection:')),
                     'delivery_check', CASE WHEN t.needs -> 'at_delivery' = 'true'::jsonb AND t.needs ? 'delivery_check'
                             AND t.needs #>> '{delivery_check,run_id}' = (
                                 SELECT r2.run_id::text FROM goals.runs r2
@@ -244,6 +246,7 @@ macro_rules! item_select {
                            OR (cardinality(w.options) = 0 AND NOT w.judgement
                                AND NOT starts_with(coalesce(w.once_key, ''), 'question:')
                                AND w.once_key IS DISTINCT FROM 'linking'
+                               AND NOT starts_with(coalesce(w.once_key, ''), 'connection:')
                                AND (w.goal_id IS NULL OR g.state IN ('done', 'stopped')))))
                           || CASE WHEN w.once_key ~ '^question:[^:]+:clarify:[^:]+$' AND w.approval IS NULL
                                   THEN jsonb_build_object('clarification', true) ELSE '{}'::jsonb END
@@ -253,6 +256,9 @@ macro_rules! item_select {
                                   ELSE '{}'::jsonb END
                           || CASE WHEN w.once_key ~ '^decision:[1-9][0-9]*$'
                                   THEN jsonb_build_object('decision', substr(w.once_key, 10)::bigint)
+                                  ELSE '{}'::jsonb END
+                          || CASE WHEN starts_with(w.once_key, 'connection:')
+                                  THEN jsonb_build_object('connection', ", super::connection::named_in!("w.once_key"), ")
                                   ELSE '{}'::jsonb END
                           || CASE WHEN w.approval IS NOT NULL THEN jsonb_build_object('approval', w.approval)
                                   ELSE '{}'::jsonb END

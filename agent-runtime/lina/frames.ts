@@ -284,6 +284,8 @@ export type EngineFrame =
 	| { type: "subagent_progress"; id: string; tokens: number; until?: number }
 	/** Sent before the first request to `to`. */
 	| { type: "retry"; id: string; from: string; to: string; reason: RetryReason }
+	/** What a server of `open` listed once connected; `ok` is false when it did not connect. */
+	| { type: "mcp_listed"; server: string; ok: boolean; tools: { name: string; read_only: boolean }[] }
 	| { type: "command_declared"; call: string }
 	| { type: "command_started"; call: string; until: number | null }
 	| {

@@ -17,7 +17,7 @@ use tokio::{
 };
 
 /// Bounds each wait for a signal. It is shorter than the core's own limit on a token request.
-async fn soon<T>(signal: impl Future<Output = T>) -> T {
+pub(super) async fn soon<T>(signal: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(10), signal)
         .await
         .expect("the signal arrives in time")
@@ -25,17 +25,23 @@ async fn soon<T>(signal: impl Future<Output = T>) -> T {
 
 /// The provider's token endpoint and the MCP server that takes any access token but the first.
 #[derive(Default)]
-struct Provider {
+pub(super) struct Provider {
     /// The body of each token request.
     asked: Mutex<Vec<String>>,
-    /// Told of each token request.
-    reached: Notify,
-    /// A test that locks this holds back the answer to a token request.
-    held: tokio::sync::Mutex<()>,
+    /// Told of each token request and each revocation.
+    pub(super) reached: Notify,
+    /// A test that locks this holds back the answer to a token request or a revocation.
+    pub(super) held: tokio::sync::Mutex<()>,
     /// The token endpoint answers 503.
     down: AtomicBool,
     /// The `Authorization` of each MCP request.
     used: Mutex<Vec<String>>,
+    /// The body of each revocation.
+    revoked: Mutex<Vec<String>>,
+    /// What a revocation is answered with, if not 200.
+    pub(super) revocation_fails: Mutex<Option<StatusCode>>,
+    /// What an MCP request is answered with, if not by its token.
+    pub(super) server_fails: Mutex<Option<StatusCode>>,
 }
 
 impl Provider {
@@ -45,8 +51,12 @@ impl Provider {
         asked.iter().map(|body| grant_type(body)).collect()
     }
 
-    fn last_used(&self) -> String {
+    pub(super) fn last_used(&self) -> String {
         self.used.lock().unwrap().last().unwrap().clone()
+    }
+
+    pub(super) fn revoked(&self) -> Vec<String> {
+        self.revoked.lock().unwrap().clone()
     }
 }
 
@@ -70,25 +80,39 @@ async fn token(State(p): State<Arc<Provider>>, body: String) -> axum::response::
         .into_response()
 }
 
-async fn mcp(State(p): State<Arc<Provider>>, headers: HeaderMap) -> axum::response::Response {
+async fn revoke(State(p): State<Arc<Provider>>, body: String) -> StatusCode {
+    p.revoked.lock().unwrap().push(body);
+    p.reached.notify_one();
+    let _answering = p.held.lock().await;
+    p.revocation_fails.lock().unwrap().unwrap_or(StatusCode::OK)
+}
+
+async fn mcp(
+    State(p): State<Arc<Provider>>,
+    headers: HeaderMap,
+    Json(message): Json<Value>,
+) -> axum::response::Response {
     let used = headers["authorization"].to_str().unwrap().to_owned();
     p.used.lock().unwrap().push(used.clone());
+    if let Some(status) = *p.server_fails.lock().unwrap() {
+        return status.into_response();
+    }
     if used == "Bearer first-access" {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    Json(json!({"jsonrpc":"2.0","id":7,"result":{"used":used}})).into_response()
+    Json(json!({"jsonrpc":"2.0","id":message["id"],"result":{"used":used}})).into_response()
 }
 
-struct Account {
-    home: PathBuf,
-    rt: McpOAuthRuntime,
-    record: GrantRecord,
-    provider: Arc<Provider>,
+pub(super) struct Account {
+    pub(super) home: PathBuf,
+    pub(super) rt: McpOAuthRuntime,
+    pub(super) record: GrantRecord,
+    pub(super) provider: Arc<Provider>,
 }
 
 impl Account {
     /// An account that is signed in with a token the MCP server no longer takes.
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir_all(&home).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -96,6 +120,7 @@ impl Account {
         let provider = Arc::new(Provider::default());
         let mock = Router::new()
             .route("/token", post(token))
+            .route("/revoke", post(revoke))
             .route("/mcp", post(mcp))
             .with_state(provider.clone());
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
@@ -118,10 +143,13 @@ impl Account {
             key,
             upstream_url: url,
             token_endpoint: Some(token_endpoint),
+            revocation_endpoint: None,
             client_id: Some("mail".into()),
             client_secret: None,
+            sign_in: None,
             generation: 1,
             active: true,
+            ended: None,
             tokens: TokenPair {
                 access_token: "first-access".into(),
                 refresh_token: Some("first-token".into()),
@@ -137,22 +165,22 @@ impl Account {
         }
     }
 
-    fn stored(&self) -> GrantRecord {
+    pub(super) fn stored(&self) -> GrantRecord {
         self.rt.store.get_by_key(&self.record.key).unwrap().unwrap()
     }
 
     /// A session's route to the grant that is stored now. It exists only if that grant is also the live one.
-    async fn route(&self) -> Result<ProxyRouteGrant, String> {
+    pub(super) async fn route(&self) -> Result<ProxyRouteGrant, String> {
         let stored = self.stored();
         self.rt.proxy.issue_session_route_async(&stored).await
     }
 
-    async fn begin_sign_in(&self) -> StartFlowResponse {
+    pub(super) async fn begin_sign_in(&self) -> StartFlowResponse {
         let request = serde_json::from_value(json!({"agent":"alpha","route":"mail"})).unwrap();
         self.rt.relay.start("owner", request).await.unwrap()
     }
 
-    fn finish_sign_in(
+    pub(super) fn finish_sign_in(
         &self,
         flow: &StartFlowResponse,
     ) -> JoinHandle<Result<relay::CompleteFlowResponse, relay::RelayError>> {
@@ -165,13 +193,13 @@ impl Account {
         })
     }
 
-    fn end(self) {
+    pub(super) fn end(self) {
         fs::remove_dir_all(self.home).unwrap();
     }
 }
 
 /// Sends an engine request. With the first access token it makes the proxy refresh.
-fn ask(route: &ProxyRouteGrant) -> JoinHandle<Value> {
+pub(super) fn ask(route: &ProxyRouteGrant) -> JoinHandle<Value> {
     let request = crate::http_client::builder()
         .no_proxy()
         .build()
@@ -258,10 +286,55 @@ async fn sign_out_waits_for_neither_and_the_late_answer_is_discarded() {
             assert_eq!(ended.status, FlowStatus::Failed);
         }
         assert_eq!(a.provider.asked(), [running]);
-        assert!(a.stored() == left, "{running}");
+        // Only what the check of the old access found may have come in since.
+        let mut stored = a.stored();
+        stored.ended.as_mut().unwrap().check = None;
+        assert!(stored == left, "{running}");
         assert!(a.route().await.is_err(), "{running}");
         a.end();
     }
+}
+
+#[tokio::test]
+async fn the_check_after_a_sign_out_tries_the_tokens_of_a_late_refresh() {
+    let a = Account::start().await;
+    let route = a.route().await.unwrap();
+    let answering = a.provider.held.lock().await;
+    let asking = ask(&route);
+    soon(a.provider.reached.notified()).await;
+    assert!(a.rt.proxy.revoke_grant(a.record.grant_id).await.unwrap());
+    drop(answering);
+    soon(asking).await.unwrap();
+    soon(a.rt.proxy.checked.notified()).await;
+    assert_eq!(a.provider.last_used(), "Bearer refresh-access");
+    a.end();
+}
+
+#[tokio::test]
+async fn a_repeated_sign_out_keeps_the_held_tokens_of_a_late_refresh() {
+    let mut a = Account::start().await;
+    let token_endpoint = a.record.token_endpoint.as_ref().unwrap();
+    a.record.revocation_endpoint = Some(token_endpoint.replace("/token", "/revoke"));
+    a.rt.store.commit(&a.record).unwrap();
+    let route = a.route().await.unwrap();
+    let answering = a.provider.held.lock().await;
+    let asking = ask(&route);
+    soon(a.provider.reached.notified()).await;
+    a.rt.store
+        .set_write_hook(Some(Box::new(|_| Err(std::io::Error::other("disk full")))));
+    assert!(a.rt.proxy.revoke_grant(a.record.grant_id).await.is_err());
+    a.rt.store.set_write_hook(None);
+    drop(answering);
+    soon(asking).await.unwrap();
+    // The file still has the tokens from before the refresh.
+    assert_eq!(a.stored().tokens.access_token, "first-access");
+    assert!(a.rt.proxy.revoke_grant(a.record.grant_id).await.unwrap());
+    soon(a.rt.proxy.checked.notified()).await;
+    assert_eq!(a.provider.last_used(), "Bearer refresh-access");
+    let id = a.stored().ended.unwrap().id;
+    assert!(soon(crate::services::mcp::revoke(&a.rt, id)).await.is_ok());
+    assert!(a.provider.revoked()[0].starts_with("token=refresh-token&"));
+    a.end();
 }
 
 #[tokio::test]
@@ -388,6 +461,67 @@ async fn a_refresh_leaves_a_begun_sign_in_valid_but_a_sign_in_or_sign_out_ends_i
 }
 
 #[tokio::test]
+async fn a_failed_sign_in_says_why() {
+    for (case, code) in [
+        ("declined", "declined"),
+        ("removed before", "connection_changed"),
+        ("removed during", "connection_changed"),
+        ("signed out before", "account_changed"),
+        ("signed out during", "account_changed"),
+        ("no token", "exchange_failed"),
+        ("disk full", "not_saved"),
+        ("unreadable", "not_saved"),
+    ] {
+        let a = Account::start().await;
+        let config = a.home.join("mcp.json");
+        let remove = || fs::write(&config, json!({"mcpServers":{}}).to_string()).unwrap();
+        if case == "no token" {
+            let file = fs::read_to_string(&config).unwrap();
+            fs::write(&config, file.replace("/token", "/nowhere")).unwrap();
+        }
+        let flow = a.begin_sign_in().await;
+        match case {
+            "removed before" => remove(),
+            "signed out before" => {
+                assert!(a.rt.proxy.revoke_grant(a.record.grant_id).await.unwrap());
+            }
+            "disk full" => {
+                a.rt.store
+                    .set_write_hook(Some(Box::new(|_| Err(std::io::Error::other("disk full")))));
+            }
+            "unreadable" => {
+                let file = format!("{}.json", a.record.grant_id);
+                fs::write(a.rt.store.grants_dir().join(file), "{").unwrap();
+            }
+            _ => {}
+        }
+        if case == "declined" {
+            let query = format!("state={}&error=access_denied", flow.state);
+            let declined = CompleteFlowRequest { query };
+            let refused = a.rt.relay.complete("owner", flow.flow_id, declined).await;
+            assert_eq!(refused.unwrap_err().code, "oauth_error");
+        } else {
+            let answering = a.provider.held.lock().await;
+            let signing_in = a.finish_sign_in(&flow);
+            if case.ends_with("during") {
+                soon(a.provider.reached.notified()).await;
+                if case == "removed during" {
+                    remove();
+                } else {
+                    assert!(a.rt.proxy.revoke_grant(a.record.grant_id).await.unwrap());
+                }
+            }
+            drop(answering);
+            assert!(soon(signing_in).await.unwrap().is_err(), "{case}");
+        }
+        let status = json!(a.rt.relay.status("owner", flow.flow_id).unwrap());
+        assert_eq!(status["status"], "failed", "{case}");
+        assert_eq!(status["error_code"], code, "{case}");
+        a.end();
+    }
+}
+
+#[tokio::test]
 async fn a_refresh_is_not_sent_while_its_grant_cannot_be_stored() {
     let a = Account::start().await;
     let route = a.route().await.unwrap();
@@ -432,6 +566,10 @@ async fn a_request_that_waits_during_an_outage_shares_it_unless_a_sign_out_ended
             assert_eq!(reply["error"]["code"], code, "{signed_out}: {reply}");
         }
         assert_eq!(a.provider.asked(), ["refresh"], "{signed_out}");
+        if signed_out {
+            // The check that follows a sign-out writes into the folder that ends here.
+            soon(a.rt.proxy.checked.notified()).await;
+        }
         a.end();
     }
 }

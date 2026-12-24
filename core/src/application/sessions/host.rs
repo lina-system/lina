@@ -20,10 +20,12 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
+use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::goals;
@@ -36,15 +38,18 @@ use crate::permissions::keep::{
     self, Place, Unkept,
     remote::{Operation, Outcome},
 };
+use crate::permissions::mcp_oauth::checks::{self, Check, Kind};
+use crate::permissions::mcp_oauth::proxy::HeldSignIn;
 use crate::permissions::policy::{self, AllowRule, BlockRule, Roots, Rule, command, write};
 use crate::permissions::redact;
+use crate::services::mcp;
 use crate::settings;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::talk::kinds;
 use crate::talk::lines::{self, Derived};
 use crate::talk::subagent;
 use crate::tools::Tools;
-use crate::wire::frame::{Ask, Call, Tier, Verdict};
+use crate::wire::frame::{Ask, Call, McpListed, Tier, Verdict};
 use crate::wire::landlock;
 use crate::wire::servers::Access;
 
@@ -109,6 +114,42 @@ pub struct Host<'a> {
     pub hosted: Mutex<Vec<(String, String, Allowed)>>,
     /// Per-turn latch tripped when saving a mutating call's result fails.
     pub mutations_blocked: AtomicBool,
+    /// The checks of the turn's MCP servers that are on their way to the store.
+    pub saves: Saves,
+}
+
+/// Saves of one turn, made one after the other in a task of their own. A save waits for a sign-in and the events lock,
+/// which a tool call of the same turn can hold, and the turn's loop polls that call: a loop that waited for the save
+/// would stop the call it waits for. The task ends once the host is gone and every save is made, so a turn that stops
+/// or fails loses none. A shutdown of the core ends a save with its transaction, and that check is not saved.
+#[derive(Default)]
+pub struct Saves(OnceLock<mpsc::UnboundedSender<BoxFuture<'static, ()>>>);
+
+impl Saves {
+    fn push(&self, save: impl Future<Output = ()> + Send + 'static) {
+        let queue = self.0.get_or_init(|| {
+            let (queue, mut saves) = mpsc::unbounded_channel::<BoxFuture<'static, ()>>();
+            tokio::spawn(async move {
+                while let Some(save) = saves.recv().await {
+                    save.await;
+                }
+            });
+            queue
+        });
+        let _ = queue.send(Box::pin(save));
+    }
+
+    /// Waits until every save pushed so far is made.
+    async fn made(&self) {
+        if self.0.get().is_none() {
+            return;
+        }
+        let (done, made) = oneshot::channel();
+        self.push(async move {
+            let _ = done.send(());
+        });
+        let _ = made.await;
+    }
 }
 
 pub struct Settling {
@@ -125,6 +166,11 @@ enum Pending {
     Held {
         command: String,
         folder: PathBuf,
+    },
+    /// A read of an MCP server: its server and tool.
+    Read {
+        server: String,
+        tool: String,
     },
 }
 
@@ -171,6 +217,62 @@ impl From<Result<Allowed, String>> for Verdict {
         match verdict {
             Ok(_) => Self::Allow,
             Err(reason) => Self::Block { reason },
+        }
+    }
+}
+
+/// A check of an MCP server, with the access the turn was given to it.
+struct Seen {
+    store: Store,
+    home: PathBuf,
+    agent: AgentId,
+    server: String,
+    access: Access,
+    kind: Kind,
+    ok: bool,
+    detail: Value,
+}
+
+impl Seen {
+    /// Records the check. A result that comes after a newer sign-in is dropped, so it cannot replace what that one
+    /// showed. A read that worked also starts the goal steps that wait for it, in the same transaction.
+    async fn save(self) {
+        // Held until the check is saved, so no sign-in or sign-out comes between the two.
+        let held = match &self.access.sign_in {
+            Some(sign_in) => match sign_in.hold().await {
+                Some(held) => Some(held),
+                None => return,
+            },
+            None => None,
+        };
+        let worked = matches!(self.kind, Kind::Read)
+            && self.ok
+            && held.as_ref().is_none_or(HeldSignIn::active);
+        let check = Check {
+            kind: self.kind,
+            entry: &self.access.entry,
+            sign_in: self.access.sign_in.as_ref().and_then(|s| s.id),
+            ok: self.ok,
+            detail: &self.detail,
+        };
+        if let Err(error) = self
+            .store
+            .scoped(&self.agent, async |tx| {
+                // The lock comes before the check's row, as in every writer that takes both. The order alone does not
+                // keep a turn from waiting for itself: that takes the task of its own this runs in ([`Saves`]).
+                if worked {
+                    tx.execute(crate::events::LOCK, &[]).await?;
+                }
+                checks::record(tx, &self.agent, &self.server, &check).await?;
+                if worked {
+                    mcp::read_worked(tx, &self.home, &self.agent, &self.server, &self.access)
+                        .await?;
+                }
+                Ok(())
+            })
+            .await
+        {
+            report(&error);
         }
     }
 }
@@ -231,6 +333,10 @@ impl Host<'_> {
         let question = self.tools.question(&call.tool, &arguments);
         if call.subagent {
             return self.admit_subagent(call, question.is_some()).await;
+        }
+        if call.tool == "plan" {
+            // A plan looks for the reads made before it. It holds no lock yet, so no save waits for it.
+            self.saved().await;
         }
         let mutating = self.tools.mutating(&call.tool, &arguments);
         if mutating && self.mutations_blocked.load(Ordering::SeqCst) {
@@ -415,6 +521,11 @@ impl Host<'_> {
         let Some(block) = block else {
             return Ok(allowed);
         };
+        // A read that was never sent is no check of its server.
+        self.settling
+            .lock()
+            .expect("settling is never poisoned")
+            .retain(|s| s.call != ask.call || !matches!(s.pending, Pending::Read { .. }));
         let reason = self.store_block(ask, block, Some(allowed)).await;
         if let Some(record) = record {
             let stored = self
@@ -500,8 +611,43 @@ impl Host<'_> {
     pub async fn close_detached(&self) {
         let mut rest =
             std::mem::take(&mut *self.settling.lock().expect("settling is never poisoned"));
-        rest.retain(|s| !matches!(s.pending, Pending::Granted(..) | Pending::Held { .. }));
-        self.settle(rest, None).await;
+        rest.retain(|s| {
+            !matches!(
+                s.pending,
+                Pending::Granted(..) | Pending::Held { .. } | Pending::Read { .. }
+            )
+        });
+        self.settle(rest, None, false).await;
+    }
+
+    /// Keeps which tools a server listed to this agent.
+    pub fn listed(&self, listed: &McpListed) {
+        let detail = json!({"tools": listed.tools});
+        self.checked(&listed.server, Kind::Tools, listed.ok, detail);
+    }
+
+    /// Saves a check of an MCP server with the entry and the sign-in this turn was given, without waiting for it.
+    fn checked(&self, server: &str, kind: Kind, ok: bool, detail: Value) {
+        let Some(access) = self.servers.get(server) else {
+            return;
+        };
+        let seen = Seen {
+            store: self.store.clone(),
+            home: self.home.clone(),
+            agent: self.agent.clone(),
+            server: server.to_owned(),
+            access: access.clone(),
+            kind,
+            ok,
+            detail,
+        };
+        self.saves.push(seen.save());
+    }
+
+    /// Waits until the checks this turn has seen so far are saved. Whoever waits here keeps every call of the turn
+    /// polled, or has dropped them all: one of them can hold a lock a save needs.
+    pub(crate) async fn saved(&self) {
+        self.saves.made().await;
     }
 
     /// Records the engine's result and the final state of any paths the call changed.
@@ -552,10 +698,17 @@ impl Host<'_> {
             *settling = wait;
             due
         };
-        self.settle(due, refused_content).await;
+        let failed = serde_json::from_str::<Value>(line)
+            .is_ok_and(|entry| entry["message"]["isError"] == Value::Bool(true));
+        self.settle(due, refused_content, failed).await;
     }
 
-    async fn settle(&self, due: Vec<Settling>, scratch_refused: Option<(&str, &str)>) {
+    async fn settle(
+        &self,
+        due: Vec<Settling>,
+        scratch_refused: Option<(&str, &str)>,
+        failed: bool,
+    ) {
         for s in due {
             let (decision, after) = match s.pending {
                 Pending::Granted(record, mutating) => {
@@ -563,6 +716,10 @@ impl Host<'_> {
                     continue;
                 }
                 Pending::Allowed(..) => continue,
+                Pending::Read { server, tool } => {
+                    self.checked(&server, Kind::Read, !failed, json!({"tool": tool}));
+                    continue;
+                }
                 Pending::Held { command, folder } => {
                     if let Some((id, content)) = scratch_refused
                         && id == s.call.as_str()
@@ -1084,7 +1241,21 @@ impl Host<'_> {
             }
         };
         let Some(text) = text else {
-            return self.allow(ask, mutating, rule).await;
+            let read = matches!(rule, AllowRule::McpRead) && !ask.subagent;
+            let verdict = self.allow(ask, mutating, rule).await;
+            if read
+                && verdict.is_ok()
+                && let Some(server) = &ask.server
+            {
+                self.await_result(
+                    &ask.call,
+                    Pending::Read {
+                        server: server.clone(),
+                        tool: ask.tool.clone(),
+                    },
+                );
+            }
+            return verdict;
         };
         if let Some(scratch) = self.held_scratch()
             && !command::scope::read_only(text)

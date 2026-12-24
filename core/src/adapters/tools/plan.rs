@@ -15,6 +15,7 @@ use super::{
 use crate::events;
 use crate::forge::Git;
 use crate::goals::browser_profiles;
+use crate::goals::connection;
 use crate::goals::guidance::Task;
 use crate::goals::handoff::{self, Taker};
 use crate::goals::node_tools;
@@ -26,6 +27,7 @@ use crate::goals::{
     NewTask, NewTodo, OpenedBy, Origin, Outward, Proof, TaskKind, TodoId, steps,
 };
 use crate::memory::briefing;
+use crate::permissions::mcp_oauth::{McpOAuthRuntime, Version};
 use crate::permissions::secrets::{self, Secrets as _, SecretsError};
 use crate::playbook::{self, Pair};
 use crate::skills;
@@ -148,6 +150,7 @@ struct Add {
     after: Vec<i32>,
     #[serde(default)]
     waits_on: Option<Vec<String>>,
+    waits_for_connection: Option<Connection>,
     #[serde(default)]
     needs: Value,
     #[serde(default)]
@@ -168,6 +171,17 @@ struct Add {
     order_only: Vec<i32>,
     run_when: Option<goals::RunWhen>,
     profile: Option<TaskProfile>,
+}
+
+/// An MCP server on the agent's list and the owner's label of its account.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Connection {
+    route: String,
+    account: Option<String>,
+    /// As [`find_connections`] found it.
+    #[serde(skip)]
+    now: Option<Version>,
 }
 
 #[derive(Deserialize)]
@@ -292,6 +306,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         needs.role.to_owned(),
         needs.services.secrets.clone(),
         needs.services.forge.clone(),
+        needs.services.mcp_oauth.clone(),
     );
     let mut task = obj!({
                     "title": {"type": "string", "description": "A short title of the task"},
@@ -383,6 +398,14 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         "Start the task only when a field an earlier task recorded holds this value. When it holds another one, the core skips this task and every task after it, and the goal can end without them."
     );
     task["properties"]["run_when"] = run_when;
+    let mut connection = obj!({
+        "route": {"type": "string", "description": "The connection's exact name"},
+        "account": {"type": "string", "description": "Its account label; the one it has when left out"}
+    }, "route");
+    connection["description"] = json!(
+        "Only for a task that must not start before a connection of yours works. The person signs in if it needs that, then you make one read through it with a read-only tool, here or in your own conversation: that read starts the task, and a sign-in, an answer, another agent's read or a subagent's read does not. A connection holds nothing if your last read through it since its sign-in worked. The worker itself gets no connection. Not on a part handed to an agent."
+    );
+    task["properties"]["waits_for_connection"] = connection;
     tools.add(
         "plan",
         "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done; a task that replaces one of them stands in for it. Every task names in `proof` what its result must bring, and its run is accepted only with it. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided, expected, playbook or line. To read a task and its results instead, give only read and optionally at.",
@@ -439,8 +462,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         Some(RESULT_BUDGET),
         |args| format!("+{} -{}", args["add"].as_array().map_or(0, Vec::len), args["drop"].as_array().map_or(0, Vec::len)),
         ctx,
-        |(ctx, home, role, vault, forge), args, _| async move {
-            let arguments = parse_args::<Arguments>("plan", args)?;
+        |(ctx, home, role, vault, forge, oauth), args, _| async move {
+            let mut arguments = parse_args::<Arguments>("plan", args)?;
             let has_op = !arguments.add.is_empty() || !arguments.drop.is_empty() || !arguments.decided.is_empty() || arguments.expected.is_some() || arguments.playbook.is_some() || arguments.line.is_some() || !arguments.profiles.is_empty();
             if let Some(n) = arguments.read {
                 ensure!(!has_op, "read a task separately from changing the plan");
@@ -476,6 +499,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 Vec::new()
             };
             let mut add = tasks_with_agent(&arguments.add, &agent_skills)?;
+            find_connections(&mut arguments.add, &ctx, oauth.as_deref()).await?;
             let dec_ok = arguments.decided.iter().all(|d| !d.said.trim().is_empty() && (1..=3).contains(&d.tier));
             ensure!(dec_ok, "every decided entry needs said and a tier of 1, 2 or 3");
             let miss_why = arguments.decided.iter().any(|d| d.by == By::Agent && d.tier == 3 && d.why.as_deref().is_none_or(|w| w.trim().is_empty()));
@@ -498,6 +522,63 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             Ok(ctx.tx(async |tx| change(tx, &ctx, &arguments, &add, &dec_checks, playbook, forge.as_deref()).await).await)
         },
     );
+}
+
+/// Finds the connection each task waits for among the agent's own and fills in its account and how it is now.
+async fn find_connections(
+    add: &mut [Add],
+    ctx: &Ctx,
+    oauth: Option<&McpOAuthRuntime>,
+) -> Result<(), Value> {
+    if add.iter().all(|task| task.waits_for_connection.is_none()) {
+        return Ok(());
+    }
+    let oauth = oauth.ok_or_else(|| err("connections are not available here"))?;
+    let mut listed = crate::services::mcp::connections(oauth, &ctx.store)
+        .await
+        .map_err(|_| err("your connections cannot be read now, so no task can wait for one"))?;
+    listed.retain(|one| one.row["agent"] == ctx.agent.as_str());
+    for task in add {
+        let Some(wanted) = &mut task.waits_for_connection else {
+            continue;
+        };
+        let Some(found) = listed.iter().find(|one| one.row["route"] == wanted.route) else {
+            let names: Vec<&str> = listed
+                .iter()
+                .filter_map(|one| one.row["route"].as_str())
+                .collect();
+            return Err(err(format!(
+                "waits_for_connection of '{}' names '{}', which is not a connection of yours; you have: {}",
+                task.title,
+                wanted.route,
+                if names.is_empty() {
+                    "none".to_owned()
+                } else {
+                    names.join(", ")
+                }
+            )));
+        };
+        let row = &found.row;
+        if let Some(why) = row["unusable"].as_str() {
+            return Err(err(format!(
+                "the connection '{}' of '{}' cannot be used: {why}",
+                wanted.route, task.title
+            )));
+        }
+        let account = row["account"].as_str();
+        ensure!(
+            wanted.account.is_none() || wanted.account.as_deref() == account,
+            format!(
+                "the connection '{}' of '{}' has the account {}",
+                wanted.route,
+                task.title,
+                account.unwrap_or("none")
+            )
+        );
+        wanted.account = account.map(str::to_owned);
+        wanted.now = found.now.clone();
+    }
+    Ok(())
 }
 
 async fn change(
@@ -569,6 +650,7 @@ async fn change(
     let mut kept = Vec::new();
     let mut fresh = Vec::with_capacity(add.len());
     let mut fresh_waits = Vec::with_capacity(add.len());
+    let mut fresh_connections = Vec::with_capacity(add.len());
     for (task, raw) in add.iter().zip(&args.add) {
         let matched: Vec<i32> = kept
             .iter()
@@ -593,6 +675,7 @@ async fn change(
                         });
                 fresh.push(task);
                 fresh_waits.push(raw.waits_on.as_deref());
+                fresh_connections.push(raw.waits_for_connection.as_ref());
             }
         }
     }
@@ -942,7 +1025,7 @@ async fn change(
             grounds_by_said.entry(d.said.trim()).or_default().push(todo);
         }
     }
-    for (task, waits) in added.iter().zip(&fresh_waits) {
+    for ((task, waits), wanted) in added.iter().zip(&fresh_waits).zip(&fresh_connections) {
         let mut hold = match waits {
             None => grounds.clone(),
             Some(refs) => {
@@ -959,6 +1042,13 @@ async fn change(
                 ids
             }
         };
+        if let Some(wanted) = wanted {
+            let account = wanted.account.as_deref();
+            let now = wanted.now.as_ref();
+            hold.extend(
+                connection::wait(tx, goal.id, &goal.agent, &wanted.route, account, now).await?,
+            );
+        }
         let mut seen = HashSet::new();
         hold.retain(|id| seen.insert(id.0));
         if !hold.is_empty() {
@@ -1213,6 +1303,7 @@ fn tasks_with_agent(
             ensure!(needs.is_empty(), format!("the part '{}' is handed to an agent and takes no needs", task.title));
         }
         ensure!(task.secrets.is_empty() || task.agent.is_none(), format!("the part '{}' is handed to an agent and takes no secrets", task.title));
+        ensure!(task.waits_for_connection.is_none() || task.agent.is_none(), format!("the part '{}' is handed to an agent and takes no waits_for_connection: the agent has its own connections", task.title));
         ensure!(task.outward.is_empty() || task.agent.is_none(), format!("the part '{}' is handed to an agent and takes no outward: the agent plans its own tasks", task.title));
         if let Some(e) = task.secrets.iter().find(|e| bad_env(e)) {
             return Err(err(format!("a secret's env is a variable name of capital letters, digits and _, and '{}' is not", e.env)));

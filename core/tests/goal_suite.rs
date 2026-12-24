@@ -19,6 +19,8 @@ mod acts;
 mod answer_retry;
 #[path = "goal_suite/common.rs"]
 mod common;
+#[path = "goal_suite/connection_wait.rs"]
+mod connection_wait;
 #[path = "goal_suite/driver.rs"]
 mod driver;
 #[path = "goal_suite/forge_branch.rs"]

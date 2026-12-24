@@ -379,10 +379,13 @@ async fn oauth_turn_sends_only_the_proxy_to_the_real_engine() {
             key,
             upstream_url: upstream.clone(),
             token_endpoint: None,
+            revocation_endpoint: None,
             client_id: None,
             client_secret: None,
+            sign_in: None,
             generation: 1,
             active: true,
+            ended: None,
             tokens: TokenPair {
                 access_token: ACCESS.into(),
                 refresh_token: Some(REFRESH.into()),

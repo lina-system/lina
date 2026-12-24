@@ -9,8 +9,8 @@ use crate::quoted::{self, Quoted};
 
 use super::frame::{
     Ask, BackgroundDelivered, BackgroundItem, Body, Broken, Call, DetachTask, FromEngine, Hold,
-    Open, Outcome, Read, ReportCard, Retry, Settled, Subagent, SubagentProgress, ToEngine, Unasked,
-    Usage, VERSION, Verdict, When, Words,
+    McpListed, Open, Outcome, Read, ReportCard, Retry, Settled, Subagent, SubagentProgress,
+    ToEngine, Unasked, Usage, VERSION, Verdict, When, Words,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,7 +25,7 @@ pub enum Event {
     Line(String), Rewrite { from: u64, lines: Vec<String>, size: u64 }, ToolCall(Call), Ask(Ask), Unasked(Unasked),
     ReportCard(ReportCard),
     Piece { answer: String, text: String }, Usage(Usage), Read(Read), Settled { says: u32, outcome: Outcome }, Held,
-    Subagent(Subagent), SubagentProgress(SubagentProgress), Retry(Retry), CommandDeclared { call: String },
+    Subagent(Subagent), SubagentProgress(SubagentProgress), Retry(Retry), McpListed(McpListed), CommandDeclared { call: String },
     CommandStarted { call: String, until: Option<i64> },
     DetachTask(DetachTask),
     BackgroundDelivered(BackgroundDelivered),
@@ -216,6 +216,7 @@ impl Session {
             FromEngine::Subagent(part) => emit(Event::Subagent(part)),
             FromEngine::SubagentProgress(part) => emit(Event::SubagentProgress(part)),
             FromEngine::Retry(retry) => emit(Event::Retry(retry)),
+            FromEngine::McpListed(listed) => emit(Event::McpListed(listed)),
             FromEngine::CommandDeclared { call } => emit(Event::CommandDeclared { call }),
             FromEngine::CommandStarted { call, until } => emit(Event::CommandStarted { call, until }),
             FromEngine::Read(mut read) => {
