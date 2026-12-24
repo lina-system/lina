@@ -313,6 +313,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     sh! { store, |tx|
         let (branch, link) = (format!("lina/{}", earlier.0), format!("/forge/pulls/{pull}"));
         tx.execute("INSERT INTO goals.pull_requests (pull_request_id, task_id, repo, branch, base, head) VALUES ($1, $2, 'album', $3, 'main', $4)", &[&pull, &earlier.0, &branch, &tip]).await?;
+        tx.execute("INSERT INTO goals.forge_issues (task_id, repo, number) VALUES ($1, 'album', 1)", &[&earlier.0]).await?;
+        tx.execute("INSERT INTO goals.area_repos (area) VALUES ('yard')", &[]).await?;
         tx.execute("INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, cause, verified_by, head, pull_request) VALUES ($1, $2, 1, 'water', 'plan', 'rejected', 'required check red: merges', 'core', $3, $4)", &[&judged, &earlier.0, &tip, &link]).await?;
         for (name, passed, detail) in [("pushed", true, None), ("changes", true, None), ("merges", false, Some("conflicts with main"))] {
             tx.execute("INSERT INTO goals.pull_request_checks (run_id, name, pull_request_id, head, passed, detail) VALUES ($1, $2, $3, $4, $5, $6)", &[&judged, &name, &pull, &tip, &passed, &detail]).await?;
@@ -378,6 +380,14 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             .unwrap()
     };
     let (forge, large_files) = (desk::forge(&out), desk::empty_store().await);
+    let fence = NewTask {
+        kind: TaskKind::Code {
+            repo: forge.url.replace("{repo}", "yard"),
+            base: None,
+        },
+        ..task("Fix the fence", None)
+    };
+    let fence = plan(&store, garden, &[fence]).await[0].0;
     // A view the Desk holds before the core starts, made as an agent's call makes one.
     let view = {
         let git = lina_core::forge::Git::new(&forge.url, &out.join("seed-home"));
@@ -675,6 +685,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "POST /goals/items/check" => with("/goals/items/check", json!({"items": [lease.0]})), with("/goals/items/check", json!({"items": [z]}));
         "goals" "POST /goals/items/{id}/reopen" => to(format!("/goals/items/{ro}/reopen")), to(format!("/goals/items/{z}/reopen"));
         "goals" "POST /goals/items/{id}/take-over" => to(format!("/goals/items/{code}/take-over")), to(format!("/goals/items/{plain}/take-over"));
+        "goals" "POST /goals/items/{id}/forge-issue" => with(format!("/goals/items/{fence}/forge-issue"), json!({"milestone": "Yard", "labels": ["wood"]})), to(format!("/goals/items/{plain}/forge-issue"));
         "goals" "POST /goals/items/{id}/hand-back" => with(format!("/goals/items/{code}/hand-back"), json!({"head": pushed})), with(format!("/goals/items/{code}/hand-back"), json!({"head": "main"}));
         "goals" "GET /previews" => to("/previews");
         "goals" "POST /runs/{run}/preview" => to(format!("/runs/{}/preview", serving.run.0)), to(format!("/runs/{z}/preview"));
