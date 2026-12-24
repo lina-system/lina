@@ -355,6 +355,11 @@ async fn a_removed_connection_does_not_come_back_from_an_earlier_approval() {
 }
 
 #[tokio::test]
+async fn an_approval_removed_before_its_registration_is_not_saved_by_a_later_start() {
+    registration_chat("mcp_unsaved_removed", RegistrationCase::RemovedUnsaved).await;
+}
+
+#[tokio::test]
 async fn an_approved_connection_is_saved_when_the_device_disconnects() {
     registration_chat("mcp_disconnected", RegistrationCase::Disconnected).await;
 }
@@ -424,6 +429,7 @@ enum RegistrationCase {
     Stopped,
     StoppedThenTaken,
     StoppedThenRemoved,
+    RemovedUnsaved,
     Disconnected,
 }
 
@@ -576,6 +582,10 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             remove("remove17"),
             says("Removed."),
         ]);
+    }
+    if matches!(reply, RegistrationCase::RemovedUnsaved) {
+        replies.truncate(16);
+        replies.extend([remove("remove17"), says("Removed.")]);
     }
     let m = Magpie::start_with_background(replies, |req| {
         source_facts(req).or_else(|| {
@@ -920,6 +930,7 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 RegistrationCase::Stopped
                     | RegistrationCase::StoppedThenTaken
                     | RegistrationCase::StoppedThenRemoved
+                    | RegistrationCase::RemovedUnsaved
                     | RegistrationCase::Disconnected
             )
         {
@@ -964,7 +975,10 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             assert!(sent.await.unwrap().is_err());
             own.batch_execute(release).await.unwrap();
             assert_eq!(db_cnt(&db, active).await, 0);
-            if matches!(reply, RegistrationCase::StoppedThenRemoved) {
+            if matches!(
+                reply,
+                RegistrationCase::StoppedThenRemoved | RegistrationCase::RemovedUnsaved
+            ) {
                 // The next start can neither save nor report the approval.
                 own.batch_execute(
                     "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -980,25 +994,31 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                     .await
                     .unwrap();
                 assert_eq!(db_cnt(&db, &results).await, 0);
-                request["id"] = json!(uuid::Uuid::new_v4());
                 let talk = async |said: &Value| {
                     let sent = auth(&restored, "/agents/alpha/talk").json(said).send();
                     done(&frames(&whole(sent.await.unwrap()).await));
                 };
-                talk(&request).await;
-                let cards = on_person(&restored).await;
-                assert_eq!(cards.len(), 1);
-                let path = format!("/goals/items/{}/answer", vs(&cards[0], "id"));
-                let again = auth(&restored, &path).json(&json!({"option":"approve"}));
-                assert!(again.send().await.unwrap().status().is_success());
-                ended_turns(&db, turns + 1).await;
-                assert_eq!(db_cnt(&db, active).await, 1);
+                if matches!(reply, RegistrationCase::StoppedThenRemoved) {
+                    request["id"] = json!(uuid::Uuid::new_v4());
+                    talk(&request).await;
+                    let cards = on_person(&restored).await;
+                    assert_eq!(cards.len(), 1);
+                    let path = format!("/goals/items/{}/answer", vs(&cards[0], "id"));
+                    let again = auth(&restored, &path).json(&json!({"option":"approve"}));
+                    assert!(again.send().await.unwrap().status().is_success());
+                    ended_turns(&db, turns + 1).await;
+                    assert_eq!(db_cnt(&db, active).await, 1);
+                }
                 talk(&typed("Remove fixture")).await;
                 assert_eq!(parsed(&m, "remove17"), json!({"removed": true}));
                 drop(restored);
                 let restarted = launch();
                 on_person(&restarted).await;
-                assert_eq!(db_cnt(&db, active).await, 0, "a removed connection came back");
+                assert_eq!(
+                    db_cnt(&db, active).await,
+                    0,
+                    "a removed connection came back"
+                );
                 server.abort();
                 return;
             }

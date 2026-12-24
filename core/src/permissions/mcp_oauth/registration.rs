@@ -259,7 +259,13 @@ pub(crate) async fn open_install(
 ) -> Result<(), StoreError> {
     let [route, url, account] =
         ["route", "url", "account"].map(|k| proposal[k].as_str().unwrap_or_default());
-    drop_installs(tx, agent.as_str(), (route, url, account), None).await?;
+    // Otherwise a later start would bring back what this approval replaces.
+    tx.execute(
+        "UPDATE permissions.mcp_installs SET pending=false WHERE agent_id=$1 AND pending
+            AND (proposal->>'route'=$2 OR proposal->>'url'=$3 AND proposal->>'account'=$4)",
+        &[&agent.as_str(), &route, &url, &account],
+    )
+    .await?;
     tx.execute(
         "INSERT INTO permissions.mcp_installs (approval_id,answer_id,agent_id,client,proposal) VALUES ($1,$2,$3,$4,$5)",
         &[&approval, &answer, &agent.as_str(), &client, proposal],
@@ -275,24 +281,6 @@ pub(crate) async fn close_install(
 ) -> Result<bool, StoreError> {
     let sql = "UPDATE permissions.mcp_installs SET pending=false WHERE approval_id=$1 AND pending";
     Ok(tx.execute(sql, &[&approval]).await? == 1)
-}
-
-/// Closes the open installations under this name or of this account at the server, opened no later than `until`.
-/// Otherwise a later start would bring back what the person replaced or removed since.
-async fn drop_installs(
-    tx: &Transaction<'_>,
-    agent: &str,
-    (route, url, account): (&str, &str, &str),
-    until: Option<std::time::SystemTime>,
-) -> Result<(), StoreError> {
-    tx.execute(
-        "UPDATE permissions.mcp_installs SET pending=false WHERE agent_id=$1 AND pending
-            AND (proposal->>'route'=$2 OR proposal->>'url'=$3 AND proposal->>'account'=$4)
-            AND ($5::timestamptz IS NULL OR opened_at<=$5)",
-        &[&agent, &route, &url, &account, &until],
-    )
-    .await?;
-    Ok(())
 }
 
 pub(crate) async fn open_installs(tx: &Transaction<'_>) -> Result<Vec<OpenInstall>, StoreError> {
@@ -327,26 +315,42 @@ fn removal_order(words: &str, key: &GrantKey, url: &str) -> bool {
                 || words == format!("Remove {route}")))
 }
 
+/// What a removal ended.
+pub(crate) enum Revoked {
+    Registration(uuid::Uuid),
+    /// Only an approval whose registration was not saved yet, which a later start would have saved.
+    OpenInstall,
+}
+
 pub(crate) async fn revoke(
     tx: &Transaction<'_>,
     key: &GrantKey,
     url: &str,
     words: &str,
     at: std::time::SystemTime,
-) -> Result<Option<uuid::Uuid>, StoreError> {
+) -> Result<Option<Revoked>, StoreError> {
     if !removal_order(words, key, url) {
         return Ok(None);
     }
-    drop_installs(tx, &key.agent, (&key.route, url, &key.account), Some(at)).await?;
-    Ok(tx
+    let closed = tx
+        .execute(
+            "UPDATE permissions.mcp_installs SET pending=false WHERE agent_id=$1 AND pending
+                AND proposal->>'route'=$2 AND proposal->>'account'=$3 AND proposal->>'url'=$4 AND opened_at<=$5",
+            &[&key.agent, &key.route, &key.account, &url, &at],
+        )
+        .await?;
+    let registration = tx
         .query_opt(
             "UPDATE permissions.mcp_registrations SET revoked_at=clock_timestamp()
         WHERE agent_id=$1 AND route=$2 AND account=$3 AND url=$4 AND registered_at<=$5
           AND revoked_at IS NULL RETURNING registration_id",
             &[&key.agent, &key.route, &key.account, &url, &at],
         )
-        .await?
-        .map(|row| row.get(0)))
+        .await?;
+    Ok(match registration {
+        Some(row) => Some(Revoked::Registration(row.get(0))),
+        None => (closed > 0).then_some(Revoked::OpenInstall),
+    })
 }
 
 macro_rules! active_mcp {

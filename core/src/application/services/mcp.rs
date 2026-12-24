@@ -1,6 +1,6 @@
 use crate::permissions::mcp_oauth::{
     GrantKey, McpOAuthRuntime,
-    registration::{self, CONFLICT, FAILED, Registration},
+    registration::{self, CONFLICT, FAILED, Registration, Revoked},
     store::Source,
 };
 use crate::store::{AgentId, OwnerStore, Store, StoreError};
@@ -131,10 +131,14 @@ impl McpOAuthRuntime {
             .await
             .map_err(|_| FAILED)?
             .ok_or(DENIED)?;
-        let approval = registration::revoke(&tx, &key, url, &words, at)
+        let revoked = registration::revoke(&tx, &key, url, &words, at)
             .await
             .map_err(|_| FAILED)?
             .ok_or(DENIED)?;
+        let Revoked::Registration(approval) = revoked else {
+            // Never registered: the agent's list and the saved sign-ins have nothing of it.
+            return tx.commit().await.map_err(|_| FAILED);
+        };
         if !agent::remove_mcp_server(&tx, &key.agent, &key.route)
             .await
             .map_err(|_| FAILED)?
