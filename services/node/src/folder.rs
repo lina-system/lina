@@ -1031,8 +1031,10 @@ impl Checkout {
 
     /// Whether the checkout has a commit on the task's present branch.
     fn has_branch(&self) -> io::Result<bool> {
-        let git = work_in(&self.task)?.path()?.join(".git");
-        Ok(seal::sha(&git, &format!("refs/heads/{}", self.branch)).is_some())
+        // Kept open, because its path leads nowhere once it is closed.
+        let work = work_in(&self.task)?;
+        let branch = format!("refs/heads/{}", self.branch);
+        Ok(seal::sha(&work.path()?.join(".git"), &branch).is_some())
     }
 
     /// Whether this is the checkout from before a person took the task over: it stands on an earlier branch of the task,
