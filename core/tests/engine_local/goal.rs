@@ -28,6 +28,7 @@ const GOAL_TOOLS: [&str; 22] = [
     "notice",
     "open",
     "plan",
+    "recorded_failure",
     "report",
     "report_guide",
     "rule",
@@ -147,6 +148,7 @@ fn arguments(tool: &str) -> Value {
         "plan" => {
             json!({"add": [{"title": "Collect vendors", "purpose": "Vendors to choose from", "done_when": "RESULT.md names vendors.md", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Collect vendors."}]})
         }
+        "recorded_failure" => json!({}),
         "report" => {
             json!({"title": "Vendors", "summary": "None yet", "body": "No vendor yet.", "line": "No vendor yet"})
         }

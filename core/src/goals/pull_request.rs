@@ -163,8 +163,8 @@ const CHECKED: &str = "INSERT INTO goals.pull_request_checks
         (run_id, name, pull_request_id, head, passed, detail, base_tip)
     VALUES ($1, $2, $3, $4, $5, $6, $7)";
 const LINKED: &str = "UPDATE goals.runs SET pull_request = $2 WHERE run_id = $1";
-const ONE: &str = "SELECT repo, branch, base, head, floor(extract(epoch FROM opened_at))::bigint
-    FROM goals.pull_requests WHERE pull_request_id = $1";
+const ONE: &str = "SELECT p.repo, p.branch, p.base, p.head, floor(extract(epoch FROM p.opened_at))::bigint, p.task_id, i.number
+    FROM goals.pull_requests p JOIN goals.forge_issues i USING (task_id) WHERE p.pull_request_id = $1";
 const CHECKS: &str =
     "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint, base_tip, at
     FROM goals.pull_request_checks WHERE pull_request_id = $1 AND name <> 'changed_tests'
@@ -548,6 +548,7 @@ async fn associate(
             ],
         )
         .await?;
+    super::forge_issue::number(tx, task, pr.repo).await?;
     let id = opened.get(0);
     tx.execute(LINKED, &[&run.0, &pull_request_link(id)])
         .await?;
@@ -654,6 +655,9 @@ pub struct PullRequest {
     /// The newest head the pull request has had.
     pub head: String,
     pub opened_at: i64,
+    /// The task that owns the pull request, and its issue number in the repository.
+    pub task: TaskId,
+    pub issue: i32,
     /// Every run checked on this pull request, whether or not it has a verdict yet.
     pub runs: Vec<RunHead>,
     pub checks: Vec<RunCheck>,
@@ -852,6 +856,8 @@ pub async fn pull_request(
         base: row.get(2),
         head: row.get(3),
         opened_at: row.get(4),
+        task: TaskId(row.get(5)),
+        issue: row.get(6),
         runs: query_map(tx, RUNS, &[&link], |r| RunHead {
             run: RunId(r.get(0)),
             head: r.get(1),
