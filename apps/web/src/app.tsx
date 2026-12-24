@@ -26,6 +26,7 @@ import { MeScreen } from "./screens/destinations";
 import { DeskScreen, forgetPins } from "./screens/desk";
 import { DeskFileScreen } from "./screens/desk-file";
 import { clearFileEdits, hasUnsavedEdit } from "./screens/desk-versions";
+import { clearViewDrafts } from "./views/view";
 import { ViewRoute } from "./views/view-route";
 import { FrameClose, ItemScreen } from "./screens/details";
 import { ResultScreen } from "./screens/results";
@@ -448,6 +449,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   useLayoutEffect(() => {
     if (!entry) return startLive(store);
     clearPreviews(store.source);
+    clearViewDrafts();
     if (kept === null) { store.signOut(); clearDrafts(); }
   }, [store, entry]);
   useEffect(() => {

@@ -26,6 +26,8 @@ export const viewTextUnsaved = () => [...DRAFTS.values()].some((values) => Objec
 /** An edit whose answer was lost, kept whole: sent again it is the same request (id, source, base and change), so the
  *  core writes it once, and a source changed or made again since then answers it as a conflict instead of taking it. */
 const PENDING = new Map<string, ViewEdit>();
+/** The end of a sign-in: the next person gets neither the text nor the answer to an earlier save. */
+export const clearViewDrafts = () => { DRAFTS.clear(); PENDING.clear(); };
 const newRequest = () => globalThis.crypto?.randomUUID?.() ?? `r${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
 
 type Notice = EditRefusal;
@@ -69,6 +71,12 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
   const sequence = useRef(0), reading = useRef(false), title = useRef<HTMLHeadingElement>(null);
   // A background refresh must not silently rebase a form the person is still editing.
   const bases = useRef(new Map<string, string>());
+  /** What was typed goes once the core no longer lets this person read the view, or the sources of one of its parts. */
+  const forget = (part?: string) => {
+    const under = (slot: string) => part === undefined || slot === part || slot.startsWith(`${part}/`);
+    for (const key of DRAFTS.keys()) if (key.startsWith(`${id}/`) && under(key.slice(id.length + 1))) DRAFTS.delete(key);
+    for (const slot of bases.current.keys()) if (under(slot)) bases.current.delete(slot);
+  };
   async function refresh(): Promise<ViewRead | null> {
     const ticket = ++sequence.current;
     reading.current = true;
@@ -78,12 +86,15 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
     if (!result?.ok) {
       const code = result?.code ?? "failed", retry = code === "failed" || (code === "unreadable" && shownOnce.current);
       setUnread(retry);
+      // The core does not tell a refused view from a removed one.
+      if (code === "not_allowed" || code === "unknown_view") forget();
       if (!retry) setGone(code === "not_allowed" ? VIEW_WORD.noAccess : VIEW_WORD.gone);
       return null;
     }
     shownOnce.current = true;
     setUnread(false);
     setGone(null);
+    for (const part of result.view.definition.layout) if (partState(part, result.view) === "no-access") forget(part.id);
     setView(result.view);
     return result.view;
   }

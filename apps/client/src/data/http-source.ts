@@ -142,7 +142,7 @@ export class HttpSource implements Source {
       try { return { ok: true, view: (await res.response.json()) as ViewRead }; } catch { return { ok: false, code: "failed" }; }
     }
     // The core refuses a definition or records it cannot read with 400 or 422. Anything else is a read to try again.
-    return { ok: false, code: status === 404 ? "unknown_view" : status === 401 || status === 403 ? "not_allowed" : status === 400 || status === 422 ? "unreadable" : "failed" };
+    return { ok: false, code: status === 404 && "response" in res && (await readJsonError(res.response)).code === "unknown_view" ? "unknown_view" : status === 401 || status === 403 ? "not_allowed" : status === 400 || status === 422 ? "unreadable" : "failed" };
   }
   async editView(edit: ViewEdit): Promise<ViewEditResult> {
     const res = await this.request(VIEW_EDIT_PATH, { method: "POST", accept: "application/json", body: edit });
