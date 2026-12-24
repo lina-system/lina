@@ -1025,7 +1025,7 @@ async fn approval_stays_answerable(core: &Core, s: &Store, card: TodoId, choice:
     let typed = json!({"text": "Approved."});
     post_err(core, &path, typed, 400, "not_an_option").await;
     assert_eq!(card_row(s, card).await, "open|-|approve,reject|t", "{name}");
-    let (status, ended) = post_json(core, &path, Some(&json!({"option": choice})), false).await;
+    let (status, ended) = post_json(core, &path, Some(&json!({"option": choice})), true).await;
     assert_eq!(status, 200, "{name}: {ended}");
     let done = format!("done|{choice}|approve,reject|t");
     assert_eq!(card_row(s, card).await, done, "{name}");
