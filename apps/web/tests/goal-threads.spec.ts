@@ -797,7 +797,7 @@ test("leaving a name field after a refusal opens the goal pressed and does not s
   await expect(page).toHaveURL(/#\/threads\/ag-2\/G2$/);
   await expect(name).toHaveValue("거절될 이름");
   await name.focus();
-  await page.getByRole("textbox", { name: "메시지" }).focus();
+  await goal(page, "G3").focus();
   await expect(name).not.toBeFocused();
   expect(sent).toEqual(["거절될 이름"]);
 });
@@ -827,7 +827,7 @@ test("an unfinished goal name does not outlast this device's token", async ({ pa
   test.skip(phoneViewport(page), "wide layout only");
   await refuseNames(page);
   const name = await refusedName(page, "거절될 이름"), entry = page.getByTestId("token-entry");
-  await page.evaluate(() => { location.hash = "#/settings"; });
+  await page.evaluate(() => { location.hash = "#/settings/devices"; });
   await page.getByTestId("forget-device").click();
   await entry.locator("input").fill("another-token");
   await entry.getByRole("button").click();
