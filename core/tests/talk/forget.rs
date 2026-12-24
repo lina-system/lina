@@ -5050,7 +5050,8 @@ async fn forget_message_reaches_ask_and_expand_results_that_rest_on_it() {
 }
 
 /// Forgetting a message must reach earlier `search` and `open` results that quote it, a line drawn from it, the page
-/// text written with that line, or a passage of its source, and leave the unrelated hit alone (lina#2505).
+/// text written with that line, a passage of its source, or a summary built from it, and leave unrelated hits alone
+/// (lina#2505).
 #[tokio::test]
 async fn forget_message_scrubs_earlier_search_and_open_results() {
     const GONE: &str = "The locker code is tangerine-4417.";
@@ -5058,11 +5059,17 @@ async fn forget_message_scrubs_earlier_search_and_open_results() {
     const COMPILED: &str = "Owner relies on a citrus word for the locker.";
     const PASSAGE: &str = "tangerine-4417 opens locker nine";
     const KEPT: &str = "The bicycle stands behind the bakery.";
+    const OTHER: &str = "The ferry leaves at noon.";
+    const SUM_GONE: &str = "The person told how their locker opens.";
+    const SUM_KEPT: &str = "The person told when the ferry goes.";
     let db = alpha_db("talk_forget_message_quotes");
     page(&db, PAGE, "*", COMPILED).await;
-    let (_, core) = run(&db, rs! { says("Noted.") });
+    let (_, core) = run(&db, rs! { says("Noted."), says("Noted.") });
     say_ok(&core, GONE).await;
+    say_ok(&core, OTHER).await;
     drop(core);
+    let sum_gone = summarize_turn_of(&db, GONE, SUM_GONE).await;
+    let sum_kept = summarize_turn_of(&db, OTHER, SUM_KEPT).await;
     let row = qrow(
         &db,
         "SELECT message_id, uid, turn_id FROM talk.messages WHERE role = 'user' AND strpos(content, $1) > 0",
@@ -5106,6 +5113,9 @@ async fn forget_message_scrubs_earlier_search_and_open_results() {
             rcall!("call_loose", open {"ref": format!("line:{loose}")}),
             rcall!("call_page", open {"ref": format!("page:{PAGE}")}),
             rcall!("call_span", open {"ref": format!("span:{span}")}),
+            rcall!("call_sums", search {"query": "locker ferry"}),
+            rcall!("call_sum", open {"ref": &sum_gone}),
+            rcall!("call_sum_kept", open {"ref": &sum_kept}),
             says("Read all."),
             rcall!("call_forget", forget {"refs": [&gone_ref]}),
             says("Forgotten."),
@@ -5122,6 +5132,10 @@ async fn forget_message_scrubs_earlier_search_and_open_results() {
         ("call_loose", LOOSE),
         ("call_page", COMPILED),
         ("call_span", PASSAGE),
+        ("call_sums", SUM_GONE),
+        ("call_sums", SUM_KEPT),
+        ("call_sum", SUM_GONE),
+        ("call_sum_kept", SUM_KEPT),
     ] {
         let result = paired_tool_result(&before, call).to_string();
         assert!(result.contains(quoted), "{call}: {result}");
@@ -5132,7 +5146,10 @@ async fn forget_message_scrubs_earlier_search_and_open_results() {
     let forgot = paired_tool_result(&next, "call_forget").to_string();
     assert!(forgot.contains("forgotten"), "{forgot}");
     let mut left = Vec::new();
-    for call in ["call_search", "call_msg", "call_line", "call_loose", "call_page", "call_span"] {
+    let quoting = [
+        "call_search", "call_msg", "call_line", "call_loose", "call_page", "call_span", "call_sums", "call_sum",
+    ];
+    for call in quoting {
         let sent = paired_tool_result(&next, call).to_string();
         let stored: String = q1(
             &db,
@@ -5140,7 +5157,7 @@ async fn forget_message_scrubs_earlier_search_and_open_results() {
             &[&call],
         )
         .await;
-        for text in ["tangerine-4417", COMPILED] {
+        for text in ["tangerine-4417", COMPILED, SUM_GONE] {
             if sent.contains(text) || stored.contains(text) {
                 left.push((call, text));
             }
@@ -5149,6 +5166,10 @@ async fn forget_message_scrubs_earlier_search_and_open_results() {
     assert_eq!(left, Vec::new());
     let search = paired_tool_result(&next, "call_search").to_string();
     assert!(search.contains(KEPT), "{search}");
+    for call in ["call_sums", "call_sum_kept"] {
+        let result = paired_tool_result(&next, call).to_string();
+        assert!(result.contains(SUM_KEPT), "{call}: {result}");
+    }
 }
 
 #[tokio::test]
