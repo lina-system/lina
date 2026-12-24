@@ -709,7 +709,7 @@ impl Runner {
                 if free < size.disk_mib {
                     return Err(io::ErrorKind::StorageFull.into());
                 }
-                let baseline = disk::size(&folder.join("tasks").join(task.to_string()))?;
+                let baseline = disk::task_size(&folder, task)?;
                 let workspace = disk::Workspace {
                     task,
                     baseline,
@@ -1778,6 +1778,9 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         notes,
     };
     secrets::clear(folder).map_err(Error::Secrets)?;
+    if let Err(error) = seal::sweep(folder) {
+        eprintln!("lina-node: could not remove the git folders a crash left: {error}");
+    }
     let check_target = if runner.container.is_some() {
         check::Target::ContainerUnavailable
     } else {
@@ -1883,6 +1886,16 @@ pub(crate) mod test_support {
             let p = env::temp_dir().join(format!("lina-node-{tag}-{}-{}", std::process::id(), Uuid::new_v4()));
             let _ = fs::remove_dir_all(&p);
             fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+        /// Beside the test program, for a test that needs a folder outside the temporary ones every held run may write.
+        pub fn outside_tmp(tag: &str) -> Self {
+            let program = fs::canonicalize(env::current_exe().unwrap()).unwrap();
+            let p = program.with_file_name(format!("lina-node-{tag}-{}", Uuid::new_v4()));
+            for open in [env::temp_dir(), "/tmp".into()] {
+                assert!(!p.starts_with(fs::canonicalize(open).unwrap()), "set-up: {} may be written anyway", p.display());
+            }
+            fs::create_dir(&p).unwrap();
             Self(p)
         }
         pub fn path(&self) -> &Path { &self.0 }
