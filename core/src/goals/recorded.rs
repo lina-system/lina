@@ -11,8 +11,9 @@ use super::{query_map, run};
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// Whether run `r` failed or was stopped. One that waits for its review is unverified too, and has not failed: it has an
-/// exit code and its cause none of [`run::EXECUTION_FAILURES`], which is `$3`. A run the core could not start, or whose end
-/// it could not take, has no exit code. The cause can also hold the worker's own words, so nothing in it rules a failure out.
+/// exit code, and the core's own words for it are none of [`run::EXECUTION_FAILURES`], which is `$3`. A run the core could
+/// not start, or whose end it could not take, has no exit code. The cause can also hold the worker's own words, so nothing
+/// in it rules a failure out.
 macro_rules! failed {
     () => {
         "(r.state IN ('rejected', 'cancelled') OR r.state = 'unverified' AND (r.failure_kind IS NOT NULL
