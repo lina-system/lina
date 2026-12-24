@@ -471,6 +471,16 @@ BEGIN
                         ) AS p
                         WHERE p ->> 'type' = 'text' AND p ? 'text'
                     ), '');
+                    -- A call id can repeat. This line is another call's, whose stored result is clean by now.
+                    IF sl_text <> tmsg_base AND EXISTS (
+                        SELECT 1 FROM talk.messages AS other
+                        WHERE other.conversation_id = conv_key AND other.role = 'tool'
+                            AND other.tool_call_id = tmsg_call_id AND other.tool_name = tmsg_tool_name
+                            AND other.message_id <> tmsg_key::bigint AND other.forgotten_at IS NULL
+                            AND other.content = sl_text
+                    ) THEN
+                        CONTINUE;
+                    END IF;
                     IF sl_text = tmsg_base OR tmsg_tool_name IN ('expand', 'ask') THEN
                         sl_redacted := tmsg_new;
                     ELSE

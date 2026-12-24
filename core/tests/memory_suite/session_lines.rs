@@ -475,3 +475,60 @@ async fn a_forget_empties_the_saved_lines_of_ended_calls_and_of_running_ones_at_
     eq! { in_rows().await, left, "after the turn" };
     eq! { f.rows().await.0, Vec::<String>::new(), "the next turn builds its lines from the rows" };
 }
+
+/// A model can use a call id again. Forgetting what one result rests on leaves the saved line of the other as it is,
+/// whichever came first.
+#[tokio::test]
+async fn a_forget_leaves_the_saved_result_of_another_call_with_the_same_id() {
+    let f = fx("lines_shared_call_id").await;
+    let conv = f.sess.id;
+    let result = |id: &str, call: &str, tool: &str, text: &str| {
+        json!({"type": "message", "id": id, "message": {"role": "toolResult", "toolCallId": call, "toolName": tool,
+            "isError": false, "content": [{"type": "text", "text": text}]}}).to_string()
+    };
+    let bees = r#"{"answer":"The person keeps bees.","sources":["msg:a:bees"]}"#;
+    let kiln = r#"{"answer":"The kiln is blue.","sources":["msg:a:kiln"]}"#;
+    let cut_bees = r#"{"hits":[{"ref":"msg:a:bees","excerpt":"I keep bees."#;
+    let cut_kiln = r#"{"hits":[{"ref":"msg:a:kiln","excerpt":"The kiln is blue."#;
+    let texts = [
+        ("call_1", "ask", bees),
+        ("call_1", "ask", kiln),
+        ("call_2", "ask", kiln),
+        ("call_2", "ask", bees),
+        ("call_3", "search", cut_bees),
+        ("call_3", "search", cut_kiln),
+        ("call_4", "search", cut_kiln),
+        ("call_4", "search", cut_bees),
+    ];
+    let ids: Vec<String> = (0..texts.len()).map(|n| format!("m{n}")).collect();
+    for (id, (call, tool, text)) in ids.iter().zip(texts) {
+        f.append(&result(id, call, tool, text)).await;
+    }
+    let o = &f.owner;
+    insert_turn_msg(o, conv, "a", "complete", "a:bees", None, "I keep bees.").await;
+    let (running, _, _) =
+        insert_turn_msg(o, conv, "a", "running", "a:kiln", None, "The kiln is blue.").await;
+    let aside = open_conv(o, "a", "goal").await;
+    let (_, order, _) =
+        insert_turn_msg(o, aside, "a", "running", "a:order", None, "Forget it.").await;
+    ex!(
+        o,
+        "UPDATE talk.messages SET turn_id = $1 WHERE split_part(uid, ':', -2) = ANY($2)",
+        running,
+        ids
+    );
+    let forgotten: String = sc! { &f.store, "a", |tx| {
+        Ok(tx.query_one("SELECT outcome FROM talk.forget_message('a:bees', $1, 'owner')", &[&order]).await?.get(0))
+    } };
+    eq! { forgotten, "forgotten" };
+
+    let lines = f.rows().await.0;
+    eq! { lines.len(), texts.len() };
+    for (n, (line, (call, tool, text))) in lines.iter().zip(texts).enumerate() {
+        if text.contains("kiln") {
+            eq! { *line, result(&ids[n], call, tool, text), "{call}" };
+        } else {
+            ok! { !line.contains("bees"), "{call}: {line}" };
+        }
+    }
+}
