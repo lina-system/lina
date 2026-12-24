@@ -300,7 +300,8 @@ exec '{}' "$@"
     );
     let _node = h.runner(dest, &key, 1, &[]);
     if mode == "disk" {
-        wait("changed input rejected",async || db.query_opt("SELECT 1 FROM goals.runs r JOIN goals.resume_points p USING(run_id) WHERE run_id=$1 AND p.state='invalid' AND restored_claim IS NULL AND cause LIKE 'resume: inputs%'", &[&run.0]).await.unwrap()).await;
+        // The core refuses the file as it reads it, before the saved point is looked at, so that point stays as it is.
+        wait("changed input rejected",async || db.query_opt("SELECT 1 FROM goals.runs WHERE run_id=$1 AND state='unverified' AND restored_claim IS NULL AND cause LIKE 'after: the file lund.md of task 1 was not read: its staged copy is not the file%'", &[&run.0]).await.unwrap()).await;
         assert_eq!(asks(h).len(), 2);
         return;
     }
