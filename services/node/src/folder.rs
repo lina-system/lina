@@ -1096,11 +1096,17 @@ async fn unsaved(node: &Path, work: &Path, seal: Seal) -> Result<Option<String>,
     Ok(None)
 }
 
-/// Why what git printed beside its answer leaves the look in doubt, or nothing when it does not.
+/// Why what git printed beside its answer leaves the look in doubt, or nothing when it does not. Git cuts a message at
+/// 4095 bytes, which can take off the error at its end, so output that could hold a cut message is never harmless.
 fn unfinished(stderr: &[u8]) -> Option<String> {
+    if stderr.len() >= 4000 {
+        return Some(
+            "git printed too many warnings to tell whether it looked at everything".to_owned(),
+        );
+    }
     let lines = String::from_utf8_lossy(stderr);
     let why = lines.lines().find(|line| !harmless(line))?;
-    Some(format!("the look was not complete: {why:?}"))
+    Some(format!("git may not have looked at everything: {why:?}"))
 }
 
 /// Whether git prints this line although it looked at everything: about an attribute or ignore file it does not follow
