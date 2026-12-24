@@ -23,7 +23,7 @@ use lina_core::permissions::mcp_oauth::{GrantId, GrantKey, GrantRecord, GrantSto
 use lina_core::permissions::write_grant::{self, Write};
 use lina_core::store::{AgentId, OwnerStore, Store};
 use lina_core::withdrawals;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio_postgres::Client;
 use uuid::Uuid;
@@ -31,6 +31,7 @@ use uuid::Uuid;
 use crate::forget::insert_turn_msg;
 use crate::magpie::{Magpie, Reply};
 use crate::milestones::{MAKE, WRITE, line, project};
+use crate::server::{self, Core, OWNER_ADDRESS, TOKEN};
 use crate::storage_check::run_in_films;
 use crate::storage_schedule::{calls, program, raised};
 use crate::{
@@ -1616,6 +1617,50 @@ async fn a_tool_server_taken_off_an_agent_after_the_backup_stays_off_in_the_rest
     );
     eq! { listed, ["again", "notes"] };
     ok! { said.contains(" 2 access revoked"), "{said}" };
+}
+
+/// The core runs beside this test's own connections, so they need a thread of their own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_server_the_owner_removed_through_the_api_stays_off_in_the_restored_store() {
+    let r = Rig::new("restore_removed_server").await;
+    let home = r.dir.join("home");
+    // With a key of its own no server needs a sign-in, so only the agent's list says that it was removed.
+    let with_key = |name: &str| {
+        json!({"url": format!("https://{name}.example.invalid/mcp"),
+            "headers": {"authorization": "Bearer synthetic-key"}})
+    };
+    let servers = json!({"mcpServers": {"mail": with_key("mail"), "notes": with_key("notes")}});
+    fs::write(home.join("mcp.json"), servers.to_string()).unwrap();
+    cli_ok(&r.storage(&["agent", "set", "alpha", "--mcp-servers", "mail,notes"]));
+    cli_ok(&r.backup());
+
+    let args = server::owner_args(&r.dir);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let vars = [("LINA_HOME", home.to_str().unwrap())];
+    let mut core = Core::launch(&r.db, &Magpie::start(Vec::new()), &vars, &args);
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    let removed = lina_core::http_client::new()
+        .post(format!("{base}/mcp/connections/remove"))
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .json(&json!({"agent": "alpha", "route": "notes"}))
+        .send()
+        .await
+        .unwrap();
+    eq! { removed.status(), 200 };
+    eq! { removed.json::<Value>().await.unwrap(), json!({"removed": true, "ended": []}) };
+    core.terminate();
+    let folder = r.backups();
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+
+    let said = cli_ok(&r.restore());
+    let c = r.restored().await;
+    let listed: Vec<String> = q1!(
+        c,
+        "SELECT mcp_servers FROM world.agents WHERE agent_id = 'alpha'"
+    );
+    eq! { listed, ["mail"] };
+    ok! { said.contains(" 1 access revoked"), "{said}" };
 }
 
 #[tokio::test]
