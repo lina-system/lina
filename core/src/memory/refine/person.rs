@@ -81,7 +81,7 @@ that joins independent facts. Never state one fact twice in other words.
 - Lines listed after the messages under \"Already kept\" are facts the agent wrote down from these messages \
 itself. State none of them again, in the same words or in others.
 - Lines listed under \"No longer true\" were written down from the messages numbered with them and were corrected or \
-ended since. State none of them again from those messages, in the same words or in others. Another message that \
+ended since. State none of them again from those messages, in the same words or in others. A later message that \
 states the fact anew counts.
 - Resolve every relative date or time (\"yesterday\", \"next Friday\") to an absolute one against the date of the \
 message it comes from.
