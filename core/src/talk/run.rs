@@ -1210,7 +1210,8 @@ pub async fn run(
     // Read before the turn settles, since settling erases the values.
     let withheld = turn
         .scoped(&services.store, async |tx| {
-            crate::talk::records::withheld_wide(tx, turn.id).await
+            records::withhold_own(tx, turn.id).await?;
+            records::withheld_wide(tx, turn.id).await
         })
         .await
         .unwrap_or_else(|error| {
@@ -1218,7 +1219,12 @@ pub async fn run(
             Vec::new()
         });
     // The engine has ended. A core that stops from here on still finds the values, and the next one removes the files.
-    remove_saved(&services.home, turn.conversation, withheld, began).await;
+    remove_saved(&services.home, turn.conversation, withheld.clone(), began).await;
+    let files = TurnFiles {
+        home: &services.home,
+        since: began,
+        searched: withheld,
+    };
     match ended {
         Ended::Completed | Ended::RoundLimit => {
             if held_commit
@@ -1246,6 +1252,7 @@ pub async fn run(
                 held_commit,
                 hold_reply,
                 stream.scope,
+                &files,
             )
             .await;
             if commit_ok {
@@ -1299,7 +1306,7 @@ pub async fn run(
                 failure.cause.name(),
                 failure.text
             );
-            super::fail(&services.store, &turn, &failure, follow_up).await;
+            super::fail(&services.store, &turn, &failure, follow_up, Some(&files)).await;
             end_frames(&frames, Frame::Error(failure));
         }
         Ended::Stopped | Ended::HeldBack => {
@@ -1339,7 +1346,7 @@ pub async fn run(
             {
                 crate::store::report(&error);
             }
-            let last = interrupt(services, &turn).await;
+            let last = interrupt(services, &turn, &files).await;
             end_frames(&frames, Frame::RunCancelled { message_id: last });
         }
     }
@@ -1971,18 +1978,47 @@ fn saved(home: &Path, conversation: Uuid) -> Vec<PathBuf> {
     places
 }
 
-/// Removes the files that a turn of `conversation` saved since `since` and that hold one of `values`.
-async fn remove_saved(home: &Path, conversation: Uuid, values: Vec<String>, since: SystemTime) {
+/// The files of a turn whose engine has ended, searched for the values it withheld at that point.
+pub(crate) struct TurnFiles<'a> {
+    home: &'a Path,
+    since: SystemTime,
+    searched: Vec<String>,
+}
+
+impl TurnFiles<'_> {
+    /// Searches them once more when an exclusion reached the turn after that. It runs in the transaction that ends the
+    /// turn, once that holds the turn's row: whoever excludes later waits for the row and removes the files itself.
+    pub(crate) async fn remove_late(
+        &self,
+        tx: &Transaction<'_>,
+        turn: &Turn,
+    ) -> Result<(), StoreError> {
+        let mut values = records::withheld_wide(tx, turn.id).await?;
+        values.retain(|value| !self.searched.contains(value));
+        remove_saved(self.home, turn.conversation, values, self.since).await;
+        Ok(())
+    }
+}
+
+/// Removes the files that a turn of `conversation` saved since `since` and that hold one of `values`. Returns whether none
+/// is left.
+async fn remove_saved(
+    home: &Path,
+    conversation: Uuid,
+    values: Vec<String>,
+    since: SystemTime,
+) -> bool {
     if values.is_empty() {
-        return;
+        return true;
     }
     let home = home.to_owned();
     let removed = tokio::task::spawn_blocking(move || {
-        exclusion::remove_files(saved(&home, conversation), &values, since);
+        exclusion::remove_files(saved(&home, conversation), &values, since)
     });
-    if let Err(error) = removed.await {
+    removed.await.unwrap_or_else(|error| {
         eprintln!("lina-core: removing the files that hold an excluded detail: {error}");
-    }
+        false
+    })
 }
 
 /// Removes such files of the turns a stopped core left open. It runs before those turns are settled, which erases the values.
@@ -2018,19 +2054,31 @@ pub async fn change_exclusion(
 
 /// Erases what those of `turns` that have ended still withhold, and removes their files. An open turn does it at its own
 /// end. Returns whether every ended one is done; a failure is reported, and its rows stay for the next start.
-async fn finish_withheld(store: &Store, home: &Path, turns: Vec<Withholding>) -> bool {
+async fn finish_withheld(store: &Store, home: &Path, mut turns: Vec<Withholding>) -> bool {
     let mut done = true;
-    for turn in turns {
-        if let Err(error) = finish_one(store, home, turn).await {
-            crate::store::report(&error);
-            done = false;
+    while let Some(turn) = turns.pop() {
+        match finish_one(store, home, turn).await {
+            Ok(Some(later)) => turns.extend(later),
+            Ok(None) => done = false,
+            Err(error) => {
+                crate::store::report(&error);
+                done = false;
+            }
         }
     }
     done
 }
 
-async fn finish_one(store: &Store, home: &Path, turn: Withholding) -> Result<(), StoreError> {
+/// Gives the later turns of the conversation that withhold the same from now on, as one of them may be ending too. `None`
+/// when the turn is not finished.
+async fn finish_one(
+    store: &Store,
+    home: &Path,
+    turn: Withholding,
+) -> Result<Option<Vec<Withholding>>, StoreError> {
     const BOUND: &str = "SET LOCAL lock_timeout = '5s'";
+    /// How often a turn may begin in the conversation between the two steps below.
+    const TRIES: usize = 3;
     // A transaction of its own, so nothing waits for the turn's row with the forget lock held.
     let ended = store
         .shared_quiet(async |tx| {
@@ -2042,21 +2090,45 @@ async fn finish_one(store: &Store, home: &Path, turn: Withholding) -> Result<(),
         })
         .await?;
     if !ended {
-        return Ok(());
+        return Ok(Some(Vec::new()));
     }
     // Before the rows go: a core that stops in between still finds the values.
-    remove_saved(home, turn.conversation, turn.values, turn.since).await;
-    store
-        .shared(async |tx| {
-            tx.batch_execute(BOUND).await?;
-            // The order of a turn's end: the forget lock, the events' lock, then the rows.
-            crate::goals::drive::lock_quotes(tx).await?;
-            tx.execute(events::LOCK, &[]).await?;
-            tx.execute("SELECT talk.finish_withheld($1)", &[&turn.turn])
+    if !remove_saved(home, turn.conversation, turn.values, turn.since).await {
+        return Ok(None);
+    }
+    let mut later = Vec::new();
+    for _ in 0..TRIES {
+        // One turn's row at a time, and none with the forget lock held.
+        while let Some(next) = store
+            .shared_quiet(async |tx| {
+                tx.batch_execute(BOUND).await?;
+                records::withhold_later(tx, turn.turn).await
+            })
+            .await?
+        {
+            later.push(next);
+        }
+        let finished: bool = store
+            .shared(async |tx| {
+                tx.batch_execute(BOUND).await?;
+                // The order of a turn's end: the forget lock, the events' lock, then the rows.
+                crate::goals::drive::lock_quotes(tx).await?;
+                tx.execute(events::LOCK, &[]).await?;
+                let row = tx
+                    .query_one("SELECT talk.finish_withheld($1)", &[&turn.turn])
+                    .await?;
+                Ok(row.get(0))
+            })
+            .await?;
+        if finished {
+            let mut others = store
+                .shared_quiet(async |tx| records::withholding(tx).await)
                 .await?;
-            Ok(())
-        })
-        .await
+            others.retain(|other| later.contains(&other.turn));
+            return Ok(Some(others));
+        }
+    }
+    Ok(None)
 }
 
 /// Finishes the ended turns a stopped core or a failure left. It never keeps the core from starting.
@@ -4541,6 +4613,7 @@ async fn completed(
     held_commit: Option<HeldCommit>,
     hold_reply: bool,
     scope: Option<Uuid>,
+    files: &TurnFiles<'_>,
 ) -> bool {
     let session = turn.session();
     let committed = turn
@@ -4710,6 +4783,7 @@ async fn completed(
             }
             let completed = super::complete(tx, turn, &usage).await?;
             if completed {
+                files.remove_late(tx, turn).await?;
                 session::limit_over(tx, turn).await?;
                 if rounds_spent {
                     session::rounds_spent(tx, turn).await?;
@@ -4771,13 +4845,13 @@ async fn completed(
     let (said, last, resolved_label, saved_pointers) = match committed {
         Ok(Ok(c)) => c,
         Ok(Err(failure)) => {
-            super::fail(&services.store, turn, &failure, false).await;
+            super::fail(&services.store, turn, &failure, false, None).await;
             end_frames(frames, Frame::Error(failure));
             return false;
         }
         Err(error) => {
             let failure = Failure::store(error);
-            super::fail(&services.store, turn, &failure, false).await;
+            super::fail(&services.store, turn, &failure, false, None).await;
             end_frames(frames, Frame::Error(failure));
             return false;
         }
@@ -4958,7 +5032,7 @@ fn mended(message: &Value) -> Option<Value> {
     Some(mended)
 }
 
-async fn interrupt(services: &Services, turn: &Turn) -> String {
+async fn interrupt(services: &Services, turn: &Turn, files: &TurnFiles<'_>) -> String {
     let res = turn
         .scoped(&services.store, async |tx| {
             super::records::lock_to_erase(tx, turn.id).await?;
@@ -4967,6 +5041,7 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
             super::approval::interrupted(tx, turn.id).await?;
             super::awaiting::stopped(tx, turn).await?;
             if super::interrupted(tx, turn).await? {
+                files.remove_late(tx, turn).await?;
                 events::append(tx, &turn.agent).await?;
             }
             super::last(tx, turn).await

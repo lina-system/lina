@@ -1,7 +1,9 @@
 //! An excluded detail through the served core (lina#2323): what its own turn may do with it, and what is left after.
 
+use lina_core::memory::exclusion::Change;
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::store::{AgentId, Store};
+use lina_core::talk::change_exclusion;
 
 use super::forgotten_reads::{blocks, pid};
 use super::*;
@@ -49,6 +51,82 @@ fn step(id: &str, tool: &str, arguments: Value) -> [Value; 2] {
         tool_call(id, tool, arguments),
         json!({"type": "wait", "for": "tool_result"}),
     ]
+}
+
+/// The three ways a turn ends, and what the engine sends for each.
+fn endings() -> [(&'static str, Vec<Value>); 3] {
+    [
+        ("complete", vec![answer_frame("t1", Some(2), "Noted.")]),
+        (
+            "failed",
+            vec![
+                json!({"type": "settled", "says": 1, "outcome": "failed", "error": {"message": "no key", "model_call": false}}),
+            ],
+        ),
+        (
+            "interrupted",
+            vec![
+                json!({"type": "wait", "for": "stop"}),
+                json!({"type": "settled", "says": 1, "outcome": "stopped"}),
+            ],
+        ),
+    ]
+}
+
+/// The person excludes the detail in another conversation.
+async fn exclude_elsewhere(c: &TurnCtx) -> Value {
+    let asking: Uuid = c
+        .scalar(
+            "WITH conversation AS (
+                INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                VALUES (gen_random_uuid(), 'alpha', 'agent', '') RETURNING conversation_id)
+             INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state, model, reasoning_effort)
+             SELECT gen_random_uuid(), conversation_id, 'alpha', 'running', 'test-model', 'medium'
+             FROM conversation RETURNING turn_id",
+            &[],
+        )
+        .await;
+    c.owner
+        .execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, speaker, speaker_ref, scope, content, content_sha256, ts)
+             VALUES ('asking', 'agent', 'alpha', $1, 'user', 'owner', 'person:owner', 'agent', $2, md5($2), now())",
+            &[&asking, &"From now on, don't keep my studio room number."],
+        )
+        .await
+        .unwrap();
+    let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+    let agent = AgentId::new("alpha");
+    let detail = "studio room number";
+    change_exclusion(
+        &store,
+        &c.core.home,
+        &agent,
+        asking,
+        Change::Exclude,
+        detail,
+        &[],
+    )
+    .await
+    .unwrap()
+}
+
+/// The conversation of alpha's turn once its engine runs.
+async fn running(c: &TurnCtx) -> Uuid {
+    wait_until("the turn never ran", async || {
+        let sql = "SELECT (SELECT conversation_id FROM talk.turns WHERE state = 'running')";
+        c.scalar::<Option<Uuid>>(sql, &[]).await
+    })
+    .await
+}
+
+async fn stop(c: &TurnCtx) {
+    let stop = client()
+        .post(format!("{}/alpha/talk/stop", c.core.agents))
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stop.status(), 204);
 }
 
 /// A detached job started with the value outlives the turn whose end erased it, and still asks for calls that hold it.
@@ -460,22 +538,7 @@ async fn a_typed_reply_to_a_card_leaves_no_copy_of_an_excluded_sentence() {
 async fn the_end_of_an_excluding_turn_and_a_forget_of_its_message_both_finish() {
     /// The advisory lock the end of a turn waits for before it erases.
     const HOLD: i64 = 7302;
-    for (state, last) in [
-        ("complete", vec![answer_frame("t1", Some(2), "Noted.")]),
-        (
-            "failed",
-            vec![
-                json!({"type": "settled", "says": 1, "outcome": "failed", "error": {"message": "no key", "model_call": false}}),
-            ],
-        ),
-        (
-            "interrupted",
-            vec![
-                json!({"type": "wait", "for": "stop"}),
-                json!({"type": "settled", "says": 1, "outcome": "stopped"}),
-            ],
-        ),
-    ] {
+    for (state, last) in endings() {
         let c = TurnCtx::new(&format!("exclusion_end_{state}")).await;
         let holder = owner_client(&c.database).await;
         // Triggers of one event fire in the order of their names, so this one runs before turns_erase_withheld.
@@ -514,13 +577,7 @@ async fn the_end_of_an_excluding_turn_and_a_forget_of_its_message_both_finish() 
             })
             .await;
             if state == "interrupted" {
-                let stop = client()
-                    .post(format!("{}/alpha/talk/stop", c.core.agents))
-                    .header("x-lina-token", TOKEN)
-                    .send()
-                    .await
-                    .unwrap();
-                assert_eq!(stop.status(), 204);
+                stop(&c).await;
             }
             blocks(&c, pid(&holder).await).await;
             let said: String = c
@@ -618,4 +675,115 @@ async fn a_core_that_starts_erases_what_an_ended_turn_withholds() {
         .unwrap();
     c.core = c.stand_in.core(&c.database, &c.magpie, &[]);
     assert_eq!(copies(&c, VALUE).await, Vec::<String>::new());
+}
+
+/// The end of the turn has searched its files and found nothing to look for when the detail is excluded elsewhere.
+#[tokio::test]
+async fn a_turn_past_its_files_when_the_detail_is_excluded_removes_them() {
+    /// The advisory lock the end of a turn waits for before it locks the turn's row.
+    const HOLD: i64 = 7304;
+    for (state, last) in endings() {
+        let c = TurnCtx::new(&format!("exclusion_files_{state}")).await;
+        let holder = owner_client(&c.database).await;
+        holder
+            .batch_execute(&format!(
+                "CREATE FUNCTION talk.hold_settle() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN
+                        IF current_query() ~ 'SET state = ''(complete|failed|interrupted)''' THEN
+                            PERFORM pg_advisory_xact_lock({HOLD});
+                        END IF;
+                        RETURN NULL;
+                    END $$;
+                CREATE TRIGGER hold_settle BEFORE UPDATE OF state ON talk.turns
+                    FOR EACH STATEMENT EXECUTE FUNCTION talk.hold_settle();
+                SELECT pg_advisory_lock({HOLD})"
+            ))
+            .await
+            .unwrap();
+        c.stand_in.next(&last);
+        let person = async {
+            let conversation = running(&c).await;
+            if state == "interrupted" {
+                stop(&c).await;
+            }
+            blocks(&c, pid(&holder).await).await;
+            let folder = c.core.home.join("tool-results");
+            fs::create_dir_all(&folder).unwrap();
+            let file = folder.join(format!("{}-long.txt", conversation.simple()));
+            fs::write(&file, format!("Room {VALUE} is upstairs")).unwrap();
+            let done = exclude_elsewhere(&c).await;
+            holder
+                .batch_execute(&format!("SELECT pg_advisory_unlock({HOLD})"))
+                .await
+                .unwrap();
+            done
+        };
+        let (_, done) = tokio::join!(c.post("My studio room number is QZ4471."), person);
+        assert!(done["not_finished"].is_null(), "{done}");
+        assert_eq!(copies(&c, VALUE).await, Vec::<String>::new(), "{state}");
+    }
+}
+
+/// What the person adds to a running turn is being stored at the moment the detail is excluded elsewhere.
+#[tokio::test]
+async fn a_message_added_to_a_running_turn_beside_an_exclusion_loses_the_value() {
+    let c = TurnCtx::new("exclusion_added").await;
+    let adding = owner_client(&c.database).await;
+    c.stand_in.next(&endings()[2].1);
+    let person = async {
+        running(&c).await;
+        adding.batch_execute("BEGIN").await.unwrap();
+        adding
+            .execute(
+                "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, turn_id, role, speaker, speaker_ref, scope, content, content_sha256, ts)
+                 SELECT 'added', 'agent', 'alpha', conversation_id::text, turn_id, 'user', 'owner', 'person:owner', 'agent', $1, md5($1), now()
+                 FROM talk.turns WHERE state = 'running'",
+                &[&"My studio room number is QZ4471."],
+            )
+            .await
+            .unwrap();
+        exclude_elsewhere(&c).await;
+        adding.batch_execute("COMMIT").await.unwrap();
+        stop(&c).await;
+    };
+    tokio::join!(c.post("Hello."), person);
+    assert_eq!(copies(&c, VALUE).await, Vec::<String>::new());
+}
+
+/// Whoever erases an ended turn holds the events' lock when it asks for the turn's message. So does a stop.
+#[tokio::test]
+async fn a_stop_takes_the_events_lock_before_the_message_it_cancels() {
+    let c = TurnCtx::new("exclusion_stop_order").await;
+    c.stand_in.next(&[answer_frame("t1", Some(2), "Hello.")]);
+    c.post("Hello.").await;
+    let holder = owner_client(&c.database).await;
+    let uid: String = scalar(
+        &holder,
+        "UPDATE talk.messages SET native = native || '{\"await_reset\": true}' WHERE role = 'user' AND speaker = 'owner' RETURNING uid",
+        &[],
+    )
+    .await;
+    holder
+        .batch_execute("BEGIN; SELECT FROM talk.messages WHERE role = 'user' FOR UPDATE")
+        .await
+        .unwrap();
+    let stopping = client()
+        .post(format!("{}/alpha/talk/stop", c.core.agents))
+        .query(&[("message_id", &uid)])
+        .header("x-lina-token", TOKEN)
+        .send();
+    let person = async {
+        blocks(&c, pid(&holder).await).await;
+        let free: bool = c
+            .scalar(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended('public.events', 0))",
+                &[],
+            )
+            .await;
+        holder.batch_execute("COMMIT").await.unwrap();
+        free
+    };
+    let (stopped, free) = tokio::join!(stopping, person);
+    assert_eq!(stopped.unwrap().status(), 204);
+    assert!(!free, "the stop held the message without the events' lock");
 }

@@ -4,7 +4,7 @@
 //! open turn states of it and erases that when the turn ends (`0415_memory_exclusions.sql`). This module decides whether
 //! the person's message asks for an exclusion or its release, and never touches what was kept before.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::SystemTime;
 
@@ -356,39 +356,64 @@ pub(crate) async fn withholds(
 }
 
 /// Removes the files among `pending`, and in the folders among it, that were written since `since` and hold one of
-/// `values`: long tool results and the engine session's own copies, which no row records. No link is followed.
-pub(crate) fn remove_files(mut pending: Vec<PathBuf>, values: &[String], since: SystemTime) {
+/// `values`: long tool results and the engine session's own copies, which no row records. No link is followed. Returns whether none
+/// of them is left; what cannot be read or removed is reported.
+pub(crate) fn remove_files(
+    mut pending: Vec<PathBuf>,
+    values: &[String],
+    since: SystemTime,
+) -> bool {
+    let mut left = 0;
+    let mut keeps = |path: &Path, error: std::io::Error| {
+        // Gone already, as when another cleanup was faster.
+        if error.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("lina-core: removing {}: {error}", path.display());
+            left += 1;
+        }
+    };
     let written: Vec<(&String, Option<Regex>)> = values
         .iter()
         .map(|value| (value, as_written(value)))
         .collect();
     while let Some(path) = pending.pop() {
-        let Ok(about) = std::fs::symlink_metadata(&path) else {
-            continue;
+        let about = match std::fs::symlink_metadata(&path) {
+            Ok(about) => about,
+            Err(error) => {
+                keeps(&path, error);
+                continue;
+            }
         };
         if about.is_dir() {
-            let entries = std::fs::read_dir(&path).into_iter().flatten().flatten();
-            pending.extend(entries.map(|entry| entry.path()));
+            match std::fs::read_dir(&path) {
+                Ok(entries) => pending.extend(entries.flatten().map(|entry| entry.path())),
+                Err(error) => keeps(&path, error),
+            }
             continue;
         }
         if !about.is_file() || about.modified().is_ok_and(|at| at < since) {
             continue;
         }
-        let holds = std::fs::read(&path).is_ok_and(|bytes| {
-            let text = String::from_utf8_lossy(&bytes);
-            written.iter().any(|(value, pattern)| match pattern {
-                Some(pattern) => pattern.is_match(&text),
-                None => text.contains(value.as_str()),
-            })
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                keeps(&path, error);
+                continue;
+            }
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let holds = written.iter().any(|(value, pattern)| match pattern {
+            Some(pattern) => pattern.is_match(&text),
+            None => text.contains(value.as_str()),
         });
         // A stopped engine leaves its session's folder locked.
         if holds
             && let Some(folder) = path.parent()
             && let Err(error) = remove_session_file(folder, &path)
         {
-            eprintln!("lina-core: removing {}: {error}", path.display());
+            keeps(&path, error);
         }
     }
+    left == 0
 }
 
 /// A year, a date or a time, or a span of them, and the pattern of each kind: `memory.when_pattern` in the store.

@@ -36,6 +36,8 @@ pub(crate) async fn cancel(
     agent: &AgentId,
     message: Option<&str>,
 ) -> Result<(), StoreError> {
+    // Lock order: the events' lock, then the messages, as whoever erases an ended turn's message takes them.
+    tx.execute(crate::events::LOCK, &[]).await?;
     // With both `reset_passed` and `reset_turn` the reset's own wake never started, and the message was handed back.
     let cancelled = tx.execute(
         "UPDATE talk.messages SET native = native || jsonb_build_object('carried', turn_id, 'reset_stopped', true)

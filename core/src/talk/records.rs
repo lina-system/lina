@@ -713,6 +713,23 @@ impl From<Row> for Withholding {
     }
 }
 
+/// Withholds what the open `turn`'s own messages state of a detail that was excluded while they were being stored.
+pub(crate) async fn withhold_own(tx: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
+    tx.execute("SELECT talk.withhold_own($1)", &[&turn]).await?;
+    Ok(())
+}
+
+/// Lets one open turn that came after the ended `turn` in its conversation withhold the same. `None` when none is left.
+pub(crate) async fn withhold_later(
+    tx: &Transaction<'_>,
+    turn: Uuid,
+) -> Result<Option<Uuid>, StoreError> {
+    let row = tx
+        .query_one("SELECT talk.withhold_later($1)", &[&turn])
+        .await?;
+    Ok(row.get(0))
+}
+
 pub(crate) async fn withholding(tx: &Transaction<'_>) -> Result<Vec<Withholding>, StoreError> {
     let rows = tx.query(WITHHELD_TURNS, &[]).await?;
     Ok(rows.into_iter().map(Withholding::from).collect())

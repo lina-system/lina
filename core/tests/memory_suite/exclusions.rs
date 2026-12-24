@@ -2,13 +2,14 @@
 //! leaves every managed copy, every agent honors it, and what was kept before stays.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use lina_core::intake::{self, IntakeConfig, IntakeDecision, IntakeRequest, Route, Source};
 use lina_core::memory::exclusion::Change;
 use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
 use lina_core::store::{AgentId, CoreLock, Store};
-use lina_core::talk::{change_exclusion, finish_withheld_at_start};
+use lina_core::talk::{Turn, change_exclusion, finish_withheld_at_start, test_begin};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
@@ -4017,6 +4018,7 @@ struct Beside {
     home: PathBuf,
     /// A long result of the turn that ends.
     file: PathBuf,
+    there: Uuid,
     other: Uuid,
     asking: Uuid,
 }
@@ -4048,6 +4050,7 @@ impl Beside {
             ending,
             home,
             file,
+            there,
             other,
             asking,
         }
@@ -4207,6 +4210,17 @@ async fn the_next_start_finishes_an_exclusion_that_a_stop_cut_short() {
     batch!(b.ending, "COMMIT");
     ok!(b.withheld().await > 0);
     ok!(b.left().await.len() > 1);
+    // The conversation was summed up before the core started again.
+    batch!(
+        b.c,
+        &format!(
+            "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+                SELECT agent_id, conversation_id, 0, seq, seq, 'They are in room QZ4471.' FROM talk.turns WHERE turn_id = '{0}';
+             UPDATE talk.conversations AS c SET summary = 'They are in room QZ4471.', after_turn = t.seq
+                FROM talk.turns AS t WHERE t.turn_id = '{0}' AND c.conversation_id = t.conversation_id",
+            b.other
+        )
+    );
 
     drop(CoreLock::take(&b.db.app_dsn()).await.unwrap());
     finish_withheld_at_start(&b.s, &b.home).await;
@@ -4242,6 +4256,123 @@ async fn an_exclusion_that_cannot_finish_says_so_and_a_later_start_finishes_it()
 }
 
 #[tokio::test]
+async fn an_exclusion_that_cannot_remove_a_file_says_so_and_a_later_start_removes_it() {
+    let b = Beside::new("exclusion_unread_file").await;
+    fs::set_permissions(&b.file, fs::Permissions::from_mode(0o000)).unwrap();
+    let done = b.exclude_beside_the_end().await.unwrap();
+    ok!(done["not_finished"].is_string(), "{done}");
+    ok!(
+        b.withheld().await > 0,
+        "nothing is left to know the file by"
+    );
+    fs::set_permissions(&b.file, fs::Permissions::from_mode(0o600)).unwrap();
+    finish_withheld_at_start(&b.s, &b.home).await;
+    eq!(b.left().await, Vec::<String>::new());
+}
+
+/// The next turn of the conversation was given what the ended one says, and its engine counts on the session's lines.
+#[tokio::test]
+async fn a_later_turn_beside_an_exclusion_keeps_its_session_and_loses_the_value_at_its_own_end() {
+    let b = Beside::new("exclusion_later_turn").await;
+    let person = Some("person:owner");
+    let (later, ..) = insert_turn_msg(
+        &b.c,
+        b.there,
+        "b",
+        "queued",
+        "b:later",
+        person,
+        "Is it far?",
+    )
+    .await;
+    let t = Turns {
+        c: &b.c,
+        store: &b.s,
+        said: 0,
+    };
+    t.work("b", b.there, b.other, "QZ4471").await;
+    let done = b.exclude_beside_the_end().await.unwrap();
+    ok!(done["not_finished"].is_null(), "{done}");
+    eq!(b.withheld().await, 0);
+    let lines: i64 = q1!(
+        b.c,
+        "SELECT count(*) FROM talk.session_lines WHERE conversation_id = $1",
+        b.there
+    );
+    eq!(lines, 1);
+    batch!(
+        b.c,
+        &format!("UPDATE talk.turns SET state = 'running' WHERE turn_id = '{later}'")
+    );
+    t.work("b", b.there, later, "QZ4471").await;
+    t.end(later, "complete").await;
+    eq!(b.left().await, Vec::<String>::new());
+}
+
+/// The opening of a turn and the reset of a limit lock the conversation and then the ended turn's message.
+#[tokio::test]
+async fn an_exclusion_and_whoever_holds_the_conversation_of_the_ended_turn_both_finish() {
+    let b = Beside::new("exclusion_beside_opening").await;
+    let opening = owner(&b.db).await;
+    batch!(
+        opening,
+        &format!(
+            "BEGIN; SELECT FROM talk.conversations WHERE conversation_id = '{}' FOR UPDATE",
+            b.there
+        )
+    );
+    b.end_erased().await;
+    let excluding = backend(&b.s).await;
+    let mut exclude = std::pin::pin!(b.exclude());
+    let early = until_waits(&b.c, excluding, &mut exclude).await;
+    ok!(early.is_none(), "the exclusion did not wait for the end");
+    batch!(b.ending, "COMMIT");
+    let early = until_waits(&b.c, excluding, &mut exclude).await;
+    ok!(early.is_none(), "the exclusion did not meet the opening");
+    let carry = format!(
+        "UPDATE talk.messages SET native = '{{\"carried\": true}}' WHERE turn_id = '{}'; COMMIT",
+        b.other
+    );
+    let (carried, done) = tokio::join!(opening.batch_execute(&carry), exclude);
+    carried.unwrap();
+    let done = done.unwrap();
+    ok!(done["not_finished"].is_null(), "{done}");
+    eq!(b.left().await, Vec::<String>::new());
+}
+
+/// Neither the exclusion nor the message that is being stored sees the other, so the turn looks again when it begins.
+#[tokio::test]
+async fn a_message_stored_beside_an_exclusion_is_withheld_when_its_turn_begins() {
+    let b = Beside::new("exclusion_beside_message").await;
+    let words = "My studio room number is KX2031.";
+    let person = Some("person:owner");
+    batch!(b.ending, "BEGIN");
+    let (stored, ..) =
+        insert_turn_msg(&b.ending, b.there, "b", "queued", "b:stored", person, words).await;
+    b.exclude().await.unwrap();
+    batch!(b.ending, "COMMIT");
+    batch!(b.c, &b.end());
+    let began = sc!(&b.s, "b", |tx| {
+        let agent = AgentId::new("b");
+        let turn = Turn::test_new(
+            agent,
+            b.there,
+            stored,
+            "b:stored".into(),
+            words.into(),
+            false,
+        );
+        test_begin(tx, &turn).await
+    });
+    ok!(began);
+    batch!(
+        b.c,
+        &format!("UPDATE talk.turns SET state = 'complete' WHERE turn_id = '{stored}'")
+    );
+    eq!(holders(&b.c, "KX2031").await, Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn an_exclusion_and_a_forget_of_the_message_that_ended_beside_it_both_finish() {
     let b = Beside::new("exclusion_beside_forget").await;
     let (holder, forgets) = (owner(&b.db).await, store(&b.db, 1).await);
@@ -4250,7 +4381,7 @@ async fn an_exclusion_and_a_forget_of_the_message_that_ended_beside_it_both_fini
         "SELECT uid FROM talk.messages WHERE turn_id = $1",
         b.other
     );
-    let conv = open_conv(&b.c, "b", "app").await;
+    let conv = open_conv(&b.c, "b", "agent").await;
     let words = format!("Forget msg:{said}.");
     let (order, ..) = insert_turn_msg(
         &b.c,
