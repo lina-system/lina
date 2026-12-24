@@ -664,11 +664,6 @@ async fn no_git_call_of_a_build_uses_what_lies_in_a_folder_the_recipe_can_write(
     }
     let temp = TempDir::new("planted");
     let dir = temp.path().canonicalize().unwrap();
-    let path = std::env::var("PATH").unwrap();
-    let real = std::env::split_paths(&path)
-        .map(|folder| folder.join("git"))
-        .find(|git| git.is_file())
-        .unwrap();
     script(&dir, "program", "#!/bin/sh\n: > \"$TMPDIR/ran\"\n");
     script(
         &dir,
@@ -685,25 +680,76 @@ done
     script(
         &dir,
         "git",
-        &format!(
-            r#"#!/bin/sh
+        r#"#!/bin/sh
 for work in "$TMPDIR"/*/warm/runs/*/source; do
   if test -d "$work/.git"; then plant "$work" || exit 97; fi
 done
-{{ echo "in $(pwd -P)"; printf '%s\n' "$@"; }} >> "$TMPDIR/calls"
-exec '{}' "$@"
+{ echo "in $(pwd -P)"; printf '%s\n' "$@"; } >> "$TMPDIR/calls"
+exec "$REAL_GIT" "$@"
 "#,
-            real.display()
-        ),
     );
-    let out = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "warm::tests::no_git_call_of_a_build_uses_what_lies_in_a_folder_the_recipe_can_write",
-            "--nocapture",
-        ])
-        .env(CHILD, &dir)
-        .env("TMPDIR", &dir)
+    again_with_programs_of(
+        &dir,
+        "no_git_call_of_a_build_uses_what_lies_in_a_folder_the_recipe_can_write",
+        CHILD,
+    );
+}
+
+/// A checkout leaves out a file it could not write and still succeeds. The test runs itself again with a `git` in front of
+/// the real one that takes a file away as soon as the checkout is done. Every object is whole.
+#[tokio::test]
+async fn a_file_gone_after_the_checkout_stops_the_build() {
+    const CHILD: &str = "LINA_TEST_GONE_CHILD";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let (_temp, store, cfg, mut job) = fixture();
+        write(&job.source.join("file"), "kept");
+        git(&job.source, &["add", "file"]);
+        git(&job.source, &["commit", "-qm", "file"]);
+        job.base.commit = git(&job.source, &["rev-parse", "HEAD"]);
+        let run = Uuid::new_v4();
+        let built = store.build(job, cfg, core(), run).await;
+        let gone = Path::new(&dir).join("gone").exists();
+        assert!(gone, "set-up: no file was taken away: {built:?}");
+        assert!(
+            nothing_built(&store, run),
+            "a cache was built without a file of the base commit"
+        );
+        assert_eq!(
+            built.unwrap_err().to_string(),
+            "a file of the base commit is missing"
+        );
+        return;
+    }
+    let temp = TempDir::new("gone");
+    let dir = temp.path().canonicalize().unwrap();
+    script(
+        &dir,
+        "git",
+        r#"#!/bin/sh
+"$REAL_GIT" "$@" || exit
+case " $* " in *" checkout "*) rm file && : > "$TMPDIR/gone";; esac
+"#,
+    );
+    again_with_programs_of(
+        &dir,
+        "a_file_gone_after_the_checkout_stops_the_build",
+        CHILD,
+    );
+}
+
+/// Runs the test `name` again in a process that finds the programs in `dir` first. It has `dir` as its temporary folder
+/// and in the variable `child`, and the real git in `REAL_GIT`.
+fn again_with_programs_of(dir: &Path, name: &str, child: &str) {
+    let path = std::env::var("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|folder| folder.join("git"))
+        .find(|git| git.is_file())
+        .unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("warm::tests::{name}"), "--nocapture"])
+        .env(child, dir)
+        .env("TMPDIR", dir)
+        .env("REAL_GIT", real)
         .env("PATH", format!("{}:{path}", dir.display()))
         .output()
         .unwrap();
