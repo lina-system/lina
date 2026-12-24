@@ -131,7 +131,9 @@ DECLARE
     doc jsonb;
     bounds jsonb;
     kept text;
-    changed bigint[] := '{}';
+    -- Every reference followed, and each changed result with its text before.
+    followed text[] := '{}';
+    changed jsonb := '{}';
     conv record;
 BEGIN
     -- After a dropped summary is withdrawn, a copy of the text as it is now stays. One of an earlier render is not found
@@ -144,6 +146,7 @@ BEGIN
     END IF;
     WHILE gone <> '{}' OR sums <> '{}' LOOP
         refs := ARRAY(SELECT jsonb_object_keys(gone));
+        followed := followed || refs || sums;
         next_gone := '{}';
         next_sums := '{}';
         FOR result IN
@@ -185,7 +188,7 @@ BEGIN
                 jsonb_build_object('before', result.content, 'spans', spans));
             next_sums := next_sums || ARRAY(
                 SELECT 'sum:' || id FROM unnest(memory.withdraw_summaries_returning(result.turn_id)) AS id);
-            changed := changed || result.message_id;
+            changed := jsonb_build_object(result.message_id, result.content) || changed;
         END LOOP;
         gone := next_gone;
         sums := next_sums;
@@ -195,7 +198,7 @@ BEGIN
     FOR conv IN
         SELECT t.conversation_id AS id, min(t.seq) AS first_seq
         FROM talk.messages AS m JOIN talk.turns AS t USING (turn_id)
-        WHERE m.message_id = ANY (changed)
+        WHERE changed ? m.message_id::text
         GROUP BY t.conversation_id ORDER BY t.conversation_id
     LOOP
         UPDATE talk.conversations
@@ -204,14 +207,34 @@ BEGIN
         DELETE FROM talk.session_lines AS l
         WHERE l.conversation_id = conv.id AND (talk.try_jsonb(l.line) ->> 'type' = 'compaction'
             OR NOT EXISTS (SELECT FROM talk.turns AS t WHERE t.conversation_id = conv.id AND t.state = 'running'));
+        -- A model can use a call id again, so a line belongs to the result it holds the text of, or whose reference its
+        -- shortened text names (core/src/talk/cold.rs). Any other line of the call goes with it if it names what was
+        -- followed.
         UPDATE talk.session_lines AS l
         SET line = (jsonb_set(talk.try_jsonb(l.line), '{message,content}',
-            jsonb_build_array(jsonb_build_object('type', 'text', 'text', m.content))) #- '{message,details}')::text
-        FROM talk.messages AS m
-        WHERE m.message_id = ANY (changed) AND l.conversation_id = conv.id AND l.line LIKE '%toolResult%'
-            AND m.turn_id IN (SELECT t.turn_id FROM talk.turns AS t WHERE t.conversation_id = conv.id)
-            AND talk.try_jsonb(l.line) -> 'message' @> jsonb_build_object(
-                'role', 'toolResult', 'toolCallId', m.tool_call_id, 'toolName', m.tool_name);
+            jsonb_build_array(jsonb_build_object('type', 'text', 'text', own.content))) #- '{message,details}')::text
+        FROM talk.session_lines AS o
+            CROSS JOIN LATERAL (SELECT talk.try_jsonb(o.line) -> 'message' AS message) AS j
+            CROSS JOIN LATERAL (
+                SELECT string_agg(p ->> 'text', E'\n') AS shown
+                FROM jsonb_array_elements(CASE jsonb_typeof(j.message -> 'content') WHEN 'array'
+                    THEN j.message -> 'content' ELSE '[]' END) AS p
+                WHERE p ->> 'type' = 'text'
+            ) AS t
+            CROSS JOIN LATERAL (
+                SELECT m.message_id, m.content,
+                    t.shown IS NOT DISTINCT FROM coalesce(changed ->> m.message_id::text, m.content) AS same,
+                    talk.result_rests_on(t.shown, ARRAY['msg:' || m.uid], '{}') AS named
+                FROM talk.messages AS m JOIN talk.turns AS made USING (turn_id)
+                WHERE made.conversation_id = conv.id AND m.role = 'tool'
+                    AND m.tool_call_id = j.message ->> 'toolCallId' AND m.tool_name = j.message ->> 'toolName'
+                ORDER BY same DESC, named DESC, changed ? m.message_id::text DESC, m.message_id DESC
+                LIMIT 1
+            ) AS own
+        WHERE l.conversation_id = conv.id AND o.conversation_id = conv.id AND o.seq = l.seq
+            AND o.line LIKE '%toolResult%' AND j.message ->> 'role' = 'toolResult'
+            AND changed ? own.message_id::text
+            AND (own.same OR own.named OR talk.result_rests_on(t.shown, followed, '{}'));
     END LOOP;
     RETURN NULL;
 END $$;

@@ -3110,6 +3110,27 @@ async fn forgotten_words_leave_the_results_that_copied_a_goal_digest() {
         .to_string()
     );
 
+    // An earlier turn used the same call id for something else.
+    let unrelated = json!({"ref": "msg:where", "kind": "msg", "text": "Where to?"}).to_string();
+    let (earlier, _, _) = insert_turn_msg(&c, app, "a", "complete", "before", who, "Hello.").await;
+    ex!(
+        c,
+        "INSERT INTO talk.messages(uid,source,agent_id,conversation_id,turn_id,role,speaker,scope,content,
+             content_sha256,ts,tool_call_id,tool_name)
+         VALUES ('unrelated','agent','a',$1,$2,'tool','gateway','agent',$3,'x',now(),'opened','open')",
+        app.to_string(),
+        earlier,
+        unrelated
+    );
+    ex!(
+        c,
+        "INSERT INTO talk.session_lines(agent_id,conversation_id,seq,line) VALUES ('a',$1,1,$2)",
+        app,
+        json!({"type": "message", "id": "e0", "message": {"role": "toolResult", "toolCallId": "opened",
+            "toolName": "open", "content": [{"type": "text", "text": unrelated}]}})
+        .to_string()
+    );
+
     let target = [TargetRef::Line(line)];
     let forgotten = forget::run(&s, None, &agent, order, &target, Scope::Item).await;
     assert_eq!(forgotten.unwrap().forgotten, [format!("line:{line}")]);
@@ -3127,12 +3148,21 @@ async fn forgotten_words_leave_the_results_that_copied_a_goal_digest() {
         );
     }
     assert_eq!(stored("other").await, other);
-    let saved: String = q1!(
+    let saved: Vec<String> = rows!(
         c,
-        "SELECT line::jsonb #>> '{message,content,0,text}' FROM talk.session_lines WHERE conversation_id=$1",
+        "SELECT line::jsonb #>> '{message,content,0,text}' FROM talk.session_lines WHERE conversation_id=$1 ORDER BY seq",
         app
     );
-    assert_eq!(saved, stored("opened").await, "the saved session differs");
+    assert_eq!(saved.len(), 2);
+    assert_eq!(
+        saved[0],
+        stored("opened").await,
+        "the saved session differs"
+    );
+    assert_eq!(
+        saved[1], unrelated,
+        "another result of the same call id changed"
+    );
 
     // Forgetting a message withdraws its summary after the earlier results were rewritten.
     ex!(
