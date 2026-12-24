@@ -621,11 +621,11 @@ async fn a_receipt_holds_no_words_of_a_message_forgotten_while_the_reply_was_che
                 .await
                 .unwrap();
             let (gateway, _) = spawn_mock_judge(vec![("ok", "scripted")]).await;
+            let pid = forgetter.query_one("SELECT pg_backend_pid()", &[]).await;
+            let pid: i32 = pid.unwrap().get(0);
             // The forget ends once the reply waits for it, or once the turn is over because nothing waited.
             let waits = format!(
-                "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
-                     AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-                     AND (classid::bigint << 32) | objid::bigint = {FORGET_LOCK})
+                "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE {pid} = ANY(pg_blocking_pids(pid)))
                  OR EXISTS (SELECT FROM talk.turns WHERE state NOT IN ('queued', 'running'))"
             );
             let commit = async {
