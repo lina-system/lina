@@ -921,7 +921,24 @@ async fn what_was_forgotten_is_not_learned_again_from_what_was_unread_at_the_bac
         let by = Some("person:owner");
         insert_turn_msg(&r.c, r.conversation, "alpha", "complete", uid, by, said).await;
     }
+    let keep = async |uid: &str, body: &str| {
+        let turn = Uuid::new_v4();
+        ex! { r.c, "INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state, model, reasoning_effort) VALUES ($1, $2, 'alpha', 'running', 'test-model', 'medium')", turn, r.conversation };
+        ex! { r.c, "INSERT INTO talk.messages (uid, source, agent_id, role, content, content_sha256, turn_id) VALUES ($1, 'agent', 'alpha', 'tool', 'read', 'x', $2)", uid, turn };
+        ex! { r.c, "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+        SELECT 'alpha', turn_id, message_id, 'file', uid, encode(sha256(convert_to($2::text, 'UTF8')), 'hex'), octet_length($2::text), $2 FROM talk.messages WHERE uid = $1", uid, body };
+        ex! { r.c, "UPDATE talk.turns SET state = 'complete', ended_at = now() WHERE turn_id = $1", turn };
+    };
+    // One fact is known before the backup and told again after it.
+    keep("alpha:fern-1", "Fern has a goat in July.").await;
+    let fern = [("in July", "2026-07-01"), ("in August", "2026-08-01")]
+        .map(|(quote, date)| ("Fern", quote, "Fern keeps a goat.", date));
+    read_results(&s, [fern[0]]).await;
+    let page = "organization:Fern";
+    let text = "Fern and the goat.";
+    eq! { ex!(r.c, "UPDATE memory.pages SET compiled_truth = $2 WHERE slug = $1", page, text), 1 };
     for (uid, body) in [
+        ("alpha:fern-2", "Fern still has the goat in August."),
         ("alpha:acme", "Acme delivered 42 units."),
         ("alpha:birch", "Birch opened a mill."),
         ("alpha:dale-1", "Dale leased the barn in March."),
@@ -930,12 +947,7 @@ async fn what_was_forgotten_is_not_learned_again_from_what_was_unread_at_the_bac
         ("alpha:elm-2", "Elm still has the cook in June."),
         ("alpha:cedar", "Cedar makes chairs in Turku."),
     ] {
-        let turn = Uuid::new_v4();
-        ex! { r.c, "INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state, model, reasoning_effort) VALUES ($1, $2, 'alpha', 'running', 'test-model', 'medium')", turn, r.conversation };
-        ex! { r.c, "INSERT INTO talk.messages (uid, source, agent_id, role, content, content_sha256, turn_id) VALUES ($1, 'agent', 'alpha', 'tool', 'read', 'x', $2)", uid, turn };
-        ex! { r.c, "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
-        SELECT 'alpha', turn_id, message_id, 'file', uid, encode(sha256(convert_to($2::text, 'UTF8')), 'hex'), octet_length($2::text), $2 FROM talk.messages WHERE uid = $1", uid, body };
-        ex! { r.c, "UPDATE talk.turns SET state = 'complete', ended_at = now() WHERE turn_id = $1", turn };
+        keep(uid, body).await;
     }
     cli_ok(&r.backup());
 
@@ -959,9 +971,15 @@ async fn what_was_forgotten_is_not_learned_again_from_what_was_unread_at_the_bac
         ("Elm", "in June", "A cook works at Elm.", "2026-06-01"),
     ];
     let cedar = ("Cedar", "Cedar makes chairs", "Cedar builds chairs.", day);
-    read_results(&s, [acme, birch, dale[0], dale[1], elm[0], elm[1], cedar]).await;
+    read_results(
+        &s,
+        [
+            acme, birch, dale[0], dale[1], elm[0], elm[1], cedar, fern[1],
+        ],
+    )
+    .await;
     eq! { cnt!(r.c, "memory.lines WHERE text = 'Dale rents a barn.'"), 2 };
-    for what in [ivy.1, acme.2, dale[1].2, elm[1].2] {
+    for what in [ivy.1, acme.2, dale[1].2, elm[1].2, fern[1].2] {
         let line: i64 = q1!(
             r.c,
             "SELECT line_id FROM memory.lines WHERE text = $1 AND state = 'current'",
@@ -985,7 +1003,7 @@ async fn what_was_forgotten_is_not_learned_again_from_what_was_unread_at_the_bac
     let folder = r.backups();
     cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
     let list = fs::read_to_string(folder.join("withdrawals.json")).unwrap();
-    ok! { ["Oslo", "Korean", "42 units", "barn", "cook", "chairs", "alpha:acme"].iter().all(|word| !list.contains(word)), "{list}" };
+    ok! { ["Oslo", "Korean", "42 units", "barn", "cook", "goat", "chairs", "alpha:acme"].iter().all(|word| !list.contains(word)), "{list}" };
 
     cli_ok(&r.restore());
     let copy = Store::connect(&r.target.app_dsn("lina"), 2).await.unwrap();
@@ -995,10 +1013,15 @@ async fn what_was_forgotten_is_not_learned_again_from_what_was_unread_at_the_bac
     let brief = ("answers brief", "We keep the answers short.", "us");
     converse(&copy, &[ivy, figs, korean, brief]).await;
     let acme = (acme.0, acme.1, "42 units left Acme.", day);
+    let again =
+        |f: (&'static str, &'static str, &'static str, &'static str), said| (f.0, f.1, said, f.3);
+    let dale = [dale[0], again(dale[1], "Dale has the use of a barn.")];
+    let elm = [elm[0], again(elm[1], "Elm's cook is still there.")];
+    let fern = again(fern[1], "The goat is Fern's.");
     let cedar = ("Cedar Chairs", cedar.1, "Cedar Chairs is in Turku.", day);
     read_results(
         &copy,
-        [acme, birch, dale[0], dale[1], elm[0], elm[1], cedar],
+        [acme, birch, dale[0], dale[1], elm[0], elm[1], cedar, fern],
     )
     .await;
     let c = r.restored().await;
@@ -1008,6 +1031,13 @@ async fn what_was_forgotten_is_not_learned_again_from_what_was_unread_at_the_bac
     ok! { !has(acme.2), "a forgotten line is learned again from a tool result: {texts:?}" };
     ok! { !has(dale[0].2), "a forgotten line is learned again from the day before: {texts:?}" };
     ok! { !has(elm[0].2), "a forgotten fact is current again in its earlier words: {texts:?}" };
+    let shown = cnt!(
+        c,
+        "memory.lines WHERE page_slug = $1 AND state IN ('current', 'contested')",
+        page
+    );
+    eq! { shown, 0, "a forgotten line is current again because the backup has it from an earlier day: {texts:?}" };
+    eq! { cnt!(c, "memory.pages WHERE compiled_truth LIKE '%goat%'"), 0, "the page still tells what was forgotten" };
     ok! { !has(brief.1), "a forgotten page is learned again from the person's words: {texts:?}" };
     ok! { !has(korean.1) && !has(cedar.2), "a forgotten page is learned again under another name: {texts:?}" };
     ok! { has(figs.1) && has(birch.2), "what nobody forgot is not learned: {texts:?}" };

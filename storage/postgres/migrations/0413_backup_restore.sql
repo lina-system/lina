@@ -5,9 +5,10 @@
 --     DROP TRIGGER forgotten_keep_source_keys ON memory.forgotten;
 --     DROP FUNCTION memory.message_withdrawn(bigint), memory.spans_withdrawn(bigint[]),
 --         memory.page_withdrawn(text, boolean, bigint[]);
---     DROP FUNCTION memory.forgotten_keep_source_keys(), memory.extraction_input(text, bigint),
+--     DROP FUNCTION memory.forgotten_keep_source_keys(), memory.end_earlier_lines(bigint[]),
+--         memory.extraction_input(text, bigint),
 --         talk.message_identity(bigint), channels.message_identity(bigint);
---     ALTER TABLE memory.forgotten DROP COLUMN source_keys;
+--     ALTER TABLE memory.forgotten DROP COLUMN source_keys, DROP COLUMN earlier_lines;
 --     ALTER TABLE memory.forgotten ALTER COLUMN order_message_id SET NOT NULL, once no replayed row is left;
 --     ALTER TABLE public.nodes DROP COLUMN withdrawn_tokens.
 
@@ -107,9 +108,11 @@ REVOKE ALL ON FUNCTION channels.message_identity(bigint), talk.message_identity(
 GRANT EXECUTE ON FUNCTION channels.message_identity(bigint), talk.message_identity(bigint),
     memory.extraction_input(text, bigint) TO lina_app;
 
-ALTER TABLE memory.forgotten ADD COLUMN source_keys bytea[];
+ALTER TABLE memory.forgotten ADD COLUMN source_keys bytea[], ADD COLUMN earlier_lines bigint[];
 COMMENT ON COLUMN memory.forgotten.source_keys IS
     'For a line or a page: the keys memory.extraction_input gives the messages and tool results its lines were drawn from.';
+COMMENT ON COLUMN memory.forgotten.earlier_lines IS
+    'For a line: the lines of the same fact that had given way before the forget. A backup can hold them as current.';
 
 -- The sources of a line go with it, so they are read when the row of the line or of its page is written, just before.
 CREATE FUNCTION memory.forgotten_keep_source_keys() RETURNS trigger
@@ -119,7 +122,7 @@ DECLARE
 BEGIN
     IF NEW.kind = 'line' THEN
         -- A forget writes one row for each source of the line, all with the same keys.
-        SELECT f.source_keys INTO NEW.source_keys FROM memory.forgotten AS f
+        SELECT f.source_keys, f.earlier_lines INTO NEW.source_keys, NEW.earlier_lines FROM memory.forgotten AS f
             WHERE f.kind = 'line' AND f.target_key = NEW.target_key AND f.order_message_id = NEW.order_message_id
             LIMIT 1;
         IF FOUND THEN
@@ -133,6 +136,9 @@ BEGIN
                     OR (l.state NOT IN ('current', 'contested')
                         AND memory.fold(l.subject_key) = memory.fold(own.subject_key))))
             WHERE own.line_id = substr(NEW.target_key, 6)::bigint);
+        NEW.earlier_lines := ARRAY(SELECT l.line_id FROM memory.lines AS l
+            WHERE l.line_id = ANY (gone) AND 'line:' || l.line_id <> NEW.target_key
+                AND l.state NOT IN ('current', 'contested') ORDER BY l.line_id);
     ELSE
         gone := ARRAY(SELECT l.line_id FROM memory.lines AS l WHERE l.page_slug = NEW.page_slug);
     END IF;
@@ -156,6 +162,28 @@ REVOKE ALL ON FUNCTION memory.forgotten_keep_source_keys() FROM PUBLIC;
 CREATE TRIGGER forgotten_keep_source_keys BEFORE INSERT ON memory.forgotten
     FOR EACH ROW WHEN (NEW.kind IN ('line', 'page', 'page_history') AND NEW.source_keys IS NULL)
     EXECUTE FUNCTION memory.forgotten_keep_source_keys();
+
+-- What a later telling of a fact had ended before the person forgot it can be current in the backup, and that telling is
+-- not read again. The restore ends it as the lost store had, and clears the page text made from it.
+CREATE FUNCTION memory.end_earlier_lines(earlier bigint[]) RETURNS void
+    LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    gone record;
+BEGIN
+    FOR gone IN
+        UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'superseded', contested_with = NULL
+        WHERE line_id = ANY (earlier) AND state IN ('current', 'contested') RETURNING line_id, page_slug, text
+    LOOP
+        PERFORM memory.clear_compiled_history(gone.page_slug,
+            (SELECT min(e.event_id) FROM memory.line_events AS e WHERE e.line_id = gone.line_id))
+            WHERE gone.page_slug IS NOT NULL;
+        INSERT INTO memory.line_events (line_id, kind, reason, before)
+        VALUES (gone.line_id, 'ended', 'superseded', left(gone.text, 300));
+    END LOOP;
+    UPDATE memory.lines SET state = 'current', contested_with = NULL
+    WHERE state = 'contested' AND contested_with = ANY (earlier);
+END $$;
+REVOKE ALL ON FUNCTION memory.end_earlier_lines(bigint[]) FROM PUBLIC;
 
 -- A withdrawal a restore replayed has no order. It blocks by when a message was sent and by its key, because the ids it
 -- names are those of the lost store. Any other blocks as before.

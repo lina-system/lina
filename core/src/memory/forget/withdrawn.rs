@@ -44,21 +44,25 @@ const HELD: &str = entry!(
 const RECORD: &str = entry!(
     "INSERT INTO memory.forgotten (kind, target_key, source_message_id, page_id, page_slug, page_path, page_names,
             page_source_through, page_message_through, page_channel_through, span_source_id, span_start, span_end,
-            channel_room_id, channel_key, source_keys, content_sha256, agent_id, person_ref, reason, forgotten_at,
-            holder)
+            channel_room_id, channel_key, source_keys, earlier_lines, content_sha256, agent_id, person_ref, reason,
+            forgotten_at, holder)
         SELECT e.kind, e.target_key, e.source_message_id, e.page_id, e.page_slug, e.page_path, e.page_names,
             e.page_source_through, e.page_message_through, e.page_channel_through, e.span_source_id, e.span_start,
-            e.span_end, coalesce($2, e.channel_room_id), e.channel_key, e.source_keys, e.content_sha256, e.agent_id,
-            e.person_ref, e.reason, e.forgotten_at, e.holder
+            e.span_end, coalesce($2, e.channel_room_id), e.channel_key, e.source_keys, e.earlier_lines, e.content_sha256,
+            e.agent_id, e.person_ref, e.reason, e.forgotten_at, e.holder
         FROM e ON CONFLICT DO NOTHING"
 );
 /// The rows that erasing the entry again wrote. They get its own time, because what was sent after it may be learned, and
 /// its own sources, because the backup can lack some.
 const DATED: &str = entry!(
     "UPDATE memory.forgotten AS f
-        SET forgotten_at = e.forgotten_at, source_keys = coalesce(e.source_keys, f.source_keys)
+        SET forgotten_at = e.forgotten_at, source_keys = coalesce(e.source_keys, f.source_keys),
+            earlier_lines = coalesce(e.earlier_lines, f.earlier_lines)
         FROM e WHERE f.order_message_id IS NULL AND f.forgotten_at = now()"
 );
+
+/// Lines keep their ids in a backup.
+const EARLIER: &str = entry!("SELECT memory.end_earlier_lines(e.earlier_lines) FROM e");
 
 /// The same fact can have another id in the backup, when a Brain page was indexed or a source extracted again since.
 const LINES: &str = entry!(
@@ -141,6 +145,8 @@ pub(crate) async fn replay(
     let mut work = RepoWork::default();
     let mut applied = 0;
     for entry in entries {
+        // Before the ledger is asked: erasing another entry again can have written this row already.
+        tx.execute(EARLIER, &[&entry.row]).await?;
         if held(tx, entry).await? {
             continue;
         }
