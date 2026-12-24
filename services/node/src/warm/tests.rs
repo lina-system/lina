@@ -247,19 +247,24 @@ const LOCKS: [(disk::Lock, &str); 2] = [
 #[tokio::test]
 async fn missing_generation_is_reported_as_missing_even_under_contention() {
     let (_temp, store, cfg, _job) = fixture();
+    let rt = cfg.resolve_runtime().unwrap();
     for (lock, name) in LOCKS {
         let _held = lock.hold(&store.node, "test holder").unwrap();
         let missing = store
-            .reserve_noting(&owner(), &cfg.image, Some(("project", "dev")), |busy| {
-                panic!("waited with nothing to wait for: {busy}")
-            })
+            .reserve_noting(
+                &owner(),
+                &rt,
+                &cfg.image,
+                Some(("project", "dev")),
+                |busy| panic!("waited with nothing to wait for: {busy}"),
+            )
             .unwrap_err();
         assert_eq!(missing.kind(), io::ErrorKind::NotFound);
         assert_eq!(
             missing.to_string(),
             "no warm generation matches project dev and the slot image"
         );
-        let build = store.reserve(&owner(), &cfg.image, None).unwrap_err();
+        let build = store.reserve(&owner(), &rt, &cfg.image, None).unwrap_err();
         assert!(build.to_string().contains(name), "{build}");
     }
 }
@@ -267,6 +272,7 @@ async fn missing_generation_is_reported_as_missing_even_under_contention() {
 #[tokio::test]
 async fn contended_layer_names_the_holder_and_waits_a_bounded_time() {
     let (_temp, mut store, cfg, job) = fixture();
+    let rt = cfg.resolve_runtime().unwrap();
     let base = ("project", "dev");
     store
         .build(job, cfg.clone(), core(), Uuid::new_v4())
@@ -283,14 +289,16 @@ async fn contended_layer_names_the_holder_and_waits_a_bounded_time() {
         let limit = Duration::from_secs(30);
         let layer = tokio::time::timeout(limit, store.layer(&owner(), &cfg, base)).await;
         assert!(layer.expect("the wait has no end").is_none());
-        let busy = store.reserve(&owner(), &cfg.image, Some(base)).unwrap_err();
+        let busy = store
+            .reserve(&owner(), &rt, &cfg.image, Some(base))
+            .unwrap_err();
         assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(busy.to_string(), expected);
         // The holder leaves only once the reservation has met it.
         store.wait = Duration::from_secs(60);
         let mut met = None;
         let dir = store
-            .reserve_noting(&owner(), &cfg.image, Some(base), |busy| {
+            .reserve_noting(&owner(), &rt, &cfg.image, Some(base), |busy| {
                 met = Some(busy.to_string());
                 drop(held);
             })

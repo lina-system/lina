@@ -1201,7 +1201,7 @@ async fn os_only_node_skips_generic_and_mismatched_tasks_and_takes_matching_os_t
     let mac_only = r.see("mac-only", Os::Macos, "codex", vec![]).await;
     sh! { &r.s, |tx| nodes::machine_join(tx, "mac-only", "tok-mac-only").await }
         .expect("join mac-only");
-    sh! { &r.s, |tx| nodes::machine_update(tx, "mac-only", None, None, Some(true)).await }
+    sh! { &r.s, |tx| nodes::machine_update(tx, "mac-only", None, None, Some(true), &json!({"kind": "cli"})).await }
         .expect("set os_only on mac-only");
 
     // A heartbeat with facts.os_only = false must not clear server-side os_only = true.

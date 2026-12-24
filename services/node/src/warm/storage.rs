@@ -1,5 +1,5 @@
 use super::*;
-use crate::owner::{Ledger, ObjectKind, Owner};
+use crate::owner::{Ledger, ObjectKind, Owner, Runtime};
 use disk::{Busy, Held, Lock};
 use std::{collections::HashSet, thread, time::Instant};
 
@@ -200,10 +200,11 @@ impl Store {
     pub(super) fn reserve(
         &self,
         owner: &Owner,
+        rt: &Runtime,
         image: &str,
         base: Option<(&str, &str)>,
     ) -> io::Result<PathBuf> {
-        self.reserve_noting(owner, image, base, |busy| {
+        self.reserve_noting(owner, rt, image, base, |busy| {
             eprintln!("lina-node: waiting for a warm layer: {busy}");
         })
     }
@@ -212,6 +213,7 @@ impl Store {
     pub(super) fn reserve_noting(
         &self,
         owner: &Owner,
+        rt: &Runtime,
         image: &str,
         base: Option<(&str, &str)>,
         waiting: impl FnOnce(&Busy),
@@ -247,7 +249,12 @@ impl Store {
         }
         let dir = self.root.join("runs").join(format!("warm-{}", owner.run));
         Ledger::in_folder(&self.node)
-            .record(ObjectKind::TempDir, dir.to_string_lossy(), owner)
+            .record_in_runtime(
+                ObjectKind::TempDir,
+                dir.to_string_lossy(),
+                owner,
+                &rt.binary,
+            )
             .map_err(io::Error::other)?;
         fs::create_dir(&dir)?;
         owner::write_synced_atomic(&dir.join(owner::OWNER_FILE), &serde_json::to_vec(owner)?)?;

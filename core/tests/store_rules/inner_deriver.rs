@@ -19,7 +19,6 @@ use lina_core::memory::inner_deriver::{
 };
 use lina_core::model::Magpie as Gateway;
 use lina_core::model::world::WorldClient;
-use lina_core::outgoing::dnd::DndState;
 use lina_core::store::{AgentId, Store};
 use lina_core::world::bonds::{self, BondEventInput, EventKind, MoodName, MoodPace, MoodStrength};
 use lina_core::world::models::WorldModels;
@@ -1004,14 +1003,9 @@ async fn inner_deriver_timers_respect_active_hours_and_cancel_without_polling() 
     .await;
 
     let read_hours = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21];
-    let due = inner_deriver::no_answer_due_at(
-        evening,
-        TimeDelta::minutes(90),
-        Tz::UTC,
-        &read_hours,
-        &DndState::default(),
-    )
-    .expect("scheduled deadline");
+    let due =
+        inner_deriver::no_answer_due_at(evening, TimeDelta::minutes(90), Tz::UTC, &read_hours)
+            .expect("scheduled deadline");
     assert_eq!(due, ts("2026-12-23T09:00:00Z"));
 
     store

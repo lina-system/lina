@@ -7,30 +7,13 @@ use serde_json::{Value, json};
 use tokio_postgres::types::{Json, ToSql};
 
 use crate::outgoing::{
-    self, Class, DigestEntry, InterruptionLevel, Kind, OutgoingRow, Released, interruption_level,
+    self, DigestEntry, InterruptionLevel, Kind, OutgoingRow, Released, State, interruption_level,
 };
 use crate::permissions::{PairingId, words};
 use crate::store::{StoreError, Transaction};
 
-/// What waits on the owner, one push for each: its tag, its item, since when, and what the message says of it.
-/// Todos already handled by the outgoing dispatcher (`held`, `sent`, `dropped`) or pending during active DND ($1)
-/// are excluded here and delivered through `OUTGOING_RELEASED`.
-const ASKED: &str = "SELECT 'todo:' || i.item_id, i.item_id::text, floor(extract(epoch FROM i.since))::bigint, i.title,
-        coalesce(a.name, i.agent) || coalesce(' · ' || g.title, ''), w.approval, w.recommend, i.agent
-    FROM goals.items i
-    LEFT JOIN world.agent_list a ON a.id = i.agent
-    LEFT JOIN goals.goals g ON g.goal_id = i.goal_id
-    LEFT JOIN goals.todos w ON w.todo_id = i.item_id
-    WHERE i.on_person
-      AND NOT EXISTS (
-          SELECT 1 FROM public.outgoing o
-          WHERE o.item_kind = 'todo'
-            AND o.item_id = i.item_id::text
-            AND (o.state IN ('held', 'sent', 'dropped') OR $1)
-      )
-    ORDER BY 1";
-
-/// Unresolved outgoing rows already released by the single dispatcher (`state = 'sent'`).
+/// The open rows the dispatcher has released, and those a silence took back after they were sent: a notice of these may
+/// still be on a device, so it stays wanted until its item is seen or over, but it is never shown anew.
 const OUTGOING_RELEASED: &str = "SELECT o.id, o.agent, o.kind, o.purpose, o.item_kind, o.item_id,
         o.class, o.state, o.title, o.body, o.attention, o.due_at, o.deliver_after, o.sent_at,
         o.once_key, o.created_at, o.updated_at, o.delivery_kind, o.delivery_tag, w.approval,
@@ -38,20 +21,9 @@ const OUTGOING_RELEASED: &str = "SELECT o.id, o.agent, o.kind, o.purpose, o.item
     FROM public.outgoing o
     LEFT JOIN goals.todos w ON o.item_kind = 'todo' AND o.item_id = w.todo_id::text
     LEFT JOIN world.agent_list a ON a.id = o.agent
-    WHERE o.state = 'sent' AND o.resolved_at IS NULL AND o.class <> 'listed'
-    ORDER BY o.sent_at, o.id";
-/// The messages owed now, as `wanted(tag, message)` from the arrays `$1` and `$2`.
-macro_rules! wanted {
-    ($tags:literal, $messages:literal) => {
-        concat!(
-            "WITH wanted AS (SELECT * FROM unnest(",
-            $tags,
-            "::text[], ",
-            $messages,
-            "::text[]) AS w(tag, message)) "
-        )
-    };
-}
+    WHERE o.resolved_at IS NULL AND o.seen_at IS NULL AND o.class <> 'listed'
+      AND (o.state = 'sent' OR (o.state = 'dropped' AND o.sent_at IS NOT NULL))
+    ORDER BY o.sent_at, o.created_at, o.id";
 const MOST: usize = 300;
 /// The list of what waits on the person, at its first row: where a push with no item of its own opens.
 const WAITING: &str = "#/todos?at=first";
@@ -81,29 +53,28 @@ const REFRESH: &str =
     "UPDATE public.push_subscriptions SET p256dh = $2, auth = $3, expires_at = $4, pairing_id = $5, updated_at = now()
     WHERE endpoint = $1 RETURNING subscription_id";
 /// Seed a new device with already-open items so it only gets changes from now on.
-const SEED: &str = concat!(
-    wanted!("$2", "$3"),
-    "INSERT INTO public.pushes (subscription_id, tag, message) SELECT $1, tag, message FROM wanted"
-);
+const SEED: &str = "INSERT INTO public.pushes (subscription_id, tag, message)
+    SELECT $1, tag, message FROM unnest($2::text[], $3::text[]) AS w(tag, message)";
 const UNSUBSCRIBE: &str = "DELETE FROM public.push_subscriptions WHERE endpoint = $1";
 const REMOVE_PAIRING: &str = "DELETE FROM public.push_subscriptions WHERE pairing_id = $1";
 const EXPIRE: &str = "DELETE FROM public.push_subscriptions WHERE expires_at <= now()";
 /// A device is not shown a wait again when only its badge or its address changed, so a core that starts sending
-/// addresses does not ring every open wait once more.
-const OWED: &str = concat!(
-    wanted!("$1", "$2"),
-    "SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, s.pairing_id, w.tag, w.message, false AS close
+/// addresses does not ring every open wait once more. Nor is it when it holds the message as an `earlier` core wrote it.
+const OWED: &str = "WITH wanted AS (
+        SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::boolean[]) AS w(tag, message, earlier, released))
+    SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, s.pairing_id, w.tag, w.message, false AS close
     FROM public.push_subscriptions s CROSS JOIN wanted w
     LEFT JOIN public.pushes p ON p.subscription_id = s.subscription_id AND p.tag = w.tag
-    WHERE p.message IS NULL
-       OR (p.message::jsonb - 'badge' - 'navigate') IS DISTINCT FROM (w.message::jsonb - 'badge' - 'navigate')
+    WHERE w.released
+      AND (p.message IS NULL
+           OR (p.message::jsonb - 'badge' - 'navigate') NOT IN (
+               w.message::jsonb - 'badge' - 'navigate', w.earlier::jsonb - 'badge' - 'navigate'))
     UNION ALL
     SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, s.pairing_id, p.tag,
-           json_build_object('v', 1, 'type', 'close', 'tag', p.tag)::text, true
+           json_build_object('v', 1, 'type', 'close', 'tag', p.tag, 'badge', $5::bigint)::text, true
     FROM public.pushes p JOIN public.push_subscriptions s USING (subscription_id)
     WHERE NOT EXISTS (SELECT FROM wanted w WHERE w.tag = p.tag)
-    ORDER BY subscription_id, tag"
-);
+    ORDER BY subscription_id, tag";
 const SHOWN: &str = "INSERT INTO public.pushes (subscription_id, tag, message) VALUES ($1, $2, $3)
     ON CONFLICT (subscription_id, tag) DO UPDATE SET message = EXCLUDED.message";
 const CLOSED: &str = "DELETE FROM public.pushes WHERE subscription_id = $1 AND tag = $2";
@@ -125,163 +96,113 @@ pub struct Owed {
     pub close: bool,
 }
 
-/// The push each open item owes, by tag. An approval's title is its words (lina#323), which the device shows as
-/// written (`worded`); a question's title is the question, and its recommended option comes with it.
-async fn wanted(tx: &Transaction<'_>) -> Result<(Vec<String>, Vec<String>), StoreError> {
-    let cut = |text: String| match text.char_indices().nth(MOST) {
+fn cut(text: &str) -> String {
+    match text.char_indices().nth(MOST) {
         Some(_) => text.chars().take(MOST - 1).chain(['\u{2026}']).collect(),
-        None => text,
-    };
-    let dnd_active = crate::settings::settings_revision(tx, None)
-        .await?
-        .map(|r| outgoing::DndState::from_settings(&r.settings))
-        .is_some_and(|dnd| dnd.is_active(outgoing::now_utc(), "UTC"));
-    let mut wanted = (Vec::new(), Vec::new());
-    for row in tx.query(ASKED, &[&dnd_active]).await? {
-        let (tag, target, at, title, body): (String, String, i64, String, String) =
-            (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4));
-        let navigate = address(Some("todo"), Some(&target), row.get::<_, &str>(7));
-        let words = row
-            .get::<_, Option<Json<Value>>>(5)
-            .and_then(|Json(a)| words::of_approval(&a));
-        let recommend = row
-            .get::<_, Option<String>>(6)
-            .filter(|r| !r.is_empty() && words.is_none());
-        let mut message = json!({"v": 1, "type": "show", "tag": tag, "kind": "ask", "target": target, "at": at,
-            "title": cut(words.as_ref().map_or(title, |w| w.text.clone())), "body": cut(body), "navigate": navigate});
-        if words.is_some() {
-            message["worded"] = json!(true);
-        }
-        if let Some(recommend) = recommend {
-            message["recommend"] = json!(cut(recommend));
-        }
-        wanted.0.push(tag);
-        wanted.1.push(message.to_string());
+        None => text.to_owned(),
     }
+}
 
-    // Add every unresolved notification released by the single outgoing dispatcher, using
-    // `payload_for_released` so DND holding, summaries, digests, interruption levels, and badge
-    // counts are the same in Web Push as in every other delivery.
-    let released_rows = tx.query(OUTGOING_RELEASED, &[]).await?;
-    if !released_rows.is_empty() {
-        let badge_count = outgoing::open_now_badge_count(tx).await?;
-        let mut dnd_groups: BTreeMap<String, Vec<(OutgoingRow, String)>> = BTreeMap::new();
-        let mut digest_groups: BTreeMap<String, Vec<(OutgoingRow, String)>> = BTreeMap::new();
-        let mut singles: Vec<(OutgoingRow, Option<Value>)> = Vec::new();
+/// The notices of the open released items, as columns: tag, message, the same message as a core before the one
+/// notification switch wrote it, and whether the dispatcher still releases it.
+#[derive(Default)]
+struct Wanted {
+    tags: Vec<String>,
+    messages: Vec<String>,
+    earlier: Vec<String>,
+    released: Vec<bool>,
+    badge: i64,
+}
 
-        for pg_row in &released_rows {
-            let row = outgoing::row_from_pg(pg_row);
-            let delivery_kind: &str = pg_row.get(17);
-            let delivery_tag: Option<String> = pg_row.get(18);
-            let approval: Option<Value> = pg_row.get::<_, Option<Json<Value>>>(19).map(|Json(a)| a);
-            let agent_name: String = pg_row.get(20);
-            match delivery_kind {
-                "dnd_summary" => {
-                    let key = delivery_tag.unwrap_or_else(|| {
-                        format!(
-                            "dnd-summary:{}",
-                            row.sent_at.unwrap_or(row.created_at).timestamp()
-                        )
-                    });
-                    dnd_groups.entry(key).or_default().push((row, agent_name));
-                }
-                "later_digest" => {
-                    let key = delivery_tag.unwrap_or_else(|| {
-                        format!(
-                            "later-digest:{}",
-                            row.sent_at.unwrap_or(row.created_at).timestamp()
-                        )
-                    });
-                    digest_groups
-                        .entry(key)
-                        .or_default()
-                        .push((row, agent_name));
-                }
-                _ => singles.push((row, approval)),
-            }
+impl Wanted {
+    fn add(&mut self, message: &Value, earlier: &Value, released: bool) {
+        self.tags.push(
+            message["tag"]
+                .as_str()
+                .expect("a push has a tag")
+                .to_owned(),
+        );
+        self.messages.push(message.to_string());
+        self.earlier.push(earlier.to_string());
+        self.released.push(released);
+    }
+}
+
+/// An approval's title is its words (lina#323), which the device shows as written (`worded`). An item with no text of its
+/// own names its agent.
+async fn wanted(tx: &Transaction<'_>) -> Result<Wanted, StoreError> {
+    let mut wanted = Wanted {
+        badge: outgoing::open_now_badge_count(tx).await?,
+        ..Wanted::default()
+    };
+    let mut digests: BTreeMap<String, Vec<(OutgoingRow, String)>> = BTreeMap::new();
+    for pg_row in &tx.query(OUTGOING_RELEASED, &[]).await? {
+        let row = outgoing::row_from_pg(pg_row);
+        if let Some(tag) = &row.delivery_tag {
+            digests
+                .entry(tag.clone())
+                .or_default()
+                .push((row, pg_row.get(20)));
+            continue;
         }
-
-        for (row, approval) in singles {
-            let level = interruption_level(row.kind, row.class);
-            let rel = Released::Single {
+        let released = row.state == State::Sent;
+        let interruption = interruption_level(row.kind, row.class);
+        let mut message = payload_for_released(
+            &Released::Single {
                 row: Box::new(row),
-                interruption: level,
-            };
-            if let Some(mut msg) = payload_for_released(&rel, badge_count) {
-                if let Some(worded) = approval.as_ref().and_then(words::of_approval) {
-                    msg["title"] = json!(cut(worded.text));
-                    msg["worded"] = json!(true);
-                    if let Some(obj) = msg.as_object_mut() {
-                        obj.remove("recommend");
-                    }
-                }
-                if let Some(tag) = msg["tag"].as_str() {
-                    wanted.0.push(tag.to_owned());
-                    wanted.1.push(msg.to_string());
-                }
+                interruption,
+            },
+            wanted.badge,
+        );
+        let approval: Option<Json<Value>> = pg_row.get(19);
+        if let Some(words) = approval.and_then(|Json(a)| words::of_approval(&a)) {
+            message["title"] = json!(cut(&words.text));
+            message["worded"] = json!(true);
+            if let Some(fields) = message.as_object_mut() {
+                fields.remove("recommend");
             }
         }
-
-        for rows in dnd_groups.into_values() {
-            let at = rows
-                .first()
-                .map(|(r, _)| r.sent_at.unwrap_or(r.created_at).timestamp())
-                .unwrap_or(0);
-            let mut ids = Vec::with_capacity(rows.len());
-            let mut titles = Vec::with_capacity(rows.len());
-            let mut agents = Vec::with_capacity(rows.len());
-            for (row, agent_name) in rows {
-                ids.push(row.id.0);
-                titles.push(row.title);
-                if !agents.contains(&agent_name) {
-                    agents.push(agent_name);
-                }
-            }
-            let rel = Released::DndSummary {
-                ids,
-                titles,
-                agents,
-                interruption: InterruptionLevel::Passive,
-                at,
-            };
-            if let Some(msg) = payload_for_released(&rel, badge_count)
-                && let Some(tag) = msg["tag"].as_str()
-            {
-                wanted.0.push(tag.to_owned());
-                wanted.1.push(msg.to_string());
-            }
+        // An earlier core left the body of an item with no text empty.
+        let earlier = message.clone();
+        if message["body"] == "" {
+            message["body"] = json!(cut(pg_row.get(20)));
         }
-
-        for rows in digest_groups.into_values() {
-            let at = rows
-                .first()
-                .map(|(r, _)| r.sent_at.unwrap_or(r.created_at).timestamp())
-                .unwrap_or(0);
-            let mut ids = Vec::with_capacity(rows.len());
-            let mut entries = Vec::with_capacity(rows.len());
-            for (row, agent_name) in rows {
-                ids.push(row.id.0);
-                entries.push(DigestEntry {
-                    id: row.id.0,
-                    agent: agent_name,
-                    title: row.title,
-                });
-            }
-            let rel = Released::LaterDigest {
-                ids,
-                entries,
-                interruption: InterruptionLevel::Passive,
-                at,
-            };
-            if let Some(msg) = payload_for_released(&rel, badge_count)
-                && let Some(tag) = msg["tag"].as_str()
-            {
-                wanted.0.push(tag.to_owned());
-                wanted.1.push(msg.to_string());
-            }
+        wanted.add(&message, &earlier, released);
+    }
+    for (tag, mut rows) in digests {
+        // What a silence took back keeps the notice that names it from being closed, but a new one leaves it out.
+        let released = rows.iter().any(|(row, _)| row.state == State::Sent);
+        if released {
+            rows.retain(|(row, _)| row.state == State::Sent);
         }
+        let message = digest_message(&tag, &rows, wanted.badge);
+        // An earlier core listed what it sent at one time by id.
+        rows.sort_by_key(|(row, _)| (row.sent_at, row.id.0));
+        let earlier = digest_message(&tag, &rows, wanted.badge);
+        wanted.add(&message, &earlier, released);
     }
     Ok(wanted)
+}
+
+/// The notice of one digest over its `rows`, each with its agent's name.
+fn digest_message(tag: &str, rows: &[(OutgoingRow, String)], badge: i64) -> Value {
+    let (first, _) = &rows[0];
+    payload_for_released(
+        &Released::LaterDigest {
+            tag: tag.to_owned(),
+            at: first.sent_at.unwrap_or(first.created_at).timestamp(),
+            interruption: InterruptionLevel::Passive,
+            entries: rows
+                .iter()
+                .map(|(row, agent)| DigestEntry {
+                    id: row.id.0,
+                    agent: agent.clone(),
+                    title: row.title.clone(),
+                })
+                .collect(),
+        },
+        badge,
+    )
 }
 
 pub async fn push_subscribe(
@@ -296,8 +217,9 @@ pub async fn push_subscribe(
     let values: [&(dyn ToSql + Sync); 5] = [&endpoint, &p256dh, &auth, &expires, &pairing_id];
     if let Some(row) = tx.query_opt(SUBSCRIBE, &values).await? {
         let id: String = row.get(0);
-        let (tags, messages) = wanted(tx).await?;
-        tx.execute(SEED, &[&id, &tags, &messages]).await?;
+        let wanted = wanted(tx).await?;
+        tx.execute(SEED, &[&id, &wanted.tags, &wanted.messages])
+            .await?;
         return Ok((id, true));
     }
     Ok((tx.query_one(REFRESH, &values).await?.get(0), false))
@@ -316,9 +238,22 @@ pub async fn push_remove_pairing(
 
 pub async fn push_owed(tx: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {
     tx.execute(EXPIRE, &[]).await?;
-    let (tags, messages) = wanted(tx).await?;
+    owed_now(tx).await
+}
+
+async fn owed_now(tx: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {
+    let wanted = wanted(tx).await?;
     Ok(tx
-        .query(OWED, &[&tags, &messages])
+        .query(
+            OWED,
+            &[
+                &wanted.tags,
+                &wanted.messages,
+                &wanted.earlier,
+                &wanted.released,
+                &wanted.badge,
+            ],
+        )
         .await?
         .iter()
         .map(|row| Owed {
@@ -334,6 +269,25 @@ pub async fn push_owed(tx: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {
             close: row.get(7),
         })
         .collect())
+}
+
+/// The message `listed`'s device is owed for its tag right now, or `None` when it is owed none. The list was read before
+/// the sends ahead of it. Since then the person may have turned notifications off, or off and on, or opened or answered
+/// an item, and the text may have changed, back to what the device shows included.
+pub async fn push_still_owed(
+    tx: &Transaction<'_>,
+    listed: &Owed,
+) -> Result<Option<String>, StoreError> {
+    if !outgoing::read_notifications_enabled(tx).await? {
+        return Ok(None);
+    }
+    Ok(owed_now(tx)
+        .await?
+        .into_iter()
+        .find(|now| {
+            !now.close && now.subscription.id == listed.subscription.id && now.tag == listed.tag
+        })
+        .map(|now| now.message))
 }
 
 pub async fn push_shown(
@@ -356,18 +310,11 @@ pub async fn push_gone(tx: &Transaction<'_>, subscription: &str) -> Result<(), S
 
 /// Builds the Web Push `ShowMessage` JSON payload for a dispatcher-released notification.
 ///
-/// Includes `interruptionLevel` (`time-sensitive` for `now`, `active` for `reach_out`, `passive`
-/// for `later` digests and DND summaries) and `badge` only when `badge_count > 0`.
-pub fn payload_for_released(released: &Released, badge_count: i64) -> Option<Value> {
-    let cut = |text: &str| match text.char_indices().nth(MOST) {
-        Some(_) => text.chars().take(MOST - 1).chain(['\u{2026}']).collect(),
-        None => text.to_owned(),
-    };
+/// `interruptionLevel` is `time-sensitive` for `now`, `active` for `reach_out` and `passive` for a digest. `badge` is
+/// always there, zero too, so a device whose app is closed can take the number off its icon.
+pub fn payload_for_released(released: &Released, badge_count: i64) -> Value {
     let mut msg = match released {
         Released::Single { row, interruption } => {
-            if row.class == Class::Listed || *interruption == InterruptionLevel::None {
-                return None;
-            }
             let tag = match (&row.item_kind, &row.item_id) {
                 (Some(kind), Some(id)) => format!("{kind}:{id}"),
                 _ => format!("outgoing:{}", row.id.0),
@@ -395,40 +342,12 @@ pub fn payload_for_released(released: &Released, badge_count: i64) -> Option<Val
             }
             value
         }
-        Released::DndSummary {
-            ids,
-            titles,
-            interruption,
-            at,
-            ..
-        } => {
-            if ids.is_empty() {
-                return None;
-            }
-            let body = titles.join("\n");
-            json!({
-                "v": 1,
-                "type": "show",
-                "tag": format!("dnd-summary:{at}"),
-                "kind": "ask",
-                "target": "",
-                "at": at,
-                "title": "While quiet",
-                "worded": true,
-                "body": cut(&body),
-                "navigate": WAITING,
-                "interruptionLevel": interruption.as_str(),
-            })
-        }
         Released::LaterDigest {
-            ids,
+            tag,
             entries,
             interruption,
             at,
         } => {
-            if ids.is_empty() {
-                return None;
-            }
             let body = entries
                 .iter()
                 .map(|e| format!("{} - {}", e.agent, e.title))
@@ -437,7 +356,7 @@ pub fn payload_for_released(released: &Released, badge_count: i64) -> Option<Val
             json!({
                 "v": 1,
                 "type": "show",
-                "tag": format!("later-digest:{at}"),
+                "tag": tag,
                 "kind": "ask",
                 "target": "",
                 "at": at,
@@ -449,8 +368,6 @@ pub fn payload_for_released(released: &Released, badge_count: i64) -> Option<Val
             })
         }
     };
-    if badge_count > 0 {
-        msg["badge"] = json!(badge_count);
-    }
-    Some(msg)
+    msg["badge"] = json!(badge_count);
+    msg
 }

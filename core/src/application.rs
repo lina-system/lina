@@ -1,3 +1,4 @@
+pub mod capture;
 pub mod evaluation;
 pub mod inner_deriver;
 pub mod intake;

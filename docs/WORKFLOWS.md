@@ -30,7 +30,7 @@ LINA answers "How far along are the preparations?" with the verified status. "Ch
 
 "What format do we usually send? Give me the original this time." LINA explains the usual practice for the first sentence and delivers the original for the second. Even when the user adds a new condition, the earlier question still requires an answer.
 
-Recommendations, wait windows, and hold rules for ordinary questions follow [Apps in the architecture](ARCHITECTURE.md#apps) and [unanswered question records](core/goals.md#questions-nobody-answers). If evidence is missing, state what remains unknown instead of inventing a recommendation. Suppose the user says, "Hold off on the print run until I choose the quantity." Record which work depends on the quantity and what will let it resume. A message saying "I'll decide later" may end the question card's wait, yet the explicit hold stays in effect, so the quantity remains undecided until the user chooses. Proofreading can continue.
+Recommendations, wait windows, and hold rules for ordinary questions follow [Apps in the architecture](ARCHITECTURE.md#apps) and [unanswered question records](core/goals.md#questions-nobody-answers). If evidence is missing, state what remains unknown instead of inventing a recommendation. Suppose the user says, "Hold off on the print run until I choose the quantity." Record which work depends on the quantity and what will let it resume. A message that says only "I'll decide later" can put the question card on hold. The explicit hold on the work stays in effect either way, so the quantity remains undecided until the user chooses. Proofreading can continue.
 
 ## When an interest meets an opportunity
 

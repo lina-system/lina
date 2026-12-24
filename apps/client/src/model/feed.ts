@@ -1,6 +1,9 @@
 import type { FeedArticle } from "../api/unbuilt";
 
-export interface Annotation { note?: string; underline?: [number, number] }
+/** `draft` is memo text the person has typed but neither saved nor cancelled. */
+export interface Annotation { note?: string; notedAt?: string; draft?: string; underline?: [number, number] }
+/** Provisional: the length of a post drawn in the design. */
+export const POST_LIMIT = 500;
 export interface PersonalPost { text: string; time: string; photo?: File }
 export interface FeedReading {
   lastArticle?: number;
