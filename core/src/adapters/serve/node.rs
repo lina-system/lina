@@ -48,6 +48,8 @@ use crate::store::{self, AgentId, Store, StoreError, Transaction};
 const SECRETS_WAIT: Duration = Duration::from_secs(5 * 60);
 /// Under the node's 30s request timeout so the node gets the poll's answer before giving up.
 const READ_LIMIT: Duration = Duration::from_secs(20);
+/// The longest review diff handed to a run in the poll's answer. It is not the large-file threshold.
+const REVIEW_DIFF_LIMIT: usize = 8 * 1024 * 1024;
 /// Under lina-node's 5m poll timeout so what is left carries the files to it.
 const AFTER_READ_LIMIT: Duration = Duration::from_secs(120);
 pub(super) const TICK: Duration = Duration::from_secs(10);
@@ -242,6 +244,9 @@ struct Given {
 struct SendAsked {
     host: String,
     size: Option<u64>,
+    /// A page of the run's browser asked (lina#1206). A node without page traffic leaves it out.
+    #[serde(default)]
+    page: bool,
 }
 
 #[derive(Serialize)]
@@ -1094,7 +1099,7 @@ async fn read_after(
         let reviewed = crate::forge::pulls::review_diff(forge, &diff).await.map_err(|_| {
             Err(format!("review_of: cannot read task {} from {} to {}. Check both commits are still available on the Forge.", diff.task, diff.base, diff.head))
         })?;
-        if reviewed.diff.len() as u64 > crate::large_files::POINTER_LIMIT {
+        if reviewed.diff.len() > REVIEW_DIFF_LIMIT {
             return Err(Err(format!(
                 "review_of: the diff of task {} is too large to hand over. Split the change.",
                 diff.task
@@ -1994,9 +1999,16 @@ async fn send(
             {
                 return Ok(None);
             }
-            goals::blocked_send(tx, RunId(run), claim, &to.to_string(), asked.size)
-                .await
-                .map(Some)
+            goals::blocked_send(
+                tx,
+                RunId(run),
+                claim,
+                &to.to_string(),
+                asked.size,
+                asked.page,
+            )
+            .await
+            .map(Some)
         })
         .await?;
     let (answer, reason) = answered.ok_or_else(stale_claim)?;
@@ -2095,7 +2107,7 @@ async fn push(
     let (head, pushing) = (push.head.as_deref(), push.pushing.as_deref());
     let may = app
         .shared(async |tx| {
-            if !goals::runtime::authorized(tx, machine.0, run, push.claim).await? {
+            if !goals::runtime::claimed(tx, machine.0, run, push.claim).await? {
                 return Ok(false);
             }
             goals::run_may_push(tx, RunId(run), Claim(push.claim), head, pushing).await
@@ -2128,7 +2140,7 @@ async fn upload(
     }
     let claim = header_claim(&headers)?;
     if !app
-        .shared(async |tx| goals::runtime::authorized(tx, machine.0, run, claim.0).await)
+        .shared(async |tx| goals::runtime::claimed(tx, machine.0, run, claim.0).await)
         .await?
     {
         return Err(stale_claim());
@@ -2168,7 +2180,6 @@ async fn upload(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::large_files::POINTER_LIMIT;
     use crate::permissions::secrets::StandIn;
     use axum::Extension;
     use axum::body::Bytes;
@@ -2274,6 +2285,7 @@ mod tests {
 
     #[tokio::test]
     async fn unauthenticated_large_put_is_rejected_before_reading_body() {
+        const LIMIT: usize = 8 * 1024 * 1024;
         let called = Arc::new(AtomicBool::new(false));
         async fn handler(_machine: Machine, body: RejectOverLimit) -> StatusCode {
             let _ = body.0;
@@ -2282,7 +2294,7 @@ mod tests {
         let router = Router::new()
             .route(
                 "/runs/{run}/artifacts/{*name}",
-                put(handler).layer(DefaultBodyLimit::max(POINTER_LIMIT as usize)),
+                put(handler).layer(DefaultBodyLimit::max(LIMIT)),
             )
             .layer(Extension(Arc::clone(&called)))
             .with_state(Store::unconnected());
@@ -2290,7 +2302,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let path = format!("/runs/{}/artifacts/a", Uuid::new_v4());
-        let length = POINTER_LIMIT as usize + 1;
+        let length = LIMIT + 1;
         for (token, status, code) in [
             (None, StatusCode::UNAUTHORIZED, "unauthorized"),
             (

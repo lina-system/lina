@@ -91,11 +91,21 @@ describe("the engine builds the model request from frames alone", () => {
 	}, 90_000);
 
 	test.skipIf(process.platform !== "linux")("fd 1 of the engine is its stderr, not the frame channel", async () => {
-		const engine = await h.open(await makeLayout());
+		const layout = await makeLayout();
+		// The engine names them itself: no other process may look at its descriptors.
+		const [preload, report] = [path.join(layout.tmp, "descriptors.ts"), path.join(layout.tmp, "descriptors.json")];
+		await Bun.write(preload, [
+			'import * as fs from "node:fs";',
+			`process.on("exit", () => fs.writeFileSync(${JSON.stringify(report)}, JSON.stringify([1, 2].map(fd => fs.readlinkSync("/proc/self/fd/" + fd)))));`,
+		].join("\n"));
+		const engine = await h.start(layout, {}, { preload });
+		engine.send(openFrame(h.recorder));
 		engine.send(say("ping"));
 		expect((await engine.untilSettled()).outcome).toBe("completed");
-		const fds = `/proc/${engine.pid}/fd`;
-		expect(await fs.readlink(`${fds}/1`)).toBe(await fs.readlink(`${fds}/2`));
+		engine.endInput();
+		expect(await engine.exited).toBe(0);
+		const [stdout, stderr] = await Bun.file(report).json();
+		expect(stdout).toBe(stderr);
 	}, 90_000);
 
 	test.each([...EFFORTS])("a session opened at %s asks the model at %s", async effort => {
