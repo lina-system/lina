@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! The two functions of the `dirs` crate that `zed-font-kit` calls, with the results of its version 6 on macOS and iOS.
 //! `[patch.crates-io]` in the workspace manifest says why this stands in for it.
 #![cfg(unix)]

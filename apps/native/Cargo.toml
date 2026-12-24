@@ -30,7 +30,8 @@ unicode-segmentation = "1.13.3"
 
 # zed-font-kit uses two functions of `dirs`, which brings `option-ext` (MPL-2.0) into the Mac and iPhone builds. Our own
 # `dirs/` has those two and keeps it out. Remove both when a GPUI update no longer needs `dirs`, or `dirs` no longer
-# needs `option-ext`. If zed-font-kit asks for another major version, this patch stops applying and a test in `dirs/` fails.
+# needs `option-ext`. Cargo says nothing when zed-font-kit asks for a version that ours does not satisfy and this patch
+# stops applying. A test in `dirs/` then fails.
 [patch.crates-io]
 dirs = { path = "dirs" }
 
