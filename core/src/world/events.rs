@@ -1,6 +1,6 @@
 //! Shared World events, per-agent observations, and separate Timeline posts (`docs/core/world.md`).
 //!
-//! Only the World writer (owner role) commits, corrects, or withdraws events, derives observations,
+//! Only the World writer (owner role) commits events, derives observations,
 //! and publishes posts. Agents read only their own observations through RLS and other agents'
 //! published posts through the Timeline's published-post read interface.
 
@@ -71,22 +71,6 @@ pub struct NewEvent {
     pub participant_views: BTreeMap<String, String>,
 }
 
-/// Input to correct an existing shared event. Carries no `origin` field because origin is server-set.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EventCorrection {
-    pub event_id: Uuid,
-    pub expected_revision: i32,
-    pub occurred_at_rfc3339: String,
-    pub participants: Vec<String>,
-    pub cause: String,
-    pub summary: String,
-    pub outcome: Option<PrivateExchangeOutcome>,
-    pub made_from: Vec<String>,
-    pub trust_grade: TrustGrade,
-    pub participant_views: BTreeMap<String, String>,
-    pub corrected_at_rfc3339: Option<String>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventKind {
     Event,
@@ -108,22 +92,6 @@ pub struct CommittedEvent {
     pub revision: i32,
     pub observation_ids: Vec<Uuid>,
     pub origin: FictionOrigin,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CorrectedEvent {
-    pub new_revision: i32,
-    pub new_observation_ids: Vec<Uuid>,
-    pub withdrawn_event_ids: Vec<Uuid>,
-    pub superseded_observation_ids: Vec<Uuid>,
-    pub withdrawn_post_ids: Vec<Uuid>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WithdrawnEvent {
-    pub withdrawn_event_ids: Vec<Uuid>,
-    pub withdrawn_observation_ids: Vec<Uuid>,
-    pub withdrawn_post_ids: Vec<Uuid>,
 }
 
 /// One agent's observation of a shared event (witnessed or heard with its source).
@@ -298,61 +266,6 @@ pub async fn record_heard_from_post(
         )
         .await?;
     Ok(row.get(0))
-}
-
-pub async fn correct_event(
-    tx: &Transaction<'_>,
-    correction: &EventCorrection,
-) -> Result<CorrectedEvent, StoreError> {
-    let outcome = outcome_json(correction.outcome.as_ref());
-    let views = views_json(&correction.participant_views);
-    let row = tx
-        .query_one(
-            "SELECT new_revision, new_observation_ids, withdrawn_event_ids,
-                    superseded_observation_ids, withdrawn_post_ids
-             FROM world.correct_event($1, $2, $3::text::timestamptz, $4, $5, $6, $7, $8, $9, $10, $11::text::timestamptz)",
-            &[
-                &correction.event_id,
-                &correction.expected_revision,
-                &correction.occurred_at_rfc3339,
-                &correction.participants,
-                &correction.cause,
-                &correction.summary,
-                &outcome,
-                &correction.made_from,
-                &correction.trust_grade.as_str(),
-                &views,
-                &correction.corrected_at_rfc3339,
-            ],
-        )
-        .await?;
-    Ok(CorrectedEvent {
-        new_revision: row.get(0),
-        new_observation_ids: row.get(1),
-        withdrawn_event_ids: row.get(2),
-        superseded_observation_ids: row.get(3),
-        withdrawn_post_ids: row.get(4),
-    })
-}
-
-pub async fn withdraw_event(
-    tx: &Transaction<'_>,
-    event_id: Uuid,
-    expected_revision: Option<i32>,
-    withdrawn_at_rfc3339: Option<&str>,
-) -> Result<WithdrawnEvent, StoreError> {
-    let row = tx
-        .query_one(
-            "SELECT withdrawn_event_ids, withdrawn_observation_ids, withdrawn_post_ids
-             FROM world.withdraw_event($1, $2, $3::text::timestamptz)",
-            &[&event_id, &expected_revision, &withdrawn_at_rfc3339],
-        )
-        .await?;
-    Ok(WithdrawnEvent {
-        withdrawn_event_ids: row.get(0),
-        withdrawn_observation_ids: row.get(1),
-        withdrawn_post_ids: row.get(2),
-    })
 }
 
 pub async fn list_active_observations(

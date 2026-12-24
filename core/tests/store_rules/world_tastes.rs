@@ -1,4 +1,4 @@
-//! Episode-gated per-agent tastes and whereabouts, origin tracking, withdrawal propagation,
+//! Episode-gated per-agent tastes and whereabouts, origin tracking, what a forget takes and leaves,
 //! frozen conversation prompt rendering, worker exclusion, and owner summary reads (lina#96, lina#2224).
 
 use std::collections::BTreeMap;
@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use lina_core::goals;
 use lina_core::store::{AgentId, OwnerStore, Store};
 use lina_core::talk;
-use lina_core::world::events::{self, EventCorrection, EventKind, NewEvent, TrustGrade};
+use lina_core::world::events::{self, EventKind, NewEvent, TrustGrade};
 use lina_core::world::tastes::{
     self, EpisodeEvidenceInput, EpisodeKind, FROZEN_BLOCK_CAP, FROZEN_INTRO, OriginKind,
     RecordKind, SourceKind, StatedWhereaboutsInput, TasteKind, TasteStatus, Valence, Visit,
@@ -530,8 +530,8 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
         detail.evidence[0].source_revision => msg_rev;
     }
 
-    // Stating the same place again with a newer schedule updates the active view to B;
-    // forgetting B restores A's schedule and clears B's source pointer.
+    // Stating the same place again with a newer schedule updates the active view to B, which stays when the messages that
+    // said so are forgotten.
     store
         .scoped(&alpha, async |tx| {
             tastes::state_whereabouts(
@@ -577,7 +577,7 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
         )
         .await
         .unwrap();
-    let (after_forget_b, block_restored) = store
+    let (after_forget_b, block_after) = store
         .scoped(&alpha, async |tx| {
             Ok((
                 tastes::inspect_internal(tx, stated_wb).await?.unwrap(),
@@ -588,23 +588,18 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
         .unwrap();
     check! {
         after_forget_b.record.status => TasteStatus::Adopted;
-        after_forget_b.record.whereabouts_time.as_deref() => Some("mornings");
-        after_forget_b.record.whereabouts_days => vec!["weekdays".to_owned()];
-        after_forget_b.evidence.len() => 1;
-        after_forget_b.evidence[0].source_revision => msg_rev;
+        after_forget_b.record => after_b.record;
+        after_forget_b.evidence.len() => 2;
         r2::<i64, String>(
             &owner,
             "SELECT source_message_id, source_revision FROM world.tastes WHERE id = $1",
             &[&stated_wb],
-        ).await => (msg_id, msg_rev);
+        ).await => (msg2_id, msg2_rev);
     }
-    assert!(block_restored.contains("harbor roof (mornings; weekdays)"));
-    assert!(block_restored.contains("lantern cafe (mornings; weekdays)"));
-    assert!(!block_restored.contains("evenings"));
-    assert!(!block_restored.contains("Fridays"));
-    assert!(!block_restored.contains("weekends"));
+    assert_eq!(block_after, block_b);
+    assert!(!block_after.contains("Fridays"));
 
-    // Forgetting the remaining owner message withdraws the stated whereabouts and demotes it.
+    // The same holds once no message that stated it is left.
     owner
         .execute(
             "UPDATE talk.messages SET forgotten_at = now(), content = '', content_sha256 = 'forgotten'
@@ -621,21 +616,12 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
         .unwrap()
         .unwrap();
     check! {
-        after_forget.record.status => TasteStatus::Candidate;
-        after_forget.record.is_person_entry => false;
-        after_forget.record.whereabouts_time => None;
-        after_forget.record.whereabouts_days.is_empty() => true;
-        after_forget.evidence.is_empty() => true;
-        r2::<Option<i64>, Option<String>>(
-            &owner,
-            "SELECT source_message_id, source_revision FROM world.tastes WHERE id = $1",
-            &[&stated_wb],
-        ).await => (None, None);
+        after_forget.record => after_b.record;
+        after_forget.evidence.len() => 2;
     }
 
-    // After the last owner statement is withdrawn, episode gating is restored: three fresh
-    // eligible experiences across multiple days re-adopt the same place with their schedule.
-    let readopted = store
+    // What the person stated still wins over the agent's own later visits at other times.
+    let visited = store
         .scoped(&alpha, async |tx| {
             let mut last = None;
             for (ep, day, sref) in [
@@ -682,11 +668,12 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
         .await
         .unwrap();
     check! {
-        readopted.record.id => stated_wb;
-        readopted.record.status => TasteStatus::Adopted;
-        readopted.record.is_person_entry => false;
-        readopted.record.whereabouts_time.as_deref() => Some("afternoons");
-        readopted.record.whereabouts_days => vec!["Thursdays".to_owned()];
+        visited.record.id => stated_wb;
+        visited.record.status => TasteStatus::Adopted;
+        visited.record.is_person_entry => true;
+        visited.record.whereabouts_time.as_deref() => Some("evenings");
+        visited.record.whereabouts_days => vec!["weekends".to_owned()];
+        visited.evidence.len() => 5;
     }
 }
 
@@ -964,7 +951,7 @@ async fn per_agent_isolation_and_direct_dml_refusal_for_episode_rows() {
         "DELETE FROM world.tastes WHERE entry_mode = 'episode'";
         "DELETE FROM world.taste_evidence WHERE NOT is_legacy";
         "INSERT INTO world.taste_events (agent_id, taste_id, reason, changed_by) VALUES ('alpha', 1, 'adopted', 'world')";
-        "SELECT world.withdraw_taste_message_sources(ARRAY[1::bigint], now())";
+        "SELECT world.forget_taste_quotes('alpha', 1, 'alpha:1')";
     }
     let flip = alpha
         .execute(
@@ -1125,61 +1112,245 @@ async fn disagreement_fact_correction_topic_stop_and_forgetting_are_distinct() {
         .unwrap();
     assert!(block_resumed.contains("dark roast coffee"));
 
-    // 4. Forgetting a cited message deletes its evidence row and demotes the taste to candidate.
-    owner
-        .execute(
-            "UPDATE talk.messages SET forgotten_at = now(), content = '', content_sha256 = 'forgotten'
-             WHERE message_id = $1",
-            &[&msgs[0].0],
-        )
-        .await
-        .unwrap();
-    let d4 = store
-        .scoped(&alpha, async |tx| {
-            tastes::inspect_internal(tx, taste_id).await
-        })
-        .await
-        .unwrap()
-        .unwrap();
+    // 4. Forgetting a cited message, and 5. editing another, leave the taste, its evidence and what it shows as they are.
+    let inspect = async || {
+        store
+            .scoped(&alpha, async |tx| {
+                Ok((
+                    tastes::inspect_internal(tx, taste_id).await?.unwrap(),
+                    tastes::frozen_block(tx).await?,
+                    tastes::summary(tx).await?,
+                ))
+            })
+            .await
+            .unwrap()
+    };
+    let before = inspect().await;
     check! {
-        d4.record.status => TasteStatus::Candidate;
-        d4.evidence.len() => 2;
+        before.0.record.status => TasteStatus::Adopted;
+        before.0.evidence.len() => 3;
     }
-
-    // 5. Revising a cited message's content withdraws its stale-revision evidence row too.
-    owner
-        .execute(
-            "UPDATE talk.messages SET content = 'corrected episode 1' WHERE message_id = $1",
-            &[&msgs[1].0],
+    for (change, message) in [
+        (
+            "SET forgotten_at = now(), content = '', content_sha256 = 'forgotten'",
+            msgs[0].0,
+        ),
+        ("SET content = 'corrected episode 1'", msgs[1].0),
+    ] {
+        run(
+            &owner,
+            &format!("UPDATE talk.messages {change} WHERE message_id = $1"),
+            &[&message],
         )
-        .await
-        .unwrap();
-    let d5 = store
-        .scoped(&alpha, async |tx| {
-            tastes::inspect_internal(tx, taste_id).await
-        })
-        .await
-        .unwrap()
-        .unwrap();
-    check! { d5.evidence.len() => 1; }
-    let reasons: Vec<&str> = d5.events.iter().map(|e| e.reason.as_str()).collect();
+        .await;
+        assert_eq!(inspect().await, before, "{change}");
+    }
+    let reasons: Vec<&str> = before.0.events.iter().map(|e| e.reason.as_str()).collect();
     for expected in [
         "disagreed",
         "fact_correction",
         "topic_stopped",
         "topic_resumed",
-        "source_withdrawn",
-        "demoted",
     ] {
         assert!(
             reasons.contains(&expected),
             "missing {expected} in {reasons:?}"
         );
     }
+
+    // The next episode finds all of it: the taste still counts the ones whose messages are gone or changed.
+    let next = store
+        .scoped(&alpha, async |tx| {
+            let input = taste_ev(
+                TasteKind::Media,
+                "dark roast coffee",
+                Valence::Like,
+                Valence::Like,
+                "conv:4:2026-12-04",
+                "2026-12-04",
+                SourceKind::AgentReaction,
+                "msg:alpha:ev-4",
+            );
+            tastes::record_evidence(tx, &input).await
+        })
+        .await
+        .unwrap();
+    check! {
+        next.status => TasteStatus::Adopted;
+        next.support_episodes => 4;
+    }
+}
+
+/// Every place a taste, its evidence or its history can hold words of a message, for rows of today and from before `0346`.
+#[tokio::test]
+async fn a_forget_takes_the_words_of_the_message_out_of_each_taste_record_and_nothing_else() {
+    let (db, owner) = open_owner("world_tastes_forget_quotes").await;
+    seed_agent(&owner, "alpha", "Alpha.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let conv = Uuid::new_v4();
+    run(
+        &owner,
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+         VALUES ($1, 'alpha', 'app', 'BASE')",
+        &[&conv],
+    )
+    .await;
+    let turn = insert_turn(&owner, "alpha", conv, "complete").await;
+    let (gone, gone_rev) = insert_msg(
+        &owner,
+        "alpha",
+        conv,
+        turn,
+        "alpha:gone",
+        "the tin kettle sings",
+    )
+    .await;
+    let (kept, kept_rev) =
+        insert_msg(&owner, "alpha", conv, turn, "alpha:kept", "the stove hums").await;
+    let (result, _) = insert_msg(
+        &owner,
+        "alpha",
+        conv,
+        turn,
+        "alpha:result",
+        "found: the tin kettle sings",
+    )
+    .await;
+    owner
+        .batch_execute(
+            "UPDATE talk.messages SET role = 'tool', speaker = 'outside' WHERE uid = 'alpha:result';
+             INSERT INTO talk.messages (agent_id, uid, source, content_sha256) VALUES ('alpha', 'alpha:heart', 'heart', 'x')",
+        )
+        .await
+        .unwrap();
+    let result_rev: String = one(
+        &owner,
+        "SELECT message_id || ':' || xmin FROM talk.messages WHERE message_id = $1",
+        &[&result],
+    )
+    .await;
+    let (taste_id, place_id) = store
+        .scoped(&alpha, async |tx| {
+            let mut id = 0;
+            for (day, uid, message, revision, note) in [
+                (
+                    "2026-12-01",
+                    "gone",
+                    gone,
+                    &gone_rev,
+                    "QUOTE the tin kettle sings",
+                ),
+                ("2026-12-02", "kept", kept, &kept_rev, "the stove hums"),
+                (
+                    "2026-12-03",
+                    "result",
+                    result,
+                    &result_rev,
+                    "QUOTE found the kettle",
+                ),
+            ] {
+                let mut input = taste_ev(
+                    TasteKind::Media,
+                    "kettle songs",
+                    Valence::Like,
+                    Valence::Like,
+                    &format!("conv:{day}"),
+                    day,
+                    SourceKind::AgentReaction,
+                    &format!("line of {uid}"),
+                );
+                input.message_id = Some(message);
+                input.source_revision = revision.clone();
+                input.note = Some(note.to_owned());
+                id = tastes::record_evidence(tx, &input).await?.taste_id;
+            }
+            let quote = Some("QUOTE no kettles for me");
+            tastes::record_disagreement(tx, id, "msg:alpha:gone", "1", quote, None).await?;
+            tastes::record_fact_correction(tx, id, "the kettle", &gone_rev, quote, None).await?;
+            let other = Some("not my stove");
+            tastes::record_disagreement(tx, id, "msg:alpha:kept", &kept_rev, other, None).await?;
+            let place = tastes::state_whereabouts(
+                tx,
+                &StatedWhereaboutsInput {
+                    place: "tin kettle cafe".to_owned(),
+                    time_of_day: Some("mornings".to_owned()),
+                    days: vec!["Sundays".to_owned()],
+                    observed_on: "2026-12-03".to_owned(),
+                    source_ref: "msg:alpha:gone".to_owned(),
+                    source_revision: gone_rev.clone(),
+                    message_id: gone,
+                    note: Some("QUOTE you live at the cafe".to_owned()),
+                    at_rfc3339: None,
+                },
+            )
+            .await?;
+            Ok((id, place))
+        })
+        .await
+        .unwrap();
+    // A row from before names its messages by uid: one as its journal, the other among what it read.
+    owner
+        .batch_execute(
+            "INSERT INTO world.tastes (agent_id, target_kind, label, valence, strength, status, origin)
+                 VALUES ('alpha', 'method', 'grid sorting', 'like', 0.4, 'active', 'outcome');
+             INSERT INTO world.taste_evidence (agent_id, taste_id, journal_uid, message_uids, observed_on, route, sign, weight, note)
+                 SELECT 'alpha', id, 'alpha:heart', ARRAY['alpha:kept', 'alpha:gone'], CURRENT_DATE, 'outcome', 1, 0.15, 'QUOTE kettle'
+                 FROM world.tastes WHERE entry_mode = 'legacy'",
+        )
+        .await
+        .unwrap();
+
+    // Everything but the notes, which are compared on their own.
+    let rest = "SELECT jsonb_build_array(
+        (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM world.tastes AS t),
+        (SELECT jsonb_agg(to_jsonb(e) - 'note' ORDER BY evidence_seq) FROM world.taste_evidence AS e),
+        (SELECT jsonb_agg(to_jsonb(h) - 'note' ORDER BY event_id) FROM world.taste_events AS h))";
+    let quoting = "SELECT (SELECT count(*) FROM world.taste_evidence WHERE note LIKE 'QUOTE%')
+        + (SELECT count(*) FROM world.taste_events WHERE note LIKE 'QUOTE%')";
+    let others = "SELECT note FROM world.taste_evidence WHERE note NOT LIKE 'QUOTE%'
+        UNION ALL SELECT note FROM world.taste_events WHERE note NOT LIKE 'QUOTE%' ORDER BY note";
+    let before: serde_json::Value = one(&owner, rest, &[]).await;
+    let kept_notes = q1::<String>(&owner, others, &[]).await;
+    assert_eq!(count_of(&owner, quoting, &[]).await, 10);
+    assert!(kept_notes.iter().filter(|n| n.contains("stove")).count() == 3);
+
+    // A forget empties the message, and in the results that repeat it only its words.
+    owner
+        .batch_execute(
+            "UPDATE talk.messages SET forgotten_at = now(), content = '' WHERE uid = 'alpha:gone';
+             UPDATE talk.messages SET content = 'found: [forgotten]' WHERE uid = 'alpha:result'",
+        )
+        .await
+        .unwrap();
+    check! {
+        count_of(&owner, quoting, &[]).await => 0;
+        q1::<String>(&owner, others, &[]).await => kept_notes;
+        one::<serde_json::Value>(&owner, rest, &[]).await => before;
+    }
+    let shown = store
+        .scoped(&alpha, async |tx| tastes::list_for_agent(tx).await)
+        .await
+        .unwrap();
+    let labels: Vec<_> = shown
+        .iter()
+        .filter(|t| t.status == TasteStatus::Adopted)
+        .map(|t| (t.id, t.label.as_str(), t.whereabouts_time.as_deref()))
+        .collect();
+    assert!(labels.contains(&(taste_id, "kettle songs", None)));
+    assert!(labels.contains(&(place_id, "tin kettle cafe", Some("mornings"))));
+
+    // The history stays append-only for everything else.
+    refused! { &owner, SqlState::CHECK_VIOLATION =>
+        "UPDATE world.taste_events SET note = 'rewritten'";
+        "UPDATE world.taste_events SET note = NULL, reason = 'created' WHERE reason = 'disagreed'";
+        "DELETE FROM world.taste_events";
+        "UPDATE world.taste_evidence SET note = 'rewritten' WHERE is_legacy";
+    }
 }
 
 #[tokio::test]
-async fn world_events_dedupe_retellings_block_self_feeding_isolate_work_and_cascade_withdrawal() {
+async fn world_events_dedupe_retellings_block_self_feeding_isolate_work_and_keep_their_taste() {
     let (db, _owner) = open_owner("world_tastes_world_events").await;
     let owner_cfg: tokio_postgres::Config = db.owner_dsn().parse().unwrap();
     let owner_store = OwnerStore::connect(owner_cfg, 2).await.unwrap();
@@ -1512,61 +1683,33 @@ async fn world_events_dedupe_retellings_block_self_feeding_isolate_work_and_casc
         chance_res.support_episodes => adopted_world.support_episodes + 1;
     }
 
-    // Withdraw all supporting world events; only the 3 real episodes survive, so origin recomputes to 'real'.
+    // The taste keeps what the World gave it: a change of the observations' own rows takes no evidence and no origin away.
+    let kept = async || {
+        app_store
+            .scoped(&alpha, async |tx| {
+                Ok((
+                    tastes::inspect_internal(tx, taste_id).await?.unwrap(),
+                    tastes::work_tie_break_tastes(tx).await?,
+                ))
+            })
+            .await
+            .unwrap()
+    };
+    let before = kept().await;
     let otx = oc.transaction().await.unwrap();
-    events::withdraw_event(&otx, e1.event_id, Some(1), Some("2026-12-10T09:00:00Z"))
-        .await
-        .unwrap();
-    events::withdraw_event(
-        &otx,
-        e_orig_a.event_id,
-        Some(1),
-        Some("2026-12-10T09:00:00Z"),
-    )
-    .await
-    .unwrap();
-    events::withdraw_event(
-        &otx,
-        e_orig_b.event_id,
-        Some(1),
-        Some("2026-12-10T09:00:00Z"),
-    )
-    .await
-    .unwrap();
-    // Correcting e_chance rev 1 -> rev 2 supersedes its rev 1 observation and removes that evidence row too.
-    events::correct_event(
-        &otx,
-        &EventCorrection {
-            event_id: e_chance.event_id,
-            expected_revision: 1,
-            occurred_at_rfc3339: "2026-12-09T09:00:00Z".into(),
-            participants: vec!["alpha".into()],
-            cause: "wrong_place".into(),
-            summary: "Wrong cafe.".into(),
-            outcome: None,
-            made_from: Vec::new(),
-            trust_grade: TrustGrade::External,
-            participant_views: BTreeMap::from([("alpha".into(), "Wrong cafe.".into())]),
-            corrected_at_rfc3339: Some("2026-12-10T09:05:00Z".into()),
-        },
+    otx.execute(
+        "UPDATE world.observations SET state = 'withdrawn', detail = '', withdrawn_at = now() WHERE agent_id = 'alpha'",
+        &[],
     )
     .await
     .unwrap();
     otx.commit().await.unwrap();
-
-    let (recomputed, tie_breaks_now) = app_store
-        .scoped(&alpha, async |tx| {
-            Ok((
-                tastes::inspect_internal(tx, taste_id).await?.unwrap(),
-                tastes::work_tie_break_tastes(tx).await?,
-            ))
-        })
-        .await
-        .unwrap();
+    let after = kept().await;
+    assert_eq!(after, before);
     check! {
-        recomputed.record.status => TasteStatus::Adopted;
-        recomputed.record.origin_kind => OriginKind::Real;
-        tie_breaks_now.len() => 1;
+        after.0.record.status => TasteStatus::Adopted;
+        after.0.record.origin_kind => OriginKind::World;
+        after.1.is_empty() => true;
     }
 
     // Planted world money/deadline/person facts never enter real memory, goals, todos, or permissions.
@@ -2675,7 +2818,7 @@ async fn late_or_concurrent_message_forget_and_correction_block_evidence_and_whe
                 "SELECT * FROM world.record_taste_evidence(
                     'taste', 'media', 'matcha tea', 'like', 1::smallint, 'conv:race:2026-12-01',
                     'conversation', '2026-12-01'::date, 'agent_reaction', 'msg:alpha:race-ev', $1,
-                    $2, NULL, NULL, NULL, 'real', false, '{}', NULL, '{}', NULL,
+                    $2, NULL, NULL, NULL, 'real', false, '{}', NULL, '{}', 'race taste',
                     '2026-12-01T12:00:00Z'::timestamptz
                 )",
                 &[&m_race_ev_rev, &m_race_ev],
@@ -2724,7 +2867,8 @@ async fn late_or_concurrent_message_forget_and_correction_block_evidence_and_whe
     check! { err_code(wb_task.await.unwrap()) => SqlState::CHECK_VIOLATION; }
 
     // Interleaving 3: state_whereabouts holds FOR SHARE on m_hold_wb while uncommitted; concurrent
-    // forget waits on talk.messages, then withdraws the newly committed whereabouts after commit.
+    // forget waits on talk.messages. The place the person stated was settled by then, so it stays, without the words copied
+    // from the message.
     let mut writer3 = agent(&db, "alpha").await;
     let mut forgetter3 = connect(&db.owner_dsn()).await;
     let forgetter3_pid: i32 = one(&forgetter3, "SELECT pg_backend_pid()", &[]).await;
@@ -2733,7 +2877,7 @@ async fn late_or_concurrent_message_forget_and_correction_block_evidence_and_whe
         .query_one(
             "SELECT world.state_whereabouts(
                 'pine terrace', 'evenings', ARRAY['Fridays'], '2026-12-03'::date,
-                'msg:alpha:hold-wb', $1, $2, NULL, '2026-12-03T18:00:00Z'::timestamptz
+                'msg:alpha:hold-wb', $1, $2, 'hold place', '2026-12-03T18:00:00Z'::timestamptz
             )",
             &[&m_hold_wb_rev, &m_hold_wb],
         )
@@ -2763,9 +2907,17 @@ async fn late_or_concurrent_message_forget_and_correction_block_evidence_and_whe
         .unwrap()
         .unwrap();
     check! {
-        after_hold.record.status => TasteStatus::Candidate;
-        after_hold.record.whereabouts_time => None;
-        after_hold.evidence.is_empty() => true;
+        after_hold.record.status => TasteStatus::Adopted;
+        after_hold.record.whereabouts_time.as_deref() => Some("evenings");
+        after_hold.evidence.len() => 1;
+        // Whichever came first, no copy of a forgotten message is left.
+        count_of(
+            &owner,
+            "SELECT (SELECT count(*) FROM world.taste_evidence WHERE note IS NOT NULL)
+                + (SELECT count(*) FROM world.taste_events WHERE note IN ('race taste', 'hold place'))",
+            &[],
+        )
+        .await => 0;
     }
     let list_after = store
         .scoped(&alpha, async |tx| tastes::list_for_agent(tx).await)

@@ -21,7 +21,7 @@ The [architecture](../ARCHITECTURE.md#product-modules) defines ten product modul
 
 In the current server, [conversation code](../core/talk.md) records turns and [goal code](../core/goals.md) records work and evidence. [Permissions](../core/permissions.md) enforces grants. [Channel handling](../core/channels.md) spans several files. Capture outside conversations has a separate source contract (#1965, #2039). These are implementation details of the core.
 
-A shared event belongs to the world engine. The cognition engine interprets an agent’s permitted observations. The core checks access and provenance and commits or withdraws the record. Storage preserves the resulting data. Stopping simulation leaves identity and work available.
+A shared event belongs to the world engine (Cradle), which commits it. The cognition engine interprets an agent’s permitted observations. The core checks access and provenance and passes events on. Storage preserves the resulting data. Stopping simulation leaves identity and work available.
 
 ## Compatibility and history
 

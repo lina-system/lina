@@ -1,14 +1,12 @@
 //! Shared World events, per-agent observations, private exchanges, Timeline posts,
-//! independent-source counting, withdrawal propagation, and immutable fiction origin (lina#2194).
+//! independent-source counting, what stays after a forget or an edit, and immutable fiction origin (lina#2194, lina#96).
 
 use std::collections::BTreeMap;
 
 use lina_core::memory::interpretations::{self, NewInterpretation};
 use lina_core::store::{AgentId, OwnerStore, Store};
 use lina_core::world::context::FictionOrigin;
-use lina_core::world::events::{
-    self, EventCorrection, EventKind, NewEvent, PrivateExchangeOutcome, TrustGrade,
-};
+use lina_core::world::events::{self, EventKind, NewEvent, PrivateExchangeOutcome, TrustGrade};
 use serde_json::json;
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
@@ -88,9 +86,18 @@ async fn shared_event_is_written_only_by_world_and_keeps_identity_time_participa
         "UPDATE world.shared_events SET cause = 'tampered'";
         "DELETE FROM world.shared_events";
         "SELECT world.commit_event(NULL, 'event', now(), ARRAY['alpha'], 'fake', NULL, 'fake', NULL, '{}', 'external', '{\"alpha\":\"fake\"}')";
+    }
+    // What happened is neither withdrawn nor corrected, by anybody.
+    refused! { &owner, SqlState::UNDEFINED_FUNCTION =>
         "SELECT world.withdraw_event('00000000-0000-0000-0000-000000000000', 1, now())";
+        "SELECT world.correct_event('00000000-0000-0000-0000-000000000000', 1, now(), ARRAY['alpha'], 'c', 's', NULL, '{}', 'external', '{\"alpha\":\"v\"}', now())";
+        "SELECT memory.recompute_world_interpretation('00000000-0000-0000-0000-000000000000', 1, 't', now())";
     }
 }
+
+/// A row as a store from before migration `0386` may still hold it.
+const WITHDRAWN_EARLIER: &str = "UPDATE world.shared_events
+    SET state = 'withdrawn', summary = '', outcome = NULL, withdrawn_at = now() WHERE event_id = $1";
 
 #[tokio::test]
 async fn observations_isolate_two_participants_and_absent_agent_with_heard_source() {
@@ -505,12 +512,27 @@ async fn retelling_the_same_event_or_shared_original_counts_as_one_source() {
 }
 
 #[tokio::test]
-async fn correction_and_withdrawal_propagate_to_observations_posts_derived_events_and_recompute_interpretations()
- {
-    let (db, _owner) = open_owner("world_events_propagation").await;
+async fn forgetting_or_editing_a_message_leaves_every_world_record_made_from_it() {
+    let (db, owner) = open_owner("world_events_propagation").await;
     let owner_cfg: tokio_postgres::Config = db.owner_dsn().parse().unwrap();
     let owner_store = OwnerStore::connect(owner_cfg, 2).await.unwrap();
     let app_store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+
+    owner
+        .batch_execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256)
+             VALUES ('alpha:told', 'agent', 'alpha', 'agent', 'user', 'owner', 'The shop is closed.', 'x'),
+                    ('alpha:plan', 'agent', 'alpha', 'agent', 'user', 'owner', 'See you on Friday.', 'x')",
+        )
+        .await
+        .unwrap();
+    let mut sources = q1::<String>(
+        &owner,
+        "SELECT 'msg:' || message_id || ':' || message_id || ':' || xmin FROM talk.messages ORDER BY message_id",
+        &[],
+    )
+    .await;
+    let (plan, told) = (sources.pop().unwrap(), sources.pop().unwrap());
 
     // Commit E1 (participants alpha, beta), E2 derived from E1, E3 independent, and post P1 on E1.
     let mut oc = owner_store.client().await.unwrap();
@@ -526,7 +548,7 @@ async fn correction_and_withdrawal_propagate_to_observations_posts_derived_event
             caused_by_event_id: None,
             summary: "Alpha and beta misread the chalkboard.".into(),
             outcome: None,
-            made_from: Vec::new(),
+            made_from: vec![told],
             trust_grade: TrustGrade::External,
             participant_views: BTreeMap::from([
                 ("alpha".into(), "Saw closed sign.".into()),
@@ -647,91 +669,7 @@ async fn correction_and_withdrawal_propagate_to_observations_posts_derived_event
         .await
         .unwrap();
 
-    // Withdraw E1: E1, derived E2, all observations (including gamma's heard obs), and P1 withdraw.
-    let otx = oc.transaction().await.unwrap();
-    let withdrawn =
-        events::withdraw_event(&otx, e1.event_id, Some(1), Some("2026-12-01T11:00:00Z"))
-            .await
-            .unwrap();
-    otx.commit().await.unwrap();
-    assert!(withdrawn.withdrawn_event_ids.contains(&e1.event_id));
-    assert!(withdrawn.withdrawn_event_ids.contains(&e2.event_id));
-    assert!(withdrawn.withdrawn_observation_ids.contains(&gamma_obs_e1));
-    assert_eq!(withdrawn.withdrawn_post_ids, vec![p1]);
-
-    // Post is no longer readable, and repeating withdrawal is idempotent.
-    let otx = oc.transaction().await.unwrap();
-    check! {
-        events::read_published_post(&otx, p1).await.unwrap() => None;
-        events::withdraw_event(&otx, e1.event_id, None, Some("2026-12-01T11:05:00Z"))
-            .await
-            .unwrap()
-            .withdrawn_event_ids
-            .is_empty() => true;
-    }
-    otx.commit().await.unwrap();
-
-    // Gamma's interpretation is withdrawn and scrubbed; alpha's mixed interpretation is stale
-    // with only E3 surviving and stale text scrubbed.
-    let gamma_rows = app_store
-        .scoped(&AgentId::new("gamma"), async |tx| {
-            interpretations::list_for_agent(tx).await
-        })
-        .await
-        .unwrap();
-    check! {
-        gamma_rows[0].interpretation_id => i_gamma;
-        gamma_rows[0].state => "withdrawn";
-        gamma_rows[0].text => "";
-        gamma_rows[0].independent_source_count => 0;
-    }
-
-    let alpha_rows = app_store
-        .scoped(&AgentId::new("alpha"), async |tx| {
-            interpretations::list_for_agent(tx).await
-        })
-        .await
-        .unwrap();
-    let only_row = alpha_rows
-        .iter()
-        .find(|r| r.interpretation_id == i_only_e1)
-        .unwrap();
-    let mixed_row = alpha_rows
-        .iter()
-        .find(|r| r.interpretation_id == i_mixed)
-        .unwrap();
-    check! {
-        only_row.state => "withdrawn";
-        only_row.text => "";
-        mixed_row.state => "stale";
-        mixed_row.text => "";
-        mixed_row.event_ids => vec![e3.event_id];
-        mixed_row.observation_ids => vec![alpha_obs_e3];
-        mixed_row.independent_source_count => 1;
-    }
-
-    // Stale pre-withdrawal revision is rejected; current stale revision recomputes cleanly.
-    let (stale_ok, fresh_ok) = app_store
-        .scoped(&AgentId::new("alpha"), async |tx| {
-            let stale = interpretations::recompute(tx, i_mixed, 1, "Stale write.", None).await?;
-            let fresh = interpretations::recompute(
-                tx,
-                i_mixed,
-                mixed_row.revision,
-                "Only the quiet pond remains.",
-                Some("2026-12-01T11:10:00Z"),
-            )
-            .await?;
-            Ok((stale, fresh))
-        })
-        .await
-        .unwrap();
-    check! {
-        stale_ok => false;
-        fresh_ok => true;
-    }
-
-    // Now test correction rev 1 -> rev 2 on a fresh event, removing participant beta.
+    // A private exchange made from the other message, with a post of its own.
     let otx = oc.transaction().await.unwrap();
     let e4 = events::commit_event(
         &otx,
@@ -749,7 +687,7 @@ async fn correction_and_withdrawal_propagate_to_observations_posts_derived_event
                 mood_shift: None,
                 tags: vec!["plan".into()],
             }),
-            made_from: Vec::new(),
+            made_from: vec![plan],
             trust_grade: TrustGrade::External,
             participant_views: BTreeMap::from([
                 ("alpha".into(), "Met beta at 9.".into()),
@@ -770,64 +708,79 @@ async fn correction_and_withdrawal_propagate_to_observations_posts_derived_event
     )
     .await
     .unwrap();
-    let corrected = events::correct_event(
-        &otx,
-        &EventCorrection {
-            event_id: e4.event_id,
-            expected_revision: 1,
-            occurred_at_rfc3339: "2026-12-02T09:00:00Z".into(),
-            participants: vec!["alpha".into(), "gamma".into()],
-            cause: "corrected_attendees".into(),
-            summary: "Alpha met gamma, not beta.".into(),
-            outcome: Some(PrivateExchangeOutcome {
-                summary: "Confirmed Saturday plan.".into(),
-                agreement: Some("saturday".into()),
-                mood_shift: None,
-                tags: vec!["plan".into()],
-            }),
-            made_from: Vec::new(),
-            trust_grade: TrustGrade::External,
-            participant_views: BTreeMap::from([
-                ("alpha".into(), "Met gamma at 9.".into()),
-                ("gamma".into(), "Met alpha at 9.".into()),
-            ]),
-            corrected_at_rfc3339: Some("2026-12-02T10:00:00Z".into()),
-        },
-    )
-    .await
-    .unwrap();
     otx.commit().await.unwrap();
 
-    check! {
-        corrected.new_revision => 2;
-        corrected.superseded_observation_ids.len() => 2;
-        corrected.withdrawn_post_ids => vec![p4];
-    }
-
-    let beta_active = app_store
-        .scoped(&AgentId::new("beta"), async |tx| {
-            events::list_active_observations(tx).await
-        })
+    owner
+        .batch_execute(
+            "UPDATE talk.messages SET forgotten_at = now(), content = '' WHERE uid = 'alpha:told';
+             UPDATE talk.messages SET content = 'See you on Saturday.' WHERE uid = 'alpha:plan'",
+        )
         .await
         .unwrap();
-    check! { beta_active.is_empty() => true; }
 
-    let gamma_active = app_store
-        .scoped(&AgentId::new("gamma"), async |tx| {
-            events::list_active_observations(tx).await
-        })
-        .await
-        .unwrap();
+    // Every event, observation and post still stands, with its first revision and its own words.
     check! {
-        gamma_active.len() => 1;
-        gamma_active[0].event_revision => 2;
-        gamma_active[0].detail => "Met alpha at 9.";
-        gamma_active[0].origin => FictionOrigin::World;
+        q3::<Uuid, String, i32>(
+            &owner,
+            "SELECT event_id, summary, revision FROM world.shared_events WHERE state = 'active' ORDER BY occurred_at",
+            &[],
+        ).await => [
+            (e1.event_id, "Alpha and beta misread the chalkboard.".into(), 1),
+            (e2.event_id, "Alpha repeated the closed sign.".into(), 1),
+            (e3.event_id, "Alpha walked past the quiet pond.".into(), 1),
+            (e4.event_id, "Alpha met beta and gamma.".into(), 1),
+        ];
     }
-
     let otx = oc.transaction().await.unwrap();
-    check! { events::read_published_post(&otx, p4).await.unwrap() => None; }
+    for (post, body) in [
+        (p1, "The shop looked closed."),
+        (p4, "Plans moved to Friday."),
+    ] {
+        let kept = events::read_published_post(&otx, post).await.unwrap();
+        assert_eq!(kept.unwrap().body, body);
+    }
     otx.commit().await.unwrap();
+    for (name, details) in [
+        (
+            "alpha",
+            vec![
+                "Saw closed sign.",
+                "Repeated closed sign.",
+                "Walked by the pond.",
+                "Met beta at 9.",
+            ],
+        ),
+        ("beta", vec!["Heard closed sign.", "Met alpha at 9."]),
+        ("gamma", vec!["Alpha mentioned a closed sign."]),
+    ] {
+        let active = app_store
+            .scoped(&AgentId::new(name), async |tx| {
+                events::list_active_observations(tx).await
+            })
+            .await
+            .unwrap();
+        assert!(active.iter().all(|o| o.origin == FictionOrigin::World));
+        let seen: Vec<_> = active.iter().map(|o| o.detail.as_str()).collect();
+        assert_eq!(seen, details, "{name}");
+    }
+
+    // So does what each agent made of it, until a later agent loop reads it anew.
+    for (name, id, text) in [
+        ("alpha", i_only_e1, "Shop is definitely closed."),
+        ("alpha", i_mixed, "Closed sign and a quiet pond."),
+        ("gamma", i_gamma, "Gamma heard it closed."),
+    ] {
+        let rows = app_store
+            .scoped(&AgentId::new(name), async |tx| {
+                interpretations::list_for_agent(tx).await
+            })
+            .await
+            .unwrap();
+        let kept = rows.iter().find(|r| r.interpretation_id == id).unwrap();
+        check! {
+            (kept.state.as_str(), kept.text.as_str(), kept.revision) => ("active", text, 1);
+        }
+    }
 }
 
 #[tokio::test]
@@ -905,222 +858,80 @@ async fn wait_until_lock_waiting(observer: &Client, backend_pid: i32) {
 }
 
 #[tokio::test]
-async fn concurrent_interpretation_write_serializes_with_event_withdrawal_and_correction() {
-    let (db, owner) = open_owner("world_events_concurrent_withdraw").await;
-
-    // Interleaving 1: alpha records an interpretation and holds its transaction open;
-    // owner starts withdrawal, waits on alpha's source lock, then alpha commits and owner
-    // must withdraw the newly committed interpretation instead of leaving it active.
-    let (e1, _, obs1) = commit_regular_event(
-        &owner,
-        RegularEvent {
-            occurred_at: "2026-12-01T09:00:00Z",
-            participants: &["alpha"],
-            cause: "rain",
-            summary: "Walk in the rain.",
-            made_from: &[],
-            trust_grade: "external",
-            views: json!({"alpha": "Got caught in the rain."}),
-        },
-    )
-    .await;
-
-    let mut alpha = agent(&db, "alpha").await;
-    let mut withdrawer = connect(&db.owner_dsn()).await;
-    let withdrawer_pid: i32 = one(&withdrawer, "SELECT pg_backend_pid()", &[]).await;
-
-    let alpha_tx = alpha.transaction().await.unwrap();
-    let interp_id: Uuid = alpha_tx
-        .query_one(
-            "SELECT interpretation_id
-             FROM memory.record_world_interpretation(NULL, 'rain', $1, 'Will dry off soon.', 'external', now())",
-            &[&vec![obs1[0]]],
+async fn an_interpretation_waits_for_its_event_row_and_rests_on_none_withdrawn_earlier() {
+    let (db, owner) = open_owner("world_events_concurrent_interpretation").await;
+    let rain = async |cause: &str| {
+        commit_regular_event(
+            &owner,
+            RegularEvent {
+                occurred_at: "2026-12-01T09:00:00Z",
+                participants: &["alpha"],
+                cause,
+                summary: "Walk in the rain.",
+                made_from: &[],
+                trust_grade: "external",
+                views: json!({"alpha": "Got caught in the rain."}),
+            },
         )
+        .await
+    };
+    let record = "SELECT interpretation_id
+        FROM memory.record_world_interpretation(NULL, 'rain', $1, 'Will dry off soon.', 'external', now())";
+
+    // Interleaving 1: alpha records an interpretation and holds its transaction open. A change of the event's row waits
+    // for it, and the interpretation stands afterwards: nothing follows from the event to what an agent made of it.
+    let (e1, _, obs1) = rain("first").await;
+    let mut alpha = agent(&db, "alpha").await;
+    let changer = connect(&db.owner_dsn()).await;
+    let changer_pid: i32 = one(&changer, "SELECT pg_backend_pid()", &[]).await;
+    let alpha_tx = alpha.transaction().await.unwrap();
+    let kept: Uuid = alpha_tx
+        .query_one(record, &[&vec![obs1[0]]])
         .await
         .unwrap()
         .get(0);
-
-    let withdraw_task = tokio::spawn(async move {
-        let tx = withdrawer.transaction().await.unwrap();
-        let row = tx
-            .query_one(
-                "SELECT withdrawn_event_ids FROM world.withdraw_event($1, 1, '2026-12-01T10:00:00Z')",
-                &[&e1],
-            )
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        row.get::<_, Vec<Uuid>>(0)
-    });
-
-    wait_until_lock_waiting(&owner, withdrawer_pid).await;
+    let change = tokio::spawn(async move { run(&changer, WITHDRAWN_EARLIER, &[&e1]).await });
+    wait_until_lock_waiting(&owner, changer_pid).await;
     alpha_tx.commit().await.unwrap();
-    let withdrawn_events = withdraw_task.await.unwrap();
+    change.await.unwrap();
     check! {
-        withdrawn_events => vec![e1];
         r2::<String, String>(
             &alpha,
             "SELECT state, text FROM memory.world_interpretations WHERE interpretation_id = $1",
-            &[&interp_id],
-        ).await => ("withdrawn".into(), "".into());
+            &[&kept],
+        ).await => ("active".into(), "Will dry off soon.".into());
     }
 
-    // Interleaving 2: owner corrects E2 without committing; alpha tries to record an
-    // interpretation from the rev 1 observation and waits on owner's event lock; once owner
-    // commits rev 2, alpha's insert must fail rather than creating an active stale row.
-    let (e2, _, obs2) = commit_regular_event(
-        &owner,
-        RegularEvent {
-            occurred_at: "2026-12-02T09:00:00Z",
-            participants: &["alpha"],
-            cause: "typo",
-            summary: "Original summary.",
-            made_from: &[],
-            trust_grade: "external",
-            views: json!({"alpha": "Original view."}),
-        },
-    )
-    .await;
-
-    let mut corrector = connect(&db.owner_dsn()).await;
+    // Interleaving 2: a row withdrawn while alpha waits for it is refused as a source.
+    let (e2, _, obs2) = rain("second").await;
+    let mut changer = connect(&db.owner_dsn()).await;
     let mut alpha2 = agent(&db, "alpha").await;
     let alpha2_pid: i32 = one(&alpha2, "SELECT pg_backend_pid()", &[]).await;
-
-    let correct_tx = corrector.transaction().await.unwrap();
-    correct_tx
-        .query_one(
-            "SELECT new_revision FROM world.correct_event(
-                $1, 1, '2026-12-02T09:00:00Z', ARRAY['alpha'], 'fixed',
-                'Corrected summary.', NULL, '{}', 'external', '{\"alpha\":\"Corrected view.\"}',
-                '2026-12-02T09:30:00Z'
-            )",
-            &[&e2],
-        )
-        .await
-        .unwrap();
-
+    let change = changer.transaction().await.unwrap();
+    change.execute(WITHDRAWN_EARLIER, &[&e2]).await.unwrap();
     let insert_task = tokio::spawn(async move {
         let tx = alpha2.transaction().await.unwrap();
-        let res = tx
-            .query_one(
-                "SELECT interpretation_id
-                 FROM memory.record_world_interpretation(NULL, 'typo', $1, 'Stale read.', 'external', now())",
-                &[&vec![obs2[0]]],
-            )
-            .await;
+        let res = tx.query_one(record, &[&vec![obs2[0]]]).await;
         if res.is_ok() {
             tx.commit().await.unwrap();
         }
         res
     });
-
     wait_until_lock_waiting(&owner, alpha2_pid).await;
-    correct_tx.commit().await.unwrap();
+    change.commit().await.unwrap();
     check! {
         err_code(insert_task.await.unwrap()) => SqlState::CHECK_VIOLATION;
         count_of(
             &alpha,
             "SELECT count(*) FROM memory.world_interpretations WHERE state = 'active'",
             &[],
-        ).await => 0;
-    }
-
-    // Interleaving 3: alpha recomputes a stale mixed interpretation while owner withdraws its
-    // surviving event; owner waits on alpha's source lock, then withdraws the recomputed row.
-    let (e3, _, obs3) = commit_regular_event(
-        &owner,
-        RegularEvent {
-            occurred_at: "2026-12-03T09:00:00Z",
-            participants: &["alpha"],
-            cause: "first",
-            summary: "First event.",
-            made_from: &[],
-            trust_grade: "external",
-            views: json!({"alpha": "First view."}),
-        },
-    )
-    .await;
-    let (e4, _, obs4) = commit_regular_event(
-        &owner,
-        RegularEvent {
-            occurred_at: "2026-12-03T10:00:00Z",
-            participants: &["alpha"],
-            cause: "second",
-            summary: "Second event.",
-            made_from: &[],
-            trust_grade: "external",
-            views: json!({"alpha": "Second view."}),
-        },
-    )
-    .await;
-    let mixed_id: Uuid = one(
-        &alpha,
-        "SELECT interpretation_id
-         FROM memory.record_world_interpretation(NULL, 'mixed', $1, 'Both events.', 'external', now())",
-        &[&vec![obs3[0], obs4[0]]],
-    )
-    .await;
-    owner
-        .query_one(
-            "SELECT * FROM world.withdraw_event($1, 1, '2026-12-03T11:00:00Z')",
-            &[&e3],
-        )
-        .await
-        .unwrap();
-    let stale_rev: i32 = one(
-        &alpha,
-        "SELECT revision FROM memory.world_interpretations WHERE interpretation_id = $1",
-        &[&mixed_id],
-    )
-    .await;
-
-    let mut withdrawer2 = connect(&db.owner_dsn()).await;
-    let withdrawer2_pid: i32 = one(&withdrawer2, "SELECT pg_backend_pid()", &[]).await;
-    let alpha_recompute_tx = alpha.transaction().await.unwrap();
-    let recomputed: bool = alpha_recompute_tx
-        .query_one(
-            "SELECT memory.recompute_world_interpretation($1, $2, 'Only second remains.', now())",
-            &[&mixed_id, &stale_rev],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert!(recomputed);
-
-    let withdraw2_task = tokio::spawn(async move {
-        let tx = withdrawer2.transaction().await.unwrap();
-        let row = tx
-            .query_one(
-                "SELECT withdrawn_event_ids FROM world.withdraw_event($1, 1, '2026-12-03T12:00:00Z')",
-                &[&e4],
-            )
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        row.get::<_, Vec<Uuid>>(0)
-    });
-
-    wait_until_lock_waiting(&owner, withdrawer2_pid).await;
-    alpha_recompute_tx.commit().await.unwrap();
-    let withdrawn_e4 = withdraw2_task.await.unwrap();
-    check! {
-        withdrawn_e4 => vec![e4];
-        r2::<String, String>(
-            &alpha,
-            "SELECT state, text FROM memory.world_interpretations WHERE interpretation_id = $1",
-            &[&mixed_id],
-        ).await => ("withdrawn".into(), "".into());
+        ).await => 1;
     }
 }
 
 #[tokio::test]
-async fn concurrent_derived_commit_serializes_with_parent_withdrawal_and_correction() {
+async fn concurrent_derived_events_serialize_and_all_stand_beside_their_parent() {
     let (db, owner) = open_owner("world_events_concurrent_derived").await;
-    let alpha = agent(&db, "alpha").await;
-
-    // Interleaving 1: tx1 commits a child derived from E1 without committing yet; tx2 calls
-    // world.withdraw_event(E1), waits on the graph lock, then after tx1 commits must discover
-    // and withdraw the child event and its observation too.
     let (e1, _, _) = commit_regular_event(
         &owner,
         RegularEvent {
@@ -1134,110 +945,49 @@ async fn concurrent_derived_commit_serializes_with_parent_withdrawal_and_correct
         },
     )
     .await;
+    let derive = "SELECT event_id
+        FROM world.commit_event(NULL, 'event', '2026-12-04T09:10:00Z', ARRAY['alpha'], 'retell', $1, 'Child note.', NULL, $2, 'external', '{\"alpha\":\"Child view.\"}')";
+    let e1_ref = vec![events::event_source_ref(e1, 1)];
 
+    // Interleaving 1: tx1 commits a child of E1 without committing yet; tx2 commits another and waits on the graph lock.
+    // Both stand, and so does E1.
     let mut deriver = connect(&db.owner_dsn()).await;
-    let mut withdrawer = connect(&db.owner_dsn()).await;
-    let withdrawer_pid: i32 = one(&withdrawer, "SELECT pg_backend_pid()", &[]).await;
-
+    let second = connect(&db.owner_dsn()).await;
+    let second_pid: i32 = one(&second, "SELECT pg_backend_pid()", &[]).await;
     let derive_tx = deriver.transaction().await.unwrap();
-    let e1_ref = events::event_source_ref(e1, 1);
-    let child1_row = derive_tx
-        .query_one(
-            "SELECT event_id, observation_ids
-             FROM world.commit_event(NULL, 'event', '2026-12-04T09:10:00Z', ARRAY['alpha'], 'retell', $1, 'Child note.', NULL, $2, 'external', '{\"alpha\":\"Child view.\"}')",
-            &[&e1, &vec![e1_ref.as_str()]],
-        )
-        .await
-        .unwrap();
-    let child1: Uuid = child1_row.get(0);
-    let child1_obs: Vec<Uuid> = child1_row.get(1);
-
-    let withdraw_task = tokio::spawn(async move {
-        let tx = withdrawer.transaction().await.unwrap();
-        let row = tx
-            .query_one(
-                "SELECT withdrawn_event_ids, withdrawn_observation_ids
-                 FROM world.withdraw_event($1, 1, '2026-12-04T10:00:00Z')",
-                &[&e1],
-            )
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        (row.get::<_, Vec<Uuid>>(0), row.get::<_, Vec<Uuid>>(1))
-    });
-
-    wait_until_lock_waiting(&owner, withdrawer_pid).await;
-    derive_tx.commit().await.unwrap();
-    let (withdrawn_events, withdrawn_obs) = withdraw_task.await.unwrap();
-    assert!(withdrawn_events.contains(&e1));
-    assert!(withdrawn_events.contains(&child1));
-    assert!(withdrawn_obs.contains(&child1_obs[0]));
-    check! {
-        one::<String>(&owner, "SELECT state FROM world.shared_events WHERE event_id = $1", &[&child1]).await
-            => "withdrawn";
-        count_of(&alpha, "SELECT count(*) FROM world.observations WHERE state = 'active'", &[]).await
-            => 0;
-    }
-
-    // Interleaving 2: tx1 commits a child derived from E2 without committing yet; tx2 calls
-    // world.correct_event(E2), waits on the graph lock, then after tx1 commits must discover
-    // and withdraw the child event rather than leaving it active against rev 1.
-    let (e2, _, _) = commit_regular_event(
-        &owner,
-        RegularEvent {
-            occurred_at: "2026-12-05T09:00:00Z",
-            participants: &["alpha"],
-            cause: "origin",
-            summary: "Draft note.",
-            made_from: &[],
-            trust_grade: "external",
-            views: json!({"alpha": "Draft view."}),
-        },
-    )
-    .await;
-
-    let mut deriver2 = connect(&db.owner_dsn()).await;
-    let mut corrector = connect(&db.owner_dsn()).await;
-    let corrector_pid: i32 = one(&corrector, "SELECT pg_backend_pid()", &[]).await;
-
-    let derive2_tx = deriver2.transaction().await.unwrap();
-    let e2_ref = events::event_source_ref(e2, 1);
-    let child2: Uuid = derive2_tx
-        .query_one(
-            "SELECT event_id
-             FROM world.commit_event(NULL, 'event', '2026-12-05T09:10:00Z', ARRAY['alpha'], 'retell', $1, 'Derived draft.', NULL, $2, 'external', '{\"alpha\":\"Derived view.\"}')",
-            &[&e2, &vec![e2_ref.as_str()]],
-        )
+    let child1: Uuid = derive_tx
+        .query_one(derive, &[&e1, &e1_ref])
         .await
         .unwrap()
         .get(0);
-
-    let correct_task = tokio::spawn(async move {
-        let tx = corrector.transaction().await.unwrap();
-        let row = tx
-            .query_one(
-                "SELECT new_revision, withdrawn_event_ids
-                 FROM world.correct_event(
-                     $1, 1, '2026-12-05T09:00:00Z', ARRAY['alpha'], 'fixed',
-                     'Corrected note.', NULL, '{}', 'external', '{\"alpha\":\"Corrected view.\"}',
-                     '2026-12-05T10:00:00Z'
-                 )",
-                &[&e2],
-            )
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        (row.get::<_, i32>(0), row.get::<_, Vec<Uuid>>(1))
-    });
-
-    wait_until_lock_waiting(&owner, corrector_pid).await;
-    derive2_tx.commit().await.unwrap();
-    let (new_rev, withdrawn_children) = correct_task.await.unwrap();
+    let refs = e1_ref.clone();
+    let sibling = tokio::spawn(async move { one::<Uuid>(&second, derive, &[&e1, &refs]).await });
+    wait_until_lock_waiting(&owner, second_pid).await;
+    derive_tx.commit().await.unwrap();
+    let child2 = sibling.await.unwrap();
+    let alpha = agent(&db, "alpha").await;
+    let mut want = vec![e1, child1, child2];
+    want.sort();
+    let standing = "SELECT event_id FROM world.shared_events WHERE state = 'active' AND revision = 1 ORDER BY event_id";
     check! {
-        new_rev => 2;
-        withdrawn_children => vec![child2];
-        one::<String>(&owner, "SELECT state FROM world.shared_events WHERE event_id = $1", &[&child2]).await
-            => "withdrawn";
+        q1::<Uuid>(&owner, standing, &[]).await => want;
+        count_of(&alpha, "SELECT count(*) FROM world.observations WHERE state = 'active'", &[]).await => 3;
+    }
+
+    // Interleaving 2: the parent's row is withdrawn while a child waits for it, as only an older store could do. The child is
+    // refused, and the earlier children stand.
+    let mut changer = connect(&db.owner_dsn()).await;
+    let late = connect(&db.owner_dsn()).await;
+    let late_pid: i32 = one(&late, "SELECT pg_backend_pid()", &[]).await;
+    let change = changer.transaction().await.unwrap();
+    change.execute(WITHDRAWN_EARLIER, &[&e1]).await.unwrap();
+    let refused = tokio::spawn(async move { late.query_one(derive, &[&e1, &e1_ref]).await });
+    wait_until_lock_waiting(&owner, late_pid).await;
+    change.commit().await.unwrap();
+    want.retain(|id| *id != e1);
+    check! {
+        err_code(refused.await.unwrap()) => SqlState::CHECK_VIOLATION;
+        q1::<Uuid>(&owner, standing, &[]).await => want;
     }
 }
 
@@ -1269,18 +1019,19 @@ async fn derived_events_require_current_parent_revision_and_deduplicate_diamond_
         .await;
     check! { err_code(bad_unversioned) => SqlState::CHECK_VIOLATION; }
 
-    // Advance parent to revision 2; submitting a derivation referencing revision 1 must fail.
-    owner
-        .query_one(
-            "SELECT new_revision FROM world.correct_event(
-                $1, 1, '2026-12-06T09:00:00Z', ARRAY['alpha'], 'fixed',
-                'Revised summary.', NULL, '{}', 'external', '{\"alpha\":\"Revised view.\"}',
-                '2026-12-06T09:10:00Z'
-            )",
-            &[&parent],
-        )
-        .await
-        .unwrap();
+    // The parent stands at revision 2, as an older store may hold it; a derivation referencing revision 1 must fail.
+    run(
+        &owner,
+        "UPDATE world.shared_events SET revision = 2, summary = 'Revised summary.' WHERE event_id = $1",
+        &[&parent],
+    )
+    .await;
+    run(
+        &owner,
+        "UPDATE world.observations SET event_revision = 2 WHERE event_id = $1",
+        &[&parent],
+    )
+    .await;
 
     let stale_ref = events::event_source_ref(parent, 1);
     let current_ref = events::event_source_ref(parent, 2);
@@ -1291,31 +1042,6 @@ async fn derived_events_require_current_parent_revision_and_deduplicate_diamond_
         )
         .await;
     check! { err_code(stale_commit) => SqlState::CHECK_VIOLATION; }
-
-    let (other, _, _) = commit_regular_event(
-        &owner,
-        RegularEvent {
-            occurred_at: "2026-12-06T09:16:00Z",
-            participants: &["alpha"],
-            cause: "other",
-            summary: "Other event.",
-            made_from: &[],
-            trust_grade: "external",
-            views: json!({"alpha": "Other view."}),
-        },
-    )
-    .await;
-    let stale_correct = owner
-        .execute(
-            "SELECT world.correct_event(
-                $1, 1, '2026-12-06T09:16:00Z', ARRAY['alpha'], 'other',
-                'Retarget stale.', NULL, $2, 'external', '{\"alpha\":\"Retarget stale.\"}',
-                '2026-12-06T09:17:00Z'
-            )",
-            &[&other, &vec![stale_ref.as_str()]],
-        )
-        .await;
-    check! { err_code(stale_correct) => SqlState::CHECK_VIOLATION; }
 
     // Publishing a post generated from revision 1 after parent advanced to revision 2 must fail.
     let stale_post = owner
@@ -1410,6 +1136,10 @@ async fn derived_events_require_current_parent_revision_and_deduplicate_diamond_
     check! {
         one::<Vec<String>>(&owner, "SELECT world.root_sources(ARRAY[$1::uuid])", &[&sink]).await
             => vec![format!("world:event:{root}")];
-        one::<Vec<Uuid>>(&owner, "SELECT world.dependent_events($1)", &[&root]).await.len() => 42;
+        count_of(
+            &owner,
+            "SELECT count(*) FROM world.shared_events WHERE world.root_sources(ARRAY[event_id]) = ARRAY['world:event:' || $1::uuid]",
+            &[&root],
+        ).await => 42;
     }
 }

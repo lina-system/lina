@@ -549,15 +549,12 @@ async fn a_taste_grows_from_dated_conversations_and_every_surface_follows_its_ev
     eq!(life.summary("alpha").await.as_deref(), Some(JAZZ_SUMMARY));
     eq!(life.block("alpha").await, [JAZZ_LINE]);
 
-    // A forgotten source takes its evidence with it, and a later night does not bring the taste back.
+    // What was settled stays when a message it came from is forgotten, and a later night changes nothing about it.
     life.forget("alpha", &[&replies[0]]).await;
     for _ in 0..2 {
-        let (status, episodes, _) = life.evidence("alpha", "quiet jazz").await;
-        eq!((status, episodes), (TasteStatus::Candidate, 2));
-        eq!(
-            (life.summary("alpha").await, life.block("alpha").await),
-            (None, vec![])
-        );
+        eq!(life.taste("alpha", "quiet jazz").await.unwrap(), detail);
+        eq!(life.summary("alpha").await.as_deref(), Some(JAZZ_SUMMARY));
+        eq!(life.block("alpha").await, [JAZZ_LINE]);
         life.night().await;
     }
 
