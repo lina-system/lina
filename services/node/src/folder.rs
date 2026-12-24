@@ -346,7 +346,7 @@ impl Dir {
             if let Some(folder) = self.folder(&name)? {
                 folder.copy_into(&to.sub(&name)?)?;
             } else if let Some(mut file) = self.regular(&name)? {
-                let mode = Mode::from_raw_mode(file.metadata()?.mode() & 0o777);
+                let mode = Mode::from_raw_mode(at::fstat(&file)?.st_mode & 0o777);
                 to.put(&name, mode, |to| io::copy(&mut file, to).map(drop))?;
             } else {
                 let target = at::readlinkat(&self.0, &name, Vec::new())?;
