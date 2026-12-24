@@ -129,8 +129,13 @@ test('two different pictures can end a request for inspiration, and each has to 
   }
   assert.deepEqual((await checkStudy(mockups.file)).missing, []);
 
-  // The same recording once shown as a picture and once played, in either order.
+  // The same recording played by two versions without a picture is one approach.
   const clip = { id: 'clip', approach: 'A film.', dir: 'artifacts/clip' };
+  const played = studyWith(comparing([clip, { ...clip, id: 'again', dir: 'artifacts/again' }]));
+  cpSync(artifact('clip'), join(played.dir, 'artifacts/again'), { recursive: true });
+  assert.equal((await checkStudy(played.file)).alternatives[1].sameAs, 'clip');
+
+  // The same recording once shown as a picture and once played, in either order.
   for (const swap of [false, true]) {
     const pair = [{ ...picture('shown'), picture: 'drawer.svg' }, clip];
     const both = studyWith(comparing(swap ? pair.reverse() : pair));
