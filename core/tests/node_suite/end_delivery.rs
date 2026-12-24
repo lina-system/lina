@@ -344,7 +344,7 @@ impl Relay {
     async fn start(core: &Core) -> (Self, String) {
         let relay = Self {
             core: lina_node::base(core).to_owned(),
-            client: reqwest::Client::new(),
+            client: lina_core::http_client::new(),
             refused: Arc::default(),
             seen: Arc::default(),
         };
@@ -440,7 +440,7 @@ async fn a_node_keeps_an_end_refused_after_the_lease_until_the_core_takes_it_or_
         })
         .await;
         let state = if cancelled { "cancelled" } else { "unverified" };
-        assert_eq!(h.run_state(run).await, state);
+        h.reaches(run, state).await;
         assert_eq!(
             fs::read_to_string(work.join("work-count")).unwrap(),
             "once\n"
@@ -1065,7 +1065,7 @@ async fn a_live_node_recovers_a_check_after_the_claim_and_two_replies_are_lost()
         let failed = Arc::new(Notify::new());
         let resume = Arc::new(Notify::new());
         let attempts = Arc::new(AtomicUsize::new(0));
-        let client = reqwest::Client::new();
+        let client = lina_core::http_client::new();
         let router = Router::new().fallback({
             let (failed, resume, attempts) = (failed.clone(), resume.clone(), attempts.clone());
             let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));

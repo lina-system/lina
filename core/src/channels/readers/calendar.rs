@@ -112,7 +112,7 @@ impl<'a> Reader<'a> {
             .map_err(|_| invalid())?
             .pop_if_empty()
             .extend(["calendar", "v3", "calendars", calendar, "events"]);
-        let client = reqwest::Client::builder()
+        let client = crate::http_client::builder()
             .timeout(REQUEST_TIMEOUT)
             .redirect(Policy::none())
             .build()

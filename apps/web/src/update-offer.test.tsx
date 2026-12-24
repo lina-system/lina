@@ -57,6 +57,42 @@ test("a to-do still being saved holds the press, and its text is back when the c
   expect(task.value).toBe("적던 할 일");
 });
 
+async function pressOffer(view: Awaited<ReturnType<typeof openFakeApp>>) {
+  await act(async () => { fireEvent.click(view.getByRole("button", { name: "새로고침" })); await vi.advanceTimersByTimeAsync(0); });
+  const notice = view.getByTestId("toast").textContent;
+  await act(async () => { await vi.advanceTimersByTimeAsync(TOAST_MS); });
+  return notice;
+}
+
+test("a file chosen as a Desk file's next version holds the press, and so does its upload", async () => {
+  vi.stubGlobal("fetch", async () => page("next"));
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), deskVersions: true }), blob = new Blob(["old take"]);
+  vi.spyOn(source, "deskFile").mockResolvedValue({ ok: true, kind: "bytes", blob, size: blob.size, etag: "one" });
+  const view = await openFakeApp("#/desk/studio/take.bin", source);
+  await vi.waitFor(() => view.getByTestId("update-offer"));
+  fireEvent.change(await vi.waitFor(() => view.getByLabelText("새 버전 올리기")), { target: { files: [new File(["new take"], "take.bin")] } });
+  expect(await pressOffer(view)).toBe("저장하지 않은 글 있음");
+  let refuse = () => {};
+  const save = vi.spyOn(source.deskVersions!, "save").mockReturnValue(new Promise((resolve) => { refuse = () => resolve({ ok: false, status: 503, detail: null }); }));
+  fireEvent.click(view.getByRole("button", { name: "저장" }));
+  expect(save).toHaveBeenCalledOnce();
+  expect(await pressOffer(view)).toBe("보내거나 읽는 중 · 잠시 뒤 다시 시도");
+  await act(async () => { refuse(); await settle(); });
+  expect(await pressOffer(view)).toBe("저장하지 않은 글 있음");
+});
+
+test("a version still being restored holds the press", async () => {
+  vi.stubGlobal("fetch", async () => page("next"));
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), deskVersions: true });
+  const restore = vi.spyOn(source.deskVersions!, "restore").mockReturnValue(new Promise(() => {}));
+  const view = await openFakeApp("#/desk/studio/notes/mix/take-1.txt", source);
+  await vi.waitFor(() => view.getByTestId("update-offer"));
+  fireEvent.click(await vi.waitFor(() => view.getByRole("button", { name: "v1" })));
+  fireEvent.click(view.getByRole("button", { name: "v1 복원" }));
+  expect(restore).toHaveBeenCalledOnce();
+  expect(await pressOffer(view)).toBe("보내거나 읽는 중 · 잠시 뒤 다시 시도");
+});
+
 test("a goal's source still being read holds the press instead of the page waiting for it", async () => {
   vi.stubGlobal("fetch", async () => page("next"));
   const view = await openFakeApp("#/talk/ag-1");
