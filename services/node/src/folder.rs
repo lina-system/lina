@@ -2051,6 +2051,96 @@ exec "$REAL_GIT" "$@"
         assert!(checkout.clean_at_push(&folder.log).await.unwrap(), "the node pushed this commit itself");
     }
 
+    /// An origin with one commit on `main`, and what a run in a new folder of its own is given.
+    fn origin_and_run(temp: &TempDir) -> (PathBuf, Given) {
+        let origin = temp.path().join("origin");
+        write(&origin.join("a.md"), "one\n");
+        git_at(&origin, &["init", "-q", "-b", "main"]);
+        git_at(&origin, &["add", "."]);
+        git_at(&origin, &["commit", "-qm", "one"]);
+        let given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "repo": origin, "base": "main",
+        }))
+        .unwrap();
+        (origin, given)
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_run_pushes_nothing_when_origins_base_moves() {
+        let temp = TempDir::new("origin-base-moves");
+        let (origin, given) = origin_and_run(&temp);
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let mut pushed = Vec::new();
+        for case in ["new", "continued"] {
+            let (continued, checkout) = folder.checkout(&given).await.unwrap();
+            assert_eq!(continued, case == "continued");
+            let checkout = checkout.unwrap();
+            write(&origin.join("a.md"), case);
+            git_at(&origin, &["commit", "-qam", case]);
+            assert!(checkout.push(&folder.log, &[], async |_: &str| true).await.is_none());
+            if seal::sha(&origin.join(".git"), &format!("refs/heads/{}", checkout.branch)).is_some() {
+                pushed.push(case);
+                git_at(&origin, &["branch", "-qD", &checkout.branch]);
+            }
+            assert!(checkout.clean_at_push(&folder.log).await.unwrap(), "{case}: origin has the commit");
+        }
+        assert!(pushed.is_empty(), "a branch without work was pushed: {pushed:?}");
+    }
+
+    #[tokio::test]
+    async fn a_commit_the_run_pushed_itself_counts_as_pushed() {
+        let temp = TempDir::new("origin-own-push");
+        let (_, given) = origin_and_run(&temp);
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        write(&folder.work.join("a.md"), "two\n");
+        git_at(&folder.work, &["commit", "-qam", "two"]);
+        git_at(&folder.work, &["push", "-q", "origin", &checkout.branch]);
+        assert!(checkout.clean_at_push(&folder.log).await.unwrap(), "origin's branch is at the commit");
+        assert_eq!(checkout.pushed(), seal::sha(&folder.work.join(".git"), "HEAD"));
+    }
+
+    #[tokio::test]
+    async fn a_commit_someone_else_pushed_is_not_the_runs() {
+        let temp = TempDir::new("origin-other-push");
+        let (origin, given) = origin_and_run(&temp);
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        write(&folder.work.join("a.md"), "two\n");
+        git_at(&folder.work, &["commit", "-qam", "two"]);
+        assert!(checkout.push(&folder.log, &[], async |_: &str| true).await.is_none());
+        let mine = seal::sha(&folder.work.join(".git"), "HEAD");
+        assert!(mine.is_some() && checkout.pushed() == mine);
+        git_at(&origin, &["checkout", "-q", &checkout.branch]);
+        write(&origin.join("a.md"), "theirs\n");
+        git_at(&origin, &["commit", "-qam", "theirs"]);
+        assert!(checkout.push(&folder.log, &[], async |_: &str| true).await.is_none());
+        assert_eq!(checkout.pushed(), mine, "the run neither made nor holds origin's new commit");
+        assert!(checkout.clean_at_push(&folder.log).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn what_origin_has_does_not_rest_on_the_checkouts_objects() {
+        let temp = TempDir::new("origin-objects");
+        let (origin, given) = origin_and_run(&temp);
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        write(&origin.join("a.md"), "moved\n");
+        git_at(&origin, &["commit", "-qam", "moved"]);
+        for text in ["two\n", "three\n"] {
+            write(&folder.work.join("a.md"), text);
+            git_at(&folder.work, &["commit", "-qam", "work"]);
+        }
+        let git = folder.work.join(".git");
+        let object = |id: &str| git.join("objects").join(&id[..2]).join(&id[2..]);
+        let made = object(&seal::sha(&git, "HEAD").unwrap());
+        let main = object(&seal::sha(&origin.join(".git"), "refs/heads/main").unwrap());
+        git_at(&folder.work, &["reset", "-q", "--hard", "HEAD^"]);
+        fs::create_dir_all(main.parent().unwrap()).unwrap();
+        fs::rename(made, main).unwrap();
+        assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "origin does not have the commit");
+    }
+
     #[tokio::test]
     async fn a_checkout_whose_index_cannot_be_read_is_not_clean() {
         let temp = TempDir::new("index-unreadable");
