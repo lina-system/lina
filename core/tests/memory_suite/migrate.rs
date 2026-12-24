@@ -1665,7 +1665,7 @@ async fn the_visit_reasons_migration_keeps_what_was_counted_and_asks_later_visit
         SELECT v.* FROM (VALUES ('old pier', date '2026-12-01'), ('old pier', '2026-12-02'), ('old pier', '2026-12-03'),
             ('new pier', '2026-12-01'), ('new pier', '2026-12-02')) AS seen(label, day), LATERAL {visit} AS v") };
     let rows = "SELECT jsonb_build_array(
-        (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM world.tastes AS t),
+        (SELECT jsonb_agg(to_jsonb(t) - 'turned_after_seq' - 'turned_from' ORDER BY id) FROM world.tastes AS t),
         (SELECT jsonb_agg(to_jsonb(e) - 'is_visit' - 'visit_reason' - 'lacks_only_reason' ORDER BY evidence_seq) FROM world.taste_evidence AS e),
         (SELECT jsonb_agg(to_jsonb(h) ORDER BY event_id) FROM world.taste_events AS h))";
     let before: Value = q1! { c, rows };
@@ -2027,8 +2027,7 @@ async fn the_memory_inner_notes_migration_preserves_existing_rows_and_forces_rls
     store.migrate("lina");
 
     let msg_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(m)) FROM talk.messages AS m" };
-    let agents_after: Value =
-        q1! { c, "SELECT jsonb_agg(to_jsonb(a) - 'self_refiner') FROM world.agents AS a" };
+    let agents_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a) - 'self_refiner') FROM world.agents AS a" };
     eq! { msg_after, msg_before };
     eq! { agents_after, agents_before };
     let (rls, forced): (bool, bool) = c

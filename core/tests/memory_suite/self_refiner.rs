@@ -1793,6 +1793,57 @@ async fn a_persona_is_read_once_and_its_own_sentences_and_the_persons_rule_win()
     );
 }
 
+/// The mark on a taste the agent spoke of follows the agent's own words to the person, in any conversation, for three
+/// days. The clock is the store's, so the words are dated from it.
+#[tokio::test]
+async fn a_taste_spoken_of_is_marked_for_three_days_and_for_that_agent_alone() {
+    let agents = ["alpha", "beta"];
+    let rules = vec![likes(JAZZ, "media", "quiet jazz", "own")];
+    let life = Life::start("self_refiner_lately", &agents, rules).await;
+    for agent in agents {
+        life.switch(agent, "on");
+        for day in ["2026-11-01", "2026-11-02", "2026-11-03"] {
+            let at = format!("{day}T09:00:00Z");
+            life.turn(agent, &at, "Shall I turn this on?", &format!("{JAZZ}."))
+                .await;
+        }
+    }
+    life.night().await;
+    let ago = async |hours: i32, uid: &str| {
+        ex!(
+            life.owner,
+            "UPDATE talk.messages SET ts = now() - make_interval(hours => $1) WHERE uid = $2",
+            hours,
+            uid
+        );
+    };
+    let marked = "- Likes media: quiet jazz (spoken of lately).";
+    let now = "2026-12-01T09:00:00Z";
+    // Neither the person's words nor a longer word are the agent speaking of it.
+    let (asked, longer) = life
+        .turn("alpha", now, "Some quiet jazz?", "Quiet jazzy evenings.")
+        .await;
+    ago(1, &asked).await;
+    ago(1, &longer).await;
+    eq!(life.block("alpha").await, [JAZZ_LINE]);
+
+    let (_, spoken) = life
+        .turn("alpha", now, "What is on?", "Quiet jazz, as ever.")
+        .await;
+    for (hours, line) in [(1, marked), (71, marked), (73, JAZZ_LINE)] {
+        ago(hours, &spoken).await;
+        eq!(life.block("alpha").await, [line], "{hours} hours");
+        eq!(life.block("beta").await, [JAZZ_LINE]);
+    }
+    // What it says in a goal is told there, and the person's conversation keeps its own count.
+    ex!(
+        life.owner,
+        "UPDATE talk.conversations SET kind = 'goal' WHERE agent_id = 'alpha'"
+    );
+    ago(1, &spoken).await;
+    eq!(life.block("alpha").await, [JAZZ_LINE]);
+}
+
 #[tokio::test]
 async fn a_slip_sentence_too_long_to_keep_costs_only_itself() {
     let slowly = "slowly and quietly, ".repeat(22);

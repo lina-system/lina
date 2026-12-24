@@ -246,18 +246,21 @@ async fn system(
     let b = briefing::render(tx, agent).await?;
     let others = others(tx, agent).await?;
     let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
-    Ok((with_own(tx, agent, text).await?, b.rule_receipts().to_vec()))
+    let text = with_own(tx, agent, text, &[]).await?;
+    Ok((text, b.rule_receipts().to_vec()))
 }
 
-/// Adds what is the agent's own: the work it handles by default, and its tastes from real episodes.
+/// Adds what is the agent's own: the work it handles by default, and its tastes from real episodes, marked by what it has
+/// `said` in this goal.
 async fn with_own(
     tx: &Transaction<'_>,
     agent: &AgentId,
     text: String,
+    said: &[String],
 ) -> Result<String, StoreError> {
     let note = responsibilities::prompt_note(tx, agent).await?;
     let text = responsibilities::apply_note(text, note.as_deref());
-    Ok(match tastes::goal_block(tx).await? {
+    Ok(match tastes::goal_block(tx, said).await? {
         Some(block) => format!("{text}\n\n{block}"),
         None => text,
     })
@@ -279,7 +282,9 @@ async fn system_for_goal(
     let b = briefing::render_for_goal(tx, agent, goal).await?;
     let others = others(tx, agent).await?;
     let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
-    Ok((with_own(tx, agent, text).await?, b.rule_receipts().to_vec()))
+    let said = talk::said_in(tx, agent, conversation).await?;
+    let text = with_own(tx, agent, text, &said).await?;
+    Ok((text, b.rule_receipts().to_vec()))
 }
 
 pub(crate) fn render_prompt(

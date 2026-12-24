@@ -8,9 +8,9 @@ use lina_core::store::{AgentId, OwnerStore, Store};
 use lina_core::talk;
 use lina_core::world::events::{self, EventKind, NewEvent, TrustGrade};
 use lina_core::world::tastes::{
-    self, EpisodeEvidenceInput, EpisodeKind, FROZEN_BLOCK_CAP, FROZEN_INTRO, OriginKind,
-    RecordKind, SourceKind, StatedWhereaboutsInput, TasteKind, TasteStatus, Valence, Visit,
-    VisitReason,
+    self, EpisodeEvidenceInput, EpisodeKind, FROZEN_BLOCK_CAP, FROZEN_INTRO, GOAL_INTRO,
+    OriginKind, RecordKind, SourceKind, StatedWhereaboutsInput, TasteKind, TasteStatus, Valence,
+    Visit, VisitReason,
 };
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
@@ -556,7 +556,7 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
         .scoped(&alpha, async |tx| {
             Ok((
                 tastes::inspect_internal(tx, stated_wb).await?.unwrap(),
-                tastes::frozen_block(tx).await?.unwrap(),
+                tastes::frozen_block(tx, &[]).await?.unwrap(),
             ))
         })
         .await
@@ -581,7 +581,7 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
         .scoped(&alpha, async |tx| {
             Ok((
                 tastes::inspect_internal(tx, stated_wb).await?.unwrap(),
-                tastes::frozen_block(tx).await?.unwrap(),
+                tastes::frozen_block(tx, &[]).await?.unwrap(),
             ))
         })
         .await
@@ -1085,7 +1085,7 @@ async fn disagreement_fact_correction_topic_stop_and_forgetting_are_distinct() {
         .scoped(&alpha, async |tx| {
             Ok((
                 tastes::inspect_internal(tx, taste_id).await?.unwrap(),
-                tastes::frozen_block(tx).await?,
+                tastes::frozen_block(tx, &[]).await?,
                 tastes::summary(tx).await?,
             ))
         })
@@ -1106,7 +1106,7 @@ async fn disagreement_fact_correction_topic_stop_and_forgetting_are_distinct() {
         .await
         .unwrap();
     let block_resumed = store
-        .scoped(&alpha, async |tx| tastes::frozen_block(tx).await)
+        .scoped(&alpha, async |tx| tastes::frozen_block(tx, &[]).await)
         .await
         .unwrap()
         .unwrap();
@@ -1118,7 +1118,7 @@ async fn disagreement_fact_correction_topic_stop_and_forgetting_are_distinct() {
             .scoped(&alpha, async |tx| {
                 Ok((
                     tastes::inspect_internal(tx, taste_id).await?.unwrap(),
-                    tastes::frozen_block(tx).await?,
+                    tastes::frozen_block(tx, &[]).await?,
                     tastes::summary(tx).await?,
                 ))
             })
@@ -1178,6 +1178,138 @@ async fn disagreement_fact_correction_topic_stop_and_forgetting_are_distinct() {
     check! {
         next.status => TasteStatus::Adopted;
         next.support_episodes => 4;
+    }
+}
+
+/// A taste that turned says so, and a block marks what has had its turn (lina#96).
+#[tokio::test]
+async fn a_taste_grown_where_the_opposite_stood_says_so_and_a_block_marks_what_was_said() {
+    let (db, owner) = open_owner("world_tastes_turned").await;
+    seed_agent(&owner, "alpha", "Alpha.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let feel = async |day: u32, reaction: Valence| {
+        let input = taste_ev(
+            TasteKind::Tool,
+            "paper maps",
+            Valence::Like,
+            reaction,
+            &format!("conv:{day}"),
+            &format!("2026-12-{day:02}"),
+            SourceKind::AgentReaction,
+            &format!("line {day}"),
+        );
+        store
+            .scoped(&alpha, async |tx| {
+                let status = tastes::record_evidence(tx, &input).await?.status;
+                Ok((status, tastes::frozen_block(tx, &[]).await?))
+            })
+            .await
+            .unwrap()
+    };
+    let line = |block: Option<String>| block.unwrap().lines().last().unwrap().to_owned();
+    for (day, reaction, turned) in [
+        (1, Valence::Like, None),
+        (
+            4,
+            Valence::Dislike,
+            Some("- Dislikes tool: paper maps (liked it before)."),
+        ),
+        (
+            7,
+            Valence::Like,
+            Some("- Likes tool: paper maps (liked it less before)."),
+        ),
+    ] {
+        for (n, status) in [
+            (0, TasteStatus::Candidate),
+            (1, TasteStatus::Candidate),
+            (2, TasteStatus::Adopted),
+        ] {
+            // The first of two against an adopted taste leaves it as it is.
+            let first_against = n == 0 && day > 1;
+            let status = if first_against {
+                TasteStatus::Adopted
+            } else {
+                status
+            };
+            let (now, block) = feel(day + n, reaction).await;
+            assert_eq!(now, status, "day {}", day + n);
+            if status == TasteStatus::Candidate {
+                assert_eq!(block, None);
+            } else if !first_against {
+                assert_eq!(line(block), turned.unwrap_or("- Likes tool: paper maps."));
+            }
+        }
+    }
+
+    let said = ["I would rather not use Paper maps for this.".to_owned()];
+    let longer = ["The newspaper mapsheet is here.".to_owned()];
+    let blocks = async |said: &[String]| {
+        store
+            .scoped(&alpha, async |tx| {
+                Ok((
+                    line(tastes::frozen_block(tx, said).await?),
+                    line(tastes::goal_block(tx, said).await?),
+                ))
+            })
+            .await
+            .unwrap()
+    };
+    let liked = "- Likes tool: paper maps (liked it less before).";
+    assert_eq!(blocks(&longer).await, (liked.to_owned(), liked.to_owned()));
+    // Only a dislike has one turn in a task.
+    let lately = "- Likes tool: paper maps (liked it less before; spoken of lately).";
+    assert_eq!(blocks(&said).await, (lately.to_owned(), liked.to_owned()));
+    feel(10, Valence::Dislike).await;
+    feel(11, Valence::Dislike).await;
+    feel(12, Valence::Dislike).await;
+    let disliked = "- Dislikes tool: paper maps (liked it before";
+    assert_eq!(
+        blocks(&said).await,
+        (
+            format!("{disliked}; spoken of lately)."),
+            format!("{disliked}; already said).")
+        )
+    );
+}
+
+/// Two of three episodes prove to be one, so the taste waits for a third again. That is no turn: what came before counts.
+#[tokio::test]
+async fn a_taste_sent_back_because_two_episodes_were_one_has_not_turned() {
+    let (db, owner) = open_owner("world_tastes_merged").await;
+    seed_agent(&owner, "alpha", "Alpha.").await;
+    let owner_store = OwnerStore::connect(db.owner_dsn().parse().unwrap(), 2)
+        .await
+        .unwrap();
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let mut seen: Vec<events::CommittedEvent> = Vec::new();
+    for (day, retold, status) in [
+        ("2026-12-01", 0, TasteStatus::Candidate),
+        ("2026-12-02", 0, TasteStatus::Candidate),
+        ("2026-12-03", 0, TasteStatus::Adopted),
+        ("2026-12-04", 2, TasteStatus::Candidate),
+        ("2026-12-05", 0, TasteStatus::Adopted),
+    ] {
+        let made_from = seen[..retold]
+            .iter()
+            .map(|e| events::event_source_ref(e.event_id, e.revision));
+        let made_from = made_from.collect();
+        let mut client = owner_store.client().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        let event = world_visit(&tx, day, &["alpha"], made_from).await;
+        tx.commit().await.unwrap();
+        let reason = Some(Visit::For(VisitReason::Learned));
+        let input = event_ev("old pier", &event, event.observation_ids[0], day, reason);
+        let (now, turned) = store
+            .scoped(&AgentId::new("alpha"), async |tx| {
+                let now = tastes::record_evidence(tx, &input).await?.status;
+                Ok((now, tastes::list_for_agent(tx).await?[0].turned))
+            })
+            .await
+            .unwrap();
+        assert_eq!((now, turned), (status, false), "{day}");
+        seen.push(event);
     }
 }
 
@@ -1576,7 +1708,7 @@ async fn world_events_dedupe_retellings_block_self_feeding_isolate_work_and_keep
             Ok((
                 last.unwrap(),
                 tastes::work_tie_break_tastes(tx).await?,
-                tastes::frozen_block(tx).await?.unwrap(),
+                tastes::frozen_block(tx, &[]).await?.unwrap(),
             ))
         })
         .await
@@ -2547,13 +2679,24 @@ async fn frozen_context_at_creation_and_compaction_worker_exclusion_and_summary_
             .await
             .unwrap();
     }
+    // What the agent said of a dislike counts for the goal it was said in, and the marks of a goal are its own.
+    let speak = async |conversation: Uuid, uid: &str| {
+        run(
+            &owner,
+            "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, role, speaker, content, content_sha256)
+             VALUES ($1, 'agent', 'alpha', $2, 'assistant', 'agent', 'Loud alerts are not for me.', 'x')",
+            &[&uid, &conversation.to_string()],
+        )
+        .await;
+    };
+    speak(app_conv, "alpha:said-in-app").await;
     let goal_sys = store
         .scoped(&alpha, async |tx| {
             talk::test_goal_system_prompt(tx, &alpha).await
         })
         .await
         .unwrap();
-    assert!(goal_sys.contains(FROZEN_INTRO));
+    assert!(goal_sys.contains(GOAL_INTRO));
     assert!(goal_sys.contains("- Likes media: quiet jazz."));
     assert!(goal_sys.contains("- Dislikes method: loud alerts."));
     assert!(!goal_sys.contains("paper lanterns"));
@@ -2579,6 +2722,7 @@ async fn frozen_context_at_creation_and_compaction_worker_exclusion_and_summary_
         .await
         .unwrap();
     let goal_turn = insert_turn(&owner, "alpha", goal_conv, "complete").await;
+    speak(goal_conv, "alpha:said-in-goal").await;
     let again = async |truth: &str| {
         owner
             .execute(
@@ -2599,6 +2743,7 @@ async fn frozen_context_at_creation_and_compaction_worker_exclusion_and_summary_
     let rendered = again("Owner prefers evening updates.").await;
     assert!(rendered.contains("Owner prefers evening updates."));
     assert!(rendered.contains("- Likes media: quiet jazz."));
+    assert!(rendered.contains("- Dislikes method: loud alerts (already said)."));
     assert!(!rendered.contains("paper lanterns"));
     assert!(!rendered.contains("tidy ledgers"));
     owner
@@ -2613,7 +2758,7 @@ async fn frozen_context_at_creation_and_compaction_worker_exclusion_and_summary_
         .await
         .unwrap();
     let received = again("Owner prefers noon updates.").await;
-    assert!(!received.contains(FROZEN_INTRO));
+    assert!(!received.contains(GOAL_INTRO) && !received.contains("- Dislikes"));
 
     let (worker_brief, worker_sys, worker_payload) =
         goals::test_render_worker("Check the report.", &["research".to_owned()]);
