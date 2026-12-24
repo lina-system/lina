@@ -1158,7 +1158,7 @@ pub(crate) async fn admit_with(
     reply_to: Option<&str>,
     briefing: briefing::Options,
 ) -> Result<Admission, StoreError> {
-    store
+    let admission = store
         .scoped(agent, async |tx| {
             let Some(row) = self::agent(tx, agent).await? else {
                 return Ok(Admission::UnknownAgent);
@@ -1248,7 +1248,11 @@ pub(crate) async fn admit_with(
             .await?;
             Ok(Admission::Admitted(turn))
         })
-        .await
+        .await?;
+    if matches!(admission, Admission::Admitted(_)) {
+        events::announce(store, agent);
+    }
+    Ok(admission)
 }
 
 /// Settles open clarification cards in `conversation`, queues an owner turn (admitting a
