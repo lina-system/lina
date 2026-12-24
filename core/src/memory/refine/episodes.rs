@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! An agent's own episodes, for a refiner that reads them once each (lina#96): one conversation on one day, or one
 //! finished goal. The refiner's mark on a conversation is the last turn it read.
 
