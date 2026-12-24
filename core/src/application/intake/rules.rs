@@ -513,16 +513,17 @@ fn pattern(text: &str) -> Regex {
 
 /// True when the owner's message is one clear request to check, watch or report again and again, and nothing else.
 /// A message this rule takes never reaches the agent, so any other sentence in it, or any doubt, gives false: a missed
-/// proposal can be asked for again, and a swallowed message is lost. Only "remind me to" with a cadence counts whatever
-/// else the message says.
+/// proposal can be asked for again, and a swallowed message is lost. Only a message with a
+/// cadence that the to-do rule would take, such as "remind me to", counts whatever else it says.
 pub fn is_recurring_check(text: &str) -> bool {
-    static REMINDER: LazyLock<Regex> = LazyLock::new(|| {
+    static REPEATS: LazyLock<Regex> = LazyLock::new(|| {
         pattern(concat!(
-            r"\bremind me to (?P<what>[^.!?,\n]*) every (?:hour|day|week|morning|evening|\d+ ?(?:minutes?|",
-            r"mins?|hours?|hrs?))\b",
+            r"\bevery (?:\d+ ?)?(?:minute|min|hour|hr|day|week|morning|evening)s?\b|\b(?:check|monitor|watch) every\b|",
+            r"\bkeep (?:checking|watching|monitoring)\b|\b(?:daily|hourly|periodically) check\b|",
+            r"(?:계속|주기적으로) (?:확인|감시|모니터링)|(?:매일|매주|매시간|(?:아침|저녁|시간|분|일)마다)(?:.|\n)*",
+            r"(?:확인|감시|모니터링|체크|점검|알려|보고)",
         ))
     });
-    static MENTIONS: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b(?:i|we|that|which)\b"));
     static SENTENCE: LazyLock<Regex> =
         LazyLock::new(|| pattern(r"\S(?:.|\n)*?(?:[.!?…]+(?:\s|$)|\n|$)"));
     static COURTESY: LazyLock<Regex> = LazyLock::new(|| {
@@ -533,10 +534,8 @@ pub fn is_recurring_check(text: &str) -> bool {
     });
 
     let text = text.to_lowercase().replace('’', "'");
-    // The to-do rule takes every "remind me to", so the agent would not see this one either, and a to-do drops the cadence.
-    if let Some(reminder) = REMINDER.captures(&text)
-        && !MENTIONS.is_match(&reminder["what"])
-    {
+    // The to-do rule would take this message, so the agent would not see it either, and a to-do drops the cadence.
+    if is_owner_todo_request(&text) && REPEATS.is_match(&text) {
         return true;
     }
     let mut requests = 0;
@@ -1533,6 +1532,10 @@ mod tests {
             "매일 아침 날씨 알려줘 ㅎㅎ",
             "Every morning, check my inbox",
             "Keep checking my inbox for the visa mail",
+            "Remind me to check that the doors are locked every day",
+            "Remind me to buy milk, eggs and bread every week",
+            "Todo: water the ferns every day",
+            "매일 로그 확인을 할 일로 추가해 줘.",
         ];
         let missed: Vec<_> = asked
             .into_iter()
