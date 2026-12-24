@@ -123,7 +123,7 @@ Hard rules:\n\
 - A kind is something the person said in a message. An ended goal or a time that came has no kind; say only what the agent felt about it.\n\
 - Do not repeat or invent another agent's state, taste-derived world episodes, or goal/run data.\n\
 - Set corrects only when the person names or clearly points at that one earlier message (such as saying it was a joke); then kind is null. An apology is not a correction, and neither is a wish that the agent stop being upset.\n\
-- The same suggestion or request brought up again, in any wording, is one thing: name every entry that holds it in repeats. The message still has the kind it has on its own. Something new about it is no repeat.\n\
+- The same suggestion or request brought up again, in any wording, is one thing: name every entry that holds it in repeats. The message still gets its kind like any other. Something new about it, such as another day or occasion, is no repeat.\n\
 - When the person accepts a suggestion, that is about what they accepted and nothing more. about names only that part.\n\
 - Read the event in the agent's own way, but never state another time, place or outcome than the event gives. Leave out what it does not say.\n\
 - Silence, a late answer or few answers alone say nothing about what the person feels. The agent may miss the person or feel let down, but never conclude from it that the person dislikes the agent or does not want contact.\n\

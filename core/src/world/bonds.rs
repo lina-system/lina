@@ -1264,7 +1264,8 @@ pub async fn request_messages(
     Ok(rows.iter().map(|row| row.get(0)).collect())
 }
 
-/// The first event of `kind` that still counts and rests on one of `messages` or is one of `entries`.
+/// The first event of `kind` that still counts and rests on one of `messages` or is one of `entries`. Amends made before
+/// the cause of the cross mood held now were for something else, so they are not taken.
 pub async fn first_event_of(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -1278,6 +1279,11 @@ pub async fn first_event_of(
             "SELECT entry_id FROM world.bond_events
              WHERE agent_id = $1 AND person_id = $2 AND kind = $3 AND state = 'active'
                  AND (message_id = ANY($4) OR entry_id = ANY($5))
+                 AND ($3 <> 'making_up' OR occurred_at >= coalesce(
+                     (SELECT cause.occurred_at FROM world.bonds AS b
+                      JOIN world.bond_events AS cause ON cause.entry_id = b.mood_entry_id
+                      WHERE b.agent_id = $1 AND b.person_id = $2
+                          AND b.mood_name IN ('annoyed', 'hurt', 'lonely')), occurred_at))
              ORDER BY occurred_at, entry_id LIMIT 1",
             &[
                 &agent.as_str(),

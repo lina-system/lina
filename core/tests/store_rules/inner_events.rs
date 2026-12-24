@@ -1239,10 +1239,12 @@ async fn one_suggestion_brought_up_again_is_one_event() {
             json!(["r1", "r2"]),
         ),
         ("So, the call at six?", dislike, json!(["r1", "r2", "r3"])),
+        // Names only a message that repeated the request and has no event of its own.
+        ("The call at six, please.", dislike, json!(["r1"])),
         (
             "Six, you useless thing.",
             Some("rough_words"),
-            json!(["r1", "r2"]),
+            json!(["r1", "r2", "r3"]),
         ),
     ];
     said.extend((0..5).map(|_| ("It rains.", None, json!([]))));
@@ -1267,11 +1269,88 @@ async fn one_suggestion_brought_up_again_is_one_event() {
         [
             event("repeated_dislike", "msg:m0"),
             event("rough_words", "msg:m2"),
-            event("rough_words", "msg:m4"),
+            event("rough_words", "msg:m5"),
         ]
     );
     let notes = count_of(&owner, "SELECT count(*) FROM memory.inner_notes", &[]).await;
-    assert_eq!(notes, 11, "a message has no reading of its own");
+    assert_eq!(notes, 12, "a message has no reading of its own");
+}
+
+/// The same amends offered twice in one quarrel ease once. Offered again after a new hurt, they are for that one.
+#[tokio::test]
+async fn the_same_amends_count_once_for_each_hurt() {
+    let (db, owner) = open_owner("inner_events_amends").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    set_models(&owner).await;
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    let offer = "Let me cook dinner to make up for it.";
+    let said = [
+        (
+            "You are useless.",
+            "rough_words",
+            json!([]),
+            MoodStrength::Strong,
+            false,
+        ),
+        (offer, "making_up", json!([]), MoodStrength::Moderate, true),
+        (
+            offer,
+            "making_up",
+            json!(["r1"]),
+            MoodStrength::Moderate,
+            true,
+        ),
+        (
+            "Useless again.",
+            "rough_words",
+            json!([]),
+            MoodStrength::Moderate,
+            false,
+        ),
+        (
+            offer,
+            "making_up",
+            json!(["r2", "r3"]),
+            MoodStrength::Mild,
+            true,
+        ),
+    ];
+    let replies = said.iter().map(|(_, kind, repeats, ..)| {
+        answer(json!({"kind": kind, "about": "the harsh word", "repeats": repeats}))
+    });
+    let magpie = Magpie::start(replies.collect());
+    let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
+    let mut moods = Vec::new();
+    for (nth, (text, ..)) in said.iter().enumerate() {
+        let at = t0 + TimeDelta::hours(nth as i64);
+        say(&owner, conversation, &format!("m{nth}"), text, at).await;
+        inner_events::pass(&store, &gateway, &alpha, at, CONFIG())
+            .await
+            .unwrap();
+        let state = store
+            .scoped(&alpha, async |tx| {
+                bonds::read(tx, &alpha, OWNER_PERSON_ID, at).await
+            })
+            .await
+            .unwrap();
+        let mood = state.mood.unwrap();
+        moods.push((mood.strength, mood.acknowledged));
+    }
+    let event = |kind: &str, key: &str| (kind.to_owned(), key.to_owned());
+    assert_eq!(
+        kinds(&owner).await,
+        [
+            event("rough_words", "msg:m0"),
+            event("making_up", "msg:m1"),
+            event("rough_words", "msg:m3"),
+            event("making_up", "msg:m4"),
+        ]
+    );
+    assert_eq!(moods, said.map(|(.., strength, known)| (strength, known)));
 }
 
 /// An acceptance is one event about what was accepted. It settles no taste, permission or setting.
