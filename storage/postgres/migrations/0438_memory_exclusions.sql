@@ -18,7 +18,7 @@
 --       talk.withheld_values(uuid), talk.withheld_turns(), talk.has_ended(uuid), talk.finish_withheld(uuid),
 --       talk.withhold_later(uuid), talk.later_without(uuid), talk.withhold_own(uuid, boolean),
 --       talk.withhold_at_start(), talk.withhold_again(uuid[]), talk.withhold_earlier(uuid[]),
---       talk.erase_in_digest(text, jsonb, text[], text[]), talk.erase_in_text(text, text[], text[]), talk.erase_in_json(jsonb, text[], text[], text, text),
+--       talk.erase_places(text, text[], text[], jsonb), talk.erase_in_digest(text, jsonb, text[], text[]), talk.erase_in_text(text, text[], text[]), talk.erase_in_json(jsonb, text[], text[], text, text),
 --       goals.erase_withheld_requests(uuid[], text[], text[], text[]), goals.without_withheld(text, text[], text[], text[]),
 --       memory.erase_withheld_sources(bigint[], text[]), memory.exclude(text, bigint, text),
 --       memory.release_exclusion(text, bigint, text), memory.states_excluded(text), memory.without_excluded(text, text),
@@ -536,20 +536,56 @@ CREATE FUNCTION memory.states_excluded(content text) RETURNS boolean
                    WHERE e.holder = public.lina_current_person() AND e.released_at IS NULL);
 $$;
 
--- A text with "[not kept: <scope>]" in place of each statement of one of the scopes.
-CREATE FUNCTION memory.without_statements(content text, scopes text[]) RETURNS text
+-- Takes the texts of "gone" that go as they stand out of a text: a statement, which leaves its entry in "marks", and a value
+-- of over 200 signs. "quoted" adds the places of a digest's quotes, by their distances from its end (0431). All are looked up
+-- in the text as it was, since two statements can share a sentence. Places that overlap go as one and leave the first mark.
+CREATE FUNCTION talk.erase_places(body text, gone text[], marks text[], quoted jsonb DEFAULT '[]') RETURNS text
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-    scope text;
-    statement text;
+    size CONSTANT integer := char_length(body);
+    firsts integer[] := '{}';
+    pasts integer[] := '{}';
+    names text[] := '{}';
+    kept text := '';
+    unread integer := 1;
+    at integer;
+    further integer;
+    place record;
 BEGIN
-    FOREACH scope IN ARRAY scopes LOOP
-        FOR statement IN SELECT s FROM memory.statements(content, scope) AS s GROUP BY s ORDER BY char_length(s) DESC LOOP
-            content := replace(content, statement, '[not kept: ' || scope || ']');
+    FOR n IN 1 .. cardinality(gone) LOOP
+        CONTINUE WHEN gone[n] = '' OR marks[n] IS NULL AND char_length(gone[n]) <= 200;
+        at := strpos(body, gone[n]);
+        WHILE at > 0 LOOP
+            firsts := firsts || at;
+            pasts := pasts || at + char_length(gone[n]);
+            names := names || coalesce(marks[n], '[not kept]');
+            further := strpos(substr(body, at + 1), gone[n]);
+            at := CASE WHEN further > 0 THEN at + further ELSE 0 END;
         END LOOP;
     END LOOP;
-    RETURN content;
+    FOR place IN
+        SELECT p.* FROM (
+            SELECT * FROM unnest(firsts, pasts, names)
+            UNION ALL
+            SELECT greatest(size - q."from" + 1, 1), least(size - q."to" + 1, size + 1), '[not kept]'
+            FROM jsonb_to_recordset(quoted) AS q ("from" integer, "to" integer) WHERE q."from" > q."to"
+        ) AS p (first, past, mark)
+        ORDER BY p.first, p.past DESC, p.mark COLLATE "C"
+    LOOP
+        IF place.first >= unread THEN
+            kept := kept || substr(body, unread, place.first - unread) || place.mark;
+        END IF;
+        unread := greatest(unread, place.past);
+    END LOOP;
+    RETURN kept || substr(body, unread);
 END $$;
+
+-- A text with "[not kept: <scope>]" in place of each statement of one of the scopes.
+CREATE FUNCTION memory.without_statements(content text, scopes text[]) RETURNS text
+    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT talk.erase_places(content, coalesce(array_agg(s), '{}'), coalesce(array_agg('[not kept: ' || scope || ']'), '{}'))
+    FROM unnest(scopes) AS scope, memory.statements(content, scope) AS s;
+$$;
 
 -- Takes each text of "gone" out. A statement is replaced as it stands by its entry in "marks"; a value has no entry there
 -- and goes wherever it is written, as "[not kept]". A tool's arguments and results are anyone's data, so a number that is the
@@ -600,43 +636,21 @@ BEGIN
         END IF;
     END IF;
     signs := memory.signs(body);
+    body := talk.erase_places(body, gone, marks);
     FOR n IN 1 .. cardinality(gone) LOOP
-        IF marks[n] IS NOT NULL OR char_length(gone[n]) > 200 THEN
-            body := replace(body, gone[n], coalesce(marks[n], '[not kept]'));
-        ELSIF strpos(signs, memory.signs(gone[n])) > 0 THEN
+        IF marks[n] IS NULL AND char_length(gone[n]) <= 200 AND strpos(signs, memory.signs(gone[n])) > 0 THEN
             body := regexp_replace(body, memory.value_pattern(gone[n]), '[not kept]', 'g');
         END IF;
     END LOOP;
     RETURN body;
 END $$;
 
--- The same for a digest or note, which names each message it quotes by two distances from its end (0431). A changed one
--- loses every quote whole, so that no later forget of such a message has to find it. A withheld sentence can begin before a
--- quote or run past its end, so both are looked up in the text as it was: chr(57344) stands for each sign that goes.
+-- The same for a digest or note, which names each message it quotes (0431). A changed one loses every quote whole, so that no
+-- later forget of such a message has to find it.
 CREATE FUNCTION talk.erase_in_digest(body text, quoted jsonb, gone text[], marks text[]) RETURNS text
-    LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-    hole CONSTANT text := chr(57344);
-    untold text := body;
-    unquoted text := body;
-    quote record;
-BEGIN
-    IF talk.erase_in_text(body, gone, marks) = body THEN
-        RETURN body;
-    END IF;
-    FOR n IN 1 .. cardinality(gone) LOOP
-        IF marks[n] IS NOT NULL THEN
-            untold := replace(untold, gone[n], repeat(hole, char_length(gone[n])));
-        END IF;
-    END LOOP;
-    FOR quote IN SELECT q."from", q."to" FROM jsonb_to_recordset(quoted) AS q ("from" integer, "to" integer) LOOP
-        unquoted := overlay(unquoted PLACING repeat(hole, quote."from" - quote."to")
-            FROM char_length(body) - quote."from" + 1 FOR quote."from" - quote."to");
-    END LOOP;
-    SELECT string_agg(CASE WHEN t.a = hole THEN hole ELSE t.b END, '' ORDER BY t.n) INTO body
-    FROM unnest(string_to_array(untold, NULL), string_to_array(unquoted, NULL)) WITH ORDINALITY AS t (a, b, n);
-    RETURN talk.erase_in_text(regexp_replace(body, hole || '+', '[not kept]', 'g'), gone, marks);
-END $$;
+    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp
+RETURN CASE WHEN talk.erase_in_text(body, gone, marks) = body THEN body
+    ELSE talk.erase_in_text(talk.erase_places(body, gone, marks, quoted), gone, marks) END;
 
 -- What may be kept of a text that serves no turn, such as a to-do or an idea. "Buy 3 brushes. My room is 3." keeps the
 -- brushes. "about" is a text whose values go too, such as the message a reason was written for.
@@ -1386,7 +1400,7 @@ REVOKE ALL ON FUNCTION memory.statements(text, text), memory.stated(text, text),
     memory.excluded_values(text, text), memory.states_excluded(text), memory.without_statements(text, text[]),
     memory.erase_withheld_sources(bigint[], text[]), goals.without_withheld(text, text[], text[], text[]),
     goals.erase_withheld_requests(uuid[], text[], text[], text[]), talk.erase_in_json(jsonb, text[], text[], text, text),
-    talk.erase_in_digest(text, jsonb, text[], text[]), talk.erase_in_text(text, text[], text[]), talk.withhold_on_message(), talk.withhold_open_turns(),
+    talk.erase_places(text, text[], text[], jsonb), talk.erase_in_digest(text, jsonb, text[], text[]), talk.erase_in_text(text, text[], text[]), talk.withhold_on_message(), talk.withhold_open_turns(),
     talk.erase_withheld(uuid, boolean), talk.later_without(uuid), talk.withhold_again(uuid[]), talk.withhold_earlier(uuid[]), talk.erase_withheld_on_settle(), talk.keep_from(bigint, text),
     talk.without_withheld(text, text[], text[], text[]), memory.says_nothing(text), talk.withholds_from(text),
     memory.erase_withheld_rules(text, timestamptz, text[], text[], text[], text[]),

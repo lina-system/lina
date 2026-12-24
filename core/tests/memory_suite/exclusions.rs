@@ -4462,7 +4462,7 @@ async fn an_erasure_takes_every_quote_out_of_a_digest_and_a_later_forget_misses_
     );
     // Each digest as the text between the quotes, and the quotes by their place in "said".
     let after = "; next: Call the landlord about the deposit and both keys before Friday evening";
-    let digests: [(&str, &[&str], &[usize]); 3] = [
+    let digests: [(&str, &[&str], &[usize]); 4] = [
         (
             "a:elsewhere",
             &[
@@ -4481,6 +4481,15 @@ async fn an_erasure_takes_every_quote_out_of_a_digest_and_a_later_forget_misses_
                 "",
             ],
             &[3, 4],
+        ),
+        // The detail stands outside every quote.
+        (
+            "a:direction",
+            &[
+                "Direction: My studio room number is QZ4471.\n- person: ",
+                "",
+            ],
+            &[0],
         ),
     ];
     for (uid, between, quotes) in digests {
@@ -4516,9 +4525,10 @@ async fn an_erasure_takes_every_quote_out_of_a_digest_and_a_later_forget_misses_
     eq!(
         left,
         [
-            "The person said about this goal:\n- message 1: [not kept]\n[not kept]",
+            "The person said about this goal:\n- message 1: [not kept]\n[not kept: studio room number]",
             "Request ledger:\n- [open] [not kept]",
-            "Earlier in this conversation:\n[not kept]",
+            "Earlier in this conversation:\n[not kept: studio room number]",
+            "Direction: [not kept: studio room number].\n- person: [not kept]",
         ]
     );
     eq!(cnt!(c, "talk.messages WHERE native -> 'quoted' <> '[]'"), 0);
@@ -4549,26 +4559,97 @@ async fn two_excluded_details_that_share_a_sentence_both_go_whole() {
         c,
         "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'studio room number'), ('owner', 'door code')"
     );
-    let words = "My studio room number has changed since last week. So has the door code. The new one is 312.";
     let app = open_conv(&c, "a", "app").await;
     let person = Some("person:owner");
-    let (turn, ..) = insert_turn_msg(&c, app, "a", "running", "a:said", person, words).await;
-    ex!(
+    for (n, first, second) in [
+        (0, "studio room number", "door code"),
+        (1, "door code", "studio room number"),
+    ] {
+        let words = format!(
+            "The kiln is blue. My {first} has changed since last week. So has the {second}. The new one is 312."
+        );
+        let uid = format!("a:said{n}");
+        let (turn, ..) = insert_turn_msg(&c, app, "a", "running", &uid, person, &words).await;
+        ex!(
+            c,
+            "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+            turn
+        );
+        let left = format!("The kiln is blue. [not kept: {first}].");
+        let message: String = q1!(c, "SELECT content FROM talk.messages WHERE uid = $1", uid);
+        eq!(message, left);
+        for scopes in [vec![first, second], vec![second, first]] {
+            let record: String = q1!(c, "SELECT memory.without_statements($1, $2)", words, scopes);
+            eq!(record, left, "{scopes:?}");
+        }
+    }
+}
+
+/// What goes is looked up in the text as it was, whatever the order. "A" and "B" stand for what a statement leaves.
+#[tokio::test]
+async fn texts_that_overlap_touch_or_hold_each_other_leave_nothing() {
+    let db = db_init("exclusion_places", &["a"]);
+    let c = owner(&db).await;
+    let long = "x".repeat(201);
+    let spaced = "  one\u{a0}two\r\n\n\tthree \u{2007}\n";
+    let cases: [(&str, Vec<(&str, Option<&str>)>, &str); 9] = [
+        (
+            "one two three four.",
+            vec![("one two", Some("A")), ("two three", Some("B"))],
+            "A four.",
+        ),
+        (
+            "one two three four.",
+            vec![("one ", Some("A")), ("two", Some("B"))],
+            "AB three four.",
+        ),
+        (
+            "one two three four.",
+            vec![("one two three", Some("A")), ("two", Some("B"))],
+            "A four.",
+        ),
+        (
+            "one two three four.",
+            vec![("one two", Some("A")), ("one two three", Some("B"))],
+            "B four.",
+        ),
+        ("one two. one two.", vec![("one two", Some("A"))], "A. A."),
+        (
+            "one two one two one.",
+            vec![("one two one", Some("A"))],
+            "A.",
+        ),
+        (
+            "one two three.",
+            vec![("one two", Some("A")), ("one two", Some("B"))],
+            "A three.",
+        ),
+        (
+            &format!("one {long} two"),
+            vec![("one x", Some("A")), (&long, None)],
+            "A two",
+        ),
+        (spaced, vec![("four", Some("A")), (&long, None)], spaced),
+    ];
+    for (text, gone, left) in cases {
+        for gone in [gone.clone(), gone.into_iter().rev().collect()] {
+            let (texts, marks): (Vec<&str>, Vec<Option<&str>>) = gone.into_iter().unzip();
+            let now: String = q1!(
+                c,
+                "SELECT talk.erase_in_text($1, $2, $3)",
+                text,
+                texts,
+                marks
+            );
+            eq!(now, left, "{texts:?}");
+        }
+    }
+    // No row holds distances outside its text. One that did would lose too much, and the turn would still end.
+    let now: String = q1!(
         c,
-        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
-        turn
+        "SELECT talk.erase_in_digest('one two', '[{\"from\": 99, \"to\": 4}, {\"from\": 3, \"to\": -9}]', '{wo}', '{A}')"
     );
-    let message: String = q1!(c, "SELECT content FROM talk.messages WHERE uid = 'a:said'");
-    let record: String = q1!(
-        c,
-        "SELECT memory.without_statements($1, ARRAY['studio room number', 'door code'])",
-        words
-    );
-    let left: Vec<&String> = [&message, &record]
-        .into_iter()
-        .filter(|text| text.contains("312"))
-        .collect();
-    eq!(left, Vec::<&String>::new());
+    eq!(now, "[not kept] [not kept]");
 }
 
 /// The end of the turn lets the next one begin and the exclusion go on at the same moment. Both note the values for it.
