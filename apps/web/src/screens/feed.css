@@ -46,7 +46,7 @@
 .feed-new > span { display: grid; place-items: center; min-height: var(--touch-min); border-bottom: var(--line) solid var(--separator); color: var(--accent); }
 .feed-scroll, .feed-reader { overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--inset) 32px; }
 .phone-main:has(> .feed-list, > .feed-reading > .feed-reader) { padding-bottom: 0; scroll-padding-bottom: 0; }
-.stack :is(.feed-scroll, .feed-reader) { padding-bottom: var(--scroll-end); scroll-padding-bottom: var(--scroll-end); }
+.stack :is(.feed-scroll, .feed-reader) { padding-bottom: var(--list-end); scroll-padding-bottom: var(--list-end); }
 .feed-scroll:not(:has(.feed-day)) { padding-top: var(--list-start); }
 .feed-reading > .feed-reader { padding-top: var(--list-start); }
 .phone-main > .feed-reading > .feed-reader { padding-top: 0; }

@@ -13,6 +13,8 @@ test("Feed rows clear the tabs and use dividers only between entries", async ({ 
     await expect(page.locator(width === 390 ? ".stack:not([data-rail])" : width === 768 ? ".stack[data-rail]" : ".split")).toBeVisible();
     const tabs = page.locator(".feed-tools .underline-tabs");
     await expect(page.locator(".feed-post").first()).toBeVisible();
+    // Posts and articles are two reads: while one is pending, a row above the first post says so.
+    await expect(page.locator(".feed-scroll > .empty")).toHaveCount(0);
     await page.evaluate(() => document.fonts.ready);
     const row = (await tabs.boundingBox())!;
     const head = (await page.locator(".navbar, .toolbar").first().boundingBox())!;

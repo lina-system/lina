@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use chrono::DateTime;
-use lina_core::memory::readers::{self, Endpoints, ReaderState};
+use lina_core::channels::readers::{self, Endpoints, ReaderState};
 use lina_core::serve;
 use lina_core::settings::SettingsWrite;
 use serde_json::{Value, json};
@@ -120,7 +120,12 @@ async fn calendar_progress_requires_a_current_pass_and_an_uninterrupted_connecti
     .await;
     state.save(&path).unwrap();
     assert_eq!(owner_coverage(&api).await["calendar"]["status"], "read");
-    c.execute("UPDATE memory.channel_passes SET good_at=good_at+interval '1 year' WHERE channel='calendar'",&[]).await.unwrap();
+    c.execute(
+        "UPDATE channels.passes SET good_at=good_at+interval '1 year' WHERE channel='calendar'",
+        &[],
+    )
+    .await
+    .unwrap();
     assert_eq!(
         owner_coverage(&api).await["calendar"],
         json!({"status":"unknown"})
@@ -142,7 +147,12 @@ async fn calendar_progress_requires_a_current_pass_and_an_uninterrupted_connecti
         }
     });
     endpoints.calendar = format!("http://{}", crate::harness::serve(app).await);
-    c.execute("UPDATE memory.channel_passes SET good_at=good_at-interval '1 year' WHERE channel='calendar'",&[]).await.unwrap();
+    c.execute(
+        "UPDATE channels.passes SET good_at=good_at-interval '1 year' WHERE channel='calendar'",
+        &[],
+    )
+    .await
+    .unwrap();
     let pending = readers::run_once(
         &store,
         &os,
