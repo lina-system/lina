@@ -243,8 +243,22 @@ async fn a_new_profile_goes_to_a_machine_that_takes_runs_and_is_no_users_compute
     }
     set(&["user_computer"], &["main_core"]).await;
     assert_eq!(place().await, None, "no machine can keep a profile");
-    // A node one release behind gets no new run until it is upgraded, so it comes after one that does.
     set(&build, &build).await;
+    // A node kept for tasks that name its OS would refuse most runs of the profile.
+    for (kept, back) in [
+        ("os_only = true", "os_only = false"),
+        (
+            "facts = facts || '{\"os_only\": true}'",
+            "facts = facts - 'os_only'",
+        ),
+    ] {
+        for (change, first) in [(kept, own), (back, r.node)] {
+            let sql = format!("UPDATE public.nodes SET {change} WHERE node_id = $1");
+            ex!(&r.s, &sql, r.node.0);
+            assert_eq!(place().await, Some(first.0), "{change}");
+        }
+    }
+    // A node one release behind gets no new run until it is upgraded, so it comes after one that does.
     ex!(
         &r.s,
         "UPDATE public.nodes SET facts = facts || '{\"no_new_work\": true}' WHERE node_id = $1",

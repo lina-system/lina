@@ -1304,11 +1304,12 @@ pub(crate) async fn takes_runs(
 }
 
 /// Registry projection for placing a signed-in browser profile: the joined nodes that have a browser host and may take
-/// the runs that use it. Never a user computer: a profile does not live on the person's own device, and only the helper
-/// controls the screen there.
+/// the runs that use it. A node kept for tasks that name its OS refuses most of them. Never a user computer: a profile
+/// does not live on the person's own device, and only the helper controls the screen there.
 pub(crate) const BROWSER_HOSTS: &str = concat!(
     "(SELECT node_id, name, seen_at, facts FROM public.nodes n
-    WHERE removed_at IS NULL AND token_sha256 IS NOT NULL AND (facts->>'browser')::boolean AND ",
+    WHERE removed_at IS NULL AND token_sha256 IS NOT NULL AND (facts->>'browser')::boolean
+        AND NOT os_only AND NOT coalesce((facts->>'os_only')::boolean, false) AND ",
     takes_runs!("n"),
     " AND NOT ",
     in_roster!("n", "entry->'roles' ? 'user_computer'"),
