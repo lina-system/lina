@@ -394,6 +394,9 @@ async fn relayed(
         (status, headers, reply.bytes().await.unwrap())
     };
     let name = path.rsplit('/').next().unwrap().to_owned();
+    if name != "poll" && !answer.0.is_success() {
+        eprintln!("relay: {name} got {}", answer.0);
+    }
     relay.seen.lock().unwrap().push((name, answer.0));
     answer
 }
