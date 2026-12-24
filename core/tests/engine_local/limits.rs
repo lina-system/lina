@@ -97,7 +97,7 @@ while [ ! -f "$d/$$.exit" ] && [ ! -f "$d/all" ]; do sleep 0.01; done
     )
     .unwrap();
     let magpie = Magpie::start(vec![]);
-    let core = stand.core(&db, &magpie, &["--engine-limit", "2", "--store-pool", "16"]);
+    let core = stand.core(&db, &magpie, &["--engine-limit", "2", "--store-pool", "17"]);
     let pids = || {
         fs::read_to_string(dir.join("pids"))
             .unwrap_or_default()
@@ -143,14 +143,14 @@ async fn a_small_pool_is_refused_and_cancelled_or_failed_starts_leave_the_place_
     db.lina_core(&["agent", "set", "bravo", "--model", "test-model"]);
     let m = Magpie::start(vec![]);
     let refused = server::command(&db, &m)
-        .args(["--engine-limit", "2", "--store-pool", "15"])
+        .args(["--engine-limit", "2", "--store-pool", "16"])
         .env_remove("LINA_STORE_DSN")
         .output()
         .unwrap();
     assert!(!refused.status.success());
     assert!(
         String::from_utf8_lossy(&refused.stderr)
-            .contains("--store-pool 15 is below the required 16")
+            .contains("--store-pool 16 is below the required 17")
     );
     let stand = StandIn::new("limits", "cancel");
     let core = stand.core(&db, &m, &["--engine-limit", "1"]);

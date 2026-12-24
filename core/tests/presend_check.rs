@@ -16,11 +16,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use lina_core::model::Magpie as Gateway;
 use lina_core::store::{AgentId, Store};
+use lina_core::talk::bond_guard::{BondReplyBoundary, EmptyInner};
 use lina_core::talk::presend::{
     Boundary, CheckOutcome, Disabled, DraftReply, NeedsCheck, SafePath, TurnContext,
 };
 use lina_core::talk::{self, TestFrame, TestServices, Turn};
+use lina_core::world::context::system_clock;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -1795,6 +1798,116 @@ async fn goal_retry_preserves_opening_line_when_relay_runs_ahead_of_converse() {
         .unwrap()
         .get(0);
     assert_eq!(state, "complete");
+}
+
+/// The `bond_reply` check holds back talk only. Its judge gives no answer here, and each reply is about work the turn
+/// itself does not name (lina#181).
+#[tokio::test]
+async fn a_reply_about_work_is_delivered_though_its_own_message_names_none() {
+    let add = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker,
+                   scope, content, content_sha256, ts, native)
+               VALUES ($1, 'agent', $2, $3, $3, $4, 'user', 'owner', 'agent', 'Check this.', $1, now(), $5)";
+    let mut lost = Vec::new();
+    for case in ["carried", "added", "findings"] {
+        let db = support::database(&format!("presend_work_{case}"));
+        let own = owner(&db).await;
+        db.world_on();
+        own.batch_execute(
+            r#"INSERT INTO public.settings (rev, by, base, settings, changes) VALUES (1, '{"kind": "test"}', 0,
+                   '{"model_uses": {"judge": {"model": "test-judge", "reasoning_effort": "low"}}}', '[]')"#,
+        )
+        .await
+        .unwrap();
+        let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+        let mut turn = seed_turn(&own).await;
+        let conversation = turn.conversation;
+        let mut steps = vec![json!({"type": "echo_user"})];
+        match case {
+            // The turn carries a request that an earlier, failed turn had named as work.
+            "carried" => {
+                own.execute(
+                    "UPDATE talk.turns SET state = 'failed', ended_at = now() WHERE turn_id = $1",
+                    &[&turn.id],
+                )
+                .await
+                .unwrap();
+                let next = queue_turn(&own, AGENT, conversation).await;
+                own.execute(
+                    "UPDATE talk.messages SET native = native || $2 WHERE turn_id = $1",
+                    &[
+                        &turn.id,
+                        &json!({"kind": {"how": "review", "what": "document"}, "carried": next.id}),
+                    ],
+                )
+                .await
+                .unwrap();
+                turn = next;
+            }
+            // The core opened the turn, and the person points at an item while it runs.
+            "added" => {
+                own.execute(
+                    "UPDATE talk.messages SET speaker = 'gateway', native = $2 WHERE turn_id = $1",
+                    &[&turn.id, &json!({"awaiting": {}})],
+                )
+                .await
+                .unwrap();
+                steps.push(json!({"type": "touch", "file": "running"}));
+                steps.push(json!({"type": "wait_file", "file": "added"}));
+            }
+            _ => steps.push(
+                json!({"type": "background_delivered", "ids": [Uuid::new_v4()], "delivered_at": 1}),
+            ),
+        }
+        steps.push(
+            json!({"type": "line", "line": assistant_line("a1", 100, "The report is fine.")}),
+        );
+        steps.push(json!({"type": "settled", "says": 1, "outcome": "completed"}));
+        let eng = ScriptedEngine::new(&format!("work_{case}"), json!([steps]));
+        let boundary = Arc::new(BondReplyBoundary::new(
+            store.clone(),
+            Arc::new(Gateway::new("http://127.0.0.1:9/v1", "test-key").unwrap()),
+            Arc::new(EmptyInner),
+            system_clock(),
+        ));
+        let svc = services(store, eng.dir.join("home"), boundary);
+        let engine = talk::test_engine(eng.script.clone(), eng.dir.join("home"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let person = async {
+            if case == "added" {
+                eng.wait_for("running").await;
+                let item = json!({"ref": {"kind": "item", "id": "todo-1"}});
+                own.execute(
+                    add,
+                    &[
+                        &"alpha:item",
+                        &AGENT,
+                        &conversation.to_string(),
+                        &turn.id,
+                        &item,
+                    ],
+                )
+                .await
+                .unwrap();
+                eng.touch("added");
+            }
+        };
+        tokio::join!(
+            talk::test_run_turn(&svc, &engine, clone_turn(&turn), tx, std::future::pending()),
+            person
+        );
+        let told: i64 = own
+            .query_one(
+                "SELECT count(*) FROM talk.messages WHERE turn_id = $1 AND role = 'assistant' AND content = 'The report is fine.'",
+                &[&turn.id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if told != 1 {
+            lost.push(case);
+        }
+    }
+    assert_eq!(lost, [""; 0], "work replies the person never got");
 }
 
 #[tokio::test]

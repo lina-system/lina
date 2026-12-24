@@ -1977,6 +1977,39 @@ pub async fn test_run_turn(
     run::run(&services.0, engine, turn, frames, stop, || {}).await;
 }
 
+/// Sends `words` about the item `item` into `turn` while it runs, as the person's message to the open conversation does.
+/// The message counts as stopped once the returned sender is gone.
+#[cfg(feature = "test-tools")]
+#[must_use]
+pub fn test_steer(
+    services: &TestServices,
+    turn: &Turn,
+    words: &str,
+    item: impl Into<Option<Uuid>>,
+) -> tokio::sync::broadcast::Sender<AgentId> {
+    let (stopping, stopped) = tokio::sync::broadcast::channel(1);
+    let stops = steer::Stops {
+        agent: stopped,
+        conversation: tokio::sync::broadcast::channel(1).1,
+    };
+    let target = Target {
+        conversation: Some(turn.conversation),
+        item: item.into(),
+        direct_goal: None,
+        clarification: false,
+    };
+    let steer = steer::Steer::new(
+        turn.agent.clone(),
+        target,
+        Uuid::new_v4(),
+        Input::from_words(input::Client::Web, words),
+        tokio::sync::mpsc::unbounded_channel().0,
+        stops,
+    );
+    services.0.steers.push(turn.conversation, steer);
+    stopping
+}
+
 /// Withdraws the stored tool result `uid`, as a turn does when memory changed while the tool read.
 #[cfg(feature = "test-tools")]
 pub async fn test_scrub_tool_result(store: &Store, turn: &Turn, uid: &str) -> Result<(), String> {

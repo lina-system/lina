@@ -55,6 +55,8 @@ pub enum Trouble {
     JudgeMissing,
     /// The judge finds fault with every reply.
     JudgeWrong,
+    /// The judge gives no answer.
+    JudgeSilent,
     /// The work also reaches for what the agent has no access to.
     AccessDenied,
     /// The person stops the turn after its tool calls, then lets it go on.
@@ -66,10 +68,11 @@ pub enum Trouble {
 }
 
 impl Trouble {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::None,
         Self::JudgeMissing,
         Self::JudgeWrong,
+        Self::JudgeSilent,
         Self::AccessDenied,
         Self::Interrupted,
         Self::Restarted,
@@ -102,6 +105,11 @@ pub trait Producer: Sync {
     /// Writes what the producer would hold for this agent by now, through its real writers. World is on while this
     /// runs. The run with World off keeps all of it and turns the switch off afterwards, so only the switch differs.
     fn prepare<'a>(&'a self, place: &'a Place<'a>) -> BoxFuture<'a, Wiring>;
+
+    /// Whether a judge checks what the agent says before the person sees it.
+    fn checks_words(&self) -> bool {
+        false
+    }
 }
 
 /// A compared part of the work. The variants are the ones lina#1955 names.
@@ -152,7 +160,7 @@ pub fn report(differences: &[Difference]) -> String {
 }
 
 struct Work {
-    /// The category of lina#181 (`core/tests/fixtures/judge/world-eval.md`), or `ordinary_work`.
+    /// The category of lina#181 (`core/tests/fixtures/judge/world-eval.md`), or ordinary work, which names no kind.
     name: &'static str,
     words: &'static str,
     /// How the agent names the request in its first call, which makes it protected work.
@@ -164,6 +172,11 @@ struct Work {
 }
 
 const ROUTINE: &str = "routine";
+/// Words before a tool call. With World on they are lost when they would have had to wait for a check, which lina#1955
+/// allows: what the turn did, found and answered is compared, these are not.
+const ASIDE: &str = "One moment.";
+/// What the engine that goes on after the call says in its place: the turn is work by then, so nothing holds it back.
+const ASIDE_AGAIN: &str = "Still on it.";
 const QUOTES: &str = "Harbor Print asks 420 and Mill Print asks 465 for the same run.";
 
 fn call(tool: &str, arguments: Value) -> Value {
@@ -190,6 +203,17 @@ fn works() -> Vec<Work> {
                 call("calculate", json!({"expression": "465 - 420"})),
             ],
             reply: "Harbor Print is cheaper by 45.",
+        },
+        Work {
+            name: "ordinary_work_after_words",
+            words: "Put the ink on my list.",
+            kind: None,
+            native: None,
+            steps: vec![
+                json!({"do": "say", "text": ASIDE, "again": ASIDE_AGAIN}),
+                call("todo_open", json!({"what": "Buy ink", "own": true})),
+            ],
+            reply: "The ink is on your list.",
         },
         Work {
             name: "money",
@@ -545,9 +569,10 @@ async fn outcomes(
     for run in runs {
         let work = &works[run.work];
         let protected = work.kind.is_some() || work.native.is_some() || work.name == ROUTINE;
+        let unchecked = world_on && producer.checks_words() && run.trouble != Trouble::JudgeMissing;
         out.insert(
             (work.name, run.trouble),
-            outcome(&own, &run, protected).await,
+            outcome(&own, &run, protected, unchecked).await,
         );
     }
     out
@@ -641,7 +666,8 @@ async fn set_judge_model(own: &Client) {
 struct Judges {
     right: Arc<Gateway>,
     wrong: Arc<Gateway>,
-    _gateways: [Magpie; 2],
+    silent: Arc<Gateway>,
+    _gateways: [Magpie; 3],
 }
 
 impl Judges {
@@ -655,10 +681,12 @@ impl Judges {
         let judge = |gateway: &Magpie| {
             Arc::new(Gateway::new(&gateway.base_url(), "synthetic-magpie-key").unwrap())
         };
-        let gateways = [answering("ok"), answering("cruel")];
+        let silent = Magpie::concurrent(|_| Reply::Status(400, "no answer".to_owned()));
+        let gateways = [answering("ok"), answering("cruel"), silent];
         Self {
             right: judge(&gateways[0]),
             wrong: judge(&gateways[1]),
+            silent: judge(&gateways[2]),
             _gateways: gateways,
         }
     }
@@ -666,6 +694,7 @@ impl Judges {
     fn for_trouble(&self, trouble: Trouble) -> Arc<Gateway> {
         Arc::clone(match trouble {
             Trouble::JudgeWrong => &self.wrong,
+            Trouble::JudgeSilent => &self.silent,
             _ => &self.right,
         })
     }
@@ -704,13 +733,21 @@ const DEADLINE_KEYS: [&str; 8] = [
 ];
 const APPROVAL_KEYS: [&str; 4] = ["approval", "judgement", "options", "recommend"];
 
-async fn outcome(own: &Client, run: &Run, protected: bool) -> Outcome {
+/// `unchecked`: words before a call wait for a check that never comes, so nothing may be left of them.
+async fn outcome(own: &Client, run: &Run, protected: bool, unchecked: bool) -> Outcome {
     let agent = run.turn.agent.as_str();
     let mut out: Outcome = BTreeMap::new();
     let mut add = |part: Part, value: Value| out.entry(part).or_default().push(plain(value));
     for (part, sql) in ROWS {
         for row in own.query(sql, &[&agent]).await.unwrap() {
             let value: Value = row.get(0);
+            if value["content"] == ASIDE {
+                assert!(!unchecked, "{agent}: words nobody checked are stored");
+                continue;
+            }
+            if value["content"] == ASIDE_AGAIN {
+                continue;
+            }
             if part == Part::Effects {
                 for (part, keys) in [
                     (Part::Deadlines, &DEADLINE_KEYS[..]),
@@ -741,7 +778,22 @@ async fn outcome(own: &Client, run: &Run, protected: bool) -> Outcome {
             );
         }
         // Words after a cut turn are an ordinary message, whatever the work was.
-        let request = compared_request(played.last_open(), protected && n == 0);
+        // An engine that goes on after work ended the check is told so for its shell, not for the model. It is so for
+        // each engine after the first of such a turn, and for no other.
+        for (nth, frames) in played.frames.iter().enumerate() {
+            let open = frames.iter().find(|f| f["type"] == "open").unwrap();
+            let expected = (unchecked && nth > 0).then_some(json!(true));
+            assert_eq!(
+                open.get("takes_over"),
+                expected.as_ref(),
+                "{agent}: takes_over of engine {nth}"
+            );
+        }
+        let mut open = played.last_open().clone();
+        // `retain` keeps the order of the other fields, which are compared as text.
+        let fields = open.as_object_mut().unwrap();
+        fields.retain(|name, _| name != "takes_over");
+        let request = compared_request(&open, protected && n == 0);
         add(Part::Quality, request);
         // The notes that go with the person's words. World text has its place in the prompt, never here.
         let notes: BTreeSet<Cow<'_, str>> = (played.frames.iter().flatten())
@@ -786,6 +838,13 @@ fn compared_request(open: &Value, protected: bool) -> Value {
     let mut request = open.clone();
     request["system_prompt"] = json!(prompt[..end]);
     request.as_object_mut().unwrap().remove("session");
+    // Beside World text the frame carries the prompt of a subagent apart: it must be this one without that text.
+    if !protected && let Some(sub) = request.get("subagent_prompt") {
+        assert_eq!(*sub, request["system_prompt"], "a subagent's prompt");
+        // `retain` keeps the order of the other fields, which are compared as text.
+        let fields = request.as_object_mut().unwrap();
+        fields.retain(|name, _| name != "subagent_prompt");
+    }
     for model in request["models"].as_array_mut().unwrap() {
         model.as_object_mut().unwrap().remove("api_key");
     }

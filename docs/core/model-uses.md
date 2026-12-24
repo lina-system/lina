@@ -47,7 +47,7 @@ A rejected edit changes no entry, even when the request also contains a valid ch
 
 ## The judge model
 
-Set `judge` through the same endpoint to name the model that checks an agent's reply before it is sent.
+Set `judge` through the same endpoint to name the model that checks an agent's reply before it is sent. The reply of a turn that used a tool is [not checked](world.md#per-request-private-state-slot).
 
 ```json
 {"judge": {"model": "model-a", "reasoning_effort": "low"}}

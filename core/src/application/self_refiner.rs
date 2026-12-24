@@ -6,6 +6,8 @@
 mod episodes;
 mod persona;
 
+pub(super) use persona::{Stated, Values, stated};
+
 use tokio::sync::Notify;
 
 use crate::memory::refine::{self, Night};
@@ -117,7 +119,7 @@ async fn ask(
         return Call::Never("the provider refuses this text");
     }
     eprintln!(
-        "lina-core: the self refiner leaves {subject} for a later night: {}",
+        "lina-core: the self refiner leaves {subject} for later: {}",
         error.into_message()
     );
     Call::Failed

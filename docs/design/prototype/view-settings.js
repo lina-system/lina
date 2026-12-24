@@ -51,9 +51,9 @@ const setGroup = (title, rows) =>
   `<section class="set-group">${title ? `<h3>${title}</h3>` : ''}<div>${rows.join('')}</div></section>`
 const setPill = (text) => `<small class="set-pill">${text}</small>`
 const setValue = (text) => `<small class="set-end">${text}</small>`
-// One line per service, and under it one per account that gives nothing. An unknown amount has no number and no bar.
+// One line per service, and under it one per account that gives nothing. An account whose state is not known says so before its last amount, with the time of that reading, and has no bar.
 const setQuota = (service, text, left, accounts = []) =>
-  `<div class="set-row set-quota"><span class="set-lines"><span>${service}</span>${left == null ? '' : `<progress max="100" value="${left}" aria-label="${service} 남은 양"></progress>`}</span>${setValue(text)}${accounts.map(([number, state]) => `<small class="set-account"><span>계정 ${number}</span><span>${state}</span></small>`).join('')}</div>`
+  `<div class="set-row set-quota"><span class="set-lines"><span>${service}</span>${left == null ? '' : `<progress max="100" value="${left}" aria-label="${service} 남은 양"></progress>`}</span>${setValue(setParts(text))}${accounts.map(([number, state]) => `<small class="set-account"><span>계정 ${number}</span><span>${setParts(state)}</span></small>`).join('')}</div>`
 const setLead = (key) => `<span class="set-lead">${icon(key)}</span>`
 const setChoice = (title, detail, on) =>
   `<button type="button" role="radio" class="set-choice" aria-checked="${on}" data-do="flag"><i class="set-radio"></i>${setLines(title, detail)}</button>`
@@ -137,8 +137,10 @@ const settingPages = {
         setQuota('서비스 가', '가장 적은 한도 · 남은 양 40% · 2일 후', 40, [
           [1, '다 씀 · 3일 후'],
           [3, '로그인 필요'],
+          [4, '확인 못 함 · 측정 시각 모름 · 남은 양 72%'],
+          [5, '확인 못 함'],
         ]),
-        setQuota('서비스 나', '확인 못 함', null, [[1, '다 씀 · 5시간 후']]),
+        setQuota('서비스 나', '확인 못 함 · 7시간 전 측정 · 가장 적은 한도 · 남은 양 40%', null),
         setQuota('서비스 다', '쓸 수 있는 계정 없음', null, [
           [1, '일시 중지됨'],
           [2, '로그인 필요'],

@@ -4,6 +4,8 @@
 use serde::Deserialize;
 
 use crate::application::inner_life::Refusals;
+use crate::application::self_refiner::{self, Values};
+use crate::memory::refine::ModelSpec;
 use crate::memory::{briefing, refine};
 use crate::model::{Magpie, Purpose, Request};
 use crate::store::{AgentId, Store, StoreError};
@@ -72,6 +74,7 @@ pub enum Reading {
 
 struct Input {
     source: ReadingSource,
+    spec: ModelSpec,
     text: String,
     has_rules: bool,
     digest: String,
@@ -86,12 +89,16 @@ async fn input(store: &Store, agent: &AgentId) -> Result<Option<Input>, StoreErr
             let Some(source) = bonds::reading_source(tx).await? else {
                 return Ok(None);
             };
+            let Some((_, spec)) = refine::current_agent(tx).await? else {
+                return Ok(None);
+            };
             let rules = briefing::agent_rules(tx).await?;
             let text = serde_json::json!({"persona": source.persona, "rules": rules}).to_string();
             let digest = refine::digest(SYSTEM, &text);
             Ok(
                 (source.last_digest.as_deref() != Some(&digest)).then_some(Input {
                     source,
+                    spec,
                     text,
                     has_rules: !rules.is_empty(),
                     digest,
@@ -99,6 +106,14 @@ async fn input(store: &Store, agent: &AgentId) -> Result<Option<Input>, StoreErr
             )
         })
         .await
+}
+
+const CHANGED: &str = "the persona or a rule changed";
+
+/// Whether `asked` is still what stands: the persona, a rule or the World switch may change while the model answers.
+async fn still_due(store: &Store, agent: &AgentId, asked: &Input) -> Result<bool, StoreError> {
+    let now = input(store, agent).await?;
+    Ok(now.is_some_and(|now| now.digest == asked.digest))
 }
 
 /// What one accepted answer sets.
@@ -109,13 +124,13 @@ struct Effective {
     moods_start_stronger: bool,
 }
 
-fn effective(raw: &str, input: &Input) -> Result<Effective, String> {
-    let answer: Answer = serde_json::from_str(raw.trim()).map_err(|e| e.to_string())?;
-    let slip_sentence = answer
+fn accepted(raw: &str, input: &Input) -> Result<Answer, String> {
+    let mut answer: Answer = serde_json::from_str(raw.trim()).map_err(|e| e.to_string())?;
+    answer.slip_sentence = answer
         .slip_sentence
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
-    if let Some(slip) = &slip_sentence
+    if let Some(slip) = &answer.slip_sentence
         && !bonds::validate_slip_sentence(&input.source.persona, slip)
     {
         return Err("the slip sentence is not a sentence of the persona".to_owned());
@@ -123,6 +138,11 @@ fn effective(raw: &str, input: &Input) -> Result<Effective, String> {
     if answer.fixed_rule.is_some() && !input.has_rules {
         return Err("a fixed rule was read where the agent has none".to_owned());
     }
+    Ok(answer)
+}
+
+/// The person's rule wins over `shown`, what the persona states or was read to say.
+fn effective(answer: Answer, shown: Values) -> Effective {
     let fixed = answer.fixed_rule.unwrap_or(FixedRule {
         reveal: None,
         covers: None,
@@ -135,18 +155,18 @@ fn effective(raw: &str, input: &Input) -> Result<Effective, String> {
         DisplayRuleSource::Persona
     };
     let rule = DisplayRule {
-        pace: Some(answer.pace),
-        reveal: fixed.reveal.unwrap_or(answer.reveal),
-        covers: fixed.covers.unwrap_or(answer.covers),
-        slip_sentence,
+        pace: shown.pace,
+        reveal: fixed.reveal.unwrap_or(shown.reveal),
+        covers: fixed.covers.unwrap_or(shown.covers),
+        slip_sentence: answer.slip_sentence,
         source,
     };
-    Ok(Effective {
+    Effective {
         rule,
         strength_cap: fixed.strength_cap,
         moods_start_stronger: fixed.stronger,
         minds_unanswered_first: answer.minds_unanswered == YesNo::Yes,
-    })
+    }
 }
 
 /// Reads `agent`'s display rule again when its persona or its own fixed rules changed since the last reading.
@@ -176,20 +196,62 @@ pub async fn read(
         Ok(done) => done.text,
         Err(error) => return Ok(Reading::Refused(error.into_message())),
     };
-    let read = match effective(&text, &asked) {
-        Ok(read) => read,
+    let answer = match accepted(&text, &asked) {
+        Ok(answer) => answer,
         Err(reason) => {
             refusals.count(agent, &asked.source.model, &asked.digest);
             return Ok(Reading::Refused(reason));
         }
     };
-    // The persona or a rule may have changed while the model answered.
-    match input(store, agent).await? {
-        Some(now) if now.digest == asked.digest => {}
-        _ => return Ok(Reading::Refused("the persona or a rule changed".to_owned())),
+    let persona = &asked.source.persona;
+    let shown = Values {
+        pace: Some(answer.pace),
+        reveal: answer.reveal,
+        covers: answer.covers.clone(),
+    };
+    let stated = match refusals.stated(agent, persona) {
+        Some(stated) => stated,
+        None => {
+            if !still_due(store, agent, &asked).await? {
+                return Ok(Reading::Refused(CHANGED.to_owned()));
+            }
+            let checked = self_refiner::stated(model, agent, &asked.spec, persona, &shown).await;
+            // A value quoted wrongly may still be a stated one, and here the reading would replace it.
+            let checked = checked.and_then(|stated| {
+                if stated.quotes(persona) {
+                    Ok(stated)
+                } else {
+                    Err(Some(
+                        "a sentence said to state a value is not in the persona",
+                    ))
+                }
+            });
+            match checked {
+                Ok(stated) => {
+                    refusals.keep_stated(agent, persona, stated.clone());
+                    stated
+                }
+                // What stands may be stated by the persona, so nothing unchecked takes its place.
+                Err(reason) => {
+                    if reason.is_some() {
+                        refusals.count(agent, &asked.source.model, &asked.digest);
+                    }
+                    let reason = reason.unwrap_or("no answer to what the persona states");
+                    return Ok(Reading::Refused(reason.to_owned()));
+                }
+            }
+        }
+    };
+    let read = effective(answer, stated.over(persona, shown));
+    if !still_due(store, agent, &asked).await? {
+        return Ok(Reading::Refused(CHANGED.to_owned()));
     }
-    store
+    let stored = store
         .scoped(agent, async |tx| {
+            // This holds the switch until the reading is stored.
+            if friendships::active_since(tx).await?.is_none() {
+                return Ok(false);
+            }
             bonds::set_reading(
                 tx,
                 &asked.digest,
@@ -198,8 +260,13 @@ pub async fn read(
                 read.minds_unanswered_first,
                 read.moods_start_stronger,
             )
-            .await
+            .await?;
+            Ok(true)
         })
         .await?;
-    Ok(Reading::Stored)
+    Ok(if stored {
+        Reading::Stored
+    } else {
+        Reading::Refused("World was turned off".to_owned())
+    })
 }

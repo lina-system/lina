@@ -704,6 +704,19 @@ fn check_uses(
                         from.title
                     ));
                 };
+                let (allowed, given) = (&own.values, &theirs.values);
+                if !allowed.is_empty()
+                    && !given.is_empty()
+                    && !allowed.iter().any(|v| given.contains(v))
+                {
+                    return Err(format!(
+                        "uses of '{title}' can never hold: {field} may only be {}, and {output} of task {source} ('{}') may \
+                         only be {}, so give the two lists a value in common",
+                        allowed.join(", "),
+                        from.title,
+                        given.join(", ")
+                    ));
+                }
                 theirs.kind == own.kind
             }
             (None, Some(_)) => own.kind == OutputType::String && own.values.is_empty(),
@@ -920,6 +933,52 @@ mod tests {
         let mut saved = step(&[1], TaskNeeds::default());
         saved.needs.order_only.clear();
         assert_eq!(plan(saved, 3), Ok(()));
+    }
+
+    #[test]
+    fn a_text_that_repeats_another_shares_a_value_with_it() {
+        let said = |values: &[&str]| TaskNeeds {
+            outputs: serde_json::from_value(
+                json!([{"name": "verdict", "type": "string", "values": values}]),
+            )
+            .unwrap(),
+            ..TaskNeeds::default()
+        };
+        let plan = |theirs: &[&str], own: &[&str], first_new| {
+            let mut second = uses(json!({"output": "verdict"}), "verdict");
+            second.outputs = said(own).outputs;
+            let steps = BTreeMap::from([(1, step(&[], said(theirs))), (2, step(&[1], second))]);
+            check_steps(&steps, first_new)
+        };
+        for (theirs, own) in [
+            (&["ship", "hold"][..], &["hold", "later"][..]),
+            (&["ship", "hold"], &["ship", "hold"]),
+            (&[], &["ship"]),
+            (&["ship"], &[]),
+            (&[], &[]),
+        ] {
+            assert_eq!(plan(theirs, own, 1), Ok(()), "{theirs:?} {own:?}");
+        }
+        let refused = plan(&["ship", "hold"], &["yes", "no"], 1).unwrap_err();
+        assert!(
+            refused.contains("yes, no") && refused.contains("ship, hold"),
+            "{refused}"
+        );
+        // A plan saved before the rule goes on, until a new plan replaces the step it repeats.
+        assert_eq!(plan(&["ship", "hold"], &["yes", "no"], 3), Ok(()));
+        let mut second = uses(json!({"output": "verdict"}), "verdict");
+        second.outputs = said(&["ship"]).outputs;
+        let mut removed = step(&[], said(&["ship"]));
+        removed.waits = false;
+        let mut replaced = BTreeMap::from([(1, removed), (2, step(&[1], second))]);
+        for (values, fits) in [(&["ship", "hold"][..], true), (&["yes"], false)] {
+            let newer = TaskNeeds {
+                replaces: Some(1),
+                ..said(values)
+            };
+            replaced.insert(3, step(&[], newer));
+            assert_eq!(check_steps(&replaced, 3).is_ok(), fits, "{values:?}");
+        }
     }
 
     fn when(field: &str, equals: Value) -> TaskNeeds {

@@ -22,7 +22,7 @@ export function Group({ title, label, aside, error, testid, cards = false, title
 
 /** Several facts in one line: it breaks between them, never inside one that fits. */
 type Sub = string | readonly string[] | null;
-const Parts = ({ parts }: { parts: readonly string[] }) => <>{parts.map((part, index) => <Fragment key={index}>{index ? " " : null}<span class="whole">{index < parts.length - 1 ? part + SEP.trimEnd() : part}</span></Fragment>)}</>;
+export const Parts = ({ parts }: { parts: readonly string[] }) => <>{parts.map((part, index) => <Fragment key={index}>{index ? " " : null}<span class="whole">{index < parts.length - 1 ? part + SEP.trimEnd() : part}</span></Fragment>)}</>;
 export const Lines = ({ title, sub }: { title: string; sub?: Sub }) => <span class="lines"><span class="title wrap-line">{title}</span>{sub?.length ? <span class="sub wrap-line">{typeof sub === "string" ? sub : <Parts parts={sub} />}</span> : null}</span>;
 
 type Row = { title: string; sub?: Sub; lead?: ComponentChildren; value?: string; valueTone?: string; pill?: PillState; error?: string; to?: string; locked?: boolean; readOnly?: boolean; control?: ComponentChildren; testid?: string };

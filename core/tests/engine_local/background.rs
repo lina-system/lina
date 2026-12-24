@@ -1351,12 +1351,16 @@ async fn finding_of_a_stopped_turn(name: &str, rebuild: Rebuild) {
             sent.text().await.unwrap()
         })
     };
+    // A turn looks for findings only after it has said its message. The refused request shows that it has looked, so the
+    // first engine is not given the finding.
     let first = say(json!([
+        {"type": "detach_task", "id": "d0", "call": "c0", "label": "x", "task": "", "context": ""},
+        {"type": "wait", "for": "detach_accepted"},
         {"type": "wait", "file": go.to_str().unwrap()},
         answer_frame("a1", Some(1), "First."),
     ]));
-    wait_until("the first turn runs", async || {
-        (!stand_in.of("say").is_empty()).then_some(())
+    wait_until("the first turn has looked for findings", async || {
+        (!stand_in.of("detach_accepted").is_empty()).then_some(())
     })
     .await;
     // The finding comes while the first turn runs and belongs to no message, so stopping the second keeps it.
@@ -1388,7 +1392,7 @@ async fn finding_of_a_stopped_turn(name: &str, rebuild: Rebuild) {
     .await;
     std::fs::write(&go, "go").unwrap();
     wait_until("the second turn has the finding", async || {
-        (!stand_in.of("detach_accepted").is_empty()).then_some(())
+        (stand_in.of("detach_accepted").len() == 2).then_some(())
     })
     .await;
     let uid: String = scalar(
@@ -1458,7 +1462,7 @@ async fn finding_of_a_stopped_turn(name: &str, rebuild: Rebuild) {
                 {"type": "wait", "for": "stop"},
             ]));
             wait_until("the third turn runs", async || {
-                (stand_in.of("detach_accepted").len() == 2).then_some(())
+                (stand_in.of("detach_accepted").len() == 3).then_some(())
             })
             .await;
             assert_eq!(stand_in.of("background_result").len(), 1, "taken over");

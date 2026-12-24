@@ -110,6 +110,8 @@ export interface OpenFrame {
 	compaction: boolean;
 	/** Enable async jobs, shell auto-backgrounding, and core-owned detached subagent handoff. */
 	async_jobs: boolean;
+	/** The session goes on with a turn of an engine that is gone: what that one left running outlives this turn too. */
+	takes_over?: boolean;
 }
 export type RetryReason = "unavailable" | "check_failed" | "low_confidence";
 
@@ -185,7 +187,7 @@ export type CoreFrame =
 	| { type: "note"; note_id: string; text: string }
 	| { type: "stop" }
 	| RetryFrame
-	| { type: "hold"; hard?: boolean }
+	| { type: "hold"; hard?: boolean; keep_subagents?: boolean }
 	| ToolResultFrame
 	| VerdictFrame
 	| MaskedFrame
@@ -523,6 +525,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 	const browser = parseBrowser(frame);
 	const write = writeTarget(frame);
 	const subagent_prompt = opt(frame, "subagent_prompt", isString, "a string");
+	const takes_over = opt(frame, "takes_over", isBool, "a boolean");
 	return {
 		type: "open",
 		version,
@@ -553,6 +556,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		...(browser && { browser }),
 		...(write !== undefined && { write }),
 		...(subagent_prompt !== undefined && { subagent_prompt }),
+		...(takes_over !== undefined && { takes_over }),
 	};
 }
 
@@ -590,7 +594,8 @@ export function parseCoreFrame(line: string): CoreFrame {
 			return { type: frame.type };
 		case "hold": {
 			const hard = opt(frame, "hard", isBool, "a boolean");
-			return { type: "hold", ...(hard !== undefined && { hard }) };
+			const keep_subagents = opt(frame, "keep_subagents", isBool, "a boolean");
+			return { type: "hold", ...(hard !== undefined && { hard }), ...(keep_subagents !== undefined && { keep_subagents }) };
 		}
 		case "retry": {
 			if (frame.images !== undefined && frame.images !== false)
