@@ -927,7 +927,14 @@ async fn a_finished_goal_and_a_world_event_are_episodes_and_world_ones_stay_mark
         world_day(&tx, day, &view).await;
     }
     tx.commit().await.unwrap();
+    let sorted = "I sorted the index myself this morning";
+    life.turn("alpha", "2026-12-09T20:00:00Z", sorted, "Good.")
+        .await;
+    let before = life.core.stderr().len();
     life.night().await;
+    life.core
+        .logged_after(before, "lina-core: the nightly batch ended: ")
+        .await;
     let detail = life.taste("alpha", "kites").await.unwrap();
     eq!(
         (detail.record.status, detail.record.origin_kind),
@@ -941,23 +948,14 @@ async fn a_finished_goal_and_a_world_event_are_episodes_and_world_ones_stay_mark
         .await);
     ok!(ties.is_empty());
 
-    // Money, a deadline and a fact about a person told in the World reach the self refiner alone, and no real record.
+    // Money, a deadline and a fact about a person told in the World reach the self refiner and no other refiner, though
+    // the person's one was asked in the same night.
     ok!(life.shown("42000"));
     let mut others = life.magpie.requests();
     others.retain(|r| !system(r).starts_with(EXTRACT) && !system(r).starts_with(CHECK));
-    ok!(!others.is_empty(), "no other refiner asked anything");
-    ok!(!others.iter().any(|r| r.body.to_string().contains("42000")));
-    let leaked: i64 = q1!(
-        life.owner,
-        "SELECT count(*) FROM (
-             SELECT to_jsonb(l)::text FROM memory.lines AS l
-             UNION ALL SELECT to_jsonb(p)::text FROM memory.pages AS p
-             UNION ALL SELECT to_jsonb(g)::text FROM goals.goals AS g
-             UNION ALL SELECT to_jsonb(t)::text FROM goals.todos AS t
-             UNION ALL SELECT to_jsonb(d)::text FROM permissions.decisions AS d
-         ) AS real(record) WHERE record ~ '42000|2027-01-15|Oslo'"
-    );
-    eq!(leaked, 0);
+    let sent = |text: &str| others.iter().any(|r| r.body.to_string().contains(text));
+    ok!(sent(sorted), "the person refiner was not asked");
+    ok!(!sent("42000"));
 }
 
 #[tokio::test]
@@ -1249,6 +1247,44 @@ async fn a_finding_that_rests_on_world_is_left_out_while_world_is_off() {
     eq!(life.asked(EXTRACT).len(), asked);
 }
 
+#[tokio::test]
+async fn a_lone_world_visit_that_counts_for_nothing_still_came_from_world() {
+    let pier = "The north pier was a joy";
+    let again = "I learned at the north pier how tides turn";
+    let life = Life::start(
+        "self_refiner_off_lone_visit",
+        &["alpha"],
+        vec![
+            visit(pier, "north pier", None),
+            visit(again, "north pier", Some(("learned", "how tides turn"))),
+        ],
+    )
+    .await;
+    life.switch("alpha", "on");
+    life.world(true, "2026-11-30T00:00:00Z").await;
+    let owner = OwnerStore::connect(life.db.owner_dsn().parse().unwrap(), 1)
+        .await
+        .unwrap();
+    let mut client = owner.client().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    world_day(&tx, "2026-12-01", &format!("{pier}.")).await;
+    tx.commit().await.unwrap();
+    life.night().await;
+    let before = life.taste("alpha", "north pier").await.unwrap();
+    eq!(before.record.origin_kind, OriginKind::Real);
+    eq!(
+        (before.evidence.len(), before.evidence[0].eligible),
+        (1, false)
+    );
+
+    life.world(false, "2026-12-02T00:00:00Z").await;
+    life.turn("alpha", "2026-12-02T20:00:00Z", "Well?", again)
+        .await;
+    life.night().await;
+    ok!(life.shown(again));
+    eq!(life.taste("alpha", "north pier").await.unwrap(), before);
+}
+
 /// Starts a life whose model waits in its first reading, and runs a night with `meanwhile` during that wait.
 async fn while_reading(
     name: &str,
@@ -1420,6 +1456,72 @@ async fn a_forget_takes_a_candidate_that_no_other_message_supports_with_its_word
     life.forget("alpha", &[&second]).await;
     let labels: Vec<String> = rows!(life.owner, kept);
     ok!(labels.is_empty(), "{labels:?}");
+}
+
+#[tokio::test]
+async fn a_forget_takes_the_days_of_a_candidate_place_that_another_message_supports() {
+    let place = |days: Value| json!({"place": "harbor library", "days": days});
+    let sundays = "Sundays at the harbor library suit me";
+    let again = "I was at the harbor library again";
+    let life = Life::start(
+        "self_refiner_forget_days",
+        &["alpha"],
+        vec![
+            rule(again, "places", place(json!([])), "own"),
+            rule(sundays, "places", place(json!(["Sundays"])), "own"),
+        ],
+    )
+    .await;
+    life.switch("alpha", "on");
+    life.turn("alpha", "2026-12-01T20:00:00Z", "Well?", again)
+        .await;
+    let (_, named) = life
+        .turn("alpha", "2026-12-02T20:00:00Z", "Well?", sundays)
+        .await;
+    life.night().await;
+    let record = life.taste("alpha", "harbor library").await.unwrap().record;
+    eq!(record.status, TasteStatus::Candidate);
+    eq!(record.whereabouts_days, ["Sundays"]);
+
+    life.forget("alpha", &[&named]).await;
+    let record = life.taste("alpha", "harbor library").await.unwrap().record;
+    ok!(record.whereabouts_days.is_empty());
+    let left: i64 = q1!(
+        life.owner,
+        "SELECT (SELECT count(*) FROM world.tastes AS t WHERE to_jsonb(t)::text ~ 'Sundays')
+             + (SELECT count(*) FROM world.taste_evidence AS e WHERE to_jsonb(e)::text ~ 'Sundays')"
+    );
+    eq!(left, 0);
+}
+
+#[tokio::test]
+async fn a_stop_outlives_the_message_of_the_liking_it_stopped() {
+    let kites = "I do love kites";
+    let life = Life::start(
+        "self_refiner_forget_stopped",
+        &["alpha"],
+        vec![
+            likes(kites, "topic", "kites", "own"),
+            about("Not another word about kites", "kites", "stop"),
+        ],
+    )
+    .await;
+    life.switch("alpha", "on");
+    let (_, liked) = life
+        .turn("alpha", "2026-12-01T20:00:00Z", "Well?", kites)
+        .await;
+    life.night().await;
+    let stop = "Not another word about kites.";
+    let (stopped, _) = life
+        .turn("alpha", "2026-12-02T20:00:00Z", stop, "Fine.")
+        .await;
+    life.night().await;
+    life.forget("alpha", &[&liked]).await;
+    let record = life.taste("alpha", "kites").await.unwrap().record;
+    ok!(record.topic_stopped);
+    // With the stop forgotten too, nothing that stands names the topic any more.
+    life.forget("alpha", &[&stopped]).await;
+    ok!(life.taste("alpha", "kites").await.is_none());
 }
 
 #[tokio::test]

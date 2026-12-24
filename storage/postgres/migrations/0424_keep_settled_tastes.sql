@@ -5,7 +5,7 @@
 -- Restated: world.taste_keep_history() from 0206, and the trigger taste_check_evidence from 0346.
 -- Rollback: DROP TRIGGER tastes_forget_quotes ON talk.messages;
 --     DROP FUNCTION talk.tastes_forget_quotes(), world.forget_taste_quotes(text, bigint, text),
---     talk.message_stands(text, bigint);
+--     talk.message_stands(text, bigint), talk.message_names(text, text, text);
 --     DROP TRIGGER taste_check_evidence_change ON world.taste_evidence;
 --     restore world.taste_keep_history() from 0206, the trigger taste_check_evidence from 0346, and what is dropped here
 --     from 0340, 0345 and 0346, functions before triggers.
@@ -63,9 +63,22 @@ CREATE FUNCTION talk.message_stands(p_agent_id text, p_message_id bigint) RETURN
 $$;
 REVOKE ALL ON FUNCTION talk.message_stands(text, bigint) FROM PUBLIC, lina_app;
 
+-- Whether a message that stands holds these words itself.
+CREATE FUNCTION talk.message_names(p_agent_id text, p_source_ref text, p_words text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT EXISTS (
+        SELECT
+        FROM talk.messages AS m
+        WHERE m.agent_id = p_agent_id AND 'msg:' || m.uid = p_source_ref AND m.forgotten_at IS NULL
+          AND strpos(lower(m.content), lower(p_words)) > 0
+    );
+$$;
+REVOKE ALL ON FUNCTION talk.message_names(text, text, text) FROM PUBLIC, lina_app;
+
 -- A note holds a message's words, and so does the label of a candidate. The label, and the time and days of a place, stay
--- where they were settled: in an adopted taste and in a place the person stated. The rest are ids. Rows from before 0346
--- name their messages by uid alone.
+-- where they were settled: in an adopted taste and in a place the person stated. A candidate that another source supports
+-- stays without the time and days of this message. A stop the person asked for in words that name the topic supports it
+-- too, or a later liking would show again. The rest are ids. Rows from before 0346 name their messages by uid alone.
 CREATE FUNCTION world.forget_taste_quotes(p_agent_id text, p_message_id bigint, p_uid text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -97,11 +110,22 @@ BEGIN
           AND t.entry_mode = 'episode'
           AND t.status = 'candidate'
           AND NOT t.is_person_entry
-          AND EXISTS (
+          AND (EXISTS (
               SELECT
               FROM world.taste_evidence AS e
               WHERE e.agent_id = t.agent_id AND e.taste_id = t.id AND e.message_id = p_message_id
-          )
+          ) OR EXISTS (
+              SELECT
+              FROM world.taste_events AS h
+              WHERE h.agent_id = t.agent_id AND h.taste_id = t.id AND h.reason = 'topic_stopped'
+                AND h.source_ref = 'msg:' || p_uid
+          ))
+          AND NOT (t.topic_stopped_at IS NOT NULL AND EXISTS (
+              SELECT
+              FROM world.taste_events AS h
+              WHERE h.agent_id = t.agent_id AND h.taste_id = t.id AND h.reason = 'topic_stopped'
+                AND talk.message_names(h.agent_id, h.source_ref, t.label)
+          ))
           AND NOT EXISTS (
               SELECT
               FROM world.taste_evidence AS e
@@ -113,6 +137,19 @@ BEGIN
     LOOP
         DELETE FROM world.taste_evidence WHERE agent_id = p_agent_id AND taste_id = v_taste_id;
         DELETE FROM world.tastes WHERE agent_id = p_agent_id AND id = v_taste_id;
+    END LOOP;
+    FOR v_taste_id IN
+        UPDATE world.taste_evidence AS e
+        SET statement_time = NULL, statement_days = '{}'
+        FROM world.tastes AS t
+        WHERE t.agent_id = e.agent_id AND t.id = e.taste_id
+          AND t.entry_mode = 'episode' AND t.status = 'candidate' AND NOT t.is_person_entry
+          AND e.agent_id = p_agent_id AND e.message_id = p_message_id
+          AND NOT talk.message_stands(e.agent_id, e.message_id)
+          AND (e.statement_time IS NOT NULL OR e.statement_days <> '{}')
+        RETURNING e.taste_id
+    LOOP
+        PERFORM world.recompute_taste_state(p_agent_id, v_taste_id, now());
     END LOOP;
 END $$;
 REVOKE ALL ON FUNCTION world.forget_taste_quotes(text, bigint, text) FROM PUBLIC, lina_app;
