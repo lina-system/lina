@@ -299,8 +299,14 @@ async fn appraise(
     appraisal::enqueue_new_owner_messages(store, agent, OWNER_PERSON_ID, STREAM, now, config)
         .await?;
     let client = appraisal::client(gateway, choice);
-    // A refused job comes due again later, so each round takes another one.
+    // A refused job comes due again later, so each round takes another one. World may be turned off during a call.
     loop {
+        let on_since = store
+            .scoped(agent, async |tx| friendships::on_since(tx).await)
+            .await?;
+        if on_since.is_none_or(|on| on > since) {
+            return Ok(());
+        }
         match appraisal::run_once(store, Some(&client), agent, OWNER_PERSON_ID, now, config).await?
         {
             StepOutcome::Idle | StepOutcome::NoModel => return Ok(()),

@@ -583,6 +583,43 @@ async fn what_waited_when_world_went_off_is_not_felt_once_it_is_on_again() {
     );
 }
 
+/// The pass has asked about one message when World goes off, and asks about no other.
+#[tokio::test]
+async fn a_pass_reads_no_further_message_once_world_is_off() {
+    let (db, owner) = open_owner("inner_events_off_meanwhile").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let t0 = ts("2026-12-01T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    set_models(&owner).await;
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    say(&owner, conversation, "first", "Morning.", t0).await;
+    say(&owner, conversation, "second", "My mother died.", t0).await;
+    let (release, gate) = std::sync::mpsc::channel();
+    let calm = json!({"kind": null, "felt": "calm", "plain_unsaid": "Morning"});
+    let magpie = Magpie::start(vec![
+        Reply::Gated(vec![calm.to_string()], gate),
+        answer(json!({"felt": "sad for them", "heavy_news": true})),
+    ]);
+    let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
+    let off = async {
+        until_asked(&magpie, 1).await;
+        world_off(&owner, t0 + TimeDelta::seconds(10)).await;
+        release.send(()).unwrap();
+    };
+    let (passed, ()) = tokio::join!(
+        inner_events::pass(&store, &gateway, &alpha, t0, CONFIG()),
+        off
+    );
+    passed.unwrap();
+    assert_eq!(
+        magpie.requests().len(),
+        1,
+        "a message is read while World is off"
+    );
+}
+
 /// One silence of nine days, in which the agent writes first three times at growing gaps.
 #[tokio::test]
 async fn a_silence_after_the_agents_own_first_message_counts_once_and_only_for_one_that_minds_it() {
