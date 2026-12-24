@@ -573,7 +573,8 @@ async fn a_commit_made_while_the_core_is_away_is_pushed_before_the_run_is_report
     fs::write(work.join("proceed"), b"").unwrap();
     relay.answered("push", StatusCode::BAD_GATEWAY).await;
     lease_runs_out(&h, run).await;
-    // No poll renews the lease before the core let the push through, so the push always meets a lease that is over.
+    // No poll renews the lease before the core answered that the run still holds its branch, so that question always
+    // meets a lease that is over. A poll may renew it before the push that follows.
     relay.refuse(&["/poll"]);
     relay.answered("push", StatusCode::NO_CONTENT).await;
     relay.refuse(&[]);
