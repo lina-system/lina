@@ -188,7 +188,7 @@ public final class CuaDriverSupervisor: @unchecked Sendable {
             "CUA_DRIVER_RS_HOME": driverHome, "CUA_DRIVER_DISABLE_UNRESTRICTED": "1",
             "CUA_DRIVER_RS_UPDATE_CHECK": "false", "CUA_DRIVER_RS_TELEMETRY_ENABLED": "0"]
         if !daemon {
-            // v0.38.0 otherwise self-execs finite commands even with telemetry disabled.
+            // cua-driver otherwise self-execs finite commands even with telemetry disabled.
             // Skip that unchecked second exec for our verified, short-lived CLI queries.
             environment["CUA_DRIVER_CLI_TELEMETRY_CHILD"] = "1"
         }
