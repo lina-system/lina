@@ -425,20 +425,17 @@ pub(super) async fn take_over(
     workspace: (bool, Option<Checkout>),
     clone_limit: Duration,
 ) -> Result<(bool, Option<Checkout>), SetUp> {
-    let dir = folder.root.join(given.run.to_string());
+    let run = given.run.to_string();
     let saved = given.checkpoint.as_ref().and_then(|c| c.restore.as_ref());
     let evicted = match saved {
-        Some(save) => {
-            let root = Dir::open(&folder.root, "")?;
-            match disk::present(root.open_file(&holder(given.run)))? {
-                Some(file) => {
-                    let mut generation = String::new();
-                    file.take(32).read_to_string(&mut generation)?;
-                    generation != save.pair.generation.to_string()
-                }
-                None => false,
+        Some(save) => match disk::present(folder.task().open_file(&holder(given.run)))? {
+            Some(file) => {
+                let mut generation = String::new();
+                file.take(32).read_to_string(&mut generation)?;
+                generation != save.pair.generation.to_string()
             }
-        }
+            None => false,
+        },
         None => true,
     };
     // Before anything is moved or restored, so the next claim does it again when this one is stopped on the way.
@@ -446,13 +443,15 @@ pub(super) async fn take_over(
     if !evicted {
         return Ok(workspace);
     }
-    let left = || dir.symlink_metadata().is_ok_and(|m| m.is_dir());
-    if left() && dir.join("session.jsonl").exists() {
+    let left = folder.task().folder(&run)?;
+    if let Some(left) = &left
+        && left.kind("session.jsonl")?.is_some()
+    {
         let held = Held {
             run: given.run,
             claim: given.claim,
         };
-        engine::recover_usage(core, &folder.root, held).await?;
+        engine::recover_usage(core, &folder.task().path()?, held).await?;
     }
     let restore = saved
         .filter(|_| workspace.0)
@@ -463,18 +462,15 @@ pub(super) async fn take_over(
             "the run goes back to its saved revision",
         )?;
     }
-    if left() {
-        let aside = folder
-            .root
-            .join(format!("{}.before-{}", given.run, given.claim_generation));
+    if left.is_some() {
+        let aside = format!("{run}.before-{}", given.claim_generation);
         note(
             &folder.log,
             format_args!(
-                "an earlier claim of the run was moved off this node; what it left is kept in {}",
-                aside.display()
+                "an earlier claim of the run was moved off this node; what it left is kept in {aside} in the task's folder"
             ),
         );
-        fs::rename(&dir, &aside)?;
+        folder.task().rename(run.as_ref(), aside.as_ref())?;
     }
     let Some(head) = restore else {
         return Ok(workspace);
