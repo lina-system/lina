@@ -39,7 +39,7 @@ use uuid::Uuid;
 use crate::answers::{self, Answers};
 use crate::build_cache::{BuildCacheConfig, PreparedBuildCache};
 use crate::fetch::FetchServer;
-use crate::folder::{Checkout, Folder, LOG, SetUp, note, written};
+use crate::folder::{Checkout, Dir, Folder, SetUp, note, written};
 use crate::mac_slot::{AccountSpec, MacAccountConfig, MacAccountSlot, append_git_safe_directories};
 use crate::measure::Samples;
 use crate::outbound::{self, AUDIT_LOG_FILE, OutboundGate};
@@ -711,22 +711,13 @@ async fn upload_artifacts(
             continue;
         }
         // Snapshot beside work/ and scan as copied so lingering processes cannot alter sent bytes.
-        let copy = folder.root.join("upload");
-        let found = secrets::snapshot(file, &copy, secrets).await;
-        if let Ok(None) = found {
-            match tokio::fs::File::open(&copy).await {
-                Ok(copy) => {
-                    if send(core, held, folder, name, &copy).await {
-                        uploaded.push(name.clone());
-                    }
+        match secrets::snapshot(file, &folder.root, secrets).await {
+            Ok(Ok(copy)) => {
+                if send(core, held, folder, name, &copy).await {
+                    uploaded.push(name.clone());
                 }
-                Err(e) => note(&folder.log, format_args!("could not upload {name}: {e}")),
             }
-        }
-        let _ = fs::remove_file(&copy);
-        match found {
-            Ok(None) => {}
-            Ok(Some(handed)) => return Some(leak(handed, name)),
+            Ok(Err(handed)) => return Some(leak(handed, name)),
             Err(e) => note(&folder.log, format_args!("could not upload {name}: {e}")),
         }
     }
@@ -749,7 +740,7 @@ fn appended(
     events: bool,
     secrets: &[Handed],
 ) -> io::Result<(String, Option<String>)> {
-    let mut log = File::open(folder.root.join(LOG))?;
+    let mut log = &folder.lock;
     let tail_start = from.max(log.metadata()?.len().saturating_sub(LOG_TAIL));
     // JSON escaping in secrets::mask expands up to 6x (`\u00xx`); overlap covers boundary splits.
     let max_sec = secrets
@@ -1251,7 +1242,13 @@ async fn start(
     let (log_from, events) = (folder.log.metadata()?.len(), tool.notes.is_some());
     let stdin = match tool.brief {
         _ if events => Stdio::piped(),
-        Brief::Stdin => Stdio::from(File::open(folder.root.join("brief.md"))?),
+        Brief::Stdin => {
+            // Not brief.md: a tool that can write to the task folder can change that file.
+            let mut input = Dir::open(&folder.root, "")?.unnamed("stdin")?;
+            input.write_all(prepared.brief.as_bytes())?;
+            input.rewind()?;
+            Stdio::from(input)
+        }
         Brief::After(_) => Stdio::null(),
     };
     let [tasks, files] = folder.shared();
@@ -2410,6 +2407,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::folder::LOG;
     use crate::test_support::{TempDir, handed, script};
 
     #[tokio::test]

@@ -12,7 +12,7 @@ use tokio::fs::File;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::Command;
 
-use crate::folder::SECRETS;
+use crate::folder::{Dir, SECRETS};
 use crate::protocol::Handed;
 
 const CHUNK: usize = 1024 * 1024;
@@ -189,26 +189,23 @@ pub async fn search(
     scan_stream(reader, None, secrets).await
 }
 
-/// Copies `from` to `copy` (mode 0600) while scanning, so scanned and uploaded bytes are identical.
+/// Copies `from` into `folder` while scanning and gives the copy, or the secret found. The copy has no name there, so
+/// scanned and uploaded bytes are identical.
 pub async fn snapshot<'a>(
     from: File,
-    copy: &Path,
+    folder: &Path,
     secrets: &'a [Handed],
-) -> io::Result<Option<&'a Handed>> {
-    let mut into = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(copy)
-        .await?;
-    scan_stream(from, Some(&mut into), secrets).await
+) -> io::Result<Result<File, &'a Handed>> {
+    let mut copy = File::from_std(Dir::open(folder, "")?.unnamed("upload")?);
+    let found = scan_stream(from, Some(&mut copy), secrets).await?;
+    Ok(found.map_or(Ok(copy), Err))
 }
 
 #[cfg(test)]
 #[rustfmt::skip]
 mod tests {
     use super::*;
+    use crate::protocol::from_start;
     use crate::test_support::{TempDir, handed};
 
     #[test]
@@ -238,14 +235,16 @@ mod tests {
     #[tokio::test]
     async fn a_copy_holds_the_bytes_that_were_searched_whatever_is_written_after() {
         let temp = TempDir::new("secrets-copy");
-        let (file, copy) = (temp.path().join("notes.md"), temp.path().join("upload"));
+        let file = temp.path().join("notes.md");
         let secrets = [handed("MAIL_PASSWORD", b"mail-pass-7f3k")];
         fs::write(&file, "signed in\n").unwrap();
         let open = || File::from_std(fs::File::open(&file).unwrap());
-        assert!(snapshot(open(), &copy, &secrets).await.unwrap().is_none());
+        let copy = snapshot(open(), temp.path(), &secrets).await.unwrap().ok().unwrap();
         fs::write(&file, "signed in with mail-pass-7f3k\n").unwrap();
-        assert_eq!(fs::read(&copy).unwrap(), b"signed in\n");
-        let found = snapshot(open(), &copy, &secrets).await.unwrap();
+        let mut held = String::new();
+        from_start(&copy).await.unwrap().read_to_string(&mut held).await.unwrap();
+        assert_eq!(held, "signed in\n");
+        let found = snapshot(open(), temp.path(), &secrets).await.unwrap().err();
         assert_eq!(found.map(|h| h.env.as_str()), Some("MAIL_PASSWORD"));
     }
 }

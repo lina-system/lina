@@ -171,6 +171,34 @@ impl Dir {
         Ok(File::from(at::openat(&self.0, name, flags, Mode::empty())?))
     }
 
+    /// Opens the file `name` to write at its end and makes it when it is missing. Anything else there, such as a link,
+    /// is removed first. A FIFO does not block.
+    pub fn append(&self, name: impl AsRef<OsStr>) -> io::Result<File> {
+        let name = name.as_ref();
+        if self.regular(name)?.is_none() {
+            self.remove(name)?;
+        }
+        let flags = OFlags::WRONLY
+            | OFlags::CREATE
+            | OFlags::APPEND
+            | OFlags::NOFOLLOW
+            | OFlags::CLOEXEC
+            | OFlags::NONBLOCK;
+        Ok(File::from(at::openat(&self.0, name, flags, FILE)?))
+    }
+
+    /// Makes a file in place of anything at `name` and takes the name away again, so whoever else can write to this
+    /// folder finds no way to it. It is open to read and write and goes when it is closed.
+    pub fn unnamed(&self, name: impl AsRef<OsStr>) -> io::Result<File> {
+        let name = name.as_ref();
+        self.remove(name)?;
+        let flags =
+            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd = at::openat(&self.0, name, flags, Mode::from_raw_mode(0o600))?;
+        at::unlinkat(&self.0, name, AtFlags::empty())?;
+        Ok(File::from(fd))
+    }
+
     pub fn read(&self, name: impl AsRef<OsStr>) -> io::Result<Option<Vec<u8>>> {
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
         match at::openat(&self.0, name.as_ref(), flags, Mode::empty()) {
@@ -316,7 +344,8 @@ pub struct Folder {
     pub root: PathBuf,
     pub work: PathBuf,
     pub log: File,
-    _lock: File,
+    /// Holds the lock on the log, and reads what this run wrote there: a tool can put another file at its name.
+    pub lock: File,
 }
 
 pub struct Checkout {
@@ -609,12 +638,10 @@ impl Folder {
         let _gate = disk::UnlockOnDrop(gate);
         let root = folder.join("tasks").join(task.to_string());
         fs::create_dir_all(&root)?;
-        let log = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(root.join(LOG))?;
+        let dir = Dir::open(&root, "")?;
+        let log = dir.append(LOG)?;
         // Separate fd for the lock so child copies of `log` never retain the lock across fork.
-        let lock = File::open(root.join(LOG))?;
+        let lock = dir.open_file(LOG)?;
         // A prior drive may need the disk gate for fetch before releasing its log.
         if !crate::try_lock(&lock)? {
             return Ok(Err(lock));
@@ -624,7 +651,7 @@ impl Folder {
             work: root.join("work"),
             root,
             log,
-            _lock: lock,
+            lock,
         }))
     }
 
@@ -756,7 +783,7 @@ impl Folder {
                 .read("exclude")?
                 .unwrap_or_default();
         }
-        fs::write(self.root.join("brief.md"), &brief)?;
+        Dir::open(&self.root, "")?.write("brief.md", brief.as_bytes())?;
         Ok(Prepared {
             continued,
             checkout,
