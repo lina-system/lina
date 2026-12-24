@@ -10,4 +10,4 @@
 ### Changed
 
 - What an agent came to feel about you stays when you correct a message or have it forgotten. Only the words quoted from a forgotten message go (lina#179)
-- The core keeps one more store connection for the work on what agents feel, so an installation that sets `--store-pool` to the old minimum, the engine limit plus 13, is refused at start until it is raised by one (lina#179)
+- The core keeps one more store connection for the work on what agents feel, besides the one for the quota samples (lina#2598). An installation that sets `--store-pool` needs at least the engine limit plus 15, or plus 16 with `--forge-sync`, and is refused at start below that; the default already is enough (lina#179)
