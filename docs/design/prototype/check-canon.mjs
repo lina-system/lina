@@ -174,6 +174,10 @@ for (const phone of [false, true]) {
   run('pushOn=true')
   if (phone) {
     for (const path of ['home', 'related/1', 'profile']) check(path, run(`current=parse('${path}');screen(current)`))
+    // Every row of the connection page opens the goal or file it names.
+    const linked = run(`current=parse('related/1');screen(current)`)
+    const rows = [...linked.matchAll(/<button[^>]*data-do="go:(?:goal|desk)\/\d+"[^>]*class="g-(?:connection|step)/g)]
+    assert(rows.length > 1 && rows.length === (linked.match(/class="g-(?:connection|step)/g) || []).length, 'a connection row opens nothing')
     // Share and the profile menu are pages on a phone. Nothing is drawn from the bottom.
     const sharePage = run(`current=parse('feed/0/share');screen(current)`)
     check('feed/0/share', sharePage)

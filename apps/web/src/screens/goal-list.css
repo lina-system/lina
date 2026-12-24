@@ -172,10 +172,15 @@
 .goal-list .goal-solo > button { position: absolute; top: 8px; right: 8px; width: 32px; min-height: 32px; border-radius: var(--r-ctl); }
 .goal-solo a { color: var(--accent); }
 .split .goal-solo { position: fixed; z-index: 5; top: calc(var(--frame-inset) + var(--toolbar) + 8px); left: calc(var(--rail) + var(--goals) + 8px); width: min(342px, calc(100vw - var(--rail) - var(--goals) - 18px)); max-height: calc(100dvh - var(--toolbar) - 36px); overflow-y: auto; box-shadow: var(--shadow-float); }
-.stack .goal-solo { margin-bottom: 8px; }
 .stack .goal-solo[data-preview] { position: fixed; z-index: 5; inset: auto 10px max(10px, var(--safe-bottom)); max-height: 43dvh; margin: 0; padding: 16px; border-radius: var(--r-menu); box-shadow: var(--shadow-float); }
 /* A row held in the lower half would sit under the sheet, so the sheet goes to the top. */
 .stack .goal-solo[data-preview][data-top] { inset: max(10px, var(--safe-top)) 10px auto; }
+
+/* The same related work as a phone's own page. */
+.goal-related { display: grid; gap: 6px; padding-inline: var(--inset); overflow-wrap: anywhere; }
+.goal-related > b { font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
+.goal-related a { display: flex; align-items: center; min-height: var(--touch-min); color: var(--accent); }
+.goal-related summary { line-height: var(--touch-min); }
 
 /* A goal thread's header: the title, which a press renames, with the goal's state beside it; then the way to its progress
    and results and the way to its agent's ordinary chat, the agent's face and name. */

@@ -155,11 +155,16 @@ export function pageOf(hash: string) {
   if (page === "search" && !WORK_ONLY) return page;
   const route = parse(hash);
   if (WORK_ONLY) return page === "bell" ? page : null;
+  if (homeList(route) && page === "related") return relatedIn(hash) ? page : null;
   if (route.name === "feed" && page === "compose") return page;
   if (route.name === "setting" && route.page === "me" && (page === "profile" || page === "notices")) return page;
   if ((route.name === "nodes" || (route.name === "setting" && route.page === "device")) && page === "join") return page;
   return route.name === "setting" && isFrame(route) && ["rename", "keeper", "renew", "remove"].includes(page) ? page : null;
 }
+const relatedIn = (hash: string) => new URLSearchParams(hash.split("?")[1]).get("goal");
+/** The goal whose connection view the address names: a page on a phone, the card beside the list on a wide window. */
+export const relatedGoal = (hash: string) => pageOf(hash) === "related" ? relatedIn(hash) : null;
+export const relatedHref = (goal: string) => `#/talk?${new URLSearchParams({ goal, page: "related" })}`;
 export function openPage(page: string) {
   const [path, query] = href(parse(currentHash())).split("?"), params = new URLSearchParams(query);
   params.set("page", page);

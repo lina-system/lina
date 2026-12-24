@@ -291,7 +291,7 @@ export const VIEW_WORD = { share: "같이 쓰기", agent: "에이전트", allowR
 export const THREAD_WORD = {
   list: "목표 목록", showList: "목표 목록 펼치기", hideList: "목표 목록 접기", expand: "메뉴 펼치기", collapse: "메뉴 접기",
   decision: WORK_GROUP.todo, all: "전체", agents: "전체 에이전트", clear: "필터 해제", filter: "목표만 보기",
-  solo: "관련 작업 보기", unsolo: "관련 작업 닫기", results: "진행 상황과 결과물", earlier: "이전 목표", later: "후속 목표", fold: "접기", unfold: "펼치기", ordinary: "일반 대화",
+  solo: "관련 작업 보기", unsolo: "관련 작업 닫기", related: "연결 보기", results: "진행 상황과 결과물", earlier: "이전 목표", later: "후속 목표", fold: "접기", unfold: "펼치기", ordinary: "일반 대화",
   hidden: (names: readonly string[], count: number) => `${names.join(", ")} 목표 ${count}개 숨김`,
   noGoal: "진행 중인 목표 없음", unavailable: "이 목표에 메시지를 보낼 수 없음",
 };

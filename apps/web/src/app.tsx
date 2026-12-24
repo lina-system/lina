@@ -396,7 +396,7 @@ const reload = () => window.location.reload();
 export function App({ store, pushHost, label = null, restart = reload }: { store: Store; pushHost?: PushHost; label?: AppLabel | null; restart?: () => void }) {
   const host = useMemo(() => pushHost ?? browserPushHost(), []), version = useStore(store), tick = useClock(), now = Math.max(tick, nowSeconds()), wide = useWide();
   const nav = useNav(), minute = Math.floor(now / 60), actions = useActionsFor(store, (m) => host.close(m)), settingsEdits = useSettingsEditsFor(store, actions), [seen, setSeen] = useState(readSeen);
-  const goals = useGoalNavigation(), roomy = wide;
+  const goals = useGoalNavigation(wide), roomy = wide;
   useLayoutEffect(() => {
     const animate = slideMotion();
     onStackMotion((direction, apply) => {

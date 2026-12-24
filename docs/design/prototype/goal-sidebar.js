@@ -103,7 +103,7 @@ const goalSidebar = (() => {
   function connections(id) {
     const set = relatives(id),
       assets = [...new Set(set.flatMap((g) => g.files))]
-    return `<h2>연결된 목표</h2>${set.map((g) => `<div class="g-connection ${g.id === id ? 'origin' : ''}">${portrait(g.a)}<span>${g.title}<small>${names[g.a]} · ${g.id === id ? '선택한 목표' : isAncestor(g.id, id) ? '상위 목표' : '하위 목표'}</small></span></div>`).join('')}<h3>연관 결과물</h3>${assets.map((i) => `<div class="g-step">${icon('desk')}${files[i].name}</div>`).join('')}`
+    return `<h2>연결된 목표</h2>${set.map((g) => btn('go:goal/' + g.id, `${portrait(g.a)}<span>${g.title}<small>${names[g.a]} · ${g.id === id ? '선택한 목표' : isAncestor(g.id, id) ? '상위 목표' : '하위 목표'}</small></span>`, 'g-connection' + (g.id === id ? ' origin' : ''))).join('')}<h3>연관 결과물</h3>${assets.map((i) => btn('go:desk/' + i, icon('desk') + files[i].name, 'g-step')).join('')}`
   }
   function showLinks(id) {
     clearMarks()
