@@ -197,6 +197,45 @@ async fn an_approval_needs_a_signed_passkey_only_while_the_owner_turned_the_chec
 }
 
 #[tokio::test]
+async fn a_stopped_goal_goes_on_only_with_a_signed_passkey_while_the_check_is_on() {
+    let o = owned("passkey_resume", &FLAG).await;
+    let passkey = turned_on(&o.core).await;
+    let goal = open_goal(&o.s, "alpha", "Album", None).await;
+    let card = shared(&o.s, async |tx| {
+        assert!(goals::goal_stop(tx, goal, "pause").await?);
+        goals::resume_ask(tx, goal).await
+    })
+    .await
+    .unwrap()
+    .0;
+    let state = async || {
+        shared(&o.s, async |tx| {
+            let sql = "SELECT state FROM goals.goals WHERE goal_id = $1";
+            Ok(tx.query_one(sql, &[&goal.0]).await?.get::<_, String>(0))
+        })
+        .await
+    };
+
+    let other = o.budget("Other").await;
+    let elsewhere = sign(&o.core, &passkey, other).await;
+    for (signed, code) in [
+        (None, "passkey_required"),
+        (Some(&elsewhere), "passkey_invalid"),
+    ] {
+        assert_refused(&approve(&o.core, card, signed).await, 403, code);
+        assert_eq!(state().await, "stopped", "{code}");
+    }
+    assert!(o.recorded(card).await.is_empty());
+
+    let signed = sign(&o.core, &passkey, card).await;
+    let (status, said) = approve(&o.core, card, Some(&signed)).await;
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(state().await, "open");
+    let named = format!("approve|passkey|{}", passkey.credential());
+    assert_eq!(o.recorded(card).await, [named]);
+}
+
+#[tokio::test]
 async fn while_the_check_is_on_only_a_registered_passkey_adds_one_or_turns_it_off() {
     let o = owned("passkey_change", &FLAG).await;
     let first = StandIn::new(ORIGIN);
