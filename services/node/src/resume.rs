@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -483,6 +483,7 @@ pub(super) async fn prepare(
 mod tests {
     use super::*;
     use crate::test_support::TempDir;
+    use std::fs;
     use uuid::Uuid;
 
     #[tokio::test]
