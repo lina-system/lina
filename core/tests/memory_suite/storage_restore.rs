@@ -1205,6 +1205,43 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     eq! { by_token(&copy, "fourth-token").await, Some(ids[1]) };
 }
 
+#[tokio::test]
+async fn a_set_without_its_list_opens_only_when_the_store_had_no_id_yet() {
+    let r = Rig::new("restore_no_list").await;
+    let (s, alpha) = (store(&r.db, 1).await, AgentId::new("alpha"));
+    let node = sh! { &s, |tx| {
+        nodes::machine_invite(tx, "work", &alpha, "work", INVITE_LIFE).await?.unwrap();
+        Ok(nodes::machine_join(tx, "work", "work-token").await?.unwrap())
+    } };
+    ex! { r.c, "INSERT INTO goals.browser_profiles (owner, name, site, item, node_id, generation)
+    VALUES ('owner', 'work', 'https://shop.example', 'Shop', $1, 10)", node.0 };
+
+    // A newer program backs the store up before it is migrated, and cannot write the list.
+    let list = r.backups().join("withdrawals.json");
+    let newest: String = q1!(r.c, "SELECT max(version) FROM public.schema_migrations");
+    let rename = "UPDATE public.schema_migrations SET version = $2 WHERE version = $1";
+    ex! { r.c, rename, newest, "0000-later" };
+    cli_ok(&r.backup());
+    ok! { !list.exists() };
+    let said = cli_err(&r.restore());
+    ok! { said.contains("withdrawals.json is not beside the set") && !r.opened().await, "{said}" };
+
+    // A set from before installations had an id.
+    ex! { r.c, rename, "0000-later", newest };
+    cli_ok(&r.same_day(|| r.backup()));
+    let manifest = r.set().join("manifest.json");
+    let mut old = read_json(&manifest);
+    old["installation"] = Value::Null;
+    fs::write(&manifest, old.to_string()).unwrap();
+    fs::remove_file(&list).unwrap();
+    cli_ok(&r.restore());
+    let generation: i64 = q1!(
+        r.restored().await,
+        "SELECT generation FROM goals.browser_profiles"
+    );
+    ok! { generation > 10, "still at generation {generation}" };
+}
+
 /// What a forget reaches beyond the item itself has to go again too, although a replay names no message that ordered it.
 #[tokio::test]
 async fn forgetting_again_withdraws_the_milestones_and_feed_items_that_rested_on_it() {

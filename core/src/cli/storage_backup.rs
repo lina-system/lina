@@ -273,7 +273,9 @@ impl Source<'_> {
         } else {
             None
         };
-        let installation: Option<Uuid> = if current {
+        // Also of a store that is not migrated yet: a restore opens a set without an id although it has no withdrawals.
+        let named = "SELECT to_regclass('public.installation') IS NOT NULL";
+        let installation: Option<Uuid> = if tx.query_one(named, &[]).await?.get(0) {
             let sql = "SELECT installation_id FROM public.installation";
             tx.query_one(sql, &[]).await?.get(0)
         } else {
