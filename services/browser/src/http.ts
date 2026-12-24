@@ -3,6 +3,7 @@
 // travel to a site the model never named. A cookie value an endpoint reflects in its body is replaced, so the page
 // of a run never hands the session to the model.
 import type { APIRequestContext } from "playwright-core";
+import { refusal } from "./egress.ts";
 import { ToolError } from "./protocol.ts";
 
 export interface HttpResult {
@@ -34,7 +35,9 @@ export async function request(
   let method = options.method ?? "GET";
   let body = options.body;
   for (let hops = 0; ; hops++) {
-    const response = await context.fetch(url, { method, data: body, maxRedirects: 0, failOnStatusCode: false });
+    const response = await context.fetch(url, { method, data: body, maxRedirects: 0, failOnStatusCode: false }).catch((error: Error) => {
+      throw new ToolError(refusal(error.message, method, url) ?? error.message);
+    });
     let status: number;
     let headers: Record<string, string>;
     let text: string;
