@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::process::Output;
 use std::time::Duration;
 
 use lina_core::goals::{self, NewTodo, OpenedBy};
@@ -165,6 +166,17 @@ pub(crate) async fn store_below(next: &str) -> (support::Unmigrated, Client) {
     batch! { c, ALPHA_1_FIRST_START };
     migrate_below(&c, next).await;
     (store, c)
+}
+
+/// A comparison across all migrations finds one reviewed drop, a constant of the kind table that nothing read, and
+/// nothing else missing or changed.
+fn lost_only_the_unread_pace(report: &Output) {
+    let out = String::from_utf8_lossy(&report.stdout);
+    let lost: Vec<_> = out
+        .lines()
+        .filter(|l| l.starts_with("missing") || l.starts_with("changed"))
+        .collect();
+    eq! { lost, ["missing columns: world.bond_kinds (recovery_pace_days)"], "{out}{}", String::from_utf8_lossy(&report.stderr) };
 }
 
 pub(crate) async fn alpha_1_store() -> (support::Unmigrated, Client) {
@@ -2235,7 +2247,7 @@ async fn the_handoff_work_obligations_migration_preserves_rows_and_tracks_uncert
 
     store.migrate("lina");
 
-    let out = cli_ok(&lina_cli(
+    lost_only_the_unread_pace(&lina_cli(
         &[("LINA_STORE_OWNER_DSN", &dsn)],
         &[
             "data",
@@ -2245,7 +2257,6 @@ async fn the_handoff_work_obligations_migration_preserves_rows_and_tracks_uncert
             taken.to_str().unwrap(),
         ],
     ));
-    ok! { out.contains("verdict: no data lost") || out.contains("verdict: only additions"), "{out}" };
     let work: Value = q1! { c, "SELECT goals.handoff_work($1)", goal_id };
     let raw = work.to_string();
     for secret in [
@@ -2327,7 +2338,7 @@ async fn the_routine_promises_migration_preserves_existing_rows_and_enforces_rul
 
     store.migrate("lina");
 
-    let out = cli_ok(&lina_cli(
+    lost_only_the_unread_pace(&lina_cli(
         &[("LINA_STORE_OWNER_DSN", &dsn)],
         &[
             "data",
@@ -2337,7 +2348,6 @@ async fn the_routine_promises_migration_preserves_existing_rows_and_enforces_rul
             taken.to_str().unwrap(),
         ],
     ));
-    ok! { out.contains("verdict: no data lost") || out.contains("verdict: only additions"), "{out}" };
 
     let row = c
         .query_one(
