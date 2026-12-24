@@ -286,4 +286,5 @@ If step 6 or step 7 fails, or the new release misbehaves:
    `docker exec -i <container> pg_restore -U lina --create --dbname postgres < <backup>`.
 
 3. Run `lina-core storage check --forge <git url with {repo}>` ([storage.md](storage.md)).
-4. Restore the previous release binaries and `skills/` and start the previous build.
+4. Restore the previous release binaries and `skills/`, remove `--local-proxy` from the serve flags if that release does
+   not know it, and start the previous build.

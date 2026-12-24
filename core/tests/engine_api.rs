@@ -1375,7 +1375,8 @@ async fn an_approvals_card_stays_open_while_ten_minutes_of_timers_fire() {
     let args = owner_args(&home);
     let owner =
         lina_core::serve::Owner::new(args[1].clone(), vec![args[3].clone()], args[5].clone())
-            .unwrap();
+            .unwrap()
+            .with_local_proxy(args[7].parse().unwrap());
     let core = lina_core::serve::Core {
         app: None,
         cors: None,
