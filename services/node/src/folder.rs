@@ -1252,6 +1252,54 @@ exec "$REAL_GIT" "$@"
         }
     }
 
+    #[test]
+    fn a_link_in_place_of_the_log_leads_no_line_out_of_the_task_folder() {
+        let temp = TempDir::new("log-link");
+        let (task, outside) = (Uuid::new_v4(), temp.path().join("outside"));
+        write(&outside, "keep\n");
+        let folder = Folder::open(temp.path(), task).unwrap();
+        note(&folder.log, "first run");
+        let log = folder.root.join(LOG);
+        drop(folder);
+        note(&Folder::open(temp.path(), task).unwrap().log, "second run");
+        assert_eq!(fs::read_to_string(&log).unwrap(), "lina-node: first run\nlina-node: second run\n");
+
+        fs::remove_file(&log).unwrap();
+        symlink(&outside, &log).unwrap();
+        let folder = Folder::open(temp.path(), task).unwrap();
+        note(&folder.log, "third run");
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "keep\n", "the node wrote its log through a link");
+        assert!(!log.is_symlink());
+        assert_eq!(fs::read_to_string(&log).unwrap(), "lina-node: third run\n");
+    }
+
+    #[tokio::test]
+    async fn a_link_in_place_of_the_brief_leads_no_brief_out_of_the_task_folder() {
+        let temp = TempDir::new("brief-link");
+        let outside = temp.path().join("outside");
+        write(&outside, "keep\n");
+        let mut given: Given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(),
+        }))
+        .unwrap();
+        let tool = lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == "codex").unwrap();
+        let answers = Answers::write(&temp.path().join("run"), Vec::new()).unwrap();
+        let folder = Folder::open(temp.path(), given.task).unwrap();
+        let brief = folder.root.join("brief.md");
+        for (words, linked) in [("one", false), ("two", false), ("three", true)] {
+            if linked {
+                fs::remove_file(&brief).unwrap();
+                symlink(&outside, &brief).unwrap();
+            }
+            given.brief = words.to_owned();
+            let workspace = folder.checkout(&given).await.unwrap();
+            let prepared = folder.prepare(&given, workspace, tool, 1 << 30, Location::Host, &answers).await.unwrap();
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "keep\n", "the node wrote the brief through a link");
+            assert!(prepared.brief.starts_with(words) && !brief.is_symlink());
+            assert_eq!(fs::read_to_string(&brief).unwrap(), prepared.brief);
+        }
+    }
+
     #[tokio::test]
     async fn a_resumed_checkout_keeps_unpublished_work_unless_it_is_on_another_branch() {
         let temp = TempDir::new("resumed-branch");

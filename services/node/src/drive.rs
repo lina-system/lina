@@ -2848,6 +2848,117 @@ esac
         serving.abort();
     }
 
+    #[tokio::test]
+    async fn what_lies_in_place_of_the_scanned_copy_neither_changes_nor_stops_an_upload() {
+        let temp = TempDir::new("upload-link");
+        let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        fs::create_dir_all(&folder.work).unwrap();
+        fs::write(folder.work.join("notes.md"), "signed in\n").unwrap();
+        let (outside, copy) = (temp.path().join("outside"), folder.root.join("upload"));
+        fs::write(&outside, "keep\n").unwrap();
+        // This core has no route for the threshold, so the default holds.
+        let (send, mut stored) = mpsc::unbounded_channel();
+        let router = Router::new().route(
+            "/api/lina/node/runs/{run}/artifacts/{name}",
+            axum::routing::put(async move |body: axum::body::Bytes| send.send(body).unwrap()),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let core = Core::new(&format!("http://{}", listener.local_addr().unwrap()), "fixture".into()).unwrap();
+        let serving = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let held = Held { run: Uuid::new_v4(), claim: Uuid::new_v4() };
+        let text = "result: done\nstands: ok\nnext: none\nartifacts: notes.md\n";
+        let secrets = [handed("API_KEY", b"sk-test-upload-value")];
+        for left_by in ["a crash", "a tool"] {
+            if left_by == "a crash" {
+                fs::write(&copy, "the longer copy an earlier run left\n").unwrap();
+            } else {
+                std::os::unix::fs::symlink(&outside, &copy).unwrap();
+            }
+            let mut uploaded = Vec::new();
+            let leak = upload_artifacts(&core, held, &folder, text, &secrets, &mut uploaded).await;
+            assert_eq!(fs::read(&outside).unwrap(), b"keep\n", "the node wrote the copy through a link");
+            assert!(leak.is_none() && copy.symlink_metadata().is_err(), "left by {left_by}");
+            assert_eq!(uploaded, ["notes.md"], "left by {left_by}");
+            assert_eq!(stored.try_recv().unwrap(), "signed in\n", "left by {left_by}");
+        }
+        serving.abort();
+    }
+
+    #[test]
+    fn a_log_a_tool_swapped_for_a_link_gives_the_report_no_line_from_outside() {
+        let temp = TempDir::new("log-swap");
+        let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        let (outside, log) = (temp.path().join("outside"), folder.root.join(LOG));
+        fs::write(&outside, "private\n").unwrap();
+        note(&folder.log, "own line");
+        fs::remove_file(&log).unwrap();
+        std::os::unix::fs::symlink(&outside, &log).unwrap();
+        let (_, line) = appended(&folder, 0, false, &[]).unwrap();
+        assert_eq!(line.as_deref(), Some("lina-node: own line"));
+    }
+
+    #[tokio::test]
+    async fn a_tool_reads_the_brief_the_node_wrote_whatever_lies_in_its_place() {
+        let temp = TempDir::new("brief-swap");
+        let root = temp.path();
+        let task = Uuid::new_v4();
+        let mut given: Given = serde_json::from_value(json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": task, "goal": Uuid::new_v4(),
+            "brief": "the node's brief", "branch_at": "a",
+        }))
+        .unwrap();
+        let folder = Folder::open(root, task).unwrap();
+        let (outside, brief) = (root.join("outside"), folder.root.join("brief.md"));
+        fs::write(&outside, "private\n").unwrap();
+        // The node asks the core this question after it wrote the brief and before it starts the tool.
+        let router = Router::new().fallback(async move || {
+            fs::remove_file(&brief).unwrap();
+            std::os::unix::fs::symlink(&outside, &brief).unwrap();
+            StatusCode::NO_CONTENT
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let core = Core::new(&format!("http://{}", listener.local_addr().unwrap()), "fixture".into()).unwrap();
+        let serving = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        script(root, "codex", "#!/bin/sh\nexec cat\n");
+        let tool = lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == "codex").unwrap();
+        let owner = Owner::for_run(given.run, given.goal, Duration::from_secs(90)).unwrap();
+        let run_temp = prepare_run_temp(root, &owner).unwrap();
+        let ledger = LedgerServer::start(root.to_owned(), owner.clone()).await.unwrap();
+        let outbound = OutboundGate::start(
+            Held { run: given.run, claim: given.claim },
+            lina_core::nodes::outbound::Sends::new(core.base_url(), &given.outbound).unwrap(),
+            core.clone(),
+            run_temp.root.join("outbound-ca.pem"),
+            root.join(AUDIT_LOG_FILE),
+            false,
+        )
+        .await
+        .unwrap();
+        let workspace = folder.checkout(&given).await.unwrap();
+        let dirs = RunDirs {
+            volume: None, samples: None, wall: Instant::now() + Duration::from_secs(90), disk: 1 << 30, node_root: root,
+            folder: &folder, temp: &run_temp, ledger: &ledger, fetch: None, outbound: &outbound, owner: &owner,
+            container: None, mac_account: None, build_cache: None,
+        };
+        let (accepted, led, (_notes, noted)) = (OnceLock::new(), OnceLock::new(), mpsc::unbounded_channel());
+        let ties = Ties {
+            warm: None, accepted: &accepted, led: &led, notes: noted, gpu: None, container: None, mac_account: None,
+            build_cache: None,
+        };
+        let chosen = Some((tool, root.join("codex"), Mode::Confined));
+        let Ok((Running::External(mut process), _)) =
+            start(&core, workspace, dirs, &mut given, chosen, ties, None).await
+        else {
+            panic!("the tool did not start: {}", fs::read_to_string(folder.root.join(LOG)).unwrap());
+        };
+        assert!(process.child.wait().await.unwrap().success());
+        assert!(folder.root.join("brief.md").is_symlink(), "set-up: nothing swapped the brief");
+        let read = fs::read_to_string(folder.root.join(LOG)).unwrap();
+        assert!(!read.contains("private"), "the tool read a file outside: {read}");
+        assert!(read.contains("the node's brief"), "{read}");
+        serving.abort();
+    }
+
     #[test]
     fn run_result_straddle_and_tail_masking() {
         let temp = TempDir::new("drive");
