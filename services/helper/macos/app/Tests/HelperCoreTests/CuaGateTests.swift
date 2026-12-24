@@ -504,7 +504,8 @@ final class CuaGateTests: XCTestCase {
     private static let unknownTarget = "hands.excluded_app: the target window could not be determined"
     private static let freeCode = "hands.excluded_app: this tool can reach any window and is not allowed"
     private static let foreground = "hands.excluded_app: the pointer can hit any window in the foreground; leave delivery_mode out or use background, without foreground_fallback"
-    private static let auditErrors = [ownWindow: "hands.excluded_app", unknownTarget: "hands.excluded_app: unresolved",
+    private static let drag = "hands.excluded_app: drag is not available, because its end point cannot be checked"
+    private static let auditErrors = [drag: "hands.excluded_app: drag", ownWindow: "hands.excluded_app", unknownTarget: "hands.excluded_app: unresolved",
                                       freeCode: "hands.excluded_app: free code", foreground: "hands.excluded_app: foreground pointer"]
 
     /// Sends one line through a gate of its own and returns the reply, what the daemon received, and the log.
@@ -548,7 +549,7 @@ final class CuaGateTests: XCTestCase {
 
     func testInputAimedAtLinaWindowIsRefusedAndLogged() throws {
         for name in CuaGate.inputTools.subtracting(["clipboard_write", "launch_app"]).sorted() {
-            let error = ["run_script", "replay_trajectory"].contains(name) ? Self.freeCode : Self.ownWindow
+            let error = ["run_script", "replay_trajectory"].contains(name) ? Self.freeCode : name == "drag" ? Self.drag : Self.ownWindow
             try assertRefused(call(name, #"{"pid":700,"text":"secret","action":"insert_text","steps":[{"type_text":{"text":"secret"}}]}"#), error)
         }
         let entry = try XCTUnwrap(ask(call("type_text", #"{"pid":700,"window_id":70,"text":"secret","window":"Approval"}"#)).log.first)
@@ -590,7 +591,7 @@ final class CuaGateTests: XCTestCase {
         // The pointer acts at a point of the screen, on whatever window is there.
         for name in ["click", "double_click", "right_click", "drag", "scroll", "move_cursor"] {
             for args in [#"{"x":1,"y":1,"scope":"desktop"}"#, #"{"x":1,"y":1,"target":{"kind":"desktop","display_id":"primary"}}"#] {
-                try assertRefused(call(name, args), Self.unknownTarget)
+                try assertRefused(call(name, args), name == "drag" ? Self.drag : Self.unknownTarget)
             }
         }
     }
@@ -658,7 +659,7 @@ final class CuaGateTests: XCTestCase {
         for name in ["click", "double_click", "right_click", "scroll", "type_text", "press_key", "hotkey"] {
             try assertRefused(call(name, "{\(point),\(foreground)}"), Self.foreground)
         }
-        try assertRefused(call("drag", #"{"pid":900,"window_id":90,"from_x":1,"from_y":1,"to_x":2,"to_y":2,"delivery_mode":"Foreground"}"#), Self.foreground)
+        try assertRefused(call("drag", #"{"pid":900,"window_id":90,"from_x":1,"from_y":1,"to_x":2,"to_y":2,"delivery_mode":"Foreground"}"#), Self.drag)
         try assertRefused(call("click", "{\(point),\"dispatch\":\"foreground\"}"), Self.foreground)
         for steps in ["{\"steps\":[{\"click\":{\(point),\(foreground)}}]}", "{\(foreground),\"steps\":[{\"click\":{\(point)}}]}",
                       "{\"foreground_fallback\":true,\"steps\":[{\"click\":{\(point)}}]}"] {
@@ -684,7 +685,7 @@ final class CuaGateTests: XCTestCase {
         let token = #""pid":900,"element_token":"s00000001:1""#, keys = ["delivery_mode", "dispatch"]
         let refused = ["null", "1"] + ["foreground", "Foreground", "auto", "Background", ""].map { "\"\($0)\"" }
         func batch(_ step: String, _ mode: String = "", own: String = "") -> String { "{\(mode)\"steps\":[{\"key\":{\"pid\":900,\"key\":\"a\"}},{\"\(step)\":{\(token)\(own)}}]}" }
-        let pointers = ["click", "double_click", "right_click", "drag", "scroll", "move_cursor"]
+        let pointers = ["click", "double_click", "right_click", "scroll", "move_cursor"]
         for tool in pointers {
             for key in keys {
                 for value in refused { try assertRefused(call(tool, "{\(token),\"\(key)\":\(value)}"), Self.foreground) }
@@ -704,6 +705,19 @@ final class CuaGateTests: XCTestCase {
             for value in ["true", "null", "1"] { try assertRefused(call("run_actions", batch(step, "\"foreground_fallback\":\(value),")), Self.foreground) }
             try assertForwarded(call("run_actions", batch(step, #""foreground_fallback":false,"#)))
         }
+    }
+
+    func testDragIsRefusedInEveryMode() throws {
+        let points = #""from_x":1,"from_y":1,"to_x":2,"to_y":2"#, window = #""pid":900,"window_id":90,"#
+        for args in ["{\(window)\(points)}", "{\(window)\(points),\"delivery_mode\":\"background\"}", "{\(window)\(points),\"delivery_mode\":\"foreground\"}",
+                     "{\(points),\"scope\":\"desktop\"}", "{\(points)}", #"{"pid":700,"text":"secret"}"#] {
+            try assertRefused(call("drag", args), Self.drag)
+            for step in ["{\"drag\":\(args)}", "{\"tool\":\"drag\",\"args\":\(args)}"] {
+                try assertRefused(call("run_steps", "{\"steps\":[{\"key\":{\"pid\":900,\"key\":\"a\"}},\(step)]}"), Self.drag)
+            }
+        }
+        let entry = try XCTUnwrap(ask(call("drag", "{\(window)\(points)}")).log.first)
+        XCTAssertEqual(entry["args"], .object(["pid": .number(900), "window_id": .number(90)]))
     }
 
     func testFreeCodeAndRecordedInputAreRefused() throws {

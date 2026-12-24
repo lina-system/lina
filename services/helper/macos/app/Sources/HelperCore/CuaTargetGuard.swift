@@ -25,7 +25,7 @@ struct WindowOwners: Sendable {
 
 /// Fixed sentences: the audit log writes them as they are, so they never quote the request.
 enum CuaTargetRefusal: Error {
-    case ownWindow, unknownTarget, freeCode, foreground
+    case ownWindow, unknownTarget, freeCode, foreground, drag
 
     /// Not the lease's 75: trying again does not help.
     static let exitCode = 77
@@ -35,6 +35,7 @@ enum CuaTargetRefusal: Error {
         case .unknownTarget: "hands.excluded_app: the target window could not be determined"
         case .freeCode: "hands.excluded_app: this tool can reach any window and is not allowed"
         case .foreground: "hands.excluded_app: the pointer can hit any window in the foreground; leave delivery_mode out or use background, without foreground_fallback"
+        case .drag: "hands.excluded_app: drag is not available, because its end point cannot be checked"
         }
     }
     var auditError: String {
@@ -43,6 +44,7 @@ enum CuaTargetRefusal: Error {
         case .unknownTarget: "hands.excluded_app: unresolved"
         case .freeCode: "hands.excluded_app: free code"
         case .foreground: "hands.excluded_app: foreground pointer"
+        case .drag: "hands.excluded_app: drag"
         }
     }
 }
@@ -85,6 +87,7 @@ struct CuaTargetGuard: Sendable {
     }
 
     func check(_ name: String, _ args: [String: JSONValue]) throws {
+        if Self.drags(name, args) { throw CuaTargetRefusal.drag }
         switch name {
         case "clipboard_write", "launch_app": return // They put no input into a window.
         // Starts a browser of the driver's own.
@@ -103,6 +106,16 @@ struct CuaTargetGuard: Sendable {
         let needsFront = ["run_steps", "run_actions"].contains(name)
             ? try Self.stepsNeedFront(args) : try Self.needsFront(name, args, Self.named(args, target: Self.targetTools.contains(name)))
         if needsFront { try check(owners.front()) }
+    }
+
+    /// Provisional: the driver does not check that a drag ends in the named window, and macOS lets a drop follow the
+    /// real pointer, also when the drag was sent in the background.
+    private static func drags(_ name: String, _ args: [String: JSONValue]) -> Bool {
+        guard ["run_steps", "run_actions"].contains(name), case .array(let steps) = args["steps"] else { return name == "drag" }
+        return steps.contains { step in
+            let step = step.object ?? [:]
+            return step["tool"]?.string?.lowercased() == "drag" || step.keys.contains { $0.lowercased() == "drag" }
+        }
     }
 
     private func check(_ process: pid_t?) throws {
