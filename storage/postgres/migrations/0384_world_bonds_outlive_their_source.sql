@@ -118,6 +118,7 @@ BEGIN
         revision = revision + 1,
         updated_at = now()
     WHERE agent_id = p_agent_id
+      AND num_nonnulls(mood_about, mood_expected) > 0
       AND (
           world.bond_without_quotes(mood_about, p_source) IS DISTINCT FROM mood_about
           OR world.bond_without_quotes(mood_expected, p_source) IS DISTINCT FROM mood_expected

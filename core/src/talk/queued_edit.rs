@@ -3,7 +3,8 @@
 //! A hold pauses dispatch of the queued turn in the database (`talk.queued_edits`)
 //! until the owner saves a replacement or cancels using the matching `edit_id`.
 //! `hold`, `save`, `cancel`, and `talk::begin` serialize in `edit_id` -> `talk.turns` (ascending `seq`)
-//! -> `talk.messages` -> `events::LOCK` order.
+//! -> `talk.messages` -> `events::LOCK` order. `save` takes the lock of a forget before all of them, because it can delete a
+//! message: what a forget and a delete lock after the message, they take in another order than `save` does.
 
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -444,6 +445,11 @@ pub(crate) async fn save(
     for _ in 0..MAX_DIGEST_RETRIES {
         let attempt = store
             .scoped_attempt(agent, async |tx| {
+                tx.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
+                    &[],
+                )
+                .await?;
                 let Some(agent_row) = tx.query_opt(AGENT, &[&agent.as_str()]).await? else {
                     return Ok(Err(SaveAttempt::Done(EditError::UnknownAgent)));
                 };

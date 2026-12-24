@@ -1372,3 +1372,87 @@ async fn saving_goal_edit_and_holding_later_turn_share_lock_order() {
     assert!(refreshed.contains("Updated A"), "{refreshed}");
     assert!(!refreshed.contains("Original A"), "{refreshed}");
 }
+
+/// Saving an edit can delete the pasted block of its message, and what goes takes the bond lock. A forget takes that lock
+/// before the lock of events, and a save the other way round, so a save waits for a forget before it locks anything.
+#[tokio::test]
+async fn saving_an_edit_without_its_pasted_block_waits_for_a_forget() {
+    let (db, store, _magpie, core) = setup("talk_queued_edit_forget_order").await;
+    let conv = seed_app_conversation(&store, "alpha").await;
+    let (_, _, uid) = seed_turn_message(
+        &store,
+        "alpha",
+        conv,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 11:00 UTC]\n\nRead this.",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Read this."}]}}),
+    )
+    .await;
+    let (forget, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    forget
+        .batch_execute(&format!(
+            "INSERT INTO talk.messages (uid, source, agent_id, holder, session_id, conversation_id, turn_id, role, speaker, scope, content, content_sha256, ts, native)
+                 SELECT uid || ':outside', source, agent_id, holder, session_id, conversation_id, turn_id, role, 'outside', scope, 'A pasted block.', 'sha', now(),
+                     '{{\"pasted\": [\"A pasted block.\"]}}'
+                 FROM talk.messages WHERE uid = '{uid}';
+             INSERT INTO memory.inner_notes (agent_id, holder, source_kind, source_timer_key, felt, plain_unsaid)
+                 VALUES ('alpha', 'owner', 'timer', 'night', 'calm', 'Unsaid');"
+        ))
+        .await
+        .unwrap();
+    let hold: Value = post_edit(&core, "alpha", &uid, "hold", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let body =
+        json!({"edit_id": hold["edit_id"], "parts": [{"type": "text", "text": "Never mind."}]});
+
+    // A forget that has reached the bond and not yet the events.
+    forget
+        .batch_execute(
+            "BEGIN;
+             SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0));
+             SELECT pg_advisory_xact_lock(hashtextextended('alpha' || E'\\x1f' || 'owner', 179));",
+        )
+        .await
+        .unwrap();
+    let forgets = async {
+        timeout(Duration::from_secs(5), async {
+            let waits =
+                "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+                AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+            while !forget
+                .query_one(waits, &[])
+                .await
+                .unwrap()
+                .get::<_, bool>(0)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the save did not wait for the forget");
+        forget
+            .batch_execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0)); COMMIT",
+            )
+            .await
+            .expect("a save and a forget deadlocked");
+    };
+    let (saved, ()) = tokio::join!(post_edit(&core, "alpha", &uid, "save", body), forgets);
+    assert_eq!(saved.status(), 200, "a save and a forget deadlocked");
+    let blocks: i64 = forget
+        .query_one(
+            "SELECT count(*) FROM talk.messages WHERE speaker = 'outside'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(blocks, 0);
+}
