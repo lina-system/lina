@@ -190,7 +190,7 @@ function scrollerOf(element: Element): HTMLElement {
   }
   return (document.scrollingElement as HTMLElement | null) ?? document.documentElement;
 }
-const atBottom = (scroller: HTMLElement) => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= END_PX;
+const atBottom = (scroller: HTMLElement, grown = 0) => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= END_PX + grown;
 const scrollerEdge = (scroller: HTMLElement) => (scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top);
 
 // The kind of request the agent took on, above what it committed to; display only (docs/design/cards.md, Kind label).
@@ -228,16 +228,13 @@ export function TalkControls({ jumpSlot, children }: { jumpSlot: RefObject<HTMLD
     const el = controls.current, chat = el?.closest<HTMLElement>(".agent-talk"), turns = turnsOf();
     if (!el || !chat || !turns) return;
     // The scrollport must clear the whole stack, including the jump while reading up.
-    chat.closest<HTMLElement>(".stack")?.style.setProperty("--chat-controls-height", `${el.offsetHeight}px`);
+    document.documentElement.style.setProperty("--chat-controls-height", `${el.offsetHeight}px`);
     chat.style.setProperty("--chat-sb", `${(turns.offsetWidth - turns.clientWidth) / 2}px`);
     const pad = getComputedStyle(turns), thread = turns.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
     const room = [el.clientWidth <= ROOM.narrow ? "narrow" : "", el.clientWidth >= ROOM.beside ? "beside" : "", thread >= ROOM.gutter ? "gutter" : ""].filter(Boolean).join(" ");
     if (chat.dataset.room !== room) chat.dataset.room = room;
   }, []);
-  useLayoutEffect(() => {
-    const stack = controls.current?.closest<HTMLElement>(".stack");
-    return () => { stack?.style.removeProperty("--chat-controls-height"); };
-  }, []);
+  useLayoutEffect(() => () => { document.documentElement.style.removeProperty("--chat-controls-height"); }, []);
   return <div class="talk-controls" ref={controls}><div class="talk-jump-bar" ref={jumpSlot} />{children}</div>;
 }
 
@@ -264,7 +261,8 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
   const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null }>({ lines: [], lastMine: null });
   const topMessage = useRef<{ element: Element; gap: number } | null>(null), [away, setAway] = useState(false), [unseen, setUnseen] = useState(0);
   const name = agentName(model, agent) || "", { parts, docked, itemOf } = layout;
-  const pin = (scroller: HTMLElement) => { scroller.scrollTop = scroller.scrollHeight; lastTop.current = scroller.scrollTop; };
+  const lastPad = useRef<number | null>(null), padOf = () => parseFloat(getComputedStyle(list.current!.parentElement!).paddingBottom) || 0;
+  const pin = (scroller: HTMLElement) => { scroller.scrollTop = scroller.scrollHeight; lastTop.current = scroller.scrollTop; lastPad.current = padOf(); };
   // When new words show at the end while the owner is there, the ported use-stick-to-bottom's spring carries the window
   // down to them; reading up stops it. The window decides when to follow, as before: the kit only moves it. Opening the
   // chat, the owner's own message, a card and the button back to the latest move at once.
@@ -297,7 +295,9 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     const pending = box?.reading && !seen.current.lines.length;
     if (pending && !changed) return;
     if (!topMessage.current || changed) noteTop();
-    const end = atBottom(scroller);
+    // The offer of a new build makes room below the chat, which is no distance the owner scrolled from its end.
+    const pad = padOf(), end = atBottom(scroller, atEnd.current && lastPad.current !== null ? Math.max(0, pad - lastPad.current) : 0);
+    lastPad.current = pad;
     if (pending) box.reading = end ? undefined : readingPosition();
     const up = scroller.scrollTop < lastTop.current || (!end && scroller.scrollTop <= 0);
     lastTop.current = scroller.scrollTop;
@@ -915,6 +915,44 @@ export function prepareTalkDraft(store: Store, agent: string, text: string) {
   box.window?.redraw();
 }
 
+export interface KeptChat { readonly agent: string; readonly draft: Draft; readonly target: TalkTarget | null; readonly refusal: Refusal | null; readonly unsent: readonly Sent[]; readonly goalSends: readonly GoalSend[]; }
+const openChats = (store: Store) => [...(outboxes.get(store.source) ?? [])];
+const readingSource = (target: TalkTarget | null | undefined) => target?.source?.kind === "reading" && !target.source.read;
+const draftReads = (draft: Draft): boolean => draft.prior !== null && (readingSource(draft.priorTarget) || draftReads(draft.prior));
+export const chatsBusy = (store: Store) => openChats(store).some(([agent, box]) => box.readingPictures > 0 || readingSource(talkTarget(store, agent)) || draftReads(box.draft) ||
+  box.turns.some((t) => t.state === "sending") || box.goalSends.some((s) => s.state === "sending"));
+// A target set aside with its draft still holds the reading it began with, a promise no storage takes, beside its result.
+const settledTarget = (target: TalkTarget): TalkTarget => target.source?.kind === "reading" ? { ...target, source: target.source.read } : target;
+const settledDraft = (draft: Draft): Draft => draft.prior ? { ...draft, prior: settledDraft(draft.prior), priorTarget: draft.priorTarget && settledTarget(draft.priorTarget) } : draft;
+
+/** Every chat's unsent draft and messages; whole only while `chatsBusy` is false. */
+export function keptChats(store: Store): KeptChat[] {
+  const kept = openChats(store).map(([agent, box]): KeptChat => {
+    const target = talkTarget(store, agent);
+    return {
+      agent, draft: settledDraft(box.draft), target: target && settledTarget(target), refusal: box.refusal,
+      unsent: box.turns.filter((t) => t.state === "unsent"), goalSends: box.goalSends.filter((s) => s.state === "unsent"),
+    };
+  });
+  return kept.filter((chat) => chat.draft !== EMPTY_DRAFT || chat.target || chat.refusal || chat.unsent.length > 0 || chat.goalSends.length > 0);
+}
+
+export function restoreChats(store: Store, kept: readonly KeptChat[]): void {
+  for (const { agent, draft, target, refusal, unsent, goalSends } of kept) {
+    const box = outbox(store.source, agent);
+    box.draft = draft; box.refusal = refusal;
+    box.turns.push(...unsent.map((turn) => ({ ...turn, key: `t${++sentKeys}` })));
+    box.goalSends.push(...goalSends);
+    if (target) setTalkTarget(store, agent, target);
+  }
+}
+
+/** What is unsent in this window belongs to the person who wrote it, not to the one who signs in next. */
+export function clearChats(store: Store): void {
+  for (const [agent] of openChats(store)) setTalkTarget(store, agent, null);
+  outboxes.delete(store.source);
+}
+
 export function TalkHead({ agent }: { agent: string }) {
   const { model } = useApp(), side = useSideNav(), known = model.agents.some((each) => each.id === agent);
   const parts = <>{known ? <AgentMark id={agent} /> : null}<h1 class="one-line" data-testid="screen-title"><span data-testid={known ? "agent-talk-name" : undefined}>{known ? agentName(model, agent) : W.talk}</span></h1></>;
@@ -1193,7 +1231,8 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
       }
       // Refused, nothing reached the goal: the words and their target come back to an empty field, never to the agent,
       // through the chat open now, or kept in the outbox for the next one when the chat was left meanwhile.
-      const outboxNow = outbox(store.source, agent), line = talkError(result);
+      // The outbox it was sent from: once another account signed in, the agent's current one is that account's.
+      const outboxNow = goalBox, line = talkError(result);
       // Leave a newer draft alone. The original line still owns its picture, destination and retry.
       const { draft, readingPictures } = outboxNow;
       if (readingPictures || draft.quote || (!sent.overPrior && (draft.text || hasAttached(draft.attached) || talkTarget(store, agent)))) {
