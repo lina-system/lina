@@ -88,13 +88,13 @@ async fn node_invite(
     device: Device,
     body: Result<Bytes, BytesRejection>,
 ) -> JsonRes {
+    let invalid_name = || Refusal::bad_request("invalid_name", "name must be 1 to 64 characters");
     let fields: Map<String, Value> = json_body(body).unwrap_or_default();
     let name = fields
         .get("name")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| nodes::roster::valid_name(s))
-        .ok_or_else(|| Refusal::bad_request("invalid_name", "name must be 1 to 64 characters"))?;
+        .ok_or_else(invalid_name)?;
     let roles: Option<Vec<nodes::roster::Role>> = fields
         .get("roles")
         .map(|roles| serde_json::from_value(roles.clone()))
@@ -113,6 +113,7 @@ async fn node_invite(
         let invited =
             nodes::machine_invite_as(tx, name, &keeper, &code, life, roles.as_deref(), &by).await?;
         Ok(invited.map(drop).map_err(|refused| match refused {
+            NotInvited::Name => invalid_name(),
             NotInvited::Joined => {
                 Refusal::conflict("node_exists", "a node with this name has already joined")
             }

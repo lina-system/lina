@@ -107,7 +107,7 @@ paths:
   /machines/undo:
     post:
       operationId: undoMachines
-      description: Only the owner's device can undo. It adds a revision that brings back restore, or the revision before the newest. A node that joined since keeps its entry, and a removed one stays retired.
+      description: Only the owner's device can undo. It adds a revision that brings back restore, or the revision before the newest. A node invited or joined since keeps its entry, a removed one stays retired, and a renamed one gets its old name back. When another machine has that name now, it returns 422 invalid_roster.
       requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [base, reason], properties: {base: {$ref: '#/components/schemas/RosterRev'}, reason: {type: string, minLength: 1}, restore: {$ref: '#/components/schemas/RosterRev'}}}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RosterDocument'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '422': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
   /machines/reports/{name}:
@@ -127,7 +127,7 @@ paths:
       operationId: inviteNode
       description: Replaces a pending invite. Reusing a removed name creates a new node ID. A joined node with this name returns 409 node_exists. The invite creates or reuses the machine's roster entry. Without roles, a new entry's role is assumed until the owner or the node's first report settles it. Roles that do not stack with the roster return 422 invalid_roster.
       requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 64}, roles: {type: array, minItems: 1, items: {$ref: '#/components/schemas/MachineRole'}}}}}}}
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeInvite'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeInvite'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '422': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /nodes/{name}:
     patch:
       operationId: updateNode

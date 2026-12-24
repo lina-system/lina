@@ -1091,6 +1091,7 @@ async fn machine_invite(name: &str, flags: &[&str]) -> Result<(), Error> {
         })
         .await?
         .map_err(|refused| match refused {
+            nodes::NotInvited::Name => nodes::UpdateError::InvalidName.into(),
             nodes::NotInvited::Joined => Error::NodeJoined(name.to_owned()),
             nodes::NotInvited::Roles(faults) => Error::InvalidRoster(roster::faults_text(&faults)),
         })?;

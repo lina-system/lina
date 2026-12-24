@@ -96,10 +96,11 @@ public final class MachineReportScheduler: @unchecked Sendable {
 
     @discardableResult
     public func runPass() async -> MachineReport {
-        var needed = ["accessibility", "screen_recording"]
-        if policyProvider().allows("channels.read") {
-            needed.append("full_disk_access")
-        }
+        // The cua driver needs the first two, and the only profile that runs it allows both actions.
+        let policy = policyProvider()
+        let needed = [
+            ("ax.tree", "accessibility"), ("screenshot", "screen_recording"), ("channels.read", "full_disk_access"),
+        ].filter { policy.allows($0.0) }.map { $0.1 }
         let report = MachineReport(version: SystemActions.version, grants: grants(), needed: needed)
         do {
             try await transport.submit(report)

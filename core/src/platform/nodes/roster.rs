@@ -4,7 +4,7 @@
 
 mod entry;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -32,11 +32,19 @@ const INSERT: &str =
     "INSERT INTO public.machine_roster (rev, by, reason, base, machines, changes, restores)
     VALUES ($1, $2, $3, $4, $5, $6, $7)
     RETURNING rev, extract(epoch FROM at)::float8, by, reason, base, machines, changes, restores";
+/// The node renames after a revision, oldest first, as `rename_change` records them.
+const RENAMES: &str = "SELECT change->>'from', change->>'to'
+    FROM public.machine_roster, jsonb_array_elements(changes) WITH ORDINALITY AS list(change, n)
+    WHERE rev > $1 AND change->>'path' = (change->>'from') || '.name' ORDER BY rev, n";
+const RENAME: &str =
+    "UPDATE public.nodes SET name = $2 WHERE name = $1 AND removed_at IS NULL RETURNING node_id";
 const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('goals', 'machine', $1)";
-/// The node that has each name now, or the last one removed.
-const NODES: &str = "SELECT DISTINCT ON (name) name,
+/// The node that has each name once the active nodes named in `$1` are called as in `$2`, or the last one removed.
+const NODES: &str = "SELECT DISTINCT ON (coalesce(back.name, n.name)) coalesce(back.name, n.name),
         CASE WHEN removed_at IS NOT NULL THEN 'removed' WHEN token_sha256 IS NULL THEN 'invited' ELSE 'joined' END
-    FROM public.nodes ORDER BY name, removed_at DESC NULLS FIRST";
+    FROM public.nodes n
+    LEFT JOIN unnest($1::text[], $2::text[]) AS back(now, name) ON n.name = back.now AND n.removed_at IS NULL
+    ORDER BY coalesce(back.name, n.name), removed_at DESC NULLS FIRST";
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Revision {
@@ -185,9 +193,19 @@ enum Node {
     Removed,
 }
 
-async fn nodes(tx: &Transaction<'_>) -> Result<HashMap<String, Node>, StoreError> {
+/// A node's name and the name it gets.
+type Rename = (String, String);
+
+async fn nodes(
+    tx: &Transaction<'_>,
+    renames: &[Rename],
+) -> Result<HashMap<String, Node>, StoreError> {
+    let (from, to): (Vec<&str>, Vec<&str>) = renames
+        .iter()
+        .map(|(from, to)| (from.as_str(), to.as_str()))
+        .unzip();
     Ok(tx
-        .query(NODES, &[])
+        .query(NODES, &[&from, &to])
         .await?
         .iter()
         .map(|row| {
@@ -219,10 +237,11 @@ pub async fn edit(
     if newest.rev != base {
         return Ok(Written::Stale(newest));
     }
-    let nodes = nodes(tx).await?;
-    let (machines, restores) = match edit {
+    let mut nodes = nodes(tx, &[]).await?;
+    let mut named = newest.machines.clone();
+    let (machines, restores, renames) = match edit {
         Edit::Replace(machines) => match replaced(machines, &newest, &nodes) {
-            Ok(machines) => (machines, None),
+            Ok(machines) => (machines, None, Vec::new()),
             Err(faults) => return Ok(Written::Invalid(faults)),
         },
         Edit::Undo(rev) => {
@@ -234,18 +253,49 @@ pub async fn edit(
             let Some(old) = revision(tx, rev).await? else {
                 return Ok(Written::UnknownRevision);
             };
-            let machines = restored(old.machines, &newest, &nodes);
+            let since: Vec<Rename> = tx
+                .query(RENAMES, &[&rev])
+                .await?
+                .iter()
+                .map(|row| (row.get(0), row.get(1)))
+                .collect();
+            let back = match renames_back(&old.machines, &since, &newest, &nodes) {
+                Ok(back) => back,
+                Err(fault) => return Ok(Written::Invalid(vec![("restore".into(), fault)])),
+            };
+            // A node removed under a later name stays removed under the name it had.
+            let removed: Vec<_> = old
+                .machines
+                .iter()
+                .filter(|entry| nodes.get(name_since(&entry.name, &since)) == Some(&Node::Removed))
+                .map(|entry| entry.name.clone())
+                .collect();
+            nodes = self::nodes(tx, &back).await?;
+            for name in removed {
+                nodes.entry(name).or_insert(Node::Removed);
+            }
+            for (from, to) in &back {
+                rename(&mut named, from, to);
+            }
+            let machines = restored(old.machines, &named, &nodes);
             let faults = entry::check(&machines);
             if !faults.is_empty() {
                 return Ok(Written::Invalid(faults));
             }
-            (machines, Some(rev))
+            (machines, Some(rev), back)
         }
     };
-    if machines == newest.machines {
+    if machines == newest.machines && renames.is_empty() {
         return Ok(Written::Written(newest));
     }
-    let written = insert(tx, &newest, &machines, by, reason, restores).await?;
+    let mut written = Vec::new();
+    for (from, to) in &renames {
+        let node = tx.query_one(RENAME, &[from, to]).await?;
+        super::event(tx, node.get(0)).await?;
+        written.push(rename_change(from, to));
+    }
+    written.extend(changes(&named, &machines));
+    let written = insert(tx, &newest, &machines, written, by, reason, restores).await?;
     tx.execute(EVENT, &[&format!("roster-r{}", written.rev)])
         .await?;
     Ok(Written::Written(written))
@@ -258,17 +308,23 @@ fn replaced(
 ) -> Result<Vec<Entry>, Vec<Fault>> {
     let mut machines = parse(machines)?;
     let mut faults = Vec::new();
-    for (name, _) in nodes.iter().filter(|(_, node)| **node == Node::Joined) {
-        match machines.iter().position(|entry| entry.name == *name) {
-            None => faults.push((
+    for (name, node) in nodes {
+        let listed = machines.iter().position(|entry| entry.name == *name);
+        match (node, listed) {
+            (Node::Joined, None) => faults.push((
                 "machines".to_owned(),
                 format!("{name} is a joined node: rename or remove the node, not only its entry"),
             )),
-            Some(i) if !machines[i].lifecycle.active() => faults.push((
+            // Without its entry the machine would join with an assumed role.
+            (Node::Invited, None) => faults.push((
+                "machines".to_owned(),
+                format!("{name} is an invited node: remove the node, not only its entry"),
+            )),
+            (Node::Joined, Some(i)) if !machines[i].lifecycle.active() => faults.push((
                 format!("machines[{i}].lifecycle"),
                 format!("{name} is a joined node: it is joined or draining until it is removed"),
             )),
-            Some(_) => {}
+            _ => {}
         }
     }
     if !faults.is_empty() {
@@ -287,24 +343,67 @@ fn replaced(
     Ok(machines)
 }
 
-/// An undo brings back what people wrote. Whether a node joined or was removed since is a fact it cannot take back:
-/// a joined node keeps an entry, and a removed one does not become the person's own machine again.
-fn restored(
-    mut machines: Vec<Entry>,
+/// What a machine is called after the renames `since`. An entry whose name another node took on had left the roster by
+/// then, so later renames are not about it.
+fn name_since<'a>(was: &'a str, since: &'a [Rename]) -> &'a str {
+    let mut name = was;
+    for (from, to) in since {
+        if to == name {
+            break;
+        }
+        if from == name {
+            name = to;
+        }
+    }
+    name
+}
+
+/// The renames that give each node of `old` its name back, each to a name that is free by then.
+fn renames_back(
+    old: &[Entry],
+    since: &[Rename],
     newest: &Revision,
     nodes: &HashMap<String, Node>,
-) -> Vec<Entry> {
+) -> Result<Vec<Rename>, String> {
+    let mut waiting: Vec<(&str, &str)> = old
+        .iter()
+        .map(|entry| (name_since(&entry.name, since), entry.name.as_str()))
+        .filter(|(now, was)| {
+            now != was && matches!(nodes.get(*now), Some(Node::Invited | Node::Joined))
+        })
+        .collect();
+    let mut taken: HashSet<&str> = newest.machines.iter().map(|e| e.name.as_str()).collect();
+    let mut back = Vec::new();
+    while let Some((now, was)) = waiting.first().copied() {
+        let Some(free) = waiting.iter().position(|(_, was)| !taken.contains(was)) else {
+            return Err(format!(
+                "the node {now} cannot be called {was} again: another machine has that name now"
+            ));
+        };
+        let (now, was) = waiting.remove(free);
+        taken.remove(now);
+        taken.insert(was);
+        back.push((now.to_owned(), was.to_owned()));
+    }
+    Ok(back)
+}
+
+/// An undo brings back what people wrote. Whether a node was invited, joined or was removed since is a fact it cannot
+/// take back: an invited or joined node keeps an entry, and a removed one does not become the person's own machine again.
+fn restored(mut machines: Vec<Entry>, now: &[Entry], nodes: &HashMap<String, Node>) -> Vec<Entry> {
     for entry in &mut machines {
-        let user_only = entry.has(Role::UserComputer) && !entry.has(Role::MainCore);
+        let follows_node = entry.lifecycle.active() && !entry.has(Role::UserComputer);
         entry.lifecycle = match nodes.get(&entry.name) {
             Some(Node::Joined) if !entry.lifecycle.active() => Lifecycle::Joined,
-            Some(Node::Removed) if entry.lifecycle.active() && !user_only => Lifecycle::Retired,
-            Some(Node::Invited) if entry.lifecycle.active() && !user_only => Lifecycle::Preparing,
+            Some(Node::Removed) if follows_node => Lifecycle::Retired,
+            Some(Node::Invited) if follows_node && entry.lifecycle == Lifecycle::Joined => {
+                Lifecycle::Preparing
+            }
             _ => entry.lifecycle,
         };
     }
-    for entry in &newest.machines {
-        if nodes.get(&entry.name) == Some(&Node::Joined)
+    for entry in now {
+        if matches!(nodes.get(&entry.name), Some(Node::Invited | Node::Joined))
             && machines.iter().all(|kept| kept.name != entry.name)
         {
             machines.push(entry.clone());
@@ -317,11 +416,11 @@ async fn insert(
     tx: &Transaction<'_>,
     newest: &Revision,
     machines: &[Entry],
+    changes: Vec<Value>,
     by: &Value,
     reason: &str,
     restores: Option<i32>,
 ) -> Result<Revision, StoreError> {
-    let changes = crate::settings::changes(&by_name(&newest.machines), &by_name(machines));
     let row = tx
         .query_one(
             INSERT,
@@ -337,6 +436,10 @@ async fn insert(
         )
         .await?;
     Ok(Revision::from_row(&row))
+}
+
+fn changes(before: &[Entry], after: &[Entry]) -> Vec<Value> {
+    crate::settings::changes(&by_name(before), &by_name(after))
 }
 
 /// Keyed by name, so that a change reads `box.roles` wherever the entry stands in the list.
@@ -362,7 +465,8 @@ async fn amend(
     let mut machines = newest.machines.clone();
     change(&mut machines);
     if machines != newest.machines {
-        insert(tx, &newest, &machines, by, reason, None).await?;
+        let changes = changes(&newest.machines, &machines);
+        insert(tx, &newest, &machines, changes, by, reason, None).await?;
     }
     Ok(())
 }
@@ -414,16 +518,25 @@ pub(super) async fn invited(
         }
     }
     if machines != newest.machines {
-        insert(tx, &newest, &machines, by, reason, None).await?;
+        let changes = changes(&newest.machines, &machines);
+        insert(tx, &newest, &machines, changes, by, reason, None).await?;
     }
     Ok(Vec::new())
 }
 
-fn step(machines: &mut Vec<Entry>, name: &str, lifecycle: Lifecycle) {
-    match machines.iter_mut().find(|entry| entry.name == name) {
-        Some(entry) => entry.lifecycle = lifecycle,
-        None => machines.push(assumed(name, lifecycle)),
-    }
+/// The entry follows its node to `next`, except where the person's word stands.
+fn step(machines: &mut Vec<Entry>, name: &str, next: Lifecycle) {
+    let Some(entry) = machines.iter_mut().find(|entry| entry.name == name) else {
+        machines.push(assumed(name, next));
+        return;
+    };
+    entry.lifecycle = match (entry.lifecycle, next) {
+        // Only the person ends a drain. A new token does not.
+        (Lifecycle::Draining, Lifecycle::Joined | Lifecycle::Preparing) => Lifecycle::Draining,
+        // The person uses a user computer with or without a node on it.
+        (now, Lifecycle::Preparing | Lifecycle::Retired) if entry.has(Role::UserComputer) => now,
+        _ => next,
+    };
 }
 
 pub(super) async fn joined(tx: &Transaction<'_>, name: &str) -> Result<(), StoreError> {
@@ -457,17 +570,37 @@ pub(super) async fn renamed(
     to: &str,
     by: &Value,
 ) -> Result<(), StoreError> {
-    amend(tx, by, "The node was renamed", |machines| {
-        for entry in machines {
-            if entry.name == from {
-                to.clone_into(&mut entry.name);
-            }
-            if entry.read_by.as_deref() == Some(from) {
-                entry.read_by = Some(to.to_owned());
-            }
+    let newest = current(tx).await?;
+    let mut machines = newest.machines.clone();
+    rename(&mut machines, from, to);
+    let changes = vec![rename_change(from, to)];
+    insert(
+        tx,
+        &newest,
+        &machines,
+        changes,
+        by,
+        "The node was renamed",
+        None,
+    )
+    .await?;
+    Ok(())
+}
+
+/// One change, which an undo to an earlier revision reads back (`RENAMES`).
+fn rename_change(from: &str, to: &str) -> Value {
+    json!({"path": format!("{from}.name"), "from": from, "to": to})
+}
+
+fn rename(machines: &mut [Entry], from: &str, to: &str) {
+    for entry in machines {
+        if entry.name == from {
+            to.clone_into(&mut entry.name);
         }
-    })
-    .await
+        if entry.read_by.as_deref() == Some(from) {
+            entry.read_by = Some(to.to_owned());
+        }
+    }
 }
 
 /// A node's first report settles the roles nobody chose.

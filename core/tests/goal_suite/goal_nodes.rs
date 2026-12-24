@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::common::*;
-use lina_core::nodes::{FailingTool, Failure, FailureKind};
+use lina_core::nodes::{FailingTool, Failure, FailureKind, roster};
 
 const NO_MACHINE: &str = "   run 1: queued; no machine can take it";
 const QUEUED: &str = "   run 1: queued";
@@ -225,6 +225,25 @@ async fn a_digest_says_which_proven_tool_reads_the_web_on_which_machine() {
     ] {
         join_machine(&s, name, tools, web).await;
     }
+    // A machine that only reports takes no run, so the plan must not count on its tool.
+    join_machine(&s, "phone", &["codex"], &[]).await;
+    shared(&s, async |tx| {
+        let now = roster::current(tx).await?;
+        let mut machines = json!(now.machines);
+        for entry in machines.as_array_mut().unwrap() {
+            if entry["name"] == "phone" {
+                entry["roles"] = json!(["user_computer"]);
+            }
+        }
+        let (edit, by) = (roster::Edit::Replace(&machines), json!({"kind": "cli"}));
+        let written = roster::edit(tx, now.rev, edit, &by, "It only reports").await?;
+        assert!(
+            matches!(written, roster::Written::Written(_)),
+            "{written:?}"
+        );
+        Ok(())
+    })
+    .await;
     open_goal(&s, "alpha", "Find chair vendors", "do it well", &[]).await;
     let m = keyed(vec![("goal", text("I see which tools read the web."))]);
     let _core = driver(&db, &m);

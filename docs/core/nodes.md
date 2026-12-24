@@ -237,7 +237,7 @@ The core trims the new name and accepts 1 to 64 characters. The keeper must be a
 
 ## Removing a node or replacing its token
 
-Run `lina-core node remove <name>` on the server or send `POST /api/lina/nodes/{name}/remove` with `{}` from the owner's device. This clears the token and any unused join code. The node leaves `GET /nodes`. Its name stays on past runs, and its [roster](machines.md#the-roster) entry stays as `retired`. Both the command and the route return JSON with `action` set to `removed` and `recovered_runs` set to the number of active runs the core marked as lost.
+Run `lina-core node remove <name>` on the server or send `POST /api/lina/nodes/{name}/remove` with `{}` from the owner's device. This clears the token and any unused join code. The node leaves `GET /nodes`. Its name stays on past runs, and its [roster](machines.md#the-roster) entry stays as `retired`, or unchanged on a user computer. Both the command and the route return JSON with `action` set to `removed` and `recovered_runs` set to the number of active runs the core marked as lost.
 
 After removal, invite the same name again with `lina-core node invite <name> --keeper <agent> --core <url> [--role <role>]...` or `POST /api/lina/nodes/invites` with `name` and optional `roles`. The new node gets a fresh `node_id` and reuses the roster entry of its name. Past runs and write grants stay with the removed node and its original name. The migration strips temporary `~removed-` suffixes from removed names with a nonempty prefix.
 

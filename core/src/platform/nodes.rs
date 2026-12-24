@@ -284,12 +284,13 @@ pub fn invite_code() -> String {
 /// Why a name got no invite.
 #[derive(Debug)]
 pub enum NotInvited {
+    Name,
     Joined,
     /// The roles given do not stack with the rest of the roster.
     Roles(Vec<roster::Fault>),
 }
 
-/// The core's own invite, with no roles given: `None` for a joined node.
+/// The core's own invite, with no roles given: `None` when it was refused.
 pub async fn machine_invite(
     tx: &Transaction<'_>,
     name: &str,
@@ -314,6 +315,10 @@ pub async fn machine_invite_as(
     roles: Option<&[roster::Role]>,
     by: &Value,
 ) -> Result<Result<MachineId, NotInvited>, StoreError> {
+    let name = name.trim();
+    if !roster::valid_name(name) {
+        return Ok(Err(NotInvited::Name));
+    }
     lock(tx).await?;
     if joined(tx, name).await?.is_some() {
         return Ok(Err(NotInvited::Joined));
@@ -407,6 +412,16 @@ async fn own(tx: &Transaction<'_>) -> Result<Vec<Own>, StoreError> {
 /// and never what may run on it.
 pub async fn own_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
     Ok(own(tx).await?.into_iter().flat_map(|m| m.names).collect())
+}
+
+/// The names among `own_hosts` of the machines with a joined node. A plain copy with `scp` or `rsync` runs without
+/// approval only to these (lina#574): on a daily device it could write over the person's files.
+pub(crate) async fn node_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
+    let machines = own(tx).await?.into_iter();
+    Ok(machines
+        .filter(|m| m.node.is_some())
+        .flat_map(|m| m.names)
+        .collect())
 }
 
 pub(crate) async fn ssh_machine(
@@ -1251,12 +1266,15 @@ pub(crate) const NODE_NAMES: &str = "(SELECT node_id, name FROM public.nodes)";
 /// Registry projection for naming any node and computing its contact time, including removed ones.
 pub(crate) const NODE_CONTACTS: &str = "(SELECT node_id, name, seen_at, seen_current, token_sha256 IS NOT NULL AS joined FROM public.nodes)";
 
-const PROVEN_TOOLS: &str =
+const PROVEN_TOOLS: &str = concat!(
     "SELECT m.name, k, (coalesce(m.facts->'unconfined', '[]'::jsonb) ? k) FROM public.nodes m,
     jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
-    WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL ORDER BY m.name, k";
+    WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL AND ",
+    takes_runs!("m"),
+    " ORDER BY m.name, k"
+);
 
-/// Proven tools on active joined nodes: `(node_name, tool, unconfined)`.
+/// Proven tools on the joined nodes that take runs: `(node_name, tool, unconfined)`.
 pub(crate) async fn proven_tools(
     tx: &Transaction<'_>,
 ) -> Result<Vec<(String, String, bool)>, StoreError> {
