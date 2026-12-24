@@ -171,7 +171,7 @@ Checked against the repository's issues on 2026-12-23. Drafts are not filed unti
 | Run the relationship cases against live `world.bonds` and `world.bond_events` | Done in Section 8; needs no issue |
 | Define the initial temperament input without fixing axes | No issue found. Draft; `Depends on: #568, #2166` |
 | Record a world interpretation as tentative when the first association flips it | No implementation issue found; #2163 (open) researches the representation. Draft; `Depends on: #2163, #2166` |
-| Settle what a displaced or restored mood keeps (Section 8, findings 3 and 4) | Covered by #179: the phrases are kept until the mood would have ended; the rule for a weaker cross mood is provisional there. No separate issue |
+| Settle what a displaced mood keeps (Section 8, finding 3) | Covered by #179: no event is taken back, so a displaced mood does not come back, and its phrases go. The rule for a weaker cross mood is provisional there. No separate issue |
 | Blind review across model families, same state and same model apart | Covered by #565 (open) |
 | Withdrawal of formative memories and isolation between readers over a long run | Partly covered: #1957 (withdrawal), #1958 (isolation) and #1959 (one staged week), all open. No issue covers either over a long run, or whether a general change of temperament lets a withdrawn original be reconstructed |
 
@@ -234,7 +234,7 @@ Raising `max_tokens` to `4096` eliminated both the reasoning truncation and empt
 
 ## 8. Relationship Cases on the Real Store
 
-The seed's relationship cases replayed through `world::bonds::apply` and `read` on a migrated throwaway database (PostgreSQL 15.20), with #179's rules for moods and for changed messages. The tests assert the rules and print the states, so rerun them and update this section when a rule of the store changes. No model is called: the seed supplies each event's kind, so this measures the fixed response table and the store's rules, not a model's reading. Where the in-memory baseline of Section 3 differs, the store counts.
+The seed's relationship cases replayed through `world::bonds::apply` and `read` on a migrated throwaway database (PostgreSQL 15.20), with #179's rules for moods and for changed messages. The tests assert that events stay, that one account counts once and that work is untouched. They only print the states behind findings 2 and 3, so rerun them and update this section when a rule of the store changes. No model is called: the seed supplies each event's kind, so this measures the fixed response table and the store's rules, not a model's reading. Where the in-memory baseline of Section 3 differs, the store counts.
 
 `world.bonds` keys a relationship by a person. The seed's `peer-*` and `partner-*` are replayed as further people; relationships between agents live in `world.friendships` and are not replayed.
 

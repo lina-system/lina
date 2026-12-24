@@ -169,7 +169,8 @@ pub(crate) async fn store_below(next: &str) -> (support::Unmigrated, Client) {
 }
 
 /// A comparison across all migrations finds one reviewed drop, a constant of the kind table that nothing read, and
-/// nothing else missing or changed.
+/// nothing else missing or changed. The report does not compare the rows of a table that lost a column; the test of
+/// that migration compares those of the kind table.
 fn lost_only_the_unread_pace(report: &Output) {
     let out = String::from_utf8_lossy(&report.stdout);
     let lost: Vec<_> = out
