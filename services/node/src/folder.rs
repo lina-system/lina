@@ -1899,6 +1899,69 @@ exec "$REAL_GIT" "$@"
     }
 
     #[tokio::test]
+    async fn what_origin_has_does_not_rest_on_the_checkouts_own_record() {
+        let temp = TempDir::new("origin-record");
+        let mut wrong = Vec::new();
+        for case in ["branch", "other"] {
+            let origin = temp.path().join(case).join("origin");
+            write(&origin.join("a.md"), "one\n");
+            git_at(&origin, &["init", "-q", "-b", "main"]);
+            git_at(&origin, &["add", "."]);
+            git_at(&origin, &["commit", "-qm", "one"]);
+            let given: Given = serde_json::from_value(serde_json::json!({
+                "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "repo": origin, "base": "main",
+            }))
+            .unwrap();
+            let folder = Folder::open(&temp.path().join(case).join("node"), given.task).unwrap();
+            let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+            write(&folder.work.join("a.md"), "two\n");
+            git_at(&folder.work, &["commit", "-qam", "two"]);
+            assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "{case}: not pushed yet");
+            let named = if case == "branch" { checkout.branch.as_str() } else { "other" };
+            git_at(&folder.work, &["update-ref", &format!("refs/remotes/origin/{named}"), "HEAD"]);
+            if checkout.clean_at_push(&folder.log).await.unwrap() { wrong.push(format!("{case}: counted as pushed")); }
+            if checkout.pushed().is_some() { wrong.push(format!("{case}: named as pushed")); }
+            let leak = checkout.push(&folder.log, &[], async |_: &str| true).await;
+            assert!(leak.is_none());
+            let head = seal::sha(&folder.work.join(".git"), "HEAD");
+            assert!(head.is_some());
+            if checkout.pushed() == head {
+                assert!(checkout.clean_at_push(&folder.log).await.unwrap(), "{case}: clean once it is pushed");
+            }
+            if seal::sha(&origin.join(".git"), &format!("refs/heads/{}", checkout.branch)) != head {
+                wrong.push(format!("{case}: not pushed"));
+            }
+        }
+        assert!(wrong.is_empty(), "origin does not have the commit: {wrong:?}");
+    }
+
+    #[tokio::test]
+    async fn work_counts_as_not_pushed_when_origin_cannot_be_asked() {
+        let temp = TempDir::new("origin-away");
+        let origin = temp.path().join("origin");
+        write(&origin.join("a.md"), "one\n");
+        git_at(&origin, &["init", "-q", "-b", "main"]);
+        git_at(&origin, &["add", "."]);
+        git_at(&origin, &["commit", "-qm", "one"]);
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(), "repo": origin, "base": "main",
+        }))
+        .unwrap();
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        assert!(checkout.clean_at_push(&folder.log).await.unwrap(), "origin has the commit");
+        let away = temp.path().join("away");
+        fs::rename(&origin, &away).unwrap();
+        assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "origin did not answer");
+        fs::rename(&away, &origin).unwrap();
+        write(&folder.work.join("a.md"), "two\n");
+        git_at(&folder.work, &["commit", "-qam", "two"]);
+        assert!(checkout.push(&folder.log, &[], async |_: &str| true).await.is_none());
+        fs::rename(&origin, &away).unwrap();
+        assert!(checkout.clean_at_push(&folder.log).await.unwrap(), "the node pushed this commit itself");
+    }
+
+    #[tokio::test]
     async fn a_checkout_whose_index_cannot_be_read_is_not_clean() {
         let temp = TempDir::new("index-unreadable");
         let origin = temp.path().join("origin");
