@@ -536,6 +536,9 @@ fn grants_of(runtime: &McpOAuthRuntime, id: Uuid) -> Result<Vec<GrantRecord>, Un
 
 pub(crate) enum Installation {
     Saved,
+    /// The approval was no longer open, so nothing was saved now: the person removed the connection, a later approval took
+    /// its place, or an earlier try had saved it.
+    Closed,
     Unconfirmed,
 }
 
@@ -551,6 +554,13 @@ impl Registration {
     ) -> Result<Installation, &'static str> {
         let mut db = owner.client().await.map_err(|_| FAILED)?;
         let tx = lock_agent_settings(&mut db).await.map_err(|_| FAILED)?;
+        // First, so that a removal which got the lock before this holds.
+        if !registration::close_install(&tx, approval)
+            .await
+            .map_err(|_| FAILED)?
+        {
+            return Ok(Installation::Closed);
+        }
         let proposed = json!(self);
         if !crate::goals::approved_mcp(&tx, approval, agent, &proposed)
             .await
@@ -567,9 +577,6 @@ impl Registration {
         }
         tx.execute("INSERT INTO permissions.mcp_results (registration_id,answer_id,client) VALUES ($1,$2,$3)",
             &[&approval,&answer,&client.as_str()]).await.map_err(|_|FAILED)?;
-        registration::close_install(&tx, approval)
-            .await
-            .map_err(|_| FAILED)?;
         let Err(error) = tx.commit().await else {
             return Ok(Installation::Saved);
         };

@@ -452,6 +452,31 @@ async fn an_unsaved_approval_removed_through_the_api_is_not_saved_by_a_later_sta
     registration_chat("mcp_unsaved_api", RegistrationCase::RemovedUnsavedByApi).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connection_removed_through_the_api_while_it_is_being_saved_stays_removed() {
+    registration_chat("mcp_race_api", RegistrationCase::RemovedWhileSavingByApi).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connection_removed_in_chat_while_it_is_being_saved_stays_removed() {
+    registration_chat("mcp_race_chat", RegistrationCase::RemovedWhileSavingInChat).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_newer_approval_of_the_same_name_holds_while_the_older_one_is_being_saved() {
+    registration_chat("mcp_race_newer", RegistrationCase::NewerWhileSaving).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connection_removed_before_its_save_is_confirmed_is_not_called_unconfirmed() {
+    registration_chat("mcp_lost_removed", RegistrationCase::LostThenRemoved).await;
+}
+
+#[tokio::test]
+async fn a_save_that_ends_while_the_next_start_waits_for_it_is_reported_once() {
+    registration_chat("mcp_saved_late", RegistrationCase::StoppedThenSaved).await;
+}
+
 #[tokio::test]
 async fn ending_an_unsaved_approval_does_not_claim_to_remove_another_connection_of_that_name() {
     registration_chat("mcp_unsaved_shared", RegistrationCase::RemovedUnsavedNameInUse).await;
@@ -519,12 +544,74 @@ async fn lose_commit(dsn: &str) -> (String, tokio::sync::oneshot::Receiver<()>) 
     )
 }
 
+/// Holds what the core sends on its owner connections.
+#[derive(Default)]
+struct Hold {
+    /// The next thing sent is held, once.
+    armed: std::sync::atomic::AtomicBool,
+    held: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+/// Puts [`Hold`] before the store of `dsn`. An approval is committed on another connection, so when its save is held here,
+/// the save has not taken a lock yet.
+async fn hold_owner(dsn: &str) -> (String, std::sync::Arc<Hold>) {
+    use std::sync::atomic::Ordering::SeqCst;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, copy};
+    use tokio::net::{TcpListener, TcpStream};
+    let port = dsn.parse::<tokio_postgres::Config>().unwrap().get_ports()[0];
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let hold = std::sync::Arc::new(Hold::default());
+    let shared = hold.clone();
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let hold = shared.clone();
+            tokio::spawn(async move {
+                let mut server = TcpStream::connect(("127.0.0.1", port)).await?;
+                let (mut from_client, mut to_client) = client.split();
+                let (mut from_server, mut to_server) = server.split();
+                let requests = async {
+                    let mut data = vec![0; 16 * 1024];
+                    loop {
+                        let size = from_client.read(&mut data).await?;
+                        if size == 0 {
+                            return Ok::<_, std::io::Error>(());
+                        }
+                        if hold.armed.swap(false, SeqCst) {
+                            hold.held.notify_one();
+                            hold.release.notified().await;
+                        }
+                        to_server.write_all(&data[..size]).await?;
+                    }
+                };
+                tokio::select! {
+                    sent = requests => sent,
+                    received = copy(&mut from_server, &mut to_client) => received.map(|_| ()),
+                }
+            });
+        }
+    });
+    (
+        dsn.replace(
+            &format!("port={port}"),
+            &format!("port={} sslmode=disable", address.port()),
+        ),
+        hold,
+    )
+}
+
 enum RegistrationCase {
     ChatWriteFailed,
     Normal,
     Lost,
+    LostThenRemoved,
     AccountChanged,
+    NewerWhileSaving,
+    RemovedWhileSavingByApi,
+    RemovedWhileSavingInChat,
     Stopped,
+    StoppedThenSaved,
     StoppedThenTaken,
     StoppedThenRemoved,
     RemovedUnsaved,
@@ -757,6 +844,25 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
         replies.truncate(16);
         replies.extend([remove("remove17"), says("Removed.")]);
     }
+    let (let_remove, may_remove) = std::sync::mpsc::channel();
+    if matches!(reply, RegistrationCase::RemovedWhileSavingInChat) {
+        replies.truncate(16);
+        let removal = json!({"action":"remove","url":format!("{base}/mcp"),"route":"fixture","account":"default"});
+        let call = ("remove17".into(), "mcp_connection".into(), removal);
+        replies.extend([
+            Reply::GatedCalls(vec![call], may_remove),
+            says("Removed."),
+        ]);
+    }
+    if matches!(reply, RegistrationCase::NewerWhileSaving) {
+        replies.truncate(16);
+        let second = json!({"action":"connect","url":format!("{base}/mcp"),"route":"fixture","account":"second"});
+        replies.extend([
+            call1("second17", "mcp_connection", second),
+            says("Waiting."),
+            says("Approved."),
+        ]);
+    }
     let background = |req: &Request| {
         source_facts(req).or_else(|| {
             sys(req)
@@ -777,14 +883,23 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             .filter(|text| text.contains("/oauth/sign-in/"));
         told.map_or(scripted, |text| says(&text))
     });
-    let (owner_dsn, mut lost) = if matches!(
-        reply,
-        RegistrationCase::Lost | RegistrationCase::AccountChanged
-    ) {
-        let (dsn, rx) = lose_commit(&db.owner_dsn()).await;
-        (dsn, Some(rx))
-    } else {
-        (db.owner_dsn(), None)
+    let (mut lost, mut hold) = (None, None);
+    let owner_dsn = match reply {
+        RegistrationCase::Lost
+        | RegistrationCase::LostThenRemoved
+        | RegistrationCase::AccountChanged => {
+            let (dsn, rx) = lose_commit(&db.owner_dsn()).await;
+            lost = Some(rx);
+            dsn
+        }
+        RegistrationCase::NewerWhileSaving
+        | RegistrationCase::RemovedWhileSavingByApi
+        | RegistrationCase::RemovedWhileSavingInChat => {
+            let (dsn, held) = hold_owner(&db.owner_dsn()).await;
+            hold = Some(held);
+            dsn
+        }
+        _ => db.owner_dsn(),
     };
     let launch = || {
         Core::launch(
@@ -987,8 +1102,12 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             && let Some(mut receipt) = lost.take()
         {
             let changed = matches!(reply, RegistrationCase::AccountChanged);
+            let removed = matches!(reply, RegistrationCase::LostThenRemoved);
             let change = if changed {
                 "UPDATE permissions.mcp_registrations SET account='other' WHERE route='fixture';"
+            } else if removed {
+                "UPDATE permissions.mcp_registrations SET revoked_at=clock_timestamp() WHERE route='fixture';
+                UPDATE world.agents SET mcp_servers=array_remove(mcp_servers,'fixture') WHERE agent_id='alpha';"
             } else {
                 ""
             };
@@ -999,6 +1118,21 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION mark_registration()" )).await;
             let response = answer().await.unwrap();
             receipt.try_recv().unwrap();
+            if removed {
+                let results = format!("talk.messages WHERE native->>'answers'='{approved}'");
+                assert_eq!(
+                    db_cnt(&db, &results).await,
+                    0,
+                    "a removed connection was reported"
+                );
+                assert_eq!(response.status(), 200);
+                drop(core);
+                let restarted = launch();
+                on_person(&restarted).await;
+                assert_eq!(db_cnt(&db, &results).await, 0);
+                server.abort();
+                return;
+            }
             ended_turns(&db, turns).await;
             assert_eq!(
                 db_one::<i64>(&db, "SELECT last_value FROM attempts").await,
@@ -1035,6 +1169,131 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 check_result(&approved, true).await;
                 assert!(response.status().is_success());
             }
+            server.abort();
+            return;
+        }
+        if turns == 10
+            && let Some(hold) = hold.take()
+        {
+            // The keep job uses an owner connection too, and the hold must catch the save.
+            db_batch(&db, "UPDATE public.routines SET state = 'off'").await;
+            let held = async || {
+                tokio::time::timeout(Duration::from_secs(60), hold.held.notified())
+                    .await
+                    .expect("the save starts");
+            };
+            if matches!(reply, RegistrationCase::NewerWhileSaving) {
+                let second = typed(&format!("Connect {base}/mcp as fixture for second."));
+                done(&frames(&whole(chat(&second).await.unwrap()).await));
+                let cards = on_person(&core).await;
+                let newer = cards.iter().find(|card| card["id"] != approved.as_str());
+                let newer = vs(newer.expect("a second card"), "id").to_owned();
+                hold.armed.store(true, SeqCst);
+                let path = format!("/goals/items/{newer}/answer");
+                let sent = owner(&path).json(&json!({"option":"approve"})).send();
+                let sent = tokio::spawn(sent);
+                held().await;
+                drop(core);
+                assert!(sent.await.unwrap().is_err());
+                hold.release.notify_one();
+                // The core takes a second approval only once the first save has ended. So the newer one is approved before
+                // this, and its row is put to what it leaves behind when it comes in between.
+                let row = async |id: &str, pending: bool| {
+                    let sql = format!(
+                        "UPDATE permissions.mcp_installs SET pending={pending} WHERE approval_id='{id}'"
+                    );
+                    assert_eq!(db_exec(&db, &sql, &[]).await, 1);
+                };
+                row(&newer, false).await;
+                let restored = launch();
+                on_person(&restored).await;
+                hold.armed.store(true, SeqCst);
+                let path = format!("/goals/items/{approved}/answer");
+                let sent = auth(&restored, &path).json(&json!({"option":"approve"}));
+                let sent = tokio::spawn(sent.send());
+                held().await;
+                row(&approved, false).await;
+                row(&newer, true).await;
+                hold.release.notify_one();
+                let response = sent.await.unwrap().unwrap();
+                let active = "SELECT account FROM permissions.mcp_registrations WHERE revoked_at IS NULL";
+                assert_eq!(
+                    db_col::<String>(&db, active).await,
+                    [""; 0],
+                    "the older approval was saved after the newer one had taken its place"
+                );
+                let older = format!("talk.messages WHERE native->>'answers'='{approved}'");
+                assert_eq!(db_cnt(&db, &older).await, 0);
+                assert_eq!(response.status(), 200);
+                drop(restored);
+                let restarted = launch();
+                on_person(&restarted).await;
+                assert_eq!(db_col::<String>(&db, active).await, ["second"]);
+                let listed = "world.agents WHERE agent_id='alpha' AND 'fixture'=ANY(mcp_servers)";
+                assert_eq!(db_cnt(&db, listed).await, 1);
+                ended_turns(&db, turns + 1).await;
+                check_result(&newer, true).await;
+                assert_eq!(db_cnt(&db, &older).await, 0);
+                server.abort();
+                return;
+            }
+            let in_chat = matches!(reply, RegistrationCase::RemovedWhileSavingInChat);
+            let removal = in_chat.then(|| tokio::spawn(chat(&typed("Remove fixture"))));
+            if in_chat {
+                until("the turn that removes is running", || async {
+                    m.requests()
+                        .iter()
+                        .any(|r| r.body.to_string().contains("Remove fixture"))
+                        .then_some(())
+                })
+                .await;
+                // A turn that is older than the approval does not remove it, and none starts before the save has ended.
+                // So the approval is dated back, to have the removal in chat at this point at all.
+                db_batch(&db, "CREATE FUNCTION date_back() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN NEW.opened_at := NEW.opened_at - interval '1 hour'; RETURN NEW; END $$;
+                    CREATE TRIGGER date_back BEFORE INSERT ON permissions.mcp_installs
+                    FOR EACH ROW EXECUTE FUNCTION date_back()").await;
+            }
+            hold.armed.store(true, SeqCst);
+            let sent = tokio::spawn(answer());
+            held().await;
+            let open = "permissions.mcp_installs WHERE pending";
+            assert_eq!(db_cnt(&db, open).await, 1, "approved and not saved yet");
+            if let Some(removal) = removal {
+                let_remove.send(()).unwrap();
+                // The stream stays open until the save has ended, so it is read only as far as the turn's end.
+                let mut said = String::new();
+                read(&mut removal.await.unwrap().unwrap(), &mut said, Some("event: done")).await;
+                assert_eq!(parsed(&m, "remove17"), json!({"removed": true}));
+            } else {
+                let removed = owner("/mcp/connections/remove")
+                    .json(&json!({"agent":"alpha","route":"fixture"}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .json::<Value>()
+                    .await
+                    .unwrap();
+                assert_eq!(removed["removed"], true, "{removed}");
+            }
+            hold.release.notify_one();
+            let response = sent.await.unwrap().unwrap();
+            let active = "permissions.mcp_registrations WHERE revoked_at IS NULL";
+            let listed = "world.agents WHERE 'fixture'=ANY(mcp_servers)";
+            let results = format!("talk.messages WHERE native->>'answers'='{approved}'");
+            assert_eq!(
+                db_cnt(&db, active).await,
+                0,
+                "a connection removed before its save was saved"
+            );
+            assert_eq!(db_cnt(&db, listed).await, 0);
+            assert_eq!(db_cnt(&db, &results).await, 0);
+            assert_eq!(response.status(), 200);
+            drop(core);
+            let restarted = launch();
+            on_person(&restarted).await;
+            assert_eq!(db_cnt(&db, active).await, 0);
+            assert_eq!(db_cnt(&db, &results).await, 0);
             server.abort();
             return;
         }
@@ -1268,6 +1527,7 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             && matches!(
                 reply,
                 RegistrationCase::Stopped
+                    | RegistrationCase::StoppedThenSaved
                     | RegistrationCase::StoppedThenTaken
                     | RegistrationCase::StoppedThenRemoved
                     | RegistrationCase::RemovedUnsaved
@@ -1280,13 +1540,20 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             let results = format!("talk.messages WHERE native->>'answers'='{approved}'");
             let active = "permissions.mcp_registrations WHERE revoked_at IS NULL";
             let own = super::owner(&db).await;
-            own.batch_execute(
+            let late = matches!(reply, RegistrationCase::StoppedThenSaved);
+            // A core that stops while it waits at the commit has asked for it, so the store still saves.
+            let held_at = if late {
+                "CREATE CONSTRAINT TRIGGER hold_registration AFTER INSERT ON permissions.mcp_registrations
+                DEFERRABLE INITIALLY DEFERRED"
+            } else {
+                "CREATE TRIGGER hold_registration BEFORE INSERT ON permissions.mcp_registrations"
+            };
+            own.batch_execute(&format!(
                 "CREATE FUNCTION hold_registration() RETURNS trigger LANGUAGE plpgsql AS $$
                 BEGIN PERFORM pg_advisory_xact_lock(1089); RETURN NEW; END $$;
-                CREATE TRIGGER hold_registration BEFORE INSERT ON permissions.mcp_registrations
-                FOR EACH ROW EXECUTE FUNCTION hold_registration();
-                SELECT pg_advisory_lock(1089)",
-            )
+                {held_at} FOR EACH ROW EXECUTE FUNCTION hold_registration();
+                SELECT pg_advisory_lock(1089)"
+            ))
             .await
             .unwrap();
             // Dropping the trigger waits until the held transaction has ended.
@@ -1315,6 +1582,37 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             }
             drop(core);
             assert!(sent.await.unwrap().is_err());
+            if late {
+                let waiting = "SELECT coalesce(array_agg(pid), '{}') FROM pg_locks
+                    JOIN pg_database ON pg_database.oid = pg_locks.database
+                    WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted";
+                let before: Vec<i32> = own.query_one(waiting, &[]).await.unwrap().get(0);
+                let letting = tokio::spawn(async move {
+                    until("the next start waits for the save", || async {
+                        let now: Vec<i32> = own.query_one(waiting, &[]).await.unwrap().get(0);
+                        now.iter().any(|pid| !before.contains(pid)).then_some(())
+                    })
+                    .await;
+                    own.batch_execute(release).await.unwrap();
+                });
+                let restored = launch();
+                letting.await.unwrap();
+                on_person(&restored).await;
+                assert_eq!(
+                    db_cnt(&db, &results).await,
+                    1,
+                    "a save that ended during the start was not reported once"
+                );
+                ended_turns(&db, turns).await;
+                check_result(&approved, true).await;
+                assert_eq!(db_cnt(&db, active).await, 1);
+                drop(restored);
+                let restarted = launch();
+                on_person(&restarted).await;
+                assert_eq!(db_cnt(&db, &results).await, 1);
+                server.abort();
+                return;
+            }
             own.batch_execute(release).await.unwrap();
             assert_eq!(db_cnt(&db, active).await, 0);
             if matches!(

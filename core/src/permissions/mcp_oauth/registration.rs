@@ -376,6 +376,15 @@ pub(crate) async fn end(
     })
 }
 
+/// Whether the connection was saved and removed since.
+pub(crate) async fn removed(
+    tx: &Transaction<'_>,
+    registration: uuid::Uuid,
+) -> Result<bool, StoreError> {
+    let sql = "SELECT FROM permissions.mcp_registrations WHERE registration_id=$1 AND revoked_at IS NOT NULL";
+    Ok(tx.query_opt(sql, &[&registration]).await?.is_some())
+}
+
 /// The agent, server name and account of a connection saved in chat, while it is not removed.
 pub(crate) async fn registered(
     tx: &Transaction<'_>,
