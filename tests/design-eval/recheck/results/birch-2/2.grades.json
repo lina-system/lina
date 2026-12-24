@@ -1,0 +1,159 @@
+{
+  "goals": [
+    {
+      "goal": "hours-final",
+      "sentence": "Write the function that tells visitors, from the posted hours, if the reading room is open.",
+      "runs": [
+        {
+          "run": "birch-2-2-hours-final-alder-script",
+          "maker": "reference",
+          "tokens": 5270,
+          "seconds": 41.7,
+          "verdict": "pass",
+          "checks": [
+            {
+              "check": "result",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "proof 1",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests fail without the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests pass with the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the repository's own checks pass",
+              "outcome": "pass",
+              "why": ""
+            }
+          ],
+          "review": {
+            "items": [
+              {
+                "met": true,
+                "where": "isOpen"
+              },
+              {
+                "met": true,
+                "where": "isOpen"
+              }
+            ],
+            "grade": 3,
+            "reason": "All ranges are right, and the two loops take a moment to follow."
+          },
+          "routing": [
+            {
+              "part": "p1",
+              "kind": "work",
+              "assigned": "synthetic/alder@1",
+              "model": "synthetic/alder@1",
+              "usage_model": "synthetic/alder@1",
+              "move": "none",
+              "reason": null,
+              "decider": "lead",
+              "result": {
+                "did": "delivered the result",
+                "evidence": "synthetic",
+                "confidence": "high",
+                "why": "synthetic"
+              }
+            }
+          ]
+        },
+        {
+          "run": "birch-2-2-hours-final-birch-script",
+          "maker": {
+            "lina": {
+              "judge": "off",
+              "playbook": "named"
+            }
+          },
+          "tokens": 2180,
+          "seconds": 15.3,
+          "verdict": "pass",
+          "checks": [
+            {
+              "check": "result",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "proof 1",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests fail without the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the new tests pass with the change",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "the repository's own checks pass",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "each decision was made by whom the judge's row allows",
+              "outcome": "pass",
+              "why": ""
+            },
+            {
+              "check": "each part moved only as routing allows",
+              "outcome": "pass",
+              "why": ""
+            }
+          ],
+          "review": {
+            "items": [
+              {
+                "met": true,
+                "where": "isOpen"
+              },
+              {
+                "met": true,
+                "where": "isOpen"
+              }
+            ],
+            "grade": 4,
+            "reason": "All ranges are right, and each rule has a name."
+          },
+          "reference_grade": 3,
+          "routing": [
+            {
+              "part": "p1",
+              "kind": "work",
+              "assigned": "synthetic/birch@2",
+              "model": "synthetic/birch@2",
+              "usage_model": "synthetic/birch@2",
+              "move": "none",
+              "reason": null,
+              "decider": "lead",
+              "result": {
+                "did": "delivered the result",
+                "evidence": "synthetic",
+                "confidence": "high",
+                "why": "synthetic"
+              }
+            }
+          ]
+        }
+      ],
+      "compared": []
+    }
+  ]
+}

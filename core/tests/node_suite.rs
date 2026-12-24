@@ -78,6 +78,8 @@ mod skills;
 mod staging;
 #[path = "node_suite/state.rs"]
 mod state;
+#[path = "node_suite/threshold.rs"]
+mod threshold;
 #[path = "node_suite/upkeep.rs"]
 mod upkeep;
 #[path = "node_suite/usage.rs"]

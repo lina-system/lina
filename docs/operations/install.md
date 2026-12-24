@@ -73,10 +73,10 @@ The store's data is in the Docker volume `lina-server-pgdata`.
 `127.0.0.1:8642`. To change the address, edit `LINA_LISTEN` in `~/lina-server/env`, then run
 `systemctl --user restart lina-server`. Open `<address>/app/`; the app asks for `LINA_APP_TOKEN` once.
 
-Changes from the app (settings, answers, to-dos) are taken only from your own devices on a Tailscale network
-([docs/core/README.md](../core/README.md#owner-client-gate)), so a new install reads and talks and takes no other change
-from the app. To name your devices, or to give `lina-core serve` any other flag, put the flags on the
-`LINA_SERVE_FLAGS` line of `~/lina-server/env` and restart the service:
+Settings, approvals and other owner-only changes are taken only from your own devices on a Tailscale network
+([docs/core/README.md](../core/README.md#owner-client-gate)), so a new install refuses them until you name your devices.
+To name your devices, or to give `lina-core serve` any other flag, put the flags on the `LINA_SERVE_FLAGS` line of
+`~/lina-server/env` and restart the service:
 
 ```sh
 LINA_SERVE_FLAGS=--owner-login <your Tailscale login> --owner-devices <device,device>
@@ -84,11 +84,27 @@ LINA_SERVE_FLAGS=--owner-login <your Tailscale login> --owner-devices <device,de
 
 The install command never rewrites `env`, so the line stays through later runs.
 
+Files above 8 MiB go to the large-file store instead of Git. To move that limit, add `--large-files-threshold <bytes>` to
+the same line, from `1048576` (1 MiB) to `14680064` (14 MiB). The core does not start with another value and says so in its
+log (`journalctl --user -u lina-server`). The app, `lina-telegram` and `lina-node` read the value from the core, and files saved
+earlier stay readable ([docs/core/storage.md](../core/storage.md#large-file-threshold)). Clients from before this setting always
+split at 8 MiB, so upgrade every `lina-node` and `lina-telegram` before you change the value.
+
 ## Upgrade
 
 Manual upgrade steps for `lina-server` ([docs/core/storage.md](../core/storage.md),
 [docs/core/engine.md](../core/engine.md#cut-over-a-database), [docs/core/README.md](../core/README.md)). A shipped
 upgrade command with automated rollback is tracked in #554.
+
+If `LINA_SERVE_FLAGS` in `~/lina-server/env` names no owner device, set both `--owner-login` and `--owner-devices` before
+you upgrade, as shown above. Earlier releases took answers to approval requests without them. Now those answers are
+refused with `403`, so no approval card can be answered until both are set.
+
+A goal's write outside its task folder that was approved before the upgrade, and that no run has used yet, stays approved
+for one run. To withdraw it, reopen its card. A command or tool call of an agent that was approved on its card also
+stays approved for that one call, until 24 hours after the answer. A yes to an agent's question about one named command or
+tool call has no time limit: whichever device gave it, it stays valid until that call has run once. To withdraw it, reopen
+the question.
 
 1. Confirm no worker run or conversation turn is in flight: check registered nodes with
    `GET /api/lina/nodes` (read-only; it lists nodes and active runs, not chat turns), check open goals with
