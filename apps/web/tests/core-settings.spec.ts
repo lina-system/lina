@@ -80,7 +80,10 @@ test("the shared notification switch, a refused save and settings after reopenin
   const charged = runSql(store!, `INSERT INTO public.model_calls (agent_id, purpose, model, usage, started_at, duration_ms, failed, texts)
     SELECT agent_id, 'search', 'fixture', '{"total_tokens":137}', now(), 10, false, 1 FROM world.agents ORDER BY agent_id LIMIT 1
     RETURNING agent_id`);
+  // The owner's button returns to the settings page that was open last.
   await page.getByTestId("nav-settings").click();
+  await expect(page).toHaveURL(/#\/settings\/usage$/);
+  await page.goto("/app/#/me");
   await page.getByTestId("me-settings").getByRole("link").click();
   await page.getByTestId("index-connections").getByRole("link").click();
   await expect(page.getByTestId("settings-connections")).toBeVisible();
