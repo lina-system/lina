@@ -377,5 +377,9 @@ async fn a_message_that_took_part_in_a_correction_can_state_the_fact_again() {
     );
     let live: Vec<String> = rows! { o, LIVE };
     assert_eq!(live, [BERGEN]);
-    assert!(home(&s, "2026-12-20", OSLO, &["back"]).await.is_some());
+    assert!(
+        home(&s, "2026-12-20", OSLO, &["bergen", "back"])
+            .await
+            .is_some()
+    );
 }
