@@ -1302,11 +1302,11 @@ async fn forgetting_again_takes_the_words_out_of_moods_tastes_and_the_relationsh
     for (target, order) in [
         (
             TargetRef::Message("alpha:plan".into()),
-            "Forget msg:alpha:plan.",
+            "Forget msg:alpha:plan.".to_owned(),
         ),
-        (TargetRef::Rule(rule), "Forget that rule."),
+        (TargetRef::Rule(rule), format!("Forget rule:{rule}.")),
     ] {
-        r.forget(&s, &brain, target, Scope::Item, order).await;
+        r.forget(&s, &brain, target, Scope::Item, &order).await;
     }
     eq! { words(&r.c).await, [0, 0, 0, 0] };
     cli_ok(&r.storage(&["storage", "withdrawals", r.backups().to_str().unwrap()]));
