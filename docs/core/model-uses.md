@@ -84,7 +84,7 @@ For example, an agent using `model-a` at `medium` continues to chat with those s
 
 ## Conversation model lifetime
 
-Each new turn of an ordinary `app` conversation takes `world.agents.(model, reasoning_effort)` at the moment it is queued and stores the pair in `talk.turns`. After a change in the settings, a conversation that is already open answers with the new model from the next message ([#2291](https://github.com/lina-system/lina/issues/2291)). This includes turns after a compaction, after a restart, scheduled turns inside the conversation and the answer that follows a model limit's reset. A turn that is already queued keeps its pair. Changing the model leaves `persona`, memory, grants, and unfinished work untouched.
+Each new turn of an ordinary `app` conversation takes `world.agents.(model, reasoning_effort)` at the moment it is queued and stores the pair in `talk.turns`. After a change in the settings, a conversation that is already open answers with the new model from the next message ([#2291](https://github.com/lina-system/lina/issues/2291)). This includes turns after a compaction, after a restart, scheduled turns inside the conversation and the answer that follows a model limit's reset. A turn that is already queued or running keeps its pair, also for a message that joins it. Changing the model leaves `persona`, memory, grants, and unfinished work untouched.
 
 The [research note](../research/2167-conversation-model-lifetime.md) ([#2167](https://github.com/lina-system/lina/issues/2167)) had proposed to keep the model a conversation started with. The owner decided against it.
 

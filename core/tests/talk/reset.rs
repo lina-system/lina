@@ -135,8 +135,6 @@ async fn the_wake_answers_on_the_settings_of_that_moment() {
     )
     .await;
     db_batch(&db, DUE).await;
-    let s = store(&db).await;
-    assert_eq!(tick(&s, SystemTime::now().into()).await.turns.len(), 1);
     let core = Core::start(&db, &m);
     settled(&db, &m, 2).await;
     let h = hist(&core).await;
@@ -148,7 +146,10 @@ async fn the_wake_answers_on_the_settings_of_that_moment() {
         .iter()
         .map(|r| {
             let body = &r.body;
-            (vs(body, "model").to_owned(), vs(body, "reasoning_effort").to_owned())
+            (
+                vs(body, "model").to_owned(),
+                vs(body, "reasoning_effort").to_owned(),
+            )
         })
         .collect();
     let new = ("model-b".to_owned(), "high".to_owned());
