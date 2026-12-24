@@ -1268,6 +1268,18 @@ pub async fn run(
                 crate::store::report(&error);
             }
             carry(services, &turn, said, !hold_reply).await;
+            // The stop's own cancel can fail or never run once the turn has its signal, so the turn cancels too.
+            if matches!(ended, Ended::Stopped)
+                && let Err(error) = super::background::cancel_for_stop(
+                    &services.store,
+                    &services.background,
+                    &turn.agent,
+                    Some(&turn.message),
+                )
+                .await
+            {
+                crate::store::report(&error);
+            }
             let last = interrupt(services, &turn).await;
             end_frames(&frames, Frame::RunCancelled { message_id: last });
         }
@@ -2554,10 +2566,7 @@ impl<'a> Conversing<'a, '_> {
             }
             tokio::select! {
                 () = &mut stop, if course == Course::Running => {
-                    // A stop also ends what the person allowed in the turn.
-                    answers.end_undoing();
-                    if again.is_some() || matches!(length, Length::Refused { .. }) { return Ended::Stopped; }
-                    self.stop_turn(&mut length, &mut course);
+                    if self.person_stopped(answers, again.is_some(), &mut length, &mut course) { return Ended::Stopped; }
                 }
                 () = tokio::time::sleep_until(match course { Course::Stopping(by) => by, Course::Running => Instant::now() }), if course != Course::Running => {
                     self.handle.ender().end(End::Unsettled);
@@ -3020,7 +3029,11 @@ impl<'a> Conversing<'a, '_> {
                     }
                     Some(Report::Event(Event::Read(read))) => self.reads.entry(read.call.clone()).or_default().push(read),
                     Some(Report::Event(Event::DetachTask(req))) => {
-                        self.handle_detach(req).await;
+                        if self.handle_detach(req, course, &mut stop).await
+                            && self.person_stopped(answers, again.is_some(), &mut length, &mut course)
+                        {
+                            return Ended::Stopped;
+                        }
                     }
                     Some(Report::Event(Event::BackgroundDelivered(delivered))) => {
                         if self.held.as_ref().is_some_and(kept::Held::is_holding) {
@@ -3154,6 +3167,23 @@ impl<'a> Conversing<'a, '_> {
             host.give_back(|call| unsent.contains(call)).await;
             drop(dropped);
         })
+    }
+
+    /// Takes the person's stop. True when the engine has nothing under way, so the turn ends at once.
+    fn person_stopped(
+        &mut self,
+        answers: &Calls<'_, PendingAnswer, Covered>,
+        retry_waits: bool,
+        length: &mut Length<'_>,
+        course: &mut Course,
+    ) -> bool {
+        // A stop also ends what the person allowed in the turn.
+        answers.end_undoing();
+        if retry_waits || matches!(length, Length::Refused { .. }) {
+            return true;
+        }
+        self.stop_turn(length, course);
+        false
     }
 
     fn stop_turn(&mut self, length: &mut Length<'_>, course: &mut Course) {
@@ -3705,8 +3735,15 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
-    async fn handle_detach(&mut self, req: frame::DetachTask) {
-        let eligible = self.setup.kind == Kind::App
+    /// True when it found the person's stop, which the caller must take: `stop` has then completed.
+    async fn handle_detach(
+        &mut self,
+        req: frame::DetachTask,
+        course: Course,
+        stop: &mut (impl Future<Output = ()> + Unpin),
+    ) -> bool {
+        let eligible = course == Course::Running
+            && self.setup.kind == Kind::App
             && !self.setup.reset_reply
             && !self.setup.final_record
             && !super::transfer_show::review(self.turn)
@@ -3717,12 +3754,12 @@ impl<'a> Conversing<'a, '_> {
                 None,
                 Some("Detached subagents are not available in this turn.".to_owned()),
             );
-            return;
+            return false;
         }
         if req.task.trim().is_empty() {
             self.handle
                 .detach_accepted(req.id, None, Some("Detached task is empty.".to_owned()));
-            return;
+            return false;
         }
         if self.setup.subagent_budget.remaining() == 0 {
             self.handle.detach_accepted(
@@ -3730,7 +3767,7 @@ impl<'a> Conversing<'a, '_> {
                 None,
                 Some("This turn has used its subagent request limit.".to_owned()),
             );
-            return;
+            return false;
         }
         let job_id = match super::background::start_job(
             &self.services.store,
@@ -3751,9 +3788,30 @@ impl<'a> Conversing<'a, '_> {
                     None,
                     Some("Could not start detached work right now.".to_owned()),
                 );
-                return;
+                return false;
             }
         };
+        // A stop signals the turn before it cancels jobs, so one whose cancel missed this row has signalled by now.
+        // Unconstrained, because a spent task budget would hide the signal.
+        if tokio::task::unconstrained(&mut *stop)
+            .now_or_never()
+            .is_some()
+        {
+            if let Err(err) = super::background::cancel(
+                &self.services.store,
+                &self.services.background,
+                &self.turn.agent,
+                job_id,
+            )
+            .await
+            {
+                crate::store::report(&err);
+            }
+            // The refusal goes before the stop, as in `shut`.
+            self.handle
+                .detach_accepted(req.id, None, Some("This turn is stopping.".to_owned()));
+            return true;
+        }
         let env = super::background::DetachedEnv {
             agent: self.turn.agent.clone(),
             conversation_id: self.turn.conversation,
@@ -3782,6 +3840,7 @@ impl<'a> Conversing<'a, '_> {
         let host_env = super::background::DetachedHost::capture(self.services, self.engine);
         super::background::spawn_detached(host_env, env);
         self.handle.detach_accepted(req.id, Some(job_id), None);
+        false
     }
 
     async fn resume(&mut self, tools: &Tools, stripped: bool) -> Result<u32, Failure> {
