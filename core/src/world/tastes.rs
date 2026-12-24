@@ -42,6 +42,9 @@ pub const GOAL_INTRO: &str = intro!(
     "say a dislike at most once in a task, in one line to the person, never among the facts of a report and never one marked already said, and do the work with it to the same standard"
 );
 
+/// What an agent with a self refiner says of a liking nobody finds on record (lina#96).
+const NOTHING_UNLISTED: &str = "You have only the likes and dislikes that your persona names or that are listed for you as adopted tastes. Asked for your own opinion on anything else, say that you have none there yet and claim no liking. You may still help to choose, by the person's taste and the purpose.";
+
 /// The Korean particles that may follow a label in a sentence.
 const PARTICLES: &str = "은|는|이|가|을|를|의|에|에서|로|으로|과|와|랑|이랑|도|만|까지|부터";
 
@@ -826,6 +829,14 @@ pub async fn frozen_block(
     Ok(render_block(&records, FROZEN_INTRO, |t| {
         names(lately, &t.label).then_some("spoken of lately")
     }))
+}
+
+/// The fixed text that keeps an agent from claiming a liking it has not come to, or `None` while its self refiner is off.
+pub(crate) async fn nothing_unlisted(
+    tx: &Transaction<'_>,
+) -> Result<Option<&'static str>, StoreError> {
+    let on = super::agent::self_refining(tx).await?;
+    Ok(on.then_some(NOTHING_UNLISTED))
 }
 
 /// Whether one of `texts` holds `label` as words of its own, not inside a longer word.

@@ -1913,6 +1913,26 @@ async fn a_taste_spoken_of_is_marked_for_three_days_and_for_that_agent_alone() {
     eq!(life.block("alpha").await, [JAZZ_LINE]);
 }
 
+/// The text about likings not on record comes with the self refiner alone, and without it a prompt is as it was.
+#[tokio::test]
+async fn only_an_agent_with_a_self_refiner_is_told_to_claim_no_other_liking() {
+    let life = Life::start("self_refiner_unlisted", &["alpha"], Vec::new()).await;
+    let prompt = async || {
+        let id = AgentId::new("alpha");
+        sc!(&life.store, "alpha", |tx| {
+            talk::test_app_system_prompt(tx, &id).await
+        })
+    };
+    let before = prompt().await;
+    life.switch("alpha", "on");
+    let told = prompt().await;
+    let added = told.strip_prefix(&before).unwrap();
+    ok!(added.starts_with("\n\nYou have only the likes and dislikes"));
+    eq!(added.trim_start().lines().count(), 1);
+    life.switch("alpha", "off");
+    eq!(prompt().await, before);
+}
+
 #[tokio::test]
 async fn a_slip_sentence_too_long_to_keep_costs_only_itself() {
     let slowly = "slowly and quietly, ".repeat(22);

@@ -665,6 +665,10 @@ async fn system_with_tastes(
     );
     let note = responsibilities::prompt_note(tx, agent).await?;
     let mut text = responsibilities::apply_note(text, note.as_deref());
+    if let Some(fixed) = crate::world::tastes::nothing_unlisted(tx).await? {
+        text.push_str("\n\n");
+        text.push_str(fixed);
+    }
     if let Some(tastes) = tastes
         && !tastes.is_empty()
     {
