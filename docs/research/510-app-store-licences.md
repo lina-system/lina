@@ -4,7 +4,7 @@
 legal advice. Text marked *Interpretation* is a reading by the authors of this page that the review may reject. Nothing
 is submitted to Apple before the review answers.
 
-The repository facts were read at `c6a85b0fb`, and every outside page on 2026-12-24.
+The repository facts were read at `77cdef467`, and every outside page on 2026-12-24.
 
 ## The answer we need
 
@@ -15,28 +15,30 @@ One of these three, for TestFlight and for the App Store separately:
    app carries a custom end user licence agreement (EULA). The review names the condition.
 3. **No.** The app cannot be submitted.
 
-## Licences in the iPhone binary (provisional)
+## Licences in the iPhone binary
 
-The app in `apps/native/` is still a skeleton with no outside crates. The open work on #35, not yet on `main`, plans
-its first real build on `gpui` 0.3.0 and `gpui_platform` 0.3.0. This list comes from an empty project with only those
-two crates, default features, a fresh lockfile and the target `aarch64-apple-ios`. The #35 work turns the default
-features off and adds other crates, so the list must be made again from the real app's lockfile before the review
-closes.
+This list comes from the lockfile in `apps/native/`, for the target `aarch64-apple-ios`. The app uses `gpui` 0.3.0 and
+`gpui_platform` 0.3.0 without their default features. The binary itself was not inspected. Make the list again if the
+lockfile changes before the review closes.
 
 | Set | Crates | Not under MIT, Apache-2.0, BSD, ISC, Zlib, Unicode or CC0 |
 | --- | --- | --- |
-| Normal dependencies without procedural macros (what can be linked into the binary) | 231 | `option-ext` 0.2.0, MPL-2.0 |
-| The same, with procedural macros and build scripts (tools that run during the build) | 285 | `option-ext` 0.2.0 and `cbindgen` 0.28.0, both MPL-2.0 |
+| Normal dependencies without procedural macros (what can be linked into the binary) | 270 | none |
+| The same, with procedural macros and build scripts (tools that run during the build) | 322 | `cbindgen` 0.28.0, MPL-2.0 |
 
-- `option-ext` arrives through `gpui_platform`, `gpui_platform_ios`, `gpui_platform_apple`, `zed-font-kit`, `dirs` and
-  `dirs-sys`. `cbindgen` is a build dependency of `gpui_platform_apple`, which uses it to write a shader header.
+- `cbindgen` is a build dependency of `gpui_platform_apple`, which uses it to write a shader header. It is not linked
+  into the app.
+- `option-ext` 0.2.0 (MPL-2.0) would arrive through `gpui_platform_apple`, `zed-font-kit` and the outside crate `dirs`.
+  LINA's own `apps/native/dirs/` replaces that crate, so `option-ext` is not in the lockfile.
 - Some crates offer a choice that includes another licence (Unlicense, 0BSD or BSL-1.0). Each also offers MIT or
   Apache-2.0. No crate for this target names a GPL, LGPL or AGPL licence.
+- `aws-lc-rs` and `aws-lc-sys`, the cryptography behind the app's connections, declare several permissive licences that
+  apply together (ISC, Apache-2.0, MIT and BSD-3-Clause). Question 8 asks how to show such notices.
 - The licences are what each crate declares. The list does not cover the Rust standard library, Apple's frameworks,
   fonts and images, or the planned push notification bridge (#44).
 
-To make the list from the real app, run this in `apps/native/`. LINA's own crates show an empty licence because they
-use `license-file`; read the licence file of any other crate that shows an empty one.
+To make the list again, run this in `apps/native/`. LINA's own four crates show an empty licence because they use
+`license-file`, and the counts above leave them out; read the licence file of any other crate that shows an empty one.
 
 ```sh
 cargo tree --locked -p lina-native-app --target aarch64-apple-ios -e normal,no-proc-macro --prefix none -f '{p} | {l}' \
@@ -52,12 +54,13 @@ the "Chat parts" row of [licences and notices](../licenses.md). None of it is in
 
 - **Named licensor.** [`LICENSE`](../../LICENSE) and [`apps/LICENSE`](../../apps/LICENSE) are the same text and say
   "Copyright (c) 2026 LINA". The repository does not say whether LINA is a legal entity or which person or company
-  stands behind the name.
-- **Native app.** 12 non-merge commits touch its paths, all from one account. `git blame` gives that account all 175
-  lines there.
-- **All apps.** 571 non-merge commits touch the app paths: 568 from the same account and 3 from a dependency update
-  bot, which changed only `package.json` and the lockfile. 61 of the 571 carry a co-author line, all for one other
-  account, whose name suggests a coding agent. None of the 61 touches the native app.
+  stands behind the name. A note above the license text puts the files in
+  [`module-files.txt`](../../LICENSES/module-files.txt) under another license. That list names no app file.
+- **Native app.** 35 non-merge commits touch its paths, all from one account. `git blame` gives that account every line
+  there.
+- **All apps.** 691 non-merge commits touch the app paths: 688 from the same account and 3 from a dependency update
+  bot, which changed only `package.json` and the lockfile. 66 of the 691 carry a co-author line, all for one other
+  account, whose name suggests a coding agent. None of the 66 touches the native app.
 - **Outside contributions.** Git shows no commit from another human account. Both
   [contribution](../../CONTRIBUTING.md) [guides](../../apps/CONTRIBUTING.md) say outside pull requests are not accepted
   during alpha and that contributions are under the project's licence. Neither has a copyright assignment or a right to
@@ -68,10 +71,8 @@ the "Chat parts" row of [licences and notices](../licenses.md). None of it is in
 ## Is any AGPL code left in the app build
 
 - Commit `223380df5` (#1856, 2026-12-18) replaced AGPL-3.0 with the Sustainable Use License 1.0 (SUL) in both licence
-  files and in every native source header. Of the 12 native commits, 6 came before it.
-- No file under `apps/native/` names the AGPL today, and no crate in the provisional list does.
-- One sentence in [`apps/README.md`](../../apps/README.md) still says the web app is under the AGPL. It disagrees with
-  `apps/LICENSE` and should be corrected.
+  files and in every native source header. Of the 35 native commits, 6 came before it.
+- No file under `apps/` names the AGPL today, and no crate in the list does.
 - The public tags `legacy-import`, `v0.0.1-alpha.1` and `v0.0.1-alpha.1.1` carry the AGPL text. No release archive holds
   the native app.
 
@@ -158,8 +159,8 @@ of the [SUL](../../LICENSE) that the question touches.
 | 4 | Does delivery through Apple as agent fit "free of charge for non-commercial purposes"? Does the answer change if the app is free but a paid service, or business use, stands behind it? | Limitations (distribution) | Schedule 1, 1.1; for TestFlight, 7.4 |
 | 5 | Which terms govern the copy a user or tester gets? The SUL lets them copy, modify and distribute within limits; the standard EULA and the TestFlight terms do not. Both sides also limit the purpose of use: the SUL to "your own internal business purposes" or "non-commercial or personal use", and Apple's Usage Rules to "personal, noncommercial purposes", with an exception for an Enterprise. Do these limits fit together? Is a second licence for the store build, a custom EULA, or both needed? For TestFlight, can the app's beta licence agreement carry such a condition, and how does it rank against the TestFlight Terms of Service? | Copyright License; Limitations (use); Notices; Termination | Standard EULA; Usage Rules; Schedule 1, 3.2 and Exhibit B; TestFlight terms; beta licence agreement |
 | 6 | Is the SUL "FOSS" as Apple defines it, and are its terms "consistent with" Apple's signing and content protection? | Limitations (distribution, notices); Copyright License | Agreement, FOSS definition, 3.3.4(A)(v), 5.1 |
-| 7 | Does the earlier AGPL offer of the same code affect a store build made after the change to the SUL? Does the stale sentence in `apps/README.md` matter? | Definitions ("software"); No Other Rights | Agreement, 5.1 |
-| 8 | What must the app show or offer for `option-ext`, for the permissive crates and for the SUL itself? The [MPL-2.0][mpl], 3.2, asks that recipients learn how to get the source and that other terms do not "limit or alter the recipients' rights in the Source Code Form". Is a notices screen with a source link enough? Does `cbindgen`, a build tool, add any duty? | Notices; Limitations (notices) | Agreement, 3.3.4(A)(v), 5.1; standard EULA, open-source exception |
+| 7 | Does the earlier AGPL offer of the same code affect a store build made after the change to the SUL? | Definitions ("software"); No Other Rights | Agreement, 5.1 |
+| 8 | What must the app show or offer for the permissive crates and for the SUL itself? Is a notices screen enough? Does `cbindgen`, a build tool under the [MPL-2.0][mpl], add any duty? | Notices; Limitations (notices) | Agreement, 3.3.4(A)(v), 5.1; standard EULA, open-source exception |
 
 *Interpretation:* questions 1 to 3 come first. If one holder owns all the app code, a second licence for the store build
 looks like that holder's decision, and questions 4 to 6 may become narrower. The review decides whether this is right.

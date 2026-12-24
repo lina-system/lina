@@ -11,8 +11,8 @@ interface Entry { data?: unknown; receivedAt?: number; status: Status; asked?: n
 export type Want = readonly (readonly [RouteName, string?])[];
 export type LiveState = "connecting" | "open" | "down";
 export const LIST_ROUTES: Want = [["items"], ["items", finalItems()], ["agents"]];
-export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "status", "modelUses", "agentUsage", "connections", "settings", "settingsHistory", "settingsModels", "report", "reports", "desk", "automations"]);
-export const SLOW_ROUTES: Want = WORK_ONLY ? [] : [["settingsModels"]];
+export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "status", "agentUsage", "connections", "settings", "settingsHistory", "settingsModels", "quota", "report", "reports", "desk", "automations"]);
+export const SLOW_ROUTES: Want = WORK_ONLY ? [] : [["settingsModels"], ["quota"]];
 export const SLOW_REFRESH_S = 60;
 export interface StoreOptions { readonly afterPaint?: () => Promise<void>; readonly stored?: StoredCopy | null; }
 
@@ -88,9 +88,9 @@ export class Store {
     for (const entry of this.entries.values()) if (entry.status === "failed" && entry.data !== undefined) return;
     for (const [name, id] of this.lists()) { const entry = this.entries.get(this.key(name, id)); if (entry?.data === undefined || entry.mark !== mark) return; }
     const routes: Record<string, StoredRoute> = {};
-    for (const [name, id] of [...this.lists(), ["notices"] as const, ...SLOW_ROUTES, ...this.wanted]) {
-      // A kept `status` would name the version of a core that may have been updated since.
-      if (name === "status" || name === "settings" || name === "settingsHistory" || name === "modelUses" || name === "agentUsage" || name === "connections") continue;
+    for (const [name, id] of [...this.lists(), ["notices"] as const, ...this.wanted]) {
+      // A kept `status` would name the version of a core that may have been updated since, a kept `quota` an account's id and plan, and kept `settingsModels` would say that a service is used up which has reset since.
+      if (name === "status" || name === "settings" || name === "settingsHistory" || name === "settingsModels" || name === "agentUsage" || name === "connections" || name === "quota") continue;
       const key = this.key(name, id), entry = this.entries.get(key);
       if (entry?.data !== undefined && entry.mark === mark) routes[key] = { data: entry.data, receivedAt: entry.receivedAt };
     }
@@ -332,10 +332,13 @@ export class Store {
     this.keep();
   }
 
-  async write<T>(send: (source: Source) => Promise<WriteResult<T>>, options: { refresh?: boolean } = {}): Promise<WriteResult<T>> {
-    let result: WriteResult<T>;
+  /** Counts a write that answers in a form of its own. A page is not reloaded for a new build while `writing` is above zero. */
+  async whileWriting<T>(send: () => Promise<T>): Promise<T> {
     this.writing += 1;
-    try { result = await send(this.source); } finally { this.writing -= 1; }
+    try { return await send(); } finally { this.writing -= 1; }
+  }
+  async write<T>(send: (source: Source) => Promise<WriteResult<T>>, options: { refresh?: boolean } = {}): Promise<WriteResult<T>> {
+    const result = await this.whileWriting(() => send(this.source));
     if (result.ok && options.refresh !== false) await this.refresh();
     return result;
   }

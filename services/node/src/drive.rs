@@ -46,7 +46,8 @@ use crate::outbound::{self, AUDIT_LOG_FILE, OutboundGate};
 use crate::owner::{Ledger, LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
 use crate::preview;
 use crate::protocol::{
-    Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Release, Report, from_start,
+    CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Release, Report,
+    from_start,
 };
 use crate::reclaim::{ResourcePhase, capture_process_identity};
 use crate::secrets::{self, Search};
@@ -504,8 +505,10 @@ const ASK_AGAIN: Duration = Duration::from_secs(1);
 /// Pushes only while the core answers that the run holds its branch (lina#600): not after the person took it over,
 /// and not while the core cannot be asked. The core is told each commit before it is pushed, so it knows what origin
 /// may hold when the person takes the branch before the node reported the push, and the commit origin is at after it.
-async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Option<Leak> {
+/// The error is that of a core that was away when asked; nothing was pushed then.
+async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Result<Option<Leak>, CallError> {
     let before = checkout.pushed();
+    let mut away = None;
     let may = async |commit: &str| match gate
         .core
         .may_push(gate.held, before.as_deref(), Some(commit))
@@ -521,10 +524,14 @@ async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Option<Leak> {
         }
         Err(e) => {
             note(log, format_args!("the push was not made: {e}"));
+            away = Some(e).filter(CallError::away);
             false
         }
     };
     let leak = checkout.push(log, gate.secrets, may).await;
+    if let Some(e) = away {
+        return Err(e);
+    }
     let after = checkout.pushed();
     if after != before
         && let Err(e) = gate.core.may_push(gate.held, after.as_deref(), None).await
@@ -534,7 +541,22 @@ async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Option<Leak> {
             format_args!("the core was not told the commit pushed: {e}"),
         );
     }
-    leak
+    Ok(leak)
+}
+
+/// The push after the tool ended, asked for again while the core is away: a report without it says that the run pushed
+/// nothing, and the run is rejected. Only a try that hangs is given up, not the wait for the core.
+async fn last_push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Option<Leak> {
+    loop {
+        match time::timeout(PUSH_LIMIT, push(gate, checkout, log)).await {
+            Ok(Ok(leak)) => return leak,
+            Ok(Err(_)) => time::sleep(PAUSE).await,
+            Err(_) => {
+                note(log, "the last push did not end; it is given up");
+                return None;
+            }
+        }
+    }
 }
 
 /// What a run's pushes need: the core that lets each one through, the claim it asks with, and the secrets every pushed
@@ -554,7 +576,7 @@ async fn pushes(gate: Gate<'_>, checkout: Option<&Checkout>, log: &File, every: 
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
-        if let Some(leak) = push(gate, checkout, log).await {
+        if let Ok(Some(leak)) = push(gate, checkout, log).await {
             return leak;
         }
     }
@@ -1797,8 +1819,7 @@ async fn watch(
     if let Some(checkout) = &checkout {
         if report.leak.is_none() {
             tokio::select! {
-                leak = push(gate, checkout, &folder.log) => report.leak = leak,
-                () = time::sleep(PUSH_LIMIT) => note(&folder.log, "the last push did not end; it is given up"),
+                leak = last_push(gate, checkout, &folder.log) => report.leak = leak,
                 _ = &mut *stop => return None,
             }
         }
@@ -1900,7 +1921,8 @@ pub async fn drive(
         }
     };
     // Cover preparation, start, watch, final push, and post-run checking so the node's own
-    // sweep does not kill a live short-wall run or reclaim its warm volume/temp dir early.
+    // sweep does not kill a live short-wall run or reclaim its warm volume/temp dir early. The final push counts with one
+    // `PUSH_LIMIT`: a core that is away for longer can outlast this time.
     let owner_ttl = limits
         .wall
         .saturating_mul(3)

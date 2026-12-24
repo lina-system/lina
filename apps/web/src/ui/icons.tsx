@@ -41,3 +41,17 @@ export const WarningIcon = () => <Icon><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l
 export const LockIcon = () => <Icon size={17}><rect x="5.5" y="10.5" width="13" height="9.5" rx="2" /><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" /></Icon>;
 export const PlusIcon = () => <Icon size={20}><path d="M12 5v14M5 12h14" /></Icon>;
 export const ExpandIcon = ({ open }: { open: boolean }) => <Icon size={22}><path d={open ? "m5.5 9 6.5 6.5L18.5 9" : "m5.5 15 6.5-6.5 6.5 6.5"} /></Icon>;
+export const BotIcon = () => <Icon><rect x="4.5" y="8.5" width="15" height="11" rx="2.5" /><path d="M12 8.5V5H9M2 13.5v2m20-2v2M9.5 13v2m5-2v2" /></Icon>;
+export const ChartIcon = () => <Icon><path d="M4 4v16h16M8.5 16v-4m4 4V7m4 9v-6" /></Icon>;
+export const CpuIcon = () => <Icon><rect x="5.5" y="5.5" width="13" height="13" rx="2" /><rect x="9.5" y="9.5" width="5" height="5" rx="1" /><path d="M9 2.5v3m6-3v3m-6 13v3m6-3v3M2.5 9h3m-3 6h3m13-6h3m-3 6h3" /></Icon>;
+export const PlugIcon = () => <Icon><path d="M9 3v5m6-5v5M6.5 8h11v3a5.5 5.5 0 0 1-11 0zM12 16.5V21" /></Icon>;
+export const LaptopIcon = () => <Icon><rect x="5" y="5" width="14" height="10" rx="1.5" /><path d="M2.5 18.5h19" /></Icon>;
+export const ServerIcon = () => <Icon><rect x="3.5" y="4" width="17" height="7" rx="2" /><rect x="3.5" y="13" width="17" height="7" rx="2" /><path d="M7 7.5h.01M7 16.5h.01" /></Icon>;
+export const HistoryIcon = () => <Icon><path d="M4 5v4h4M4.3 9A8.5 8.5 0 1 1 3.5 12M12 7.5V12l3 2" /></Icon>;
+export const ErrorIcon = () => <Icon><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5v5m0 3.5h.01" /></Icon>;
+export const CopyIcon = () => <Icon size={16}><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></Icon>;
+export const RetryIcon = () => <Icon size={16}><path d="M20 5v5h-5M4 19v-5h5M19.2 10A8 8 0 0 0 5.6 7.6L4 9.5m.8 4.5a8 8 0 0 0 13.6 2.4l1.6-1.9" /></Icon>;
+export const DriveIcon = () => <Icon><path d="M3 13h18M6 5h12l3 8v6H3v-6zM7 16h.01M11 16h.01" /></Icon>;
+export const GearIcon = () => <Icon><circle cx="12" cy="12" r="3" /><path d="M10.3 3.5h3.4l.5 2.4 1.7 1 2.3-.8 1.7 3-1.8 1.6v2.6l1.8 1.6-1.7 3-2.3-.8-1.7 1-.5 2.4h-3.4l-.5-2.4-1.7-1-2.3.8-1.7-3 1.8-1.6v-2.6L4.1 9.1l1.7-3 2.3.8 1.7-1z" /></Icon>;
+export const UndoIcon = () => <Icon><path d="M9 6 4 11l5 5M4 11h10.5a4.5 4.5 0 0 1 0 9H11" /></Icon>;
+export const AlertIcon = () => <Icon><path d="M12 4 2.8 19.5h18.4zM12 10v4m0 2.5h.01" /></Icon>;

@@ -81,7 +81,7 @@ A card's run history is `기록`, whether the card runs or stopped. A card with 
 - [Owner actions](./actions.md) covers done, undo, done with open to-dos, answers and retry.
 - [Feed](./feed.md) covers the timeline, the article list, the reader with its memos, and writing a post.
 - [Desk](./desk.md) covers the inbox, nested file links and preview errors.
-- [Settings](./settings.md) covers the index and its pages, the profile menu's notification switch and its light or dark choice, model choices, token usage and connections.
+- [Settings](./settings.md) covers the index and its pages: search, the profile menu's notification switch and its light or dark choice, token usage, connections and the model gateway's status.
 - [Nodes](./nodes.md) covers the nodes screen: the work nodes with their connection and failing tools, and the one button that joins a new node.
 - [Scenarios](./scenarios.md) covers the scenario catalog and one scenario's page, both without a service yet.
 - [Navigation](./phone-nav.md) covers the phone navigation stack, the wide split view and back.

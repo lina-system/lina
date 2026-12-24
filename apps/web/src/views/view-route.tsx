@@ -1,6 +1,6 @@
 // A view opened from the Desk, a card or a goal: always by its id, so a moved folder or a new definition opens the same view.
 import { useEffect, useMemo, useState } from "preact/hooks";
-import type { Source } from "../../../client/src/data/source";
+import type { Store } from "../../../client/src/data/store";
 import { href, linkClick } from "../router";
 import { FrameClose } from "../screens/details";
 import { agentName, Box, useApp } from "../ui/parts";
@@ -12,9 +12,13 @@ import type { DeskTree } from "../../../client/src/api/client";
 import { hiddenSources, sourceFiles, type ViewRead, type ViewSummary } from "../../../client/src/views/view-model";
 import { ViewScreen, type ViewHost } from "./view";
 
-export const viewHost = (source: Source, agents?: readonly Agent[]): ViewHost => ({
-  open: (id) => source.openView(id), edit: (e) => source.editView(e), file: (f) => source.deskFile(f.repo, f.path),
-  access: { access: (f) => source.deskAccess(f), allow: (f, shown, agent, can) => source.allowAccess(f, shown, agent, can), revoke: (f, agent) => source.revokeAccess(f, agent) },
+export const viewHost = (store: Store, agents?: readonly Agent[]): ViewHost => ({
+  open: (id) => store.source.openView(id), edit: (e) => store.whileWriting(() => store.source.editView(e)), file: (f) => store.source.deskFile(f.repo, f.path),
+  access: {
+    access: (f) => store.source.deskAccess(f),
+    allow: (f, shown, agent, can) => store.whileWriting(() => store.source.allowAccess(f, shown, agent, can)),
+    revoke: (f, agent) => store.whileWriting(() => store.source.revokeAccess(f, agent)),
+  },
   ...(agents ? { agents } : {}),
 });
 
@@ -41,7 +45,7 @@ function folderOf(tree: DeskTree | undefined, { definition }: ViewRead): string 
 export function ViewRoute({ id }: { id: string }) {
   const { store, model, wide } = useApp(), names = model.agents.map((a) => `${a.id}\0${agentName(model, a.id)}`).join("\n");
   const host = useMemo<ViewHost>(() => ({
-    ...viewHost(store.source, model.agents.map((a) => ({ id: a.id, name: agentName(model, a.id) || a.id }))),
+    ...viewHost(store, model.agents.map((a) => ({ id: a.id, name: agentName(model, a.id) || a.id }))),
     watch: listener => store.watchView(listener),
     about: ({ repo, path }) => fileLine(store.get("desk"), repo, path),
   }), [store, names]);

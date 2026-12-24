@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { drawnContrast, findClippedText, gotoSynthetic, LIST_ROUTES, serveCore, settledAnimations, withToken } from "./helpers";
+import { drawnContrast, findClippedText, gotoSynthetic, LIST_ROUTES, serveCore, settledAnimations, withToken, settingsWarned } from "./helpers";
 import { SYNTHETIC_OWNER } from "../src/fixtures/synthetic";
 
 test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
@@ -10,7 +10,7 @@ test("page headers follow the content column and share a surface", async ({ page
     let surface: string | undefined;
     for (const [route, content] of [
       ["desk", ".desk-search input"], ["feed", ".feed-post"], ["me", ".me-controls"],
-      ["settings", ".settings-warnings"], ["settings/agents", ".settings-page .rows"],
+      ["settings", ".settings-groups"], ["settings/agents", ".settings-page .rows"],
       ["nodes", ".nodes .group-card"], ["scenarios", ".scenario-catalog .empty"], ["scenarios/one", ".scenario-detail .empty"],
       ["todos", ".quick-add-form"], ["talk/ag-1", ".agent-talk"], ["threads/ag-1/G1", ".thread-head"],
       ["desk/inbox/quote.pdf", width >= 900 ? ".desk-search input" : ".file-path"],
@@ -25,7 +25,9 @@ test("page headers follow the content column and share a surface", async ({ page
       const conversation = route.startsWith("talk/") || route.startsWith("threads/");
       const title = (await header.locator(conversation ? ".talk-head, .thread-head" : "[data-testid=screen-title]").boundingBox())!;
       // The wide Feed header spans the page instead of its reading column.
-      const edge = route === "feed" && width >= 900 ? (await page.locator(".list-pane").boundingBox())!.x + 16 : (await body.boundingBox())!.x;
+      // Beside the settings menu the title starts 20px into the page's own header.
+      const side = page.locator(".settings-side"), menu = await side.count() ? await side.boundingBox() : null;
+      const edge = route === "feed" && width >= 900 ? (await page.locator(".list-pane").boundingBox())!.x + 16 : menu ? menu.x + menu.width + 20 : (await body.boundingBox())!.x;
       const back = await header.evaluate(el => el.querySelector(".chat-back")?.getBoundingClientRect().toJSON());
       if (conversation) {
         expect.soft(back?.x + back?.width, `${width} ${route}`).toBeLessThanOrEqual(title.x);
@@ -83,6 +85,14 @@ test("secondary headers start with Back before the title across widths", async (
       const head = page.locator(".navbar, .toolbar").first();
       await expect(head.getByTestId("screen-title")).toBeVisible();
       await settledAnimations(head);
+      // The settings menu holds the one way back beside its pages, so a page's own header starts at its title.
+      const beside = width >= 900 && /^(nodes|settings)/.test(route);
+      if (beside) {
+        await expect.soft(head.getByTestId("back"), `${width} ${route}`).toHaveCount(0);
+        const way = (await page.locator(".settings-side").getByTestId("settings-back").boundingBox())!;
+        expect.soft([way.width, way.height], `${width} ${route}`).toEqual([44, 44]);
+        continue;
+      }
       expect.soft(await head.evaluate(el => {
         const back = el.querySelector("[data-testid=back]");
         const title = el.querySelector("h1")!;
@@ -100,8 +110,14 @@ test("secondary Back walks the settings path one level at a time", async ({ page
     await page.setViewportSize({ width, height: 844 });
     await gotoSynthetic(page, "#/me", `&width=${width}`);
     await page.getByTestId("me-settings").click();
-    await page.locator('a[href="#/settings/agents"]').click();
+    await page.getByTestId("index-agents").getByRole("link").click();
     await expect(page.getByTestId("setting-page")).toBeVisible();
+    if (width >= 900) {
+      // The menu stays beside the page, and its header leads back to Me.
+      await page.getByTestId("settings-back").click();
+      await expect(page.getByTestId("screen-me")).toBeVisible();
+      continue;
+    }
     await expect(page.getByTestId("back")).toBeVisible();
     await page.getByTestId("back").click();
     await expect(page.getByTestId("screen-settings")).toBeVisible();
@@ -557,8 +573,8 @@ for (const width of [390, 768, 1024, 1440]) {
       await gotoSynthetic(page, `#/${path}`, "&chats=demo&todos=prepared");
       await page.evaluate(() => document.fonts.ready);
     }
-    async function gap(from: string, to: string, role: keyof typeof roles) {
-      const { distance, token } = await page.evaluate(({ from, to, role }) => {
+    async function gap(from: string, to: string, role: keyof typeof roles | number) {
+      const { distance, token: held } = await page.evaluate(({ from, to, role }) => {
         function edge(selector: string) {
           const text = selector.startsWith("@");
           const el = document.querySelector(text ? selector.slice(1) : selector);
@@ -573,7 +589,8 @@ for (const width of [390, 768, 1024, 1440]) {
           token: parseFloat(getComputedStyle(document.documentElement).getPropertyValue(`--${role}`)),
         };
       }, { from, to, role });
-      expect(token).toBe(roles[role]);
+      const token = typeof role === "number" ? role : held;
+      if (typeof role !== "number") expect(token).toBe(roles[role]);
       expect.soft(Math.abs(distance - token), `${width} ${from} → ${to}: ${distance}px, --${role}`).toBeLessThanOrEqual(1);
     }
     await open("");
@@ -613,26 +630,30 @@ for (const width of [390, 768, 1024, 1440]) {
       await expect(page.locator(".feed-scroll .empty")).toHaveCSS("height", "44px");
     }
     await open("settings");
-    await gap(head, ".settings-warnings", "control-gap");
-    await gap(".settings-warning", ".settings-warning + .settings-warning", "control-gap");
-    await expect(page.locator(".settings-warnings")).toHaveCSS("padding-block", "12px");
-    await gap(".settings-warnings", "@.settings-head span", "heading-before");
+    if (phone) await gap(head, ".settings-search", "control-gap");
+    await gap(phone ? ".settings-search" : head, "@.settings-head span", phone ? "heading-before" : 20);
     for (const index of [1, 2, 3]) {
       const group = `.settings-group:nth-child(${index})`;
       await gap(`@${group} .settings-head span`, `${group} .rows`, "heading-after");
-      if (index > 1) await gap(`.settings-group:nth-child(${index - 1}) .rows`, `@${group} .settings-head span`, "heading-before");
+      if (index > 1) await gap(`.settings-group:nth-child(${index - 1}) .rows`, `@${group} .settings-head span`, phone ? "heading-before" : 16);
     }
+    await gotoSynthetic(page, "#/settings", "&settings=models-down", null);
+    await expect(page.locator(".settings-note")).toBeVisible();
+    await gap(".settings-note", "@.settings-head span", "heading-before");
+    await serveCore(page, settingsWarned);
+    await page.goto("/app/#/settings");
+    await expect(page.locator(".settings-warning")).toHaveCount(2);
+    await page.evaluate(() => document.fonts.ready);
+    await gap(phone ? ".settings-search" : head, ".settings-warnings", phone ? "control-gap" : 20);
+    await gap(".settings-warning", ".settings-warning + .settings-warning", phone ? "control-gap" : 8);
+    await expect(page.locator(".settings-warnings")).toHaveCSS("padding-block", phone ? "12px" : "14px");
+    await gap(".settings-warnings", "@.settings-head span", phone ? "heading-before" : 16);
     await open("nodes");
-    await gap(head, ".node-bar button", "control-gap");
-    await gap(".node-bar button", ".nodes .rows", "list-start");
-    const inset = await page.locator(".node-head").evaluate(el => {
-      const range = document.createRange();
-      range.selectNodeContents(el.firstElementChild!);
-      return range.getBoundingClientRect().top - el.getBoundingClientRect().top;
-    });
-    expect(Math.abs(inset - roles["control-gap"])).toBeLessThanOrEqual(1);
-    await gap("@.node-head span", ".nodes .row", "heading-after");
-    if (width === 390) await gap(".nodes .row", "@.nodes .row + .row .node-cells .sub", "heading-after");
+    if (phone) {
+      await gap(head, ".node-bar button", "control-gap");
+      await gap(".node-bar button", "@.nodes .settings-head span", "heading-before");
+    } else await gap(head, "@.nodes .settings-head span", 20);
+    await gap("@.nodes .settings-head span", ".nodes .rows", "heading-after");
     await open("scenarios");
     await expect(page.locator(".scenario-catalog .empty")).toBeVisible();
     await gap(head, ".scenario-catalog .empty", phone ? "list-start" : "heading-before");

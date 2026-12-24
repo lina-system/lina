@@ -26,7 +26,7 @@ function parse(route) {
   if (p === 'home') return m4 ? parse('menu') : { page: p, key: p, route: p }
   if (['goal', 'related'].includes(p) && /^\d+$/.test(n) && goals[+n])
     return { page: p, id: +n, key: `${p}/${+n}`, route: `${p}/${+n}` }
-  const pages = { settings: settingPages, nodes: machines, view: tools }[p]
+  const pages = { settings: settingPages, nodes: nodePages, view: tools }[p]
   if (pages && Object.keys(pages).includes(n)) return { page: p, id: n, key: `${p}/${n}`, route: `${p}/${n}` }
   if (!Object.hasOwn(labels, p) && !['menu', 'original'].includes(p))
     return parse(mobile.matches ? (m4 ? 'menu' : 'home') : 'talk/' + lastTalk())

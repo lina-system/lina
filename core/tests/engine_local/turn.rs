@@ -24,10 +24,14 @@ mod approval_check;
 mod feed;
 #[path = "turn/figure_checks.rs"]
 mod figure_checks;
+#[path = "turn/forgotten_reads.rs"]
+mod forgotten_reads;
 #[path = "turn/kept_approval.rs"]
 mod kept_approval;
 #[path = "turn/learned_findings.rs"]
 mod learned_findings;
+#[path = "turn/line_chain.rs"]
+mod line_chain;
 #[path = "turn/node_undo.rs"]
 mod node_undo;
 #[path = "notebook.rs"]
