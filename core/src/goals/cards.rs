@@ -37,9 +37,10 @@ impl Backup {
             }
             Self::Lost => {
                 "Look for them in an earlier backup (`lina-core storage list`) and copy them back. A repository is there \
-                 as `<name>.bundle`. A Brain put back this way can bring back what you forgot since that backup: forget it \
-                 again. `lina-core storage restore` repeats those forgets by itself. Each backup keeps its files for \
-                 30 days at most."
+                 as `<name>.bundle`. A Brain put back this way has again what you forgot since that backup, and to forget it \
+                 again mostly does nothing: delete the file or the line in the repository itself. Its Git history keeps it. \
+                 `lina-core storage restore` repeats those forgets by itself. Each backup keeps its files for 30 days at \
+                 most."
             }
         }
     }
