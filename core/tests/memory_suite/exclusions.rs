@@ -4420,7 +4420,8 @@ async fn a_start_withholds_what_a_message_stored_beside_an_exclusion_states() {
         .file
         .with_file_name(format!("{}-later.txt", b.there.simple()));
     fs::write(&file, "Room KX2031 is upstairs").unwrap();
-    let start = CoreLock::take_after(&b.db.app_dsn(), async |lock| {
+    let dsn = b.db.app_dsn();
+    let start = CoreLock::take_after(&dsn, async |lock| {
         remove_saved_at_start(lock, &b.home).await
     });
     drop(start.await.unwrap());
