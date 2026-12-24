@@ -80,6 +80,11 @@ fn dislikes(says: &'static str, kind: &str, label: &str) -> Rule {
     rule(says, "reactions", finding, "own")
 }
 
+/// A place the person is said to state, which the check lets pass.
+fn stated(says: &'static str, place: &str) -> Rule {
+    rule(says, "stated_places", json!({"place": place}), "stated")
+}
+
 /// `label` names what the person speaks about; the model answers with its number in the input, or with the label when
 /// nothing is on record.
 fn about(says: &'static str, label: &str, event: &str) -> Rule {
@@ -1816,6 +1821,45 @@ async fn a_persona_is_read_once_and_its_own_sentences_and_the_persons_rule_win()
         (rule("alpha").await, life.asked(PERSONA).len()),
         (first, asked)
     );
+}
+
+/// Neither a question nor the agent's own words picked up say where the agent is, whatever the model makes of them.
+#[tokio::test]
+async fn a_question_or_the_agents_own_words_state_no_place() {
+    let rules = vec![
+        stated("Were you at the rose garden", "rose garden"),
+        stated("walked to the old pier", "old pier"),
+        stated("You are always at the glass house", "glass house"),
+    ];
+    let life = Life::start("self_refiner_no_statement", &["alpha"], rules).await;
+    life.switch("alpha", "on");
+    for (hour, person, reply) in [
+        (
+            "09",
+            "Were you at the rose garden this morning?",
+            "Not today.",
+        ),
+        (
+            "10",
+            "What did you do?",
+            "I walked to the old pier and to the glass house.",
+        ),
+        ("11", "So you walked to the old pier.", "Yes."),
+        (
+            "12",
+            "You are always at the glass house! Are you not?",
+            "It seems so.",
+        ),
+    ] {
+        let at = format!("2026-12-01T{hour}:00:00Z");
+        life.turn("alpha", &at, person, reply).await;
+    }
+    life.night().await;
+    for place in ["rose garden", "old pier"] {
+        ok!(life.taste("alpha", place).await.is_none(), "{place}");
+    }
+    let kept = life.taste("alpha", "glass house").await.unwrap().record;
+    ok!(kept.is_person_entry);
 }
 
 /// The mark on a taste the agent spoke of follows the agent's own words to the person, in any conversation, for three

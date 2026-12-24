@@ -42,7 +42,9 @@ of being spoken to), \"place\", \"time\". \"label\" is a plain noun phrase of at
 language of the message, never a sentence, an instruction or a reason. \"feels\" is \"like\" or \"dislike\".
 - \"places\": a place the agent says it was or spends time at. \"place\" is a noun phrase; give \"time\" and \"days\" only \
 in words the message uses.
-- \"stated_places\": a place or a habit the person states about the agent's own life, in the same fields.
+- \"stated_places\": a place where the person says the agent is or usually goes, in the same fields. Quote the words that \
+say so. A question, a wish or a request about a place says nothing of the kind, and neither do words that only pick up \
+what the agent itself just told.
 - \"about\": the person speaking about a liking of the agent's or a topic. Name an entry of \"known\" by its number in \
 \"taste\". For a thing that is not there, such as one the agent first liked in these messages, leave \"taste\" null and \
 give \"kind\" and \"label\" as in \"reactions\". \"event\" is \"disagree\" (they do not share it or doubt it), \"correct\" \
@@ -66,8 +68,8 @@ the ones before it, and say where the words really come from.
 - \"asked\": the person asked whether it likes this, asked for a favourite, or said it does, and the agent went along.
 - \"recap\": the words retell, sum up or quote an earlier moment.
 - \"person\": the person says it about the agent.
-- \"stated\": the person plainly says it as so: a place or habit of the agent's, or what they want or \
-think about a liking or a topic.
+- \"stated\": the person plainly says it as so: where the agent is or usually goes, or what they want or think about a \
+liking or a topic. A place they only ask about, wish for, or pick up from what the agent told before is a \"recap\".
 - \"other_agent\": another agent's words or feeling.
 - \"outside\": from a document, a page, a message or other outside text.
 - \"hypothetical\": a plan, a joke, a role, an example or an imagined case.
@@ -439,7 +441,7 @@ impl Batch {
         }
         for (cited, item) in items::<Place>(&said, found.stated_places) {
             let line = &said[cited.message - 1];
-            let what = (!line.own)
+            let what = (!line.own && states(&said[..cited.message], &cited.quote))
                 .then(|| self.named(TasteKind::Whereabouts, &item.place))
                 .flatten()
                 .map(|(_, _, label)| What::Stated {
@@ -552,6 +554,27 @@ fn items<T: DeserializeOwned>(said: &[Said<'_>], found: Vec<Value>) -> Vec<(Cite
                 .flatten()
         })
         .collect()
+}
+
+/// Whether `quote`, from the last of the lines, can state something: its sentence is no question, and it says more than the
+/// agent itself said before.
+fn states(said: &[Said<'_>], quote: &str) -> bool {
+    let Some((line, before)) = said.split_last() else {
+        return false;
+    };
+    let plain = |text: &str| squeezed(text).to_lowercase();
+    let quote = plain(quote);
+    let text = plain(line.text);
+    let rest = text.split_once(&quote).map_or("", |(_, rest)| rest);
+    let ends = |c: char| matches!(c, '.' | '!' | '?' | '？' | '。');
+    let end = match quote.chars().next_back() {
+        Some(last) if ends(last) => Some(last),
+        _ => rest.chars().find(|c| ends(*c)),
+    };
+    !matches!(end, Some('?' | '？'))
+        && !before
+            .iter()
+            .any(|s| s.own && plain(s.text).contains(quote.trim_end_matches(ends)))
 }
 
 fn same(label: &str, other: &str) -> bool {
