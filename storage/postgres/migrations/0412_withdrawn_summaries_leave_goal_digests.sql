@@ -6,24 +6,30 @@
 -- talk.withdrawn_line_spans(text, text), memory.summaries_leave_digests(), talk.withdraw_from_digests(uuid, bigint[]).
 
 -- Runs as the owner because forgetting a shared source withdraws summaries of other agents too. One statement locks
--- every digest before the first update takes the events lock (talk.messages_emit_event).
+-- every digest before the first update takes the events lock (talk.messages_emit_event). native.digest_dropped names the
+-- summaries that only an earlier render of the digest showed. A withdrawn one leaves that list, which starts the search
+-- for copies (talk.digests_leave_results) although the text of the digest stays.
 CREATE FUNCTION talk.withdraw_from_digests(conv uuid, gone_summaries bigint[]) RETURNS void
     LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     WITH quoting AS (
         SELECT m.message_id,
             regexp_replace(m.content, '(^|\n)(- \[sum:(?:' || array_to_string(gone_summaries, '|') || ')\]) [^\n]*',
-                '\1\2 This item was forgotten.', 'g') AS content
+                '\1\2 This item was forgotten.', 'g') AS content,
+            CASE WHEN m.native ? 'digest_dropped' THEN jsonb_set(m.native, '{digest_dropped}', (
+                SELECT coalesce(jsonb_agg(id), '[]') FROM jsonb_array_elements(m.native -> 'digest_dropped') AS d (id)
+                WHERE id::bigint <> ALL (gone_summaries))) ELSE m.native END AS native
         FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
         WHERE t.conversation_id = conv AND m.forgotten_at IS NULL
             AND EXISTS (SELECT FROM unnest(gone_summaries) AS gone (id)
-                WHERE m.native -> 'digest_summaries' @> to_jsonb(gone.id))
+                WHERE m.native -> 'digest_summaries' @> to_jsonb(gone.id)
+                    OR m.native -> 'digest_dropped' @> to_jsonb(gone.id))
         ORDER BY m.message_id
         FOR NO KEY UPDATE OF m
     )
     UPDATE talk.messages AS m
-    SET content = q.content, content_sha256 = encode(sha256(convert_to(q.content, 'UTF8')), 'hex')
+    SET content = q.content, content_sha256 = encode(sha256(convert_to(q.content, 'UTF8')), 'hex'), native = q.native
     FROM quoting AS q
-    WHERE m.message_id = q.message_id AND m.content IS DISTINCT FROM q.content;
+    WHERE m.message_id = q.message_id AND (m.content, m.native) IS DISTINCT FROM (q.content, q.native);
 $$;
 REVOKE ALL ON FUNCTION talk.withdraw_from_digests(uuid, bigint[]) FROM PUBLIC;
 
@@ -128,7 +134,12 @@ DECLARE
     changed bigint[] := '{}';
     conv record;
 BEGIN
-    IF spans <> '[]' THEN
+    -- After a dropped summary is withdrawn, a copy of the text as it is now stays. One of an earlier render is not found
+    -- in it and goes whole. A new render only moves ids between the two lists.
+    IF spans <> '[]' OR EXISTS (
+        SELECT FROM jsonb_array_elements(OLD.native -> 'digest_dropped') AS dropped (id)
+        WHERE NOT ((NEW.native -> 'digest_dropped') || (NEW.native -> 'digest_summaries')) @> id)
+    THEN
         gone := jsonb_build_object('msg:' || NEW.uid, jsonb_build_object('before', OLD.content, 'spans', spans));
     END IF;
     WHILE gone <> '{}' OR sums <> '{}' LOOP
@@ -208,5 +219,6 @@ REVOKE ALL ON FUNCTION talk.digests_leave_results() FROM PUBLIC;
 
 CREATE CONSTRAINT TRIGGER digests_leave_results AFTER UPDATE OF content ON talk.messages
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
-    WHEN (OLD.native ? 'digest_summaries' AND OLD.content IS DISTINCT FROM NEW.content)
+    WHEN (OLD.native ? 'digest_summaries' AND (OLD.content IS DISTINCT FROM NEW.content
+        OR OLD.native -> 'digest_dropped' IS DISTINCT FROM NEW.native -> 'digest_dropped'))
     EXECUTE FUNCTION talk.digests_leave_results();

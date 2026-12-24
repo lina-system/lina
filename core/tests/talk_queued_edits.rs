@@ -6,9 +6,11 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
+use lina_core::Tools;
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::permissions::redact::SECRET;
 use lina_core::store::{AgentId, Store};
+use lina_core::talk::{TestServices, Turn, presend};
 use lina_mock_magpie as magpie;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -1368,6 +1370,163 @@ async fn saving_goal_edit_while_a_forget_withdraws_a_quoted_summary_settles_both
         .get(0);
     assert!(stored.contains("Updated A"), "{stored}");
     assert!(!stored.contains("private address"), "{stored}");
+}
+
+/// An agent can read a digest that still waits. A saved edit then renders it again, with other summaries.
+#[tokio::test]
+async fn a_copy_of_an_earlier_render_of_a_digest_loses_the_words_of_a_summary_the_edit_dropped() {
+    let (db, store, _magpie, core) = setup("talk_queued_goal_dropped").await;
+    let alpha = AgentId::new("alpha");
+    let app = seed_app_conversation(&store, "alpha").await;
+    let goal = Uuid::new_v4();
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, 'alpha', 'goal', 'sys')",
+                &[&goal],
+            )
+            .await?;
+            lina_core::goals::goal_open(tx, &alpha, goal, "Vendors", "Find five", None, None)
+                .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let line: i64 = owner
+        .query_one(
+            "INSERT INTO memory.lines (agent_id, at, grade, text, who)
+             VALUES ('*', current_date, 'owner', 'Lives at a private address.', 'person:owner') RETURNING line_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let hits = json!({"hits": [{"ref": format!("line:{line}"), "kind": "line", "excerpt": "Lives at a private address."}]});
+    // One summary retells a turn that searched the line, the other a turn that did not.
+    let mut summaries = Vec::new();
+    for (role, content, text) in [
+        ("tool", hits.to_string(), "Named a private address."),
+        ("user", "Which wood?".to_owned(), "Compared birch and pine."),
+    ] {
+        let (turn, message, _) =
+            seed_turn_message(&store, "alpha", goal, "complete", role, &content, json!({})).await;
+        if role == "tool" {
+            owner
+                .execute(
+                    "UPDATE talk.messages SET tool_name = 'search', tool_call_id = 'call-1' WHERE message_id = $1",
+                    &[&message],
+                )
+                .await
+                .unwrap();
+        }
+        let id: i64 = owner
+            .query_one(
+                "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+                 SELECT 'alpha', conversation_id, 0, seq, seq, $2 FROM talk.turns WHERE turn_id = $1
+                 RETURNING summary_id",
+                &[&turn, &text],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        summaries.push((id, text));
+    }
+    let digest = async |state: &str, (id, text): (i64, &str)| {
+        let content = format!(
+            "[LINA goal 2026-12-21 11:01 UTC]\n\nGoal: Vendors\n- [sum:{id}] {text}\n\nWhy you are woken: The person sent a message."
+        );
+        let native = json!({"note": {}, "digest": {}, "digest_summaries": [id]});
+        seed_turn_message(&store, "alpha", goal, state, "user", &content, native)
+            .await
+            .2
+    };
+    let kept = digest("complete", summaries[1]).await;
+    let (_, _, edited) = seed_turn_message(
+        &store,
+        "alpha",
+        goal,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 11:00 UTC]\n\nOriginal A",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Original A"}]}}),
+    )
+    .await;
+    let waiting = digest("queued", summaries[0]).await;
+
+    let words = format!("Forget line:{line}.");
+    let (order, _, said) =
+        seed_turn_message(&store, "alpha", app, "running", "user", &words, json!({})).await;
+    let turn = Turn::test_new(alpha.clone(), app, order, said, words, false);
+    let services = TestServices::new(
+        store.clone(),
+        env!("CARGO_TARGET_TMPDIR").into(),
+        std::sync::Arc::new(presend::Disabled),
+    );
+    let read = async |uid: &str, tool: &str, arguments: Value| {
+        let answer = Tools::test_run(&services, &turn, tool, &arguments).await;
+        owner
+            .execute(
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker,
+                     scope, content, content_sha256, ts, tool_call_id, tool_name)
+                 VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'tool', 'gateway', 'agent', $4, 'sha', now(), $1, $5)",
+                &[&uid, &app.to_string(), &order, &answer.to_string(), &tool],
+            )
+            .await
+            .unwrap();
+    };
+    let stored = async |uid: &str| -> String {
+        owner
+            .query_one("SELECT content FROM talk.messages WHERE uid = $1", &[&uid])
+            .await
+            .unwrap()
+            .get(0)
+    };
+    read("opened", "open", json!({"ref": format!("msg:{waiting}")})).await;
+    read("found", "search", json!({"query": "private address"})).await;
+    read("other", "open", json!({"ref": format!("msg:{kept}")})).await;
+    assert!(
+        stored("found")
+            .await
+            .contains(&format!("\"msg:{waiting}\""))
+    );
+
+    let held: Value = post_edit(&core, "alpha", &edited, "hold", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let body =
+        json!({"edit_id": held["edit_id"], "parts": [{"type": "text", "text": "Updated A"}]});
+    let saved = post_edit(&core, "alpha", &edited, "save", body).await;
+    assert_eq!(saved.status(), 200, "{}", saved.text().await.unwrap());
+    let rendered = stored(&waiting).await;
+    assert!(rendered.contains("Updated A"), "{rendered}");
+    assert!(!rendered.contains("private address"), "{rendered}");
+    read("fresh", "open", json!({"ref": format!("msg:{waiting}")})).await;
+    let (other, fresh) = (stored("other").await, stored("fresh").await);
+    assert!(other.contains("Compared birch and pine."), "{other}");
+    for uid in ["opened", "found"] {
+        let text = stored(uid).await;
+        assert!(text.contains("Named a private address."), "{uid}: {text}");
+    }
+
+    let target = [TargetRef::Line(line)];
+    let forgotten = forget::run(&store, None, &alpha, order, &target, Scope::Item).await;
+    assert_eq!(forgotten.unwrap().forgotten, [format!("line:{line}")]);
+    for (uid, name) in [("opened", "a copy by open"), ("found", "a copy by search")] {
+        let text = stored(uid).await;
+        assert!(
+            !text.contains("private address"),
+            "{name} of the earlier render keeps it: {text}"
+        );
+    }
+    assert_eq!(stored("other").await, other, "a copy of another digest");
+    assert_eq!(stored("fresh").await, fresh, "a copy of the new render");
 }
 
 #[tokio::test]

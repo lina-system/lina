@@ -100,10 +100,15 @@ const NEWER_QUEUED_GOAL_DIGEST: &str = "SELECT EXISTS (
            AND m.native ? 'digest'
            AND NOT (m.message_id = ANY($3))
      )";
+/// `digest_dropped` keeps the ids of the summaries only an earlier render showed: a result may have copied that one.
 const UPDATE_DIGEST: &str = "UPDATE talk.messages
      SET content = $2,
          content_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex'),
-         native = native || $3::jsonb || jsonb_build_object('digest_refreshed', true)
+         native = native || $3::jsonb || jsonb_build_object('digest_refreshed', true, 'digest_dropped', (
+             SELECT coalesce(jsonb_agg(DISTINCT id), '[]')
+             FROM jsonb_array_elements(coalesce(native -> 'digest_dropped', '[]')
+                 || coalesce(native -> 'digest_summaries', '[]')) AS shown (id)
+             WHERE NOT $3::jsonb -> 'digest_summaries' @> id))
      WHERE message_id = $1";
 const TURN_DIGEST: &str = "SELECT m.message_id, m.content, m.native -> 'digest_summaries'
      FROM talk.messages AS m
