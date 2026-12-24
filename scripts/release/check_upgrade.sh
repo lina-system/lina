@@ -25,7 +25,7 @@
 #   - runs the command on the upgraded server, and asserts that it removes a backup of more than 30 days ago;
 #   - withdraws a chat room after the upgrade, and asserts that the restore command never brings it back: with a previous
 #     release that cannot apply the list, or a list of another installation, it is refused and the store in place stays;
-#     with one that can, the previous store comes back without the room.
+#     with one that can, the previous store comes back without the room, also after a restore that failed or was killed.
 set -euo pipefail
 
 if (($# != 3)); then
@@ -546,6 +546,24 @@ installation=$(db "SELECT installation_id FROM public.installation")
 sed -i "s/$installation/00000000-0000-4000-8000-000000000000/" "$list"
 refused "$list_restore" "another installation" "with the list of another installation"
 cp "$tmp/list.json" "$list"
+mkdir "$tmp/unrestored"
+cat >"$tmp/unrestored/docker" <<EOF
+#!/usr/bin/env bash
+if [[ " \$* " == *" pg_restore "*" --create "* ]]; then
+    [[ \$RESTORE != killed ]] || kill -KILL \$PPID
+    exit 1
+fi
+exec $(command -v docker) "\$@"
+EOF
+chmod 755 "$tmp/unrestored/docker"
+RESTORE=failed PATH=$tmp/unrestored:$PATH refused "$list_restore" "could not be put back" "with a store that cannot be put back"
+if RESTORE=killed PATH=$tmp/unrestored:$PATH bash -c "$list_restore" >"$tmp/restore.out" 2>&1; then
+    fail "the restore was not killed"
+fi
+if bash -c "$(printed "Restore it" "$tmp/once-more.out")" >"$tmp/refused.out" 2>&1; then
+    fail "a restore went on although one with another backup had not finished"
+fi
+grep -qF "$list_restore" "$tmp/refused.out" || fail "that restore does not name the one to finish first"
 bash -c "$list_restore" >"$tmp/restore.out" 2>&1 || fail "the way back to a release that applies the list failed"
 [[ $(person show) == *Before* && $(rooms kettle) == 0 && $(rooms heron) == 0 ]] || fail "the restored store is not the one of the backup without what was forgotten since: $(person show), $(rooms kettle), $(rooms heron)"
 heard || fail "the restored store lost what was said"

@@ -369,18 +369,37 @@ rename() {
 }
 # Nothing opens a store until the list is applied, not even a restart of the machine.
 refuse() {
-    echo "restore: $1. The backup was not opened, because it could bring back what you made LINA forget since. lina-server stays as it was, with its store of now" >&2
+    echo "restore: $1. The backup was not opened: nothing may bring back what you made LINA forget since. lina-server stays as it was, with its store of now" >&2
+    if [[ -n $before ]]; then echo "$before" >"$unfinished"; else rm -f "$unfinished"; fi
+    rm -f "$folder/.going-back"
     systemctl --user enable --quiet lina-server
     [[ $was != active ]] || systemctl --user start lina-server
     exit 1
 }
+# What a run of this script that was cut short had found and reached: "ready" once the backup's store can be opened.
+how='' was='' before=''
+if [[ -e $unfinished ]]; then
+    read -r begun other _ <"$unfinished"
+    if [[ $begun == restore && $other != "$folder" ]]; then
+        echo "restore: going back with another backup did not finish: nothing was changed. Run it again first: bash $other/restore.sh" >&2
+        exit 1
+    fi
+    if [[ $begun == restore ]]; then
+        read -r how was before <"$folder/.going-back"
+    else
+        before=$(<"$unfinished")
+    fi
+fi
 docker exec -i "$container" pg_restore --list <"$backup/db.dump" >/dev/null
 load_env
-was=$(systemctl --user is-active lina-server || true)
+[[ -n $was ]] || was=$(systemctl --user is-active lina-server || true)
 systemctl --user stop lina-server
 systemctl --user disable --quiet lina-server
-# A run that was cut short had set the store of now aside, and knew by then what to do.
-if ! aside; then
+note() {
+    echo "$1 $was $before" >"$folder/.going-back.new"
+    mv "$folder/.going-back.new" "$folder/.going-back"
+}
+if [[ $how != ready ]] && ! aside; then
     how=apply
     if [[ -e $folder/.unopened ]]; then
         [[ $(ledger) == "$(<"$folder/.unopened")" ]] || refuse "something was forgotten after the backup, and no list of it could be made"
@@ -389,20 +408,25 @@ if ! aside; then
         now=$(withdrawn_mark "$folder") || refuse "the list of what was forgotten since the backup could not be brought up to date"
         [[ ! -s $folder/.mark || $now != "$(<"$folder/.mark")" ]] || how=nothing
     fi
-    echo "$how $was $([[ ! -e $unfinished ]] || cat "$unfinished")" >"$folder/.going-back"
+    note "$how"
     echo "restore $folder $folder" >"$unfinished.new"
     mv "$unfinished.new" "$unfinished"
     rename lina lina_aside
 fi
-read -r how was before <"$folder/.going-back"
-docker exec "$container" dropdb -U lina --if-exists --force lina
-docker exec -i "$container" pg_restore -U lina --create --dbname postgres <"$backup/db.dump"
-if [[ $how == apply ]] && ! "$folder/release/lina-core" storage reapply "$folder"; then
+if [[ $how != ready ]]; then
+    why=
     docker exec "$container" dropdb -U lina --if-exists --force lina
-    rename lina_aside lina
-    if [[ -n $before ]]; then echo "$before" >"$unfinished"; else rm "$unfinished"; fi
-    rm "$folder/.going-back"
-    refuse "lina-server $installed could not apply the list of what was forgotten since the backup"
+    if ! docker exec -i "$container" pg_restore -U lina --create --dbname postgres <"$backup/db.dump"; then
+        why="the store of the backup could not be put back"
+    elif [[ $how == apply ]] && ! "$folder/release/lina-core" storage reapply "$folder"; then
+        why="lina-server $installed could not apply the list of what was forgotten since the backup"
+    fi
+    if [[ -n $why ]]; then
+        docker exec "$container" dropdb -U lina --if-exists --force lina
+        rename lina_aside lina
+        refuse "$why"
+    fi
+    note ready
 fi
 programs
 # A release with lina-engine keeps the engine's state under that name; a later one's engine renamed it as it started.
@@ -411,6 +435,8 @@ if [[ -e $folder/release/lina-engine && -d $engine_state/lina-agent-runtime && !
 fi
 install -m 644 "$root/lina-server.service" "$unit_dir/lina-server.service"
 systemctl --user daemon-reload
+docker exec "$container" dropdb -U lina --if-exists --force lina_aside
+opened
 if [[ $folder != "$worked" && -e $worked/restore.sh ]]; then
     # The set-up of this release never finished, so the way back stays the last release that worked.
     echo "set-up $worked $worked" >"$unfinished.new"
@@ -418,9 +444,7 @@ if [[ $folder != "$worked" && -e $worked/restore.sh ]]; then
 else
     rm -f "$unfinished"
 fi
-docker exec "$container" dropdb -U lina --if-exists --force lina_aside
 rm "$folder/.going-back"
-opened
 systemctl --user enable --quiet lina-server
 systemctl --user start lina-server
 rm -f "$was_running"

@@ -231,6 +231,9 @@ the backup stays closed, and the server goes on with the store and programs it h
   refused;
 - `withdrawals.json` beside the backup is damaged or belongs to another installation.
 
+The same happens when the database cannot take the backup's store, for example on a full disk. Finish a restore that was cut
+short before you start one with another backup: that one refuses and names the command.
+
 During the restore the disk holds both stores. The one in place goes once the old one is ready.
 What was written to the database after the backup is lost. The Forge repositories stay as they are, with any commit made
 since; run `storage check` as in step 4 below to compare them with the database.
