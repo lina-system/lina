@@ -17,9 +17,11 @@ use uuid::Uuid;
 use crate::deadline::assert_item_schema;
 use crate::events::{Socket, next_json, ws_from};
 use crate::magpie::Magpie;
-use crate::server::{Core, NO_OWNER, OTHER_ADDRESS, OWNER_ADDRESS};
+use crate::server::{Core, NO_OWNER, OTHER_ADDRESS, OWNER_ADDRESS, owner_args};
 use crate::spend::propose;
-use crate::{api_json, close_todo, db_init, new_todo, open_goal, open_todo, start_gated, store};
+use crate::{
+    api_json, close_todo, db_init, new_todo, open_goal, open_todo, start_gated, store, tmp_dir,
+};
 
 fn approve_reject() -> Vec<String> {
     ["approve", "reject"].map(str::to_owned).to_vec()
@@ -360,6 +362,32 @@ async fn a_failed_device_lookup_keeps_a_card_closed_until_a_resync_opens_it() {
     let mut later = ws_from(&core, first["cursor"].as_str(), Some(OWNER_ADDRESS)).await;
     let second = next_json(&mut later).await;
     eq! { second["resync"], json!(true), "after a second outage: {second}" };
+}
+
+/// A local program that is not the believed proxy sends the address of an owner device.
+#[tokio::test]
+async fn a_card_stays_closed_to_a_local_program_that_names_an_owner_device() {
+    let db = db_init("card_local_caller", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let mut args = owner_args(&tmp_dir("card-local-caller"));
+    let own: u32 = args.last().unwrap().parse().unwrap();
+    *args.last_mut().unwrap() = (own + 1).to_string();
+    let flags: Vec<&str> = args.iter().map(String::as_str).collect();
+    let core = Core::start_with_args(&db, &m, &flags);
+    let s = store(&db, 2).await;
+    let goal = open_goal(&s, "alpha", "Album", None).await;
+    let card = spending(&s, goal).await;
+    let question = on_goal(&s, goal, &["tea".to_owned()], None).await;
+
+    let unknown = json!({"options": [], "reason": "device_unknown"});
+    eq! { accepts(&core, card, OWNER_ADDRESS).await, unknown };
+    let (status, refused) = answer(&core, card, OWNER_ADDRESS, "approve").await;
+    eq! { (status, &refused["error"]["code"]), (403, &json!("not_owner_device")), "{refused}" };
+    let mut open = ws_from(&core, None, Some(OWNER_ADDRESS)).await;
+    let tail = next_json(&mut open).await;
+    let cursor = tail["cursor"].as_str().unwrap();
+    ok! { !cursor.contains("-owner"), "{cursor}" };
+    eq! { answer(&core, question, OWNER_ADDRESS, "tea").await.0, 200 };
 }
 
 #[tokio::test]
