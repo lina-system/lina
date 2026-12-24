@@ -1597,6 +1597,82 @@ async fn scopes_and_kinds_never_share_consumers() {
 }
 
 #[tokio::test]
+async fn an_impact_and_its_records_never_name_a_private_line_of_another_agent() {
+    let db = db_init("impact_private_line", &["a", "b"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    // Numbers that cannot turn up in an id or a date by chance.
+    batch!(
+        c,
+        "ALTER TABLE memory.lines ALTER COLUMN line_id RESTART WITH 900000000000001"
+    );
+    let id: Uuid = q1!(c, MAKE, project(&c, false).await, "Original", "demo");
+    let (shared, private) = (line(&c, "*").await, line(&c, "b").await);
+    // The row of a shared line can point to another agent's own line (lina#2561).
+    ex!(
+        c,
+        "UPDATE memory.lines SET state='contested', contested_with=$1 WHERE line_id=$2",
+        private,
+        shared
+    );
+    let work = Uuid::new_v4();
+    let dep = depend(&s, task(work), Input::Milestone(MilestoneId(id))).await;
+
+    let app = crate::connect_pg(&db.app_dsn()).await;
+    batch!(app, "SET lina.agent_id='a'; SET lina.holder='owner'");
+    // A line of another agent is refused in the same words as one that does not exist.
+    let mut refused = Vec::new();
+    for cited in [private, private + 1] {
+        let error = app
+            .query_one(SEQ, &[&id, &"2026-03-06", &cited, &"start"])
+            .await
+            .unwrap_err();
+        let error = error.as_db_error().unwrap();
+        assert_eq!(error.code(), &SqlState::INSUFFICIENT_PRIVILEGE);
+        refused.push((
+            error.message().to_owned(),
+            error.detail().map(str::to_owned),
+        ));
+    }
+    assert_eq!(refused[0], refused[1]);
+    assert!(!format!("{refused:?}").contains(&private.to_string()));
+
+    let (seq, claim) = correct(&app, id, "2026-03-06", shared, "start").await;
+    for cited in [private, private + 1] {
+        let added: bool = q1!(
+            app,
+            "SELECT memory.support_claim($1,$2,'other')",
+            claim,
+            cited
+        );
+        assert!(!added);
+    }
+    assert_eq!(
+        found(&s, seq, Root::Claim(claim)).await,
+        Some(uses(&[(task(work), &[dep])]))
+    );
+
+    let mut seen = String::new();
+    for table in [
+        "graph_scopes",
+        "dependencies",
+        "impact_runs",
+        "impact_captures",
+        "milestones",
+        "claims",
+        "claim_evidence",
+    ] {
+        let rows: Option<String> = q1!(
+            app,
+            &format!("SELECT string_agg(to_jsonb(t)::text, ' ') FROM memory.{table} t")
+        );
+        seen += &rows.unwrap();
+    }
+    assert!(seen.contains(&shared.to_string()), "{seen}");
+    assert!(!seen.contains(&private.to_string()), "{seen}");
+}
+
+#[tokio::test]
 async fn a_send_check_waits_for_a_correction_in_flight_and_then_sees_its_capture() {
     let db = db_init("impact_fence", &["a"]);
     let c = owner(&db).await;
