@@ -145,13 +145,13 @@ async fn restore_large(
 
 fn files(
     folder: &Folder,
+    work: &Dir,
     given: &Given,
     budget: &mut usize,
     large: &mut BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, SavedFile>, Failure> {
-    let work = folder.opened_work().map_err(|_| Failure::Workspace)?;
     let mut names = BTreeSet::new();
-    inventory(&work, Path::new(""), &mut names)?;
+    inventory(work, Path::new(""), &mut names)?;
     for name in &names {
         if name.starts_with("large/")
             && let Some(target) = work.target(name).map_err(|_| Failure::LargeFileMismatch)?
@@ -163,7 +163,7 @@ fn files(
         .into_iter()
         .filter(|name| !large.contains_key(name))
         .map(|name| {
-            let (bytes, executable) = read(&work, &name, budget, given)?;
+            let (bytes, executable) = read(work, &name, budget, given)?;
             if let Ok(s) = std::str::from_utf8(&bytes)
                 && redact::stored(s) != s
             {
@@ -278,16 +278,29 @@ pub(super) async fn snapshot(
     account_tmp: Option<&Path>,
     before: &BTreeSet<String>,
 ) -> Result<Save, Failure> {
+    let work = folder.opened_work().map_err(|_| Failure::Workspace)?;
+    save(folder, &work, given, account_tmp, before)
+}
+
+/// Saves what the opened folder `work` holds. Its commit and files come only from there and never by its path, where
+/// another folder may stand by now.
+fn save(
+    folder: &Folder,
+    work: &Dir,
+    given: &Given,
+    account_tmp: Option<&Path>,
+    before: &BTreeSet<String>,
+) -> Result<Save, Failure> {
     let assignment = given.checkpoint.as_ref().ok_or(Failure::Snapshot)?;
     let workspace_head = if given.repo.is_some() {
-        Some(folder.revision().map_err(|_| Failure::Snapshot)?)
+        Some(Folder::revision_in(work).map_err(|_| Failure::Snapshot)?)
     } else {
         None
     };
     let mut budget = MAX_UNENCODED_BYTES;
     let journal = journal(folder, given, &mut budget)?;
     let mut large = BTreeMap::new();
-    let files = files(folder, given, &mut budget, &mut large)?;
+    let files = files(folder, work, given, &mut budget, &mut large)?;
     let local = local_files(&local_dir(folder, given, account_tmp)?, given, &mut budget)?;
     let deleted = before
         .iter()
@@ -434,7 +447,7 @@ pub(super) async fn prepare(
     }
     restore_large(folder, p, disk, continued).await?;
     let mut large = BTreeMap::new();
-    if files(folder, given, &mut budget, &mut large)? != p.files || large != p.large {
+    if files(folder, &work, given, &mut budget, &mut large)? != p.files || large != p.large {
         return Err(Failure::Workspace);
     }
     let dir = local_dir(folder, given, account_tmp)?;
@@ -616,32 +629,64 @@ mod tests {
         assert!(matches!(capture().await, Err(Failure::SessionFiles)));
     }
 
+    /// Another folder takes the place of `work/` between the opening and the first read of the save.
     #[test]
-    fn a_save_lists_and_reads_in_the_folder_it_opened_when_another_takes_its_place() {
+    fn a_checkpoint_holds_only_what_the_folder_it_opened_holds() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
         let temp = TempDir::new("checkpoint_moved");
         let given: Given = serde_json::from_value(serde_json::json!({
-            "run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":Uuid::new_v4(),"brief":""
+            "run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":Uuid::new_v4(),"brief":"",
+            "repo":"origin","checkpoint":{"generation":1}
         }))
         .unwrap();
         let folder = Folder::open(temp.path(), given.task).unwrap();
+        let session = folder.root.join(given.run.to_string());
+        fs::create_dir_all(
+            session
+                .join("home/sessions")
+                .join(given.run.to_string())
+                .join("local"),
+        )
+        .unwrap();
+        fs::write(session.join("session.jsonl"), "{\"line\":\"{}\"}\n").unwrap();
+        let cache = &folder.shared()[1];
+        fs::create_dir_all(cache).unwrap();
         let other = temp.path().join("other");
-        for (root, whose) in [(&folder.work, "own"), (&other, "other")] {
-            fs::create_dir_all(root.join("sub")).unwrap();
-            fs::write(root.join("sub/notes.md"), whose).unwrap();
+        for (work, whose, head) in [(&folder.work, "own", "a"), (&other, "other", "b")] {
+            fs::create_dir_all(work.join(".git")).unwrap();
+            fs::write(work.join(".git/HEAD"), head.repeat(40)).unwrap();
+            fs::write(work.join("notes.md"), whose).unwrap();
+            fs::write(work.join(format!("{whose}.md")), "").unwrap();
+            let kept = cache.join(hash(whose.as_bytes()));
+            fs::write(&kept, whose).unwrap();
+            fs::set_permissions(&kept, PermissionsExt::from_mode(0o444)).unwrap();
+            fs::create_dir(work.join("large")).unwrap();
+            symlink(&kept, work.join("large").join(whose)).unwrap();
         }
         let work = folder.opened_work().unwrap();
-        let mut names = BTreeSet::new();
-        inventory(&work, Path::new(""), &mut names).unwrap();
         fs::rename(&folder.work, temp.path().join("aside")).unwrap();
         fs::rename(&other, &folder.work).unwrap();
-        let mut again = BTreeSet::new();
-        inventory(&work, Path::new(""), &mut again).unwrap();
-        assert_eq!((names.len(), &names), (1, &again));
-        let (bytes, _) = read(&work, "sub/notes.md", &mut 100, &given).unwrap();
+        let pair = save(&folder, &work, &given, None, &BTreeSet::new())
+            .unwrap()
+            .pair;
+        let head = pair.workspace_head;
         assert_eq!(
-            bytes, b"own",
-            "the save read the folder that took its place"
+            head,
+            Some("a".repeat(40)),
+            "another folder's commit is saved"
         );
+        let names: Vec<_> = pair.files.keys().collect();
+        assert_eq!(
+            names,
+            ["notes.md", "own.md"],
+            "another folder's files are saved"
+        );
+        assert_eq!(
+            pair.files["notes.md"].bytes, b"own",
+            "another folder's text is saved"
+        );
+        let large: Vec<_> = pair.large.keys().collect();
+        assert_eq!(large, ["large/own"], "another folder's large file is saved");
     }
 
     #[tokio::test]

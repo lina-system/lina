@@ -982,8 +982,12 @@ impl Folder {
         Ok((continued, checkout))
     }
     pub fn revision(&self) -> Result<String, SetUp> {
-        let work = self.opened_work()?;
-        seal::sha(&work.path()?.join(".git"), "HEAD")
+        Self::revision_in(&self.opened_work()?)
+    }
+    /// The commit that the checkout in the opened folder `work` is at.
+    pub fn revision_in(work: &Dir) -> Result<String, SetUp> {
+        work.folder(".git")?
+            .and_then(|git| seal::resolve(&git, "HEAD"))
             .ok_or_else(|| SetUp::Git("reading HEAD".into()))
     }
     pub async fn prepare(
