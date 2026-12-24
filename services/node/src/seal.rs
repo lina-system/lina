@@ -586,11 +586,27 @@ mod tests {
         git(seal.dir(), &["commit", "-qm", "one"]);
         let work = temp.path().join("task/work");
         write(&temp.path().join("task/work.partial/left"), "by an earlier copy");
+        let then = std::time::SystemTime::now() - Duration::from_secs(3600);
+        File::options().write(true).open(seal.git_dir().join("index")).unwrap().set_modified(then).unwrap();
         seal.copy_out(&work).unwrap();
+        let copied = fs::metadata(work.join(".git/index")).unwrap().modified().unwrap();
+        assert_eq!(copied, then, "the index has a new time");
         assert_eq!(git(&work, &["status", "--porcelain"]), "");
         assert_eq!(git(&work, &["rev-parse", "HEAD"]), git(seal.dir(), &["rev-parse", "HEAD"]));
         assert_eq!(fs::read_link(work.join("dangling")).unwrap(), Path::new("nowhere"));
         assert!(!temp.path().join("task/work.partial").exists());
+    }
+
+    #[test]
+    fn an_index_that_lands_in_the_checkout_keeps_its_time() {
+        let temp = TempDir::new("seal-land-time");
+        let (seal, work) = (Seal::create(temp.path()).unwrap(), temp.path().join("work"));
+        fs::create_dir_all(work.join(".git")).unwrap();
+        let then = std::time::SystemTime::now() - Duration::from_secs(3600);
+        write(&seal.git_dir().join("index"), "entries");
+        File::options().write(true).open(seal.git_dir().join("index")).unwrap().set_modified(then).unwrap();
+        seal.land_branch(&work).unwrap();
+        assert_eq!(fs::metadata(work.join(".git/index")).unwrap().modified().unwrap(), then, "the landed index has a new time");
     }
 
     fn sha_of(work: &Path) -> Option<String> {
