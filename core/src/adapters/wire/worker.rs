@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,7 +21,7 @@ pub const ROUND_LIMIT: std::num::NonZeroU32 = std::num::NonZeroU32::new(30).unwr
 pub struct Access {
     pub expected_build: Option<String>,
     pub ports: Vec<u16>,
-    pub readable: Vec<std::path::PathBuf>,
+    pub readable: Vec<PathBuf>,
 }
 
 pub enum Start<'a> {
@@ -34,6 +34,19 @@ pub struct Worker {
     pub handle: Handle,
     reports: UnboundedReceiver<Report>,
     pub journal: Journal,
+}
+
+/// Where the task folder `task` really is. What holds it belongs to the node and may be a link the operator made. The
+/// folder itself and all below it can be changed by a run, so a link there is not followed: a path built on this one is
+/// no canonical path then, and is refused as a folder to write.
+pub fn placed(task: &Path) -> io::Result<PathBuf> {
+    let (Some(tasks), Some(name)) = (task.parent(), task.file_name()) else {
+        return Err(io::Error::other(format!(
+            "{} is no task folder",
+            task.display()
+        )));
+    };
+    Ok(fs::canonicalize(tasks)?.join(name))
 }
 
 impl Worker {
@@ -70,6 +83,7 @@ impl Worker {
         access: Access,
     ) -> io::Result<Self> {
         let run = Uuid::parse_str(&open.session).map_err(|_| invalid())?;
+        let root = &placed(root)?;
         let dir = root.join(run.to_string());
         if matches!(start, Start::First(_)) {
             fs::DirBuilder::new().mode(0o700).create(&dir)?;

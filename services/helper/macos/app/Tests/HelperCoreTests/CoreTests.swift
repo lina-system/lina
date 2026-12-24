@@ -58,10 +58,31 @@ final class CoreTests: XCTestCase {
         XCTAssertFalse(Policy.load(path: "/nonexistent-lina-policy").allows("cua.lease"))
         let config = Configuration(environment: ["LINA_HELPER_HOME": "/tmp/lina-test",
                                                  "LINA_HELPER_POLICY": "/tmp/policy.json"], ownTeam: nil)
-        XCTAssertEqual(config.socketPath, "/tmp/lina-test/run/helper.sock")
+        XCTAssertEqual(try config.socketPath, "/tmp/lina-test/run/helper.sock")
         XCTAssertEqual(config.policyPath, "/Library/Application Support/LINA Helper/policy.json")
         let dev = Configuration(environment: ["LINA_HELPER_DEV": "1", "LINA_HELPER_POLICY": "/tmp/policy.json"], ownTeam: nil)
         XCTAssertEqual(dev.policyPath, "/tmp/policy.json")
+    }
+
+    func testSocketPathsAreShortByDefaultAndRefusedWhenTooLong() throws {
+        // The limit is sizeof(sun_path), 104 bytes with the NUL.
+        let base = "/tmp/" + String(repeating: "d", count: 100)
+        let long = Configuration(environment: ["LINA_HELPER_HOME": base], ownTeam: nil)
+        XCTAssertThrowsError(try long.socketPath) { error in
+            let detail = (error as? HelperError)?.detail ?? ""
+            XCTAssertTrue(detail.contains("macOS allows 103") && detail.contains("LINA_HELPER_HOME"), detail)
+        }
+        let audit = try AuditLog(directory: makeTempDir().path + "/logs")
+        XCTAssertThrowsError(try CuaDriverSupervisor(configuration: long, audit: audit))
+        let fits = RuntimeDirectory(path: "/" + String(repeating: "d", count: 100))
+        XCTAssertEqual(try fits.socket("a").utf8.count, 103)
+        XCTAssertThrowsError(try fits.socket("ab"))
+
+        let runtime = Configuration(environment: [:], ownTeam: nil).runtime
+        XCTAssertLessThan(try runtime.socket("cua-daemon.sock").utf8.count, 104)
+        let parent = (runtime.path as NSString).deletingLastPathComponent
+        XCTAssertEqual(try posixMode(of: parent), 0o700)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: parent)[.ownerAccountID] as? NSNumber, NSNumber(value: getuid()))
     }
 
     func testAuditRedactsRecursively() throws {

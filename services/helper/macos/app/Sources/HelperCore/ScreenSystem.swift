@@ -44,7 +44,11 @@ enum Browser {
 }
 
 extension ScreenDependencies {
-    static func system(probe: @escaping @Sendable () -> [String: JSONValue]) -> Self {
+    static func screenIsLocked() -> Bool {
+        (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+    }
+
+    static func system(apps: AppLookup, probe: @escaping @Sendable () -> [String: JSONValue]) -> Self {
         // The hardware state leaves out input that cua-driver posts, which is not the person's.
         let source = CGEventSourceStateID.hidSystemState
         let anyInput = CGEventType(rawValue: ~0)! // kCGAnyInputEventType, a macro Swift does not import
@@ -53,14 +57,18 @@ extension ScreenDependencies {
             idle: { CGEventSource.secondsSinceLastEventType(source, eventType: anyInput) },
             keyIdle: { CGEventSource.secondsSinceLastEventType(source, eventType: .keyDown) },
             keyPresses: { CGEventSource.counterForEventType(source, eventType: .keyDown) },
-            locked: { (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false },
+            locked: ScreenDependencies.screenIsLocked,
             secureInput: { IsSecureEventInputEnabled() },
             frontKey: { context in
-                let app = try SystemAccessibilityElement.running("frontmost", context: context)
+                let app = try SystemAccessibilityElement.running("frontmost", apps: apps, context: context)
                 return .init(pid: app.pid, window: windows(of: app.pid).first { $0.layer == 0 }?.id)
             },
             front: { context in
-                let app = try SystemAccessibilityElement.running("frontmost", context: context)
+                let app = try SystemAccessibilityElement.running("frontmost", apps: apps, context: context)
+                // Before the title is read. One code for both, so that `screen.next` can tell them from an app that went away.
+                guard let id = app.bundleID, !ExcludedApps.contains(id) else {
+                    throw HelperError(.notAllowed, "the app in front is excluded from screen control or cannot be identified")
+                }
                 return (app, try window(of: app, context: context))
             },
             recognize: { id, context in

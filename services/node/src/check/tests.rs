@@ -28,6 +28,39 @@ fn unsealed() -> bool {
 }
 
 #[tokio::test]
+async fn a_check_looks_in_no_folder_a_linked_task_folder_leads_to() {
+    let temp = crate::test_support::TempDir::new("check-link");
+    let (task, other) = (temp.path().join("tasks/one"), temp.path().join("other"));
+    crate::test_support::write(&task.join("work/result"), "own");
+    crate::test_support::write(&other.join("work/result"), "other");
+    let read = || file(&task.join("work"), Path::new("result"));
+    let work = task.join("work");
+    let run = || {
+        check(
+            &work,
+            json!({"command": {"argv": ["grep", "-q", ".", "result"], "timeout_secs": 5}}),
+        )
+    };
+    assert_eq!(read(), Ok(Some(b"own".to_vec())));
+    if !unsealed() {
+        assert!(matches!(
+            run().await,
+            Reading::Command {
+                exit_code: Some(0),
+                ..
+            }
+        ));
+    }
+    fs::remove_dir_all(&task).unwrap();
+    std::os::unix::fs::symlink(&other, &task).unwrap();
+    assert!(
+        matches!(run().await, Reading::Unavailable { .. }),
+        "the check ran where the link leads"
+    );
+    assert!(read().is_err(), "the check read what the link leads to");
+}
+
+#[tokio::test]
 async fn command_runs_in_work_with_literal_arguments_and_a_clean_environment() {
     let work = TempDir::new("check-command");
     write(&work.path().join("input"), "$(echo expanded)\n");
