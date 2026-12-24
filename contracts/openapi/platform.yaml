@@ -904,6 +904,14 @@ components:
           properties:
             enabled: {type: boolean, default: false}
             threshold_micro_usd: {type: integer, minimum: 0, default: 16000}
+        backup:
+          type: object
+          description: Backups the core takes by itself. Off until a target is set.
+          additionalProperties: false
+          properties:
+            target: {type: string, description: Absolute path of the folder that holds the backups.}
+            schedule: {type: string, enum: [daily, weekly], default: daily}
+            keep_days: {type: integer, minimum: 1, default: 30}
         channels: {type: object, additionalProperties: {type: boolean}}
         channel_readers:
           type: object

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::ops::Add;
 use std::path::Path;
@@ -11,7 +11,7 @@ use crate::{Error, owner_client};
 const VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
-struct Report {
+pub struct Report {
     version: u32,
     database: String,
     taken_at: String,
@@ -471,6 +471,45 @@ async fn compare(
     Ok(cmp)
 }
 
+impl Report {
+    pub fn tables(&self) -> usize {
+        self.tables.len()
+    }
+
+    pub fn taken_at(&self) -> &str {
+        &self.taken_at
+    }
+
+    pub fn rows(&self) -> i64 {
+        self.tables.iter().map(|t| t.rows).sum()
+    }
+
+    /// Each table whose rows are not the ones `before` recorded, one more or one less included.
+    pub fn differences(&self, before: &Report) -> Vec<String> {
+        let by_name = |r: &Report| -> BTreeMap<String, (i64, Digest)> {
+            r.tables
+                .iter()
+                .map(|t| (format!("{}.{}", t.schema, t.table), (t.rows, t.hash)))
+                .collect()
+        };
+        let (was, is) = (by_name(before), by_name(self));
+        let rows = |found: Option<&(i64, Digest)>| {
+            found.map_or_else(|| "no such table".to_owned(), |(n, _)| format!("{n} rows"))
+        };
+        was.keys()
+            .chain(is.keys().filter(|name| !was.contains_key(*name)))
+            .filter(|name| was.get(*name) != is.get(*name))
+            .map(|name| {
+                format!(
+                    "{name}: {} in the set, {} here",
+                    rows(was.get(name)),
+                    rows(is.get(name))
+                )
+            })
+            .collect()
+    }
+}
+
 pub async fn run(file: &str, flags: &[&str]) -> Result<(), Error> {
     let before = match flags {
         [] => None,
@@ -497,52 +536,13 @@ pub async fn run(file: &str, flags: &[&str]) -> Result<(), Error> {
         .read_only(true)
         .start()
         .await?;
-    tx.batch_execute(SETTINGS).await?;
-    let header = tx.query_one(HEADER, &[]).await?;
-    if !header.get::<_, bool>(1) {
-        let role: String = header.get(0);
-        return Err(Error::Storage(format!(
-            "the role {role} is neither a superuser nor bypasses row-level security, so it would count only the \
-             rows its policies show; connect as the store's owner"
-        )));
-    }
-    let own: String = header.get(5);
-    let boundary = before.as_ref().map_or(&own, |b| &b.boundary);
-
-    let mut scanned = Vec::new();
-    for row in tx.query(TABLES, &[]).await? {
-        let (schema, table, columns): (String, String, Vec<String>) =
-            (row.get(0), row.get(1), row.get(2));
-        let (old, added) = scan(&tx, &schema, &table, &columns, boundary).await?;
-        let t = Table {
-            schema,
-            table,
-            columns,
-            rows: old.0 + added.0,
-            hash: old.1 + added.1,
-        };
-        scanned.push((t, (old, added)));
-    }
-    let compared = match &before {
-        Some(before) => Some(compare(&tx, before, &scanned).await?),
-        None => None,
-    };
-    let report = Report {
-        version: VERSION,
-        database: header.get(2),
-        taken_at: header.get(3),
-        server_version: header.get(4),
-        boundary: own,
-        tables: scanned.into_iter().map(|(t, _)| t).collect(),
-        compared,
-    };
+    let report = take(&tx, before.as_ref()).await?;
 
     let partial = format!("{file}.partial");
     let json = serde_json::to_string_pretty(&report).map_err(std::io::Error::other)?;
     fs::write(&partial, json + "\n")?;
     fs::rename(&partial, file)?;
-    let rows: i64 = report.tables.iter().map(|t| t.rows).sum();
-    println!("{} tables, {rows} rows, {file}", report.tables.len());
+    println!("{} tables, {} rows, {file}", report.tables(), report.rows());
     let Some(c) = &report.compared else {
         return Ok(());
     };
@@ -586,4 +586,47 @@ pub async fn run(file: &str, flags: &[&str]) -> Result<(), Error> {
             "something the before report recorded is missing or changed".into(),
         ))
     }
+}
+
+/// Counts and digests every table in `tx`, which should be one snapshot, and compares them with `before`.
+pub async fn take(tx: &Transaction<'_>, before: Option<&Report>) -> Result<Report, Error> {
+    tx.batch_execute(SETTINGS).await?;
+    let header = tx.query_one(HEADER, &[]).await?;
+    if !header.get::<_, bool>(1) {
+        let role: String = header.get(0);
+        return Err(Error::Storage(format!(
+            "the role {role} is neither a superuser nor bypasses row-level security, so it would count only the \
+             rows its policies show; connect as the store's owner"
+        )));
+    }
+    let own: String = header.get(5);
+    let boundary = before.map_or(&own, |b| &b.boundary);
+
+    let mut scanned = Vec::new();
+    for row in tx.query(TABLES, &[]).await? {
+        let (schema, table, columns): (String, String, Vec<String>) =
+            (row.get(0), row.get(1), row.get(2));
+        let (old, added) = scan(tx, &schema, &table, &columns, boundary).await?;
+        let t = Table {
+            schema,
+            table,
+            columns,
+            rows: old.0 + added.0,
+            hash: old.1 + added.1,
+        };
+        scanned.push((t, (old, added)));
+    }
+    let compared = match before {
+        Some(before) => Some(compare(tx, before, &scanned).await?),
+        None => None,
+    };
+    Ok(Report {
+        version: VERSION,
+        database: header.get(2),
+        taken_at: header.get(3),
+        server_version: header.get(4),
+        boundary: own,
+        tables: scanned.into_iter().map(|(t, _)| t).collect(),
+        compared,
+    })
 }

@@ -150,6 +150,8 @@ const ATTACH_PROPOSAL_CARD: &str = "SELECT learning.attach_proposal_card($1, $2)
 
 const OFFER_CUSTOM_SKILL: &str = "SELECT learning.offer_custom_skill($1, $2, $3, $4, $5)";
 
+const SPANS_WITHDRAWN: &str = "SELECT memory.spans_withdrawn($1)";
+
 const APPLY_KNOWLEDGE: &str = "SELECT outcome, line_id
     FROM memory.apply_learned_knowledge($1, $2::text::date, $3, $4, $5, $6)";
 
@@ -1062,6 +1064,13 @@ pub(super) async fn apply_knowledge(
             line_id: None,
         });
     };
+    // What a line was drawn from that was forgotten after the backup of a restored store is as good as gone.
+    if tx.query_one(SPANS_WITHDRAWN, &[&spans]).await?.get(0) {
+        return Ok(KnowledgeOutcome {
+            outcome: "missing_span".to_owned(),
+            line_id: None,
+        });
+    }
     let date_str = date.format("%Y-%m-%d").to_string();
     let row = tx
         .query_one(
