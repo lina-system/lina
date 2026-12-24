@@ -105,6 +105,21 @@ test("a chat at its end stays there at the next redraw after the room kept for t
   await waitFor(() => expect(pane.scrollTop + 381).toBeGreaterThanOrEqual(height));
 });
 
+test("on a phone a chat at its end stays there at the next redraw after what stands around its thread has grown", async () => {
+  const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ layout: true }), wide: false }), chat = within(view.getByTestId("agent-talk"));
+  await chat.findByTestId("talk-dock");
+  const pane = view.getByTestId("agent-talk").closest<HTMLElement>(".phone-main")!;
+  pane.style.overflowY = "auto";
+  let height = 1351;
+  Object.defineProperty(pane, "scrollHeight", { configurable: true, get: () => height });
+  Object.defineProperty(pane, "clientHeight", { configurable: true, get: () => 381 });
+  pane.scrollTop = 970;
+  fireEvent.scroll(pane);
+  height += 68;
+  typeText(chat.getByRole("textbox", { name: W.talkField }) as HTMLTextAreaElement, "한 줄");
+  await waitFor(() => expect(pane.scrollTop + 381).toBeGreaterThanOrEqual(height));
+});
+
 test("scrolling up from the end in small steps leaves the end", async () => {
   // Set before the chat is drawn, so that everything that listens to scrolling listens to the thread's own window.
   const style = document.head.appendChild(document.createElement("style"));
