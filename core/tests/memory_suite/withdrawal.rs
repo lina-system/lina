@@ -587,9 +587,16 @@ async fn a_withdrawn_message_leaves_only_its_quote_in_the_goal_digests() {
     );
     let done = ("a", conv, "complete");
     let (handed, _, _) = said(&c, done, "a:handed", "owner", "The copal crate.").await;
-    for (key, decision, turn, summary) in
-        [("handed", Some(handed), Uuid::new_v4(), "The copal crate.")]
-    {
+    // An edit changed this one after the ledger took "The myrrh crate."
+    let (edited, _, _) = said(&c, done, "a:edited", "owner", "Call the vendor.").await;
+    // The agent opened the goal with a title out of this one, so the ledger holds the title and names no decision.
+    let titled = "Find the amber crate, please.";
+    let (titling, _, _) = said(&c, done, "a:titled", "owner", titled).await;
+    for (key, decision, turn, summary) in [
+        ("handed", Some(handed), Uuid::new_v4(), "The copal crate."),
+        ("edited", Some(Uuid::new_v4()), edited, "The myrrh crate."),
+        ("titled", None, titling, "the amber crate"),
+    ] {
         if let Some(decision) = decision {
             ex!(
                 c,
@@ -622,7 +629,7 @@ async fn a_withdrawn_message_leaves_only_its_quote_in_the_goal_digests() {
         digest
     );
     let ordering = ("a", open_conv(&c, "a", "goal").await, "running");
-    let words = "Forget msg:a:handed.";
+    let words = "Forget msg:a:handed, msg:a:edited and msg:a:titled.";
     let (order, _, _) = said(&c, ordering, "a:order-items", "owner", words).await;
     let forget_one = async |uid: &str| -> String {
         let target = [TargetRef::Message(uid.to_owned())];
@@ -635,13 +642,29 @@ async fn a_withdrawn_message_leaves_only_its_quote_in_the_goal_digests() {
             id
         )
     };
-    assert!(
-        digest.contains("- [open] The copal crate.; next: move it\n"),
-        "{digest}"
-    );
+    for summary in ["The copal crate.", "The myrrh crate.", "the amber crate"] {
+        let item = format!("- [open] {summary}; next: move it\n");
+        assert!(digest.contains(&item), "{digest}");
+    }
     let expected = digest.replace("The copal crate.", FORGOTTEN);
     let stored = forget_one("a:handed").await;
     eq!(stored, expected, "handed over from another agent's chat");
+    let expected = expected
+        .replace("The myrrh crate.", FORGOTTEN)
+        .replace("Call the vendor.", FORGOTTEN);
+    let stored = forget_one("a:edited").await;
+    eq!(stored, expected, "edited after the ledger took it");
+    // Provisional, as above: the title stays.
+    let expected = expected.replace(titled, FORGOTTEN);
+    let stored = forget_one("a:titled").await;
+    eq!(stored, expected, "the title of a goal");
+    // A digest rendered now says the same.
+    let next = wake(&s, conv).await;
+    for gone in ["copal", "myrrh", "vendor", titled] {
+        assert!(!next.contains(gone), "{next}");
+    }
+    let kept = "- [open] the amber crate; next: move it\n";
+    assert!(next.contains(kept), "{next}");
 }
 
 /// A digest from before migration 0397 is searched for the line `talk.ledger_line` makes of a message, so that must be the

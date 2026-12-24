@@ -705,8 +705,9 @@ fn quoting_sections(lines: &mut Vec<String>, sections: Vec<(&str, Vec<Quoting>)>
     quotes
 }
 
-/// The request ledger of the goal. An item that repeats a message of the person, on one line and cut to the ledger's
-/// length, quotes it, and says so once the message is forgotten: the ledger's own rows are not changed here.
+/// The request ledger of the goal. An item that repeats what the person sent quotes their message, also when an edit has
+/// changed that since, and says so once the message is forgotten: the ledger's own rows are not changed here. An item that
+/// holds the title of a goal quotes nothing, since a title stays.
 async fn ledger_items(tx: &Transaction<'_>, goal: GoalId) -> Result<Vec<Quoting>, StoreError> {
     let lines = super::ledger::digest_lines(tx, goal).await?;
     let turns: Vec<Uuid> = lines
@@ -719,18 +720,30 @@ async fn ledger_items(tx: &Transaction<'_>, goal: GoalId) -> Result<Vec<Quoting>
     Ok(lines
         .into_iter()
         .map(|line| {
-            let mut sources = rows.iter().filter(|row| match line.message {
-                Some(message) => row.message == message,
-                None => row.turn.is_some() && [line.turn, line.decision].contains(&row.turn),
-            });
+            let sources: Vec<&talk::OwnerRow> = rows
+                .iter()
+                .filter(|row| match line.message {
+                    Some(message) => row.message == message,
+                    None => row.turn.is_some() && [line.turn, line.decision].contains(&row.turn),
+                })
+                .filter(|_| line.sent)
+                .collect();
+            let source = sources
+                .iter()
+                .find(|row| one_line(&row.content).contains(&line.summary))
+                .or_else(|| sources.iter().find(|row| row.forgotten))
+                .or_else(|| sources.first());
             let before = format!("- {}", line.before);
-            let mut item = match sources.clone().find(|row| {
-                !line.summary.is_empty() && one_line(&row.content).contains(&line.summary)
-            }) {
-                Some(row) => Quoting::new(&before, row.message, &line.summary, None),
-                None => {
-                    let gone = line.sent && sources.any(|row| row.forgotten);
-                    let summary = if gone { FORGOTTEN } else { &line.summary };
+            let mut item = match source {
+                Some(row) if !row.forgotten => {
+                    Quoting::new(&before, row.message, &line.summary, None)
+                }
+                _ => {
+                    let summary = if source.is_some() {
+                        FORGOTTEN
+                    } else {
+                        &line.summary
+                    };
                     Quoting {
                         item: format!("{before}{summary}"),
                         quotes: Vec::new(),
