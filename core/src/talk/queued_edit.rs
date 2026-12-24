@@ -378,6 +378,10 @@ pub(crate) async fn hold(
                 }
                 return Ok(Err(EditError::EditHeld));
             }
+            // The new row locks the conversation. A goal wake takes events::LOCK first; an app message takes it last.
+            if msg.get::<_, &str>("conversation_kind") == "goal" {
+                tx.execute(events::LOCK, &[]).await?;
+            }
             tx.execute(
                 INSERT_HOLD,
                 &[
