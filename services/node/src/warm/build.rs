@@ -63,40 +63,35 @@ impl Store {
             }
             let source = Seal::of(&self.node, &job.source)?;
             let copy = Seal::at(dir.join("source.partial"))?;
-            // A worker could write the objects there. `--local` would copy them as they are, but a transfer names each by
-            // what it holds, so a changed one is missing and the build fails.
-            let clone = command(&copy)
-                .args(["clone", "--no-local", "--no-checkout", "--"])
-                .arg(fs::canonicalize(source.dir())?)
-                .arg(".")
-                .kill_on_drop(true)
-                .output()
-                .await?;
-            if !clone.status.success() {
-                return Err(io::Error::other("local clone failed"));
-            }
-            for args in [
-                // The clone has only what a branch or tag leads to. Version 2 lets a commit be asked for by its name.
-                &[
+            // A worker could write the objects and refs there. A transfer names each object by what it holds, so a changed
+            // one is missing and the build fails. Only the base commit and the tags are taken: a build script would take
+            // the worker's branches for origin's. Version 2 lets a commit be asked for by its name.
+            let commit = job.base.commit.as_str();
+            let format = if commit.len() == 64 { "sha256" } else { "sha1" };
+            let mut init = command(&copy);
+            init.args(["init", "-q", &format!("--object-format={format}")]);
+            let mut fetch = command(&copy);
+            fetch
+                .args([
                     "-c",
                     "protocol.version=2",
                     "fetch",
                     "--no-tags",
                     "--no-write-fetch-head",
-                    "origin",
-                    &job.base.commit,
-                ][..],
-                // A build script that names its commit watches the branch's ref, or the folder of refs while the branch is
-                // packed. That folder also exists in a task's checkout and changes with its commits. A detached HEAD would
-                // leave only HEAD watched, which a commit on the task's branch does not write.
-                &["checkout", "-B", "lina-warm", &job.base.commit],
-                &["pack-refs", "--all"],
-            ] {
-                let out = command(&copy)
-                    .args(args)
-                    .kill_on_drop(true)
-                    .output()
-                    .await?;
+                    "--",
+                ])
+                .arg(fs::canonicalize(source.dir())?)
+                .args([commit, "+refs/tags/*:refs/tags/*"]);
+            // A build script that names its commit watches the branch's ref, or the folder of refs while the branch is
+            // packed. That folder also exists in a task's checkout and changes with its commits. A detached HEAD would
+            // leave only HEAD watched, which a commit on the task's branch does not write.
+            let mut checkout = command(&copy);
+            checkout.args(["checkout", "-B", "lina-warm", commit]);
+            let mut pack = command(&copy);
+            pack.args(["pack-refs", "--all"]);
+            // The fetch must succeed: with a file missing, the checkout alone leaves it out and still reports success.
+            for mut git in [init, fetch, checkout, pack] {
+                let out = git.kill_on_drop(true).output().await?;
                 if !out.status.success() {
                     return Err(io::Error::other("base checkout failed"));
                 }

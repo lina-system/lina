@@ -392,6 +392,18 @@ async fn slots_on_the_generations_commit_recompile_only_what_changed() {
     assert_eq!(toolchain.build_with(Some("rustc-next")).crates, all);
 }
 
+/// The generation has no branches of origin. A fresh checkout always has them, so they must not count as a change: a
+/// build script that watches `packed-refs` would run again in every task.
+#[tokio::test]
+async fn a_branch_of_origin_does_not_count_as_a_change() {
+    let node = Node::new();
+    node.generation().await;
+    git(&node.origin, &["branch", "other"]);
+    let slot = node.slot().await;
+    slot.git(&["rev-parse", "--verify", "refs/remotes/origin/other"]);
+    assert_eq!(slot.build().crates, set(&[]));
+}
+
 #[tokio::test]
 async fn a_generation_rebuilt_over_an_interrupted_delete_is_reused() {
     let node = Node::new();
