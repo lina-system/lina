@@ -181,6 +181,8 @@ test.describe("chat layout", () => {
             await expect(page.locator(".phone-main")).toBeVisible();
             expect(await page.locator(".phone-main").evaluate(el => el.scrollTop)).toBe(position);
             await expect(side).toHaveCount(0);
+            // The way back covers the page until its view transition ends, also before its animations have started.
+            await expect(page.locator("html")).not.toHaveAttribute("data-nav", /.+/);
             await settledAnimations(page);
           }
           const m = await page.evaluate(measure, false);
@@ -770,7 +772,7 @@ test.describe("conversation surfaces", () => {
 
   test("the file list distinguishes the filter and active sort from inactive columns", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await gotoSynthetic(page, "#/desk/inbox/quote.pdf");
+    await gotoSynthetic(page, "#/desk");
     const filter = page.getByRole("button", { name: "필터", exact: true });
     await expect(filter).toBeVisible();
     const ink = (pressed: boolean) => page.locator(`.desk-columns [aria-pressed="${pressed}"]`).first().evaluate(el => getComputedStyle(el).color);
@@ -781,7 +783,7 @@ test.describe("conversation surfaces", () => {
     await filter.click();
     await expect(filter).toHaveAttribute("aria-expanded", "true");
     expect(await fill()).not.toBe(closed);
-    await expect(page.locator(".desk-filter select")).toHaveCount(2);
+    await expect(page.locator(".desk-filter").getByRole("combobox")).toHaveCount(2);
   });
 
   test("light table stripes, code header and kind labels keep text contrast", async ({ page }, info) => {

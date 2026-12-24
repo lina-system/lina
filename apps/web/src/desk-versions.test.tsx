@@ -3,7 +3,8 @@ import { expect, test, vi } from "vitest";
 import { HttpSource } from "../../client/src/data/http-source";
 import { Store } from "../../client/src/data/store";
 import { SyntheticSource } from "./data/synthetic-source";
-import { diffRows, fileState, VersionPanel } from "./screens/desk-versions";
+import { readFailure } from "./screens/desk-media";
+import { diffPairs, diffRows, fileState, VersionPanel } from "./screens/desk-versions";
 
 const address = { repo: "inbox", path: "song & draft.md" };
 const etag = `"${"a".repeat(40)}"`, next = `"${"b".repeat(40)}"`;
@@ -68,8 +69,8 @@ test("history compares an older agent version with the newest edit and restores 
   const source = new HttpSource("web", { fetch: async (url, init) => {
     const { pathname, searchParams } = new URL(String(url), location.href);
     if (pathname.endsWith("/history")) return Response.json({ versions: [
-      { commit: "new", at: 120, author: { kind: "person", name: "Editor" } },
-      { commit: "old", at: 60, author: { kind: "agent", name: "Writer" } },
+      { commit: "new", at: 120, author: { kind: "person", name: "Editor" }, message: "Save" },
+      { commit: "old", at: 60, author: { kind: "agent", name: "Writer" }, message: "Save" },
     ] });
     if (pathname.endsWith("/diff")) return Response.json({ diff: `${searchParams.get("from")} to ${searchParams.get("to")}` });
     if (pathname.endsWith("/restore") && init) requests.push(init);
@@ -118,9 +119,13 @@ test("only an approved lookup for this file can turn its draft mark into final",
 test("a compare counts the lines added and removed and lists them with their signs", async () => {
   const diff = ["--- a", "+++ b", "@@ -1,2 +1,3 @@", " first", "-second", "+2nd", "\\ No newline at end of file", "@@ -9,1 +10,2 @@", " tail", "+third", ""].join("\n");
   expect(diffRows(diff).map((row) => row.sign + row.text)).toEqual(["first", "-second", "+2nd", "gap", "tail", "+third"]);
+  expect(diffPairs(diffRows(diff)).map((pair) => pair.map((row) => row && [row.sign ? row.sign + row.text : row.text, row.from ?? row.to]))).toEqual([
+    [["first", 1], ["first", 1]], [["-second", 2], ["+2nd", 2]], [["gap", undefined], ["gap", undefined]], [["tail", 9], ["tail", 9]], [null, ["+third", 11]],
+  ]);
+  expect(diffPairs(diffRows("@@ -1,2 +1,2 @@\n-a\n-b\n+c\n+d\n")).map((pair) => pair.map((row) => row?.text))).toEqual([["a", "c"], ["b", "d"]]);
   expect(diffRows("not a diff")).toEqual([{ sign: "", text: "not a diff" }]);
   const source = new HttpSource("web", { fetch: async (url) => new URL(String(url), location.href).pathname.endsWith("/history")
-    ? Response.json({ versions: [{ commit: "new", at: 120, author: { kind: "person", name: "Editor" } }, { commit: "old", at: 60, author: { kind: "agent", name: "Writer" } }] })
+    ? Response.json({ versions: [{ commit: "new", at: 120, author: { kind: "person", name: "Editor" }, message: "Save" }, { commit: "old", at: 60, author: { kind: "agent", name: "Writer" }, message: "Save" }] })
     : Response.json({ diff }) });
   const view = render(<VersionPanel {...address} file={file} etag={etag} store={new Store(source)} api={source.deskVersions} onChanged={vi.fn()} />);
   fireEvent.click(await view.findByRole("button", button("v1")));
@@ -219,8 +224,8 @@ function historySource(file: (commit: string) => Response, requests: Request[]) 
     const { pathname, searchParams } = new URL(String(url), location.href);
     requests.push(new Request(new URL(String(url), location.href), init));
     if (pathname.endsWith("/history")) return Response.json({ versions: [
-      { commit: "new", at: 120, author: { kind: "person", name: "Editor" } },
-      { commit: "old", at: 60, author: { kind: "agent", name: "Writer" } },
+      { commit: "new", at: 120, author: { kind: "person", name: "Editor" }, message: "Save" },
+      { commit: "old", at: 60, author: { kind: "agent", name: "Writer" }, message: "Save" },
     ] });
     if (pathname.endsWith("/file")) return file(searchParams.get("commit") ?? "");
     return saved();
@@ -260,4 +265,87 @@ test("a revision the server refuses is not saved and the reader sees the failure
   } finally {
     click.mockRestore();
   }
+});
+
+test("a failed history and a failed compare each offer a retry that reads again, and a refusal offers none", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), api = source.deskVersions!, take = { repo: "studio", path: "notes/mix/take-1.txt" };
+  const history = vi.spyOn(api, "history").mockResolvedValueOnce({ kind: "failed", offline: true, at: 0 });
+  const diff = vi.spyOn(api, "diff");
+  const view = render(<VersionPanel {...take} file={file} etag={etag} store={new Store(source)} api={api} onChanged={vi.fn()} />);
+  expect((await view.findByRole("status")).textContent).toContain("연결 끊김");
+  fireEvent.click(view.getByRole("button", button("다시 시도")));
+  await view.findByRole("button", button("v1"));
+  expect(history).toHaveBeenCalledTimes(2);
+  expect(view.queryByRole("button", button("다시 시도"))).toBeNull();
+  diff.mockResolvedValueOnce({ kind: "failed", offline: false, at: 0 });
+  fireEvent.click(view.getByRole("button", button("v1")));
+  await waitFor(() => expect(view.getByRole("status").textContent).toContain("읽기 실패"));
+  fireEvent.click(view.getByRole("button", button("다시 시도")));
+  await view.findByTestId("version-diff");
+  view.unmount();
+  history.mockResolvedValueOnce({ kind: "failed", offline: false, denied: true, at: 0 });
+  const refused = render(<VersionPanel {...take} file={file} etag={etag} store={new Store(source)} api={api} onChanged={vi.fn()} />);
+  expect((await refused.findByRole("status")).textContent).toContain("읽기 실패");
+  expect(refused.queryByRole("button", button("다시 시도"))).toBeNull();
+});
+
+test.each(["{}", "null", "<html>"])("a large-file answer the app cannot use is a failed read, not a lost connection (%s)", async (body) => {
+  const source = new HttpSource("web", { fetch: async () => new Response(body, { headers: { "Content-Type": "application/vnd.lina.large-file+json" } }) });
+  const read = await source.deskFile("studio", "session.wav");
+  expect(read.ok).toBe(false);
+  expect(readFailure(read)).toBe("failed");
+});
+
+test("a history or a compare that is read again says so, and the focus stays in the panel", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), api = source.deskVersions!, take = { repo: "studio", path: "notes/mix/take-1.txt" };
+  const again = async (name: "history" | "diff") => {
+    const read = api[name].bind(api) as (...args: unknown[]) => Promise<unknown>;
+    let answer = () => {};
+    vi.spyOn(api, name).mockResolvedValueOnce({ kind: "failed", offline: false, at: 0 }).mockImplementationOnce(((...args: unknown[]) => new Promise((resolve) => { answer = () => resolve(read(...args)); })) as never);
+    return () => answer();
+  };
+  let answer = await again("history");
+  const view = render(<VersionPanel {...take} file={file} etag={etag} store={new Store(source)} api={api} onChanged={vi.fn()} />);
+  const retry = async () => {
+    const press = await view.findByRole("button", button("다시 시도"));
+    press.focus();
+    fireEvent.click(press);
+    await waitFor(() => expect(view.getByRole("status").textContent).toContain("불러오는 중"));
+    expect(view.container.contains(document.activeElement)).toBe(true);
+  };
+  await retry();
+  answer();
+  await view.findByRole("button", button("v1"));
+  await waitFor(() => expect(document.activeElement?.textContent).toBe("v3 현재"));
+  answer = await again("diff");
+  fireEvent.click(view.getByRole("button", button("v1")));
+  await retry();
+  answer();
+  await view.findByTestId("version-diff");
+  await waitFor(() => expect(document.activeElement?.textContent).toBe("v1"));
+});
+
+test("a history refused after a retry keeps the focus on its line", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), api = source.deskVersions!;
+  vi.spyOn(api, "history").mockResolvedValueOnce({ kind: "failed", offline: false, at: 0 }).mockResolvedValue({ kind: "failed", denied: true, offline: false, at: 0 });
+  const view = render(<VersionPanel repo="studio" path="notes/mix/take-1.txt" file={file} etag={etag} store={new Store(source)} api={api} onChanged={vi.fn()} />);
+  const press = await view.findByRole("button", button("다시 시도"));
+  press.focus();
+  fireEvent.click(press);
+  await waitFor(() => expect(view.queryByRole("button", button("다시 시도"))).toBeNull());
+  expect(document.activeElement).toBe(view.getByRole("status"));
+});
+
+test("a retry that goes away while a text is edited leaves the focus in the panel", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), api = source.deskVersions!, read = api.history.bind(api);
+  const history = vi.spyOn(api, "history").mockResolvedValue({ kind: "failed", offline: false, at: 0 });
+  const view = render(<VersionPanel repo="studio" path="notes/mix/take-1.txt" file={file} etag={etag} store={new Store(source)} api={api} onChanged={vi.fn()} />);
+  const press = await view.findByRole("button", button("다시 시도"));
+  fireEvent.click(view.getByRole("button", button("편집")));
+  await view.findByRole("textbox");
+  history.mockImplementation(read);
+  press.focus();
+  fireEvent.click(press);
+  await waitFor(() => expect(view.queryByRole("button", button("다시 시도"))).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(view.container.querySelector(".desk-versions")));
 });

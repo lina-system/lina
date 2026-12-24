@@ -11,12 +11,14 @@ test("PDF preview keeps a single file title and frames the page on a large displ
   if (page.viewportSize()!.width >= 1024) {
     const preview = await file.locator(".desk-preview").boundingBox();
     expect((await canvas.boundingBox())!.width).toBeLessThan(preview!.width - 32);
-    const row = page.locator(".desk-file-row:has([aria-current])");
+    await expect(page.locator(".desk-files [aria-current=page]")).toHaveText("quote.pdf");
+    await file.getByRole("button", { name: "닫기", exact: true }).click();
+    const row = page.locator(".desk-file-row", { hasText: "quote.pdf" });
     const pin = await row.locator(".desk-pin").boundingBox();
-    const author = await row.locator(".desk-author").boundingBox();
+    const kind = await row.locator(".desk-entry > :last-child").boundingBox();
     const name = await row.locator(".desk-name").boundingBox();
-    expect(author!.x).toBe(name!.x);
-    expect(pin!.x).toBeGreaterThanOrEqual(author!.x + author!.width);
+    expect(kind!.x).toBeGreaterThan(name!.x + name!.width);
+    expect(pin!.x).toBeGreaterThanOrEqual(kind!.x + kind!.width);
   }
 });
 
