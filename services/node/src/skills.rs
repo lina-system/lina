@@ -46,12 +46,12 @@ pub(crate) fn marked(folder: &Path) -> bool {
             .any(|mark| fs::symlink_metadata(folder.join(mark)).is_ok_and(|m| m.is_file()))
 }
 
-/// Whether git tracks `path` in `work`. `checkout` is the node's folder when `work` is a checkout.
-fn tracked(work: &Path, path: &Path, checkout: Option<&Path>) -> io::Result<bool> {
-    checkout.map_or(Ok(false), |node| seal::tracks(node, work, path))
+/// Whether the checkout holds `path`. `held` is there when the work folder is a checkout.
+fn tracked(path: &Path, held: Option<&seal::Held>) -> io::Result<bool> {
+    held.map_or(Ok(false), |held| held.holds(path))
 }
 
-fn clean(work: &Path, checkout: Option<&Path>) -> io::Result<()> {
+fn clean(work: &Path, held: Option<&seal::Held>) -> io::Result<()> {
     for relative in TOOLS.iter().map(folder).collect::<BTreeSet<_>>() {
         let Some(dir) = unlinked(work, relative).filter(|d| d.is_dir()) else {
             continue;
@@ -61,7 +61,7 @@ fn clean(work: &Path, checkout: Option<&Path>) -> io::Result<()> {
             let name = entry.file_name();
             if !name.as_encoded_bytes().starts_with(PREFIX.as_bytes())
                 || !marked(&entry.path())
-                || tracked(work, &Path::new(relative).join(&name), checkout)?
+                || tracked(&Path::new(relative).join(&name), held)?
             {
                 continue;
             }
@@ -77,7 +77,8 @@ pub fn render(
     skills: &Skills,
     checkout: Option<&Path>,
 ) -> io::Result<String> {
-    clean(work, checkout)?;
+    let held = checkout.map(|node| seal::Held::new(node, work));
+    clean(work, held.as_ref())?;
     let relative = folder(tool);
     let dir = unlinked(work, relative)
         .ok_or_else(|| refused(format!("{relative} leads out of work/")))?;
@@ -91,7 +92,7 @@ pub fn render(
     // Validate all skills before writing any so a refused render leaves nothing behind.
     for (skill, name) in skills.skills.iter().zip(&names) {
         if fs::symlink_metadata(dir.join(name)).is_ok()
-            || tracked(work, &Path::new(relative).join(name), checkout)?
+            || tracked(&Path::new(relative).join(name), held.as_ref())?
         {
             return Err(refused(format!(
                 "the checkout already holds {relative}/{name}"
@@ -224,16 +225,17 @@ pub fn worker_prompt_at(
     if !fs::symlink_metadata(work)?.is_dir() {
         return Err(refused("The work folder must be a directory.".to_owned()));
     }
+    let held = checkout.map(|node| seal::Held::new(node, work));
     for skill in &skills.skills {
         let relative = Path::new("skills").join(&skill.name);
-        if tracked(work, &relative, checkout)? {
+        if tracked(&relative, held.as_ref())? {
             return Err(refused(format!(
                 "The checkout tracks {}.",
                 relative.display()
             )));
         }
     }
-    clean(work, checkout)?;
+    clean(work, held.as_ref())?;
     let absolute = std::path::absolute(work)?;
     let (Some(parent), Some(leaf)) = (absolute.parent(), absolute.file_name()) else {
         return Err(refused("work/ has no parent folder".to_owned()));

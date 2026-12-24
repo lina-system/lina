@@ -546,7 +546,8 @@ fn write_after(
     log: &File,
 ) -> io::Result<()> {
     let (folder, relative) = (work.join(run_after::FOLDER), Path::new(run_after::FOLDER));
-    let tracked = || checkout.map_or(Ok(false), |node| seal::tracks(node, work, relative));
+    let held = checkout.map(|node| seal::Held::new(node, work));
+    let tracked = || held.as_ref().map_or(Ok(false), |held| held.holds(relative));
     if skills::marked(&folder) && !tracked()? {
         fs::remove_dir_all(&folder)?;
     }
@@ -955,7 +956,7 @@ impl Checkout {
             return Ok(false);
         }
         fs::write(git_dir.join("info/exclude"), &self.excludes)?;
-        clean(&self.node, &self.work, seal).await
+        clean(&self.node, &self.work, seal, log).await
     }
 
     pub fn pushed(&self) -> Option<String> {
@@ -997,8 +998,9 @@ async fn sealed(node: &Path, work: &Path, repo: &str, log: &File) -> Result<Seal
 /// with the commit through an index the node builds from it, because a worker can make its own index claim anything
 /// about them. The worker's index is used only as a list: for staged changes, submodules, and files that a sparse
 /// checkout left out. Git would look into a submodule with the submodule's own config, which can name any program. So it
-/// leaves submodules out here, and each gets a seal of its own. One that cannot be sealed counts as not clean.
-async fn clean(node: &Path, work: &Path, seal: Seal) -> Result<bool, SetUp> {
+/// leaves submodules out here, and each gets a seal of its own. One that cannot be sealed counts as not clean. So does a
+/// look that git could not finish: it then only prints a warning, leaves files out of its answer and still exits with 0.
+async fn clean(node: &Path, work: &Path, seal: Seal, log: &File) -> Result<bool, SetUp> {
     let (root, top) = (Dir::open(work, "")?, fs::canonicalize(work)?);
     let mut left = vec![(PathBuf::new(), seal)];
     while let Some((at, seal)) = left.pop() {
@@ -1021,20 +1023,44 @@ async fn clean(node: &Path, work: &Path, seal: Seal) -> Result<bool, SetUp> {
         let commit = git_bytes(&mut from_commit(&list)).await;
         let index = git_bytes(command(&seal).args(list)).await;
         let marks = git_bytes(command(&seal).args(["ls-files", "-v", "-z"])).await;
-        let status = git_bytes(&mut from_commit(&[
+        let (Some(commit), Some(index), Some(marks)) = (commit, index, marks) else {
+            return Ok(false);
+        };
+        let status = from_commit(&[
             "status",
             "--porcelain",
             "-z",
             "--no-renames",
             "--untracked-files=normal",
             "--ignore-submodules=all",
-        ]))
-        .await;
-        let (Some(commit), Some(index), Some(marks), Some(status)) = (commit, index, marks, status)
-        else {
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+        let status = wait_git_output(status).await?;
+        if !status.status.success() || !status.stderr.is_empty() {
+            let why = String::from_utf8_lossy(&status.stderr);
+            let why = why.lines().next().unwrap_or("git status failed");
+            note(
+                log,
+                format_args!("the look for unsaved work was not complete: {why:?}"),
+            );
             return Ok(false);
-        };
-        if index != commit || !only_left_out(&top.join(&at), &status, &marks) {
+        }
+        if index != commit {
+            note(
+                log,
+                "the checkout has staged changes that are not in its commit",
+            );
+            return Ok(false);
+        }
+        if !only_left_out(&top.join(&at), &status.stdout, &marks) {
+            let first = status.stdout.split(|byte| *byte == 0).next();
+            let first = String::from_utf8_lossy(first.unwrap_or_default());
+            note(
+                log,
+                format_args!("the checkout differs from its commit, first at {first:?}"),
+            );
             return Ok(false);
         }
         let parts = submodules(&index);
@@ -1834,7 +1860,7 @@ exec "$REAL_GIT" "$@"
             git_at(t.path(), &["add", "README.md"]);
             git_at(t.path(), &["commit", "-qm", "one"]);
             if split { git_at(t.path(), &["update-index", "--split-index"]); }
-            assert!(seal::tracks(&rel.join("node"), t.path(), Path::new("README.md")).unwrap());
+            assert!(seal::Held::new(&rel.join("node"), t.path()).holds(Path::new("README.md")).unwrap());
         }
     }
 }
