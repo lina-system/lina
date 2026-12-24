@@ -12,6 +12,7 @@ export const SCHEMAS = [
   { source: path.join(API_DIR, "goals.yaml"), output: path.join(root, "client", "src", "api", "goals.generated.ts") },
   { source: path.join(API_DIR, "world.yaml"), output: path.join(root, "client", "src", "api", "world.generated.ts") },
   { source: path.join(API_DIR, "permissions.yaml"), output: path.join(root, "client", "src", "api", "permissions.generated.ts") },
+  { source: path.join(API_DIR, "memory.yaml"), output: path.join(root, "client", "src", "api", "memory.generated.ts") },
   { source: path.join(API_DIR, "platform.yaml"), output: path.join(root, "client", "src", "api", "platform.generated.ts") },
 ];
 

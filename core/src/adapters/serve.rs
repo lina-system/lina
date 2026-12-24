@@ -9,6 +9,7 @@ mod decisions;
 mod desk;
 mod device_sign_in;
 mod devices;
+mod feed;
 mod forge;
 pub(crate) mod gate;
 pub(crate) mod goal_sources;
@@ -382,6 +383,7 @@ pub async fn serve_with_routine_clock(
         .merge(access::routes())
         .merge(agent_skills::routes())
         .merge(devices::routes())
+        .merge(feed::routes())
         .merge(forge::routes())
         .route("/events/ticket", post(issue_ticket))
         .route("/events", get(changes))
