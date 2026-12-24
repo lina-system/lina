@@ -13,6 +13,9 @@ use lina_core::backup::{self, Disk};
 use lina_core::channels::intake::{self, ChannelMessage};
 use lina_core::forge::{Author, BRAIN, Change, Forge as _, Git};
 use lina_core::memory::forget::{self, Scope, TargetRef};
+use lina_core::memory::impact::{self, Input};
+use lina_core::memory::milestones::MilestoneId;
+use lina_core::memory::ontology::Consumer;
 use lina_core::memory::pages;
 use lina_core::memory::{Extract, Person, Refiner};
 use lina_core::nodes::{self, INVITE_LIFE, NodeChange};
@@ -27,6 +30,7 @@ use uuid::Uuid;
 
 use crate::forget::insert_turn_msg;
 use crate::magpie::{Magpie, Reply};
+use crate::milestones::{MAKE, WRITE, line, project};
 use crate::storage_check::run_in_films;
 use crate::storage_schedule::{calls, program, raised};
 use crate::{
@@ -1143,9 +1147,65 @@ async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
     let c = r.restored().await;
     let runs: Vec<String> = rows! { c, "SELECT state FROM goals.runs ORDER BY state" };
     eq! { runs, ["cancelled", "queued"] };
+    let roster: Vec<String> = rows! { c, "SELECT m->>'name' || ' ' || (m->>'lifecycle') FROM jsonb_array_elements(
+    (SELECT machines FROM public.machine_roster ORDER BY rev DESC LIMIT 1)) AS m ORDER BY 1" };
+    eq! { roster, ["gone retired", "renewed preparing", "same joined"] };
     // The node that lost its token is still known and joins again as itself.
     eq! { renew(&copy, "renewed", "fourth-token").await, ids[1] };
     eq! { by_token(&copy, "fourth-token").await, Some(ids[1]) };
+}
+
+/// What a forget reaches beyond the item itself has to go again too, although a replay names no message that ordered it.
+#[tokio::test]
+async fn forgetting_again_withdraws_the_milestones_and_feed_items_that_rested_on_it() {
+    let r = Rig::new("restore_impact").await;
+    let s = store(&r.db, 2).await;
+    let brain = Git::new(&r.forge(), &r.dir);
+    let page = project(&r.c, false).await;
+    let evidence = line(&r.c, "*").await;
+    let milestone: Uuid = q1!(r.c, MAKE, page, "Original", "final_delivery");
+    let _: Uuid = q1!(r.c, WRITE, milestone, "2026-12-18", evidence, "start");
+    let task = Uuid::new_v4();
+    let due = Input::Milestone(MilestoneId(milestone));
+    sc! { &s, "alpha", |tx| impact::depend(tx, Consumer::Task(task.as_u128()), &due).await }
+        .unwrap();
+    let (turn, body) = (Uuid::new_v4(), "Harbor Festival opens on 5 March 2027.");
+    ex! { r.c, "INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state, model, reasoning_effort) VALUES ($1, $2, 'alpha', 'complete', 'test-model', 'medium')", turn, r.conversation };
+    ex! { r.c, "INSERT INTO talk.messages (uid, source, agent_id, role, content, content_sha256, turn_id, tool_name) VALUES ('alpha:news', 'agent', 'alpha', 'tool', 'result', 'x', $1, 'read')", turn };
+    let source: i64 = q1!(r.c, "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+        SELECT 'alpha', turn_id, message_id, 'web_page', 'https://example.com/news', encode(sha256(convert_to($1::text, 'UTF8')), 'hex'), octet_length($1::text), $1
+        FROM talk.messages WHERE uid = 'alpha:news' RETURNING source_id", body);
+    let added: String = sc! { &s, "alpha", |tx| Ok(tx.query_one(
+    "SELECT outcome FROM memory.feed_contribute($1, $2, 'https://example.com/news', $3, NULL, 'Harbor Festival', 'Harbor Festival', 'announced', NULL, 'It opens.', 'You asked.')",
+    &[&turn, &source, &body]).await?.get(0)) };
+    eq! { added, "added" };
+    let resting = async |c: &Client| {
+        [
+            cnt!(c, "memory.milestones"),
+            cnt!(c, "memory.claims"),
+            cnt!(c, "memory.feed_contributions"),
+            cnt!(c, "memory.impact_captures WHERE consumer_id = $1", task),
+        ]
+    };
+    eq! { resting(&r.c).await, [1, 1, 1, 0] };
+    cli_ok(&r.backup());
+
+    let slug: String = q1!(
+        r.c,
+        "SELECT slug FROM memory.pages WHERE page_id = $1",
+        page
+    );
+    let order = format!("Delete page:{slug}.");
+    r.forget(&s, &brain, TargetRef::Page(slug), Scope::Item, &order)
+        .await;
+    let news = TargetRef::Message("alpha:news".into());
+    r.forget(&s, &brain, news, Scope::Item, "Forget msg:alpha:news.")
+        .await;
+    eq! { resting(&r.c).await, [0, 0, 0, 1] };
+    cli_ok(&r.storage(&["storage", "withdrawals", r.backups().to_str().unwrap()]));
+
+    cli_ok(&r.restore());
+    eq! { resting(&r.restored().await).await, [0, 0, 0, 1], "restored" };
 }
 
 #[tokio::test]

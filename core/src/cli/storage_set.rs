@@ -51,13 +51,14 @@ const KEPT: [&str; 23] = [
 ];
 /// What a core makes again or keeps for a while only (docs/core/README.md, Storage). `repos` is the Forge's, and
 /// `backups` holds the sets of the install command's upgrades.
-const LEFT: [&str; 13] = [
+const LEFT: [&str; 14] = [
     "backups",
     "desk",
     "engine",
     "forge",
     "kept",
     "large-files",
+    "last-panic.json",
     "natives",
     "repos",
     "scratch",

@@ -153,7 +153,10 @@ needs no app and no account:
 4. Put the store passwords you chose into `$LINA_HOME/env`, because the restored file has the old ones. Check the owner
    devices in `LINA_SERVE_FLAGS` and `LINA_APP_TOKEN` there too: a device you took off the line, or a token you changed after
    the backup, is back. Check `mcp.json` in `$LINA_HOME` too: a tool server you took out of it after the backup is back, and
-   signed in. Then start `lina-server` and open a conversation.
+   signed in. If `LINA_SERVE_FLAGS` has `--screen-summaries` and you switched that source off after the backup, it is on
+   again: take the flag out, start the server, switch the source off
+   ([capture.md](../core/capture.md#another-tools-screen-summaries)), and only then put the flag back.
+   Then start `lina-server` and open a conversation.
    [Renew](../core/nodes.md#removing-a-node-or-replacing-its-token) each node whose token you replaced after the backup, and
    invite each node that joined after it.
 5. When the old server is gone for good, run `lina-core storage backup` once with the same folder and
