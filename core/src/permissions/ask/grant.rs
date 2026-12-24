@@ -435,21 +435,24 @@ pub(crate) async fn revoke_act(
     Ok(())
 }
 
-/// Only an explicit answer that closed a clarification can grant its named act. While an approval needs a passkey
-/// (lina#84) the answer still counts, but the act asks on its own card.
+/// Only an explicit answer that closed a clarification can grant its named act, and only from an owner device, as on an
+/// approval card. From any other client, and while an approval needs a passkey (lina#84), the answer counts, but the act
+/// asks on its own card.
 pub(crate) async fn grant_act(
     tx: &Transaction<'_>,
     agent: &AgentId,
     key: Option<&Key>,
     answer: &str,
     act: Option<Act>,
+    owner_device: bool,
 ) -> Result<(), StoreError> {
-    if let Some(Key::Question {
-        kind: Kind::Clarify,
-        conversation,
-        secret: None,
-        ..
-    }) = key
+    if owner_device
+        && let Some(Key::Question {
+            kind: Kind::Clarify,
+            conversation,
+            secret: None,
+            ..
+        }) = key
         && let Some(act) = act
         && act.approves(answer)
         && !settings::passkey_approvals(tx).await?
