@@ -384,7 +384,11 @@ fn as_written(value: &str) -> Option<Regex> {
         let between = r"(?:[ ./_\u{a0}\u{2010}\u{2011}\u{2013}\u{2014}-]|\) )?";
         inner = format!("{inner}|{}", signs.join(between));
     }
-    let case = if has_digit { "(?i)" } else { "" };
+    // An address or a joined name, dana_reed, is a code like one with a digit.
+    static JOINED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("[A-Za-z][_.@/]+[A-Za-z]").unwrap());
+    let is_code = has_digit || JOINED.is_match(value);
+    let case = if is_code { "(?i)" } else { "" };
     let korean = value.starts_with(|c: char| matches!(c, '가'..='힣'));
     // The regex crate looks neither back nor ahead, so the signs around the value are part of the match.
     let (before, after) = if is_when {
@@ -804,6 +808,10 @@ mod tests {
             ("Dana O’Brien", "ask Dana O'Brien", true),
             ("Mary-Jane", "ask Mary\u{2010}Jane", true),
             ("Dana Reed", "ask Dana\u{a0}Reed", true),
+            // An address and a joined name count in any case.
+            ("dana@example.org", "mail Dana@Example.org.", true),
+            ("dana_reed", "Dana_Reed signed in", true),
+            ("dana_reed", "Dana Reed signed in", false),
         ] {
             let pattern = as_written(value).unwrap();
             assert_eq!(pattern.is_match(text), holds, "{value} in {text}");

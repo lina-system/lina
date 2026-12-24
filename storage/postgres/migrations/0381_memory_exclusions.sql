@@ -16,7 +16,7 @@
 --       memory.erase_withheld_sources(bigint[], text[]), memory.exclude(text, bigint, text),
 --       memory.release_exclusion(text, bigint, text), memory.states_excluded(text), memory.without_excluded(text, text),
 --       memory.without_statements(text, text[]), memory.excluded_values(text, text), memory.stated(text, text),
---       memory.stated_phrases(text, text[]), memory.going_on(text, boolean), memory.statements(text, text), memory.only_asks(text, text),
+--       memory.stated_phrases(text, text[]), memory.stated_word(text, text[]), memory.going_on(text, boolean), memory.statements(text, text), memory.only_asks(text, text),
 --       memory.scope_pattern(text, text), memory.sentences(text), memory.item_pattern(), memory.signs(text), memory.writes(text, text),
 --       memory.value_pattern(text), memory.when_pattern(text), memory.is_short(text);
 --   recreate memory.add_line, memory.add_channel_line and memory.remember_line without the exclusion check;
@@ -385,8 +385,31 @@ BEGIN
     END LOOP;
 END $$;
 
+-- The plain word in small letters that a sentence links to the scope: after "is" and like links up to the end of the clause, or
+-- before a Korean ending. "named" is as for stated_phrases; without it the sentence must start with "it is" or like words.
+CREATE FUNCTION memory.stated_word(sentence text, named text[]) RETURNS text
+    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT coalesce((
+        SELECT w[1] FROM regexp_matches(clause, '(?:\y(?:is|was|are|were|(?:[Ii]t|[Tt]hat)[''‘’]s|(?:changed|moved|set) to)\y|[=:])\s*(?:(?:now|still|just|actually|simply|currently|always|called|named|(?:changed|moved|set) to)\s+)*["''“‘]?'
+            || '([a-zß-öø-ÿ][a-zß-öø-ÿ''‘’\u2010\u2011-]+)(?![0-9A-Za-zÀ-ÖØ-öø-ÿ_@/&]|[.:][0-9A-Za-z/])(\s+\S)?', 'g') WITH ORDINALITY AS m(w, n)
+        -- "is changed to", "is getting old": more follows and tells what the word is about.
+        WHERE NOT (w[1] ~ '(?:ed|ing)$' AND w[2] IS NOT NULL) AND w[1] <> ALL (
+            '{now,still,just,actually,simply,currently,always,changed,moved,set,a,an,the,my,our,your,his,her,their,its,this,that,these,those,it,he,she,they,we,you,i,me,us,them,who,what,where,when,why,how,which,there,here
+            ,in,on,at,by,for,from,with,without,of,to,as,into,near,under,over,above,below,behind,between,inside,outside,before,after,until,since,about,around,up,down,off,out
+            ,not,no,yes,never,also,so,too,very,really,quite,only,even,again,already,almost,maybe,probably,please,then,than,if,or,and,but,because
+            ,be,been,being,do,does,did,have,has,had,can,could,will,would,shall,should,may,might,must
+            ,new,old,good,great,bad,nice,fine,best,better,worse,easy,hard,important,private,secret,wrong,right,correct,different,same,similar,available,unknown,ready,done,gone,lost,free,full,empty
+            ,called,named,located,written,kept,known,hidden,taken,one,some,any,all,both,each,every,many,more,most,much,few,something,nothing,upstairs,downstairs,today,tomorrow,yesterday}'::text[])
+        ORDER BY n LIMIT 1),
+        substring(rest FROM '(?<![0-9A-Za-z._@/-])([A-Za-z][A-Za-z''‘’-]+(?:\s+[A-Z][A-Za-z''‘’-]+)*)(?:(?:이?(?:야|에요|예요|다|고|며|지만|니까|네|래|라고)|입니다|인데|이었어|였어|이지|이죠|이잖아|이거든|이구나)요?(?:[\s,.!?]|$)|(?:으)?로\s+(?:바뀌|바꾸|바꿨|변경|옮))'))
+    FROM (SELECT CASE WHEN cardinality(named) = 0 THEN substring(sentence FROM '^\s*(?:(?:[Nn]o|[Ss]orry|[Aa]ctually|[Nn]ow|[Aa]nd|아니|아)[,\s]+)?((?:[Ii]t|[Tt]hat)(?:[''‘’]s| is)\y.*|(?:그건|그게|이건)\s.*)$')
+            ELSE (SELECT substr(sentence, max(at)) FROM unnest(named) AS p, regexp_instr(memory.fold(sentence), p) AS at) END AS rest) AS r,
+        LATERAL regexp_replace(rest, '(?<=[0-9A-Za-z''’"”])(?:,\s|;|\s(?:and|but|so|because|which|when|if)\s).*$', '') AS clause;
+$$;
+
 -- Everything a text states of a scope, by how far it reaches. A date or time is of the turn alone. Joined to a letter, or to a
--- group that holds one, it is part of a code, KX-2031, and the whole code reaches as far as any other.
+-- group that holds one, it is part of a code, KX-2031, and the whole code reaches as far as any other. An address and a joined
+-- name, dana_reed, are codes also without a digit, but "e.g.", "and/or" and "km/h" are none.
 CREATE FUNCTION memory.stated(content text, scope text) RETURNS TABLE (reach text, value text)
     LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
     WITH said AS MATERIALIZED (
@@ -416,6 +439,17 @@ CREATE FUNCTION memory.stated(content text, scope text) RETURNS TABLE (reach tex
             regexp_matches(regexp_replace(s, alone, ' , ', 'g'), p, 'g') AS t, btrim(t[1], '.,:/+-') AS c(code)
         WHERE c.code !~ whole AND (n < 3 OR c.code ~ '[0-9]' AND c.code ~ '[A-Za-z가-힣]')
         UNION ALL
+        SELECT 'wide', regexp_replace(t[1], '[].,;:!?''’)}/_-]+$', '')
+        FROM said, dated, unnest(ARRAY[
+            '([A-Za-z][0-9A-Za-z+.-]*://[^\s<>"“”가-힣]+(?:[가-힣]+[/_=&?#%-][^\s<>"“”가-힣]*)*)',
+            '([0-9A-Za-zÀ-ÖØ-öø-ÿ][0-9A-Za-zÀ-ÖØ-öø-ÿ._%+''’-]*@[0-9A-Za-zÀ-ÖØ-öø-ÿ-]+(?:[.][0-9A-Za-zÀ-ÖØ-öø-ÿ-]+)*)',
+            '(?<![0-9A-Za-zÀ-ÖØ-öø-ÿ])([0-9A-Za-zÀ-ÖØ-öø-ÿ+-]+(?:[_.@/][0-9A-Za-zÀ-ÖØ-öø-ÿ+-]+)+)']) AS p,
+            regexp_matches(s, p, 'g') AS t
+        WHERE t[1] ~ '[A-Za-zÀ-ÖØ-öø-ÿ]' AND t[1] !~ ('^(?:' || whole || ')$')
+            AND t[1] !~* '^(?:[a-z](?:[./][a-z])+|[a-z]{1,2}(?:/[a-z]{1,2})+|ph[.]d|and/or|s?he/s?he|his/hers?|hers?/his|him/her|yes/no)$'
+            -- "email/phone" repeats the scope.
+            AND NOT (t[1] !~ '[.@_]' AND memory.fold(t[1]) ~ ANY (named))
+        UNION ALL
         SELECT 'turn', f
         FROM said, dated, LATERAL (SELECT s, 1 WHERE s !~ '[.!?？！。\n]'
                 UNION ALL SELECT * FROM memory.sentences(s) WITH ORDINALITY AS o WHERE s ~ '[.!?？！。\n]') AS o(own, n), memory.stated_phrases(CASE WHEN n = 1 THEN own
@@ -423,6 +457,10 @@ CREATE FUNCTION memory.stated(content text, scope text) RETURNS TABLE (reach tex
             ELSE memory.going_on(own, own ~ memory.item_pattern() OR s ~ '[:：][ \t]*\r?\n') END,
             CASE WHEN n = 1 THEN named ELSE '{}' END) AS f
         WHERE own ~ '\S'
+        UNION ALL
+        SELECT 'turn', memory.stated_word(own, CASE WHEN n = 1 THEN named ELSE '{}' END)
+        FROM said, dated, LATERAL (SELECT s, 1 WHERE s !~ '[.!?？！。\n]'
+                UNION ALL SELECT * FROM memory.sentences(s) WITH ORDINALITY AS o WHERE s ~ '[.!?？！。\n]') AS o(own, n)
     ) AS v
     -- A scope holds no digit.
     WHERE NOT memory.is_short(v.value) AND (v.value ~ '[0-9]'
@@ -866,7 +904,7 @@ REVOKE ALL ON FUNCTION memory.statements(text, text), memory.stated(text, text),
     memory.release_exclusion(text, bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid),
     talk.withheld_at_start(), talk.withholds(uuid, text), memory.without_excluded(text, text),
     memory.is_short(text), memory.sentences(text), memory.scope_pattern(text, text), memory.only_asks(text, text),
-    memory.stated_phrases(text, text[]), memory.going_on(text, boolean), memory.item_pattern(), memory.signs(text), memory.when_pattern(text), memory.writes(text, text), memory.value_pattern(text),
+    memory.stated_phrases(text, text[]), memory.stated_word(text, text[]), memory.going_on(text, boolean), memory.item_pattern(), memory.signs(text), memory.when_pattern(text), memory.writes(text, text), memory.value_pattern(text),
     memory.excluded_values(text, text), memory.states_excluded(text), memory.without_statements(text, text[]),
     memory.erase_withheld_sources(bigint[], text[]), goals.without_withheld(text, text[], text[], text[]),
     goals.erase_withheld_requests(uuid[], text[], text[], text[]), talk.erase_in_json(jsonb, text[], text[]),
