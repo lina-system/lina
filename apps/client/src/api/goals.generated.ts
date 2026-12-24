@@ -292,7 +292,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. Only an owner device can answer one: any other caller gets 403 `not_owner_device`. */
+        /** @description An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. Only an owner device can answer one: any other caller gets 403 `not_owner_device`. Approving spending limits the settings cannot save is 422 `invalid_settings` with the reason: the limits in force stay, and the card stays open. */
         post: operations["answerItem"];
         delete?: never;
         options?: never;
@@ -2875,6 +2875,7 @@ export interface operations {
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };

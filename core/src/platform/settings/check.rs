@@ -2,6 +2,7 @@
 
 use serde_json::Value;
 
+use crate::goals::spend::Caps;
 use crate::settings::{BUILT_IN_RUNNER, PRIOR_RUNNER};
 const ACCESS: &[&str] = &["read-only", "workspace-write", "full"];
 const SECRETS: &[&str] = &["key", "token", "secret", "password"];
@@ -9,6 +10,7 @@ const SECRETS: &[&str] = &["key", "token", "secret", "password"];
 enum Shape {
     Bool,
     Whole(Option<i64>),
+    Between(i64, i64),
     Text,
     Filled,
     CalendarId,
@@ -186,6 +188,10 @@ const KITS: Object = obj!(true, [], [
     "research" => Shape::Fields(&RESEARCH_KIT),
     "operations" => Shape::Fields(&OPERATIONS_KIT),
 ]);
+const AMOUNT: Shape = Shape::Between(0, Caps::MOST_AMOUNT);
+const SPENDING: Object = obj!(true, ["day", "month", "margin_percent"], [
+    "day" => AMOUNT, "month" => AMOUNT, "margin_percent" => Shape::Between(0, i32::MAX as i64),
+]);
 const SETTINGS: Object = obj!(true, [], [
     "model_uses" => Shape::Fields(&MODEL_USES),
     "cache_break_alert" => Shape::Fields(&CACHE_BREAK_ALERT),
@@ -198,6 +204,7 @@ const SETTINGS: Object = obj!(true, [], [
     "notifications" => Shape::Fields(&NOTIFICATIONS),
     "intake" => Shape::Fields(&INTAKE),
     "kits" => Shape::Fields(&KITS),
+    "spending" => Shape::Fields(&SPENDING),
     "todos" => Shape::Fields(&TODOS), "worker" => Shape::Fields(&WORKER),
 ]);
 
@@ -217,6 +224,9 @@ impl Shape {
         match self {
             Shape::Bool => value.is_boolean(),
             Shape::Whole(least) => value.as_i64().is_some_and(|w| least.is_none_or(|l| w >= l)),
+            Shape::Between(least, most) => value
+                .as_i64()
+                .is_some_and(|w| (*least..=*most).contains(&w)),
             Shape::Text => value.is_string(),
             Shape::Filled => value
                 .as_str()
@@ -236,6 +246,9 @@ impl Shape {
             Shape::Bool => "must be true or false".to_owned(),
             Shape::Whole(Some(l)) => format!("must be a whole number of at least {l}"),
             Shape::Whole(None) => "must be a whole number".to_owned(),
+            Shape::Between(least, most) => {
+                format!("must be a whole number from {least} to {most}")
+            }
             Shape::Text => "must be a text".to_owned(),
             Shape::Filled => "must be a text that is not blank".to_owned(),
             Shape::CalendarId => "must be an explicit calendar ID".to_owned(),

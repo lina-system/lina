@@ -689,13 +689,17 @@ async fn answer(
             Ok((keeper, spend, resume))
         })
         .await?;
-    if spend && device.is_none() {
-        return Err(Refusal::new(
-            StatusCode::FORBIDDEN,
-            "not_owner_device",
-            "Only an owner device can answer a spending request.",
-        ));
-    }
+    let payer = match &device {
+        _ if !spend => None,
+        Some(device) => Some(device.by()),
+        None => {
+            return Err(Refusal::new(
+                StatusCode::FORBIDDEN,
+                "not_owner_device",
+                "Only an owner device can answer a spending request.",
+            ));
+        }
+    };
     if resume && device.is_none() {
         return Err(Refusal::new(
             StatusCode::FORBIDDEN,
@@ -713,20 +717,26 @@ async fn answer(
         ));
     }
     let items = app
-        .shared(async |tx| {
+        .services
+        .store
+        .shared_attempt(async |tx| {
             let todos = match goals::todo_answer(tx, todo, given.kept).await? {
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
             };
-            if spend && todos.contains(&todo) {
-                goals::spend::answered(tx, todo).await?;
+            if let Some(by) = &payer
+                && todos.contains(&todo)
+                && let Err(faults) = goals::spend::answered(tx, todo, by).await?
+            {
+                return Ok(Err(super::settings::invalid_settings(&faults)));
             }
             if resume && todos.contains(&todo) {
                 goals::resume_answered(tx, todo).await?;
             }
             Ok(Ok(load_items(tx, &todos, app.hold).await?))
         })
-        .await??;
+        .await
+        .map_err(Refusal::store)??;
     Ok(Json(json!({"items": items})))
 }
 

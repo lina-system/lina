@@ -29,6 +29,8 @@ pub enum StoreError {
     NotAppDsn,
     #[error("goal {0} has no reading")]
     MissingGoalReading(uuid::Uuid),
+    #[error("the settings hold invalid spending limits: {0}")]
+    InvalidSpending(String),
     #[error("another core holds this store")]
     Locked,
     #[error("the connection that holds the core lock ended")]
@@ -239,13 +241,31 @@ impl Store {
         agent: &AgentId,
         work: impl AsyncFnOnce(&Transaction<'_>) -> Result<Result<R, E>, StoreError>,
     ) -> Result<Result<R, E>, StoreError> {
+        self.attempt(Some(agent), work).await
+    }
+
+    /// Runs `work` in a shared transaction, rolling back instead of committing on `Ok(Err(_))`.
+    pub async fn shared_attempt<R, E>(
+        &self,
+        work: impl AsyncFnOnce(&Transaction<'_>) -> Result<Result<R, E>, StoreError>,
+    ) -> Result<Result<R, E>, StoreError> {
+        self.attempt(None, work).await
+    }
+
+    async fn attempt<R, E>(
+        &self,
+        agent: Option<&AgentId>,
+        work: impl AsyncFnOnce(&Transaction<'_>) -> Result<Result<R, E>, StoreError>,
+    ) -> Result<Result<R, E>, StoreError> {
         let mut lease = Lease(Some(self.pool.get().await?));
         let client = lease
             .0
             .as_mut()
             .expect("lease holds its connection until it ends");
         let tx = client.transaction().await?;
-        scope(&tx, agent).await?;
+        if let Some(agent) = agent {
+            scope(&tx, agent).await?;
+        }
         match work(&tx).await? {
             Ok(value) => {
                 tx.commit().await?;

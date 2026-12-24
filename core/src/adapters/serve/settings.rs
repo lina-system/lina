@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, Res, holds, query, stamped};
-use crate::goals;
+use crate::goals::{self, spend::Caps};
 use crate::model::Embed as _;
 use crate::settings::{self, ModelChoice, SettingsEdit, SettingsRevision, SettingsWrite};
 use crate::store::AgentId;
@@ -56,7 +56,7 @@ fn invalid_route() -> Refusal {
     )
 }
 
-fn invalid_settings(faults: &[(String, String)]) -> Refusal {
+pub(super) fn invalid_settings(faults: &[(String, String)]) -> Refusal {
     let mut message = match faults.first() {
         Some((path, fault)) if path.is_empty() => fault.clone(),
         Some((path, fault)) => format!("{path}: {fault}"),
@@ -104,8 +104,9 @@ async fn current(State(app): AppState, device: Option<Device>, headers: HeaderMa
     if holds(&headers, &etag) {
         return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response());
     }
+    let spending = Caps::from_settings(&newest.settings).map_err(Refusal::store)?;
     let mut inner = json!({
-        "revision": revision(&newest), "settings": newest.settings,
+        "revision": revision(&newest), "settings": newest.settings, "spending": spending,
         "writable": device.is_some(), "warnings": [], "errors": [],
     });
     for (key, value) in [
