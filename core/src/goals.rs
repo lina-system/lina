@@ -13,6 +13,23 @@ macro_rules! str_enum {
     };
 }
 
+/// Sets a goal's `changed_at`, the reading's `since`, to the start of the transaction, and always past the change an
+/// earlier transaction made. The goal driver and others begin their transaction before they wait on events::LOCK, so
+/// `now()` can be older than a change that was committed in that wait. A second change in a transaction that did not
+/// wait keeps the time, because STUCK_IF_UNCHANGED compares it with the answer that transaction recorded.
+macro_rules! changed_at {
+    () => {
+        changed_at!("now()")
+    };
+    ($at:literal) => {
+        concat!(
+            "changed_at = greatest(",
+            $at,
+            ", changed_at + CASE WHEN changed_at = now() THEN interval '0' ELSE interval '1 microsecond' END)"
+        )
+    };
+}
+
 pub mod activity;
 mod acts;
 pub mod agent_skills;
@@ -318,7 +335,11 @@ str_enum!(enum Kind [Clone, Copy] {
 type Params<'a> = &'a [&'a (dyn ToSql + Sync)];
 
 const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('goals', $1, $2)";
-const TOUCH: &str = "UPDATE goals.goals SET changed_at = now(), wake_tries = 0 WHERE goal_id = $1";
+const TOUCH: &str = concat!(
+    "UPDATE goals.goals SET ",
+    changed_at!(),
+    ", wake_tries = 0 WHERE goal_id = $1"
+);
 
 pub struct ReportImage<'a> {
     pub media: &'a str,

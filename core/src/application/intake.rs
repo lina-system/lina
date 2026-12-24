@@ -255,6 +255,7 @@ struct PreparedWrite {
     source: Source,
     reply_to: Option<Uuid>,
     owner_turn_id: Option<Uuid>,
+    owner_device: bool,
     speaker_kind: SpeakerKind,
     accept_mode: AcceptMode,
     pass_delivery: PassDelivery,
@@ -843,6 +844,7 @@ async fn prepare_inner(
             source: request.source,
             reply_to: request.reply_to,
             owner_turn_id,
+            owner_device,
             speaker_kind,
             accept_mode,
             pass_delivery,
@@ -950,6 +952,7 @@ pub(crate) async fn commit_prepared_with_steers(
         source,
         reply_to,
         owner_turn_id,
+        owner_device,
         speaker_kind,
         accept_mode,
         pass_delivery,
@@ -1346,6 +1349,7 @@ pub(crate) async fn commit_prepared_with_steers(
                                     conv,
                                     Uuid::new_v4(),
                                     speaker_kind,
+                                    owner_device,
                                     &text,
                                     payload,
                                     question_item,
@@ -1388,6 +1392,7 @@ pub(crate) async fn commit_prepared_with_steers(
                                             conv,
                                             owner_turn_id.unwrap_or_else(Uuid::new_v4),
                                             speaker_kind,
+                                            owner_device,
                                             &text,
                                             payload,
                                             question_item,
@@ -1404,6 +1409,7 @@ pub(crate) async fn commit_prepared_with_steers(
                                             owner_text: text.clone(),
                                             quoted_payload: payload.to_owned(),
                                             target_item: question_item,
+                                            owner_device,
                                         });
                                 }
                             } else {
@@ -1416,6 +1422,7 @@ pub(crate) async fn commit_prepared_with_steers(
                                         conv,
                                         owner_turn_id.unwrap_or_else(Uuid::new_v4),
                                         speaker_kind,
+                                        owner_device,
                                         &text,
                                         payload,
                                         question_item,
@@ -1434,6 +1441,7 @@ pub(crate) async fn commit_prepared_with_steers(
                                     conv,
                                     owner_turn_id.unwrap_or_else(Uuid::new_v4),
                                     speaker_kind,
+                                    owner_device,
                                     &text,
                                     payload,
                                     target_id.or(question_item),
@@ -1720,6 +1728,7 @@ pub(crate) async fn commit_prepared_with_steers(
                                 conv,
                                 Uuid::new_v4(),
                                 speaker_kind,
+                                owner_device,
                                 &text,
                                 payload,
                                 reply_to,
@@ -2105,6 +2114,7 @@ async fn complete_pending_cross_agent(
             owner_text,
             quoted_payload,
             target_item,
+            owner_device,
         } => {
             let goal_agent_id = AgentId::new(&goal_agent);
             let turn_id = decision.decision_id;
@@ -2124,6 +2134,7 @@ async fn complete_pending_cross_agent(
                         conversation_id,
                         turn_id,
                         speaker_kind,
+                        owner_device,
                         &owner_text,
                         &quoted_payload,
                         target_item,
@@ -2155,13 +2166,15 @@ async fn deliver_to_conversation(
     conversation: Uuid,
     turn_id: Uuid,
     speaker_kind: SpeakerKind,
+    owner_device: bool,
     owner_text: &str,
     quoted_payload: &str,
     target_item: Option<Uuid>,
     native: Option<serde_json::Value>,
 ) -> Result<talk::Turn, StoreError> {
     if speaker_kind == SpeakerKind::Owner {
-        let input = talk::input::Input::from_words(talk::input::Client::Terminal, owner_text);
+        let mut input = talk::input::Input::from_words(talk::input::Client::Terminal, owner_text);
+        input.owner_device = owner_device;
         return talk::admit_owner_turn(
             tx,
             agent,
