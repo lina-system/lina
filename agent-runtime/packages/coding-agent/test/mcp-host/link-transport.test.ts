@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { MCPProgress } from "@lina-agent-runtime/coding-agent/tools/mcp-progress";
-import { MCPTransportError } from "@lina-agent-runtime/coding-agent/mcp/errors";
+import {
+	createMCPJsonRpcError,
+	MCPTransportError,
+	nonRetryableMCPTransportError,
+} from "@lina-agent-runtime/coding-agent/mcp/errors";
 import {
 	encodeHostError,
 	MCP_LIVE_METHOD,
@@ -176,6 +180,24 @@ describe("HostLink", () => {
 			message: "MCP error -32602: Unknown tool: nope",
 			rpc,
 			retryable: false,
+		});
+	});
+
+	it("keeps the redirect before a server's JSON-RPC error, and the error itself", async () => {
+		const link = await connected();
+		const rpc = { code: -32022, message: "Unsupported protocol version", data: { supported: ["2025-11-25"] } };
+		const raised = nonRetryableMCPTransportError(createMCPJsonRpcError("http", rpc), true);
+
+		const pending = link.request("tools/call", { name: "book" });
+		const request = await host.tunnel.next("tools/call");
+		host.tunnel.push({ id: request.id, error: encodeHostError(raised) });
+
+		await expectFailure(pending, {
+			stage: "redirect",
+			failure: "json_rpc",
+			message: raised.message,
+			code: -32022,
+			rpc,
 		});
 	});
 
