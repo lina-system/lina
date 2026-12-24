@@ -14,7 +14,7 @@ use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
-use super::feed::{Read, World};
+use super::feed::{FORGET, Read, World};
 use crate::*;
 
 #[derive(Deserialize)]
@@ -2125,4 +2125,170 @@ async fn a_read_moves_only_the_agents_own_report_and_forgetting_leaves_nothing_o
         count_of(&w.o, "SELECT count(*) FROM memory.feed_page_figures", &[]).await,
         1
     );
+}
+
+impl World {
+    /// *agent* reads *page* of *event* once and reports each of *passages* from it, in that order.
+    async fn quotes(&self, agent: &str, event: &str, page: &str, passages: &[&str]) -> Vec<i64> {
+        let of = |passage: &str| Report {
+            page: format!("https://{}.example.com/", event.replace(' ', "-")),
+            event: event.to_owned(),
+            title: event.to_owned(),
+            ..harbor(agent, "own", passage)
+        };
+        let turn = self.turn(agent, "owner").await;
+        let source = self
+            .keep(Read {
+                agent,
+                holder: "owner",
+                turn,
+                tool: "read",
+                kind: "web_page",
+                origin: &of("").page,
+                body: Some(page),
+                published: None,
+            })
+            .await;
+        let mut made = Vec::new();
+        for passage in passages {
+            made.push(self.taken(&of(passage), turn, source).await);
+        }
+        made
+    }
+}
+
+#[tokio::test]
+async fn a_new_line_is_news_also_when_its_agent_first_repeats_the_old_line_of_the_page() {
+    let w = World::new("feed_cards_old_line_first").await;
+    let mut wrong = Vec::new();
+    for (event, agent, old_first, reads_before) in [
+        ("Harbor Festival", "alpha", true, 0),
+        ("Canal Festival", "beta", true, 0),
+        ("River Festival", "alpha", false, 0),
+        // Two reads of the changed page bring only the old line.
+        ("Bridge Festival", "alpha", true, 2),
+    ] {
+        let old = format!("{event} opens on 5 March 2027 at 19:00 in the main hall.");
+        let new = format!("The {event} on 5 March 2027 at 19:00 has lost its headliner.");
+        let page = format!("{old}\n{new}");
+        w.quotes("alpha", event, &old, &[&old]).await;
+        w.hide_all().await;
+        for _ in 0..reads_before {
+            w.quotes("alpha", event, &page, &[&old]).await;
+        }
+        let both = if old_first {
+            [&*old, &*new]
+        } else {
+            [&*new, &*old]
+        };
+        let made = w.quotes(agent, event, &page, &both).await;
+        if !w.shown().await.contains(&made[usize::from(old_first)]) {
+            wrong.push(format!("{event}: the new line is hidden"));
+        }
+        w.hide_all().await;
+        for agent in ["beta", "alpha"] {
+            w.quotes(agent, event, &page, &both).await;
+            if !w.shown().await.is_empty() {
+                wrong.push(format!("{event}: unchanged, shown to {agent}"));
+            }
+            w.hide_all().await;
+        }
+    }
+
+    // Beta read the page with both lines. It has not changed since, so its second line is no news from alpha.
+    let old = "Garden Festival opens on 5 March 2027 at 19:00 in the main hall.";
+    let new = "The Garden Festival on 5 March 2027 at 19:00 has lost its headliner.";
+    let page = format!("{old}\n{new}");
+    w.quotes("alpha", "Garden Festival", old, &[old]).await;
+    w.quotes("beta", "Garden Festival", &page, &[old]).await;
+    w.hide_all().await;
+    w.quotes("alpha", "Garden Festival", &page, &[old, new])
+        .await;
+    if !w.shown().await.is_empty() {
+        wrong.push("Garden Festival: beta's read had the line".to_owned());
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_page_with_other_spacing_or_quote_marks_stays_hidden_in_every_round() {
+    let w = World::new("feed_cards_spacing").await;
+    let mut wrong = Vec::new();
+    for (event, from, to) in [
+        ("Harbor Festival", "", ""),
+        ("Canal Festival", " in the", "\nin the"),
+        ("River Festival", " in the", "  in the"),
+        ("Bridge Festival", " in the", "\u{a0}in the"),
+        ("Garden Festival", "owner's", "owner\u{2019}s"),
+    ] {
+        let first = format!("{event} opens on 5 March 2027 at 19:00 in the owner's hall.");
+        let page = first.replace(from, to);
+        w.quotes("alpha", event, &first, &[&first]).await;
+        w.hide_all().await;
+        // From here on the page never changes.
+        for round in 1..=2 {
+            for agent in ["beta", "alpha"] {
+                w.quotes(agent, event, &page, &[&page]).await;
+                if !w.shown().await.is_empty() {
+                    wrong.push(format!("{to:?}: shown in round {round} of {agent}"));
+                }
+                w.hide_all().await;
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn forgetting_the_message_of_a_read_leaves_none_of_its_words_in_the_feed() {
+    let w = World::new("feed_cards_forget_message").await;
+    let words = "Harbor Festival opens on 5 March 2027 at 19:00 on the quayside stage.";
+    let page = format!("{words} Booking code 44719302.");
+    let first = w.reported_from(venue("alpha", words, &page)).await;
+    let copy = w.harbor("beta", "copy", SHORT).await;
+    w.hide_all().await;
+    w.reported_from(venue("alpha", words, &page)).await;
+    assert_eq!(
+        reports(&w.card_of(first).await),
+        BTreeSet::from([first, copy])
+    );
+    let mut kept = Vec::new();
+    for table in [
+        "feed_contributions",
+        "feed_page_figures",
+        "feed_signal_parts",
+        "feed_feedback",
+        "sources",
+        "spans",
+    ] {
+        kept.push(format!("SELECT t::text AS row FROM memory.{table} AS t"));
+    }
+    let kept = format!(
+        "SELECT count(*) FROM ({}) AS k WHERE row ~ 'quayside|44719302'",
+        kept.join(" UNION ALL ")
+    );
+    // The report, the figures of its page and the two reads.
+    assert_eq!(count_of(&w.o, &kept, &[]).await, 4);
+
+    let alpha = agent(&w.db, "alpha").await;
+    let order = w.order().await;
+    let forget = async |read: &str| {
+        let message = format!(
+            "SELECT m.uid FROM talk.messages AS m JOIN memory.sources AS s USING (message_id)
+             JOIN memory.feed_contributions AS f ON f.{read} = s.source_id WHERE f.contribution_id = $1"
+        );
+        let uid: String = one(&w.o, &message, &[&first]).await;
+        assert_eq!(
+            one::<String>(&alpha, FORGET, &[&uid, &order]).await,
+            "forgotten"
+        );
+    };
+    forget("card_source").await;
+    let as_made = "SELECT count(*) FROM memory.feed_contributions WHERE card_source IS NULL AND card_read_at = read_at";
+    assert_eq!(count_of(&w.o, as_made, &[]).await, 2);
+    assert_eq!(count_of(&w.o, &kept, &[]).await, 3);
+    forget("source_id").await;
+    assert_eq!(count_of(&w.o, &kept, &[]).await, 0);
+    assert_eq!(reports(&w.card_of(copy).await), BTreeSet::from([copy]));
+    assert_eq!(w.shown().await, BTreeSet::new());
 }

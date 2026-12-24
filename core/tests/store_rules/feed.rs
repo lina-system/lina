@@ -77,7 +77,7 @@ fn plain<'a>(passage: &'a str, event: &'a str, summary: &'a str) -> Proposal<'a>
     }
 }
 
-const FORGET: &str = "SELECT outcome FROM talk.forget_message($1, $2, 'owner')";
+pub(super) const FORGET: &str = "SELECT outcome FROM talk.forget_message($1, $2, 'owner')";
 const PROPOSE: &str = "SELECT outcome FROM memory.feed_contribute($1, $2, 'https://example.com/news', $3, NULL, 'Harbor Festival', 'Harbor Festival',
     'announced', NULL, 'It opens.', 'You asked.')";
 
@@ -160,7 +160,7 @@ impl World {
     }
 
     /// The person asks alpha to forget something.
-    async fn order(&self) -> i64 {
+    pub(super) async fn order(&self) -> i64 {
         let turn = self.turn("alpha", "owner").await;
         run(
             &self.o,
