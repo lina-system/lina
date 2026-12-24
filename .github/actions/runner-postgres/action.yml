@@ -29,6 +29,11 @@ runs:
           echo "::error::pgvector is not visible to pg_config (sharedir=$SHAREDIR)"
           exit 1
         }
+        installed="$(sed -n "s/^default_version = '\(.*\)'$/\1/p" "$SHAREDIR/extension/vector.control")"
+        grep -qF "image: pgvector/pgvector:$installed-" "$GITHUB_WORKSPACE/storage/postgres/compose.yaml" || {
+          echo "::error::the installed pgvector ($installed) is not the version of the image in storage/postgres/compose.yaml"
+          exit 1
+        }
         test -x "$(pg_config --bindir)/initdb" || {
           echo "::error::initdb is missing beside pg_config ($(pg_config --bindir))"
           exit 1

@@ -124,11 +124,10 @@ def _main_output(monkeypatch, capsys, paths: list[str]) -> list[str]:
 
 @pytest.mark.parametrize("paths,ci_scripts", [
     (["core/src/lib.rs", "Cargo.lock", "rust-toolchain.toml"], "false"),
-    (["storage/postgres/migrations/0004_work.sql"], "false"),
-    (["storage/postgres/compose.yaml"], "true"),
+    (["storage/postgres/migrations/0004_work.sql", "storage/postgres/compose.yaml"], "false"),
     ([".github/workflows/ci.yml"], "true"),
     (["tests/ci/test_classify_changes.py"], "true"),
-], ids=["rust-only", "store-only", "postgres-image", "workflow", "ci-test"])
+], ids=["rust-only", "store-only", "workflow", "ci-test"])
 def test_main_starts_the_ci_script_tests_for_their_own_files(monkeypatch, capsys, paths, ci_scripts):
     assert f"ci_scripts={ci_scripts}" in _main_output(monkeypatch, capsys, paths)
 
@@ -145,9 +144,11 @@ def test_a_compiler_bump_alone_still_runs_rust_on_macos(monkeypatch, capsys):
     (["docs/core/engine.md"], "true", "false"),
     (["contracts/openapi/goals.yaml"], "true", "true"),
     (["contracts/openapi/other.json"], "true", "false"),
+    (["storage/postgres/compose.yaml"], "true", "true"),
+    (["storage/postgres/migrations/0004_work.sql"], "true", "false"),
     (["core/src/lib.rs", "apps/client/src/api/goals.generated.ts"], "true", "true"),
     ([], "true", "true"),
-], ids=["app-only", "core-only", "docs-only", "engine-doc", "api-schema", "other-api-file", "both", "empty-diff"])
+], ids=["app-only", "core-only", "docs-only", "engine-doc", "api-schema", "other-api-file", "postgres-image", "migration", "both", "empty-diff"])
 def test_main_splits_the_app_from_the_core(monkeypatch, capsys, paths, core, app):
     out = _main_output(monkeypatch, capsys, paths)
     assert f"core={core}" in out

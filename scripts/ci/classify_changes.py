@@ -24,7 +24,6 @@ _CI_SCRIPT_PATHS = (
     "tests/ci/", "scripts/ci/", ".github/", "core/tests/", "core/Cargo.toml",
     "toolbox/skills/", "scripts/dev/skill_reach.py", "scripts/dev/skill_reach_cases.json",
     "storage/Cargo.toml", "cognition-engine/Cargo.toml", "services/node/Cargo.toml", "services/telegram/Cargo.toml",
-    "storage/postgres/compose.yaml",
 )
 # Standalone gate/maintenance scripts that core and engine tests never run.
 _CI_ONLY_SCRIPTS = frozenset({
@@ -131,7 +130,8 @@ def classify(files: list[str]) -> dict[str, bool]:
     every = not files
     wide = every or any(f.startswith(_WIDE_PATHS) for f in files)
     schema = any(f.startswith("contracts/openapi/") and f.endswith(".yaml") for f in files)
-    app = every or schema or any(f.startswith((_APP, *_WIDE_PATHS)) and not _is_plain_doc(f) for f in files)
+    # The App job builds the pgvector of this image and fails when the two versions differ (.github/actions/runner-postgres).
+    app = every or schema or "storage/postgres/compose.yaml" in files or any(f.startswith((_APP, *_WIDE_PATHS)) and not _is_plain_doc(f) for f in files)
     return {
         "helper": wide or any(f.startswith("services/helper/") and not _is_plain_doc(f) for f in files),
         "macos": wide,
