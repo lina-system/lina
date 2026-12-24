@@ -509,7 +509,8 @@ const OUTSIDE: &str = "SELECT part ->> 'text'
     WHERE m.turn_id = $1 AND m.role = 'user' AND m.speaker = 'outside'
         AND m.forgotten_at IS NULL
         AND part ->> 'text' IS NOT NULL";
-const PREV_REPLY: &str = "SELECT left(a.content, 2000)
+// Whole, because a bare answer belongs to the question that closes the reply. No model reads it.
+const PREV_REPLY: &str = "SELECT a.content
     FROM talk.messages AS a
     JOIN talk.turns AS at ON at.turn_id = a.turn_id
     JOIN talk.messages AS s ON s.message_id = $1
