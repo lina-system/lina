@@ -41,6 +41,14 @@ function askedRoutes(source: Source): string[] {
 const slowNames = SLOW_ROUTES.map(([name, id]) => (id === undefined ? name : `${name}:${id}`));
 
 describe("HttpSource, SyntheticSource and Store", () => {
+  test("the badge count and an opened item go to the core's outgoing routes", async () => {
+    const { calls, fetchImpl } = recordingFetch((url) => Response.json(url.endsWith("/badge") ? { count: 2 } : { ok: true, dropped: 1 }));
+    const source = new HttpSource("web", { fetch: fetchImpl }), seen = { item_kind: "report", item_id: "rep_1" };
+    expect(await source.outgoingBadge()).toMatchObject({ kind: "data", data: { count: 2 } });
+    expect(await source.markOutgoingSeen(seen)).toEqual({ ok: true, data: { ok: true, dropped: 1 } });
+    expect(calls.map(({ method, url, body }) => [method, url, body])).toEqual([["GET", "/api/lina/outgoing/badge", undefined], ["POST", "/api/lina/outgoing/seen", seen]]);
+  });
+
   test("a goal retry asks for a fresh list and cannot reuse a previous response", async () => {
     const responses = [Response.json({ items: [{ id: "G1" }] }, { headers: { ETag: "v1" } }), new Response(null, { status: 304 }), new Response(null, { status: 503 }), Response.json({}), Response.json({ items: [{ id: "G1" }] }, { status: 206 })];
     const source = new HttpSource("web", { fetch: async (url, init) => {
@@ -896,4 +904,22 @@ describe("pictures and references of the write field", () => {
       expect(big).toMatchObject({ ok: false, status: 413, code: "image_too_large" });
     } finally { vi.useRealTimers(); }
   });
+});
+
+test("a refresh reads an ensured item by id when neither item list holds it", async () => {
+  const source = new SyntheticSource(), read = source.read.bind(source);
+  source.read = (async (name, id) => {
+    const result = await read(name, id);
+    if (name !== "items" || result.kind !== "data") return result;
+    const list = result.data as { items: { id: string }[] };
+    return { ...result, data: { ...list, items: list.items.filter((row) => row.id !== "T2") } };
+  }) as typeof source.read;
+  const store = new Store(source);
+  await store.refresh();
+  store.ensure([["item", "T2"]]);
+  await vi.waitFor(() => expect(store.status("item", "T2")).toBe("ok"));
+  expect(store.listed().some((row) => row.id === "T2")).toBe(false);
+  await new SyntheticSource({ scene: source.scene }).answer("T2", { text: "다른 기기에서 한 답" });
+  await store.refresh();
+  expect(store.get("item", "T2")?.state).toBe("done");
 });

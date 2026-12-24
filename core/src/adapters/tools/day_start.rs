@@ -15,7 +15,7 @@ struct Arguments {
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
         "day_start",
-        "Set the local hour (0-23) when the person's day begins for due dates, daily limits, usage by day, and daily alerts. Omit hour or pass null to reset to midnight (0). Clock times such as routines, quiet hours, notice times, and memory dates do not move.",
+        "Set the local hour (0-23) when the person's day begins for due dates, daily limits, usage by day, and daily alerts. Omit hour or pass null to reset to midnight (0). Clock times such as routines, notice times, and memory dates do not move.",
         obj!({
             "hour": {"type": ["integer", "null"], "minimum": 0, "maximum": 23, "description": "Local hour (0-23) when the day begins, or null for midnight"}
         }),

@@ -189,7 +189,7 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
     setWide(false);
     window.history.replaceState(null, "", "/app/");
     let choose: (req: OpenRequest) => void = () => {};
-    const host: PushHost = { ios: false, standalone: () => false, permission: () => null, requestPermission: async () => "denied", manager: async () => null, close() {}, show() {}, onOpen: (l) => ((choose = l), () => {}) };
+    const host: PushHost = { ios: false, standalone: () => false, permission: () => null, requestPermission: async () => "denied", manager: async () => null, badge: null, close() {}, onOpen: (l) => ((choose = l), () => {}) };
     const probe = new SyntheticSource();
     const agents = await probe.read("agents"), items = await probe.read("items");
     if (agents.kind !== "data" || items.kind !== "data") throw new Error("no synthetic read");

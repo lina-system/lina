@@ -12,7 +12,7 @@ import { ItemActions } from "../ui/canon/item-actions";
 import { CardMark, ItemCard, useCards } from "../ui/card";
 import { ChevronIcon, LockIcon } from "../ui/icons";
 import { ListFilters } from "../ui/list-filters";
-import { AgentMark, agentName, CloseButton, Empty, ErrorLine, useApp } from "../ui/parts";
+import { AgentMark, agentName, CloseButton, Empty, ErrorLine, useApp, useOutgoingSeen } from "../ui/parts";
 import { PreparedLines } from "../ui/prepared";
 import { QuickAddForm } from "../ui/quick-add";
 import { DueDate, MoreRow } from "../ui/rows";
@@ -105,6 +105,7 @@ function TodoRowView({ row, card, open, onToggle, picked, onPick }: { row: TodoR
   const { model } = useApp(), actions = useActions(), openItem = useOpen(), name = agentName(model, row.keeper), question = row.kind === "question", evidence = row.item.todo.evidence;
   const assigned = assignedOther(row.item), assignedName = agentName(model, assigned);
   const decision = card.mark.kind === "question";
+  useOutgoingSeen("todo", open ? row.id : null);
   const talk = () => openChat(row.keeper, row.id);
   const mark = decision ? (
     <button type="button" class="todo-decision" aria-label={DETAIL_WORD.openDecision} aria-expanded={open} onClick={onToggle}>
@@ -154,5 +155,8 @@ export function TodoPanelHead({ panel, bar = false }: { panel: TodoPanel; bar?: 
   return <div class="todo-panel-head"><div class="talk-head">{known ? <AgentMark id={agent} /> : null}<h2 class="one-line" data-testid="panel-name">{known ? agentName(model, agent) : W.talk}</h2></div>{tools}</div>;
 }
 
-export const TodoPanelBody = ({ panel }: { panel: TodoPanel }) =>
-  panel.kind === "chat" ? <AgentTalk key={panel.agent} agent={panel.agent} card={panel.card} /> : <GoalScreen key={panel.id} id={panel.id} />;
+export function TodoPanelBody({ panel }: { panel: TodoPanel }) {
+  const { store } = useApp(), card = panel.kind === "chat" ? panel.card : undefined, kind = card && store.item(card)?.kind;
+  useOutgoingSeen(kind === "goal" ? "goal" : "todo", card && (kind === "goal" || kind === "todo") ? card : null);
+  return panel.kind === "chat" ? <AgentTalk key={panel.agent} agent={panel.agent} card={panel.card} /> : <GoalScreen key={panel.id} id={panel.id} />;
+}

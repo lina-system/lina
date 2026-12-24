@@ -32,7 +32,7 @@ export function nextPaint(): Promise<void> {
 }
 
 export class Store {
-  version = 0; refreshes = 0; lastOk: number | null = null; offline = false; live: LiveState = "connecting"; connections = 0; writing = 0;
+  version = 0; refreshes = 0; outgoingChanges = 0; lastOk: number | null = null; offline = false; live: LiveState = "connecting"; connections = 0; writing = 0;
   boardFailed = false; denied = false; catchingUp = false;
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<() => void>();
@@ -211,6 +211,8 @@ export class Store {
     return () => this.viewListeners.delete(listener);
   }
   refreshViews(urgent: boolean): void { for (const listener of this.viewListeners) listener(urgent); }
+  /** The core's notification record may have changed with no data change: it sent some, or the stream missed events. */
+  outgoingChanged(): void { this.outgoingChanges += 1; this.notify(); }
   talkTailed(): void { this.talkTails += 1; this.notify(); }
   reportsChanged(ids?: readonly string[]): void { if (!ids) this.reportResyncs += 1; else for (const id of ids) this.reportEvents.set(id, (this.reportEvents.get(id) ?? 0) + 1); this.notify(); }
   talkChanged(agents?: readonly string[]): void { if (!agents) this.talkResyncs += 1; else for (const a of agents) this.talks.set(a, (this.talks.get(a) ?? 0) + 1); this.notify(); }
@@ -225,9 +227,29 @@ export class Store {
   }
   private queue(run: () => Promise<void>): Promise<void> { this.reading = this.reading.then(run, run); return this.reading; }
 
+  /**
+   * Brings an item no screen shows up to date after `lists` were read. The core marks an item seen when it is read by
+   * id (lina#177), so its row is taken from those lists, which hold the same data, and it is read only when none does.
+   */
+  private async loadBehind(id: string, lists: Want): Promise<boolean> {
+    const read = lists.map(([n, of]) => this.entries.get(this.key(n, of))).filter((e) => e?.status === "ok");
+    for (const list of read) {
+      const row = (list!.data as Routes["items"]).items.find((each) => each.id === id);
+      if (!row) continue;
+      const key = this.key("item", id), before = this.entries.get(key);
+      this.entries.set(key, { data: row, receivedAt: list!.receivedAt, status: "ok" });
+      return before?.data !== row;
+    }
+    return this.load("item", id);
+  }
+  private isBehind = (route: Want[number]) => route[0] === "item" && !hasRoute(this.wanted, route);
+
   private async fetchRoutes(routes: Want, notifyWhenUnchanged = true, keepAfter = false): Promise<boolean> {
     if (!routes.length) return false;
-    const changed = (await Promise.all(routes.map(([n, id]) => this.load(n, id)))).some(Boolean);
+    const lists = routes.filter(([n]) => n === "items"), behind = lists.length ? routes.filter(this.isBehind) : [];
+    const read = await Promise.all(routes.filter((r) => !behind.includes(r)).map(([n, id]) => this.load(n, id)));
+    if (behind.length) read.push(...(await Promise.all(behind.map(([, id]) => this.loadBehind(id!, lists)))));
+    const changed = read.some(Boolean);
     if (changed) this.changed(); else if (notifyWhenUnchanged) this.notify();
     if (keepAfter) this.keep();
     return changed;
@@ -303,7 +325,8 @@ export class Store {
     if (later.length) await this.afterPaint();
     this.firstPaint();
     const reread = distinct([...this.wanted, ...this.ensured]).filter((r) => !isPending(r) && !hasRoute(SLOW_ROUTES, r) && !hasRoute(withLists, r));
-    const secondWave = await Promise.all([...later, ...reread].map(([n, id]) => this.load(n, id)));
+    const itemLists = this.lists().filter(([n]) => n === "items");
+    const secondWave = await Promise.all([...later, ...reread].map((r) => (this.isBehind(r) ? this.loadBehind(r[1]!, itemLists) : this.load(r[0], r[1]))));
     this.refreshes += 1;
     if (secondWave.some(Boolean)) this.changed(); else if (!listed) this.notify();
     this.keep();
@@ -340,8 +363,9 @@ export class Store {
   want(routes: Want): void {
     const previous = this.wanted;
     this.wanted = distinct(allowed(routes));
+    // An item opened again is read again: the read is what drops its waiting notifications in the core (lina#177).
     const entering = this.wanted.filter((route) =>
-      (agentList(route) || (route[0] === "agentUsage" && this.entries.has("agentUsage"))) && !hasRoute(previous, route));
+      (agentList(route) || ((route[0] === "agentUsage" || route[0] === "item") && this.entries.has(this.key(...route)))) && !hasRoute(previous, route));
     this.loadMissing(this.wanted.filter((route) => !agentList(route)), false);
     if (entering.length) void this.queue(async () => { await this.fetchRoutes(entering); });
   }
