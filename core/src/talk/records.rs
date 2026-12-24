@@ -419,6 +419,7 @@ pub(crate) struct SummaryOriginal {
     pub content: String,
     pub origin: String,
     pub image_count: usize,
+    pub calls: String,
 }
 
 const SUMMARY_ORIGINAL: &str = "SELECT m.uid,
@@ -435,16 +436,22 @@ const SUMMARY_ORIGINAL: &str = "SELECT m.uid,
                      THEN m.native -> 'parts' ELSE '[]'::jsonb END
             ) AS p(part)
             WHERE p.part ->> 'type' = 'image_url'
-        ), 0)
+        ), 0),
+        {calls}
     FROM talk.messages AS m
     WHERE m.message_id = $1 AND m.forgotten_at IS NULL";
+
+/// The rows [`summary_original_by_id`] can read for the summary input `i`.
+pub(crate) const LIVE_ORIGINAL: &str = "SELECT FROM talk.messages AS m
+    WHERE m.message_id = i.source_id::bigint AND m.forgotten_at IS NULL";
 
 /// Reads one live original message referenced by `memory.summary_inputs` under the caller's RLS scope.
 pub(crate) async fn summary_original_by_id(
     tx: &Transaction<'_>,
     message_id: i64,
 ) -> Result<Option<SummaryOriginal>, StoreError> {
-    let Some(row) = tx.query_opt(SUMMARY_ORIGINAL, &[&message_id]).await? else {
+    let sql = SUMMARY_ORIGINAL.replace("{calls}", CALLS);
+    let Some(row) = tx.query_opt(&sql, &[&message_id]).await? else {
         return Ok(None);
     };
     let images: i32 = row.get(6);
@@ -456,7 +463,28 @@ pub(crate) async fn summary_original_by_id(
         content: row.get(4),
         origin: row.get(5),
         image_count: usize::try_from(images).unwrap_or(0),
+        calls: row.get(7),
     }))
+}
+
+/// Locks the messages `uids` of the calling agent and holder in ascending id order, the order of
+/// [`lock_context_messages`]. `FOR UPDATE`, because [`forget`] rewrites the row and would otherwise upgrade a shared
+/// lock. A row that is missing or out of scope is left to [`forget`], which answers for it.
+pub(crate) async fn lock_to_forget(tx: &Transaction<'_>, uids: &[&str]) -> Result<(), StoreError> {
+    if uids.is_empty() {
+        return Ok(());
+    }
+    tx.execute(
+        "SELECT FROM talk.messages AS m
+         WHERE m.uid = ANY($1)
+           AND m.agent_id = public.lina_current_agent()
+           AND m.holder = public.lina_current_person()
+         ORDER BY m.message_id
+         FOR UPDATE",
+        &[&uids],
+    )
+    .await?;
+    Ok(())
 }
 
 pub(crate) async fn forget(
@@ -701,10 +729,13 @@ pub(crate) const GAP: &str = "SELECT FROM talk.turns AS t JOIN talk.messages AS 
 pub(crate) const DATES: &str = "SELECT to_char(min(t.created_at), 'YYYY-MM-DD') || ' to ' || to_char(max(t.created_at), 'YYYY-MM-DD')
          FROM talk.turns AS t
          WHERE t.conversation_id = s.conversation_id AND t.seq BETWEEN s.from_turn AND s.to_turn";
+/// The tool calls of the message `m`, one line each, as they follow its text.
+pub(crate) const CALLS: &str =
+    "coalesce((SELECT string_agg(E'\\ncall ' || (c.call -> 'function' ->> 'name') || ' '
+                                || (c.call -> 'function' ->> 'arguments'), '')
+              FROM jsonb_array_elements(m.tool_calls) AS c (call)), '')";
 pub(crate) const SUMMARY_MESSAGES: &str = "SELECT string_agg('[msg:' || m.uid || '] ' || coalesce(m.role, '') || E'\\n' || coalesce(m.content, '')
-                    || coalesce((SELECT string_agg(E'\\ncall ' || (c.call -> 'function' ->> 'name') || ' '
-                                                   || (c.call -> 'function' ->> 'arguments'), '')
-                                 FROM jsonb_array_elements(m.tool_calls) AS c (call)), ''),
+                    || {calls},
                     E'\\n\\n' ORDER BY t.seq, m.message_id)
              FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
              WHERE t.conversation_id = s.conversation_id AND t.turn_id = ANY(s.turn_ids)
