@@ -1,0 +1,126 @@
+Copyright (c) 2026 LINA
+
+# LINA Module License
+
+Version 1.0
+
+These terms cover two modules of LINA: Moirai, the cognition engine, and Cradle, the world engine. You may use them as
+part of LINA. Taking them out of LINA, or using them apart from LINA, needs a separate written grant from the licensor.
+
+## Acceptance
+
+By using the covered code, you agree to all of the terms and conditions below.
+
+## Covered code
+
+The "covered code" is:
+
+1. the files that `LICENSES/module-files.txt` names as covered; and
+2. every other file that the licensor publishes in the folders that list names, unless the list excludes it.
+
+It includes any portion, any modified version and any compiled form of those files. A covered file stays covered when it
+is moved, renamed, split, merged into another file or translated into another programming language. Where the covered
+code runs, and which program, process, package or database holds it, does not change what is covered. The list that
+counts is the one the licensor published with the version of LINA that your copy comes from.
+
+The covered code does not include third-party material, which keeps its own license. It also does not include the
+data, memories, worlds and output that you create with LINA. Covered code that they contain, or a copy, modification
+or translation of it, stays covered; the rest does not become covered.
+
+## LINA
+
+"LINA" is the software that the licensor publishes in the repository https://github.com/lina-system/lina and its
+releases. It includes a modified version that is still LINA as a whole: one that keeps LINA's own functions as its
+main purpose. Third-party material and your own additions in it may be under other licenses. The "LINA license" is the
+Sustainable Use License 1.0, as the licensor published it in the file `LICENSE` together with these terms. This also
+applies when you combine the covered code with a version of LINA that was published under other terms. A program is
+not a modified version of LINA when it mainly consists of the covered code, when it is another product to which
+covered code was added, or when its main purpose is to make the covered code available to another product.
+
+## License
+
+The licensor grants you a non-exclusive, royalty-free, worldwide, non-sublicensable, non-transferable license to:
+
+1. read and study the covered code;
+2. use, copy and modify the covered code, and prepare derivative works of it, as part of LINA, for every purpose the
+   LINA license allows;
+3. test, benchmark and examine the security of the covered code within LINA; and
+4. distribute the covered code as part of LINA, on the conditions the LINA license sets for distributing LINA.
+
+## Use apart from LINA
+
+Every other use of the covered code needs a separate written grant from the licensor. This applies to every purpose,
+including your own internal business purposes and personal or non-commercial use. Without that grant you may not:
+
+1. extract the covered code from LINA to use it in, or together with, another product, program or service;
+2. use the covered code as a component, library or backend of another product, program or service, also when its
+   users see only the results, and also when it reaches the covered code over a network; or
+3. distribute the covered code, or make it available to others, apart from LINA.
+
+Operating your own LINA for a purpose the LINA license allows is use as part of LINA. This includes reaching it
+through clients, scripts and tools that serve to operate LINA or to exchange messages and data with it. It does not
+include another product, program or service, an internal one included, that relies on the covered code to provide
+functions of its own: item 2 applies to that, however it is connected.
+
+## What these terms do not restrict
+
+You may quote short excerpts of the covered code to comment on it, review it, teach it, document it or report a
+problem in it, with a reference to LINA as the source. The section "Notices" does not apply to such an excerpt. These
+terms do not restrict ideas, methods, facts, interfaces or data formats, or software you write independently without
+copying the covered code. This does not allow such software, or anyone, to use the covered code itself in a way these
+terms do not allow. They do not limit rights that the law gives you and that a license cannot take away.
+
+## Earlier versions
+
+These terms apply to the versions of LINA that contain them. Every version published before keeps the terms it was
+published with, whether the GNU Affero General Public License or the Sustainable Use License. These terms take no right
+away from anyone who has a copy of such a version.
+
+## Patents
+
+The licensor grants you a license, under any patent claims the licensor can license, or becomes able to license, for the
+uses of the covered code that these terms allow. This license does not cover any patent claims that you cause to be
+infringed by modifications or additions to the covered code. If you or your company make any written claim that the
+covered code infringes or contributes to infringement of any patent, your patent license under these terms ends
+immediately. If your company makes such a claim, your patent license ends immediately for work on behalf of your
+company.
+
+## Notices
+
+You must ensure that anyone who gets a copy of any part of the covered code from you also gets a copy of these terms and
+of `LICENSES/module-files.txt`. You may not alter, remove or obscure any licensing, copyright or other notices of the
+licensor in the covered code. If you modify the covered code, you must include in any modified copies a prominent notice
+stating that you have modified it. Any use of the licensor's trademarks is subject to applicable law.
+
+## No other rights
+
+These terms do not imply any licenses other than those expressly granted in these terms.
+
+## Termination
+
+If you use the covered code in violation of these terms, such use is not licensed, and your license will automatically
+terminate. If the licensor provides you with a notice of your violation, and you cease all violation of these terms no
+later than 30 days after you receive that notice, your license will be reinstated retroactively. However, if you violate
+these terms after such reinstatement, any additional violation of these terms will cause your license to terminate
+automatically and permanently.
+
+## No liability
+
+As far as the law allows, the covered code comes as is, without any warranty or condition, and the licensor will not be
+liable to you for any damages arising out of these terms or the use or nature of the covered code, under any kind of
+legal claim.
+
+## Definitions
+
+The "licensor" is the entity offering these terms.
+
+"You" refers to the individual or entity agreeing to these terms.
+
+"Your company" is any legal entity, sole proprietorship, or other kind of organization that you work for, plus all
+organizations that have control over, are under the control of, or are under common control with that organization.
+Control means ownership of substantially all the assets of an entity, or the power to direct its management and policies
+by vote, contract, or otherwise. Control can be direct or indirect.
+
+"Your license" is the license granted to you for the covered code under these terms.
+
+"Use" means anything you do with the covered code requiring your license.

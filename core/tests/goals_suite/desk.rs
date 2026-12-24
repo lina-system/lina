@@ -908,6 +908,7 @@ async fn work_search_finds_related_work_and_opens_its_files() {
 #[tokio::test]
 async fn work_search_uses_the_owner_gate_and_matches_only_visible_text() {
     let d = Desk::open("work_search_scope", &["inbox"], None).await;
+    // An older record: a held judgement that went ahead on its recommendation, as one could before lina#114.
     let mut hidden = crate::new_todo(Some(d.goal), None, "Which wood?");
     let options = ["Oak".to_owned(), "Pine".to_owned()];
     hidden.held = true;
