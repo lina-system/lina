@@ -251,6 +251,16 @@ async fn check_upstream(mode: &str) {
             .unwrap(),
             1
         );
+        // The run is given the files recorded when it was queued, so the change is made there too.
+        assert_eq!(
+            db.execute(
+                "UPDATE goals.run_inputs SET sha256=$2 WHERE run_id=$1 AND name='lund.md'",
+                &[&run.0, &&digest[..]]
+            )
+            .await
+            .unwrap(),
+            1
+        );
     }
     let (dest, key) = if mode != "machine" {
         assert!(!h.task_dir("second", r.report).exists());
