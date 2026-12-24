@@ -857,34 +857,43 @@ async fn a_silence_that_counted_does_not_count_again_once_its_first_message_is_f
 /// The agent writes first on the fifth day, so its wait still runs on the seventh. Both facts are of one silence.
 #[tokio::test]
 async fn a_long_absence_before_the_first_message_is_overdue_does_not_count() {
-    let (db, owner) = open_owner("inner_events_absent_first").await;
-    seed_agent(&owner, "alpha", "Steady helper.").await;
-    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
-    let alpha = AgentId::new("alpha");
-    let gateway = Gateway::new("http://127.0.0.1:9", "unused").unwrap();
-    let t0 = ts("2026-12-07T10:00:00Z");
-    world_on(&owner, t0 - TimeDelta::hours(1)).await;
-    set_minds(&store, &alpha, true).await;
-    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
-    let (last, _) = say(&owner, conversation, "last", "Good night.", t0).await;
-    let first = t0 + TimeDelta::days(5);
-    let mark = json!({"awaiting": {}, "chance": {"slot": "synthetic"}});
-    let text = "The shelf is up.";
-    unprompted(&owner, conversation, "first", text, mark, first).await;
-    for at in [t0 + TimeDelta::days(7), first + TimeDelta::days(3)] {
-        inner_events::pass(&store, &gateway, &alpha, at, CONFIG())
-            .await
-            .unwrap();
+    for (name, minds, kind) in [
+        (
+            "inner_events_day_five_minds",
+            true,
+            "first_message_unanswered",
+        ),
+        ("inner_events_day_five_easygoing", false, "no_answer"),
+    ] {
+        let (db, owner) = open_owner(name).await;
+        seed_agent(&owner, "alpha", "Steady helper.").await;
+        let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+        let alpha = AgentId::new("alpha");
+        let gateway = Gateway::new("http://127.0.0.1:9", "unused").unwrap();
+        let t0 = ts("2026-12-07T10:00:00Z");
+        world_on(&owner, t0 - TimeDelta::hours(1)).await;
+        set_minds(&store, &alpha, minds).await;
+        let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+        let (last, _) = say(&owner, conversation, "last", "Good night.", t0).await;
+        let first = t0 + TimeDelta::days(5);
+        let mark = json!({"awaiting": {}, "chance": {"slot": "synthetic"}});
+        let text = "The shelf is up.";
+        unprompted(&owner, conversation, "first", text, mark, first).await;
+        for at in [t0 + TimeDelta::days(7), first + TimeDelta::days(3)] {
+            inner_events::pass(&store, &gateway, &alpha, at, CONFIG())
+                .await
+                .unwrap();
+        }
+        let want = [
+            ("absence_after_first_message", "absence"),
+            (kind, "silence_after"),
+        ];
+        assert_eq!(
+            kinds(&owner).await,
+            want.map(|(kind, key)| (kind.to_owned(), format!("{key}:{last}"))),
+            "{name}: the absence is stored as if the agent had not written first"
+        );
     }
-    let want = [
-        ("absence_after_first_message", "absence"),
-        ("first_message_unanswered", "silence_after"),
-    ];
-    assert_eq!(
-        kinds(&owner).await,
-        want.map(|(kind, key)| (kind.to_owned(), format!("{key}:{last}"))),
-        "the absence counts beside the unanswered first message"
-    );
 }
 
 /// The person writes while the agent is already writing of its own accord, and gets an answer.
