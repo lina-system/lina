@@ -1193,6 +1193,124 @@ mod tests {
         AfterFile { task, name: name.to_owned(), content: b"notes\n".to_vec() }
     }
 
+    /// A `git` that, right before its first call named in LINA_TEST_SWAP_AT, does what a tool of a parallel run on the
+    /// host can do: it puts a link to another folder in the place of the task's work folder, or of the task folder.
+    const TOOL_BESIDE_GIT: &str = r#"#!/bin/sh
+case " $* " in *" $LINA_TEST_SWAP_AT "*)
+    [ -e "$LINA_TEST_SWAP/swapped" ] || (cd "$LINA_TEST_SWAP/node/tasks/$LINA_TEST_SWAP_IN" \
+        && mv "$LINA_TEST_SWAP_NAME" aside && ln -s "$LINA_TEST_SWAP/other" "$LINA_TEST_SWAP_NAME" \
+        && : > "$LINA_TEST_SWAP/swapped");;
+esac
+exec "$REAL_GIT" "$@"
+"#;
+
+    /// Takes a code task whose work folder, or with `whole` its task folder, is swapped right before the git call `at`
+    /// through its next set-up, or, for `push`, through a push. With `whole` the branch also went apart from the one of
+    /// origin, so the update fails. Gives the folder of the test.
+    async fn swapped_at(at: &str, whole: bool, test: &str) -> Option<TempDir> {
+        const TASK: Uuid = Uuid::from_u128(1);
+        // The node finds git on its own PATH, so its part runs in a child that has the other `git` there.
+        if let Some(dir) = std::env::var_os("LINA_TEST_SWAP").map(PathBuf::from) {
+            let origin = dir.join("origin");
+            let given: Given = serde_json::from_value(serde_json::json!({
+                "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": TASK, "repo": origin, "base": "main",
+            }))
+            .unwrap();
+            let folder = Folder::open(&dir.join("node"), TASK).unwrap();
+            let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+            if at == "push" {
+                git_at(&folder.work, &["commit", "-q", "--allow-empty", "-m", "two"]);
+                assert!(checkout.push(&folder.log, &[], async |_| true).await.is_none());
+            } else {
+                git_at(&origin, &["checkout", "-q", "-b", &format!("lina/{TASK}")]);
+                write(&origin.join("new.md"), "from the branch\n");
+                git_at(&origin, &["add", "new.md"]);
+                git_at(&origin, &["commit", "-qm", "two"]);
+                git_at(&origin, &["checkout", "-q", "main"]);
+                if whole {
+                    git_at(&folder.work, &["commit", "-q", "--allow-empty", "-m", "apart"]);
+                }
+                let next = folder.checkout(&given).await.map(|made| made.0);
+                assert!(at != "never" || matches!(next, Ok(true)), "the run does not go on in its folder: {next:?}");
+            }
+            return None;
+        }
+        let temp = TempDir::new("swapped");
+        let (dir, origin, bin) = (temp.path(), temp.path().join("origin"), temp.path().join("bin"));
+        fs::create_dir_all(&origin).unwrap();
+        git_at(&origin, &["init", "-q", "-b", "main"]);
+        write(&origin.join("README.md"), "one\n");
+        git_at(&origin, &["add", "README.md"]);
+        git_at(&origin, &["commit", "-qm", "one"]);
+        write(&dir.join("other/keep.md"), "keep\n");
+        write(&dir.join("other/work/keep.md"), "keep\n");
+        fs::create_dir(&bin).unwrap();
+        script(&bin, "git", TOOL_BESIDE_GIT);
+        let path = std::env::var_os("PATH").unwrap();
+        let real = std::env::split_paths(&path).map(|dir| dir.join("git")).find(|git| git.is_file()).unwrap();
+        let node = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("folder::tests::{test}")])
+            .env("LINA_TEST_SWAP", dir)
+            .env("LINA_TEST_SWAP_AT", at)
+            .env("LINA_TEST_SWAP_IN", if whole { String::new() } else { TASK.to_string() })
+            .env("LINA_TEST_SWAP_NAME", if whole { TASK.to_string() } else { "work".to_owned() })
+            .env("REAL_GIT", real)
+            .env("PATH", std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&path))).unwrap())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&node.stdout).into_owned();
+        assert!(node.status.success() && said.contains("1 passed"), "set-up: {said}");
+        assert_eq!(dir.join("swapped").exists(), at != "never", "set-up: the swap");
+        Some(temp)
+    }
+
+    fn found(dir: &Path) -> Vec<OsString> {
+        let mut names = Dir::open(dir, "").unwrap().names().unwrap();
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn an_update_whose_work_folder_nobody_swaps_reaches_the_work_folder() {
+        let test = "an_update_whose_work_folder_nobody_swaps_reaches_the_work_folder";
+        let Some(temp) = swapped_at("never", false, test).await else { return };
+        let work = temp.path().join("node/tasks").join(Uuid::from_u128(1).to_string()).join("work");
+        assert_eq!(fs::read_to_string(work.join("new.md")).unwrap(), "from the branch\n");
+        assert_eq!(found(&temp.path().join("other")), ["keep.md", "work"]);
+    }
+
+    #[tokio::test]
+    async fn an_update_writes_no_file_of_the_branch_where_a_swapped_work_folder_leads() {
+        let test = "an_update_writes_no_file_of_the_branch_where_a_swapped_work_folder_leads";
+        let Some(temp) = swapped_at("fetch", false, test).await else { return };
+        let other = temp.path().join("other");
+        assert!(!other.join("new.md").exists(), "git wrote a file of the branch there: {:?}", found(&other));
+    }
+
+    #[tokio::test]
+    async fn an_update_lands_no_refs_and_objects_where_a_swapped_work_folder_leads() {
+        let test = "an_update_lands_no_refs_and_objects_where_a_swapped_work_folder_leads";
+        let Some(temp) = swapped_at("fetch", false, test).await else { return };
+        let other = temp.path().join("other");
+        assert!(!other.join(".git").exists(), "the node made a git folder there: {:?}", found(&other));
+    }
+
+    #[tokio::test]
+    async fn an_update_that_fails_removes_no_work_folder_where_a_swapped_task_folder_leads() {
+        let test = "an_update_that_fails_removes_no_work_folder_where_a_swapped_task_folder_leads";
+        let Some(temp) = swapped_at("fetch", true, test).await else { return };
+        let work = temp.path().join("other/work");
+        assert!(work.join("keep.md").exists(), "the node removed the work folder there: {:?}", found(&work));
+    }
+
+    #[tokio::test]
+    async fn a_push_lands_no_ref_where_a_swapped_work_folder_leads() {
+        let test = "a_push_lands_no_ref_where_a_swapped_work_folder_leads";
+        let Some(temp) = swapped_at("push", false, test).await else { return };
+        let other = temp.path().join("other");
+        assert!(!other.join(".git").exists(), "the node noted its push there: {:?}", found(&other));
+    }
+
     #[test]
     fn exclude_adds_once_and_rejects_symlinks() {
         let (t1, t2) = (TempDir::new("ex1"), TempDir::new("ex2"));
