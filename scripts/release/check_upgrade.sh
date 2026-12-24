@@ -545,7 +545,7 @@ db "DELETE FROM public.schema_migrations WHERE version = '9999'" >/dev/null
 old "after the restore the finished run printed"
 # The backup of the next upgrade holds a tool server and a reader, which are taken away after it.
 db "UPDATE world.agents SET mcp_servers = '{check-upgrade}' WHERE agent_id = 'lina'" >/dev/null
-settings '{"channels": {"check-upgrade": true}}'
+settings '{"channels": {"check-upgrade": true}, "channel_readers": {"check-upgrade": {"item": "check-upgrade"}}}'
 install_from "$candidate" >"$tmp/once-more.out" 2>&1 || fail "the upgrade after that restore failed"
 [[ ! -e $worked ]] || fail "an upgrade that finished kept a backup of more than 30 days ago"
 [[ ! -e $root/backups/.was-running ]] || fail "an upgrade that finished would start a server that is stopped later"
@@ -568,37 +568,37 @@ old_restore=$(printed "Restore it" "$tmp/once-more.out")
 # A previous release that keeps the list goes back without what was withdrawn, as the next part shows for the candidate.
 if [[ $("$(dirname "${old_restore#bash }")/release/lina-core" 2>&1 || true) != *"lina-core storage reapply "* ]]; then
     remove_device
-    refused "$old_restore" "cannot repeat that" "after a device was removed"
+    refused "$old_restore" "cannot repeat that (found: device)" "after a device was removed"
     [[ $(devices) == 0 ]] || fail "a refused restore brought the device back"
     db "UPDATE permissions.pairings SET removed_at = NULL, token_sha256 = sha256('check') WHERE name = 'check-upgrade'" >/dev/null
     db "INSERT INTO memory.forgotten (kind, target_key, agent_id, person_ref, order_message_id) SELECT 'msg', uid, 'lina', 'person:owner', message_id FROM talk.messages ORDER BY message_id LIMIT 1" >/dev/null
     [[ $(db "SELECT count(*) FROM memory.forgotten") == 1 ]] || fail "no message is recorded as forgotten"
-    refused "$old_restore" "cannot repeat that" "after a message was forgotten"
+    refused "$old_restore" "cannot repeat that (found: forgotten)" "after a message was forgotten"
     db "DELETE FROM memory.forgotten" >/dev/null
     owner_core keep channels leave-out talk t-check r-one >/dev/null
     [[ $(rooms heron) == 0 ]] || fail "the room is still there after it was left out"
-    refused "$old_restore" "cannot repeat that" "after a room was left out"
+    refused "$old_restore" "cannot repeat that (found: room)" "after a room was left out"
     [[ $(rooms heron) == 0 ]] || fail "a refused restore brought the room back"
     # The previous release would read a room it does not know, so its store must not open without the choice either.
     db "UPDATE channels.rooms SET left_out = false WHERE key = 'r-one'" >/dev/null
     sed -n 1p "$tmp/rooms.jsonl" | sed 's/r-one/r-new/' >"$tmp/new-room.jsonl"
     owner_core keep channels "$tmp/new-room.jsonl" >/dev/null
     owner_core keep channels leave-out talk t-check r-new >/dev/null
-    refused "$old_restore" "cannot repeat that" "after a room it never had was left out"
+    refused "$old_restore" "cannot repeat that (found: room)" "after a room it never had was left out"
     db "UPDATE channels.rooms SET left_out = false WHERE key = 'r-new'" >/dev/null
     db "UPDATE world.agents SET mcp_servers = '{}' WHERE agent_id = 'lina'" >/dev/null
-    refused "$old_restore" "cannot repeat that" "after a tool server was taken off an agent"
+    refused "$old_restore" "cannot repeat that (found: agent tool server)" "after a tool server was taken off an agent"
     db "UPDATE world.agents SET mcp_servers = '{check-upgrade}' WHERE agent_id = 'lina'" >/dev/null
     settings '{"channels": {"check-upgrade": false}}'
-    refused "$old_restore" "cannot repeat that" "after a messenger was switched off"
+    refused "$old_restore" "cannot repeat that (found: reading)" "after a messenger was switched off"
     settings '{"channels": {"check-upgrade": true}, "intake": {"accept_mode": {"agent": "observe"}}}'
-    refused "$old_restore" "cannot repeat that" "after agents could no longer start work by themselves"
+    refused "$old_restore" "cannot repeat that (found: accept mode)" "after agents could no longer start work by themselves"
     settings '{"intake": {}}'
     db "WITH kept AS (INSERT INTO goals.todos (todo_id, keeper, what, opened_by, state, ended_by)
             VALUES (gen_random_uuid(), 'lina', 'check-upgrade', 'agent', 'done', 'core') RETURNING todo_id)
         INSERT INTO goals.spend_cards (todo_id, kind, day_cap, month_cap, margin, approved, answered_at)
             SELECT todo_id, 'caps', 1, 600000000, 50, true, now() FROM kept" >/dev/null
-    refused "$old_restore" "cannot repeat that" "after a spending limit was lowered"
+    refused "$old_restore" "cannot repeat that (found: spending limit)" "after a spending limit was lowered"
     owner_core keep channels leave-out talk t-check r-one >/dev/null
     expect "a way back to $old_version, which cannot repeat what was withdrawn since, is refused"
 else
@@ -648,6 +648,7 @@ fi
 grep -qF "$list_restore" "$tmp/refused.out" || fail "that restore does not name the one to finish first"
 bash -c "$list_restore" >"$tmp/restore.out" 2>&1 || fail "the way back to a release that applies the list failed"
 [[ $(person show) == *Before* && $(rooms kettle) == 0 && $(rooms heron) == 0 && $(devices) == 0 && $(passkeys) == 0 ]] || fail "the restored store is not the one of the backup without what was withdrawn since: $(person show), $(rooms kettle), $(rooms heron), $(devices), $(passkeys)"
+grep -q "^Settings are those of that backup" "$tmp/restore.out" || fail "the restore does not name the settings to look at again"
 heard || fail "the restored store lost what was said"
 [[ $("$root/lina-core" --version) == "$new_version" && $(systemctl --user is-active lina-server) == active && $(asides) == 0 ]] || fail "the way back did not end with the server of $new_version"
 systemctl --user is-enabled --quiet lina-server || fail "after a restore the server no longer starts with the machine"

@@ -351,9 +351,9 @@ forgotten() {
         rooms=memory.channel_rooms accounts=memory.channel_accounts
     fi
     sql "$1" "SELECT 'room', own.channel, own.key, r.key FROM $rooms AS r JOIN $accounts AS own USING (account_id) WHERE r.left_out
-        UNION ALL SELECT kind, target_key, forgotten_at::text, '' FROM memory.forgotten" | LC_ALL=C sort
+        UNION ALL SELECT 'forgotten', kind, target_key, forgotten_at::text FROM memory.forgotten" | LC_ALL=C sort
 }
-# The access a store gives. A used approval gives none.
+# The access a store gives. A used approval gives none, and a messenger without a reader is not read.
 in_force() {
     local passkeys
     passkeys=$(sql "$1" "SELECT to_regclass('permissions.passkeys')") || return 1
@@ -371,10 +371,12 @@ in_force() {
         UNION ALL SELECT 'write', todo_id::text, granted_at::text, '' FROM permissions.write_grants
             WHERE granted_at IS NOT NULL AND run_id IS NULL
         UNION ALL SELECT 'agent tool server', agent_id, unnest(mcp_servers), '' FROM world.agents
-        UNION ALL SELECT 'reading', c.key, md5(jsonb_build_array(r->'item', r->'field', r->'account')::text), ''
+        UNION ALL SELECT 'paid call', call_id::text, '', '' FROM goals.spend_cards AS c WHERE kind = 'call' AND approved
+            AND NOT EXISTS (SELECT FROM goals.paid_calls AS p WHERE p.call_id = c.call_id)
+        UNION ALL SELECT 'reading', c.key, md5(jsonb_build_array(r->'item', coalesce(r->>'field', 'credential'), r->'account')::text), ''
             FROM (SELECT settings FROM public.settings ORDER BY rev DESC LIMIT 1) AS s,
                 jsonb_each(s.settings->'channels') AS c, LATERAL (SELECT s.settings->'channel_readers'->c.key) AS reader(r)
-            WHERE c.value = 'true'
+            WHERE c.value = 'true' AND jsonb_typeof(r) = 'object'
         $passkeys" | LC_ALL=C sort
 }
 # How far agents may spend and start work by themselves, each with its amount last. Without a row the defaults of lina-core hold.
@@ -384,12 +386,12 @@ limits() {
             WHERE approved AND kind IN ('standing', 'caps') ORDER BY service, answered_at DESC, todo_id DESC
         ), caps AS (SELECT * FROM (SELECT 1) AS one LEFT JOIN cards ON service IS NULL AND kind = 'caps'),
         modes AS (SELECT (SELECT settings->'intake'->'accept_mode' FROM public.settings ORDER BY rev DESC LIMIT 1) AS mode)
-        SELECT 'allowance', service, amount FROM cards WHERE service IS NOT NULL
-        UNION ALL SELECT 'limit', 'day', coalesce(day_cap, 120000000) FROM caps
-        UNION ALL SELECT 'limit', 'month', coalesce(month_cap, 600000000) FROM caps
-        UNION ALL SELECT 'limit', 'margin', coalesce(margin, 50) FROM caps
-        UNION ALL SELECT 'accept', 'agent', array_position('{off,observe,auto}', coalesce(mode->>'agent', 'auto')) FROM modes
-        UNION ALL SELECT 'accept', 'outside', array_position('{off,observe,auto}', coalesce(mode->>'outside', 'observe')) FROM modes"
+        SELECT 'spending allowance', service, amount FROM cards WHERE service IS NOT NULL
+        UNION ALL SELECT 'spending limit', 'day', coalesce(day_cap, 120000000) FROM caps
+        UNION ALL SELECT 'spending limit', 'month', coalesce(month_cap, 600000000) FROM caps
+        UNION ALL SELECT 'spending limit', 'margin', coalesce(margin, 50) FROM caps
+        UNION ALL SELECT 'accept mode', 'agent', array_position('{off,observe,auto}', coalesce(mode->>'agent', 'auto')) FROM modes
+        UNION ALL SELECT 'accept mode', 'outside', array_position('{off,observe,auto}', coalesce(mode->>'outside', 'observe')) FROM modes"
 }
 # What the store set aside has withdrawn or lowered and the store put back has not. Fails when one of them cannot be read.
 withdrawn() {
@@ -401,7 +403,7 @@ withdrawn() {
     LC_ALL=C comm -23 <(echo "$was_in_force") <(echo "$now_in_force") || return 1
     awk '{ amount = $0; sub(/.*[|]/, "", amount); name = substr($0, 1, length($0) - length(amount)) }
         NR == FNR { now[name] = amount; next }
-        !(name in now) || amount + 0 > now[name] + 0' <(echo "$now_limits") <(echo "$was_limits")
+        amount + 0 > now[name] + 0' <(echo "$now_limits") <(echo "$was_limits")
 }
 # Brings the list beside a backup up to the store in place. Before its migrations that store fits the older release only.
 bring_up_to_date() {
@@ -512,7 +514,7 @@ if [[ $phase != ready ]]; then
     fi
     if [[ -z $why && $phase == compare ]]; then
         since=$(withdrawn) || why="the store of the backup and the store in place could not be compared"
-        [[ -z $since ]] || why="something was forgotten, left out, revoked, switched off, lowered or used up since the backup, or the store in place never had it, and lina-server $installed cannot repeat that"
+        [[ -z $since ]] || why="something was forgotten, left out, revoked, switched off, lowered or used up since the backup, or the store in place never had it, and lina-server $installed cannot repeat that (found: $(cut -d'|' -f1 <<<"$since" | sort -u | paste -sd, | sed 's/,/, /g'))"
     fi
     if [[ -z $why ]] && ! owed_by_brain; then
         why="what the Brain still has to remove could not be kept"
@@ -547,6 +549,7 @@ fi
 rm "$folder/.going-back" "$folder/.outdated"
 trap - EXIT
 echo "restored: lina-server $installed with the store of $backup"
+echo "Settings are those of that backup: what you changed since is not in this store. Look again at routines, goals, World, each agent's self refiner, capture sources, rules for outside messages, notices, nodes with --os-only and the passkey check: one you switched off, stopped or restricted is as it was"
 EOF
     } >"$restore"
     echo "backup: taken before the upgrade from $installed, in $backup"

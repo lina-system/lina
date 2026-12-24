@@ -265,21 +265,27 @@ aside, puts the old one back and makes sure of this before the server can start.
 both keep the [list of withdrawals](../core/storage.md#lina-core-storage-withdrawals), the old release applies it. Releases
 up to `v0.1.0-alpha.2` cannot, so there the script compares the two stores and goes back only when nothing was forgotten and
 no room left out since, and the store in place still has every access that the old one gives. Tool servers of an agent,
-reading by the server, accept modes, spending allowances and spending limits count too: one that you took away, switched off
-or lowered since stops the way back, and one that you added or raised does not.
+messengers, mail and calendars that the server reads, accept modes, spending allowances and spending limits count too: one
+that you took away, switched off or lowered since stops the way back, and so does a reader whose account or vault item you
+changed. One that you added or raised does not.
 It also compares them when the old store is from before the old release's own migrations.
 
 If it cannot make sure, it says why, the old store stays closed, and the store and programs in place stay as they were. A
 server that was running is started again. That happens when:
 
-- you withdrew, switched off or lowered something after the upgrade, or LINA used an approval that you had given before it, and the old release
-  cannot repeat that;
+- you withdrew, switched off or lowered one of the things named above after the upgrade, or LINA used an approval that you
+  had given before it, and the old release cannot repeat that. The script names the kind it found;
 - `withdrawals.json` beside the backup is damaged, cannot be brought up to date or belongs to another installation;
 - the old store cannot be put back, for example on a full disk. During the restore the disk holds both stores;
 - you went back with an older backup in between. The newer one is then refused when it gives access that the older store
   never had, or when what you had withdrawn until then could not be written beside it.
 
 Finish a restore that was cut short before you start one with another backup: that one refuses and names the command.
+
+**All other settings are those of the backup, and no change to them stops the way back.** A routine you paused, a goal you
+stopped, World or an agent's self refiner you switched off, a capture source, a rule for outside messages, notices, a node
+you restricted with `--os-only` and the passkey check are as they were at the backup. The script ends with this list, so look
+at them again.
 
 What was written to the database after the backup is lost. The Forge repositories stay as they are, with any commit made
 since; run `storage check` as in step 4 below to compare them with the database.
