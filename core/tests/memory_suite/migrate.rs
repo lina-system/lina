@@ -825,7 +825,7 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
         .collect();
     // A table made by a migration after alpha.1 has nothing to carry: it starts empty, except
     // world.engine_state (0345 control row), world.bond_kinds (0358 closed-list reference rows) and
-    // public.machine_roster (0401, one revision with the entry of the node this store holds).
+    // public.machine_roster (0403, one revision with the entry of the node this store holds).
     let (after, made): (BTreeMap<String, i64>, BTreeMap<String, i64>) = rest(after)
         .into_iter()
         .partition(|(table, _)| stays.contains_key(table));
