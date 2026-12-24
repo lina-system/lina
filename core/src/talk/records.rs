@@ -584,6 +584,14 @@ const TURN_OWNER_MESSAGE: &str = "SELECT m.uid, m.conversation_id,
     LIMIT 1
     FOR UPDATE OF m";
 
+const MESSAGE_WORDS: &str = "SELECT CASE WHEN m.native -> 'input' IS NULL THEN m.content ELSE
+        (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
+         FROM jsonb_array_elements(m.native #> '{input,parts}') WITH ORDINALITY AS p(part, n)
+         WHERE part->>'type' = 'text') END
+    FROM talk.messages AS m
+    WHERE m.uid = $1 AND m.agent_id = public.lina_current_agent()
+      AND m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL";
+
 const MESSAGE_LIVE: &str = "SELECT EXISTS (
     SELECT FROM talk.messages
     WHERE agent_id = $1 AND uid = $2 AND forgotten_at IS NULL
@@ -606,6 +614,91 @@ pub(crate) async fn turn_owner_message(
             date: row.get(3),
             ref_item: row.get(4),
         }))
+}
+
+/// How many sentences and how many values the open `turn` withholds of `detail`.
+pub(crate) async fn count_withheld(
+    tx: &Transaction<'_>,
+    turn: Uuid,
+    detail: &str,
+) -> Result<(i64, i64), StoreError> {
+    let row = tx
+        .query_one(
+            "SELECT count(DISTINCT value) FILTER (WHERE reach = 'statement'),
+                count(DISTINCT value) FILTER (WHERE reach <> 'statement')
+             FROM talk.withheld_values($1) WHERE lower(normalize(scope, NFC)) = lower(normalize($2::text, NFC))",
+            &[&turn, &detail],
+        )
+        .await?;
+    Ok((row.get(0), row.get(1)))
+}
+
+/// Whether `text` holds a value the open `turn` withholds from everything it writes.
+pub(crate) async fn withholds(
+    tx: &Transaction<'_>,
+    turn: Uuid,
+    text: &str,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one("SELECT talk.withholds($1, $2)", &[&turn, &text])
+        .await?
+        .get(0))
+}
+
+/// The values the open `turn` withholds from everything it writes.
+pub(crate) async fn withheld_wide(
+    tx: &Transaction<'_>,
+    turn: Uuid,
+) -> Result<Vec<String>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT DISTINCT value FROM talk.withheld_values($1) WHERE reach = 'wide'",
+            &[&turn],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
+/// Withholds `values` for `detail` and returns those that no message of the turn holds as a whole.
+pub(crate) async fn withhold_named(
+    tx: &Transaction<'_>,
+    turn: Uuid,
+    detail: &str,
+    values: &[&str],
+) -> Result<Vec<String>, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT talk.withhold_named($1, $2, $3)",
+            &[&turn, &detail, &values],
+        )
+        .await?
+        .get(0))
+}
+
+/// The person's own words in a live message of the caller.
+pub(crate) async fn message_words(
+    tx: &Transaction<'_>,
+    uid: &str,
+) -> Result<Option<String>, StoreError> {
+    Ok(tx
+        .query_opt(MESSAGE_WORDS, &[&uid])
+        .await?
+        .and_then(|row| row.get(0)))
+}
+
+/// The `uid` of each of `messages` that is still kept and readable by the caller.
+pub(crate) async fn live_uids(
+    tx: &Transaction<'_>,
+    messages: &[i64],
+) -> Result<Vec<String>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT uid FROM talk.messages WHERE message_id = ANY($1) AND forgotten_at IS NULL
+             ORDER BY message_id",
+            &[&messages],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
 }
 
 pub(crate) async fn message_live(

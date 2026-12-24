@@ -74,6 +74,12 @@ pub async fn drain_pending_repo_purges(store: &Store, forge: &Git) -> Result<(),
     Ok(())
 }
 
+pub(super) async fn has_pending_repo_purge(store: &Store) -> Result<bool, StoreError> {
+    store
+        .shared(async |tx| Ok(!tx.query(LIST_PENDING_PURGES, &[]).await?.is_empty()))
+        .await
+}
+
 async fn sync_inner(store: &Store, forge: &Git) -> Result<(), IndexError> {
     let head = forge.head(BRAIN).await?;
     if let Some(head) = &head {

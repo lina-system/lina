@@ -20,6 +20,8 @@ use super::{
 mod agent_skill;
 #[path = "turn/approval_check.rs"]
 mod approval_check;
+#[path = "turn/exclusions.rs"]
+mod exclusions;
 #[path = "turn/figure_checks.rs"]
 mod figure_checks;
 #[path = "turn/kept_approval.rs"]
@@ -411,6 +413,7 @@ fn arguments(tool: &str) -> Value {
             json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "The room is free on Monday."})
         }
         "day_start" => json!({"hour": 6}),
+        "exclude" => json!({"action": "list"}),
         "expand" => json!({"ref": "sum:999999999"}),
         "forget" => json!({"refs": ["line:1"]}),
         "goal_open" => {
@@ -464,8 +467,11 @@ async fn each_host_tool_answers_through_the_boundary() {
     ));
 
     // Send in batches so the combined tool-call script stays under the talk route's body limit.
-    for chunk in calls.chunks(16) {
-        c.post(&awaiting(&Value::Array(chunk.to_vec()))).await;
+    // Each ends with a reply, or the core runs one more turn for the unanswered message and the next batch joins that.
+    for (n, chunk) in calls.chunks(16).enumerate() {
+        let mut frames = chunk.to_vec();
+        frames.push(answer_frame(&format!("done-{n}"), None, "Done."));
+        c.post(&awaiting(&Value::Array(frames))).await;
     }
 
     for tool in &tools {

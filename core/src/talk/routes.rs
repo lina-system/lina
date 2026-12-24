@@ -277,7 +277,7 @@ async fn said(
     // The limit admits every message the contract allows, with its images and files at the most `input::MAX_BYTES`
     // allows, so a body over it is too large whatever its parts.
     let body = body.map_err(|_| too_large())?;
-    let Json(request) = Json::<TalkRequest>::from_bytes(&body).map_err(|_| {
+    let Json(mut request) = Json::<TalkRequest>::from_bytes(&body).map_err(|_| {
         Refusal::bad_request(
             "invalid_talk_body",
             "the body is {\"parts\": [...]} with an optional \"after_this\" and an optional \"id\", a UUID; each part has a \"type\" of text, image, \
@@ -425,7 +425,8 @@ async fn said(
                 if typed.trim().is_empty() {
                     None
                 } else {
-                    let intake_id = request.id.unwrap_or_else(Uuid::new_v4);
+                    // The turn takes the same id, or its request ledger row could not be found by it (lina#2323).
+                    let intake_id = *request.id.get_or_insert_with(Uuid::new_v4);
                     let intake_req = IntakeRequest {
                         request_key: owner_chat_intake_key(&agent, intake_id),
                         agent: agent.as_str().to_owned(),

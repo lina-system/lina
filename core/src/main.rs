@@ -535,7 +535,10 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             })?,
     );
     panics::record_in(&home);
-    let lock = CoreLock::take(&dsn).await?;
+    let lock = CoreLock::take_after(&dsn, async |lock| {
+        lina_core::talk::remove_saved_at_start(lock, &home).await
+    })
+    .await?;
     // Read under the lock, so a second core that is refused the store does not take the record from the one that runs.
     match panics::last(&home) {
         Ok(None) => {}

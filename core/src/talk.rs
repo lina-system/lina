@@ -35,6 +35,7 @@ pub mod presend;
 pub mod queries;
 pub(crate) mod queued_edit;
 pub use queued_edit::recover_interrupted_holds;
+pub use run::remove_saved_at_start;
 mod questions;
 pub(crate) mod recorded;
 pub(crate) mod records;

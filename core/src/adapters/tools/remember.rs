@@ -2,7 +2,7 @@
 
 use super::{Ctx, Needs, Step, ToolErr, Tools, arg_str, err, parse_args, refuse, refuse_unserved};
 use crate::goals;
-use crate::memory::{admission, trust};
+use crate::memory::{admission, exclusion, trust};
 use crate::permissions::redact;
 use crate::store::{AgentId, Transaction};
 use serde::Deserialize;
@@ -164,7 +164,11 @@ async fn remember(
             ],
         )
         .await?;
-    let (outcome, line): (String, i64) = (row.get(0), row.get(1));
+    let outcome: String = row.get(0);
+    if outcome == "excluded" {
+        return refuse(exclusion::REFUSED);
+    }
+    let line: i64 = row.get(1);
     match outcome.as_str() {
         "added" => {
             let mut result = json!({"kept":format!("line:{line}")});
