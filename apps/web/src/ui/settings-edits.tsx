@@ -85,8 +85,8 @@ export class SettingsEdits {
       for (const each of behind) this.errors.set(each, { text: W.writeFailed, revisions });
       this.errors.set(key, { text, revisions }); await this.dropQueued();
       // The state read since then shows whether the choices are saved, and the history whether a rollback landed.
-      const now = this.view?.settings ?? {}, held = diffSettings(now, asked.reduce<Settings>((s, e) => mergePatch(s, e.patch), now)).length === 0;
-      if (held) for (const each of behind) this.errors.delete(each);
+      const now = this.view?.settings ?? {}, holds = (edits: readonly Edit[]) => diffSettings(now, edits.reduce<Settings>((s, e) => mergePatch(s, e.patch), now)).length === 0, held = holds(asked);
+      for (const each of behind) if (holds(asked.filter((e) => e.key === each))) this.errors.delete(each);
       if (key === ROLLBACK_KEY && (result.status === 0 || result.status === 504)) {
         const landed = this.rolledBack(revision);
         if (landed) { for (const each of [key, ...behind]) this.errors.delete(each); if (!held) this.actions.note(text); return; }

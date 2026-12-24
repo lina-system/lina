@@ -332,6 +332,21 @@ test("a choice taken back behind a refused rollback lost nothing and says nothin
   expect([edits.error("notifications"), edits.error(ROLLBACK_KEY), note.mock.calls]).toEqual([undefined, "refused", []]);
 });
 
+test.each([["another choice that is lost says nothing", true, undefined], ["its own refusal keeps the reason of that refusal", false, "refused"]] as const)("a choice taken back behind %s", async (_, other, said) => {
+  const source = new SyntheticSource(), view = await openApp("#/settings/history", { source }), gate = openGate();
+  await view.findByTestId("settings-history");
+  const edits = new SettingsEdits(view.store, { note: vi.fn() }, () => {});
+  edits.change("notifications", { notifications: { enabled: true } });
+  await waitFor(() => expect(edits.saving("notifications")).toBe(false));
+  vi.spyOn(source, "patchSettings").mockImplementationOnce(async () => { await gate.promise; return { ok: false, status: 503, detail: "refused" }; });
+  if (other) edits.change("cap", { devices: { nodes: { x: { cap: 3 } } } });
+  for (const enabled of [false, true]) edits.change("notifications", { notifications: { enabled } });
+  // A rollback behind them ends when the queue does, and is not sent.
+  const done = edits.rollback();
+  await act(async () => { gate.open(); await done; });
+  expect([edits.error("cap"), edits.error("notifications")]).toEqual([other ? "refused" : undefined, said]);
+});
+
 test("a choice lost behind a rollback that landed is said once, also over settings read before it", async () => {
   const source = new SyntheticSource(), rollback = source.rollbackSettings.bind(source), read = source.read.bind(source), view = await openApp("#/settings/history", { source }), note = vi.fn(), gate = openGate();
   await view.findByTestId("settings-history");
