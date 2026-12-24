@@ -6,7 +6,8 @@ publish = false
 
 [features]
 # Forward to lina-core/test-tools so test builds of lina-node include stand-in tools and owner.rs crash seams.
-test-tools = ["lina-core/test-tools"]
+# The `outbound-gate` command of these builds reads stdin.
+test-tools = ["lina-core/test-tools", "tokio/io-std"]
 
 [[bin]]
 name = "lina-node"
