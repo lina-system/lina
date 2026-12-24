@@ -1256,15 +1256,160 @@ pub struct Kept {
     pub born: String,
 }
 
-/// The newest commit that added a file at `path`, empty when none did.
+/// One path a commit changed. A side is `None` when no regular file was there.
+struct Moved {
+    path: String,
+    before: Option<String>,
+    after: Option<String>,
+    /// Something was there, a link or a submodule too, and no regular file is there now.
+    gone: bool,
+}
+
+/// A commit that touched a path, with its parents among such commits, and what it changed.
+struct Step {
+    commit: String,
+    parents: Vec<String>,
+    moved: Vec<Moved>,
+}
+
+/// The commit that put the file at `path` there, empty when none did. The file is followed from commit to commit,
+/// because git records another file renamed over it as a change of the path, and leaves out a side branch that
+/// removed the file and put it back.
 async fn added(dir: &Path, path: &str) -> Result<String, ForgeError> {
-    let log = ["log", "-1", "--diff-filter=A", "--format=%H", "--", path];
-    line(dir, &log).await
+    // A merge is compared with each of its parents. `-m` would leave that to the host's `log.diffMerges`.
+    let raw = [
+        "--diff-merges=separate",
+        "--raw",
+        "--no-renames",
+        "--no-abbrev",
+        "-z",
+        "--format=%x01%H %P%x1f",
+    ];
+    let mut log = vec![
+        "log",
+        "--full-history",
+        // Links each commit to the nearest listed ones, and lists the merges between them.
+        "--parents",
+        "--topo-order",
+        "--reverse",
+    ];
+    log.extend(raw);
+    log.extend(["--", path]);
+    let mut history = steps(&git(dir, &log).await?);
+    // Only where the content changed does it matter what else the commit did. Asked for every listed commit, a
+    // repository with many merges answers with its whole history.
+    let changed: String = history
+        .iter()
+        .filter(|s| {
+            s.moved
+                .iter()
+                .any(|m| m.before.is_some() && m.after.is_some())
+        })
+        .map(|s| format!("{}\n", s.commit))
+        .collect();
+    if !changed.is_empty() {
+        let mut log = vec!["log", "--no-walk=unsorted", "--stdin"];
+        log.extend(raw);
+        let mut whole: HashMap<String, Vec<Moved>> =
+            steps(&git_in(dir, &log, Some(changed.as_bytes()), &[]).await?)
+                .into_iter()
+                .map(|s| (s.commit, s.moved))
+                .collect();
+        for step in &mut history {
+            if let Some(moved) = whole.remove(&step.commit) {
+                step.moved = moved;
+            }
+        }
+    }
+    Ok(put_by(history, path))
+}
+
+fn steps(log: &[u8]) -> Vec<Step> {
+    let mut steps: Vec<Step> = Vec::new();
+    let mut fields = log.split(|&b| b == 0);
+    while let Some(field) = fields.next() {
+        let field = String::from_utf8_lossy(field);
+        let field = field.trim_start_matches('\n');
+        if let Some(head) = field.strip_prefix('\x01') {
+            let mut ids = head.trim_end_matches('\x1f').split_ascii_whitespace();
+            let commit = ids.next().unwrap_or_default().to_owned();
+            // A merge is listed once for each parent it differs from.
+            if steps.last().is_none_or(|s| s.commit != commit) {
+                steps.push(Step {
+                    commit,
+                    parents: ids.map(str::to_owned).collect(),
+                    moved: Vec::new(),
+                });
+            }
+        } else if let Some(raw) = field.strip_prefix(':') {
+            let raw: Vec<&str> = raw.split_ascii_whitespace().collect();
+            if let (Some(step), Some(path), [old, new, before, after, _]) =
+                (steps.last_mut(), fields.next(), raw.as_slice())
+            {
+                let file = |mode: &str, id: &str| mode.starts_with("100").then(|| id.to_owned());
+                let after = file(new, after);
+                step.moved.push(Moved {
+                    path: String::from_utf8_lossy(path).into_owned(),
+                    before: file(old, before),
+                    gone: *old != "000000" && after.is_none(),
+                    after,
+                });
+            }
+        }
+    }
+    steps
+}
+
+/// Follows the file through `steps`, oldest first. Where a commit may have put another file at the path, it counts
+/// as the one that did, so nothing allowed before holds after it.
+fn put_by(steps: Vec<Step>, path: &str) -> String {
+    // The file at the path after each commit: its content and the commit that put it there.
+    let mut files: HashMap<String, Option<(String, String)>> = HashMap::new();
+    let mut head = None;
+    for step in steps {
+        let before: Vec<&(String, String)> = step
+            .parents
+            .iter()
+            .filter_map(|p| files.get(p)?.as_ref())
+            .collect();
+        let content = match step.moved.iter().find(|m| m.path == path) {
+            Some(own) => own.after.clone(),
+            None => before.first().map(|(content, _)| content.clone()),
+        };
+        let file = content.map(|content| {
+            let same: HashSet<&String> = before
+                .iter()
+                .filter(|(was, _)| *was == content)
+                .map(|(_, by)| by)
+                .collect();
+            let kept = if same.is_empty() {
+                match before.as_slice() {
+                    [(was, by)] if step.parents.len() == 1 => {
+                        let replaced = step.moved.iter().filter(|m| m.path != path).any(|m| {
+                            m.gone
+                                || m.before.as_ref() == Some(&content)
+                                || m.after.as_ref() == Some(was)
+                        });
+                        (!replaced).then_some(by)
+                    }
+                    _ => None,
+                }
+            } else {
+                // Two files with the same bytes met in a merge: which one stayed is not known.
+                same.iter().next().copied().filter(|_| same.len() == 1)
+            };
+            let by = kept.unwrap_or(&step.commit).clone();
+            (content, by)
+        });
+        head.clone_from(&file);
+        files.insert(step.commit, file);
+    }
+    head.map(|(_, by)| by).unwrap_or_default()
 }
 
 impl Git {
-    /// The commit that put the file at this path: the newest one that added it. `None` when the path holds no file
-    /// now. A file removed and made again at the same path, and a file moved to another path, have another one.
+    /// The commit that put the file at this path. `None` when the path holds no file now. A file removed and made
+    /// again at the same path, a file moved to another path, and a file moved over this one have another one.
     pub async fn born(&self, repo: &str, path: &str) -> Result<Option<String>, ForgeError> {
         let (_s, dir, head) = match self.open_clone(repo, NO_CONTENTS).await {
             Err(error) if repository_absent(&error) => return Ok(None),

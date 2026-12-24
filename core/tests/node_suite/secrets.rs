@@ -21,6 +21,7 @@ use uuid::Uuid;
 use super::lina_node::{self, Runner, Scratch};
 use super::magpie::Magpie;
 use super::support::Database;
+use super::upkeep::HOST_CREDENTIAL;
 use super::{TaskOpts, env, eventually, join_machine, queue_one, reaches, shared};
 
 const PASSWORD: &str = "mail-pass-7f3k9q";
@@ -697,4 +698,138 @@ async fn a_runner_that_starts_removes_the_secrets_an_earlier_one_left() {
         fs::read_to_string(tf.join("log.txt")).unwrap(),
         "the run's log\n"
     );
+}
+
+/// A stand-in for omo that names the variables it is started with: its version checks in a file next to it, its run in
+/// the run's log.
+const NAMES_ITS_ENV: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+if [ "$1" = --version ]; then
+  env | sed -n "s|^\([A-Za-z_][A-Za-z0-9_]*\)=.*|\1 $HOME|p" >> "$here/version-env"
+  cat "$here/omo-version"
+  exit 0
+fi
+cat > /dev/null
+env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/sees \1/p'
+echo "home $HOME"
+echo "password: $MAIL_PASSWORD"
+"#;
+
+/// What an external agent may see before its run is handed anything: the names kept of the node's environment, its
+/// `HOME`, those a shell sets by itself, and the one macOS CoreFoundation adds to every process it starts, even from an
+/// empty environment.
+const CLEAN: [&str; 11] = [
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "HOME",
+    "PWD",
+    "OLDPWD",
+    "SHLVL",
+    "_",
+    "__CF_USER_TEXT_ENCODING",
+];
+
+/// What the node hands every run of an agent on a whole device.
+const HANDED: [&str; 18] = [
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "CURL_CA_BUNDLE",
+    "REQUESTS_CA_BUNDLE",
+    "GIT_SSL_CAINFO",
+    "OPENAI_BASE_URL",
+    "LINA_MODEL",
+];
+
+/// What this run is handed beside: its model route key and granted secret, and its preview when it has one.
+const OF_THIS_RUN: [&str; 4] = [
+    "OPENAI_API_KEY",
+    "MAIL_PASSWORD",
+    "LINA_PREVIEW_PORT",
+    "LINA_PREVIEW_BASE",
+];
+
+/// lina#2037: an external agent is given what the node hands its run and nothing else of the machine user's
+/// environment, and its version check, on the node and at the run's start, sees no more.
+#[tokio::test]
+async fn an_external_agent_sees_its_granted_values_and_no_variable_of_the_machine_user() {
+    let c = SecretCtx::new("agent_env", false).await;
+    let pin = goals::node_tools::TOOLS
+        .iter()
+        .find(|t| t.name == goals::node_tools::OMO)
+        .and_then(|t| t.pin)
+        .unwrap();
+    let bin = c.scratch.0.join("agents");
+    fs::create_dir_all(&bin).unwrap();
+    lina_node::install(&bin, "omo", NAMES_ITS_ENV);
+    fs::write(bin.join("omo-version"), format!("{pin}\n")).unwrap();
+    let (_, token) = join_machine(&c.store, "box").await;
+    let core = vault_core(c.name, &c.db, &c.magpie, None).await;
+    let _runner = Runner::start_with_agents(
+        &c.folder,
+        &core,
+        &token,
+        &bin,
+        &[],
+        &["omo"],
+        &[HOST_CREDENTIAL],
+    );
+    let opts = TaskOpts {
+        tool: Some("omo"),
+        secrets: vec![entry("password", "MAIL_PASSWORD", false)],
+        ..Default::default()
+    };
+    let (_, task, run) = queue_one(&c.store, "Sign in", opts).await;
+    let (cause, exit_code, ..) = c.reaches(run, "unverified").await;
+    let log = log_of(&c, task);
+    assert_eq!(exit_code, Some(0), "{cause}\n{log}");
+
+    let run_home = format!("/runs/{}/tmp/home", run.0);
+    assert!(
+        printed(&log, "home ").unwrap().ends_with(&run_home),
+        "{log}"
+    );
+    // Every name is compared, so a filter that only drops what looks like a credential fails here too.
+    let seen: Vec<&str> = log
+        .lines()
+        .filter_map(|l| l.strip_prefix("sees "))
+        .collect();
+    let extra: Vec<&&str> = seen
+        .iter()
+        .filter(|n| !CLEAN.contains(n) && !HANDED.contains(n) && !OF_THIS_RUN.contains(n))
+        .collect();
+    assert!(extra.is_empty(), "the run sees {extra:?}");
+    for handed in HANDED.iter().chain(&["PATH", "OPENAI_API_KEY"]) {
+        assert!(seen.contains(handed), "{handed} did not arrive\n{log}");
+    }
+    assert_eq!(
+        printed(&log, "password: "),
+        Some("[secret MAIL_PASSWORD]"),
+        "{log}"
+    );
+
+    let checks = fs::read_to_string(bin.join("version-env")).unwrap();
+    assert!(
+        checks.lines().any(|l| l.ends_with(&run_home)),
+        "no check ran in the run's home\n{checks}"
+    );
+    let extra: Vec<&str> = checks
+        .lines()
+        .filter_map(|l| l.split(' ').next())
+        .filter(|n| !CLEAN.contains(n))
+        .collect();
+    assert!(extra.is_empty(), "a version check sees {extra:?}");
 }
