@@ -1221,6 +1221,41 @@ async fn a_message_that_drops_a_reach_out_does_not_wait_for_the_events_lock() {
 }
 
 #[tokio::test]
+async fn a_message_whose_reach_out_cannot_be_dropped_still_gets_its_turn() {
+    let db = support::database("admission_undropped");
+    let owner = owner_client(&db).await;
+    let [chat, _] = both_talks(&db, &owner).await;
+    let stand = StandIn::new("admission", "undropped");
+    stand.every(&[answer_frame("a1", Some(1), "Done.")]);
+    let magpie = Magpie::start(vec![]);
+    let core = stand.core(&db, &magpie, &[]);
+    // Held back until a later day, so the dispatcher leaves it alone. A sequence keeps the count of refusals that the
+    // refused transactions roll back.
+    owner
+        .batch_execute(
+            "SELECT world.set_enabled(true, now());
+             INSERT INTO public.outgoing (id, agent, kind, purpose, class, title, deliver_after)
+             VALUES (gen_random_uuid(), 'alpha', 'reach_out', 'answer', 'now', 'Hello', now() + interval '1 day');
+             CREATE SEQUENCE memory.refusals;
+             CREATE FUNCTION memory.refuse() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+                BEGIN PERFORM nextval('memory.refusals'); RAISE EXCEPTION 'refused by the test'; END $$;
+             CREATE TRIGGER refuse BEFORE UPDATE ON public.outgoing FOR EACH ROW EXECUTE FUNCTION memory.refuse();",
+        )
+        .await
+        .unwrap();
+
+    let answer = say(&core, &chat, &message("What is left to do?")).await;
+    assert_eq!(answer.status(), 200);
+    let tried = "SELECT is_called FROM memory.refusals";
+    assert!(
+        scalar::<bool>(&owner, tried, &[]).await,
+        "the drop was tried"
+    );
+    let body = answer.text().await.unwrap();
+    assert!(has_event(&body, "run.completed"), "{body}");
+}
+
+#[tokio::test]
 async fn a_message_whose_announcement_fails_still_gets_its_turn() {
     let db = support::database("admission_unannounced");
     let owner = owner_client(&db).await;

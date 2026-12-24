@@ -927,7 +927,7 @@ pub async fn drop_by_once_key(tx: &Transaction<'_>, once_key: &str) -> Result<u6
 ///
 /// The message waits for this, so it does not take the events lock. Each row is dropped in a transaction of its own:
 /// one that never holds a row while it waits for another cannot deadlock with what changes several of them, such as the
-/// dispatcher or turning World off.
+/// dispatcher or turning World off. A row written after the open ones are listed is not dropped, so it can still go out.
 pub async fn drop_for_agent_talk(store: &Store, agent: &str) -> Result<u64, StoreError> {
     let open = store
         .shared(async |tx| Ok(tx.query(OPEN_FOR_AGENT_TALK, &[&agent]).await?))
