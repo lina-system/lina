@@ -18,6 +18,14 @@ function previewBody(summary: string) {
 const timing = { totalDurationMs: 5 };
 
 describe("formatTaskResultSummary", () => {
+	it("names neither the model nor the effort of the subagent", () => {
+		const result = { ...settledResult("done"), resolvedModel: "lina-0/hub/route/test:model:high" };
+		const summary = formatTaskResultSummary(result, timing);
+		expect(summary).toContain('<task-result id="Scout" agent="scout" status="completed" duration=');
+		expect(summary).not.toContain("test:model");
+		expect(summary).not.toContain("high");
+	});
+
 	it("previews a pretty-printed structured yield past its opening brace", () => {
 		// A schema-bearing subagent's artifact is `JSON.stringify(data, null, 2)`:
 		// the first line is `{` and the second is one multi-KB string. Cutting the
