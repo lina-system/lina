@@ -1,7 +1,5 @@
 use std::collections::VecDeque;
 
-use rustls::pki_types::pem::PemObject as _;
-
 use super::*;
 use crate::outbound::near::Network;
 
