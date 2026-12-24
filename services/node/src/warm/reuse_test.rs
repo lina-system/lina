@@ -538,6 +538,17 @@ async fn files_keep_their_order_over_several_runs() {
 }
 
 #[tokio::test]
+async fn files_written_close_together_after_the_generation_do_not_move() {
+    let (node, folder, checkout) = dated(&[("p", "", 20), ("q", "", 20)]).await;
+    let (p, q) = (folder.work.join("p"), folder.work.join("q"));
+    let written = node.published() + 20 * SECOND;
+    set_time(&q, written + 500);
+    node.date(&folder, &checkout, true).await.unwrap();
+    assert_eq!(time(&p), written, "p");
+    assert_eq!(time(&q), written + 500, "q");
+}
+
+#[tokio::test]
 async fn a_changed_or_added_link_is_never_taken_for_its_unchanged_target() {
     let node = Node::new();
     let source = node.origin.join("source");

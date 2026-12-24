@@ -222,7 +222,11 @@ fn raised(found: &[Found], published: i64, now: i64) -> Vec<(&Path, i64)> {
     for f in moving {
         if old != Some(f.time) {
             old = Some(f.time);
-            new = f.time.max(new.saturating_add(step));
+            new = if f.time > new {
+                f.time
+            } else {
+                new.saturating_add(step)
+            };
         }
         if new != f.time {
             times.push((f.path.as_path(), new));
