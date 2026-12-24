@@ -4540,6 +4540,37 @@ async fn an_erasure_takes_every_quote_out_of_a_digest_and_a_later_forget_misses_
     }
 }
 
+/// A sentence without a value takes the next one along, so the statements of two details can share one.
+#[tokio::test]
+async fn two_excluded_details_that_share_a_sentence_both_go_whole() {
+    let db = db_init("exclusion_overlap", &["a"]);
+    let c = owner(&db).await;
+    batch!(
+        c,
+        "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'studio room number'), ('owner', 'door code')"
+    );
+    let words = "My studio room number has changed since last week. So has the door code. The new one is 312.";
+    let app = open_conv(&c, "a", "app").await;
+    let person = Some("person:owner");
+    let (turn, ..) = insert_turn_msg(&c, app, "a", "running", "a:said", person, words).await;
+    ex!(
+        c,
+        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+        turn
+    );
+    let message: String = q1!(c, "SELECT content FROM talk.messages WHERE uid = 'a:said'");
+    let record: String = q1!(
+        c,
+        "SELECT memory.without_statements($1, ARRAY['studio room number', 'door code'])",
+        words
+    );
+    let left: Vec<&String> = [&message, &record]
+        .into_iter()
+        .filter(|text| text.contains("312"))
+        .collect();
+    eq!(left, Vec::<&String>::new());
+}
+
 /// The end of the turn lets the next one begin and the exclusion go on at the same moment. Both note the values for it.
 #[tokio::test]
 async fn an_exclusion_and_the_opening_of_the_next_turn_both_finish() {
