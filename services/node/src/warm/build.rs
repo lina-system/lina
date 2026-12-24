@@ -86,6 +86,18 @@ impl Store {
             if seal::sha(&copy.git_dir(), "HEAD").as_ref() != Some(commit) {
                 return Err(io::Error::other("the checkout is not at the base commit"));
             }
+            // A checkout leaves out a file whose object is missing and still succeeds.
+            let missing = command(&copy)
+                .args(["ls-files", "--deleted"])
+                .kill_on_drop(true)
+                .output()
+                .await?;
+            if !missing.status.success() {
+                return Err(io::Error::other("listing missing files failed"));
+            }
+            if !missing.stdout.is_empty() {
+                return Err(io::Error::other("a file of the base commit is missing"));
+            }
             let blob = command(&copy)
                 .args(["show", "HEAD:.lina/warm.json"])
                 .output()
