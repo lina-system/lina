@@ -689,7 +689,7 @@ describe("change lines as the core records them, one per field and without an em
     for (const now of [after, start]) expect(changedValues(recorded(before, after), now)).toEqual([{ label: `새노드 ${W.fastMachine}`, from: W.switchOff, to: W.switchOn }]);
   });
 
-  test.each(["새노드", "pc.local"].flatMap((name) => ([
+  test.each(["새노드", "pc.two"].flatMap((name) => ([
     [name, { off: true }, W.takesWork, W.switchOn, W.switchOff], [name, { cap: 3 }, W.concurrency, "1", "3"],
     [name, { no_repo: true }, W.repoWork, W.switchOn, W.switchOff], [name, { fast: true }, W.fastMachine, W.switchOff, W.switchOn],
   ] as const)))("a first value for a device the settings do not list yet is offered as that value: %s %j", (name, fields, word, from, to) => {
