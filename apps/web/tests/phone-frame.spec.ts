@@ -156,17 +156,18 @@ test("phone Desk keeps sort labels and arrows on one line at 390", async ({ page
   }
 });
 
-test("Feed editor uses one field border and a filled publish button in its header", async ({ page }) => {
+test("Feed editor uses one field border and a filled publish button in its header", async ({ page, browserName }) => {
   await gotoSynthetic(page, "#/feed");
   await page.getByRole("button", { name: "글쓰기" }).click();
   const field = page.getByRole("textbox", { name: "글쓰기" });
   await expect(field).toBeVisible();
-  const border = () => field.evaluate(el => {
+  const box = page.locator(".feed-field"), count = box.locator(".feed-count");
+  const border = () => box.evaluate(el => {
     const style = getComputedStyle(el);
     const sample = document.createElement("span");
-    sample.style.color = el.matches(":focus") ? "var(--accent)" : "var(--field-line)";
+    sample.style.color = el.matches(":focus-within") ? "var(--accent)" : "var(--field-line)";
     el.parentElement!.append(sample);
-    sample.style.boxShadow = el.matches(":focus") ? "0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent)" : "none";
+    sample.style.boxShadow = el.matches(":focus-within") ? "0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent)" : "none";
     const { color, boxShadow } = getComputedStyle(sample);
     const matches = [style.borderColor === color, style.borderWidth, style.outlineStyle, style.boxShadow === boxShadow];
     sample.remove();
@@ -176,6 +177,14 @@ test("Feed editor uses one field border and a filled publish button in its heade
   await field.focus();
   await settledAnimations(page);
   expect.soft(await border()).toEqual([true, "1px", "none", true]);
+  // The frame around the text and its count is the only one.
+  await expect.soft(field).toHaveCSS("box-shadow", "none");
+  await expect.soft(field).toHaveCSS("outline-style", "none");
+  if (browserName === "chromium") {
+    await page.emulateMedia({ forcedColors: "active" });
+    await expect.soft(box).toHaveCSS("outline-style", "solid");
+    await page.emulateMedia({ forcedColors: "none" });
+  }
   const header = page.locator("header").filter({ has: page.getByRole("heading", { name: "글쓰기" }) });
   const send = header.getByRole("button", { name: "게시" });
   const phone = page.viewportSize()!.width < 900;
@@ -199,7 +208,7 @@ test("Feed editor uses one field border and a filled publish button in its heade
   const title = (await header.getByRole("heading", { name: "글쓰기" }).boundingBox())!;
   await expect(header.locator(".toolbar-tools")).toContainText("게시");
   if (phone) {
-    expect(title.x).toBeCloseTo(Math.max((await field.boundingBox())!.x, back.x + back.width + 8), 0);
+    expect(title.x).toBeCloseTo(Math.max((await box.boundingBox())!.x, back.x + back.width + 8), 0);
     expect([action.y, action.height]).toEqual([back.y, back.height]);
   } else {
     const pane = (await page.locator(".list-pane").boundingBox())!;
@@ -207,8 +216,33 @@ test("Feed editor uses one field border and a filled publish button in its heade
     expect.soft(title.x).toBeCloseTo(back.x + back.width + 8, 0);
     expect.soft(action.x + action.width).toBeCloseTo(pane.x + pane.width - 16, 0);
     expect.soft([action.y, action.height]).toEqual([back.y + 2, 40]);
-    expect.soft((await field.boundingBox())!.width).toBe(520);
+    const { width, height } = (await box.boundingBox())!;
+    expect.soft([width, height]).toEqual([520, 148]);
   }
+  const frame = (await box.boundingBox())!, text = (await field.boundingBox())!, counter = (await count.boundingBox())!;
+  expect.soft(counter.y).toBeGreaterThanOrEqual(text.y + text.height);
+  expect.soft(frame.x + frame.width - counter.x - counter.width).toBeCloseTo(17, 0);
+  expect.soft(frame.y + frame.height - counter.y - counter.height).toBeCloseTo(17, 0);
+  const alarmed = () => count.evaluate(el => {
+    const sample = document.createElement("span");
+    sample.style.color = "var(--error-text)";
+    el.after(sample);
+    const same = getComputedStyle(el).color === getComputedStyle(sample).color;
+    sample.remove();
+    return same;
+  });
+  await field.fill("가".repeat(500));
+  await expect(count).toHaveText("500 / 500");
+  expect.soft(await alarmed()).toBe(false);
+  await expect(send).toBeEnabled();
+  await field.fill("가".repeat(501));
+  await expect(count).toHaveText("501 / 500");
+  await expect(field).toHaveValue("가".repeat(501));
+  await expect(field).toHaveAttribute("aria-invalid", "true");
+  expect.soft(await alarmed()).toBe(true);
+  await expect(send).toBeDisabled();
+  // The form refuses it too; a published post would close this page and fail the steps below.
+  await page.locator("#feed-compose").evaluate((form: HTMLFormElement) => form.requestSubmit());
   expect(action.x).toBeGreaterThan(back.x + back.width);
   await field.fill("");
   await page.locator('input[type=file]').setInputFiles("../docs/design/prototype/studio.jpg");
@@ -247,6 +281,11 @@ test("Feed publishes only in the synthetic timeline, above earlier posts", async
   await expect(first.locator("strong")).toHaveText(SYNTHETIC_OWNER.name);
   await expect(first.locator(".mark-person")).toBeVisible();
   await page.getByRole("radio", { name: "아티클" }).click();
+  await expect(page.locator(".feed-story").first()).toBeVisible();
+  if (page.viewportSize()!.width >= 900) {
+    await expect(compose).toHaveCount(0);
+    await page.getByRole("radio", { name: "타임라인" }).click();
+  }
   await compose.click();
   const photo = page.locator('input[type=file][accept="image/*"]');
   await photo.setInputFiles("web/src/fixtures/person.png");

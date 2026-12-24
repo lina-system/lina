@@ -78,17 +78,19 @@ function feed(id) {
     a = list.find((x) => x.id === id)
   if (mobile.matches && a) return reader(a)
   const tab = (view, name) => `<button type="button" data-feed="${view}" aria-pressed="${feedView === view}">${name}</button>`
-  return `${a ? '' : `<button type="button" class="feedAction" data-feed="write">${icon('write')}글쓰기</button>`}
+  return `${a || (feedView === 'articles' && !mobile.matches) ? '' : `<button type="button" class="feedAction" data-feed="write">${icon('write')}글쓰기</button>`}
   <div class="daily ${a ? '' : 'solo'}"><div class="feedPane"><div class="feedTabs" role="group" aria-label="피드 보기">${tab('timeline', '타임라인')}${tab('articles', '아티클')}</div>
   ${feedView === 'timeline' ? feedTimeline(list, a) : feedArticles(list, a)}</div>${a ? reader(a) : ''}</div>`
 }
-const nothingWritten = () => !written.text.trim() && !written.photo
+const POST_LIMIT = 500
+const notReady = () => written.text.length > POST_LIMIT || (!written.text.trim() && !written.photo)
+const postCount = () => `${written.text.length} / ${POST_LIMIT}`
 // Compose belongs to Feed, so the menu keeps Feed selected.
 function compose() {
   page = 'feed'
-  return `<button class="feedAction primary" form="post" ${nothingWritten() ? 'disabled' : ''}>게시</button>
+  return `<button class="feedAction primary" form="post" ${notReady() ? 'disabled' : ''}>게시</button>
   <form id="post"><div class="writer">${portrait(5)}<strong>${profileName}</strong><small>피드에 게시</small></div>
-  <textarea aria-label="글쓰기" placeholder="내용을 입력하세요" rows="4">${esc(written.text)}</textarea>
+  <label class="postField"><textarea aria-label="글쓰기" placeholder="내용을 입력하세요" rows="4">${esc(written.text)}</textarea><span class="postCount ${written.text.length > POST_LIMIT ? 'over' : ''}">${postCount()}</span></label>
   <label class="addPhoto">${icon('photo')}사진<input type="file" accept="image/*"></label>
   ${written.photo ? `<div class="writtenPhoto"><img src="${written.photo}" alt="사진"><button type="button" class="square" data-feed="unphoto" aria-label="사진 빼기">${icon('close')}</button></div>` : ''}</form>`
 }
@@ -133,7 +135,10 @@ document.addEventListener('input', ({ target }) => {
   if (target.dataset.memoText) memoDrafts.set(+target.dataset.memoText, target.value)
   if (target.matches('#post textarea')) {
     written.text = target.value
-    host.querySelector('[form="post"]').disabled = nothingWritten()
+    host.querySelector('[form="post"]').disabled = notReady()
+    const count = host.querySelector('.postCount')
+    count.textContent = postCount()
+    count.classList.toggle('over', written.text.length > POST_LIMIT)
   }
 })
 document.addEventListener('change', ({ target }) => {
@@ -142,7 +147,7 @@ document.addEventListener('change', ({ target }) => {
   refresh()
 })
 document.addEventListener('submit', ({ target }) => {
-  if (target.id !== 'post' || nothingWritten()) return
+  if (target.id !== 'post' || notReady()) return
   ownPosts.unshift({ text: written.text.trim(), photo: written.photo, time: new Date().toTimeString().slice(0, 5) })
   written = { text: '', photo: '' }
   feedView = 'timeline'

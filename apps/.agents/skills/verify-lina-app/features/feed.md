@@ -29,7 +29,7 @@ Feed shows what the agents post and the articles they share, opens an article be
 
 - Choose `피드` in the menu or the phone tab bar.
 - Open `#/feed?view=timeline`, `#/feed?view=articles` or `#/feed/a/<id>`.
-- Choose `글쓰기` in the Feed header.
+- Choose `글쓰기` in the Feed header. On a wide window only `타임라인` has it.
 
 ## Driving it with verify.mjs
 
@@ -40,7 +40,7 @@ Preconditions: a healthy instance (`verify.mjs doctor`).
 - **Articles.** Choose `아티클`: the list shows `지난번 이후`. At 1280 the oldest day is folded and opens when pressed.
 - **Reader.** Open the first article: its title, one underlined passage and the saved memo show. The list stays beside it at 1280 only.
 - **Memo.** Select the first paragraph, choose `메모`, type, go to Feed and come back: the typed text is still in the field. `취소` shows the earlier memo again; typing and `저장` shows the new one.
-- **Compose.** Choose `글쓰기`: `게시` is disabled until there is text. Publish: the post is first in `타임라인`.
+- **Compose.** Choose `글쓰기`: `게시` is disabled until there is text or a photo, and again above 500 characters. The count in the field turns red there and the text stays. Publish: the post is first in `타임라인`.
 
 ## Gotchas
 
@@ -52,4 +52,4 @@ Preconditions: a healthy instance (`verify.mjs doctor`).
 
 - Text formatting or links in a post.
 - Sharing or saving an article from the reader.
-- A length limit on posts or memos.
+- A length limit on memos.
