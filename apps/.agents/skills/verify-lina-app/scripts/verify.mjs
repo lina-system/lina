@@ -2362,15 +2362,17 @@ const drivers = {
           return { id: node.dataset.item ?? node.className, aligned: box.left === column.left && box.right === column.right, backgroundColor, boxShadow, borderWidth, borderRadius };
         }));
         const background = colorScheme === "light" ? "rgb(255, 255, 255)" : "rgb(35, 37, 48)";
+        const attached = cards.filter((card) => card.id === "c-todo");
+        check(attached.length === 1 && attached[0].aligned && attached[0].borderRadius === "12px" && attached[0].backgroundColor === "rgba(0, 0, 0, 0)" && attached[0].boxShadow.includes("inset"), `${colorScheme} attached to-do: ${JSON.stringify(attached)}`);
         check(cards.filter((card) => card.id.includes("monitor-card")).length === 1, "the chat shows one monitor card");
-        for (const card of cards) check(card.aligned && card.borderWidth === (card.id.includes("monitor-card") ? "1px" : "0px") && card.borderRadius === "16px" && card.backgroundColor === background && card.boxShadow !== "none" && (colorScheme === "light" || card.boxShadow.includes("inset")), `${colorScheme} card: ${JSON.stringify(card)}`);
+        for (const card of cards.filter((each) => !attached.includes(each))) check(card.aligned && card.borderWidth === (card.id.includes("monitor-card") ? "1px" : "0px") && card.borderRadius === "16px" && card.backgroundColor === background && card.boxShadow !== "none" && (colorScheme === "light" || card.boxShadow.includes("inset")), `${colorScheme} card: ${JSON.stringify(card)}`);
       }
       await page.emulateMedia({ colorScheme: "light" });
       const look = await card("c-todo").evaluate((element) => {
         const style = (node) => getComputedStyle(node);
         const rowNode = element.querySelector(".item-card-row");
         const title = element.querySelector(".item-card-title");
-        const status = element.querySelector(".item-card-status");
+        const status = element.querySelector(".item-card-status, .item-card-due");
         // On phones the title's touch target extends over the status. Compare the text itself.
         const ink = document.createRange();
         ink.selectNodeContents(title);
@@ -2378,10 +2380,11 @@ const drivers = {
           padding: style(rowNode).padding, tall: rowNode.getBoundingClientRect().height, gap: style(rowNode).columnGap,
           start: title.getBoundingClientRect().left - element.getBoundingClientRect().left,
           title: `${style(title).fontSize} ${style(title).fontWeight}`, status: style(status).fontSize, under: status.getBoundingClientRect().top >= ink.getBoundingClientRect().bottom - 1,
+          beside: status.getBoundingClientRect().left >= title.getBoundingClientRect().left && status.getBoundingClientRect().bottom <= rowNode.getBoundingClientRect().bottom && status.getBoundingClientRect().top < ink.getBoundingClientRect().bottom,
           oneLine: status.offsetHeight === parseFloat(style(status).lineHeight), faces: status.querySelectorAll(".mark").length,
         };
       });
-      check(look.padding === "8px 16px" && look.tall >= 48 && look.gap === "12px" && look.start === (phone ? 48 : 47) && look.title === `${labelSize} ${phone ? 400 : 600}` && look.status === (phone ? "13px" : "12px") && look.under && look.oneLine && look.faces === 0, "the card reads " + JSON.stringify(look));
+      check(look.padding === "8px 16px" && look.tall >= (phone ? 48 : 54) && look.gap === "12px" && look.start === 48 && look.title === `${labelSize} 400` && look.status === (phone ? "13px" : "12px") && (phone ? look.under && look.oneLine && look.faces === 0 : look.beside && look.faces === 1), "the card reads " + JSON.stringify(look));
       return JSON.stringify(look);
     });
     await step("read the marks: checkbox, rings, done check, none on a question; no count or time on a face, a chevron on the monitor's card only", async () => {
@@ -2409,9 +2412,9 @@ const drivers = {
           timed: faces.filter((face) => /\d+\s*(초|분|시간|일)\s*전|방금|업데이트|소요/.test(face)),
         };
       }, phone);
-      check(marks.checkbox.tag === "BUTTON" && marks.checkbox.target === (phone ? "44x44" : "19x19") && marks.checkbox.size === "19px 19px" && /^1(\.\d+)?px solid$/.test(marks.checkbox.border) && marks.checkbox.radius === "50%", "the checkbox is " + JSON.stringify(marks.checkbox));
+      check(marks.checkbox.tag === "BUTTON" && marks.checkbox.target === (phone ? "44x44" : "20x20") && marks.checkbox.size === "20px 20px" && /^1(\.\d+)?px solid$/.test(marks.checkbox.border) && marks.checkbox.radius === "6px", "the checkbox is " + JSON.stringify(marks.checkbox));
       check(marks.questionMarks === 0, `${marks.questionMarks} questions carry a mark`);
-      check(marks.G6.size === "20x20" && !marks.G6.circle && marks.G6.dash && marks.G6.name === "진행률 미상", "the goal before its plan, with no count, has a short dash and no circle " + JSON.stringify(marks.G6));
+      check(marks.G6.size === (phone ? "20x20" : "32x32") && !marks.G6.circle && marks.G6.dash === phone && marks.G6.name === "진행률 미상", "the goal before its plan, with no count, has no ring " + JSON.stringify(marks.G6));
       check(marks.G7.circle && !marks.G7.dash && marks.G7.name === "33%", "a counted goal's ring is a circle named by its part " + JSON.stringify(marks.G7));
       check(Math.abs(marks.G7.part - 1 / 3) < 0.01 && marks.G7.stroke === "2.6px" && marks.G7.colour === marks.agentColour, `the planned goal's ring is ${JSON.stringify(marks.G7)}, the agent's colour ${marks.agentColour}`);
       check(Math.abs(marks.G8.part - 1 / 3) < 0.01 && marks.G8status.startsWith("문제 생김 · "), `the stuck goal keeps its ring ${JSON.stringify(marks.G8)} and reads "${marks.G8status}"`);
@@ -2425,45 +2428,45 @@ const drivers = {
       check(JSON.stringify(marks.chevrons) === JSON.stringify(["monitor-card"]) && marks.timed.length === 0, `chevrons on ${JSON.stringify(marks.chevrons)}; faces with a time: ${JSON.stringify(marks.timed)}`);
       return JSON.stringify(marks);
     });
-    await step("read the questions: the kind line, the reason under the options, round chips in a row, the recommended one first, filled and starred, pictures two in a row over the same chips, the rest control", async () => {
+    await step("read the questions: the kind line, round chips in a row, the recommended one first, filled and marked, the reason under them, pictures two in a row over the same chips, the rest control", async () => {
       const asks = await page.evaluate(() => {
         const of = (id) => document.querySelector(`[data-testid=item-card][data-item="${id}"]`);
         const style = (node) => getComputedStyle(node);
         const tiles = (id) => [...of(id).querySelectorAll(".item-card-tile")];
         const chip = (node) => node.querySelector("img + .item-card-word") ?? node;
         const filled = (node) => style(chip(node)).backgroundColor !== style(of("c-ask-3").querySelector(".item-card-tile")).backgroundColor;
+        const words = (node) => node.innerText.replace(/\s+/g, " ").trim();
         const text = tiles("c-ask-1").map((node) => node.getBoundingClientRect());
         const pictures = tiles("c-ask-2").map((node) => node.getBoundingClientRect());
         const images = [...of("c-ask-2").querySelectorAll(".item-card-tile img")].map((node) => node.getBoundingClientRect());
         const title = of("c-ask-1").querySelector(".item-card-title");
         return {
-          text: tiles("c-ask-1").map((node) => node.innerText.trim() + (filled(node) ? "*" : "")), radius: style(tiles("c-ask-1")[0]).borderTopLeftRadius, tall: [...tiles("c-ask-1"), ...tiles("c-ask-2")].map((node) => Math.round(chip(node).getBoundingClientRect().height)),
+          text: tiles("c-ask-1").map((node) => words(node) + (filled(node) ? "*" : "")), radius: style(tiles("c-ask-1")[0]).borderTopLeftRadius, tall: [...tiles("c-ask-1"), ...tiles("c-ask-2")].map((node) => Math.round(chip(node).getBoundingClientRect().height)),
           chipGap: Math.round(text[1].left - text[0].right), inRow: Math.round(text[0].top) === Math.round(text[1].top),
-          starred: tiles("c-ask-1").map((node) => node.querySelector(".item-card-star") !== null && style(node.querySelector(".item-card-star")).display !== "none"),
-          pictures: tiles("c-ask-2").map((node) => node.innerText.trim() + (filled(node) ? "*" : "")), pictureRow: Math.round(pictures[0].top) === Math.round(pictures[1].top), pictureGap: Math.round(pictures[1].left - pictures[0].right),
+          pictures: tiles("c-ask-2").map((node) => words(node) + (filled(node) ? "*" : "")), pictureRow: Math.round(pictures[0].top) === Math.round(pictures[1].top), pictureGap: Math.round(pictures[1].left - pictures[0].right),
           pictureAbove: images.every((image, index) => image.bottom <= tiles("c-ask-2")[index].querySelector("span").getBoundingClientRect().top + 1), ratios: images.map((image) => Number((image.width / image.height).toFixed(2))),
           plain: tiles("c-ask-3").map((node) => node.innerText.trim() + (filled(node) ? "*" : "")),
           rest: ["c-ask-1", "c-ask-2", "c-ask-3"].filter((id) => [...of(id).querySelectorAll("button")].some((node) => node.innerText.trim() === "나머지는 추천대로")),
-          status: of("c-todo").querySelector(".item-card-status > .one-line").innerText.trim(),
+          status: of("c-todo").querySelector(".item-card-status > .one-line")?.innerText.trim() ?? [of("c-todo").querySelector(".due-date").innerText.trim(), of("c-todo").querySelector(".item-card-due [role=img]").getAttribute("aria-label")].join(" · "),
           above: ["c-ask-1", "c-ask-3"].map((id) => of(id).querySelector(".item-card-above").innerText.trim()),
           aboveTitle: ["c-ask-1", "c-ask-3"].every((id) => of(id).querySelector(".item-card-above").getBoundingClientRect().bottom <= of(id).querySelector(".item-card-title").getBoundingClientRect().top),
           frame: `${style(of("c-ask-1")).borderLeftWidth} ${style(of("c-ask-1")).borderLeftStyle} ${style(of("c-ask-1")).borderTopLeftRadius}`,
           titleCut: title.scrollHeight > title.clientHeight + 1 || style(title).whiteSpace === "nowrap",
-          reasons: ["c-ask-1", "c-ask-3"].map((id) => {
+          reasons: ["c-ask-1", "c-ask-2", "c-ask-3"].map((id) => {
             const reason = of(id).querySelector(".item-card-reason"), box = reason.getBoundingClientRect();
             return { text: reason.innerText.trim(), size: style(reason).fontSize, whole: reason.scrollWidth <= reason.clientWidth + 1 && box.right <= of(id).getBoundingClientRect().right, placed: tiles(id).every((tile) => box.top >= tile.getBoundingClientRect().bottom) };
           }),
           fields: document.querySelectorAll("[data-testid=agent-talk] .talk-card input, [data-testid=agent-talk] .talk-card textarea").length,
         };
       });
-      check(JSON.stringify(asks.text) === JSON.stringify(["가족만*", "친구까지", "링크 받은 사람 모두"]) && asks.radius === "999px" && asks.chipGap === 8 && asks.inRow && JSON.stringify(asks.starred) === JSON.stringify([true, false, false]), "the text chips read " + JSON.stringify(asks));
-      check(asks.pictures[0] === "바다*" && asks.pictures[1] === "산" && asks.pictureRow && asks.pictureGap === 12 && asks.pictureAbove && asks.ratios.every((ratio) => Math.abs(ratio - 4 / 3) < 0.02), "the picture tiles read " + JSON.stringify(asks));
+      check(JSON.stringify(asks.text) === JSON.stringify(["가족만 추천*", "친구까지", "링크 받은 사람 모두"]) && asks.radius === `${asks.tall[0] / 2}px` && asks.chipGap === 8 && asks.inRow, "the text chips read " + JSON.stringify(asks));
+      check(asks.pictures[0] === "바다 추천*" && asks.pictures[1] === "산" && asks.pictureRow && asks.pictureGap === 12 && asks.pictureAbove && asks.ratios.every((ratio) => Math.abs(ratio - 4 / 3) < 0.02), "the picture tiles read " + JSON.stringify(asks));
       check(JSON.stringify(asks.plain) === JSON.stringify(["화요일 오전", "목요일 오후"]), "with no recommendation the tiles read " + JSON.stringify(asks.plain));
       check(JSON.stringify(asks.rest) === JSON.stringify(["c-ask-1", "c-ask-2"]), "the rest control sits under " + JSON.stringify(asks.rest));
       check(asks.tall.every((tall) => tall === (page.viewportSize().width < 900 ? 44 : 36)), "the chips are " + JSON.stringify(asks.tall) + " px tall");
       const name = asks.status.split(" · ")[1];
-      check(/^(오늘|\d+월 \d+일) · \S+/.test(asks.status) && JSON.stringify(asks.above) === JSON.stringify([`질문 · ${name} · 가족 사진첩 정리`, `질문 · ${name}`]) && asks.aboveTitle && asks.frame === "0px none 16px", "the kind lines read " + JSON.stringify(asks));
-      check(JSON.stringify(asks.reasons.map((reason) => reason.text)) === JSON.stringify(["아이 사진이 많아요. 가족만 열어 두면 나중에 넓히기 쉬워요.", "두 날 모두 비어 있어요."]) && asks.reasons.every((reason) => reason.size === (phone ? "14px" : "13px") && reason.whole && reason.placed), "the reasons read " + JSON.stringify(asks.reasons));
+      check(/^(오늘|내일|\d+일 남음|\d+월 \d+일) · \S+/.test(asks.status) && JSON.stringify(asks.above) === JSON.stringify([`질문 · ${name} · 가족 사진첩 정리`, `질문 · ${name}`]) && asks.aboveTitle && asks.frame === "0px none 16px", "the kind lines read " + JSON.stringify(asks));
+      check(JSON.stringify(asks.reasons.map((reason) => reason.text)) === JSON.stringify(["아이 사진이 많아요. 가족만 열어 두면 나중에 넓히기 쉬워요.", "바다 사진이 가장 많이 나온 여행이에요.", "두 날 모두 비어 있어요."]) && asks.reasons.every((reason) => reason.size === (phone ? "14px" : "13px") && reason.whole && reason.placed), "the reasons read " + JSON.stringify(asks.reasons));
       check(!asks.titleCut && asks.fields === 0, `the question's title is cut: ${asks.titleCut}; answer fields: ${asks.fields}`);
       return JSON.stringify(asks);
     });

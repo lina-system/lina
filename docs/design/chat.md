@@ -37,7 +37,7 @@ drawn page.
 
 ## Widths
 
-- Text, tables, code, every card and the composer span the column. A goal or a to-do is a flat row, not a box.
+- Text, tables, code, every card and the composer span the column. A goal or a to-do is a card of its own ([cards.md](cards.md#card-layout)).
 - The tool-steps summary is as wide as its content, at the same left edge.
 - The owner's messages are bubbles on the right, at most 75% of the column.
 - The pictures of an owner's message are 120 px squares (96 px on a phone), cropped to fill, in a row under its words at
@@ -202,7 +202,7 @@ The code of these parts is in `apps/web/src/kit/`; where it comes from is record
 - **Tables.** A tinted header row, lines between the cells, stripes, numbers aligned right, and sideways scrolling inside
   the table's own box.
 - **Question chips.** The options of a question are round chips, 36 px tall and 44 px on a phone. The recommended option
-  is filled and marked with a star.
+  is filled and marked `추천`, and the reason stands under the chips. Pressing a chip answers at once.
 - **Approval card.** What it is for in small words, the item under it, who asks and where, then two buttons, approving
   first.
 - **Kind label.** Where the core attaches one (`kind_label`, see [cards.md](cards.md#kind-label)), a small flat pill, a

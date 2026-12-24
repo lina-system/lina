@@ -516,7 +516,7 @@ test.describe("conversation surfaces", () => {
       await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared&chat=long");
       const dock = page.locator(".talk-dock");
       await expect(dock).toBeVisible();
-      for (const group of [dock, page.locator(".talk-card:has(.item-card-star)").first()]) {
+      for (const group of [dock, page.locator(".talk-card:has(.item-card-pick)").first()]) {
         const buttons = group.locator(".item-card-tile");
         const primary = await buttons.first().evaluate(el => {
           const style = getComputedStyle(el);
@@ -572,7 +572,7 @@ test.describe("conversation surfaces", () => {
       for (const colorScheme of ["light", "dark"] as const) {
         await page.emulateMedia({ colorScheme });
         await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared");
-        const reference = await page.locator(".talk-card .item-card.is-row:has(.item-card-ring)").first().evaluate(surface);
+        const reference = await page.locator(".talk-card .item-card.is-todo.is-row:has(.prepared)").first().evaluate(surface);
         await gotoSynthetic(page, "#/threads/ag-1/G1", "&chats=demo&todos=prepared");
         const rows = page.locator(".thread-context > ul:first-child > li");
         await expect(rows.nth(1)).toContainText("할 일");
@@ -1164,10 +1164,11 @@ test.describe("agent parts (lina#668)", () => {
           await expect(code.getByRole("button", { name: "복사됨" })).toBeVisible();
           expect((await page.evaluate(() => navigator.clipboard.readText())).split("\n")).toHaveLength(lines);
         }
-        // The question's options are round chips, the recommended one first with its star.
+        // The question's options are round chips, the recommended one first and marked in words, with the reason under them.
         const chips = page.locator(".talk-card .item-card.is-question:not(.is-approval) .item-card-tile");
-        await expect(chips.first().locator(".item-card-star")).toBeVisible();
-        await expect(chips.nth(1).locator(".item-card-star")).toBeHidden();
+        await expect(chips.first().locator(".item-card-pick")).toBeVisible();
+        await expect(chips.nth(1).locator(".item-card-pick")).toHaveCount(0);
+        await expect(page.locator(".talk-card .item-card-tiles + .item-card-reason").first()).toBeVisible();
         // The docked approval keeps its label above it.
         await expect(page.getByTestId("talk-dock").getByTestId("kind-label")).toHaveText("처리하기");
         await labelled.scrollIntoViewIfNeeded();

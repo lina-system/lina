@@ -166,7 +166,7 @@ describe("a card that went ahead on its recommendation", () => {
     buttons[0].click();
     await chat.findByText(W.saveFailed);
     expect(chat.getAllByRole("button", { name: W.restAsRecommended })).toHaveLength(2);
-    for (const name of ["가족만", "바다"]) expect(chat.getByRole("button", { name }).hasAttribute("disabled")).toBe(false);
+    for (const name of ["가족만 추천", "바다 추천"]) expect(chat.getByRole("button", { name }).hasAttribute("disabled")).toBe(false);
   });
 
   test("on the glasses it is still the question to answer, though it no longer waits on the person", () => {

@@ -85,14 +85,17 @@ test("a pending request and a change of screen leave the original conversation i
   const source = await photo.evaluate((img: HTMLImageElement) => img.src);
   const turns = page.locator(".agent-talk-turns");
   await settledAnimations(page);
-  await turns.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 700; });
+  // Read up to a to-do's card, cut by the top edge: a phone words that row in its own way.
+  await turns.evaluate((el) => { el.scrollTop += el.querySelector('li:has([data-item="c-todo"])')!.getBoundingClientRect().top - el.getBoundingClientRect().top + 10; });
   await expect(page.getByTestId("talk-jump")).toBeVisible();
   const position = (region = turns) => region.evaluate((el) => {
     const edge = el.getBoundingClientRect().top;
     const first = [...el.querySelectorAll("ol.talk > li")].find((row) => row.getBoundingClientRect().bottom > edge + 1)!;
-    return { text: first.textContent, offset: Math.round(first.getBoundingClientRect().top - edge) };
+    return { key: first.getAttribute("data-thread-key"), title: first.querySelector(".item-card-title")?.textContent, text: first.textContent, offset: Math.round(first.getBoundingClientRect().top - edge) };
   });
   const before = await position();
+  expect(before.key).toBeTruthy();
+  expect(before.title).toBe("세탁소 옷 찾기");
   await agent("Quenna").click();
   await expect(page.getByTestId("agent-talk-name")).toHaveText("Quenna");
   await expect(field).toHaveValue("");
@@ -115,7 +118,8 @@ test("a pending request and a change of screen leave the original conversation i
   await expect(photo).toHaveAttribute("src", source);
   await expect(page.getByTestId("talk-jump")).toBeVisible();
   await settledAnimations(page);
-  await expect.poll(() => position(page.locator(".phone-main"))).toEqual(before);
+  // A phone words a to-do's due day and agent in its own way, so there the row's key and title say it is the same one.
+  await expect.poll(() => position(page.locator(".phone-main"))).toEqual({ ...before, text: expect.stringContaining(before.title!) });
   await page.setViewportSize(desktop);
   await expect(agent("Pesk")).toHaveAttribute("aria-current", "page");
   await expect(page.getByTestId("talk-jump")).toBeVisible();

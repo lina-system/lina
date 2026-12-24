@@ -54,7 +54,7 @@ export const W = {
   thisDevice: "이 기기", versionGroup: "버전", appVersion: "앱", coreVersion: "코어", updateNeeded: { app: "앱 업데이트 필요", core: "코어 업데이트 필요" }, forgetDevice: "이 기기에서 잊기",
   due: "마감일", done: "완료", notDone: "완료 안 됨", agents: "에이전트", goals: "목표", sidebar: "메뉴", wordmark: "LINA",
   activity: "활동", search: "검색", searchNone: "결과 없음", searchClear: "검색어 지우기", panel: "패널", resize: "폭 조절", sheetTaller: "전체 높이로", sheetShorter: "절반 높이로", back: "뒤로", ask: "질문",
-  dueOverdue: "지남", dueToday: "오늘", dueWeek: "이번 주", agentGoals: "목표", why: "왜", follows: "이어서", decided: "결정",
+  dueOverdue: "지남", dueToday: "오늘", dueTomorrow: "내일", dueIn: (days: number) => `${days}일 남음`, duePast: (days: number) => `${days}일 지남`, dueWeek: "이번 주", agentGoals: "목표", why: "왜", follows: "이어서", decided: "결정",
   results: "결과",
   reply: "답글", react: "반응", share: "공유", moreActions: "더보기",
   copyLink: "링크 복사", saveToDesk: "데스크에 저장", addToTodo: "할 일로",
@@ -183,7 +183,7 @@ export const W = {
   noChange: "바뀐 것 없음", added: (what: string) => `${what} 추가`, rule: (name: string) => `${name} 규칙`,
   ruleOrder: "배정 규칙 순서", alias: (name: string) => `${name} 별칭`, modeDefault: (mode: string) => `${mode} 기본`,
   rollbackOne: "한 단계 되돌리기", rollbackQuestion: "이전 설정으로 되돌리기",
-  stuck: "문제 생김", restAsRecommended: "나머지는 추천대로", answer: "답",
+  stuck: "문제 생김", restAsRecommended: "나머지는 추천대로", judgement: "판단", answer: "답",
   // A goal ring's name for assistive tech. A part above 0 never reads 0%, and one below 1 never reads 100%.
   progressOf: (done: number, planned: number) => `진행 ${done}/${planned}`,
   progressUnknown: "진행률 미상", progressPercent: (part: number) => `${part > 0 && part < 1 ? Math.min(99, Math.max(1, Math.round(part * 100))) : Math.round(part * 100)}%`,
