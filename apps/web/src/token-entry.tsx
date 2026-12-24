@@ -1,6 +1,6 @@
 import { useRef, useState } from "preact/hooks";
 import type { Store } from "../../client/src/data/store";
-import { headerToken, readToken, writeToken } from "../../client/src/data/token";
+import { forgetToken, headerToken, readToken, writeToken } from "../../client/src/data/token";
 import { W } from "../../client/src/words";
 import { clearKeptDrafts } from "./kept-drafts";
 import { clearChats } from "./screens/talk";
@@ -13,8 +13,10 @@ export function TokenEntry({ store, onKept }: { store: Store; onKept: (token: st
     if (!trimmed || entering.current) return;
     if (!headerToken(trimmed)) { setRefused(true); setUnkept(false); return; }
     if (trimmed !== before) clearChats(store);
-    // Before the token is stored, so that no window ever finds the new one beside the old account's name.
-    const cleared = trimmed === readToken() ? null : clearKeptDrafts().catch((error) => console.error("the kept drafts were not removed yet", error));
+    // The old token goes first and the new one comes last, so that no window names an account in between.
+    const another = trimmed !== readToken();
+    if (another) forgetToken();
+    const cleared = !another ? null : clearKeptDrafts().catch((error) => console.error("the kept drafts were not removed yet", error));
     if (!writeToken(trimmed)) { setUnkept(true); setRefused(false); return; }
     if (cleared) {
       // Going on can replace the page, which would end the clearing.
