@@ -488,6 +488,7 @@ async fn the_year_records_only_what_each_agent_lived_and_touches_nothing_else() 
                 mood: None,
                 held_lines: Vec::new(),
                 inner_text: None,
+                inner_uses: Vec::new(),
                 sources: Vec::new(),
                 bond: Some(BondSlot {
                     state,
