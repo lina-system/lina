@@ -988,19 +988,23 @@ pub fn is_idea_note(text: &str) -> bool {
         || lower.starts_with("언젠가 ")
 }
 
+/// The agent of the first configured domain rule an `owner_todo` matches.
+pub fn domain_todo_agent(text: &str, config: &IntakeConfig) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    config
+        .todo_domain_rules
+        .iter()
+        .find(|rule| {
+            rule.keywords
+                .iter()
+                .any(|kw| !kw.is_empty() && lower.contains(&kw.to_ascii_lowercase()))
+        })
+        .map(|rule| rule.agent.clone())
+}
+
 /// Select the assigned agent for an `owner_todo` using configured domain rules, defaulting to `operations`.
 pub fn select_todo_agent(text: &str, config: &IntakeConfig) -> String {
-    let lower = text.to_ascii_lowercase();
-    for rule in &config.todo_domain_rules {
-        if rule
-            .keywords
-            .iter()
-            .any(|kw| !kw.is_empty() && lower.contains(&kw.to_ascii_lowercase()))
-        {
-            return rule.agent.clone();
-        }
-    }
-    DEFAULT_OWNER_TODO_AGENT.to_owned()
+    domain_todo_agent(text, config).unwrap_or_else(|| DEFAULT_OWNER_TODO_AGENT.to_owned())
 }
 
 /// Choose `(work_kind, work_size, work_kit)` using configured kit rules first, then sensible defaults.

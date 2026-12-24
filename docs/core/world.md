@@ -126,10 +126,27 @@ Per the owner decision of 2026-12-18 ([#1951](https://github.com/lina-system/lin
 
 ## Agents and settings
 
-- **[Schema](../store.md#schemas).** `world.agents` stores each agent's identity and runtime settings. `world.person` stores the owner profile, including the default keeper agent `lina_agent`. `world.tastes`, `world.taste_evidence`, and `world.taste_events` hold both preserved `0028` legacy rows (`entry_mode = 'legacy'`) and episode-gated taste and whereabouts records (`entry_mode = 'episode'`, migration `0346`). `world.taste_voice_measurements` remains unused by the core.
+- **[Schema](../store.md#schemas).** `world.agents` stores each agent's identity and runtime settings. `world.person` stores the owner profile and [the person's assignments](#the-persons-assignments). `world.tastes`, `world.taste_evidence`, and `world.taste_events` hold both preserved `0028` legacy rows (`entry_mode = 'legacy'`) and episode-gated taste and whereabouts records (`entry_mode = 'episode'`, migration `0346`). `world.taste_voice_measurements` remains unused by the core.
 - **Configuration (`core/src/world/agent.rs`).** On an owner device, `PATCH /api/lina/agents/{agent}` accepts `display_name`, `color`, `specialty`, `model`, `reasoning_effort`, and `timezone`. It returns the same card as `GET /api/lina/agents`. `GET /api/lina/agents/{agent}` returns the time zone, stored thinking depth, and a read-only relationship line for the owner. The card masks the depth when the agent has no explicit model. The line says when no record exists. The view omits `taste_summary` until adopted, non-stopped tastes exist, then formats a short character-profile sentence without IDs, counts, numerical state, or persona text. Both routes exclude persona, instructions, and memory. `lina-core agent set` also supports `--persona`, `--workdir`, `--role`, and `--mcp-servers`.
 - **Pictures.** The authenticated avatar route reads `assets/avatar.png` or `assets/avatar.jpg` in the agent's private folder. The default agent uses `LINA_HOME/assets`. The server reduces images over 1,000,000 bytes in memory and leaves the original alone. An absent or unreadable picture leaves the agent's initial on its face colour.
 - **Model validation.** When model listings are loaded from the Magpie gateway (`Levels::read`), agent updates validate that the requested model is listed and that `reasoning_effort` is supported for that model.
+
+### The person's assignments
+
+Who leads, who keeps the person's to-dos, who watches progress and which time zone the person lives in are saved apart (`core/src/world/assignments.rs`, lina#1634). `GET /api/lina/person/assignments` reads all four. On an owner device, `PATCH` changes only the fields it names. `lina-core person set` saves through the same operation. The server's installer runs it before the gateway need be up, so it checks models only when the gateway lists them.
+
+| Field | Column of `world.person` | What it decides | While nothing is chosen |
+| --- | --- | --- | --- |
+| `lead` | `lina_agent` | Who answers [words that name no agent](goals.md#unified-intake) and takes a shell run that names none. The settings read shows the same agent as `lina_agent`. | Such words are refused. |
+| `todo_agent` | `todo_agent` | Who keeps a to-do added without naming an agent, the account matching card, channel notices and a node invited from the app. | The first lead (`first_lead`), also after the lead changes. |
+| `watch_agent` | `watch_agent` | Who is told of every goal that stalls. | Nobody. |
+| `timezone` | `timezone` | The person's days, due dates, quiet hours, the zone of a schedule that names none, the date and time every agent's turn is told, and the day under which what the person says is kept. | The lead's time zone; each agent's turn is told its own. |
+
+- **A change of lead moves nothing else.** The first change saves the earlier lead in `first_lead` and its time zone in `timezone`, in the same transaction. Open goals, to-dos, routines and conversations keep their agent, and each routine keeps its zone and next time.
+- **All or nothing.** Each named agent must be served and its model listed by the gateway. The core refuses an unknown agent (`404 unknown_agent`), an unlisted model (`409 agent_unreachable`) and any change of agent while the gateway does not answer (`503 models_unreachable`). A refused or failed change leaves every assignment as it was.
+- **An outage changes nothing.** The core never picks another lead by itself.
+- **No authority.** An assignment grants no access, approval or goal. The lead reads the shared work record like every agent, and [each goal's agent](../AGENT-ROLES.md) keeps its result.
+- **Reuse.** `assignments::save` runs in the caller's owner transaction, so a larger switch can commit it together with its own writes. Each change appends one `agents` event of kind `responsibilities`, on which clients read their settings again.
 
 ## Agent folders and persona injection
 

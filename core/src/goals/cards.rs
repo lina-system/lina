@@ -7,7 +7,7 @@ const LINKING: &str = "linking";
 const QUESTION: &str = "Which of these accounts are the same person?";
 
 pub(crate) async fn keeper(tx: &Transaction<'_>) -> Result<Option<AgentId>, StoreError> {
-    Ok(super::person(tx).await?.lina_agent.map(AgentId::new))
+    Ok(super::person(tx).await?.keeper().map(AgentId::new))
 }
 
 pub(crate) async fn identity(tx: &Transaction<'_>) -> Result<Option<TodoId>, StoreError> {

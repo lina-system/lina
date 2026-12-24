@@ -103,13 +103,13 @@ async fn node_invite(
     let by = device.by();
     let code = nodes::invite_code();
     app.shared(async |tx| {
-        let Some(keeper) = goals::person(tx).await?.lina_agent else {
+        let Some(keeper) = goals::cards::keeper(tx).await? else {
             return Ok(Err(Refusal::conflict(
                 "no_keeper",
                 "the person has no agent to keep a node",
             )));
         };
-        let (keeper, life) = (AgentId::new(keeper), nodes::INVITE_LIFE);
+        let life = nodes::INVITE_LIFE;
         let invited =
             nodes::machine_invite_as(tx, name, &keeper, &code, life, roles.as_deref(), &by).await?;
         Ok(invited.map(drop).map_err(|refused| match refused {

@@ -499,6 +499,40 @@ pub async fn served_agents(tx: &Transaction<'_>) -> Result<Vec<ServedAgent>, Sto
         .collect())
 }
 
+/// The served agent `text` opens by calling, by id or display name: "Beta, ...", "@beta ..." or "베타야 ...". The
+/// longest name called wins. A name two agents share, or one the sentence only mentions, calls nobody.
+pub fn named_agent<'a>(text: &str, served: &'a [ServedAgent]) -> Option<&'a str> {
+    let lower = text.trim_start().to_lowercase();
+    let (at, said) = match lower.strip_prefix('@') {
+        Some(rest) => (true, rest),
+        None => (false, lower.as_str()),
+    };
+    let called = |name: &str| {
+        let name = name.trim().to_lowercase();
+        let rest = said
+            .strip_prefix(name.as_str())
+            .filter(|_| !name.is_empty())?;
+        let (vocative, rest) = match rest.strip_prefix(['야', '아', '님']) {
+            Some(after) => (true, after),
+            None => (at, rest),
+        };
+        let stop = rest.trim_start_matches([',', '.', ':', '!', '?', '，', '、']);
+        let calls = stop.is_empty()
+            || stop.starts_with(char::is_whitespace) && (vocative || stop.len() < rest.len());
+        calls.then_some(name.len())
+    };
+    let mut found: Vec<(usize, &str)> = served
+        .iter()
+        .filter_map(|a| Some((called(&a.id).max(called(&a.name))?, a.id.as_str())))
+        .collect();
+    found.sort_unstable_by(|a, b| b.cmp(a));
+    match found[..] {
+        [(first, _), (second, _), ..] if first == second => None,
+        [(_, agent), ..] => Some(agent),
+        [] => None,
+    }
+}
+
 /// Resolves who should handle an unaddressed statement using ONLY `world.responsibility_areas`,
 /// `world.responsibilities`, `world.agent_list`, and `world.person.lina_agent`.
 ///
@@ -1203,6 +1237,34 @@ mod tests {
             ),
             OwnerIntent::Unclear
         );
+    }
+
+    #[test]
+    fn only_a_message_that_opens_by_calling_one_agent_names_it() {
+        let served = [
+            ("muse", "뮤즈"),
+            ("beta", "Beta"),
+            ("b2", "Beta Two"),
+            ("twin", "Muse"),
+        ]
+        .map(|(id, name)| ServedAgent {
+            id: id.into(),
+            name: name.into(),
+        });
+        for (text, named) in [
+            ("Beta, what is next?", Some("beta")),
+            ("@beta what is next?", Some("beta")),
+            ("beta two: what is next?", Some("b2")),
+            ("@beta two what is next?", Some("b2")),
+            ("뮤즈야 오늘 일정 알려줘", Some("muse")),
+            ("Beta", Some("beta")),
+            ("Beta testing starts today", None),
+            ("beta.example.com is down", None),
+            ("Ask Beta, please", None),
+            ("Muse, sing", None),
+        ] {
+            assert_eq!(named_agent(text, &served), named, "{text}");
+        }
     }
 
     #[test]

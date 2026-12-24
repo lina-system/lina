@@ -33,7 +33,7 @@ use lina_core::store::{AgentId, CoreLock, OwnerStore, Store, StoreError};
 use lina_core::talk::{before, lines};
 use lina_core::upkeep::backfill::{self, BackfillError};
 use lina_core::voice::{self, VoiceError};
-use lina_core::world::{agent, responsibilities};
+use lina_core::world::{agent, assignments, responsibilities};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinHandle;
@@ -67,7 +67,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core keep channels held <channel> <machine>
        lina-core keep channels lift <channel> <machine>
        lina-core person show
-       lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
+       lina-core person set [--lina-agent <id>] [--todo-agent <id>] [--watch-agent <id>] [--timezone <zone>] [--name <text>]
        lina-core responsibility list
        lina-core responsibility set <area> <agent> [--scope <scope>] [--label <text>] [--keywords <a,b>] [--default | --backup]
        lina-core responsibility remove <area> <agent> [--scope <scope>]
@@ -1038,31 +1038,34 @@ async fn person_set(client: &mut Client, flags: &[&str]) -> Result<(), Error> {
     if flags.is_empty() {
         return Err(Error::Usage);
     }
-    let (mut lina_agent, mut watch_agent, mut name) = (None, None, None);
+    let mut change = assignments::Change::default();
     parse_pairs(flags, |flag, value| {
         if value.is_empty() {
             return Err(Error::Usage);
         }
         match flag {
-            "--lina-agent" => lina_agent = Some(value),
-            "--watch-agent" => watch_agent = Some(value),
-            "--name" => name = Some(value),
+            "--lina-agent" => change.lead = Some(value),
+            "--todo-agent" => change.todo_agent = Some(Some(value)),
+            "--watch-agent" => change.watch_agent = Some(Some(value)),
+            "--timezone" => change.timezone = Some(value),
+            "--name" => change.name = Some(value),
             _ => return Err(Error::Usage),
         }
         Ok(())
     })?;
+    let lv = if change.agents().next().is_some() {
+        levels().await
+    } else {
+        agent::Levels::default()
+    };
     let tx = client.transaction().await?;
-    for id in [lina_agent, watch_agent].into_iter().flatten() {
-        let sql =
-            "SELECT EXISTS (SELECT FROM world.agent_list WHERE id = $1 AND model IS NOT NULL)";
-        if !tx.query_one(sql, &[&id]).await?.get::<_, bool>(0) {
-            return Err(Error::NoAgent(id.to_owned()));
-        }
-    }
-    let sql = "INSERT INTO world.person AS p (lina_agent, watch_agent, name) VALUES ($1, $2, $3) \
-        ON CONFLICT (singleton) DO UPDATE SET lina_agent = coalesce(EXCLUDED.lina_agent, p.lina_agent), \
-        watch_agent = coalesce(EXCLUDED.watch_agent, p.watch_agent), name = coalesce(EXCLUDED.name, p.name)";
-    tx.execute(sql, &[&lina_agent, &watch_agent, &name]).await?;
+    assignments::save(&tx, &change, &lv)
+        .await
+        .map_err(|error| match error {
+            assignments::SaveError::Fault(assignments::Fault::NotActive(id)) => Error::NoAgent(id),
+            assignments::SaveError::Postgres(error) => Error::Postgres(error),
+            fault => Error::Storage(fault.to_string()),
+        })?;
     tx.commit().await?;
     Ok(())
 }

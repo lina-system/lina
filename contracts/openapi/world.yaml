@@ -29,6 +29,16 @@ paths:
       parameters: [{name: agent, in: path, required: true, schema: {type: string}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AgentChange'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/AgentCard'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /person/assignments:
+    get:
+      operationId: readAssignments
+      summary: Who leads, keeps the person's to-dos and watches progress, and the person's time zone
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Assignments'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+    patch:
+      operationId: changeAssignments
+      summary: Change only the named assignments, without moving goals, to-dos, grants or the person's time zone
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/AssignmentsChange'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Assignments'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
   /responsibilities:
     get:
       operationId: listResponsibilities
@@ -71,6 +81,25 @@ components:
       required: [id, name, specialty, model, reasoning_effort, color]
       properties: {id: {type: string}, name: {type: string}, specialty: {type: string}, model: {type: string, nullable: true}, reasoning_effort: {type: string, nullable: true}, color: {type: string, nullable: true, pattern: '^#[0-9A-Fa-f]{6}$'}, last_message_at: {type: number}}
     AgentChange: {type: object, additionalProperties: false, properties: {display_name: {type: string, minLength: 1}, color: {type: string, pattern: '^#[0-9A-Fa-f]{6}$'}, specialty: {type: string}, model: {type: string}, reasoning_effort: {type: string}, timezone: {type: string}}}
+    Assignments:
+      type: object
+      additionalProperties: false
+      required: [lead, todo_agent, watch_agent, timezone]
+      properties:
+        lead: {type: string, nullable: true, description: 'Answers what names no agent. The same agent as `lina_agent` of the settings read.'}
+        todo_agent: {type: string, nullable: true, description: 'Keeps the to-dos the person adds without naming an agent. Until one is chosen this is the first lead, also after the lead changes.'}
+        watch_agent: {type: string, nullable: true, description: 'Is told of every goal that stalls. Null when nobody watches.'}
+        timezone: {type: string, minLength: 1, description: 'The IANA time zone the person''s days and due dates are read in. It follows the time zone of the first lead until it is set or the lead changes, and stays from then on.'}
+    AssignmentsChange:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: A field left out keeps its saved value.
+      properties:
+        lead: {type: string, minLength: 1}
+        todo_agent: {type: string, nullable: true, minLength: 1, description: Null takes the choice back.}
+        watch_agent: {type: string, nullable: true, minLength: 1, description: Null leaves nobody watching.}
+        timezone: {type: string, minLength: 1}
     ResponsibilityArea:
       type: object
       additionalProperties: false

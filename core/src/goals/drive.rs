@@ -592,33 +592,39 @@ pub(crate) async fn live(tx: &Transaction<'_>, goal: GoalId) -> Result<i64, Stor
     Ok(tx.query_one(LIVE, &[&goal.0]).await?.get(0))
 }
 
-/// The person's time zone from their LINA agent (read under its RLS scope), or UTC.
-pub(crate) async fn person_zone(store: &Store) -> Result<String, StoreError> {
-    let person = store.shared(async |tx| goals::person(tx).await).await?;
-    let Some(lina) = person.lina_agent.map(AgentId::new) else {
-        return Ok("UTC".to_owned());
+/// The person's own time zone, else their lead's, whichever agent the transaction acts for: a lead's row is read in
+/// the lead's own scope.
+async fn own_zone(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
+    let person = goals::person(tx).await?;
+    if person.timezone.is_some() {
+        return Ok(person.timezone);
+    }
+    let Some(lead) = person.lina_agent.map(AgentId::new) else {
+        return Ok(None);
     };
-    store
-        .scoped(&lina, async |tx| {
-            Ok(tx
-                .query_opt(ZONE, &[&lina.as_str()])
-                .await?
-                .map_or_else(|| "UTC".to_owned(), |r| r.get(0)))
-        })
-        .await
+    store::within(tx, &lead, async || {
+        Ok(tx
+            .query_opt(ZONE, &[&lead.as_str()])
+            .await?
+            .map(|r| r.get(0)))
+    })
+    .await
 }
 
-/// Best-effort timezone lookup inside an existing transaction: person's LINA agent, then `keeper`,
+/// The person's time zone, or UTC.
+pub(crate) async fn person_zone(store: &Store) -> Result<String, StoreError> {
+    let zone = store.shared(async |tx| own_zone(tx).await).await?;
+    Ok(zone.unwrap_or_else(|| "UTC".to_owned()))
+}
+
+/// Best-effort timezone lookup inside an existing transaction: the person's, then `keeper`'s,
 /// then `settings.dnd.zone`, falling back to UTC.
 pub(crate) async fn zone_in_tx(
     tx: &Transaction<'_>,
     keeper: &AgentId,
 ) -> Result<String, StoreError> {
-    let person = goals::person(tx).await?;
-    if let Some(lina) = person.lina_agent.as_deref()
-        && let Some(row) = tx.query_opt(ZONE, &[&lina]).await?
-    {
-        return Ok(row.get(0));
+    if let Some(zone) = own_zone(tx).await? {
+        return Ok(zone);
     }
     if let Some(row) = tx.query_opt(ZONE, &[&keeper.as_str()]).await? {
         return Ok(row.get(0));
