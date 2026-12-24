@@ -1,5 +1,5 @@
--- Reading an old message again must not bring back a line that was replaced, ended or forgotten since. Only a message
--- sent after the correction or the forget states the fact anew, whichever messages the closed line cited.
+-- Reading an old message again must not bring back a line that was replaced, ended or forgotten since. A fact that cites
+-- an old message is refused, also when it cites a later one beside it: the later one may say nothing about it.
 -- Rollback: restore memory.add_line from 0292_contested_facts.sql.
 
 CREATE OR REPLACE FUNCTION memory.add_line(
@@ -20,43 +20,42 @@ AS $function$
 DECLARE
     written record;
     folded text := memory.fold(add_line.text);
-    stated bigint[] := add_line.sources;
-    closed timestamptz;
 BEGIN
     IF cardinality(add_line.sources) > 0 AND public.lina_current_person() IS NOT NULL THEN
         PERFORM memory.check_sources(add_line.sources);
-        -- A correction dates from the message that made it: this message may be read long after a later one was sent.
-        SELECT max(coalesce(
-            (SELECT max(coalesce(m.ts, m.observed_at)) FROM talk.messages AS m WHERE m.message_id = ANY(e.sources)),
-            e.at)) INTO closed
-        FROM memory.lines AS l
-        JOIN memory.line_events AS e ON e.line_id = l.line_id AND e.kind = l.state
-        WHERE l.state IN ('replaced', 'ended')
-            AND l.agent_id IN ('*', public.lina_current_agent())
-            AND l.holder = public.lina_current_person()
-            AND (l.page_slug = add_line.page
-                 OR (add_line.page IS NULL AND l.page_slug IS NULL AND l.who = add_line.who))
-            AND memory.fold(l.text) = folded;
-        SELECT greatest(closed, max(f.forgotten_at)) INTO closed
-        FROM memory.forgotten AS f
-        WHERE f.kind = 'line' AND f.source_message_id = ANY(add_line.sources)
-            AND f.content_sha256 = encode(sha256(convert_to(folded, 'UTF8')), 'hex');
-        IF closed IS NOT NULL THEN
-            SELECT coalesce(array_agg(c.message_id ORDER BY c.n), '{}') INTO stated
-            FROM unnest(add_line.sources) WITH ORDINALITY AS c(message_id, n)
-            JOIN talk.messages AS m ON m.message_id = c.message_id
-            WHERE coalesce(m.ts, m.observed_at) > closed;
-            IF cardinality(stated) = 0 AND coalesce(cardinality(add_line.spans), 0) = 0 THEN
-                RETURN NULL;
-            END IF;
+        IF EXISTS (
+            SELECT 1 FROM memory.forgotten AS f
+            WHERE f.kind = 'line' AND f.source_message_id = ANY(add_line.sources)
+                AND f.content_sha256 = encode(sha256(convert_to(folded, 'UTF8')), 'hex')) THEN
+            RETURN NULL;
+        END IF;
+        -- An old message is one the closed line cites, or one sent no later than the message that corrected it. A
+        -- message that took part in the correction itself can also say that the fact holds again.
+        IF EXISTS (
+            SELECT 1 FROM memory.lines AS l
+            JOIN memory.line_events AS e ON e.line_id = l.line_id AND e.kind = l.state
+            JOIN talk.messages AS m ON m.message_id = ANY(add_line.sources)
+            WHERE l.state IN ('replaced', 'ended')
+                AND l.agent_id IN ('*', public.lina_current_agent())
+                AND l.holder = public.lina_current_person()
+                AND (l.page_slug = add_line.page
+                     OR (add_line.page IS NULL AND l.page_slug IS NULL AND l.who = add_line.who))
+                AND memory.fold(l.text) = folded
+                AND (EXISTS (SELECT 1 FROM memory.line_sources AS s
+                             WHERE s.line_id = l.line_id AND s.message_id = m.message_id)
+                     OR (m.message_id <> ALL(e.sources)
+                         AND coalesce(m.ts, m.observed_at) <= (
+                             SELECT min(coalesce(k.ts, k.observed_at)) FROM talk.messages AS k
+                             WHERE k.message_id = ANY(e.sources))))) THEN
+            RETURN NULL;
         END IF;
     END IF;
     SELECT * INTO written
-    FROM memory.write_line(add_line.page, add_line.who, add_line.at, add_line.text, stated, NULL,
+    FROM memory.write_line(add_line.page, add_line.who, add_line.at, add_line.text, add_line.sources, NULL,
                            add_line.spans, add_line.use_state, NULL, NULL, add_line.subject_key);
     IF written.outcome = 'similar' THEN
         SELECT * INTO written
-        FROM memory.write_line(add_line.page, add_line.who, add_line.at, add_line.text, stated, NULL,
+        FROM memory.write_line(add_line.page, add_line.who, add_line.at, add_line.text, add_line.sources, NULL,
                                add_line.spans, add_line.use_state, NULL, written.line_id, add_line.subject_key);
     END IF;
     RETURN CASE WHEN written.outcome = 'added' THEN written.line_id END;

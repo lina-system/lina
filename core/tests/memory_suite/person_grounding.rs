@@ -209,11 +209,12 @@ async fn read_with(s: &Store, facts: &[(&str, &[u8])]) -> String {
 const LIVE: &str =
     "SELECT text FROM memory.lines WHERE state IN ('current', 'contested') ORDER BY line_id";
 
-/// Every way a model can name the first of two messages, or both, as the source of a fact.
+/// Ways a model can cite the messages of a conversation. The first states the fact; the last came after its correction
+/// and says nothing about it.
 const CITED: [(&str, &[u8]); 4] = [
     ("one", &[1]),
     ("two", &[2]),
-    ("both", &[1, 2]),
+    ("later", &[1, 3]),
     ("none", &[]),
 ];
 
@@ -238,6 +239,7 @@ async fn an_old_message_does_not_bring_back_a_replaced_or_ended_fact() {
         )
         .await;
         owner_says(&o, read, "bergen", "I moved to Bergen and sold the boat.").await;
+        owner_says(&o, unread, "weather", "What is the weather tomorrow?").await;
         // Sent after the correction, but stored before the agent acts on it.
         let later = open_conv(&o, "a", "app").await;
         owner_says(&o, later, "back", "I moved back to Oslo.").await;
@@ -321,6 +323,8 @@ async fn a_forgotten_line_does_not_stop_the_facts_beside_it() {
         .await
         .unwrap();
 
+        owner_says(&o, conv, "weather", "What is the weather tomorrow?").await;
+
         let asked = read_with(&s, &[(BEES, cited), (TEA, &[1])]).await;
         assert!(!asked.contains(BEES), "{asked}");
         let stored: Vec<String> = rows! { o, STORED };
@@ -337,4 +341,41 @@ async fn a_forgotten_line_does_not_stop_the_facts_beside_it() {
         let stored: Vec<String> = rows! { o, STORED };
         assert_eq!(stored, [TEA, BEES], "{name}");
     }
+}
+
+/// Adds `text` about the person's home, from the messages `uids`.
+async fn home(s: &Store, at: &str, text: &str, uids: &[&str]) -> Option<i64> {
+    sc!(s, "a", |tx| {
+        Ok(tx
+            .query_one(
+                "SELECT memory.add_line(memory.page_of('person:owner', false), NULL, $1::text::date, $2,
+                     ARRAY(SELECT message_id FROM talk.messages WHERE uid = ANY($3)), subject_key => 'home')",
+                &[&at, &text, &uids],
+            )
+            .await?
+            .get::<_, Option<i64>>(0))
+    })
+}
+
+#[tokio::test]
+async fn a_message_that_took_part_in_a_correction_can_state_the_fact_again() {
+    const OSLO: &str = "The person lives in Oslo.";
+    const BERGEN: &str = "The person lives in Bergen.";
+    let db = db_init("person_moved_back", &["a"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 1).await;
+    let conv = open_conv(&o, "a", "app").await;
+    owner_says(&o, conv, "oslo", "I live in Oslo.").await;
+    owner_says(&o, conv, "bergen", "I moved to Bergen in spring.").await;
+    owner_says(&o, conv, "back", "In November I moved back to Oslo.").await;
+    assert!(home(&s, "2026-12-01", OSLO, &["oslo"]).await.is_some());
+    // The model cites both later messages for the move.
+    assert!(
+        home(&s, "2026-12-20", BERGEN, &["bergen", "back"])
+            .await
+            .is_some()
+    );
+    let live: Vec<String> = rows! { o, LIVE };
+    assert_eq!(live, [BERGEN]);
+    assert!(home(&s, "2026-12-20", OSLO, &["back"]).await.is_some());
 }

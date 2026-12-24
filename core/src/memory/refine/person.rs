@@ -82,7 +82,7 @@ that joins independent facts. Never state one fact twice in other words.
 itself. State none of them again, in the same words or in others.
 - Lines listed under \"No longer true\" were written down from the messages numbered with them and were corrected or \
 ended since. State none of them again from those messages, in the same words or in others. A later message that \
-states the fact anew counts.
+states the fact anew counts: cite only that one.
 - Resolve every relative date or time (\"yesterday\", \"next Friday\") to an absolute one against the date of the \
 message it comes from.
 - Write each conclusion so it stands alone for a reader who knows only the person: no pronoun or relative time left \
