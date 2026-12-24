@@ -6,7 +6,8 @@ import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { type Browser, chromium } from "playwright-core";
+import { type Gate, startGate } from "../../../tests/browser/src/gate.ts";
+import { type GatedBrowser, launch } from "../src/egress.ts";
 import { Run, Runs } from "../src/run.ts";
 
 const PAGES: Record<string, string> = {
@@ -23,24 +24,27 @@ const PAGES: Record<string, string> = {
 };
 
 describe("a run", () => {
-  let browser: Browser;
+  let browser: GatedBrowser;
+  let gate: Gate;
   let server: http.Server;
   let base: string;
   let runDir: string;
   let run: Run;
 
   before(async () => {
-    browser = await chromium.launch({ chromiumSandbox: true });
     server = http.createServer((req, res) => {
       if (req.method === "POST" && req.url === "/moved") return res.writeHead(303, { location: "/other?token=abc" }).end();
       res.writeHead(200, { "content-type": "text/html" }).end(`<title>t</title>${PAGES[req.url!] ?? ""}`);
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    gate = await startGate([base]);
+    browser = await launch(gate.url);
     runDir = await fs.mkdtemp(path.join(os.tmpdir(), "host-run-"));
   });
   after(async () => {
     await browser.close();
+    await gate.stop();
     server.close();
     await fs.rm(runDir, { recursive: true, force: true });
   });
