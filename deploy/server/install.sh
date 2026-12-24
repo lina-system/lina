@@ -857,17 +857,21 @@ wait_listening() {
 }
 
 step_service() {
-    local unit=$unit_dir/lina-server.service fresh=0 did=() list
+    local unit=$unit_dir/lina-server.service fresh=0 start="started it" did=() list
     if ! cmp -s "$root/lina-server.service" "$unit"; then
         mkdir -p "$unit_dir"
         install -m 644 "$root/lina-server.service" "$unit"
         fresh=1
         did+=("installed the unit")
     fi
-    # A run that was cut short can have installed the unit without systemd reading it.
+    # A run that was cut short can have installed the unit without systemd reading it. A running server stops before that,
+    # so that wherever this one is cut short, the next run starts the server with the new unit.
     if ((fresh)) || [[ $(systemctl --user show -p NeedDaemonReload --value lina-server) == yes ]]; then
+        if systemctl --user is-active --quiet lina-server; then
+            systemctl --user stop lina-server
+            start="restarted it"
+        fi
         systemctl --user daemon-reload
-        fresh=1
     fi
     # From here on the programs, the store and the unit fit together, so a run after a killed one can start this release.
     [[ ! -e $was_running ]] || core --version | awk '{print $2}' >"$was_running"
@@ -877,10 +881,7 @@ step_service() {
     fi
     if ! systemctl --user is-active --quiet lina-server; then
         systemctl --user start lina-server
-        did+=("started it")
-    elif ((fresh)); then
-        systemctl --user restart lina-server
-        did+=("restarted it")
+        did+=("$start")
     fi
     rm -f "$was_running"
     if [[ ! -e /var/lib/systemd/linger/$user ]]; then
