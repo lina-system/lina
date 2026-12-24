@@ -102,7 +102,7 @@ impl Seal {
         }
     }
 
-    /// Copies the folder to another file system. `to` appears only once it is whole.
+    /// Copies the folder to another file system. `to` appears only once it is whole, and a copy that fails leaves nothing.
     fn copy_out(&self, to: &Path) -> io::Result<()> {
         let (Some(parent), Some(name)) = (to.parent(), to.file_name()) else {
             return Err(io::Error::other(format!("{} is no folder", to.display())));
@@ -111,8 +111,20 @@ impl Seal {
         let mut partial = name.to_owned();
         partial.push(".partial");
         parent.remove(&partial)?;
-        Dir::open(&self.dir, "")?.copy_into(&parent.sub(&partial)?)?;
-        parent.rename(&partial, name)
+        let copied = parent
+            .sub(&partial)
+            .and_then(|to| Dir::open(&self.dir, "")?.copy_into(&to))
+            .and_then(|()| parent.rename(&partial, name));
+        // The disk may be full, and other runs need the room.
+        if copied.is_err()
+            && let Err(error) = parent.remove(&partial)
+        {
+            eprintln!(
+                "lina-node: could not remove the part of a copy beside {}: {error}",
+                to.display()
+            );
+        }
+        copied
     }
 
     /// The one place that starts git: isolated from prompts, hooks, replace objects, grafts and background gc, and from
@@ -601,6 +613,20 @@ mod tests {
         assert_eq!(git(&work, &["rev-parse", "HEAD"]), git(seal.dir(), &["rev-parse", "HEAD"]));
         assert_eq!(fs::read_link(work.join("dangling")).unwrap(), Path::new("nowhere"));
         assert!(!temp.path().join("task/work.partial").exists());
+    }
+
+    #[test]
+    fn a_copy_to_another_file_system_that_fails_leaves_nothing_there() {
+        let temp = TempDir::new("seal-copy-fails");
+        let seal = Seal::create(temp.path()).unwrap();
+        write(&seal.dir().join("folder/file"), "whole");
+        // Stands for any failure on the way, such as a full disk: no copy can be made of a named pipe.
+        assert!(Command::new("mkfifo").arg(seal.dir().join("pipe")).status().unwrap().success());
+        let task = temp.path().join("task");
+        fs::create_dir(&task).unwrap();
+        assert!(seal.copy_out(&task.join("work")).is_err(), "set-up: the copy did not fail");
+        let left: Vec<_> = fs::read_dir(&task).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(left.is_empty(), "a failed copy left its half: {left:?}");
     }
 
     #[test]
