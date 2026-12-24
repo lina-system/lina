@@ -61,7 +61,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         )
 }
 
-/// Each conversation keeps its channel through handoff. Only inputs already subscribed
+/// Each conversation keeps its stop sender through handoff. Only inputs already subscribed
 /// when the opening message matches hear the stop, including the after-this queue.
 #[derive(Default)]
 pub(crate) struct Replies(std::sync::Mutex<HashMap<Uuid, Reply>>);

@@ -17,6 +17,8 @@ pub enum RoutineError {
     Cron(String, String),
     #[error("unknown time zone {0:?}")]
     Zone(String),
+    #[error("a routine, monitor, or follow-up needs a name")]
+    Name,
     #[error("a new routine needs a cron expression, a time zone and a prompt")]
     Incomplete,
     #[error("no agent {0}")]

@@ -365,7 +365,7 @@ async fn ask_write(
     );
     let task = goal_task(tx, goal, n).await?;
     let target = write_grant::target(&asked.target).ok_or_else(|| {
-        err("write.target must be an absolute path below the root, with no `.` or `..` in it")
+        err("write.target must be an absolute path below the root, on one line and with no `.` or `..` in it")
     })?;
     let node = nodes::joined(tx, &asked.node)
         .await?
