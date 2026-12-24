@@ -120,6 +120,29 @@ async fn start_work(s: &Store, goal: Uuid) -> Active {
 
     (claimed.run, claimed.claim)
 }
+/// The agent that keeps the task of `run` and the task's Forge issue, after `edit` numbers it if one is given.
+async fn forge_issue(
+    s: &Store,
+    (run, _): Active,
+    edit: Option<goals::IssueEdit<'_>>,
+) -> (Value, Value) {
+    let item = common::shared(s, async |tx| {
+        let task = tx
+            .query_one(
+                "SELECT task_id FROM goals.runs WHERE run_id = $1",
+                &[&run.0],
+            )
+            .await?
+            .get(0);
+        if let Some(edit) = edit {
+            goals::forge_issue(tx, goals::TaskId(task), "album", edit).await?;
+        }
+        goals::item(tx, task, Duration::ZERO).await
+    })
+    .await;
+    let item = serde_json::to_value(item).unwrap();
+    (item["agent"].clone(), item["task"]["forge_issue"].clone())
+}
 const VERIFIED: &str = "Supplier confirmed delivery on 2027-03-18.";
 const DRAFTS: [&str; 2] = [
     "Draft two of the delivery notes.",
@@ -664,7 +687,18 @@ async fn exercise(name: &str, mode: Case) {
         None
     };
     let draft = json!({"to":"meeting-room", "text":"Menu confirmed"});
+    let mut issue = Value::Null;
     if mode == Case::Outward {
+        let gate = goals::IssueEdit {
+            milestone: Some("Gate"),
+            ..Default::default()
+        };
+        let (agent, numbered) = forge_issue(&s, active.unwrap(), Some(gate)).await;
+        assert_eq!(
+            (&agent, &numbered["number"], &numbered["milestone"]),
+            (&json!("alpha"), &json!(1), &json!("Gate"))
+        );
+        issue = numbered;
         approve(&s, "alpha", begin(&s, active.unwrap(), &draft).await.1).await;
     }
     let stale_card = if mode == Case::Late {
@@ -1287,6 +1321,21 @@ async fn exercise(name: &str, mode: Case) {
         check_late_card(&s, active.unwrap(), card, &draft).await;
     }
     if mode == Case::Outward {
+        // The issue came through the transfer whole, and the new keeper's retry gives out no other (lina#1138).
+        for edit in [None, Some(goals::IssueEdit::default())] {
+            assert_eq!(
+                forge_issue(&s, active.unwrap(), edit).await,
+                (json!("beta"), issue.clone())
+            );
+        }
+        let issues: i64 = common::shared(&s, async |tx| {
+            Ok(tx
+                .query_one("SELECT count(*) FROM goals.forge_issues", &[])
+                .await?
+                .get(0))
+        })
+        .await;
+        assert_eq!(issues, 1);
         check_action(&db, &s, active.unwrap(), &draft).await;
     }
     if mode == Case::RestrictedAfter {
