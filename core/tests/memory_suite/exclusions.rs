@@ -3497,7 +3497,7 @@ async fn a_cancelled_job_of_a_stopped_turn_records_nothing_once_the_values_are_g
             conv,
             turn
         );
-        t.end(turn, "cancelled").await;
+        t.end(turn, "interrupted").await;
         turn
     };
     // A turn that withheld nothing leaves its cancelled job's calls alone.

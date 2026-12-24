@@ -23,7 +23,7 @@ async fn post_to(core: &Core, agent: &str, message: &str) {
 /// The columns of the whole store and the files under the home that hold `text`.
 async fn copies(c: &TurnCtx, text: &str) -> Vec<String> {
     let mut found: Vec<String> = c.col(support::HOLDERS, &[&text]).await;
-    let mut folders = vec![c.stand_in.home.clone()];
+    let mut folders = vec![c.core.home.clone()];
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()) {
             if entry.is_dir() {
@@ -100,7 +100,7 @@ async fn a_job_that_outlives_the_excluding_turn_stores_no_call_with_the_value() 
         assert_eq!(stored, [kept], "{call}");
     }
     // The job removes its engine's folder when it ends, and the search below reads every folder.
-    let engines = c.stand_in.home.join("engine/bg");
+    let engines = c.core.home.join("engine/bg");
     wait_until("the job never ended", async || {
         fs::read_dir(&engines)
             .unwrap()
