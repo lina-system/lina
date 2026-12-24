@@ -83,8 +83,10 @@ LINA_SERVE_FLAGS=--owner-login <your Tailscale login> --owner-devices <device,de
 ```
 
 Name only devices you hold, never the server itself. The core believes `tailscale serve` when `tailscaled` runs as root
-and the core does not. Otherwise add `--local-proxy <the user id tailscaled runs as>`; `ps -o uid= -C tailscaled` prints
-that id. If the core runs as the same user, any command an agent runs can then act as your device
+and the core does not. Otherwise add `--local-proxy <the user id tailscaled runs as>`. When `tailscaled` is a system
+service, `ps -o uid= -p "$(systemctl show -p MainPID --value tailscaled)"` prints that id. Do not look it up by program
+name: a Tailscale SSH session can run a `tailscaled` process as the user who signed in. If the core runs as the same
+user as the service, any command an agent runs can then act as your device
 ([docs/core/README.md](../core/README.md#owner-client-gate)). Without the flag, owner-only changes from the app answer `403`.
 Use Tailscale 1.98 or later, and do not make the user that runs the core the Tailscale operator: a command an agent runs
 could then reach the core through `tailscaled`.
@@ -200,7 +202,8 @@ tool call has no time limit: whichever device gave it, it stays valid until that
    ```
 
    Then run `./lina-core storage check --forge "file://$HOME/lina-server/repos/{repo}.git"`, put back the previous
-   release binaries, `skills/`, and `apps/`, and start the previous build. A dump taken before store migration `0204` names a
+   release binaries, `skills/`, and `apps/`, remove `--local-proxy` from `LINA_SERVE_FLAGS` if that release does not know
+   it, and start the previous build. A dump taken before store migration `0204` names a
    database role that the migration drops: run `CREATE ROLE honcho NOLOGIN` in the database server before restoring it
    ([docs/store.md](../store.md)). Otherwise start `lina-server` and upgrade `lina-node` and `lina-agent-runtime` on each
    node. Then [move memory search to 2,048 dimensions](#move-memory-search-to-2048-dimensions).
@@ -225,7 +228,7 @@ new install sets the same line before its first start: without it, memory search
 3. It is done when it prints `0 rows left` and the index search now uses. No restart is needed.
 
 To go back to the previous release after this migration, stop `lina-server`, put back the previous binaries, `skills/`
-and `apps/`, and start it. Do not restore the dump for this: the store still holds the 1,024-dimensional vectors, without
+and `apps/`, remove `--local-proxy` from `LINA_SERVE_FLAGS` if that release does not know it, and start it. Do not restore the dump for this: the store still holds the 1,024-dimensional vectors, without
 those of sources deleted or changed since, and the name of their model, which the previous release reads. The previous
 release embeds the rows added since in the background. Until it has, search finds those rows by their words. This holds between a release with `memory.embeddings_2048` and the one
 before it. For any other migration, follow [The way back](../core/engine.md#the-way-back).
