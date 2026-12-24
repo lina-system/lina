@@ -180,7 +180,7 @@ export const W = {
   byKind: { app: "앱", cli: "CLI", outside: "바깥 편집", rollback: "되돌리기" } as Readonly<Record<string, string>>,
   noChange: "바뀐 것 없음", added: (what: string) => `${what} 추가`, rule: (name: string) => `${name} 규칙`,
   ruleOrder: "배정 규칙 순서", alias: (name: string) => `${name} 별칭`, modeDefault: (mode: string) => `${mode} 기본`,
-  rollbackOne: "한 단계 되돌리기", rollbackQuestion: "이전 설정으로 되돌리기",
+  rollbackOne: "한 단계 되돌리기", rollbackQuestion: "이전 설정으로 되돌리기", rollbackUnknown: "되돌리기 결과 확인 못 함",
   stuck: "문제 생김", restAsRecommended: "나머지는 추천대로", answer: "답",
   // A goal ring's name for assistive tech. A part above 0 never reads 0%, and one below 1 never reads 100%.
   progressOf: (done: number, planned: number) => `진행 ${done}/${planned}`,

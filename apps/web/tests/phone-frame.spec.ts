@@ -599,6 +599,33 @@ for (const width of [390, 768, 1024, 1440]) {
   });
 }
 
+for (const place of ["me-quick", "profile-menu"]) test(`a refused notification setting is announced also after the focus moved on in ${place}`, async ({ page }) => {
+  let refuse!: () => void;
+  const held = new Promise<void>((resolve) => { refuse = resolve; });
+  await serveCore(page, { routes: [...LIST_ROUTES, ["settings"]], onApi: async (route, url) => {
+    if (url.pathname !== "/api/lina/settings" || route.request().method() !== "PATCH") return false;
+    await held;
+    await route.fulfill({ status: 422, json: { error: { code: "invalid", message: "refused" } } });
+    return true;
+  } });
+  await withToken(page, "token", "/app/#/me");
+  if (place === "profile-menu") await page.getByTestId("person").click();
+  const at = page.getByTestId(place), toggle = at.getByTestId("notification-switch"), next = place === "me-quick" ? page.getByTestId("person") : at.getByTestId("bell");
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  const sent = page.waitForRequest((request) => request.method() === "PATCH");
+  await toggle.click();
+  await sent;
+  await next.focus();
+  await expect(at.getByRole("alert")).toHaveCount(0);
+  refuse();
+  await expect(at.getByRole("alert")).toHaveText("refused");
+  await expect(next).toBeFocused();
+  await toggle.focus();
+  await next.focus();
+  await expect(at.getByRole("alert")).toHaveCount(0);
+  await expect(at.getByText("refused")).toBeVisible();
+});
+
 for (const place of ["me-quick", "profile-menu"]) test(`a notification setting that failed says why in red and keeps its name and switch in place in ${place}`, async ({ page }) => {
   const refusal = "This setting can only be changed from a registered device, so nothing was saved. Check this device in the list of devices. " + "reference".repeat(12);
   let unreadable = false;
