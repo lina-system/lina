@@ -168,7 +168,10 @@ async fn quota(State(app): AppState, headers: HeaderMap) -> Res {
         Ok(data) => {
             let history = app.shared(async |tx| History::read(tx).await).await?;
             // The quotas stand without the accounts: what only those would tell is then `unknown`.
-            let accounts = accounts.unwrap_or_default();
+            let accounts = accounts.unwrap_or_else(|message| {
+                eprintln!("lina-core: no account states: {message}");
+                Value::Null
+            });
             quota_view(&data, &switches(&accounts), &history, now())
         }
         Err(message) => json!({"quota": null, "missing": null, "errors": unread(message)}),
@@ -213,7 +216,7 @@ pub(super) async fn sampling_quota(app: Arc<App>) {
                 account
                     .windows
                     .iter()
-                    .filter(|w| !w.assumed)
+                    .filter(|w| w.not_read_since.is_none())
                     .map(move |w| Reading {
                         account: &account.id,
                         window: &w.key,
@@ -273,8 +276,8 @@ struct Window {
     key: String,
     percent: f64,
     reset: Option<f64>,
-    /// The window has started again since the gateway last read it, so its 0 percent is no reading.
-    assumed: bool,
+    /// When the window started again, if the gateway has not read it since: its 0 percent is then no reading.
+    not_read_since: Option<f64>,
     /// A five-hour window stops a model but is never shown (lina#654): the view serves it apart from the others.
     short: bool,
 }
@@ -306,7 +309,8 @@ impl Window {
         json!({
             "key": self.key, "percent": self.percent,
             "left": (100.0 - self.percent).clamp(0.0, 100.0),
-            "readAt": read_at, "resetAt": self.reset, "ratePerHour": null, "warn": false,
+            "readAt": read_at, "notReadSince": self.not_read_since, "resetAt": self.reset,
+            "ratePerHour": null, "warn": false,
             "ratePerHour5h": paces.five_hours.map(|p| p.per_hour),
             "ratePerHour7d": paces.seven_days.map(|p| p.per_hour),
             "spanHours5h": paces.five_hours.map(|p| p.hours),
@@ -431,7 +435,7 @@ fn account(card: &Value) -> Account {
             key,
             percent,
             reset: unix_time(&w["resetsAt"]),
-            assumed: !w["notReadSince"].is_null(),
+            not_read_since: unix_time(&w["notReadSince"]),
         });
     }
     windows.sort_by_key(|w| match w.key.as_str() {
@@ -1146,7 +1150,7 @@ mod tests {
                 key: "weekly".to_owned(),
                 percent: 50.0,
                 reset,
-                assumed: false,
+                not_read_since: None,
                 short: false,
             }],
         };

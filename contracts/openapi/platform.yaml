@@ -505,12 +505,13 @@ components:
     DeviceAsk: {type: object, additionalProperties: false, required: [ok, device, action, state], properties: {ok: {type: boolean}, device: {type: string}, action: {type: string, enum: [restart, sign-in]}, state: {type: string, enum: [started]}}}
     QuotaWindow:
       type: object
-      required: [key, percent, left, readAt, resetAt, ratePerHour, ratePerHour5h, ratePerHour7d, spanHours5h, spanHours7d, runsOut5h, runsOut7d, warn]
+      required: [key, percent, left, readAt, notReadSince, resetAt, ratePerHour, ratePerHour5h, ratePerHour7d, spanHours5h, spanHours7d, runsOut5h, runsOut7d, warn]
       properties:
         key: {type: string}
         percent: {type: number}
         left: {type: number}
-        readAt: {type: number, nullable: true, description: 'When the gateway last read this window, in Unix seconds: the age of percent. The rates end at the last stored sample, which can be older. A window that has started again since then shows 0 percent, which is no reading. Null when the gateway names no time, or one ahead of the core''s clock.'}
+        readAt: {type: number, nullable: true, description: 'When the gateway last read this window, in Unix seconds: the age of percent. The rates end at the last stored sample, which can be older. A window that has started again since then has notReadSince. Null when the gateway names no time, or one ahead of the core''s clock.'}
+        notReadSince: {type: number, nullable: true, description: 'When the window started again, in Unix seconds, if the gateway has not read it since: percent is then 0 by assumption, not a reading. Null when percent is what the gateway read.'}
         resetAt: {type: number, nullable: true}
         ratePerHour: {type: number, nullable: true, description: Always null. Read ratePerHour5h and ratePerHour7d.}
         ratePerHour5h: {type: number, nullable: true, description: 'Percent per hour over the last 5 hours, measured over the spanHours5h hours up to the last sample.'}

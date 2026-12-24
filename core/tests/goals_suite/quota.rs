@@ -208,7 +208,7 @@ async fn the_core_samples_every_window_and_keeps_fourteen_days() {
         ]},
         {"provider": "openrouter", "name": "key", "kind": "balance", "windows": [{"name": "Total", "used": 9}]},
     ]}));
-    let _core = Core::start(&db, &magpie);
+    let core = Core::start(&db, &magpie);
     let main = account_id("claude", "main");
     sampled(&o, &main, 1).await;
     // The last column: whether the sample is dated at the core's own read.
@@ -243,6 +243,16 @@ async fn the_core_samples_every_window_and_keeps_fourteen_days() {
                 None,
                 true
             ),
+        ]
+    );
+    // The read shows the window without a sample too, and marks its 0 percent as no reading.
+    let view = quota(&core).await;
+    let windows = &view["quota"][1]["accounts"][0]["windows"];
+    assert_eq!(
+        [0, 1].map(|w| (&windows[w]["key"], &windows[w]["notReadSince"])),
+        [
+            (&json!("weekly"), &Value::Null),
+            (&json!("monthly"), &json!(1_767_243_600.0))
         ]
     );
 }
@@ -495,6 +505,13 @@ fn states() -> Vec<(&'static str, Value, Option<bool>, &'static str, bool)> {
             "ok",
             false,
         ),
+        (
+            "no such end",
+            json!({"readAt": read, "signInEnds": "soon"}),
+            Some(true),
+            "ok",
+            false,
+        ),
         ("off", json!({"readAt": read}), Some(false), "paused", true),
         (
             "off and unread",
@@ -526,6 +543,13 @@ fn states() -> Vec<(&'static str, Value, Option<bool>, &'static str, bool)> {
         ),
         (
             "not listed",
+            json!({"readAt": read}),
+            None,
+            "unknown",
+            false,
+        ),
+        (
+            "on not told",
             json!({"readAt": read}),
             None,
             "unknown",
@@ -595,17 +619,25 @@ fn state_cards() -> Value {
     json!({"data": cards})
 }
 
-/// The accounts of the one service of [`state_cards`], in the order of the cards.
-async fn state_accounts(core: &Core) -> Vec<Value> {
+/// The accounts of the one service of `cards`, in their order, each with the percent and the time of its last reading.
+async fn state_accounts(core: &Core, cards: &Value) -> Vec<Value> {
     let view = quota(core).await;
     assert_eq!(view["errors"], json!([]));
     let accounts = view["quota"][0]["accounts"].as_array().unwrap().clone();
-    let used: Vec<Option<f64>> = accounts
-        .iter()
-        .map(|a| a["windows"][0]["percent"].as_f64())
-        .collect();
-    let want: Vec<Option<f64>> = (0..states().len()).map(|used| Some(used as f64)).collect();
-    assert_eq!(used, want, "every account keeps its quota");
+    let cards = cards["data"].as_array().unwrap();
+    assert_eq!(accounts.len(), cards.len());
+    for (account, card) in accounts.iter().zip(cards) {
+        let read = card["readAt"]
+            .as_str()
+            .map(|at| DateTime::parse_from_rfc3339(at).unwrap().timestamp() as f64);
+        let week = &account["windows"][0];
+        assert_eq!(
+            (week["percent"].as_f64(), week["readAt"].as_f64()),
+            (card["windows"][0]["used"].as_f64(), read),
+            "the last reading of {}",
+            card["user"]
+        );
+    }
     accounts
 }
 
@@ -613,8 +645,9 @@ async fn state_accounts(core: &Core) -> Vec<Value> {
 async fn the_quota_read_tells_the_state_of_each_account() {
     let db = db_init("quota_states", &[]);
     let magpie = Magpie::start(vec![]);
-    magpie.quotas(state_cards());
-    let listed: Vec<Value> = states()
+    let cards = state_cards();
+    magpie.quotas(cards.clone());
+    let mut listed: Vec<Value> = states()
         .into_iter()
         .map(|(name, _, on, ..)| {
             // An account that is not listed has a namesake at another provider.
@@ -622,9 +655,10 @@ async fn the_quota_read_tells_the_state_of_each_account() {
             json!({"provider": provider, "pin": format!("{provider}/{name}"), "on": on.unwrap_or(true)})
         })
         .collect();
+    listed.push(json!({"provider": "claude", "pin": "claude/on not told"}));
     magpie.accounts(json!({"object": "list", "data": listed}));
     let core = Core::start(&db, &magpie);
-    let accounts = state_accounts(&core).await;
+    let accounts = state_accounts(&core, &cards).await;
     for (account, (name, _, _, state, paused)) in accounts.iter().zip(states()) {
         assert_eq!(
             (&account["state"], &account["paused"]),
@@ -642,14 +676,17 @@ async fn the_quota_read_tells_the_state_of_each_account() {
 async fn quotas_are_served_with_unknown_states_when_the_accounts_cannot_be_read() {
     let db = db_init("quota_no_accounts", &[]);
     let magpie = Magpie::start(vec![]);
-    magpie.quotas(state_cards());
+    let cards = state_cards();
+    magpie.quotas(cards.clone());
     let core = Core::start(&db, &magpie);
     // First the gateway answers 404, then something that is no list of accounts.
     for answer in [None, Some(json!([])), Some(json!({"data": null}))] {
         if let Some(answer) = answer {
             magpie.accounts(answer);
         }
-        for (account, (name, _, _, state, _)) in state_accounts(&core).await.iter().zip(states()) {
+        for (account, (name, _, _, state, _)) in
+            state_accounts(&core, &cards).await.iter().zip(states())
+        {
             // The end of a sign-in is on the card itself.
             let want = if state == "reauth" { state } else { "unknown" };
             assert_eq!(

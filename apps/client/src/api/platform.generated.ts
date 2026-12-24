@@ -1410,6 +1410,8 @@ export interface components {
         QuotaWindow: {
             key: string;
             left: number;
+            /** @description When the window started again, in Unix seconds, if the gateway has not read it since: percent is then 0 by assumption, not a reading. Null when percent is what the gateway read. */
+            notReadSince: number | null;
             percent: number;
             /** @description Always null. Read ratePerHour5h and ratePerHour7d. */
             ratePerHour: number | null;
@@ -1417,7 +1419,7 @@ export interface components {
             ratePerHour5h: number | null;
             /** @description Percent per hour over the last 7 days, measured over the spanHours7d hours up to the last sample. */
             ratePerHour7d: number | null;
-            /** @description When the gateway last read this window, in Unix seconds: the age of percent. The rates end at the last stored sample, which can be older. A window that has started again since then shows 0 percent, which is no reading. Null when the gateway names no time, or one ahead of the core's clock. */
+            /** @description When the gateway last read this window, in Unix seconds: the age of percent. The rates end at the last stored sample, which can be older. A window that has started again since then has notReadSince. Null when the gateway names no time, or one ahead of the core's clock. */
             readAt: number | null;
             resetAt: number | null;
             /** @description Whether the window is used up before resetAt at the 5-hour rate, which covers spanHours5h. The use is counted on from readAt, or from now when that is null. True for a full window even when the rate is not known. Null when the reset is not known, or the rate of a window that is not full. */
