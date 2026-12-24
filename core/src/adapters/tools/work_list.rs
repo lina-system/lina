@@ -33,9 +33,12 @@ const TODOS: &str = "SELECT i.item_id::text, i.title, w.options,
              i.item_id
     LIMIT 20";
 
-const GOALS: &str = "SELECT i.item_id, i.title, i.state, i.detail, i.line,
+const GOALS: &str = concat!(
+    "SELECT i.item_id, i.title, i.state, i.detail, i.line,
         coalesce(a.name, i.agent), count(*) OVER ()
-    FROM goals.items i
+    FROM ",
+    crate::goals::listed_items!("WHERE $2::bool OR agent = $1"),
+    " i
     LEFT JOIN world.agent_list a ON a.id = i.agent
     WHERE i.kind = 'goal' AND ($2::bool OR i.agent = $1)
       AND (i.state <> 'done'
@@ -45,7 +48,8 @@ const GOALS: &str = "SELECT i.item_id, i.title, i.state, i.detail, i.line,
              CASE WHEN i.state = 'done' THEN -extract(epoch FROM i.since)
                   ELSE extract(epoch FROM i.born) END,
              i.item_id
-    LIMIT 20";
+    LIMIT 20"
+);
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -105,9 +109,8 @@ async fn list(
     let todo_rows = tx.query(TODOS, &[&agent.as_str(), &closed_days]).await?;
     let total_todos: i64 = todo_rows.first().map(|r| r.get(7)).unwrap_or(0);
     let todos: Vec<String> = todo_rows.iter().map(|row| todo_line(row, agent)).collect();
-    let goal_rows = tx
-        .query(GOALS, &[&agent.as_str(), &every, &done_days])
-        .await?;
+    let goal_rows =
+        crate::goals::query_standing(tx, GOALS, &[&agent.as_str(), &every, &done_days]).await?;
     let total_goals: i64 = goal_rows.first().map(|r| r.get(6)).unwrap_or(0);
     let ids: Vec<Uuid> = goal_rows.iter().map(|r| r.get(0)).collect();
     let waiting = crate::goals::access::waiting(tx, &ids).await?;

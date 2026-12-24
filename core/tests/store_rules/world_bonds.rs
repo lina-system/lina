@@ -1046,7 +1046,7 @@ async fn display_rule_fixed_rule_override_kept_state_and_privacy_hold() {
 
 #[tokio::test]
 async fn a_weaker_cross_mood_waits_until_the_stronger_one_has_eased() {
-    let (db, owner) = open_owner("world_bonds_stronger_stays").await;
+    let (db, owner) = open_world("world_bonds_stronger_stays").await;
     seed_agent(&owner, "alpha", "Alpha speaks calmly.").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let alpha = AgentId::new("alpha");
@@ -1112,7 +1112,7 @@ async fn a_weaker_cross_mood_waits_until_the_stronger_one_has_eased() {
 #[tokio::test]
 async fn the_same_silences_move_only_the_agent_whose_persona_minds_them() {
     use AffectionStep::{Distant, Guarded, Steady};
-    let (db, owner) = open_owner("world_bonds_first_message").await;
+    let (db, owner) = open_world("world_bonds_first_message").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let start = ts("2026-12-01T10:00:00Z");
     let read_as = async |agent: &AgentId, minds: bool| {
@@ -1330,7 +1330,7 @@ async fn a_message_that_goes_takes_its_own_words_and_leaves_what_the_agent_felt(
         ),
         ("응", "응원 없이 넘어감", Some("응원 없이 넘어감")),
     ];
-    let (db, owner) = open_owner("world_bonds_quotes").await;
+    let (db, owner) = open_world("world_bonds_quotes").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let at = ts("2026-12-20T12:00:00Z");
     let ways = [

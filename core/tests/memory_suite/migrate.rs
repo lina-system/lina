@@ -864,8 +864,9 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
         .map(|(table, rows)| (moved(&table), rows))
         .collect();
     // A table made by a migration after alpha.1 has nothing to carry: it starts empty, except
-    // world.engine_state (0345 control row), world.bond_kinds (0358 closed-list reference rows) and
-    // public.machine_roster (0403, one revision with the entry of the node this store holds).
+    // world.engine_state (0345 control row), world.bond_kinds (0358 closed-list reference rows),
+    // public.machine_roster (0403, one revision with the entry of the node this store holds) and
+    // public.installation (0428 the id of this store).
     let (after, made): (BTreeMap<String, i64>, BTreeMap<String, i64>) = rest(after)
         .into_iter()
         .partition(|(table, _)| stays.contains_key(table));
@@ -873,10 +874,11 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
         made.get("world.engine_state") == Some(&1)
             && made.get("world.bond_kinds") == Some(&17)
             && made.get("public.machine_roster") == Some(&1)
+            && made.get("public.installation") == Some(&1)
             && made.iter().all(|(table, &rows)| {
                 matches!(
                     table.as_str(),
-                    "world.engine_state" | "world.bond_kinds" | "public.machine_roster"
+                    "world.engine_state" | "world.bond_kinds" | "public.machine_roster" | "public.installation"
                 ) || rows == 0
             }),
         "{made:?}"
@@ -2041,7 +2043,7 @@ async fn the_live_mood_migrations_keep_existing_display_rules_and_bonds() {
 
     store.migrate("lina");
 
-    let agents_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a) - 'mood_strength_cap' - 'display_rule_digest' - 'minds_unanswered_first' - 'moods_start_stronger') FROM world.agents AS a" };
+    let agents_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a) - 'mood_strength_cap' - 'display_rule_digest' - 'minds_unanswered_first' - 'moods_start_stronger' - 'self_refiner' - 'feeling_rule' - 'feeling_rule_reveal') FROM world.agents AS a" };
     let bonds_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b" };
     let memory_after: Value = q1! { c, memory };
     eq! { agents_after, agents_before };
@@ -2064,7 +2066,7 @@ async fn the_unanswered_first_message_migration_keeps_readings_and_events_and_le
         VALUES ('alpha', 'owner', 'warm', 'hurt', 'mild', 'sharp remark');
     INSERT INTO world.bond_events (agent_id, kind, direction, source_origin, episode_key, observed_on, occurred_at)
         VALUES ('alpha', 'no_answer', 'none', 'record_fact', 'question', '2026-12-01', '2026-12-01T10:00:00Z');" };
-    let rows = "SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(a) - 'minds_unanswered_first' - 'moods_start_stronger') FROM world.agents AS a),
+    let rows = "SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(a) - 'minds_unanswered_first' - 'moods_start_stronger' - 'self_refiner' - 'feeling_rule' - 'feeling_rule_reveal') FROM world.agents AS a),
         (SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b), (SELECT jsonb_agg(to_jsonb(e) - 'strength_raised') FROM world.bond_events AS e),
         (SELECT jsonb_agg(to_jsonb(k) - 'recovery_pace_days' ORDER BY kind) FROM world.bond_kinds AS k WHERE kind <> 'first_message_unanswered'))";
     let before: Value = q1! { c, rows };
@@ -3082,4 +3084,22 @@ async fn the_risk_sources_migration_keeps_the_channel_passes_and_names_the_failu
         ("slack".to_owned(), true, true, true),
         ("talk".to_owned(), true, false, false),
     ] };
+}
+
+#[tokio::test]
+async fn the_quota_samples_migration_keeps_every_call_and_starts_with_no_sample() {
+    let (store, c) = store_below(&number_of("_quota_samples.sql")).await;
+    batch! { c, "INSERT INTO public.model_calls (agent_id, purpose, model, started_at, duration_ms, failed)
+    VALUES ('alpha', 'turn', 'test-model', now(), 10, true)" };
+    let before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(m)) FROM public.model_calls AS m" };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(m)) FROM public.model_calls AS m" };
+    eq! { after, before };
+    let samples: i64 = q1! { c, "SELECT count(*) FROM public.quota_samples" };
+    eq! { samples, 0 };
+    let granted: Vec<String> = rows! { c, "SELECT privilege_type::text FROM information_schema.role_table_grants
+    WHERE grantee = 'lina_app' AND table_schema = 'public' AND table_name = 'quota_samples' ORDER BY 1" };
+    eq! { granted, ["DELETE", "INSERT", "SELECT"] };
 }

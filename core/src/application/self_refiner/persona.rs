@@ -13,6 +13,7 @@ use crate::world::agent;
 use crate::world::bonds::{
     self, BondError, CoverWay, DisplayReveal, DisplayRule, DisplayRuleSource, MoodPace,
 };
+use crate::world::friendships;
 
 const SUBJECT: &str = "persona";
 
@@ -49,8 +50,27 @@ struct Reading {
     slip_sentence: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct Stated {
+impl Reading {
+    fn split(self) -> (Values, Option<String>) {
+        let values = Values {
+            pace: self.pace,
+            reveal: self.reveal,
+            covers: self.covers,
+        };
+        (values, self.slip_sentence)
+    }
+}
+
+/// What a sentence of the persona may state outright.
+pub(in crate::application) struct Values {
+    pub(in crate::application) pace: Option<MoodPace>,
+    pub(in crate::application) reveal: DisplayReveal,
+    pub(in crate::application) covers: Vec<CoverWay>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::application) struct Stated {
     #[serde(default)]
     pace: Option<Sentence<MoodPace>>,
     #[serde(default)]
@@ -59,7 +79,7 @@ struct Stated {
     covers: Option<Sentence<Vec<CoverWay>>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Sentence<T> {
     value: T,
     sentence: String,
@@ -68,32 +88,72 @@ struct Sentence<T> {
 impl<T> Sentence<T> {
     /// The value, when the persona holds the sentence said to state it.
     fn held(self, persona: &str) -> Option<T> {
-        bonds::holds_sentence(persona, &self.sentence).then_some(self.value)
+        self.quotes(persona).then_some(self.value)
+    }
+
+    fn quotes(&self, persona: &str) -> bool {
+        bonds::holds_sentence(persona, &self.sentence)
     }
 }
 
-/// What the persona states wins over the reading, and a slip sentence counts only as the persona wrote it.
-fn rule(persona: &str, reading: Reading, stated: Stated) -> DisplayRule {
-    let mut covers = stated
-        .covers
-        .and_then(|s| s.held(persona))
-        .unwrap_or(reading.covers);
-    let mut seen = Vec::new();
-    covers.retain(|way| {
-        let first = !seen.contains(way);
-        seen.push(*way);
-        first
-    });
-    DisplayRule {
-        pace: stated.pace.and_then(|s| s.held(persona)).or(reading.pace),
-        reveal: stated
-            .reveal
+impl Stated {
+    /// Whether the persona holds every sentence said to state a value.
+    pub(in crate::application) fn quotes(&self, persona: &str) -> bool {
+        self.pace.as_ref().is_none_or(|s| s.quotes(persona))
+            && self.reveal.as_ref().is_none_or(|s| s.quotes(persona))
+            && self.covers.as_ref().is_none_or(|s| s.quotes(persona))
+    }
+
+    /// What the persona states wins over the reading.
+    pub(in crate::application) fn over(self, persona: &str, read: Values) -> Values {
+        let mut covers = self
+            .covers
             .and_then(|s| s.held(persona))
-            .unwrap_or(reading.reveal),
-        covers,
-        slip_sentence: reading
-            .slip_sentence
-            .filter(|slip| bonds::validate_slip_sentence(persona, slip)),
+            .unwrap_or(read.covers);
+        let mut seen = Vec::new();
+        covers.retain(|way| {
+            let first = !seen.contains(way);
+            seen.push(*way);
+            first
+        });
+        Values {
+            pace: self.pace.and_then(|s| s.held(persona)).or(read.pace),
+            reveal: self
+                .reveal
+                .and_then(|s| s.held(persona))
+                .unwrap_or(read.reveal),
+            covers,
+        }
+    }
+}
+
+/// Asks which values the persona states outright. The error is the reason this persona gets no answer, or none when the
+/// call failed and can be made again.
+pub(in crate::application) async fn stated(
+    model: &Magpie,
+    agent: &AgentId,
+    spec: &ModelSpec,
+    persona: &str,
+    read: &Values,
+) -> Result<Stated, Option<&'static str>> {
+    let asked = json!({
+        "persona": persona,
+        "reading": {"pace": read.pace, "reveal": read.reveal, "covers": read.covers},
+    });
+    match ask(model, agent, spec, SUBJECT, CHECK, &asked.to_string()).await {
+        Call::Text(text) => refine::parse_json(&text).ok_or(Some(UNREADABLE)),
+        Call::Never(reason) => Err(Some(reason)),
+        Call::Failed => Err(None),
+    }
+}
+
+/// A slip sentence counts only as the persona wrote it.
+fn rule(persona: &str, values: Values, slip_sentence: Option<String>) -> DisplayRule {
+    DisplayRule {
+        pace: values.pace,
+        reveal: values.reveal,
+        covers: values.covers,
+        slip_sentence: slip_sentence.filter(|slip| bonds::validate_slip_sentence(persona, slip)),
         source: DisplayRuleSource::Persona,
     }
 }
@@ -122,7 +182,7 @@ impl Refiner for Persona<'_> {
     type Output = Outcome;
 
     async fn next(&self, tx: &Transaction<'_>) -> Result<Option<Batch>, StoreError> {
-        if !agent::self_refining(tx).await? {
+        if !friendships::is_enabled(tx).await? || !agent::self_refining(tx).await? {
             return Ok(None);
         }
         let Some((_, model)) = refine::current_agent(tx).await? else {
@@ -153,19 +213,13 @@ impl Refiner for Persona<'_> {
         let Some(read) = refine::parse_json::<Reading>(&reading) else {
             return Some(Outcome::Passed(UNREADABLE));
         };
-        let asked = json!({
-            "persona": batch.persona,
-            "reading": {"pace": read.pace, "reveal": read.reveal, "covers": read.covers},
-        });
-        let stated = match ask(model, agent, spec, SUBJECT, CHECK, &asked.to_string()).await {
-            Call::Text(text) => text,
-            Call::Never(reason) => return Some(Outcome::Passed(reason)),
-            Call::Failed => return None,
+        let (values, slip_sentence) = read.split();
+        let stated = match stated(model, agent, spec, &batch.persona, &values).await {
+            Ok(stated) => stated,
+            Err(reason) => return reason.map(Outcome::Passed),
         };
-        let Some(stated) = refine::parse_json::<Stated>(&stated) else {
-            return Some(Outcome::Passed(UNREADABLE));
-        };
-        Some(Outcome::Read(rule(&batch.persona, read, stated)))
+        let values = stated.over(&batch.persona, values);
+        Some(Outcome::Read(rule(&batch.persona, values, slip_sentence)))
     }
 
     async fn store(
@@ -174,8 +228,11 @@ impl Refiner for Persona<'_> {
         batch: Batch,
         outcome: Outcome,
     ) -> Result<(), StoreError> {
-        // The persona changed, a fixed rule was set or the switch went off meanwhile: a later night reads what stands.
-        if !agent::self_refining(tx).await?
+        // Held first and to the end, so World cannot be turned off before the rule is stored.
+        let world_on = friendships::active_since(tx).await?.is_some();
+        // The persona changed, a fixed rule was set or a switch went off meanwhile: a later night reads what stands.
+        if !world_on
+            || !agent::self_refining(tx).await?
             || bonds::unread_persona(tx).await?.as_ref() != Some(&batch.persona)
         {
             return Ok(());
@@ -200,11 +257,9 @@ mod tests {
     use super::*;
 
     fn read(reading: &str, stated: &str, persona: &str) -> DisplayRule {
-        rule(
-            persona,
-            serde_json::from_str(reading).unwrap(),
-            serde_json::from_str(stated).unwrap(),
-        )
+        let (values, slip_sentence) = serde_json::from_str::<Reading>(reading).unwrap().split();
+        let stated: Stated = serde_json::from_str(stated).unwrap();
+        rule(persona, stated.over(persona, values), slip_sentence)
     }
 
     #[test]

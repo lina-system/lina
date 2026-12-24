@@ -27,6 +27,12 @@ use placement::Fleet;
 
 pub(super) const CORE: &str = "core";
 
+/// How many runs a node or the core is working on.
+pub async fn running_runs(client: &tokio_postgres::Client) -> Result<i64, tokio_postgres::Error> {
+    let sql = "SELECT count(*) FROM goals.runs WHERE state IN ('running', 'checking')";
+    Ok(client.query_one(sql, &[]).await?.get(0))
+}
+
 const LIMIT: &str = "usage limit";
 /// The cause of a run the core stopped for writing no activity (crate::goals::stall).
 pub(super) const STALLED: &str = "stalled";

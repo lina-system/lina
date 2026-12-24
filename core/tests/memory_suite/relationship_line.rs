@@ -13,7 +13,7 @@ use lina_core::memory::{Person, Refiner};
 use lina_core::store::{AgentId, Store};
 use lina_core::world::bonds::{self, BondEventInput, EventKind};
 use lina_core::world::context::system_clock;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
@@ -38,6 +38,23 @@ fn gateway(mock: &Magpie) -> lina_core::model::Magpie {
 /// A quarrel in the conversation of agent `a` that ended, read by the person refiner.
 async fn quarrel(o: &Client, s: &Store) {
     let conv = open_conv(o, "a", "app").await;
+    let drawn = json!([{"text": QUARREL, "messages": [1, 2], "about": "us"}]);
+    let (person, batch, outcome) = read_quarrel(o, s, conv, "quarrel", drawn).await;
+    sc!(s, "a", |tx| person.store(tx, batch, outcome).await);
+}
+
+/// What the person refiner draws from the messages `<uid>-0` and `<uid>-1`, before it is stored.
+async fn read_quarrel(
+    o: &Client,
+    s: &Store,
+    conv: Uuid,
+    uid: &str,
+    conclusions: Value,
+) -> (
+    Person,
+    <Person as Refiner>::Batch,
+    <Person as Refiner>::Output,
+) {
     for (n, said) in [
         "Stop going on about the backup.",
         "You were right about the backup. I'm sorry I skipped it.",
@@ -55,23 +72,23 @@ async fn quarrel(o: &Client, s: &Store) {
             o,
             "INSERT INTO talk.messages(uid, source, agent_id, role, speaker, content, content_sha256, turn_id)
              VALUES($1, 'app', 'a', 'user', 'owner', $2, 'x', $3)",
-            format!("quarrel-{n}"),
+            format!("{uid}-{n}"),
             format!("[LINA app] 2026-12-20 12:0{n} UTC\n\n{said}"),
             turn
         );
     }
     let person = Person::nightly(lina_core::world::read::served);
     let batch = sc!(s, "a", |tx| person.next(tx).await).expect("batch");
-    let drawn = json!({"conclusions": [{"text": QUARREL, "messages": [1, 2], "about": "us"}]});
+    let supported: Vec<usize> = (1..=conclusions.as_array().unwrap().len()).collect();
     let mock = Magpie::start(vec![
-        text(&drawn.to_string()),
-        text(r#"{"supported": [1]}"#),
+        text(&json!({"conclusions": conclusions}).to_string()),
+        text(&json!({"supported": supported}).to_string()),
     ]);
     let outcome = person
         .refine(&gateway(&mock), &AgentId::new("a"), &batch)
         .await
         .expect("outcome");
-    sc!(s, "a", |tx| person.store(tx, batch, outcome).await);
+    (person, batch, outcome)
 }
 
 #[tokio::test]
@@ -375,5 +392,88 @@ async fn a_line_added_while_the_sentence_is_being_stored_erases_it() {
         ex!(other, NEW_LINE);
     };
     tokio::join!(store, add);
+    assert_eq!(sentences(&o).await, [""; 0]);
+}
+
+/// Storing a line about the pair erases the sentence and then asks for the message the line rests on. A forget holds its
+/// messages when it erases the sentence with a line, so the refiner keeps forgets out before it writes.
+#[tokio::test]
+async fn storing_lines_about_the_pair_never_deadlocks_with_a_forget_of_their_message() {
+    let (db, o, s) = ready("relationship_forget_order").await;
+    sc!(&s, "a", |tx| {
+        tx.execute(
+            "SELECT memory.set_relationship_line($1, repeat('0', 64))",
+            &[&LINE],
+        )
+        .await?;
+        Ok(())
+    });
+    let kept = "The person and the agent laughed about the old backup quarrel.";
+    let gone = "The person and the agent agreed to test every backup together.";
+    let drawn = json!([
+        {"text": kept, "messages": [1], "about": "us"},
+        {"text": gone, "messages": [2], "about": "us"},
+    ]);
+    let conv: Uuid = q1!(
+        o,
+        "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'a'"
+    );
+    let (person, batch, outcome) = read_quarrel(&o, &s, conv, "later", drawn).await;
+
+    let line: i64 = q1!(
+        o,
+        "SELECT line_id FROM memory.lines WHERE text = $1",
+        QUARREL
+    );
+    let refs = [
+        TargetRef::Line(line),
+        TargetRef::Message("later-1".to_owned()),
+    ];
+    let order = format!(
+        "Forget {}.",
+        refs.each_ref().map(TargetRef::display).join(" and ")
+    );
+    let (turn, _, _) = insert_turn_msg(&o, conv, "a", "running", "order", None, &order).await;
+
+    // Stops the refiner at the message of its first line, after that line erased the sentence.
+    let gate = owner(&db).await;
+    gate.batch_execute("BEGIN; SELECT FROM talk.messages WHERE uid = 'later-0' FOR UPDATE")
+        .await
+        .unwrap();
+    let pid: i32 = q1!(gate, "SELECT pg_backend_pid()");
+    let until = async |waits: &str| {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while !o.query_one(waits, &[&pid]).await.unwrap().get::<_, bool>(0) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out: {waits}"));
+    };
+    let a = AgentId::new("a");
+    let forgetting = async {
+        until(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))",
+        )
+        .await;
+        forget::run(&s, None, &a, turn, &refs, Scope::Item).await
+    };
+    let open_gate = async {
+        until(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity AS second, unnest(pg_blocking_pids(second.pid)) AS first (pid)
+             WHERE $1 = ANY (pg_blocking_pids(first.pid)))",
+        )
+        .await;
+        gate.batch_execute("COMMIT").await.unwrap();
+    };
+    let (stored, forgotten, ()) = tokio::join!(
+        s.scoped(&a, async move |tx| person.store(tx, batch, outcome).await),
+        forgetting,
+        open_gate
+    );
+    stored.expect("the refiner stores its lines");
+    forgotten.expect("the forget goes through");
+    let left: Vec<String> = rows! { o, "SELECT text FROM memory.lines ORDER BY line_id" };
+    assert_eq!(left, [kept]);
     assert_eq!(sentences(&o).await, [""; 0]);
 }

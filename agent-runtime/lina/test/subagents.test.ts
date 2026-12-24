@@ -221,6 +221,27 @@ describe("hold reaches subagents", () => {
 		const stored = coreLines(engine.seen).join("\n");
 		expect(stored).toContain("was paused before it finished");
 	}, 120_000);
+
+	test.each([{}, { hard: true }])("a hold %p that keeps subagents lets them end whole, and held comes after them", async how => {
+		const engine = await h.open(await layoutWithNotes());
+		play([tasks("A", "B"), { text: "Never sent." }], 1);
+		engine.send(say("check the build"));
+		const reads: Frame[] = [];
+		while (reads.length < 2) {
+			const frame = await engine.nextOfType("ask");
+			if (frame.tool === "read") reads.push(frame);
+			else engine.send({ type: "verdict", id: frame.id, verdict: "allow" });
+		}
+		engine.send({ type: "hold", keep_subagents: true, ...how });
+		for (const ask of reads) engine.send({ type: "verdict", id: ask.id, verdict: "allow" });
+		await engine.nextOfType("held");
+		expect(of("A")).toHaveLength(2);
+		expect(of("B")).toHaveLength(2);
+		expect(h.recorder.chatBodies.filter(isLead)).toHaveLength(1);
+		const stored = coreLines(engine.seen).join("\n");
+		expect(stored).toContain("Looked.");
+		expect(stored).not.toContain("was paused before it finished");
+	}, 120_000);
 });
 
 describe("an agent file on disk is not read", () => {

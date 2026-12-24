@@ -1067,7 +1067,10 @@ fn a_felt_event_shapes_the_answers_only_in_a_store_with_world_on_and_a_judge() {
     let answer = "Keeper, the lamp is lit.";
     let rule = r#"{"pace": "steady", "reveal": "some", "covers": ["deny"], "slip_sentence": null, "minds_unanswered": "no", "fixed_rule": null}"#;
     let ruled = r#"{"answer": "ok", "reason": "It stays calm."}"#;
-    let e = Env::new("voice_felt", saids(&[rule, answer, ruled, VERDICT_OK]));
+    let e = Env::new(
+        "voice_felt",
+        saids(&[rule, "{}", answer, ruled, VERDICT_OK]),
+    );
     write_tern(
         &e.set,
         json!([]),
@@ -1102,9 +1105,16 @@ fn a_felt_event_shapes_the_answers_only_in_a_store_with_world_on_and_a_judge() {
     let scores = e.check(&[], &[], "tern");
     assert!(scores["situations"][0]["score"].is_f64(), "{scores}");
     let asked = e.reqs("test-model");
-    assert_eq!(asked.len(), 2, "one reading of the persona and one turn");
-    assert!(!asked[0].body.to_string().contains(ABOUT));
-    assert!(asked[1].body.to_string().contains(ABOUT));
+    assert_eq!(
+        asked.len(),
+        3,
+        "the persona is read and checked, then one turn"
+    );
+    let felt: Vec<_> = asked
+        .iter()
+        .map(|request| request.body.to_string().contains(ABOUT))
+        .collect();
+    assert_eq!(felt, [false, false, true]);
     assert_eq!(e.reqs("test-judge").len(), 1);
 }
 

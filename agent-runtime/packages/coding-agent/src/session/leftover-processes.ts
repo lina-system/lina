@@ -4,7 +4,7 @@ import { formatDuration, logger, prompt } from "@lina-agent-runtime/utils";
 import type { Settings } from "../config/settings";
 import type { AsyncJobManagerApi } from "../async";
 import { heldShellProcesses } from "../exec/bash-executor";
-import { cfgBashReapBackground, cfgBashRemindBackground } from "../exec/settings";
+import { cfgBashReapBackground, cfgBashReapOrphans, cfgBashRemindBackground } from "../exec/settings";
 import { killLeftoverProcesses, type LeftoverProcess, listLeftoverProcesses } from "../exec/session-processes";
 import leftoverProcessesPrompt from "../prompts/system/leftover-processes.md" with { type: "text" };
 import type { ToolSession } from "../tools";
@@ -27,7 +27,8 @@ export interface LeftoverProcessHost {
  * when the main agent yields, and the `&` ones killed at session end. Another live omp holding
  * the same session id (a render of a live session's copy, a second resume) never touches them.
  * Both gated on `bash.reapBackground` (forced off in non-interactive runs and `omp render`); the
- * reminder alone also on `bash.remindBackground`.
+ * reminder alone also on `bash.remindBackground`. With `bash.reapOrphans` off, session end leaves those of a
+ * gone omp to the next one.
  */
 export class LeftoverProcessTracker {
 	readonly #host: LeftoverProcessHost;
@@ -84,7 +85,8 @@ export class LeftoverProcessTracker {
 		if (!cfgBashReapBackground.get(this.#host.settings)) return;
 		const leftovers = await this.#list();
 		if (!leftovers || leftovers.length === 0) return;
-		const killed = killLeftoverProcesses(leftovers);
+		const orphans = cfgBashReapOrphans.get(this.#host.settings);
+		const killed = killLeftoverProcesses(orphans ? leftovers : leftovers.filter(proc => !proc.orphan));
 		if (killed > 0) logger.debug("Leftover processes: reaped at session end", { killed });
 	}
 

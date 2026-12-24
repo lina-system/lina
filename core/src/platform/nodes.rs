@@ -8,6 +8,7 @@ pub mod outbound;
 mod probe;
 pub mod roster;
 pub(crate) mod window;
+pub(crate) mod withdrawn;
 
 pub use probe::{
     GivenProbe, PROBE_WAIT, ProbeError, ProbeId, ProbeOutcome, ProbeReport, probe, probe_ask,
@@ -104,7 +105,8 @@ const FAILING: &str = "WITH next AS (
         FROM jsonb_each(next.failing) AS t
         WHERE NOT next.was ? t.key AND next.working ? t.key)";
 const REMOVE: &str = "UPDATE public.nodes
-    SET token_sha256 = NULL, seen_current = false, join_code_sha256 = sha256(convert_to($2, 'UTF8')),
+    SET withdrawn_tokens = array_remove(array_append(withdrawn_tokens, token_sha256), NULL),
+        token_sha256 = NULL, seen_current = false, join_code_sha256 = sha256(convert_to($2, 'UTF8')),
         join_until = CASE WHEN $2 IS NOT NULL THEN now() + make_interval(secs => $3) END,
         removed_at = CASE WHEN $2 IS NULL THEN now() END
     WHERE name = $1 AND removed_at IS NULL RETURNING node_id, seen_at";
