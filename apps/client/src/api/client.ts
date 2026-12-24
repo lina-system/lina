@@ -39,8 +39,6 @@ export type SettingsModel = Platform["schemas"]["Model"]; export type SettingsMo
 export type SettingsWritten = Platform["schemas"]["WriteResult"]; export type SettingsChangeEvent = Platform["schemas"]["SettingsChangeEvent"];
 export type DndState = Platform["schemas"]["DndState"];
 export type DndStatus = Platform["schemas"]["DndStatus"];
-export type ModelUsesPatch = Platform["schemas"]["ModelUsesPatch"];
-export type ModelUsesView = Platform["schemas"]["ModelUsesView"];
 export type Effort = NonNullable<Platform["schemas"]["ModelChoice"]>["reasoning_effort"];
 export type SettingsPatch = { readonly [key: string]: unknown };
 export type DeskTree = Goals["schemas"]["DeskTree"]; export type DeskRepo = Goals["schemas"]["DeskRepo"];
@@ -57,11 +55,12 @@ export type PreviewAddress = Goals["schemas"]["PreviewAddress"];
 export type ActivityLine = Json<GoalsPaths["/runs/{run}/activity"]["get"]>[number];
 
 export type Routes = {
-  dnd: DndStatus; modelUses: ModelUsesView;
+  dnd: DndStatus;
   agentUsage: Json<PlatformPaths["/usage/agents"]["get"]>; connections: Json<PermissionPaths["/connections"]["get"]>;
   items: Json<GoalsPaths["/goals/items"]["get"]>; item: Json<GoalsPaths["/goals/items/{id}"]["get"]>;
   agents: Json<WorldPaths["/agents"]["get"]>; settings: Json<PlatformPaths["/settings"]["get"]>;
   settingsHistory: Json<PlatformPaths["/settings/history"]["get"]>; settingsModels: Json<PlatformPaths["/settings/models"]["get"]>;
+  quota: Json<PlatformPaths["/quota"]["get"]>;
   devices: Json<PlatformPaths["/nodes"]["get"]>; status: Json<PlatformPaths["/status/checks"]["get"]>;
   reports: Json<GoalsPaths["/reports"]["get"]>; report: Json<GoalsPaths["/reports/{id}"]["get"]>;
   desk: Json<GoalsPaths["/desk/tree"]["get"]>; notices: Json<TalkPaths["/notices"]["get"]>;
@@ -137,9 +136,9 @@ export function routePath(name: RouteName, id?: string): string {
   return {
     item: `${ITEMS_PATH}/${enc}`, agents: `${BOARD_BASE}/agents`, settings: SETTINGS_PATH,
     settingsHistory: `${SETTINGS_PATH}/history?limit=${encodeURIComponent(id ?? SETTINGS_HISTORY.recent)}`,
-    dnd: `${SETTINGS_PATH}/dnd`, modelUses: `${SETTINGS_PATH}/models/uses`,
+    dnd: `${SETTINGS_PATH}/dnd`,
     agentUsage: `${BOARD_BASE}/usage/agents`, connections: `${BOARD_BASE}/connections`,
-    settingsModels: `${SETTINGS_PATH}/models`, devices: `${BOARD_BASE}/nodes`, status: `${BOARD_BASE}/status/checks`,
+    settingsModels: `${SETTINGS_PATH}/models`, quota: `${BOARD_BASE}/quota`, devices: `${BOARD_BASE}/nodes`, status: `${BOARD_BASE}/status/checks`,
     reports: `${BOARD_BASE}/reports?item=${enc}`, desk: `${BOARD_BASE}/desk/tree`,
     automations: `${BOARD_BASE}/agents/${enc}/automations`,
     previews: `${BOARD_BASE}/previews`,
