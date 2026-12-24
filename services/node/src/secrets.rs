@@ -31,7 +31,7 @@ pub fn clear(folder: &Path) -> io::Result<()> {
             .and_then(|task| task.map_or(Ok(()), |task| task.remove(SECRETS)));
         if let Err(error) = cleared {
             eprintln!(
-                "lina-node: the secrets an earlier run of task {name:?} left could not be removed: {error}"
+                "lina-node: could not make sure that no secrets folder is left in task {name:?}: {error}"
             );
         }
     }
@@ -250,7 +250,11 @@ mod tests {
         let (own, other) = (temp.path().join("tasks/own"), temp.path().join("other"));
         for dir in [&own, &other] { write(&dir.join(SECRETS).join("KEY"), "value"); }
         symlink(&other, temp.path().join("tasks/linked")).unwrap();
+        let link = temp.path().join("tasks/inner").join(SECRETS);
+        fs::create_dir(link.parent().unwrap()).unwrap();
+        symlink(other.join(SECRETS), &link).unwrap();
         clear(temp.path()).unwrap();
+        assert!(!link.is_symlink(), "a link in the place of a secrets folder is left");
         assert!(!own.join(SECRETS).exists(), "set-up: nothing was cleared");
         assert!(other.join(SECRETS).join("KEY").exists(), "the node removed a folder where the link leads");
     }

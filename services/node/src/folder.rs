@@ -1575,6 +1575,49 @@ exec "$REAL_GIT" "$@"
         assert!(Folder::try_open(root, task).unwrap().is_ok(), "the task stays locked after the copy");
     }
 
+    #[test]
+    fn a_checkout_hands_both_locks_of_its_task_to_the_copy_that_outlives_it() {
+        let temp = TempDir::new("copy-locks");
+        let (node, origin, task) = (temp.path().join("node"), temp.path().join("origin"), Uuid::new_v4());
+        git_init(&origin);
+        git_at(&origin, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": task, "repo": origin,
+        }))
+        .unwrap();
+        let runtime =
+            tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+        let folder = Folder::open(&node, task).unwrap();
+        let (root, work, log) = (folder.root.clone(), folder.work.clone(), folder.root.join(LOG));
+        // The one thread for such work is taken, so the copy waits until this is let go.
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        runtime.spawn_blocking(move || wait.recv());
+        runtime.block_on(async {
+            let mut making = Box::pin(folder.checkout(&given));
+            // The clone's last step is its list of ignored files. The copy is handed on in the same turn.
+            let cloned = || {
+                fs::read_dir(node.join(seal::SEALS)).into_iter().flatten().any(|seal| {
+                    fs::read_to_string(seal.unwrap().path().join(".git/info/exclude"))
+                        .is_ok_and(|text| text.contains("PROGRESS.md"))
+                })
+            };
+            let handed = std::future::poll_fn(|cx| {
+                assert!(making.as_mut().poll(cx).is_pending(), "set-up: the checkout did not wait for the copy");
+                if cloned() { std::task::Poll::Ready(()) } else { std::task::Poll::Pending }
+            });
+            time::timeout(Duration::from_secs(60), handed).await.expect("set-up: the clone did not end");
+        });
+        // The run is stopped here.
+        drop(folder);
+        assert!(!work.exists(), "set-up: the copy is already made");
+        assert!(File::open(&root).unwrap().try_lock().is_err(), "the copy does not hold the lock on the task's folder");
+        assert!(File::open(&log).unwrap().try_lock().is_err(), "the copy does not hold the lock on the log");
+        drop(go);
+        runtime.block_on(async { tokio::task::spawn_blocking(|| ()).await.unwrap() });
+        assert!(work.join(".git").is_dir(), "the copy was not made");
+        assert!(Folder::try_open(&node, task).unwrap().is_ok(), "the task stays locked after the copy");
+    }
+
     #[tokio::test]
     async fn a_task_folder_swapped_for_a_link_during_set_up_leads_no_brief_out() {
         let temp = TempDir::new("brief-swapped-folder");
