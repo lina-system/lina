@@ -41,6 +41,14 @@ async fn start_server(name: &str, stand_in: &StandIn) -> (support::Database, Mag
     alpha(&db);
     let magpie = Magpie::start(Vec::new());
     let core = stand_in.core(&db, &magpie, &[]);
+    // The core fails every running job once when it starts. An answered request shows that it has.
+    let listed = client()
+        .get(&core.agents)
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert!(listed.status().is_success(), "{}", listed.status());
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     (db, magpie, core, store)
 }
@@ -960,7 +968,12 @@ async fn wake_turn_delivers_newly_queued_result_at_next_tool_boundary() {
     })
     .await;
     assert_eq!(r2.delivery_turn_id, Some(wake_turn_id));
-    let r1 = background::job(&store, &agent, j1).await.unwrap().unwrap();
+    // The turn's end marks each group of results in its own transaction, the second job's first.
+    let r1 = wait_until("first job delivered to the wake turn", async || {
+        let rec = background::job(&store, &agent, j1).await.unwrap()?;
+        (rec.state == "delivered").then_some(rec)
+    })
+    .await;
     assert_eq!(
         (r1.state.as_str(), r1.delivery_turn_id),
         ("delivered", Some(wake_turn_id))
@@ -983,14 +996,6 @@ async fn nothing_queued_behind_a_stop_starts_work() {
     let (db, _magpie, core, _store) = start_server("crossing_stop", &stand_in).await;
     let owner = owner_client(&db).await;
     let locker = owner_client(&db).await;
-    // An answered request: the core has finished its startup writes to the jobs table.
-    let listed = client()
-        .get(&core.agents)
-        .header("x-lina-token", TOKEN)
-        .send()
-        .await
-        .unwrap();
-    assert!(listed.status().is_success(), "{}", listed.status());
     locker
         .batch_execute("BEGIN; LOCK TABLE public.model_calls, talk.background_jobs IN SHARE ROW EXCLUSIVE MODE")
         .await
