@@ -2643,11 +2643,6 @@ async fn frozen_context_at_creation_and_compaction_worker_exclusion_and_summary_
     // A goal session reads the agent's own tastes from real episodes. A taste that needed a World episode and another
     // agent's taste stay out. Workers receive no tastes (and no persona).
     seed_agent(&owner, "beta", "Beta.").await;
-    // Evidence from World needs World on.
-    owner
-        .batch_execute("SELECT world.set_enabled(true, '2000-01-01T00:00:00Z')")
-        .await
-        .unwrap();
     for (agent, label, origin) in [
         ("alpha", "paper lanterns", OriginKind::World),
         ("beta", "tidy ledgers", OriginKind::Real),

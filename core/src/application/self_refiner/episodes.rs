@@ -186,6 +186,15 @@ enum What {
 }
 
 impl What {
+    fn label(&self) -> &str {
+        match self {
+            Self::Liking { label, .. }
+            | Self::Place { label, .. }
+            | Self::Stated { label, .. }
+            | Self::About { label, .. } => label,
+        }
+    }
+
     /// The words of it the store would keep.
     fn words(&self) -> Vec<&str> {
         match self {
@@ -347,10 +356,32 @@ impl Episodes<'_> {
 pub(super) struct Batch {
     read: Read,
     known: Vec<TasteRecord>,
+    /// Those of `known` that came from the agent's World.
+    from_world: Vec<i64>,
     model: ModelSpec,
 }
 
 impl Batch {
+    /// Whether a record from the agent's World has this label. A candidate counts.
+    fn world_label(&self, label: &str) -> bool {
+        self.known
+            .iter()
+            .any(|t| self.from_world.contains(&t.id) && same(&t.label, label))
+    }
+
+    /// The one rule for a conversation's row while World is off: it is of the agent's world, or its label is that of a
+    /// record that came from there, also when it repeats by chance.
+    fn rests_on_world(&self, row: &EpisodeEvidenceInput) -> bool {
+        row.origin_kind == OriginKind::World || self.world_label(&row.label)
+    }
+
+    /// Whether a finding names a record from the agent's World that its own message does not name.
+    fn brings_in_world(&self, finding: &Finding) -> bool {
+        let label = finding.what.label();
+        let text = squeezed(self.read.said()[finding.line].text).to_lowercase();
+        self.world_label(label) && !text.contains(&label.to_lowercase())
+    }
+
     fn messages(&self) -> Vec<Value> {
         let said = self.read.said();
         said.iter()
@@ -368,7 +399,7 @@ impl Batch {
             .known
             .iter()
             .zip(1..)
-            .filter(|(t, _)| world_on || t.origin_kind == OriginKind::Real)
+            .filter(|(t, _)| world_on || !self.from_world.contains(&t.id))
             .collect();
         // What the agent speaks from or was asked to drop, then the most recently evidenced.
         shown.sort_by_key(|(t, n)| {
@@ -661,6 +692,7 @@ impl Refiner for Episodes<'_> {
         let batch = Batch {
             read,
             known: tastes::list_for_agent(tx).await?,
+            from_world: tastes::from_world(tx).await?,
             model,
         };
         match self
@@ -699,12 +731,15 @@ impl Refiner for Episodes<'_> {
         let Some(found) = refine::parse_json::<Found>(&answer) else {
             return Some(Outcome::Passed(UNREADABLE));
         };
-        let findings = batch.findings(found);
+        let mut findings = batch.findings(found);
+        if !self.world_on().await? {
+            if needs_world {
+                return None;
+            }
+            findings.retain(|f| !batch.brings_in_world(f));
+        }
         if findings.is_empty() {
             return Some(Outcome::Read(Vec::new()));
-        }
-        if needs_world && !self.world_on().await? {
-            return None;
         }
         let asked = batch.check_input(&findings);
         let answer = match ask(model, agent, spec, &subject, &check_prompt(), &asked).await {
@@ -818,7 +853,7 @@ async fn record(
         match &finding.what {
             What::Liking { .. } | What::Place { .. } => {
                 let row = evidence(batch, &finding, &verdict, at);
-                if world_on || !rests_on_world(&row, &batch.known) {
+                if world_on || !batch.rests_on_world(&row) {
                     tastes::record_evidence(tx, &row).await?;
                 }
             }
@@ -880,15 +915,6 @@ async fn record(
         }
     }
     Ok(())
-}
-
-/// The one rule for a conversation's row while World is off: it is of the agent's world, or its label is that of a record
-/// that came from there. A candidate counts, and so does a repeat by chance.
-fn rests_on_world(row: &EpisodeEvidenceInput, known: &[TasteRecord]) -> bool {
-    row.origin_kind == OriginKind::World
-        || known
-            .iter()
-            .any(|t| t.origin_kind == OriginKind::World && same(&t.label, &row.label))
 }
 
 fn evidence(batch: &Batch, finding: &Finding, verdict: &Verdict, at: Ref) -> EpisodeEvidenceInput {

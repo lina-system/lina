@@ -707,6 +707,22 @@ pub async fn list_for_agent(tx: &Transaction<'_>) -> Result<Vec<TasteRecord>, St
     Ok(rows.into_iter().map(decode_record).collect())
 }
 
+/// The records that came from the agent's World: of World origin, or with nothing but World evidence, whether or not it
+/// counts. A record whose World evidence does not count has no World origin yet.
+pub(crate) async fn from_world(tx: &Transaction<'_>) -> Result<Vec<i64>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT t.id FROM world.tastes AS t
+             WHERE t.entry_mode = 'episode' AND t.status <> 'forgotten'
+               AND (t.origin_kind = 'world' OR (
+                   SELECT bool_and(e.origin_kind = 'world') FROM world.taste_evidence AS e
+                   WHERE e.agent_id = t.agent_id AND e.taste_id = t.id AND NOT e.is_legacy))",
+            &[],
+        )
+        .await?;
+    Ok(rows.iter().map(|r| r.get(0)).collect())
+}
+
 /// Lists adopted real-origin tastes eligible to break ties in work.
 /// Tastes whose adoption depends on any `world` episode are excluded.
 pub async fn work_tie_break_tastes(tx: &Transaction<'_>) -> Result<Vec<TasteRecord>, StoreError> {
