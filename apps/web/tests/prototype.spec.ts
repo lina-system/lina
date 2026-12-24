@@ -88,7 +88,7 @@ test("desktop keeps the goal list through agent switches; its own button folds i
   await button(page, "모아 대화 · 목표 2").click();
   await expect(page).toHaveURL(origin + "#talk/2");
   await expect(board.locator(".g-cell.active")).toHaveAccessibleName("모아 대화 · 목표 2");
-  await button(page, "내 할 일 5").click();
+  await button(page, "내 할 일 6").click();
   await expect(page).toHaveURL(origin + "#todo");
   await expect(board.locator(".g-strip")).toBeVisible();
   await button(page, "목표 목록 펼치기").click();

@@ -555,8 +555,8 @@ test.describe("conversation surfaces", () => {
       expect.soft(details.date).not.toBe("none");
       expect.soft(details.input).not.toBe("rgba(0, 0, 0, 0)");
       expect.soft(details.bottom).toBeGreaterThanOrEqual(8);
-      const [red, green] = details.bubbleChannels;
-      expect.soft(green - red).toBeGreaterThanOrEqual(12);
+      const [red, , blue] = details.bubbleChannels;
+      expect.soft(blue - red).toBeGreaterThanOrEqual(12);
     });
   }
 
