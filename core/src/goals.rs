@@ -13,9 +13,10 @@ macro_rules! str_enum {
     };
 }
 
-/// Sets a goal's `changed_at`, the reading's `since`, to the start of the transaction, and always past the change before
-/// it. The goal driver and others begin their transaction before they wait on events::LOCK, so `now()` can be older than
-/// a change that was committed in that wait.
+/// Sets a goal's `changed_at`, the reading's `since`, to the start of the transaction, and always past the change an
+/// earlier transaction made. The goal driver and others begin their transaction before they wait on events::LOCK, so
+/// `now()` can be older than a change that was committed in that wait. A second change in the same transaction keeps the
+/// time, because STUCK_IF_UNCHANGED compares it with the answer that transaction recorded.
 macro_rules! changed_at {
     () => {
         changed_at!("now()")
@@ -24,7 +25,7 @@ macro_rules! changed_at {
         concat!(
             "changed_at = greatest(",
             $at,
-            ", changed_at + interval '1 microsecond')"
+            ", changed_at + CASE WHEN changed_at = now() THEN interval '0' ELSE interval '1 microsecond' END)"
         )
     };
 }

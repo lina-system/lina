@@ -613,10 +613,11 @@ async fn a_goals_since_moves_on_after_a_change_the_driver_waited_for() {
         Ok(())
     })
     .await;
+    // The core's notifier waits on this lock too, and stays there, so the second waiter is the driver.
     until("the driver did not reach the lock", async || {
         let waits = "SELECT count(*) FROM pg_stat_activity
             WHERE datname = current_database() AND wait_event = 'advisory' AND query LIKE '%public.events%'";
-        q1::<i64>(&s, waits, &[]).await > 0
+        q1::<i64>(&s, waits, &[]).await > 1
     })
     .await;
     let rejected = shared(&holder, async |tx| {
