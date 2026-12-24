@@ -69,7 +69,7 @@ A task goes to its run by one handoff contract (lina#167, `core/src/goals/handof
 | `done_when` | A condition for review or one [typed check](#typed-checks) encoded as a JSON string. | Required. `plan` refuses blank or empty conditions, unknown check names, extra fields and more than one check in an object. |
 | `proof` | What the result must bring, as a numbered list of `{kind, what}` with kind `test`, `source`, `picture`, `file` or `branch`. | Required, at least one item, each with a `what`. For a `source` on a new code task, start `what` with `web:` or `upload:` and name the material. Local playbook steps and skips belong in the memo's `Steps` section. |
 | `outward` | The outward steps the task allows: `push`, `pull_request`, `comment`. | Optional, none when left out. Refused on a part handed to an agent. |
-| `repo`, `base` | The repository and the branch a code task starts from. | `repo` required for `code`. |
+| `repo`, `base` | The repository and the branch a code task starts from. | `repo` required for `code`, and refused when it [carries a sign-in](#a-sign-in-in-the-repository-address). |
 | `paths` | The files and folders, from the repository root, a code task's branch may change. | Optional, any file when left out. Only on `code`; each is relative, with no `.` or `..` part. Kept in the task's `needs`. |
 
 For a direct worker, a `test` proof requires a `command` condition. A `branch` proof requires a `code` task on a [Forge area repository](storage.md#current-storage-layout), where the core records the push. An incompatible proof refuses the whole batch before any task is written. A linked agent makes its own worker plan. The goal session sends independent tasks together within the live limit and orders dependencies and overlapping writes with `after`. The worker chooses the procedure. The person needs no setup.
@@ -89,6 +89,18 @@ The worker answers each numbered proof except a `branch` with one `proof <number
 | `branch` | None. The node pushes after the worker writes `RESULT.md`, so a line for it is ignored. | The [Forge record](#run-verification-resultmd) links the run to a pull request that is still at the run's head, and `pushed`, `changes` and `merges` passed for that run and head. |
 
 `verify` refuses `accept` if a proof is missing, repeated, numbered outside the task's list or unsupported by the evidence. A worker's test counts alone cannot prove a task or allow acceptance, even when all required files were uploaded. A run with a pull request needs the same Forge record as a `branch` proof, whether or not its task names one. The goal digest and `plan`'s `read` show that record under the run: the head, the pull request, its newer head if it moved, and the checks. Tasks that predate the proof list keep their previous review path.
+
+### A sign-in in the repository address
+
+A task passes its repository address on: it stands in the brief, in the Git settings of the checkout and in the node's own Git folder, where the task's tool can read it. So the address of a code task may carry no sign-in (lina#2733). Sign the node in to Git instead, for example with an SSH key or a credential helper of the user the node runs as.
+
+- **Refused:** a URL with a password, a user, a query or a fragment.
+- **Allowed:** `git@host:owner/name.git`, `ssh://git@host/owner/name.git` (its user is only a name), a plain `https://` URL, and a plain path, also one with `?` or `#` in a folder's name.
+- **A new task:** `plan` refuses the whole call and says why.
+- **A task saved before:** the node refuses its run before it makes a checkout or gets the brief. The run ends `unverified` with the reason and is not offered again. Plan the task again with a plain address (`replaces`). Files that earlier runs left on a node, such as an old checkout, may still hold the sign-in until the node removes them, so change that password or token.
+- **The Forge:** when the address given as `--forge` holds a sign-in itself, code tasks on its repositories are refused too. Give a plain address and sign the core in to Git.
+
+No refusal repeats any part of the address. The rule sees only a URL: a sign-in written into a path or an address without `://` is not found.
 
 ### Typed checks
 

@@ -510,7 +510,7 @@ components:
             disk_refused: {$ref: '#/components/schemas/Held'}
         - type: object
           required: [checkout_failed]
-          description: A fresh repository checkout failed before start. Send the run for review without releasing input.
+          description: A fresh repository checkout failed before start, or the node refuses the repository address because it carries a sign-in. Send the run for review without releasing input.
           properties:
             checkout_failed: {$ref: '#/components/schemas/Held'}
         - type: object
