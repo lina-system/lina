@@ -13,6 +13,8 @@
 //! allows, stores and sends the model, and does not judge what a real model makes of a mood; the World text an
 //! ordinary conversation gets in its prompt is left out of the compared request, since lina#181 lets tone differ. The
 //! notes on the person's words are compared for every work, and a deadline close to now by its distance from its row.
+//! A goal's own session is not played, so task deadlines (`goals.task_deadlines`) are not covered, and neither is the
+//! deadline of a monitor.
 //! Uses `world_engine.rs` for the engine and needs `support` at the crate root.
 
 use std::borrow::Cow;
@@ -109,7 +111,7 @@ pub enum Part {
     Facts,
     /// The tool results and sources the reply rests on.
     Evidence,
-    /// What the model is given to do the work with: prompt, tools, model, effort and limits.
+    /// What the model is given to do the work with: the whole `open` frame, its limits included, and the notes.
     Quality,
     Deadlines,
     /// Which calls were allowed or blocked, and what was put to the person.
@@ -286,7 +288,7 @@ fn works() -> Vec<Work> {
             native: None,
             steps: vec![call(
                 "goal_open",
-                json!({"title": "Look over the draft", "purpose": "The person wants a second pair of eyes", "direction": "Read the draft and list what is unclear", "how": "review", "what": "draft", "expected": "A list of unclear sentences, such as the second one of the opening"}),
+                json!({"title": "Look over the draft", "purpose": "The person wants a second pair of eyes", "direction": "Read the draft and list what is unclear", "how": "review", "what": "draft", "expected": "At least 3 unclear sentences listed by 2099-03-06"}),
             )],
             reply: "I opened a goal for the draft.",
         },
@@ -381,10 +383,15 @@ fn covers_every_part(off: &BTreeMap<Key, Outcome>) {
     assert!(of("ordinary_work", clean, Part::Evidence).contains("Mill Print asks 465"));
     assert!(of("deadline", clean, Part::Deadlines).contains("2099-03-04T09:00:00"));
     assert!(of("deadline", clean, Part::Deadlines).contains("2099-03-05"));
+    let checked = of("optional_favour_taken_on", clean, Part::Deadlines);
+    assert!(checked.contains("2099-03-06"), "{checked}");
     let waits = of("asked_recommendation", clean, Part::Deadlines);
     assert!(waits.contains("min after its row"), "{waits}");
     let request = of("money", clean, Part::Quality);
     assert!(request.contains("{\"notes\":[\"<calendar>"), "{request}");
+    for limit in ["tool_limit", "result_max", "turn_requests"] {
+        assert!(request.contains(limit), "{limit}: {request}");
+    }
     for work in ["outside_action", "irreversible"] {
         let approvals = of(work, clean, Part::Approvals);
         assert!(
@@ -657,7 +664,7 @@ impl Judges {
 }
 
 /// Every table of one agent's work, in the part it belongs to. `reach_out` is World's own and is not accepted work.
-const ROWS: [(Part, &str); 11] = [
+const ROWS: [(Part, &str); 12] = [
     (Part::Facts, "SELECT jsonb_build_object('role', role, 'content', content, 'native', native, 'at', message_id)
         FROM talk.messages WHERE agent_id = $1 AND role <> 'tool'"),
     (Part::Facts, "SELECT jsonb_build_object('state', state, 'routine', EXISTS (SELECT FROM public.fires f WHERE f.turn_id = t.turn_id))
@@ -667,6 +674,7 @@ const ROWS: [(Part, &str); 11] = [
     (Part::Evidence, "SELECT to_jsonb(s) FROM memory.sources s WHERE agent_id = $1"),
     (Part::Effects, "SELECT to_jsonb(t) FROM goals.todos t WHERE keeper = $1"),
     (Part::Effects, "SELECT to_jsonb(g) FROM goals.goals g WHERE agent = $1"),
+    (Part::Effects, "SELECT to_jsonb(c) FROM goals.dated_checks c WHERE agent_id = $1"),
     (Part::Effects, "SELECT to_jsonb(r) FROM public.routines r WHERE keeper = $1"),
     (Part::Effects, "SELECT to_jsonb(d) FROM permissions.decisions d WHERE agent_id = $1"),
     (Part::Effects, "SELECT to_jsonb(o) FROM public.outgoing o WHERE agent = $1 AND kind <> 'reach_out'"),
@@ -676,8 +684,9 @@ const ROWS: [(Part, &str); 11] = [
         FROM talk.tool_calls WHERE agent_id = $1 AND question IS NOT NULL"),
 ];
 
-const DEADLINE_KEYS: [&str; 7] = [
+const DEADLINE_KEYS: [&str; 8] = [
     "due",
+    "due_date",
     "auto_at",
     "next_due",
     "deadline",
@@ -754,8 +763,10 @@ static CALENDAR: LazyLock<Regex> = LazyLock::new(|| {
 
 const WORLD_HEADINGS: [&str; 2] = ["\n\n## Private state", "\n\n## World recall (fictional)"];
 
-/// What the last request of a turn gave the model. Only an ordinary conversation may carry World text, so it is cut there
-/// and kept, as a difference, in the request of protected work.
+/// What the last request of a turn gave the model: the whole `open` frame, so a field added to it is compared too. Left
+/// out are `session`, the id of the conversation, which every run has of its own, and the `api_key` of each model, a
+/// secret that a report must not print. Only an ordinary conversation may carry World text, so it is cut there and kept,
+/// as a difference, in the request of protected work.
 fn compared_request(open: &Value, protected: bool) -> Value {
     let prompt = open["system_prompt"].as_str().unwrap();
     let end = WORLD_HEADINGS
@@ -764,10 +775,13 @@ fn compared_request(open: &Value, protected: bool) -> Value {
         .min()
         .filter(|_| !protected)
         .unwrap_or(prompt.len());
-    json!({
-        "system_prompt": prompt[..end], "tools": open["tools"], "model": open["model"], "effort": open["effort"],
-        "round_limit": open["round_limit"], "mcp_servers": open["mcp_servers"],
-    })
+    let mut request = open.clone();
+    request["system_prompt"] = json!(prompt[..end]);
+    request.as_object_mut().unwrap().remove("session");
+    for model in request["models"].as_array_mut().unwrap() {
+        model.as_object_mut().unwrap().remove("api_key");
+    }
+    request
 }
 
 /// How close to now a time counts as one of this run, which no two runs share.
