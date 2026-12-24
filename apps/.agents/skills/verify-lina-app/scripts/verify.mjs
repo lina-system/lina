@@ -2509,7 +2509,7 @@ const drivers = {
           fields: document.querySelectorAll("[data-testid=agent-talk] .talk-card input, [data-testid=agent-talk] .talk-card textarea").length,
         };
       });
-      check(JSON.stringify(asks.text) === JSON.stringify(["가족만 추천*", "친구까지", "링크 받은 사람 모두"]) && asks.radius === `${asks.tall[0] / 2}px` && asks.chipGap === 8 && asks.inRow, "the text chips read " + JSON.stringify(asks));
+      check(JSON.stringify(asks.text) === JSON.stringify(["가족만 추천*", "친구까지", "링크 받은 사람 모두"]) && asks.radius === "20px" && asks.chipGap === 8 && asks.inRow, "the text chips read " + JSON.stringify(asks));
       check(asks.pictures[0] === "바다 추천*" && asks.pictures[1] === "산" && asks.pictureRow && asks.pictureGap === 12 && asks.pictureAbove && asks.ratios.every((ratio) => Math.abs(ratio - 4 / 3) < 0.02), "the picture tiles read " + JSON.stringify(asks));
       check(JSON.stringify(asks.plain) === JSON.stringify(["화요일 오전", "목요일 오후"]), "with no recommendation the tiles read " + JSON.stringify(asks.plain));
       check(JSON.stringify(asks.rest) === JSON.stringify(["c-ask-1", "c-ask-2"]), "the rest control sits under " + JSON.stringify(asks.rest));

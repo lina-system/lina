@@ -534,13 +534,13 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .item-card-ring-track { stroke: var(--separator); }
 .item-card-ring-dash { stroke: var(--label-3); stroke-width: 2.6; stroke-linecap: round; }
 .item-card-ring-fill { stroke: var(--dot, var(--label-3)); }
-/* A card's buttons: round and outlined; 36 px tall with a pointer and a full target on a phone. The corners are half
-   of that height, so a long answer that wraps stays inside them. A question's wrap in
+/* A card's buttons: round and outlined; 36 px tall with a pointer and a full target on a phone. The card's
+   radius is at least half of 36 px, so a long answer that wraps stays inside the corners. A question's wrap in
    a row, the recommended one first, filled and marked in words, the reason under them; an approval's two split the
    card, approving first and filled. An option with a picture is the picture over the same button, two to a row. */
 .item-card-tiles { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px 12px; }
 .item-card-tiles.is-pictures { display: grid; grid-template-columns: repeat(2, minmax(0, 240px)); gap: 12px; }
-.item-card-tile, .item-card-tile > img + .item-card-word { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 0; min-height: 36px; padding: 6px 16px; border: 1px solid var(--separator); border-radius: calc(var(--hit, 36px) / 2); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
+.item-card-tile, .item-card-tile > img + .item-card-word { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 0; min-height: 36px; padding: 6px 16px; border: 1px solid var(--separator); border-radius: var(--r-card); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
 .stack :is(.item-card-tile, .item-card-tile > img + .item-card-word) { min-height: var(--hit); }
 .item-card-word { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .item-card-pick { flex: none; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-weight: var(--w-regular); }
