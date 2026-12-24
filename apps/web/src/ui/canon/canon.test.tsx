@@ -22,6 +22,7 @@ test("the four actions dispatch once and share identifies its opener", () => {
 
 test.each(["desktop", "phone"])("%s sharing previews the source before choosing a recipient", (layout) => {
   vi.stubGlobal("innerWidth", layout === "phone" ? 390 : 1280);
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: layout === "desktop", media: query, addEventListener() {}, removeEventListener() {} }));
   const send = vi.fn(), close = vi.fn();
   const anchor = document.createElement("button");
   render(<div data-layout={layout}>
