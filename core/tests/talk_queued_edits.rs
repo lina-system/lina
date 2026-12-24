@@ -1351,6 +1351,71 @@ async fn holding_goal_edit_while_a_forget_withdraws_two_quoted_summaries_settles
 }
 
 #[tokio::test]
+async fn holding_goal_edit_while_a_wake_is_queued_settles_both() {
+    let (db, store, _magpie, core) = setup("talk_queued_goal_hold_wake").await;
+    let alpha = AgentId::new("alpha");
+    let goal = Uuid::new_v4();
+    store
+        .scoped(&alpha, async |tx| {
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES ($1, 'alpha', 'goal', 'sys')",
+                &[&goal],
+            )
+            .await?;
+            lina_core::goals::goal_open(tx, &alpha, goal, "Vendors", "Find five", None, None)
+                .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let connect = async || {
+        let (client, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        client
+    };
+    let (owner, row) = (connect().await, connect().await);
+    let (_, _, edited) = seed_turn_message(
+        &store,
+        "alpha",
+        goal,
+        "queued",
+        "user",
+        "[LINA app 2026-12-21 11:00 UTC]\n\nOriginal A",
+        json!({"input": {"client": "web", "parts": [{"type": "text", "text": "Original A"}]}}),
+    )
+    .await;
+
+    // This lock stops the wake at the conversation, where it has the events lock, and lets the new edit row pass.
+    row.batch_execute(&format!(
+        "BEGIN; SELECT FROM talk.conversations WHERE conversation_id = '{goal}' FOR KEY SHARE"
+    ))
+    .await
+    .unwrap();
+    let pid: i32 = row
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let waking = store.scoped(&alpha, async |tx| {
+        lina_core::goals::test_admit_wake(tx, &alpha, goal).await
+    });
+    let holding = async {
+        blocked(&owner, &format!("{pid} = ANY(pg_blocking_pids(a.pid))")).await;
+        post_edit(&core, "alpha", &edited, "hold", json!({})).await
+    };
+    let release = async {
+        blocked(&owner, EDIT).await;
+        row.batch_execute("COMMIT").await.unwrap();
+    };
+    let (woken, held, ()) = tokio::join!(waking, holding, release);
+    assert!(woken.unwrap().contains("Vendors"));
+    assert_eq!(held.status(), 200, "{}", held.text().await.unwrap());
+}
+
+#[tokio::test]
 async fn saving_goal_edit_while_a_forget_withdraws_a_quoted_summary_settles_both() {
     let (db, store, _magpie, core) = setup("talk_queued_goal_forget").await;
     let alpha = AgentId::new("alpha");
