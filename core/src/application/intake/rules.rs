@@ -511,17 +511,18 @@ fn pattern(text: &str) -> Regex {
     Regex::new(text).unwrap()
 }
 
-/// True when the owner's message is one clear request to check, watch or report again and again, and nothing else.
+/// True when the owner's message is one clear request to check, watch, report or remind again and again, and nothing else.
 /// A message this rule takes never reaches the agent, so any other sentence in it, or any doubt, gives false: a missed
-/// proposal can be asked for again, and a swallowed message is lost. Only a message with a
-/// cadence that the to-do rule would take, such as "remind me to", counts whatever else it says.
+/// proposal can be asked for again, and a swallowed message is lost. Only a message with a cadence
+/// that the to-do rule would take, such as "remind me to", counts whatever else it says.
 pub fn is_recurring_check(text: &str) -> bool {
     static REPEATS: LazyLock<Regex> = LazyLock::new(|| {
         pattern(concat!(
             r"\bevery (?:\d+ ?)?(?:minute|min|hour|hr|day|week|morning|evening)s?\b|\b(?:check|monitor|watch) every\b|",
             r"\bkeep (?:checking|watching|monitoring)\b|\b(?:daily|hourly|periodically) check\b|",
             r"(?:계속|주기적으로) (?:확인|감시|모니터링)|(?:매일|매주|매시간|(?:아침|저녁|시간|분|일)마다)(?:.|\n)*",
-            r"(?:확인|감시|모니터링|체크|점검|알려|보고)",
+            r"(?:확인|감시|모니터링|체크|점검|알려|보고)|(?:확인|감시|모니터링|체크|점검|알려|보고)(?:.|\n)*",
+            r"(?:매일|매주|매시간|(?:아침|저녁|시간|분|일)마다)",
         ))
     });
     static SENTENCE: LazyLock<Regex> =
@@ -569,7 +570,7 @@ fn asks_repeatedly(said: &str, question: bool) -> bool {
             r"periodically check|(?:do|run|set up|schedule) an? (?:daily|hourly) check)\b(?P<kept>.*)|",
             r"(?P<lead>every (?:hour|day|week|morning|evening|\d+ ?(?:minutes?|mins?|hours?|",
             r"hrs?))(?: at [\d:]+(?: ?[ap]m)?)?, (?:please )?)?(?:(?P<check>check|monitor|verify|scan)|watch|",
-            r"review|report|summarize|look (?:at|for)|(?:alert|notify|tell|send|give) me|",
+            r"review|report|summarize|look (?:at|for)|(?:alert|notify|tell|send|give) me|(?P<remind>remind me)|",
             r"let me know)\b(?P<rest>.*))$",
         ))
     });
@@ -610,6 +611,12 @@ fn asks_repeatedly(said: &str, question: bool) -> bool {
             r"to)\b|,? at (?:\d|noon|midnight))",
         ))
     });
+    static REMINDER: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(concat!(
+            r"^(?: about (?:my|the|our) [^ ]+(?: [^ ]+)?)? every (?:hour|day|week|morning|evening|\d+ ?(?:minutes?|mins?|hours?|hrs?))",
+            r"(?: at (?:[\d:]+(?: ?[ap]m)?|noon|midnight))?(?:$|,? (?:to|that|about|if|when)\b)",
+        ))
+    });
     // "The price of parking every day for a month" is a sum, not a repeated report.
     static SPAN: LazyLock<Regex> = LazyLock::new(|| pattern(r"^ for an? (?:day|week|month|year)"));
 
@@ -625,6 +632,10 @@ fn asks_repeatedly(said: &str, question: bool) -> bool {
     }
     let checks = found.name("check").is_some();
     let rest = &found["rest"];
+    // What to be reminded of may be a whole clause of its own.
+    if found.name("remind").is_some() {
+        return found.name("lead").is_some() || REMINDER.is_match(rest);
+    }
     if found.name("lead").is_some() {
         return plain(rest) && (checks || NEWS.is_match(rest));
     }
@@ -684,6 +695,10 @@ fn asks_repeatedly_in_korean(said: &str, words: &[&str]) -> bool {
             r"^[^ ]+[는은] .*줘요?$|(?:[^주물종단평원유]가|께서|들이|(?:[님생형편딸앱])이|(?:은행|회사|학교)에서) (?:[^ ]*[^면지 ] )*[^ ]*줘요?$",
         )
     });
+    // "확인하라고 알려 줘": what to be reminded of may be a whole clause of its own.
+    static REMINDER: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(r"(?:[^뭐 ]라고|도록|(?:잊|까먹)[^ ]*(?: 않)?게) (?:좀 |꼭 )?알려 ?[주줘줄줬]")
+    });
     // These look like a modifier or a finished clause and are neither.
     static PLAIN: LazyLock<Regex> =
         LazyLock::new(|| pattern(r"안 읽은|중요한|급한|남은|새로운|주요|올해|(?:요약|정리)해서"));
@@ -709,10 +724,20 @@ fn asks_repeatedly_in_korean(said: &str, words: &[&str]) -> bool {
     let Some(cadence) = cadence else {
         return false;
     };
-    if !ASKED.is_match(said) || DOUBT.is_match(said) || OTHERS_DO.is_match(said) {
+    if !ASKED.is_match(said) {
         return false;
     }
     let asked = words[cadence + 1..].join(" ");
+    if REMINDER.is_match(&asked) {
+        let before = words[..cadence]
+            .iter()
+            .filter(|word| !matches!(**word, "내가" | "제가" | "앞으로는"));
+        let before: Vec<&str> = before.copied().collect();
+        return !OTHERS_DO.is_match(&format!("{} 줘", before.join(" ")));
+    }
+    if DOUBT.is_match(said) || OTHERS_DO.is_match(said) {
+        return false;
+    }
     let request = CHECK.find(&asked).map(|check| check.start()).or_else(|| {
         let told = asked.find("알려")?;
         NEWS.is_match(said).then_some(told)
@@ -1464,6 +1489,14 @@ mod tests {
     #[test]
     fn only_a_message_that_is_one_request_to_check_repeatedly_is_a_recurring_check() {
         let told = [
+            "Remind me what the doctor said to do every evening",
+            "Remind me that the shop opens every day",
+            "My phone reminds me every day to stand up",
+            "I check that the doors are locked every day",
+            "엄마가 매일 약 먹으라고 알려 줘",
+            "매일 약 먹으라고 알려 줘서 고마워",
+            "매일 뭐라고 알려 줘야 할지 모르겠어",
+            "매일 문이 잠겼는지 확인하느라 피곤해",
             "I water the ferns every day since New Year.",
             "I pay 5 euros every week for the pottery class.",
             "I missed you every day.",
@@ -1536,6 +1569,15 @@ mod tests {
             "Remind me to buy milk, eggs and bread every week",
             "Todo: water the ferns every day",
             "매일 로그 확인을 할 일로 추가해 줘.",
+            "Remind me every day to check that the back door is locked",
+            "Can you remind me every evening to write down what I spent?",
+            "Every morning, remind me that the bins go out on Tuesday",
+            "Remind me about my meds every morning",
+            "매일 문이 잠겼는지 확인하라고 알려 줘",
+            "매일 저녁 내가 쓴 돈을 적으라고 알려 줘",
+            "내가 매일 약을 먹었는지 확인하도록 알려 줘",
+            "매일 먹는 약 잊지 않게 알려 줘",
+            "할 일로 추가해 줘, 문이 잠겼는지 확인하기, 매일",
         ];
         let missed: Vec<_> = asked
             .into_iter()
