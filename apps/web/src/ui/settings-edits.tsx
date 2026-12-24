@@ -15,7 +15,7 @@ export const settingsError = (result: Extract<WriteResult<unknown>, { ok: false 
 
 /** A change that builds on the saved value is worked out again whenever that value is read again. */
 type Change = SettingsPatch | ((saved: Settings) => SettingsPatch);
-interface Edit { readonly id: number; readonly key: string; readonly patch: Change; readonly held?: boolean; }
+interface Edit { readonly id: number; readonly key: string; readonly patch: Change; readonly held?: boolean; readonly form?: boolean; }
 const patchOn = (saved: Settings, patch: Change) => (typeof patch === "function" ? patch(saved) : patch);
 const withEdits = (saved: Settings, edits: readonly Edit[]) => edits.reduce((s, { patch }) => mergePatch(s, patchOn(s, patch)), saved);
 
@@ -70,6 +70,8 @@ export class SettingsEdits {
     }
   }
   get busy() { return this.edits.length > 0; }
+  /** Longer than `busy`: until the settings are read again, a next save would lose to the same revision. */
+  get saving() { return this.pending > 0; }
   get rollingBack() { return this.rolling; }
 
   get held(): HeldEdits | null {
@@ -85,7 +87,7 @@ export class SettingsEdits {
     if (!this.writable) return;
     const edits = this.lost?.edits ?? [];
     this.dropHeld();
-    for (const { key, patch } of edits) this.change(key, patch, true);
+    for (const { key, patch } of edits) this.change(key, patch, { held: true });
   }
   dropHeld(): void { this.lost = null; this.notify(); }
 
@@ -95,9 +97,10 @@ export class SettingsEdits {
   refusedPath(key: string) { return this.errors.get(key)?.path; }
   dismiss(key: string): void { this.errors.delete(key); this.notify(); }
 
-  change(key: string, patch: Change, held = false): void {
+  /** A `form` keeps its own text, so a change of it that loses to another save is told there and not offered beside the saved value. */
+  change(key: string, patch: Change, { held = false, form = false } = {}): void {
     if (!this.writable) return;
-    const edit: Edit = { id: this.nextId++, key, patch, held };
+    const edit: Edit = { id: this.nextId++, key, patch, held, form };
     if (this.lost) { const edits = this.lost.edits.filter((each) => each.key !== key); this.lost = edits.length ? { ...this.lost, edits } : null; }
     this.edits.push(edit); this.errors.delete(key); this.notify();
     void this.inTurn(key, (rev) => this.store.write((s) => s.patchSettings(patchOn(this.view?.settings ?? {}, patch), rev), { refresh: false }), () => {
@@ -123,8 +126,7 @@ export class SettingsEdits {
         const revision = this.basis;
         if (revision === null || this.view?.revision.id !== revision) await this.stale();
         else await this.settle(key, await send(revision), sent);
-        this.notify();
-      } finally { this.pending -= 1; }
+      } finally { this.pending -= 1; this.notify(); }
     };
     return (this.sending = this.sending.then(run, run));
   }
@@ -146,8 +148,11 @@ export class SettingsEdits {
 
   private async dropQueued(): Promise<void> { this.generation += 1; this.edits = []; await this.store.invalidate(SETTINGS_REVISED); }
   private async stale(): Promise<void> {
-    const lost = this.edits.length ? { edits: [...(this.lost?.edits ?? []), ...this.edits], before: this.lost?.before ?? this.basisSettings } : this.lost;
+    const forms = this.edits.filter(({ form }) => form);
+    const offered = this.edits.filter(({ form }) => !form);
+    const lost = offered.length ? { edits: [...(this.lost?.edits ?? []), ...offered], before: this.lost?.before ?? this.basisSettings } : this.lost;
     await this.dropQueued();
+    for (const { key } of forms) this.errors.set(key, { line: W.settingsStale });
     // Shown only once the saved copy is read again: saving it earlier would lose to the same revision a second time.
     // A newer choice for the same field, made during that read, takes the place of the lost one.
     const edits = lost?.edits.filter(({ key }) => !this.edits.some((each) => each.key === key)) ?? [];
