@@ -100,6 +100,10 @@ mod cli {
 
 		pub from_file:    bool,
 		pub library_path: Vec<PathBuf>,
+		/// Load no other file for the program: no import, include, `modulemeta`
+		/// or `~/.jq`. Not an option of jq; `read` passes it, since only the
+		/// file that is read was judged.
+		pub no_modules: bool,
 
 		/// Named arguments in command-line order; the first of a name wins.
 		pub named:      Vec<(String, Named)>,
@@ -131,6 +135,7 @@ mod cli {
 		NullInput,
 		FromFile,
 		LibraryPath,
+		NoModules,
 		Binary,
 		Tab,
 		Indent,
@@ -190,6 +195,7 @@ mod cli {
 				"null-input" => Self::NullInput,
 				"from-file" => Self::FromFile,
 				"library-path" => Self::LibraryPath,
+				"no-modules" => Self::NoModules,
 				"binary" => Self::Binary,
 				"tab" => Self::Tab,
 				"indent" => Self::Indent,
@@ -266,6 +272,7 @@ mod cli {
 				exit_status:       false,
 				from_file:         false,
 				library_path:      Vec::new(),
+				no_modules:        false,
 				named:             Vec::new(),
 				filter:            None,
 				files:             Vec::new(),
@@ -342,6 +349,7 @@ mod cli {
 						Opt::SortKeys => cli.sort_keys = true,
 						Opt::RawInput => cli.raw_input = true,
 						Opt::NullInput => cli.null_input = true,
+						Opt::NoModules => cli.no_modules = true,
 						Opt::FromFile => cli.from_file = true,
 						Opt::LibraryPath => {
 							if !text.is_empty() {
@@ -677,6 +685,8 @@ def tonumber: tonumber_;
 		lib_dirs: Vec<PathBuf>,
 		/// directory of the program file, or the working directory (`PROGRAM_ORIGIN`)
 		origin:   PathBuf,
+		/// whether any module may be loaded
+		modules:  bool,
 	}
 
 	fn defs() -> impl Iterator<Item = load::parse::Def<&'static str>> {
@@ -721,6 +731,7 @@ def tonumber: tonumber_;
 		code: &str,
 		vars: &[String],
 		paths: &[PathBuf],
+		modules: bool,
 	) -> Result<Program, Vec<FileReports>> {
 		use compile::Compiler;
 		use load::{Arena, Const, File, Loader, import};
@@ -730,7 +741,7 @@ def tonumber: tonumber_;
 		let origin = lina_agent_runtime_vfs::parent_path(path).filter(|p| !p.as_os_str().is_empty());
 		let origin = origin.unwrap_or(Path::new("."));
 		let origin = fs.canonicalize(origin).unwrap_or_else(|_| origin.to_path_buf());
-		let linker = Linker { fs: fs.clone(), lib_dirs: lib_dirs.to_vec(), origin };
+		let linker = Linker { fs: fs.clone(), lib_dirs: lib_dirs.to_vec(), origin, modules };
 
 		let vars: Vec<_> = vars.iter().map(|v| format!("${v}")).collect();
 		let arena = Arena::default();
@@ -899,6 +910,9 @@ def tonumber: tonumber_;
 		lib_origin: Option<&Path>,
 		ext: &str,
 	) -> Result<PathBuf, String> {
+		if !linker.modules {
+			return Err(format!("this filter loads no other file: {rel}"));
+		}
 		let base = rel.rfind('/').map_or(rel, |i| &rel[i..]);
 		for dir in dirs.flatten() {
 			let Some(dir) = expand_prefix(dir, lib_origin) else { continue };
@@ -2006,7 +2020,7 @@ fn real_main(
 		},
 		cli::Filter::Inline(filter) => (PathBuf::from("<inline>"), filter.clone()),
 	};
-	let mut program = match filter::parse_compile(&fs, &path, &code, &vars, &cli.library_path) {
+	let mut program = match filter::parse_compile(&fs, &path, &code, &vars, &cli.library_path, !cli.no_modules) {
 		Ok(program) => program,
 		Err(reports) => {
 			session.write_stderr(compile_errors(&reports).as_bytes());
@@ -2363,7 +2377,7 @@ impl Tests<'_> {
 				tests += 1;
 				let _ = writeln!(w, "Test #{}: '{prog}' at line number {}", tests + tests_to_skip, lines.n);
 				let vars = [String::from("ENV")];
-				let compiled = filter::parse_compile(self.fs, &PathBuf::new(), prog, &vars, self.library_path);
+				let compiled = filter::parse_compile(self.fs, &PathBuf::new(), prog, &vars, self.library_path, true);
 
 				if must_fail {
 					match compiled {

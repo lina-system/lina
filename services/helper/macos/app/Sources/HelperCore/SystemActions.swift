@@ -45,6 +45,7 @@ public enum SystemActions {
         outbox: Outbox? = nil,
         cua: CuaDriverSupervisor? = nil,
         channels: ChannelReaderScheduler? = nil,
+        apps: AppLookup = .system,
         capture: CaptureService? = nil,
         probe: @escaping @Sendable () -> [String: JSONValue] = SystemActions.grants,
         openPane: @escaping @MainActor @Sendable (URL) -> Bool = { NSWorkspace.shared.open($0) }
@@ -52,7 +53,7 @@ public enum SystemActions {
         let started = ProcessInfo.processInfo.systemUptime
         let alert = ScreenAlertState(path: home + "/screen-recording-first-grant.json")
         let outbox = outbox ?? Outbox(home: home)
-        let screen = ScreenActions(probe: probe, dependencies: .system(probe: probe))
+        let screen = ScreenActions(probe: probe, dependencies: .system(apps: apps, probe: probe))
         let actions: [String: Action] = [
             "cua.status": Action { context in
                 guard context.args.isEmpty else { throw HelperError(.badRequest, "cua.status takes no arguments") }
@@ -117,8 +118,8 @@ public enum SystemActions {
                 }
                 return ["configured": .bool(true), "passes": .array(summaries)]
             },
-            "screenshot": ScreenshotAction.make(outbox: outbox, probe: probe),
-            "ax.tree": AXTreeAction.make(probe: probe),
+            "screenshot": ScreenshotAction.make(outbox: outbox, apps: apps, probe: probe),
+            "ax.tree": AXTreeAction.make(apps: apps, probe: probe),
             "screen.next": screen.next,
             "screen.outline": screen.outline,
             "screen.values": screen.values,

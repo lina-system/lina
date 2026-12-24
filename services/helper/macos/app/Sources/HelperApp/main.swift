@@ -14,8 +14,7 @@ let configuration = Configuration()
 do {
     let audit = try AuditLog(directory: configuration.auditDirectory)
     let outbox = Outbox(home: configuration.home)
-    let cua = CuaDriverSupervisor(home: configuration.home, policyPath: configuration.policyPath, audit: audit,
-                                  development: configuration.development)
+    let cua = try CuaDriverSupervisor(configuration: configuration, audit: audit)
     defer { cua.shutdown() }
     let channels: ChannelReaderScheduler? = {
         guard let intakeURL = configuration.channelIntakeURL,

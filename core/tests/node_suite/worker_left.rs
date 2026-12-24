@@ -189,6 +189,27 @@ async fn a_resumed_run_starts_no_program_named_in_the_checkouts_git_settings() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_removes_the_git_folder_a_crash_left_and_keeps_the_one_in_use() {
+    let (h, _gate) = start("left_seal", vec![command("leave", RESULT), done()]).await;
+    let (_, run) = queue_engine(&h, TaskOpts::default()).await;
+    let seals = h.dir("node").join("seals");
+    for seal in ["crashed", "used"] {
+        fs::create_dir_all(seals.join(seal).join(".git")).unwrap();
+    }
+    let used = fs::File::open(seals.join("used")).unwrap();
+    used.lock().unwrap();
+    let (_, key) = h.join("node").await;
+    let _node = h.runner("node", &key, 1, &[]);
+    ended(&h, run).await;
+    let left: Vec<_> = fs::read_dir(&seals)
+        .unwrap()
+        .map(|seal| seal.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["used"]);
+    assert!(seals.join("used/.git").is_dir());
+}
+
 const NOT_CLEAN: &str = "could not verify a clean task folder at the pushed commit";
 const REVIEW: &str = "exit: the pushed branch needs review";
 
