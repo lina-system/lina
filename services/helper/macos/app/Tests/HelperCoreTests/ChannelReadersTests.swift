@@ -595,6 +595,10 @@ final class ChannelReadersTests: XCTestCase {
             "iMessage;-;+15550101", "RCS;-;rcs-peer@example.com", "SMS;-;+15550103", Self.maskedChat, "chat-70",
         ])
         XCTAssertEqual(try StandInCore.sent().map(\.id), ["im-1", "rcs-1", "sms-ok-1", "sms-ok-2"])
+        // The question before the batch names only what was read, and nothing of a left-out room was.
+        let again = String(decoding: try XCTUnwrap(StandInCore.calls("/left-out").last).body, as: UTF8.self)
+        XCTAssertTrue(again.contains("+15550101"), again)
+        XCTAssertFalse(again.contains("sk-planning") || again.contains("chat-70"), again)
 
         let refusing = StandInCore.client(leftOut: []) { $0.url.contains("/left-out") ? 500 : 200 }
         _ = await pass(in: try makeTempDir(), refusing, messages: store)
