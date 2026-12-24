@@ -1262,6 +1262,73 @@ async fn a_plan_with_a_deadline_never_deadlocks_with_an_index_that_drops_a_line_
 }
 
 #[tokio::test]
+async fn a_forget_never_deadlocks_with_a_wake_that_quotes_the_message() {
+    let db = db_init("forget_wake", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("a");
+    let who = Some("person:owner");
+    let (app, conv) = (
+        open_conv(&c, "a", "app").await,
+        open_conv(&c, "a", "goal").await,
+    );
+    sh!(&s, |tx| goals::goal_open(
+        tx, &agent, conv, "Goal", "Do it.", None, None
+    )
+    .await);
+    let ordering = open_conv(&c, "a", "goal").await;
+    // The wake writes the first on the message as it tells it, and only reads the second.
+    for (uid, said_in) in [("told", app), ("own", conv)] {
+        let words = format!("The crate of {uid} stands in the attic.");
+        insert_turn_msg(&c, said_in, "a", "complete", uid, who, &words).await;
+        ex!(
+            c,
+            "UPDATE talk.messages SET session_id=$2::uuid::text, conversation_id=$2::uuid::text,
+                 native=(SELECT jsonb_build_object('ref', jsonb_build_object('kind','item','id',goal_id))
+                     FROM goals.goals WHERE conversation_id=$3)
+             WHERE uid=$1",
+            uid,
+            said_in,
+            conv
+        );
+        let order = format!("Forget msg:{uid}.");
+        let (order, _, _) =
+            insert_turn_msg(&c, ordering, "a", "running", &order, who, &order).await;
+        let target = [TargetRef::Message(uid.into())];
+        // The wake has the events lock and waits for its conversation. The forget has the message and waits for the wake.
+        batch!(
+            c,
+            &format!(
+                "BEGIN; SELECT FROM talk.conversations WHERE conversation_id='{conv}' FOR UPDATE"
+            )
+        );
+        let (woken, forgotten, ()) = tokio::join!(
+            s.scoped(&agent, async |tx| goals::test_admit_wake(tx, &agent, conv)
+                .await),
+            async {
+                waiting(&c, 1).await;
+                forget::run(&s, None, &agent, order, &target, Scope::Item).await
+            },
+            async {
+                waiting(&c, 2).await;
+                batch!(c, "COMMIT");
+            }
+        );
+        assert_eq!(forgotten.unwrap().forgotten, [target[0].display()]);
+        assert_eq!(woken.unwrap().contains(&words), uid == "own");
+        assert_eq!(
+            cnt!(c, "talk.messages WHERE strpos(content,$1)>0", words),
+            0
+        );
+        ex!(
+            c,
+            "UPDATE talk.turns SET state='complete', ended_at=now() WHERE turn_id=$1",
+            order
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_end_of_a_job_never_deadlocks_with_the_start_of_a_turn_in_its_conversation() {
     let db = db_init("impact_job_turn", &["a"]);
     db.lina_core(&["person", "set", "--watch-agent", "a"]);

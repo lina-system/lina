@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use lina_core::goals;
+use lina_core::goals::{self, GoalId, NewOwnerRequest, ledger};
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::store::{AgentId, Store};
 use lina_core::talk::{TestServices, Turn, presend, test_engine, test_run_turn};
@@ -173,6 +173,35 @@ impl Goal {
             .unwrap()
             .to_owned();
         (turn, body(&said).to_owned(), sizes)
+    }
+
+    /// Records the person's message as a request of the goal, as the intake does.
+    async fn request(&self, uid: &str, summary: &str) {
+        let row = "SELECT m.message_id, m.turn_id, g.goal_id FROM talk.messages m, goals.goals g
+            WHERE m.uid = $1 AND g.conversation_id = $2";
+        let row = self
+            .owner
+            .query_one(row, &[&uid, &self.conv])
+            .await
+            .unwrap();
+        let agent = AgentId::new("alpha");
+        self.store
+            .shared(async |tx| {
+                let request = NewOwnerRequest {
+                    request_key: uid,
+                    agent: &agent,
+                    intake_decision_id: None,
+                    conversation_id: Some(self.conv),
+                    turn_id: Some(row.get(1)),
+                    owner_message_id: Some(row.get(0)),
+                    summary,
+                    next_action: "answer it",
+                };
+                let entry = ledger::record_owner_request(tx, request).await?;
+                ledger::link_goal(tx, entry.ledger_id, GoalId(row.get(2)), None).await
+            })
+            .await
+            .unwrap();
     }
 
     /// Queues a wake whose digest carries these summaries, each with the text the digest quotes.
@@ -391,6 +420,116 @@ async fn a_summary_withdrawn_while_the_wake_waits_does_not_reach_the_model() {
     let marked = format!("- [sum:{kept}] This item was forgotten.\n");
     assert!(after.contains(&marked), "{after}");
     assert!(after.contains("- person: ask 1\n"), "{after}");
+}
+
+#[tokio::test]
+async fn search_finds_a_forgotten_message_in_no_goal_digest() {
+    let g = goal("quote_search", 1).await;
+    let said = insert_turn(&g.owner, g.conv, "complete").await;
+    let words = "The zanzibar crate is in the attic.";
+    insert_msg(
+        &g.owner,
+        "said",
+        g.conv,
+        Some(said),
+        "user",
+        "owner",
+        &format!("[LINA app] now\n\n{words}"),
+        json!({}),
+        None,
+        None,
+        NOW,
+    )
+    .await;
+    g.request("said", words).await;
+    let (turn, digest, _) = g.wake().await;
+    assert_eq!(digest.matches(words).count(), 2, "{digest}");
+    let digest = "SELECT 'msg:' || uid FROM talk.messages WHERE turn_id = $1 AND native ? 'digest'";
+    let digest: String = scalar(&g.owner, digest, &[&turn]).await;
+    let agent = AgentId::new("alpha");
+    let found = async || -> Vec<String> {
+        let search = "SELECT ref FROM memory.search(ARRAY['zanzibar'], NULL, NULL, 50)";
+        g.store
+            .scoped(&agent, async |tx| Ok(tx.query(search, &[]).await?))
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect()
+    };
+    let before = found().await;
+    assert!(before.contains(&digest) && before.contains(&"msg:said".to_owned()));
+
+    let order = g.order("Forget msg:said.").await;
+    let target = [TargetRef::Message("said".into())];
+    forget::run(&g.store, None, &agent, order, &target, Scope::Item)
+        .await
+        .unwrap();
+    assert_eq!(found().await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_message_forgotten_while_the_wake_waits_does_not_reach_the_model() {
+    let agent = AgentId::new("alpha");
+    // The wake starts after the forget, also with a digest from before quotes were named, or while the forget waits.
+    for (name, named, crossing) in [
+        ("quote_waits", true, false),
+        ("quote_unnamed", false, false),
+        ("quote_crosses", true, true),
+    ] {
+        let g = goal(name, 3).await;
+        g.request("u2", "ask 2").await;
+        let wake = g.store.scoped(&agent, async |tx| {
+            goals::test_admit_wake(tx, &agent, g.conv).await
+        });
+        let digest = wake.await.unwrap();
+        assert!(digest.contains("- person: ask 2\n"), "{digest}");
+        let row = "SELECT turn_id, uid FROM talk.messages WHERE content = $1";
+        let row = g.owner.query_one(row, &[&digest]).await.unwrap();
+        let (id, uid): (Uuid, String) = (row.get(0), row.get(1));
+        if !named {
+            let unnamed = "UPDATE talk.messages SET native = native - 'quoted' - 'digest_summaries' WHERE uid = $1";
+            g.owner.execute(unnamed, &[&uid]).await.unwrap();
+        }
+        let queued = Turn::test_new(
+            agent.clone(),
+            g.conv,
+            id,
+            uid.clone(),
+            digest.clone(),
+            false,
+        )
+        .test_with_goal_digest(digest);
+        let order = g.order("Forget msg:u2.").await;
+        let target = [TargetRef::Message("u2".into())];
+        let forgetting = forget::run(&g.store, None, &agent, order, &target, Scope::Item);
+        let (forgotten, said) = if crossing {
+            let events = owner_client(&g.database).await;
+            let hold = "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))";
+            events.batch_execute(hold).await.unwrap();
+            let waking = async {
+                g.blocked(1).await;
+                g.dispatch(queued).await
+            };
+            let release = async {
+                g.blocked(2).await;
+                events.batch_execute("COMMIT").await.unwrap();
+            };
+            let (forgotten, said, ()) = tokio::join!(forgetting, waking, release);
+            (forgotten, said)
+        } else {
+            (forgetting.await, g.dispatch(queued).await)
+        };
+        assert_eq!(forgotten.unwrap().forgotten, ["msg:u2"]);
+        assert!(!said.contains("ask 2"), "{said}");
+        assert!(
+            said.contains("- person: This item was forgotten.\n- you: answer 2\n- person: ask 1\n"),
+            "{said}"
+        );
+        let settled = "SELECT native ? 'digest_refreshed' AND NOT native ? 'quote_withdrawn'
+            FROM talk.messages WHERE uid = $1";
+        assert!(scalar::<bool>(&g.owner, settled, &[&uid]).await);
+    }
 }
 
 #[tokio::test]

@@ -228,7 +228,7 @@ const RECENT_HISTORY: &str = concat!(
         ORDER BY place DESC, message_id DESC, asked_at DESC NULLS LAST
         LIMIT $3
     )
-    SELECT role, content, place
+    SELECT role, content, place, message_id
     FROM recent
     ORDER BY place, message_id, asked_at NULLS FIRST"
 );
@@ -810,9 +810,10 @@ async fn draft(
     Ok((!reply.is_empty()).then_some(reply))
 }
 
-/// One entry of [`recent_entries`] or [`entries_before`], carrying only what the goal digest renders and the `seq` of the
-/// turn the entry is placed at.
+/// One entry of [`recent_entries`] or [`entries_before`], carrying only what the goal digest renders, the message it
+/// comes from (of a question, the one that carries its call) and the `seq` of the turn the entry is placed at.
 pub(crate) struct RecentEntry {
+    pub(crate) message: i64,
     pub(crate) role: String,
     pub(crate) content: String,
     pub(crate) place: i64,
@@ -820,6 +821,7 @@ pub(crate) struct RecentEntry {
 
 fn recent_entry(row: &Row) -> RecentEntry {
     RecentEntry {
+        message: row.get("message_id"),
         role: row.get("role"),
         content: row.get("content"),
         place: row.get("place"),
