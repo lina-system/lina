@@ -654,7 +654,7 @@ describe("stored copy", () => {
     expect(p1.drawn).toEqual({ version: 1, items: true });
     expect(a1.atStream).toEqual([0]);
     expect(s1.stream[0]).toMatchObject({ since: cursor, first: "missed", missed: 1 });
-    expect(a1.names.filter((n) => !slowNames.includes(n))).toEqual(["settings", "items", "items:final:50"]);
+    expect(a1.names.filter((n) => !slowNames.includes(n))).toEqual(["settings", "items", "items:final:50", "status"]);
     expect(a1.names.filter((n) => slowNames.includes(n))).toEqual(slowNames);
     expect(p1.store.catchingUp).toBe(false);
     expect(kept(storage).cursor).not.toBe(cursor);
