@@ -109,21 +109,33 @@ A card shows the title, summary and day of its latest report, the earliest known
 
 ### Which reports share a card
 
-`memory.feed_card_facts` gives each report a key when it is added, from the event's name, its day or year, the change, and every further time, day and number in the passage. Without a further figure the passage's words count instead. Reports with one key share a card. So does a pair with the same event name, year, day and change where one of these holds:
+`memory.feed_card_facts` gives each report a key when it is added, from the event's name, its day or year, the change, the words of the passage and what it reads in them: every further time, day, number and price, and the conditions below. Reports with one key share a card. Without `event_on` the year is one the passage gives, and only without that the year of the read.
 
-- **Same quote:** one passage holds the other's words, and the longer passage stands on the page of the shorter report. What a page added since is news.
+A pair with the same event name, year, day and change also shares a card where one of these holds (`memory.feed_same_report`):
+
+- **Same quote:** one passage holds the other's words, and the longer passage stands on the page of the shorter report. What a page added since is news. A report that names no day can join a card this way too, if it fits only one.
+- **Equal figures:** both give the same further figures, and they name a day.
 - **Fewer figures:** the event has a day, and the further figures of one report are all among the other's. They must include a time or a day, because two events may share a price. The fuller report may add no other day, and no time if the other states one: an extra show is news.
 
-A figure that each has and the other lacks is a conflict. **A report that fits two others which do not fit each other is uncertain and stays alone.** The whole set decides, so the order of arrival does not matter. A linked card of the same change and day is marked `unsure`, because it may be the same announcement.
+Figures never join two reports in these cases:
 
-How far two reports may differ is provisional. It is set in `memory.feed_fewer_figures` and `memory.feed_same_quote`. That a minor edit updates its card with the latest words is provisional too, and is set in `memory.feed_minor_edit_in_place()`.
+- The change is `changed`. Two changes of one event may name the same time.
+- One passage says that the event is cancelled, postponed, sold out or reinstated, in English or Korean, and the other does not. This holds whatever `change` the agent chose. So does free entry in one and a price in the other. The words are listed in `memory.feed_states` alone.
+- The number is the same but the currency or the Korean unit is not: $20 and €20, or `5만원` and `5천원`.
+- Both read one address, and a figure of only one report is not on the page the other read. That page changed. A third site with the old words does not join the two.
+
+A figure that each has and the other lacks is a conflict. **A report that fits two others which do not fit each other is uncertain and stays alone.** The whole set decides, so the order of arrival does not matter. A linked card of the same change is marked `unsure` when the day is the same or one of the two names none, because it may be the same announcement.
+
+How far two reports may differ is provisional. That a minor edit updates its card with the latest words is provisional too, and is set in `memory.feed_minor_edit_in_place()`.
 
 Known limits:
 
-- Two sites that share only a price or a count stay apart, and so do two sites that name the event differently. Of ten pairs of ordinary reports in `core/tests/fixtures/feed_card_pairs.json`, eight share a card.
+- **Two sites can name another hall or performer beside the same time.** "At 19:00 in the main hall" on one site and "at 19:00 in the east hall" on another are one card, and if the person hid the first, the second stays hidden. The rules compare figures, names and the listed conditions, not meaning. Two events of one name on one day at one time are also one card, in two cities too. A split corrects it.
+- Two sites that share only a price or a count stay apart. So do two sites that give only the day, or only say that the event is cancelled, in different words, and a site that adds "doors open at 18:00". Of ten pairs of ordinary reports in `core/tests/fixtures/feed_card_pairs.json`, eight share a card.
+- Two sites that name the event differently get two cards without a link. "New Year Concert 2028" on 31 December 2027 and the same concert without the year get two linked cards.
+- `5만5000원` and `55,000원` are one price but two cards.
 - "19:00" and "19:00, 55,000 won" share a card until a third site reports "19:00, 800 seats". Then all three stand alone, because the first fits both others.
-- The rules compare figures and names, not meaning. Two events of one name on one day at one time are one card if neither report has a figure that conflicts, also in two cities.
-- A page that states a price beside the same time as before, but gave none then, updates its card. Leaving it out was no conflict.
+- A report whose page no longer matches its digest is not shown, but it still counts for the grouping.
 
 ### Ids
 
@@ -131,13 +143,20 @@ A card's id is the least key of its reports, so the same reports have the same i
 
 ### What the person said
 
-A signal on a card covers the keys of all its reports (`memory.feed_signal_parts`), and a later report that joins a covered card is covered too. When a conflicting report takes a hidden card apart, only the conflicting report appears. A card is hidden only if every report in its group is covered, so no news is hidden with an old report. A person who joins a group later can see an uncovered report of that group on a card they had hidden.
+A signal on a card covers the keys of all its reports (`memory.feed_signal_parts`), and a later report that joins a wholly covered card is covered too. Giving a signal again covers what the card has got since. A card is read or hidden only if every report in it is covered, so no news is hidden with an old report. When a conflicting report takes a hidden card apart, only the conflicting report appears.
 
-`cards::join` records that two cards are one, `cards::split` that some reports are another announcement, and `cards::undo` takes either back. A correction is a row of `memory.feed_card_corrections`. It holds for that person only, wins over the rules above and changes no report. In a joined card, one hidden part hides the card. A split card starts unread, not saved and not hidden.
+`read` and `hide` do not reach a report that brings news to its card (`memory.feed_news`). The card then appears again as unread, with the new words, and stays saved. News is:
+
+- words that did not stand on the page when it was last read, from an address the card already has. Unchanged text stays hidden after a refresh;
+- free entry that no other report of the card mentions.
+
+A report being added and a signal wait for each other, so a hide covers a report that arrives at the same moment. What a person excluded does not change which reports a signal covers. A person who joins a group later can see an uncovered report of that group on a card they had hidden.
+
+`cards::join` records that two cards are one, `cards::split` that some reports are another announcement, and `cards::undo` takes either back. A correction is a row of `memory.feed_card_corrections`. It holds for that person only, wins over the rules above and changes no report. A later report with the words of a split-out report follows it, and a later report from that report's page does not go back to the first card. In a joined card, one hidden part hides the card. A split card starts unread, not saved and not hidden.
 
 ### Exclusions
 
-An excluded topic takes the whole card away, whichever agent named the topic, and also when an event has that name. An excluded source, as an address or in words, takes its own reports away, and the card keeps the others. `memory.feed_item_labels` holds the topics and the publisher of a report, and only `cards::label` writes it.
+An excluded topic takes every card of an event and its year away, whichever agent named the topic for any report of it, and also when the event has that name. An excluded source, as an address or in words, takes its own reports away, and the card keeps the others. `memory.feed_item_labels` holds the topics and the publisher of a report, and only `cards::label` writes it.
 
 **Not covered yet:** no agent tool calls `cards::label`. Until [#816](https://github.com/lina-system/lina/issues/816) is connected, an excluded topic acts on cards only through the event's name, and a source excluded in words does not act on them. `memory.feed_owner_contributions` lists reports, not cards, and applies neither topics nor hiding.
 

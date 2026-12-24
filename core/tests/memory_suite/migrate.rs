@@ -2310,7 +2310,7 @@ async fn the_feed_cards_migration_gives_every_contribution_its_card_and_changes_
     batch! { c, "INSERT INTO memory.feed_settings (holder) VALUES ('owner');
     INSERT INTO memory.feed_feedback (holder, signal, target_kind, target, target_key)
         VALUES ('owner', 'save', 'item', 'sample-1', 'sample-1'), ('owner', 'fewer', 'topic', 'Chess', 'chess')" };
-    let rows = "SELECT jsonb_agg(to_jsonb(f) - '{card,card_event,card_edition,card_figures}'::text[] ORDER BY contribution_id) FROM memory.feed_contributions AS f";
+    let rows = "SELECT jsonb_agg(to_jsonb(f) - '{card,card_event,card_edition,card_figures,card_states,card_words,card_pages}'::text[] ORDER BY contribution_id) FROM memory.feed_contributions AS f";
     let before: Value = q1! { c, rows };
 
     store.migrate("lina");
@@ -2319,7 +2319,10 @@ async fn the_feed_cards_migration_gives_every_contribution_its_card_and_changes_
     eq! { after, before };
     let cards: Vec<String> =
         rows! { c, "SELECT card FROM memory.feed_contributions ORDER BY contribution_id" };
-    eq! { (cards[0] == cards[1], cards[1] == cards[2]), (true, false) };
+    eq! { cards.iter().collect::<std::collections::BTreeSet<_>>().len(), 3 };
+    let figures: Vec<Vec<String>> =
+        rows! { c, "SELECT card_figures FROM memory.feed_contributions ORDER BY contribution_id" };
+    eq! { figures, vec![vec!["19:00".to_owned()], vec!["19:00".to_owned()], vec![]] };
     let covered: Vec<String> = rows! { c, "SELECT part FROM memory.feed_signal_parts" };
     eq! { covered, vec!["sample-1".to_owned()] };
 }

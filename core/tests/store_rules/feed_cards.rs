@@ -623,15 +623,21 @@ async fn a_card_shows_each_reader_only_what_they_may_read() {
         "SELECT memory.feed_card_join(gen_random_uuid(), 'a', 'b')";
         "SELECT memory.feed_card_split(gen_random_uuid(), 'a', ARRAY[1]::bigint[])";
         "SELECT memory.feed_card_undo(gen_random_uuid(), 1)";
-        "SELECT * FROM memory.feed_card_items(NULL)";
+        "SELECT * FROM memory.feed_card_items(NULL, true)";
         "SELECT memory.feed_card_of('a')";
         "SELECT * FROM memory.feed_corrections()";
         "SELECT * FROM memory.feed_card_facts('a', 'announced', NULL, 'a', now())";
         "SELECT memory.feed_event_name('a')";
         "SELECT memory.feed_minor_edit_in_place()";
         "SELECT memory.feed_fewer_figures(ARRAY['1'], ARRAY['1'])";
-        "SELECT memory.feed_same_quote(1, 1)";
-        "SELECT memory.feed_same_report(NULL, ARRAY['1'], 1, ARRAY['1'], 1)";
+        "SELECT memory.feed_same_quote(NULL, NULL)";
+        "SELECT memory.feed_same_report(NULL, NULL)";
+        "SELECT * FROM memory.feed_quote(NULL)";
+        "SELECT memory.feed_on_page(ARRAY['1'], 'a')";
+        "SELECT memory.feed_news(NULL, ARRAY[1]::bigint[])";
+        "SELECT memory.feed_cover_card(1, 'owner', 'a')";
+        "SELECT memory.feed_states('a')";
+        "SELECT memory.feed_prices('a')";
         "SELECT * FROM memory.feed_signal_parts";
         "SELECT * FROM memory.feed_card_corrections";
         "SELECT * FROM memory.feed_item_labels";
@@ -888,7 +894,7 @@ async fn a_pair_shares_a_card_only_where_one_report_says_less_and_neither_says_o
             }
         }
         // Which report comes first is up to their keys, so the quote rule must answer the same both ways.
-        let quotes = r2::<bool, bool>(&w.o, "SELECT memory.feed_same_quote(a.span_id, b.span_id), memory.feed_same_quote(b.span_id, a.span_id)
+        let quotes = r2::<bool, bool>(&w.o, "SELECT memory.feed_same_quote(a, b), memory.feed_same_quote(b, a)
             FROM memory.feed_contributions AS a, memory.feed_contributions AS b WHERE a.contribution_id = $1 AND b.contribution_id = $2",
             &[&made[0], &made[1]]).await;
         if quotes.0 != quotes.1 || (quotes.0 && !pair.one_card) {
@@ -1249,9 +1255,9 @@ async fn group_writer(w: &World, holder: Option<&str>) -> Client {
 async fn share(writer: &Client, group: &str, report: i64) -> Result<i64, tokio_postgres::Error> {
     let row = writer
         .query_one("INSERT INTO memory.feed_contributions (agent_id, holder, turn_id, source_id, span_id, link, title,
-                event, change, summary, reason, event_on, read_at, announcement_key)
+                event, change, summary, reason, event_on, read_at, announcement_key, places)
             SELECT agent_id, $1, turn_id, source_id, span_id, link, title, event, change, summary, reason, event_on, read_at,
-                encode(sha256(gen_random_uuid()::text::bytea), 'hex')
+                encode(sha256(gen_random_uuid()::text::bytea), 'hex'), places
             FROM memory.feed_contributions WHERE contribution_id = $2 RETURNING contribution_id", &[&group, &report])
         .await?;
     Ok(row.get(0))
@@ -1663,7 +1669,8 @@ async fn a_report_without_the_day_joins_the_one_card_whose_words_it_quotes() {
     );
     assert_eq!(w.shown().await, BTreeSet::new());
 
-    // Other words may be about another day, so they stay apart, marked unsure.
+    // Other words may be about another day, so alone they stay apart, marked unsure.
+    assert!(w.withdraw(None, same).await);
     let reworded = Report {
         event_on: None,
         ..harbor(
@@ -1712,10 +1719,11 @@ async fn a_later_report_of_split_out_words_follows_the_split() {
         reports(&w.card_of(busan).await),
         BTreeSet::from([busan, stays])
     );
+    assert!(w.withdraw(None, priced).await);
     w.undo(split.correction).await.unwrap();
     assert_eq!(
         reports(&w.card_of(seoul).await),
-        BTreeSet::from([busan, seoul, again, priced, stays])
+        BTreeSet::from([busan, seoul, again, stays])
     );
 }
 
@@ -1798,4 +1806,20 @@ async fn the_id_of_another_persons_withdrawn_report_opens_nothing() {
         reports(&w.card(&key).await.unwrap()),
         BTreeSet::from([short])
     );
+}
+
+#[tokio::test]
+async fn another_sites_copy_of_the_old_words_does_not_hide_that_the_page_changed() {
+    let w = World::new("feed_cards_copied").await;
+    let first = w.reported_from(venue("alpha", SHORT, SHORT)).await;
+    let copy = w.harbor("beta", "copy", SHORT).await;
+    let id = w.card_of(first).await.id;
+    w.say(Signal::Hide, Target::Item, &id).await;
+    // Beside the copy alone this would only say more. The venue's own page had no price before.
+    let priced = w.reported_from(venue("beta", PRICED, PRICED)).await;
+    assert_eq!(
+        reports(&w.card_of(first).await),
+        BTreeSet::from([first, copy])
+    );
+    assert_eq!(w.shown().await, BTreeSet::from([priced]));
 }

@@ -22,11 +22,12 @@ const UNDO: &str = "SELECT memory.feed_card_undo($1, $2)";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Card {
     pub id: String,
-    /// These five are those of the latest report.
+    /// These four are those of the latest report.
     pub title: String,
     pub summary: String,
     pub event: String,
     pub change: String,
+    /// That of the latest report that names a day.
     pub event_on: Option<String>,
     /// The earliest day a report was published. None: no report states one.
     pub published_on: Option<String>,
@@ -70,7 +71,7 @@ pub struct Linked {
     pub change: String,
     pub event_on: Option<String>,
     pub hidden: bool,
-    /// The same change for the same day, so it may be the same announcement. Only the person joins the two.
+    /// The same change for the same day, or one of the two names no day, so it may be the same announcement. Only the person joins the two.
     pub unsure: bool,
 }
 
@@ -200,7 +201,7 @@ fn assemble(rows: &[Row]) -> Option<Card> {
         summary: shown.summary.clone(),
         event: shown.event.clone(),
         change: shown.change.clone(),
-        event_on: shown.event_on.clone(),
+        event_on: reports.iter().find_map(|r| r.event_on.clone()),
         published_on: reports.iter().filter_map(|r| r.published_on.clone()).min(),
         read_at: reports.iter().map(|r| &r.read_at).max()?.clone(),
         contributors: contributors.into_iter().cloned().collect(),
