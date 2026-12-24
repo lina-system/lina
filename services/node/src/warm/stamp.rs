@@ -1,8 +1,11 @@
 //! File times that let Cargo reuse a generation from another checkout of the same files.
 //!
 //! Cargo takes a source for fresh when it is older than the build output, whatever the source holds. So only a path
-//! that holds what the generation was built from gets the fixed past time. Every other path gets the current time,
-//! because a task can be at another commit, or its folder can be older than the generation.
+//! that holds what the generation was built from may have the fixed past time. Every other path must be newer than the
+//! generation, because a task can be at another commit, or its folder can be older than the generation.
+//!
+//! A folder that an earlier run used also holds output that tools compare with their sources by time, so there the
+//! order of the times must survive.
 use super::*;
 use crate::{
     folder::{Checkout, Dir, note},
@@ -15,10 +18,15 @@ use std::{
     ffi::{OsStr, OsString},
     io::Read as _,
     os::unix::ffi::OsStrExt as _,
+    time::SystemTime,
 };
 
 const SOURCES: &str = "sources.json";
-const PAST: i64 = 1_000_000_000;
+/// Times are nanoseconds after the epoch.
+const PAST: i64 = 1_000_000_000_000_000_000;
+/// Apart enough for tools that read a time as a floating-point number of milliseconds.
+const STEP: i64 = 1_000;
+const PACKED_REFS_LIMIT: u64 = 16 << 20;
 
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct Sources {
@@ -50,6 +58,17 @@ fn size(stat: &Stat) -> u64 {
     } else {
         0
     }
+}
+
+fn modified(stat: &Stat) -> i64 {
+    stat.st_mtime
+        .saturating_mul(1_000_000_000)
+        .saturating_add(stat.st_mtime_nsec as i64)
+}
+
+fn nanos(time: SystemTime) -> i64 {
+    time.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
 }
 
 fn names(dir: &Dir) -> io::Result<Vec<OsString>> {
@@ -118,25 +137,50 @@ fn digest(dir: &Dir, name: &OsStr, stat: &Stat) -> io::Result<Option<String>> {
     Ok(Some(base16ct::lower::encode_string(&hash.finalize())))
 }
 
+/// Whether a build script that names its commit watches this path. A later commit, checkout or tag writes one of them.
+fn names_commit(path: &Path) -> bool {
+    [".git/HEAD", ".git/packed-refs"]
+        .iter()
+        .any(|p| path == Path::new(p))
+        || [".git/refs/heads", ".git/refs/tags"]
+            .iter()
+            .any(|p| path.starts_with(p))
+}
+
+/// The worker can write this file, so a link, a pipe or an endless one is not read: `None`.
+fn packed_refs(git: &Dir) -> io::Result<Option<String>> {
+    let name = OsStr::new("packed-refs");
+    let Some(stat) = disk::present(git.stat(name))? else {
+        return Ok(Some(String::new()));
+    };
+    if kind(&stat) != FileType::RegularFile || size(&stat) > PACKED_REFS_LIMIT {
+        return Ok(None);
+    }
+    let mut text = Vec::new();
+    git.open_file(name)?
+        .take(PACKED_REFS_LIMIT)
+        .read_to_end(&mut text)?;
+    Ok(Some(String::from_utf8_lossy(&text).into_owned()))
+}
+
 impl Refs {
     fn read(work: &Path) -> io::Result<Option<Self>> {
         const TAGS: &str = "refs/tags/";
+        let dir = Dir::open(work, "")?.open_child(".git")?;
+        let Some(packed) = packed_refs(&dir)? else {
+            return Ok(None);
+        };
         let git = work.join(".git");
         let Some(head) = seal::sha(&git, "HEAD") else {
             return Ok(None);
         };
-        let packed = disk::present(fs::read_to_string(git.join("packed-refs")))?;
         let mut tags: BTreeMap<_, _> = packed
-            .iter()
-            .flat_map(|text| text.lines())
+            .lines()
             .filter_map(|line| line.split_once(' '))
             .filter(|(sha, name)| seal::is_sha(sha) && name.starts_with(TAGS))
             .map(|(sha, name)| (name.to_owned(), sha.to_owned()))
             .collect();
-        let refs = Dir::open(work, "")?
-            .open_child(".git")?
-            .open_child("refs")?;
-        if let Some(loose) = disk::present(refs.open_child("tags"))? {
+        if let Some(loose) = disk::present(dir.open_child("refs")?.open_child("tags"))? {
             walk(&loose, Path::new(TAGS), None, &mut |_, _, path, _| {
                 if let Some(name) = path.to_str()
                     && let Some(sha) = seal::sha(&git, name)
@@ -148,23 +192,44 @@ impl Refs {
         }
         Ok(Some(Self { head, tags }))
     }
+}
 
-    /// Dates the ref files a build script watches. A later commit, checkout or tag writes one of them again.
-    fn date(git: &Dir) -> io::Result<()> {
-        for name in ["HEAD", "packed-refs"] {
-            disk::present(git.set_modified(name, Some(PAST)))?;
+/// A path of a task's checkout.
+struct Found {
+    path: PathBuf,
+    time: i64,
+    /// It holds what the generation was built from.
+    same: bool,
+}
+
+/// New times for a folder that an earlier run used, newest first, so that a stop halfway keeps the order too.
+///
+/// A path that is not newer than the generation is moved just after it. The next newer path moves only if it is in the
+/// way. Paths of one time stay at one time.
+fn raised(found: &[Found], published: i64, now: i64) -> Vec<(&Path, i64)> {
+    // A path from before the past time would overtake the paths that keep it.
+    let keep = found.iter().all(|f| f.time >= PAST);
+    let mut moving: Vec<_> = found
+        .iter()
+        .filter(|f| !(keep && f.same && f.time == PAST))
+        .collect();
+    moving.sort_by_key(|f| f.time);
+    let count = i64::try_from(moving.len()).unwrap_or(i64::MAX);
+    // A millisecond apart where that ends before now, for tools that read no finer.
+    let step = (now.saturating_sub(published) / count.max(1)).clamp(STEP, 1000 * STEP);
+    let (mut old, mut new) = (None, published);
+    let mut times = Vec::new();
+    for f in moving {
+        if old != Some(f.time) {
+            old = Some(f.time);
+            new = f.time.max(new.saturating_add(step));
         }
-        let refs = git.open_child("refs")?;
-        for name in ["heads", "tags"] {
-            if let Some(dir) = disk::present(refs.open_child(name))? {
-                walk(&dir, Path::new(name), None, &mut |dir, name, _, _| {
-                    dir.set_modified(name, Some(PAST))
-                })?;
-                refs.set_modified(name, Some(PAST))?;
-            }
+        if new != f.time {
+            times.push((f.path.as_path(), new));
         }
-        Ok(())
     }
+    times.reverse();
+    times
 }
 
 impl Sources {
@@ -183,11 +248,21 @@ impl Sources {
                     let size = size(stat);
                     entries.insert(path.to_owned(), Entry { size, hash });
                 }
-                dir.set_modified(name, Some(PAST))
+                dir.set_modified(name, PAST)
             },
         )?;
         let refs = Refs::read(work)?;
-        Refs::date(&root.open_child(".git")?)?;
+        walk(
+            &root.open_child(".git")?,
+            Path::new(".git"),
+            Some("objects"),
+            &mut |dir, name, path, _| {
+                if names_commit(path) {
+                    dir.set_modified(name, PAST)?;
+                }
+                Ok(())
+            },
+        )?;
         Ok(Self { entries, refs })
     }
 
@@ -199,7 +274,7 @@ impl Sources {
             Path::new(""),
             Some(".git"),
             &mut |_, _, path, stat| {
-                if stat.st_mtime == PAST
+                if modified(stat) == PAST
                     && let Some((path, entry)) =
                         path.to_str().and_then(|p| self.entries.remove_entry(p))
                 {
@@ -212,10 +287,13 @@ impl Sources {
         owner::write_synced_atomic(&output.join(SOURCES), &serde_json::to_vec(&self)?)
     }
 
-    /// Dates a task's checkout for the generation built from `self`.
-    fn apply(&self, work: &Path) -> io::Result<()> {
+    /// Compares a task's checkout with what the generation was built from.
+    fn compare(&self, work: &Path) -> io::Result<Vec<Found>> {
         let root = Dir::open(work, "")?;
+        let mut found = Vec::new();
         let mut seen = HashSet::new();
+        let mut added_links = Vec::new();
+        let mut relinked = false;
         walk(
             &root,
             Path::new(""),
@@ -228,52 +306,86 @@ impl Sources {
                     same = entry.size == size(stat)
                         && digest(dir, name, stat)?.as_ref() == Some(&entry.hash);
                 }
-                dir.set_modified(name, same.then_some(PAST))?;
-                // A cold run builds into the checkout. Its output must stay older than every source, or a source that
-                // gets the past time passes for the one it was built from. Cargo marks its target folder with this file.
-                if kind(stat) == FileType::Directory {
-                    let built = dir.open_child(name)?;
-                    if disk::present(built.stat(OsStr::new("CACHEDIR.TAG")))?.is_some() {
-                        walk(&built, path, None, &mut |dir, name, _, _| {
-                            dir.set_modified(name, Some(PAST - 1))
-                        })?;
-                    }
+                if kind(stat) == FileType::Symlink && !same {
+                    relinked |= known.is_some();
+                    added_links.push(path.to_owned());
                 }
+                found.push(Found {
+                    path: path.to_owned(),
+                    time: modified(stat),
+                    same,
+                });
                 Ok(())
             },
         )?;
-        root.set_modified(".", None)?;
+        let refs = self.refs.is_some() && self.refs == Refs::read(work)?;
+        walk(
+            &root.open_child(".git")?,
+            Path::new(".git"),
+            Some("objects"),
+            &mut |_, _, path, stat| {
+                found.push(Found {
+                    path: path.to_owned(),
+                    time: modified(stat),
+                    same: refs && names_commit(path),
+                });
+                Ok(())
+            },
+        )?;
+        for path in ["", ".git"] {
+            let name = if path.is_empty() { "." } else { path };
+            found.push(Found {
+                path: path.into(),
+                time: modified(&root.stat(OsStr::new(name))?),
+                same: false,
+            });
+        }
         // For a build script that names no inputs, Cargo compares only the newest file of the package, so a removed
-        // file shows only through one that is left. No crate's own sources include its manifest.
+        // file shows only through one that is left. Cargo reads a link's time from its target, so an added link needs
+        // the same. No crate's own sources include its manifest.
+        let paths: HashSet<_> = found.iter().map(|f| f.path.as_path()).collect();
         let manifests: HashSet<_> = self
             .entries
             .keys()
             .filter(|path| !seen.contains(path.as_str()))
+            .map(Path::new)
+            .chain(added_links.iter().map(PathBuf::as_path))
             .filter_map(|path| {
-                Path::new(path).ancestors().skip(1).find(|dir| {
-                    dir.join("Cargo.toml")
-                        .to_str()
-                        .is_some_and(|p| seen.contains(p))
-                })
+                path.ancestors()
+                    .skip(1)
+                    .map(|dir| dir.join("Cargo.toml"))
+                    .find(|manifest| paths.contains(manifest.as_path()))
             })
             .collect();
-        for path in manifests {
+        // For the same reason a recorded path that now links elsewhere can hide behind a target that did not change,
+        // and so can everything below a linked folder.
+        for f in &mut found {
+            f.same &= !relinked && !manifests.contains(&f.path);
+        }
+        Ok(found)
+    }
+
+    /// Dates a task's checkout for the generation built from `self` and complete at `published`.
+    fn apply(&self, work: &Path, published: i64, continued: bool) -> io::Result<()> {
+        // Nothing is dated before everything is read, so an unreadable folder leaves all times alone.
+        let found = self.compare(work)?;
+        let now = nanos(SystemTime::now());
+        let times = if continued {
+            raised(&found, published, now)
+        } else {
+            let current = now.max(published.saturating_add(STEP));
+            found
+                .iter()
+                .map(|f| (f.path.as_path(), if f.same { PAST } else { current }))
+                .collect()
+        };
+        let root = Dir::open(work, "")?;
+        for (path, time) in times {
             let mut dir = root.open_child(".")?;
-            for part in path {
+            for part in path.parent().into_iter().flatten() {
                 dir = dir.open_child(part)?;
             }
-            dir.set_modified("Cargo.toml", None)?;
-        }
-        let git = root.open_child(".git")?;
-        walk(
-            &git,
-            Path::new(".git"),
-            Some("objects"),
-            &mut |dir, name, _, _| dir.set_modified(name, None),
-        )?;
-        git.set_modified(".", None)?;
-        if self.refs.is_some() && self.refs == Refs::read(work)? {
-            Refs::date(&git)?;
+            dir.set_modified(path.file_name().unwrap_or(OsStr::new(".")), time)?;
         }
         Ok(())
     }
@@ -281,28 +393,28 @@ impl Sources {
 
 impl Store {
     /// Gives the run a private layer over the generation and dates its checkout to match. Without both it starts cold.
+    /// `continued`: an earlier run of the task used the checkout.
     pub async fn attach(
         &self,
         owner: &Owner,
         cfg: &slot::ContainerConfig,
         base: (&str, &str),
-        checkout: &Checkout,
+        (continued, checkout): (bool, &Checkout),
         log: &fs::File,
     ) -> Option<String> {
         let volume = self.layer(owner, cfg, base).await?;
         let (root, work) = (self.root.clone(), checkout.work.clone());
         let pin = root.join("runs").join(format!("warm-{}/pin", owner.run));
         let dated = tokio::task::spawn_blocking(move || {
-            let sources = root
-                .join("gen")
-                .join(fs::read_to_string(pin)?)
-                .join(SOURCES);
+            let generation = root.join("gen").join(fs::read_to_string(pin)?);
+            let published = fs::metadata(generation.join("ready.json"))?.modified()?;
+            let sources = generation.join(SOURCES);
             // A generation from before this record existed matches nothing.
             let sources: Sources = match disk::present(fs::read(sources))? {
                 Some(raw) => serde_json::from_slice(&raw)?,
                 None => Sources::default(),
             };
-            sources.apply(&work)
+            sources.apply(&work, nanos(published), continued)
         })
         .await
         .map_err(io::Error::other)
@@ -315,5 +427,72 @@ impl Store {
             note(log, format_args!("the Git index was not refreshed: {err}"));
         }
         Some(volume)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{TempDir, git, git_init, write};
+    use std::{sync::mpsc, time::Duration};
+
+    #[test]
+    fn a_path_the_recipe_wrote_never_counts_as_unchanged() {
+        let temp = TempDir::new("recipe-wrote");
+        let (work, output) = (temp.path().join("work"), temp.path().join("output"));
+        git_init(&work);
+        fs::create_dir(&output).unwrap();
+        write(&work.join("kept"), "one");
+        write(&work.join("made"), "one");
+        let sources = Sources::record(&work).unwrap();
+        write(&work.join("made"), "two");
+        sources.save(&work, &output).unwrap();
+        // As in a fresh checkout, both hold what was committed.
+        write(&work.join("made"), "one");
+        let saved: Sources =
+            serde_json::from_slice(&fs::read(output.join(SOURCES)).unwrap()).unwrap();
+        let found = saved.compare(&work).unwrap();
+        let same = |name: &str| {
+            found
+                .iter()
+                .find(|f| f.path == Path::new(name))
+                .unwrap()
+                .same
+        };
+        assert!(same("kept"));
+        assert!(!same("made"));
+    }
+
+    #[test]
+    fn packed_refs_are_read_only_from_a_plain_file_of_limited_size() {
+        let temp = TempDir::new("packed-refs");
+        let work = temp.path().to_owned();
+        git_init(&work);
+        write(&work.join("file"), "");
+        git(&work, &["add", "file"]);
+        git(&work, &["commit", "-qm", "one"]);
+        let packed = work.join(".git/packed-refs");
+        let read = || {
+            let (send, answer) = mpsc::channel();
+            let work = work.clone();
+            std::thread::spawn(move || send.send(Refs::read(&work).unwrap().is_some()));
+            answer.recv_timeout(Duration::from_secs(20)).unwrap()
+        };
+        assert!(read());
+        write(&packed, "# pack-refs\n");
+        assert!(read());
+        fs::File::create(&packed)
+            .unwrap()
+            .set_len(PACKED_REFS_LIMIT + 1)
+            .unwrap();
+        assert!(!read());
+        fs::remove_file(&packed).unwrap();
+        write(&work.join("elsewhere"), "# pack-refs\n");
+        std::os::unix::fs::symlink(work.join("elsewhere"), &packed).unwrap();
+        assert!(!read());
+        fs::remove_file(&packed).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&packed).status();
+        assert!(made.unwrap().success());
+        assert!(!read());
     }
 }

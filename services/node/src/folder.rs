@@ -97,12 +97,13 @@ impl Dir {
         Ok(at::readlinkat(&self.0, name, Vec::new())?.into_bytes())
     }
 
-    /// Sets the modification time to `secs` after the epoch, or to the current time.
-    pub fn set_modified(&self, name: impl AsRef<OsStr>, secs: Option<i64>) -> io::Result<()> {
+    /// Sets the modification time to `nanos` after the epoch.
+    pub fn set_modified(&self, name: impl AsRef<OsStr>, nanos: i64) -> io::Result<()> {
+        const SECOND: i64 = 1_000_000_000;
         let time = |tv_sec, tv_nsec| Timespec { tv_sec, tv_nsec };
         let times = Timestamps {
             last_access: time(0, at::UTIME_OMIT),
-            last_modification: secs.map_or(time(0, at::UTIME_NOW), |secs| time(secs, 0)),
+            last_modification: time(nanos.div_euclid(SECOND), nanos.rem_euclid(SECOND)),
         };
         let flags = AtFlags::SYMLINK_NOFOLLOW;
         Ok(at::utimensat(&self.0, name.as_ref(), &times, flags)?)

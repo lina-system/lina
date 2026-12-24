@@ -2091,6 +2091,7 @@ pub async fn drive(
         {
             eprintln!("lina-node: cannot queue prebuild: {err}");
         }
+        let checkout = (workspace.0, checkout);
         store.attach(&owner, cfg, base, checkout, &folder.log).await
     } else {
         None
