@@ -45,18 +45,18 @@ export class SettingsEdits {
     this.edits.push(edit); this.errors.delete(key); this.notify();
     void this.inTurn(key, (rev) => this.store.write((s) => s.patchSettings(patch, rev), { refresh: false }), () => {
       this.edits = this.edits.filter((e) => e.id !== edit.id);
-    }, () => { const now = this.view?.settings; return diffSettings(now, mergePatch(now, patch)).length === 0; });
+    });
   }
 
   rollback(): Promise<void> {
     if (!this.writable || this.rolling) return Promise.resolve();
     this.rolling = true; this.errors.delete(ROLLBACK_KEY); this.notify();
-    return this.inTurn(ROLLBACK_KEY, (rev) => this.store.write((s) => s.rollbackSettings(rev), { refresh: false }), () => {}, (status) => status === 0).then(() => {
+    return this.inTurn(ROLLBACK_KEY, (rev) => this.store.write((s) => s.rollbackSettings(rev), { refresh: false }), () => {}).then(() => {
       this.rolling = false; this.notify();
     });
   }
 
-  private inTurn(key: string, send: (revision: string) => Promise<WriteResult<SettingsWritten>>, sent: () => void, landed: (status: number) => boolean): Promise<void> {
+  private inTurn(key: string, send: (revision: string) => Promise<WriteResult<SettingsWritten>>, sent: () => void): Promise<void> {
     if (this.pending++ === 0) this.basis = this.view?.revision.id ?? null;
     const generation = this.generation;
     const run = async () => {
@@ -64,14 +64,14 @@ export class SettingsEdits {
         if (generation !== this.generation) return;
         const revision = this.basis;
         if (revision === null || this.view?.revision.id !== revision) await this.stale();
-        else await this.settle(key, revision, await send(revision), sent, landed);
+        else await this.settle(key, revision, await send(revision), sent);
         this.notify();
       } finally { this.pending -= 1; }
     };
     return (this.sending = this.sending.then(run, run));
   }
 
-  private async settle(key: string, revision: string, result: WriteResult<SettingsWritten>, sent: () => void, landed: (status: number) => boolean): Promise<void> {
+  private async settle(key: string, revision: string, result: WriteResult<SettingsWritten>, sent: () => void): Promise<void> {
     if (result.ok) {
       const written = this.basis = result.data.revision.id;
       for (const { revisions } of this.errors.values()) if (revisions.has(revision)) revisions.add(written);
@@ -79,10 +79,12 @@ export class SettingsEdits {
     }
     else if (result.status === 412) await this.stale();
     else {
-      const text = settingsError(result);
+      const text = settingsError(result), asked = this.edits;
       this.errors.set(key, { text, revisions: new Set([revision]) }); await this.dropQueued();
-      // A newer state already hides the reason, so it is said once instead, unless that state holds the choice: the save may have landed.
-      if (!landed(result.status) && this.view && this.view.revision.id !== revision) this.actions.note(text);
+      // A newer state already hides the reason, so it is said once instead, unless that state holds every choice: the save may have landed.
+      // A rollback has no choice to compare, so only one without an answer may have landed.
+      const now = this.view?.settings ?? {}, held = diffSettings(now, asked.reduce<Settings>((s, e) => mergePatch(s, e.patch), now)).length === 0;
+      if (!(held && (key !== ROLLBACK_KEY || result.status === 0)) && this.view && this.view.revision.id !== revision) this.actions.note(text);
     }
   }
 

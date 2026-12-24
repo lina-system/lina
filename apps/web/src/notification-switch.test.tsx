@@ -141,6 +141,30 @@ test.each([0, 504])("a choice that was saved without the core's answer (%i) is n
   expect([edits.settings().notifications?.enabled, edits.error("notifications"), note.mock.calls]).toEqual([false, undefined, []]);
 });
 
+test.each([0, 504])("a choice made while the one before it ends without the core's answer (%i) is not lost in silence", async (status) => {
+  const source = new SyntheticSource(), send = source.patchSettings.bind(source), { view, toggle } = await openSwitch(source), note = vi.fn();
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  const edits = new SettingsEdits(view.store, { note }, () => {}), write = vi.spyOn(source, "patchSettings").mockImplementationOnce(async (...args) => { await send(...args); return { ok: false, status, detail: null }; });
+  edits.change("notifications", { notifications: { enabled: false } });
+  edits.change("notifications", { notifications: { enabled: true } });
+  await waitFor(() => expect(note.mock.calls).toEqual([[W.writeFailed]]));
+  expect([edits.settings().notifications?.enabled, write.mock.calls.length]).toEqual([false, 1]);
+});
+
+test("a rule that was saved is not called unsent because the core gives its fields back in another order", async () => {
+  const source = new SyntheticSource(), send = source.patchSettings.bind(source), { view, toggle } = await openSwitch(source), note = vi.fn();
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  let ended = 0;
+  const edits = new SettingsEdits(view.store, { note }, () => { ended += 1; }), rule = { name: "probe", runner: "lina-engine" };
+  vi.spyOn(source, "patchSettings").mockImplementationOnce(async (_, revision) => {
+    expect((await send({ worker: { routing: [{ ...rule, when: { size: ["S"], labels_any: ["probe"] } }] } }, revision)).ok).toBe(true);
+    return { ok: false, status: 0, detail: null };
+  });
+  edits.change("rules", { worker: { routing: [{ ...rule, when: { labels_any: ["probe"], size: ["S"] } }] } });
+  await waitFor(() => expect(ended).toBe(2));
+  expect([edits.settings().worker?.routing?.map(({ name }) => name), note.mock.calls]).toEqual([["probe"], []]);
+});
+
 test("the keyboard returns to the switch when the setting is read again without a press on the retry", async () => {
   const source = new SyntheticSource(), read = source.read.bind(source), { view, toggle } = await openSwitch(source);
   await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
