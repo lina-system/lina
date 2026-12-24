@@ -304,22 +304,40 @@ impl Kept {
         .await;
     }
 
-    /// Waits until these are the locks the core's sessions wait for, in alphabetical order. The dispatcher of
-    /// notifications passes on its own clock, so its wait is left out.
+    /// Waits until these are the locks the core's sessions wait for, in alphabetical order. Two periodic jobs that queue
+    /// for the events lock on their own clock are not counted: the dispatcher of notifications, and a job that has not
+    /// touched a table yet, as the run activity notifier every 10 seconds.
     async fn blocked(&self, locks: &[&str]) {
-        wait_until("the core never waited for these locks", async || {
-            let waiting: Vec<String> = self
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let waiting: Vec<(String, bool, String)> = self
                 .c
-                .col(
-                    "SELECT wait_event FROM pg_stat_activity
-                     WHERE datname = current_database() AND wait_event_type = 'Lock'
-                       AND query NOT LIKE '%/* dispatch */%' ORDER BY wait_event",
+                .owner
+                .query(
+                    "SELECT wait_event, query NOT LIKE '%/* dispatch */%' AND (wait_event <> 'advisory' OR EXISTS (
+                         SELECT FROM pg_locks l WHERE l.pid = a.pid AND l.locktype = 'relation')), query
+                     FROM pg_stat_activity a
+                     WHERE datname = current_database() AND wait_event_type = 'Lock' ORDER BY wait_event",
                     &[],
                 )
-                .await;
-            (waiting == locks).then_some(())
-        })
-        .await;
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| (row.get(0), row.get(1), row.get(2)))
+                .collect();
+            let counted = waiting.iter().filter(|(_, counts, _)| *counts);
+            if counted
+                .map(|(lock, ..)| lock.as_str())
+                .eq(locks.iter().copied())
+            {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the core never waited for {locks:?}; waiting (lock, counted, query): {waiting:#?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     /// Sends a message that starts a new engine in the running turn, which then writes `frames`.
