@@ -510,8 +510,9 @@ async fn local_edit_interrupt_records_outcome_unknown_without_goal_and_preserves
     seed_turn(&owner, "alpha", conv, turn, "app", "running").await;
 
     let tmp = std::env::temp_dir().join(format!("lina-crash-edit-{}", Uuid::new_v4()));
-    fs::create_dir_all(&tmp).unwrap();
-    let target = tmp.join("note.txt");
+    let work = tmp.join("work").join(conv.to_string());
+    fs::create_dir_all(&work).unwrap();
+    let target = work.join("note.txt");
     fs::write(&target, "before\n").unwrap();
 
     let host = new_host(
@@ -520,7 +521,7 @@ async fn local_edit_interrupt_records_outcome_unknown_without_goal_and_preserves
         conv,
         turn,
         Tools::new(tmp.clone(), std::time::Duration::from_secs(10)),
-        tmp.clone(),
+        work,
         tmp.clone(),
     );
     let ask = Ask {
@@ -869,8 +870,9 @@ async fn subagent_allowed_mutation_does_not_stage_row_and_respects_turn_halt() {
     seed_turn(&owner, "alpha", conv, turn, "app", "running").await;
 
     let tmp = std::env::temp_dir().join(format!("lina-crash-subagent-{}", Uuid::new_v4()));
-    fs::create_dir_all(&tmp).unwrap();
-    let target = tmp.join("note.txt");
+    let work = tmp.join("work").join(conv.to_string());
+    fs::create_dir_all(&work).unwrap();
+    let target = work.join("note.txt");
     fs::write(&target, "before").unwrap();
     let host = new_host(
         &store,
@@ -878,7 +880,7 @@ async fn subagent_allowed_mutation_does_not_stage_row_and_respects_turn_halt() {
         conv,
         turn,
         Tools::new(tmp.clone(), std::time::Duration::from_secs(10)),
-        tmp.clone(),
+        work,
         tmp.clone(),
     );
     let sub_ask = Ask {

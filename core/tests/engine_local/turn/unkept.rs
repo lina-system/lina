@@ -121,3 +121,52 @@ async fn oversized_delete_needs_its_own_approval() {
 async fn oversized_delete_cannot_spend_a_clarification() {
     deletion("oversized_clarify", true).await;
 }
+
+/// With no hold, a command that names a file of the core asks, and one in the conversation's work folder does not.
+/// Under a hold the shell cannot write either, and nothing asks.
+#[tokio::test]
+async fn a_command_on_a_file_of_the_core_asks_only_where_no_hold_is() {
+    let c = TurnCtx::with_server("core_file_shell", &[], crate::server::owner_args).await;
+    c.post(&replying("start")).await;
+    let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+    let conversation = c
+        .scalar("SELECT conversation_id FROM talk.turns LIMIT 1", &[])
+        .await;
+    let turn = c.turns().await[0].0;
+    let home = fs::canonicalize(&c.core.home).unwrap();
+    let workdir = home.join("work").join("shell-rule");
+    fs::create_dir_all(&workdir).unwrap();
+    let agent = AgentId::new("alpha");
+    let ask = async |scratch: Option<std::path::PathBuf>, id: &str, text: &str| {
+        let host = Host {
+            store: &store,
+            agent: &agent,
+            conversation,
+            turn,
+            tools: Tools::new(home.clone(), WAIT),
+            workdir: workdir.clone(),
+            home: home.clone(),
+            servers: Default::default(),
+            scratch,
+            role: "planner".into(),
+            settling: Default::default(),
+            staged_asks: Default::default(),
+            hosted: Default::default(),
+            mutations_blocked: Default::default(),
+        };
+        let ask = serde_json::from_value(command(id, text)).unwrap();
+        let allowed = host.ask(&ask).await.is_ok();
+        host.ended(&result_line(id, id, "bash", false)).await;
+        allowed
+    };
+    let on_core = format!("echo x > {}/last-panic.json", home.display());
+    assert!(ask(None, "in_work", "echo x > own.txt").await);
+    if lina_core::wire::landlock::available() {
+        assert!(ask(Some(home.join("scratch/shell-rule")), "held", &on_core).await);
+    }
+    assert!(c.on_person().await.is_empty());
+    assert!(!ask(None, "on_core", &on_core).await);
+    let cards = c.on_person().await;
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["todo"]["approval"]["code"], "unkept");
+}
