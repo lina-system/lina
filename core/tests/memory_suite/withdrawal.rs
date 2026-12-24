@@ -2,7 +2,7 @@
 //! records, search, the expansion of the summary and the history, also after the records are built again (lina#2216).
 //!
 //! Not covered, and still open:
-//! - a search or open result stored before the withdrawal (lina#2505);
+//! - a search or open result stored before the withdrawal (lina#2505), and any stored result that copied a digest;
 //! - a line that rests on the original and on a second source that stays (lina#1915);
 //! - the copies of a request in `goals.request_ledger` and `goals.goal_requests`, which lina#1915 clears;
 //! - the title and direction of a goal made from the original: they stay for now, a provisional choice that waits for the
