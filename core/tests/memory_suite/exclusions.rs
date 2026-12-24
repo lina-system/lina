@@ -4107,6 +4107,47 @@ impl Beside {
         )
     }
 
+    /// The person writes again in the conversation of the turn that ends.
+    async fn ask_later(&self) -> Uuid {
+        let person = Some("person:owner");
+        insert_turn_msg(
+            &self.c,
+            self.there,
+            "b",
+            "queued",
+            "b:later",
+            person,
+            "Is it far?",
+        )
+        .await
+        .0
+    }
+
+    async fn begin_later(&self, later: Uuid) {
+        let began = sc!(&self.s, "b", |tx| {
+            let (agent, uid) = (AgentId::new("b"), "b:later".to_owned());
+            let turn = Turn::test_new(agent, self.there, later, uid, "Is it far?".into(), false);
+            test_begin(tx, &turn).await
+        });
+        ok!(began);
+    }
+
+    /// Only an answer: a tool's result that quotes the value is noted when it is stored.
+    async fn answer_later(&self, later: Uuid) {
+        ex!(
+            self.c,
+            "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, turn_id, role, content, content_sha256, ts)
+             VALUES ('b:answer', 'agent', 'b', $1, $2, 'assistant', $3, md5($3), now())",
+            self.there.to_string(),
+            later,
+            "Room QZ4471 is upstairs."
+        );
+        batch!(
+            self.c,
+            &format!("UPDATE talk.turns SET state = 'complete' WHERE turn_id = '{later}'")
+        );
+    }
+
     /// Where the value still stands.
     async fn left(&self) -> Vec<String> {
         let mut left = holders(&self.c, "QZ4471").await;
@@ -4345,26 +4386,12 @@ async fn an_exclusion_and_whoever_holds_the_conversation_of_the_ended_turn_both_
 /// The exclusion could not finish the ended turn, so a later one was given the value and repeats it before a start does.
 #[tokio::test]
 async fn a_turn_that_runs_before_a_late_finish_of_an_exclusion_keeps_nothing_either() {
-    let person = Some("person:owner");
     let mut left = Vec::new();
     for open_before in [true, false] {
         let b = Beside::new(&format!("exclusion_between_{open_before}")).await;
-        let ask = async || {
-            insert_turn_msg(
-                &b.c,
-                b.there,
-                "b",
-                "queued",
-                "b:later",
-                person,
-                "Is it far?",
-            )
-            .await
-            .0
-        };
         let mut later = None;
         if open_before {
-            later = Some(ask().await);
+            later = Some(b.ask_later().await);
         }
         fs::set_permissions(&b.file, fs::Permissions::from_mode(0o000)).unwrap();
         let done = b.exclude_beside_the_end().await.unwrap();
@@ -4379,30 +4406,12 @@ async fn a_turn_that_runs_before_a_late_finish_of_an_exclusion_keeps_nothing_eit
                 later
             }
             None => {
-                let later = ask().await;
-                let began = sc!(&b.s, "b", |tx| {
-                    let (agent, uid) = (AgentId::new("b"), "b:later".to_owned());
-                    let turn =
-                        Turn::test_new(agent, b.there, later, uid, "Is it far?".into(), false);
-                    test_begin(tx, &turn).await
-                });
-                ok!(began);
+                let later = b.ask_later().await;
+                b.begin_later(later).await;
                 later
             }
         };
-        // Only an answer: a tool's result that quotes the value is noted when it is stored.
-        ex!(
-            b.c,
-            "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, turn_id, role, content, content_sha256, ts)
-             VALUES ('b:answer', 'agent', 'b', $1, $2, 'assistant', $3, md5($3), now())",
-            b.there.to_string(),
-            later,
-            "Room QZ4471 is upstairs."
-        );
-        batch!(
-            b.c,
-            &format!("UPDATE talk.turns SET state = 'complete' WHERE turn_id = '{later}'")
-        );
+        b.answer_later(later).await;
         fs::set_permissions(&b.file, fs::Permissions::from_mode(0o600)).unwrap();
         finish_withheld_at_start(&b.s, &b.home).await;
         for place in b.left().await {
@@ -4410,6 +4419,53 @@ async fn a_turn_that_runs_before_a_late_finish_of_an_exclusion_keeps_nothing_eit
         }
     }
     eq!(left, Vec::<String>::new());
+}
+
+/// The end of a turn that withholds something could not be stored, so it still counts as open while the next one runs.
+#[tokio::test]
+async fn a_turn_after_one_whose_end_failed_keeps_nothing_of_an_exclusion_either() {
+    let b = Beside::new("exclusion_failed_end").await;
+    let done = b.exclude().await.unwrap();
+    ok!(done["not_finished"].is_null(), "{done}");
+    b.end_erased().await;
+    batch!(b.ending, "ROLLBACK");
+    ok!(b.withheld().await > 0, "the failed end took the values");
+    let later = b.ask_later().await;
+    b.begin_later(later).await;
+    b.answer_later(later).await;
+    // The next start ends the turn that was left open.
+    batch!(b.c, &b.end());
+    eq!(holders(&b.c, "QZ4471").await, Vec::<String>::new());
+}
+
+/// The end of the turn lets the next one begin and the exclusion go on at the same moment. Both note the values for it.
+#[tokio::test]
+async fn an_exclusion_and_the_opening_of_the_next_turn_both_finish() {
+    let b = Beside::new("exclusion_beside_next").await;
+    let later = b.ask_later().await;
+    let opening = owner(&b.db).await;
+    batch!(
+        opening,
+        &format!("BEGIN; SELECT FROM talk.turns WHERE turn_id = '{later}' FOR UPDATE")
+    );
+    b.end_erased().await;
+    let excluding = backend(&b.s).await;
+    let mut exclude = std::pin::pin!(b.exclude());
+    let early = until_waits(&b.c, excluding, &mut exclude).await;
+    ok!(early.is_none(), "the exclusion did not wait for the end");
+    batch!(b.ending, "COMMIT");
+    let early = until_waits(&b.c, excluding, &mut exclude).await;
+    ok!(early.is_none(), "the exclusion did not meet the opening");
+    let begin = format!(
+        "UPDATE talk.turns SET state = 'running' WHERE turn_id = '{later}';
+         SELECT talk.withhold_earlier(ARRAY['{later}']::uuid[]); COMMIT"
+    );
+    let (began, done) = tokio::join!(opening.batch_execute(&begin), exclude);
+    began.unwrap();
+    let done = done.unwrap();
+    ok!(done["not_finished"].is_null(), "{done}");
+    b.answer_later(later).await;
+    eq!(b.left().await, Vec::<String>::new());
 }
 
 /// The core stops before the turn of a message that was being stored beside an exclusion looks again.
