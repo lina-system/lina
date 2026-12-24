@@ -20,6 +20,7 @@ enum AXTreeAction {
         Action { context in
             try ActionArguments.grant("accessibility", probe: probe)
             let args = try AXTreeArguments(context)
+            if args.app != "frontmost" { try ExcludedApps.check(args.app) }
             let root = try SystemAccessibilityElement.application(args.app, context: context)
             let elements = try AccessibilityTree.read(root, depth: args.depth, maxNodes: args.maxNodes, context: context)
             return ["elements": .array(elements.map { .object($0) })]

@@ -24,6 +24,7 @@ public enum SystemActions {
         outbox: Outbox? = nil,
         cua: CuaDriverSupervisor? = nil,
         channels: ChannelReaderScheduler? = nil,
+        apps: AppLookup = .system,
         probe: @escaping @Sendable () -> [String: JSONValue] = {
             [
                 "accessibility": .bool(AXIsProcessTrusted()),
@@ -100,7 +101,7 @@ public enum SystemActions {
                 }
                 return ["configured": .bool(true), "passes": .array(summaries)]
             },
-            "screenshot": ScreenshotAction.make(outbox: outbox, probe: probe),
+            "screenshot": ScreenshotAction.make(outbox: outbox, apps: apps, probe: probe),
             "ax.tree": AXTreeAction.make(probe: probe),
             "status": Action { context in
                 guard context.args.isEmpty else { throw HelperError(.badRequest, "status takes no arguments") }

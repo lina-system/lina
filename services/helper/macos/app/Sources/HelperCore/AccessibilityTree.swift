@@ -68,6 +68,7 @@ struct SystemAccessibilityElement: AccessibilityElement {
                 try context.checkDeadline()
                 let running = app == "frontmost" ? NSWorkspace.shared.frontmostApplication : NSRunningApplication.runningApplications(withBundleIdentifier: app).first
                 guard let running, !running.isTerminated else { throw HelperError(.targetNotFound, "application not running") }
+                try ExcludedApps.check(running.bundleIdentifier)
                 completion.finish(.success(running.processIdentifier))
             } catch { completion.finish(.failure((error as? HelperError) ?? HelperError(.internalError, "application lookup failed"))) }
         }

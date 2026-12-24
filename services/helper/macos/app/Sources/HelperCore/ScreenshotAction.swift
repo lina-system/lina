@@ -21,10 +21,11 @@ struct ScreenshotArguments {
 }
 
 enum ScreenshotAction {
-    static func make(outbox: Outbox, probe: @escaping @Sendable () -> [String: JSONValue]) -> Action {
+    static func make(outbox: Outbox, apps: AppLookup, probe: @escaping @Sendable () -> [String: JSONValue]) -> Action {
         Action(timeout: 15) { context in
             try ActionArguments.grant("screen_recording", probe: probe)
             let args = try ScreenshotArguments(context)
+            if case .window(let id) = args.target { try apps.check(window: id) }
             try outbox.cleanup()
             guard #available(macOS 14.0, *) else { throw HelperError(.internalError, "screenshots require macOS 14 or later") }
             let completion = ActionCompletion<CapturedPNG>()
@@ -41,7 +42,8 @@ enum ScreenshotAction {
                         guard let display = content.displays.first(where: { $0.displayID == id }) else {
                             throw HelperError(.targetNotFound, "display not found")
                         }
-                        filter = SCContentFilter(display: display, excludingWindows: [])
+                        let excluded = content.applications.filter { ExcludedApps.contains($0.bundleIdentifier) }
+                        filter = SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: [])
                         width = CGDisplayPixelsWide(id); height = CGDisplayPixelsHigh(id)
                     case .window(let id):
                         guard let window = content.windows.first(where: { $0.windowID == id }) else {

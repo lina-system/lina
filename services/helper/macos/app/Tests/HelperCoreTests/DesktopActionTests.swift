@@ -20,6 +20,19 @@ final class DesktopActionTests: XCTestCase {
             XCTAssertEqual(response.error?.detail, grant, name)
         }
     }
+    func testScreenshotAndTreeRefuseExcludedAndUnresolvedApps() throws {
+        let apps = AppLookup(bundleID: { $0 == 600 ? "app.lina-os.helper" : nil }, windowOwner: { $0 == 60 ? 600 : nil })
+        let actions = SystemActions.registry(home: NSTemporaryDirectory(), apps: apps, probe: {
+            ["accessibility": .bool(true), "screen_recording": .bool(true)]
+        })
+        for (name, args, code) in [("screenshot", ["window": .number(60)], ErrorCode.notAllowed),
+                                   ("screenshot", ["window": .number(61)], .targetNotFound),
+                                   ("ax.tree", ["app": .string("com.apple.keychainaccess")], .notAllowed),
+                                   ("ax.tree", ["app": .string("app.lina-os.helper")], .notAllowed)] as [(String, [String: JSONValue], ErrorCode)] {
+            assertHelperError(code) { _ = try XCTUnwrap(actions[name]).run(testContext(args)) }
+        }
+    }
+
     func testExcludedListCoversIdsBelowAnEntryOnly() {
         for id in ["com.1password.browser-helper", "com.apple.Passwords", "com.apple.SecurityAgent", "system.lina.proto"] {
             XCTAssertTrue(ExcludedApps.contains(id), id)
