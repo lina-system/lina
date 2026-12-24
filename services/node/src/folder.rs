@@ -2248,7 +2248,7 @@ exec "$REAL_GIT" "$@"
         write(&other.join(name), "a".repeat(40));
         fs::rename(&folder.work, folder.root.join("aside")).unwrap();
         symlink(&other, &folder.work).unwrap();
-        assert_ne!(checkout.pushed(), Some("a".repeat(40)), "the report names a commit of another folder");
+        assert_eq!(checkout.pushed(), own, "the report names a commit of another folder");
     }
 
     #[tokio::test]
