@@ -139,7 +139,7 @@ impl Store {
     pub async fn enqueue(&self, work: &Path, base: (&str, &str), goal: Uuid) -> io::Result<()> {
         let (repo, branch) = base;
         let tip = format!("refs/remotes/origin/{branch}");
-        let seal = Seal::of(work)?;
+        let seal = Seal::of(&self.node, work)?;
         let Some(commit) = seal::sha(&seal.git_dir(), &tip) else {
             return Ok(());
         };

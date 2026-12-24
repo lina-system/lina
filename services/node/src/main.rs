@@ -1771,6 +1771,9 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         notes,
     };
     secrets::clear(folder).map_err(Error::Secrets)?;
+    if let Err(error) = seal::sweep(folder) {
+        eprintln!("lina-node: could not remove the git folders a crash left: {error}");
+    }
     let check_target = if runner.container.is_some() {
         check::Target::ContainerUnavailable
     } else {

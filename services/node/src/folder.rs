@@ -8,6 +8,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
 
@@ -242,6 +243,26 @@ impl Dir {
         }
     }
 
+    pub fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        Ok(at::renameat(&self.0, from, &self.0, to)?)
+    }
+
+    /// Copies all this folder holds into `to`: folders, regular files with their mode, and links as links.
+    pub fn copy_into(&self, to: &Self) -> io::Result<()> {
+        for name in self.names()? {
+            if let Some(folder) = self.folder(&name)? {
+                folder.copy_into(&to.sub(&name)?)?;
+            } else if let Some(mut file) = self.regular(&name)? {
+                let mode = Mode::from_raw_mode(file.metadata()?.mode() & 0o777);
+                to.put(&name, mode, |to| io::copy(&mut file, to).map(drop))?;
+            } else {
+                let target = at::readlinkat(&self.0, &name, Vec::new())?;
+                to.symlink(Path::new(OsStr::from_bytes(target.as_bytes())), &name)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn remove_file(&self, name: &OsStr) -> io::Result<()> {
         let stat = at::statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)?;
         if at::FileType::from_raw_mode(stat.st_mode) != at::FileType::RegularFile {
@@ -290,6 +311,8 @@ pub enum SetUp {
 }
 
 pub struct Folder {
+    /// The node's own folder, where its git runs.
+    node: PathBuf,
     pub root: PathBuf,
     pub work: PathBuf,
     pub log: File,
@@ -297,6 +320,7 @@ pub struct Folder {
 }
 
 pub struct Checkout {
+    node: PathBuf,
     work: PathBuf,
     branch: String,
     /// Core-supplied URL; work/.git/config is tool-writable and untrusted.
@@ -510,15 +534,22 @@ pub(crate) fn exclude(work: &Path, line: &str) -> io::Result<()> {
     info.write("exclude", &text)
 }
 
-fn write_after(work: &Path, files: &[AfterFile], checkout: bool, log: &File) -> io::Result<()> {
+/// `checkout` is the node's folder when `work` is a checkout.
+fn write_after(
+    work: &Path,
+    files: &[AfterFile],
+    checkout: Option<&Path>,
+    log: &File,
+) -> io::Result<()> {
     let (folder, relative) = (work.join(run_after::FOLDER), Path::new(run_after::FOLDER));
-    if skills::marked(&folder) && !(checkout && seal::tracks(work, relative)?) {
+    let tracked = || checkout.map_or(Ok(false), |node| seal::tracks(node, work, relative));
+    if skills::marked(&folder) && !tracked()? {
         fs::remove_dir_all(&folder)?;
     }
     if files.is_empty() {
         return Ok(());
     }
-    if fs::symlink_metadata(&folder).is_ok() || checkout && seal::tracks(work, relative)? {
+    if fs::symlink_metadata(&folder).is_ok() || tracked()? {
         return Err(skills::refused(format!(
             "the checkout already holds {}/",
             run_after::FOLDER
@@ -589,6 +620,7 @@ impl Folder {
             return Ok(Err(lock));
         }
         Ok(Ok(Self {
+            node: folder.to_owned(),
             work: root.join("work"),
             root,
             log,
@@ -613,6 +645,7 @@ impl Folder {
             }
             Some(repo) => {
                 let checkout = Checkout {
+                    node: self.node.clone(),
                     work: self.work.clone(),
                     excludes: Vec::new(),
                     branch: given
@@ -647,7 +680,7 @@ impl Folder {
                     continued = false;
                 }
                 if !continued {
-                    let new = Seal::at(self.root.join("work.partial"))?;
+                    let new = Seal::create(&self.node)?;
                     checkout.make(&new, given, &self.log).await?;
                     new.hand_over(&self.work)?;
                 }
@@ -661,7 +694,7 @@ impl Folder {
                         return Err(SetUp::Git("different checkout".into()));
                     }
                     if head != base {
-                        let seal = Seal::of(&self.work)?;
+                        let seal = Seal::of(&self.node, &self.work)?;
                         git(
                             &seal,
                             &self.log,
@@ -695,7 +728,8 @@ impl Folder {
         if !resumed {
             let _ = disk::present(fs::remove_file(self.work.join("RESULT.md")))?;
         }
-        write_after(&self.work, &given.after, checkout.is_some(), &self.log)?;
+        let node = checkout.is_some().then_some(self.node.as_path());
+        write_after(&self.work, &given.after, node, &self.log)?;
         let mut brief = given
             .worker
             .as_ref()
@@ -705,12 +739,7 @@ impl Folder {
             if given.worker.is_none()
                 && let Some(skills) = &given.skills
             {
-                brief.push_str(&skills::render(
-                    &self.work,
-                    tool,
-                    skills,
-                    checkout.is_some(),
-                )?);
+                brief.push_str(&skills::render(&self.work, tool, skills, node)?);
             }
             brief.push_str(&secrets::brief_note(&given.secrets));
             brief.push_str(&fetch::brief_note(
@@ -786,7 +815,7 @@ impl Checkout {
     }
 
     async fn follows(&self, log: &File) -> Result<bool, SetUp> {
-        let seal = sealed(&self.work, &self.repo, log).await?;
+        let seal = sealed(&self.node, &self.work, &self.repo, log).await?;
         git(&seal, log, "fetch", &["origin"]).await?;
         let remote = format!("refs/remotes/origin/{}", self.branch);
         seal.land_fetch(&self.work)
@@ -815,7 +844,7 @@ impl Checkout {
         secrets: &[Handed],
         may: impl AsyncFnOnce(&str) -> bool,
     ) -> Option<Leak> {
-        let seal = sealed(&self.work, &self.repo, log)
+        let seal = sealed(&self.node, &self.work, &self.repo, log)
             .await
             .map_err(|e| note(log, e))
             .ok()?;
@@ -861,7 +890,7 @@ impl Checkout {
     }
 
     pub async fn clean_at_push(&self, log: &File) -> Result<bool, SetUp> {
-        let seal = sealed(&self.work, &self.repo, log).await?;
+        let seal = sealed(&self.node, &self.work, &self.repo, log).await?;
         let git_dir = seal.git_dir();
         let Some(head) = seal::sha(&git_dir, "HEAD") else {
             return Ok(false);
@@ -877,7 +906,7 @@ impl Checkout {
             return Ok(false);
         }
         fs::write(git_dir.join("info/exclude"), &self.excludes)?;
-        clean(&self.work, seal).await
+        clean(&self.node, &self.work, seal).await
     }
 
     pub fn pushed(&self) -> Option<String> {
@@ -909,8 +938,8 @@ fn step(name: &str, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{name}: {error}"))
 }
 
-async fn sealed(work: &Path, repo: &str, log: &File) -> Result<Seal, SetUp> {
-    let seal = Seal::of(work).map_err(|e| step("copying the checkout's git", e))?;
+async fn sealed(node: &Path, work: &Path, repo: &str, log: &File) -> Result<Seal, SetUp> {
+    let seal = Seal::of(node, work).map_err(|e| step("copying the checkout's git", e))?;
     git(&seal, log, "remote", &["add", "origin", repo]).await?;
     Ok(seal)
 }
@@ -918,7 +947,7 @@ async fn sealed(work: &Path, repo: &str, log: &File) -> Result<Seal, SetUp> {
 /// Whether the checkout, whose git `seal` holds, and every submodule in it have nothing unsaved. Git would look into a
 /// submodule with the submodule's own config, which can name any program. So it leaves submodules out here, and each
 /// gets a seal of its own. One that cannot be sealed counts as not clean.
-async fn clean(work: &Path, seal: Seal) -> Result<bool, SetUp> {
+async fn clean(node: &Path, work: &Path, seal: Seal) -> Result<bool, SetUp> {
     let (root, top) = (Dir::open(work, "")?, fs::canonicalize(work)?);
     let mut left = vec![(PathBuf::new(), seal)];
     while let Some((at, seal)) = left.pop() {
@@ -955,7 +984,7 @@ async fn clean(work: &Path, seal: Seal) -> Result<bool, SetUp> {
             let Some(from) = submodule_git(&root, &at, &folder)? else {
                 return Ok(false);
             };
-            let part = Seal::of_git(work, Some(&from))?;
+            let part = Seal::of_git(node, Some(&from))?;
             if seal::sha(&part.git_dir(), "HEAD").as_ref() != Some(&commit) {
                 return Ok(false);
             }
@@ -1057,14 +1086,14 @@ mod tests {
     #[test]
     fn after_folder_respects_tracked_files_git_ignore_and_runner_rewrites() {
         let (t1, t2, t3) = (TempDir::new("a1"), TempDir::new("a2"), TempDir::new("a3"));
-        let (w1, w2, w3) = (t1.path(), t2.path(), t3.path());
+        let (w1, w2, w3, t4) = (t1.path(), t2.path(), t3.path(), TempDir::new("a4"));
         write(&w1.join("after/plan.md"), "the repository's own\n");
         write(&w1.join("after/.lina-node"), "");
         git_init(w1);
         git_at(w1, &["add", "after"]);
         let log1 = File::create(w1.join(".git/log.txt")).unwrap();
-        write_after(w1, &[], true, &log1).unwrap();
-        assert!(write_after(w1, &[after_file(1, "notes.md")], true, &log1).is_err());
+        write_after(w1, &[], Some(t4.path()), &log1).unwrap();
+        assert!(write_after(w1, &[after_file(1, "notes.md")], Some(t4.path()), &log1).is_err());
         assert_eq!(fs::read_to_string(w1.join("after/plan.md")).unwrap(), "the repository's own\n");
         assert!(!w1.join("after/1").exists());
         write(&w1.join("after/new.md"), "new\n");
@@ -1072,16 +1101,16 @@ mod tests {
 
         git_init(w2);
         let log2 = File::create(w2.join(".git/log.txt")).unwrap();
-        write_after(w2, &[after_file(1, "notes.md")], true, &log2).unwrap();
+        write_after(w2, &[after_file(1, "notes.md")], Some(t4.path()), &log2).unwrap();
         assert_eq!(git_at(w2, &["status", "--porcelain", "--untracked-files=all"]), "");
 
         let log3 = File::create(w3.join("log.txt")).unwrap();
-        write_after(w3, &[after_file(1, "old.md")], false, &log3).unwrap();
+        write_after(w3, &[after_file(1, "old.md")], None, &log3).unwrap();
         let old = w3.join("after/1/old.md");
         assert_eq!(fs::metadata(&old).unwrap().permissions().mode() & 0o222, 0);
-        write_after(w3, &[after_file(2, "new.md")], false, &log3).unwrap();
+        write_after(w3, &[after_file(2, "new.md")], None, &log3).unwrap();
         assert!(!old.exists() && w3.join("after/2/new.md").is_file());
-        write_after(w3, &[], false, &log3).unwrap();
+        write_after(w3, &[], None, &log3).unwrap();
         assert!(!w3.join("after").exists());
     }
 
@@ -1154,6 +1183,7 @@ mod tests {
     /// A `git` that first does what a tool running beside a push can do: it looks for git folders where a tool may write,
     /// names a program in the settings of each, and notes which it reached.
     const TOOL_BESIDE_A_PUSH: &str = r#"#!/bin/sh
+[ "$1" = --no-replace-objects ] && pwd -P >> "$LINA_TEST_PUSH/node-git-ran-in"
 case " $* " in *" push "*)
     find "$LINA_TEST_PUSH/node/tasks" "$LINA_TEST_PUSH/node/files" -path '*/.git/config' | while read -r config; do
         printf '[remote "origin"]\n\treceivepack = %s\n' "$LINA_TEST_PUSH/bin/program" >> "$config"
@@ -1174,8 +1204,16 @@ exec "$REAL_GIT" "$@"
             .unwrap();
             let folder = Folder::open(&at.join("node"), TASK).unwrap();
             let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
-            git_at(&folder.work, &["commit", "-q", "--allow-empty", "-m", "two"]);
+            let part = folder.work.join("part");
+            git_init(&part);
+            git_at(&part, &["commit", "-q", "--allow-empty", "-m", "part"]);
+            git_at(&folder.work, &["add", "part"]);
+            git_at(&folder.work, &["commit", "-q", "-m", "two"]);
             assert!(checkout.push(&folder.log, &[], async |_| true).await.is_none());
+            // The node's other uses of git: the look into a submodule, a resumed checkout and what git tracks.
+            assert!(checkout.clean_at_push(&folder.log).await.unwrap());
+            assert!(folder.checkout(&given).await.unwrap().0);
+            write_after(&folder.work, &[after_file(1, "notes.md")], Some(&folder.node), &folder.log).unwrap();
             return;
         }
         let temp = TempDir::new("push-tool");
@@ -1206,6 +1244,12 @@ exec "$REAL_GIT" "$@"
         let pushed = git_at(&origin, &["rev-parse", &format!("lina/{TASK}")]);
         assert_eq!(pushed, git_at(&task.join("work"), &["rev-parse", "HEAD"]), "nothing was pushed: {log}");
         assert!(!at.join("ran").exists(), "the push started a program of the tool, named in: {reached}");
+        let ran_in = fs::read_to_string(at.join("node-git-ran-in")).unwrap();
+        let node = fs::canonicalize(at.join("node")).unwrap();
+        for dir in ran_in.lines().map(Path::new) {
+            let open = ["tasks", "files", "runs"].iter().any(|open| dir.starts_with(node.join(open)));
+            assert!(dir.starts_with(&node) && !open, "the node ran git where a tool may write: {}", dir.display());
+        }
     }
 
     #[tokio::test]
@@ -1374,7 +1418,7 @@ exec "$REAL_GIT" "$@"
         git_at(&origin, &["commit", "-am", "two"]);
         git_at(&work, &["fetch", "-q", "origin"]);
         let log = File::create(rel.join("log.txt")).unwrap();
-        let seal = sealed(&work, origin.to_str().unwrap(), &log).await.unwrap();
+        let seal = sealed(&rel.join("node"), &work, origin.to_str().unwrap(), &log).await.unwrap();
         merge_into(&seal, &work, &log, "refs/remotes/origin/main").await.unwrap();
         assert_eq!(fs::read_to_string(work.join("README.md")).unwrap(), "two\n");
 
@@ -1387,7 +1431,7 @@ exec "$REAL_GIT" "$@"
             git_at(t.path(), &["add", "README.md"]);
             git_at(t.path(), &["commit", "-qm", "one"]);
             if split { git_at(t.path(), &["update-index", "--split-index"]); }
-            assert!(seal::tracks(t.path(), Path::new("README.md")).unwrap());
+            assert!(seal::tracks(&rel.join("node"), t.path(), Path::new("README.md")).unwrap());
         }
     }
 }
