@@ -1407,6 +1407,32 @@ async fn a_sentence_states_the_value_it_links_to_the_scope() {
             &["10 2031 1998", "82 10", "82 10 2031 1998"][..],
             &["1998", "2026-12-28", "2031"][..],
         ),
+        // Letters, digits and letters are one code. A time is none, not even between groups of capitals.
+        (
+            "license plate",
+            "My license plate is LB 19 XYZ.",
+            &["LB 19", "LB 19 XYZ"][..],
+            &["LB 19 XYZ"][..],
+        ),
+        (
+            "flight",
+            "My flight is DEC 24 THU.",
+            &[][..],
+            &["DEC 24 THU"][..],
+        ),
+        (
+            "bus",
+            "My bus is B12 EXPRESS from GATE 4 AT 10AM.",
+            &["GATE 4"][..],
+            &["10AM", "B12 EXPRESS", "GATE 4 AT 10AM"][..],
+        ),
+        (
+            "locker code",
+            "My locker code is QZ 4471 10AM.",
+            &["4471", "QZ 4471"][..],
+            &["10AM", "QZ 4471 10AM"][..],
+        ),
+        ("gym", "My gym opens at 10AM.", &[][..], &["10AM"][..]),
         (
             "appointment",
             "My appointment is 3PM EST.",
@@ -2866,6 +2892,28 @@ async fn a_turn_keeps_what_an_excluded_sentence_only_happens_to_share() {
             true,
         ),
         (
+            "license plate",
+            "My license plate is LB 19 XYZ.",
+            &[][..],
+            "LB19XYZ parked.",
+            "[not kept] parked.",
+            "Permit LB19XYZ",
+            false,
+            "register LB19XYZ",
+            true,
+        ),
+        (
+            "gym",
+            "My gym opens at 10AM.",
+            &[][..],
+            "Come at 10AM.",
+            "Come at [not kept].",
+            "Museum opens 10AM",
+            true,
+            "remind at 10AM",
+            false,
+        ),
+        (
             "locker code",
             "My locker code is QZ4471 today.",
             &[][..],
@@ -2996,7 +3044,8 @@ async fn a_correction_and_a_rule_lose_the_sentence_and_no_rule_in_force_says_onl
         said: 0,
     };
     let detail = "My studio room number is QZ4471.";
-    let asks = format!("Answer in two lines. {detail} Don't keep it.");
+    // A rule may have a line break. The prompt writes each rule on one line.
+    let asks = format!("Answer in two lines.\n{detail} Don't keep it.");
     let (turn, message) = t.say("a", conv, &asks).await;
     let uid: String = q1!(
         c,
@@ -3042,12 +3091,13 @@ async fn a_correction_and_a_rule_lose_the_sentence_and_no_rule_in_force_says_onl
     );
     ex!(
         c,
-        "UPDATE talk.conversations SET system_prompt = 'Rules: ' || $2 || ' Be kind.',
-             prompt_rules = jsonb_build_array(jsonb_build_object('rule_id', $3::uuid, 'version', 1, 'words', $2::text))
+        "UPDATE talk.conversations SET system_prompt = 'Rules: ' || $2::text || ' Be kind.',
+             prompt_rules = jsonb_build_array(jsonb_build_object('rule_id', $3::uuid, 'version', 1, 'words', $4::text))
          WHERE conversation_id = $1",
         other,
-        asks,
-        whole
+        asks.replace('\n', " "),
+        whole,
+        asks
     );
     t.change("a", turn, Change::Exclude, "studio room number")
         .await
@@ -3056,7 +3106,7 @@ async fn a_correction_and_a_rule_lose_the_sentence_and_no_rule_in_force_says_onl
 
     eq!(holders(&c, "QZ4471").await, Vec::<String>::new());
     let mark = "[not kept: studio room number].";
-    let left = format!("Answer in two lines. {mark} Don't keep it.");
+    let left = format!("Answer in two lines.\n{mark} Don't keep it.");
     let corrections: Vec<(String, Value)> =
         rows!(c, "SELECT said, detail FROM memory.corrections" => |r| (r.get(0), r.get(1)));
     let correction = (left.clone(), json!({"to": {"how": "read"}}));
@@ -3090,7 +3140,10 @@ async fn a_correction_and_a_rule_lose_the_sentence_and_no_rule_in_force_says_onl
             .unwrap();
         (row.get(0), row.get(1))
     };
-    eq!(prompt, (format!("Rules: {left} Be kind."), true));
+    eq!(
+        prompt,
+        (format!("Rules: {} Be kind.", left.replace('\n', " ")), true)
+    );
     // Nothing else may change what the person said.
     let refused = c
         .execute(
@@ -3102,8 +3155,10 @@ async fn a_correction_and_a_rule_lose_the_sentence_and_no_rule_in_force_says_onl
     eq!(refused.code(), Some(&SqlState::CHECK_VIOLATION));
 }
 
-/// A card's answer is stored outside the turn that hears it. An option chosen on the card is the agent's own text, and an
-/// answer from before the turn was kept before.
+/// A card's answer is stored outside the turn that hears it. The core ends the card first and queues the turn after it in the
+/// same transaction, so the answer is older than its turn. An option chosen on the card is the agent's own text, and an
+/// answer from before the turn was kept before. A card reopened while the turn runs has lost its answer, and the call and the
+/// decision keep theirs.
 #[tokio::test]
 async fn a_typed_answer_loses_the_sentence_wherever_a_card_wrote_it() {
     let db = db_init("exclusion_cards", &["a"]);
@@ -3125,22 +3180,30 @@ async fn a_typed_answer_loses_the_sentence_wherever_a_card_wrote_it() {
         "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES (gen_random_uuid(), 'a', $1, 'Guide', 'Guide them') RETURNING goal_id",
         work
     );
+    let (asked, _) = t.say("a", conv, "Guide me.").await;
+    t.end(asked, "complete").await;
     let room = "My studio room number is QZ4471.";
-    let todo = async |what: &str, options: &[&str], answer: &str, source: Option<&str>| -> Uuid {
+    let todo = async |what: &str,
+                      options: &[&str],
+                      answer: &str,
+                      source: Option<&str>,
+                      once: Option<String>|
+           -> Uuid {
         let options: Vec<String> = options.iter().map(|o| (*o).to_owned()).collect();
         q1!(
             c,
-            "INSERT INTO goals.todos (todo_id, keeper, goal_id, what, options, opened_by, state, answer, ended_by, answer_source, state_at)
-             VALUES (gen_random_uuid(), 'a', $1, $2, $3, 'agent', 'done', $4, CASE WHEN $5::text IS NULL THEN 'person' ELSE 'agent' END, $5, clock_timestamp())
+            "INSERT INTO goals.todos (todo_id, keeper, goal_id, what, options, opened_by, state, answer, ended_by, answer_source, state_at, once_key)
+             VALUES (gen_random_uuid(), 'a', $1, $2, $3, 'agent', 'done', $4, CASE WHEN $5::text IS NULL THEN 'person' ELSE 'agent' END, $5, clock_timestamp(), $6)
              RETURNING todo_id",
             goal,
             what,
             options,
             answer,
-            source
+            source,
+            once
         )
     };
-    let old = todo("Which room was it?", &[], room, None).await;
+    let old = todo("Which room was it?", &[], room, None, None).await;
     let quoted = |what: &str, answer: &str| {
         format!(
             "My answer to \"{what}\": {answer}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer."
@@ -3149,14 +3212,41 @@ async fn a_typed_answer_loses_the_sentence_wherever_a_card_wrote_it() {
     let mark = "[not kept: studio room number].";
     let therapist = "[not kept: therapist].";
     let mut wrong = Vec::new();
-    for (what, options, answer, key, source, left) in [
-        ("Where to?", &[][..], room, "ref", None, mark.to_owned()),
+    for (n, (what, options, answer, key, source, is_reopened, left)) in [
+        (
+            "Where to?",
+            &[][..],
+            room,
+            "ref",
+            None,
+            false,
+            mark.to_owned(),
+        ),
         (
             "Where to now?",
             &[][..],
             room,
             "",
             Some("this_turn"),
+            false,
+            mark.to_owned(),
+        ),
+        (
+            "Where to next?",
+            &[][..],
+            room,
+            "ref",
+            None,
+            true,
+            mark.to_owned(),
+        ),
+        (
+            "Where to at last?",
+            &[][..],
+            room,
+            "answers",
+            None,
+            true,
             mark.to_owned(),
         ),
         // The message quotes the question, so its sentence is longer than the answer.
@@ -3166,6 +3256,7 @@ async fn a_typed_answer_loses_the_sentence_wherever_a_card_wrote_it() {
             "dana reed. She is kind.",
             "answers",
             None,
+            false,
             format!("{therapist} {therapist}"),
         ),
         (
@@ -3174,16 +3265,64 @@ async fn a_typed_answer_loses_the_sentence_wherever_a_card_wrote_it() {
             "QZ4471",
             "answers",
             None,
+            false,
             "QZ4471".to_owned(),
         ),
-    ] {
+        (
+            "Which room is yours?",
+            &["QZ4471", "QZ1100"][..],
+            "QZ4471",
+            "answers",
+            None,
+            true,
+            "QZ4471".to_owned(),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let words = if key == "answers" {
             quoted(what, answer)
         } else {
             answer.to_owned()
         };
-        let (turn, message) = t.say("a", conv, &words).await;
-        let id = todo(what, options, answer, source).await;
+        // The agent ends a to-do in a turn that runs already.
+        let running = if key.is_empty() {
+            Some(t.say("a", conv, &words).await)
+        } else {
+            ex!(
+                c,
+                "INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name, question, asked_at)
+                 VALUES ($1, $2, 'a', $3, 'done', 'clarify', $4, now())",
+                conv,
+                what,
+                asked,
+                json!({"kind": "clarify", "version": format!("v{n}")})
+            );
+            batch!(c, "BEGIN");
+            None
+        };
+        let once = format!("question:{conv}:clarify:v{n}");
+        let once = running.is_none().then_some(once);
+        let id = todo(what, options, answer, source, once).await;
+        ex!(
+            c,
+            "UPDATE talk.tool_calls SET answer = $2, answered_at = clock_timestamp() WHERE call_id = $1",
+            what,
+            answer
+        );
+        ex!(
+            c,
+            "INSERT INTO goals.decisions (goal_id, agent, sentence, origin, todo_id) VALUES ($1, 'a', $2, 'person', $3)",
+            goal,
+            format!("{what} -> {answer}"),
+            id
+        );
+        let is_reply = running.is_none();
+        let (turn, message) = match running {
+            Some(said) => said,
+            None => t.say("a", conv, &words).await,
+        };
         let native = match key {
             "ref" => json!({"ref": {"kind": "item", "id": id}}),
             "answers" => json!({"answers": id}),
@@ -3195,22 +3334,38 @@ async fn a_typed_answer_loses_the_sentence_wherever_a_card_wrote_it() {
             message,
             native
         );
-        ex!(
-            c,
-            "INSERT INTO goals.decisions (goal_id, agent, sentence, origin, todo_id) VALUES ($1, 'a', $2, 'person', $3)",
-            goal,
-            format!("{what} -> {answer}"),
-            id
-        );
+        if is_reply {
+            ex!(
+                c,
+                "UPDATE talk.turns SET created_at = clock_timestamp() WHERE turn_id = $1",
+                turn
+            );
+            batch!(c, "COMMIT");
+        }
+        if is_reopened {
+            ex!(
+                c,
+                "UPDATE goals.todos SET state = 'open', answer = NULL, ended_by = NULL, state_at = now() WHERE todo_id = $1",
+                id
+            );
+        }
         t.end(turn, "complete").await;
-        let kept: String = q1!(c, "SELECT answer FROM goals.todos WHERE todo_id = $1", id);
+        let kept: Option<String> = q1!(c, "SELECT answer FROM goals.todos WHERE todo_id = $1", id);
+        let calls: Vec<String> = rows!(
+            c,
+            "SELECT answer FROM talk.tool_calls WHERE call_id = $1",
+            what
+        );
         let decided: String = q1!(
             c,
             "SELECT sentence FROM goals.decisions WHERE todo_id = $1",
             id
         );
-        if (&kept, &decided) != (&left, &format!("{what} -> {left}")) {
-            wrong.push(format!("{what}: {kept} / {decided}"));
+        let answers = vec![left.clone(); usize::from(is_reply)];
+        if (&calls, &decided) != (&answers, &format!("{what} -> {left}"))
+            || kept != (!is_reopened).then_some(left)
+        {
+            wrong.push(format!("{what}: {kept:?} / {calls:?} / {decided}"));
         }
     }
     eq!(wrong, Vec::<String>::new());
