@@ -128,7 +128,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Owner-device intake for LINA Helper channel passes. Stores new messages idempotently and records good (including 0-message) or failed passes in memory.channel_passes. */
+        /** @description Owner-device intake for LINA Helper channel passes. Stores new messages idempotently and records good (including 0-message) or failed passes in channels.passes. */
         post: operations["ingestChannelPass"];
         delete?: never;
         options?: never;
@@ -162,6 +162,23 @@ export interface paths {
         };
         /** @description List recent intake decisions and their one-line timeline records. */
         get: operations["listIntakeDecisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/large-files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The large-file threshold this core was installed with (docs/core/storage.md). Read it before each upload, since a restarted core can have another one. A core from before this route answers 404 and takes 8388608. */
+        get: operations["getLargeFileThreshold"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1195,6 +1212,13 @@ export interface components {
                 keywords: string[];
             }[];
         };
+        LargeFileThreshold: {
+            /**
+             * Format: int64
+             * @description Bytes. A file of this size or less is sent to the core as it is, and a larger one goes to the large-file store.
+             */
+            pointer_threshold: number;
+        };
         MailCountDeclaration: {
             account: string;
             /** Format: int64 */
@@ -1221,6 +1245,10 @@ export interface components {
         MailReader: {
             field?: string;
             item: string;
+            /**
+             * @deprecated
+             * @description Accepted for settings saved by earlier releases. It has no effect.
+             */
             shared_mailboxes?: string[];
         };
         Model: {
@@ -2280,6 +2308,26 @@ export interface operations {
             400: components["responses"]["CoreRefused"];
             401: components["responses"]["Unauthorized"];
             500: components["responses"]["StoreError"];
+        };
+    };
+    getLargeFileThreshold: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LargeFileThreshold"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
         };
     };
     getModelsState: {
