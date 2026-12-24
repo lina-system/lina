@@ -233,13 +233,6 @@ storage/postgres/migrations/0321_forget_source.sql:memory.forget_order_context r
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_order_context read talk.turns
 storage/postgres/migrations/0321_forget_source.sql:memory.line_sources_prevent_forgotten read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.lock_extraction_message read talk.messages
-storage/postgres/migrations/0321_forget_source.sql:talk.forget_message read memory.forgotten
-storage/postgres/migrations/0321_forget_source.sql:talk.forget_message read memory.line_sources
-storage/postgres/migrations/0321_forget_source.sql:talk.forget_message read memory.lines
-storage/postgres/migrations/0321_forget_source.sql:talk.forget_message read memory.pages
-storage/postgres/migrations/0321_forget_source.sql:talk.forget_message write memory.forgotten
-storage/postgres/migrations/0321_forget_source.sql:talk.forget_message write memory.line_sources
-storage/postgres/migrations/0321_forget_source.sql:talk.forget_message write memory.sources
 storage/postgres/migrations/0323_rule_feedback.sql:memory.check_decline read permissions.decisions
 storage/postgres/migrations/0336_summary_tree.sql:memory.messages_forgotten_cascade read permissions.decisions
 storage/postgres/migrations/0336_summary_tree.sql:memory.messages_forgotten_cascade write permissions.decisions
@@ -292,5 +285,12 @@ storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_c
 storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.sources  # permanent: the trigger locks cited sources like a foreign key
 storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.spans  # permanent: the trigger locks cited sources like a foreign key
 storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read talk.messages  # permanent: the trigger locks cited sources like a foreign key
+storage/postgres/migrations/0383_forget_expand_ask_results.sql:talk.forget_message read memory.forgotten
+storage/postgres/migrations/0383_forget_expand_ask_results.sql:talk.forget_message read memory.line_sources
+storage/postgres/migrations/0383_forget_expand_ask_results.sql:talk.forget_message read memory.lines
+storage/postgres/migrations/0383_forget_expand_ask_results.sql:talk.forget_message read memory.pages
+storage/postgres/migrations/0383_forget_expand_ask_results.sql:talk.forget_message write memory.forgotten
+storage/postgres/migrations/0383_forget_expand_ask_results.sql:talk.forget_message write memory.line_sources
+storage/postgres/migrations/0383_forget_expand_ask_results.sql:talk.forget_message write memory.sources
 storage/postgres/migrations/0391_withdrawn_grounds.sql:goals.note_withdrawn_ground read talk.turns  # permanent: finds the goal whose session received a forgotten source
 storage/postgres/migrations/0391_withdrawn_grounds.sql:memory.note_forgotten_grounds read talk.messages  # permanent: the forget ledger names a message by its uid

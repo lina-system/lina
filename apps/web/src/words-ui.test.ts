@@ -1,9 +1,10 @@
 // @vitest-environment node
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import ts from "typescript";
+import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
 import { scanText } from "../../scripts/check-personal-data.ts";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, test, vi } from "vitest";
 import { HttpSource } from "../../client/src/data/http-source";
 import { generateScene, SCENE_COUNTS, SYNTHETIC_SEED } from "./fixtures/synthetic";
 import { bindKeyboardInset, type InsetHost } from "./keyboard-inset";
@@ -20,6 +21,8 @@ const ARGS: unknown[][] = [[3, 2, 1, 0], ["가", "나", "다"], [3, ["가"]], ["
 const strings = (value: unknown): string[] => typeof value === "string" ? [value] : typeof value === "function" ? ARGS.flatMap((args) => { try { return strings(value(...args)); } catch { return []; } }) : value && typeof value === "object" ? Object.values(value).flatMap(strings) : [];
 
 const SRC = import.meta.dirname;
+const parser = new API();
+afterAll(() => parser.close());
 const TEXT_PROPS = new Set(["aria-label", "aria-description", "aria-placeholder", "aria-roledescription", "aria-valuetext", "alt", "label", "placeholder", "title"]);
 const LETTER = /\p{L}/u;
 const HANGUL = /[\u3131-\u318e\uac00-\ud7a3]/;
@@ -31,11 +34,12 @@ const components = (folder: string): string[] => readdirSync(folder, { withFileT
 
 function written(file: string, source: string): string[] {
   const found: string[] = [];
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  using parsed = parser.createSourceFile(file, source, { scriptKind: ts.ScriptKind.TSX });
+  const tree = parsed.sourceFile;
   const add = (node: ts.Node, text: string) => { if (!ALLOWED.has(`${file}: ${text.trim()}`)) found.push(`${file}:${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1}: ${text.trim().replace(/\s+/g, " ")}`); };
-  const literal = (node: ts.Node): string | null => (ts.isStringLiteralLike(node) ? node.text : ts.isTemplateExpression(node) ? [node.head, ...node.templateSpans.map((span) => span.literal)].map((part) => part.text).join(" ") : null);
+  const literal = (node: ts.Node): string | null => (ts.isStringLiteralLikeNode(node) ? node.text : ts.isTemplateExpression(node) ? [node.head, ...node.templateSpans.map((span) => span.literal)].map((part) => part.text).join(" ") : null);
   const reached = (node: ts.Node): ts.Node[] => {
-    if (ts.isStringLiteralLike(node)) return [node];
+    if (ts.isStringLiteralLikeNode(node)) return [node];
     if (ts.isTemplateExpression(node)) return [node, ...node.templateSpans.flatMap((span) => reached(span.expression))];
     if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) return reached(node.expression);
     if (ts.isConditionalExpression(node)) return [...reached(node.whenTrue), ...reached(node.whenFalse)];
@@ -53,7 +57,7 @@ function written(file: string, source: string): string[] {
       const value = ts.isJsxExpression(held) ? held.expression : held;
       for (const each of value ? reached(value) : []) { const text = literal(each)!; if (LETTER.test(text) && !HANGUL.test(text)) add(each, text); }
     } else { const text = literal(node); if (text !== null && HANGUL.test(text)) add(node, text); }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(tree);
   return found;

@@ -29,11 +29,12 @@ const LINE: &str = "SELECT l.at::text, l.grade, 'page:' || l.page_slug, substr(l
         length(l.text) AS length,
         memory.line_channel_refs(l.line_id),
         coalesce('line of page:' || l.page_slug, 'line about ' || l.who) AS origin,
-        l.state, l.replaced_by, successor.grade AS successor_grade, left(successor.text, $3) AS successor_text,
+        {state} AS state, successor.line_id AS replaced_by, successor.grade AS successor_grade, left(successor.text, $3) AS successor_text,
         to_char(l.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at, l.end_reason,
-        l.contested_with,
+        rival.line_id AS contested_with,
         ARRAY(SELECT s.message_id FROM memory.line_sources AS s WHERE s.line_id = l.line_id AND s.message_id IS NOT NULL ORDER BY s.message_id)
     FROM memory.lines AS l LEFT JOIN memory.lines AS successor ON successor.line_id = l.replaced_by
+    {rival}
     WHERE l.line_id = $1";
 
 const SPAN: &str = "SELECT to_char(s.read_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
@@ -47,16 +48,18 @@ const PAGE: &str = "WITH entries AS (
         SELECT l.line_id, l.at,
             '[line:' || l.line_id || '] ' || l.at || ' ' || l.grade
                 || CASE l.state
-                       WHEN 'replaced' THEN ' replaced' || coalesce(' by line:' || l.replaced_by, '')
+                       WHEN 'replaced' THEN ' replaced' || coalesce(' by line:' || successor.line_id, '')
                        WHEN 'ended' THEN ' ended ' || to_char(l.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
                                          || ' ' || l.end_reason
-                       ELSE CASE WHEN l.state = 'contested' THEN ' contested with line:' || l.contested_with
+                       ELSE CASE WHEN rival.line_id IS NOT NULL THEN ' contested with line:' || rival.line_id
                                  ELSE '' END
                             || CASE WHEN l.grade = 'external' THEN '' ELSE ' ' || l.text END
                    END AS entry,
             l.state NOT IN ('replaced', 'ended') AND l.grade <> 'external' AS says_text
         FROM memory.pages AS p
         JOIN memory.lines AS l ON l.page_slug = p.slug
+        LEFT JOIN memory.lines AS successor ON successor.line_id = l.replaced_by
+        {rival}
         WHERE p.slug = $1
     ), spanned AS (
         SELECT e.line_id, e.says_text,
@@ -349,9 +352,9 @@ pub(super) async fn open(
                 tx.query_opt(&crate::memory::summaries::open(), &[&id, &at, &PAGE_CHARS])
                     .await?
             }
-            Target::Line(id) => tx.query_opt(LINE, &[&id, &at, &PAGE_CHARS]).await?,
+            Target::Line(id) => tx.query_opt(&LINE.replace("{state}", trust::SHOWN_STATE).replace("{rival}", trust::RIVAL), &[&id, &at, &PAGE_CHARS]).await?,
             Target::Span(id) => tx.query_opt(SPAN, &[&id, &at, &PAGE_CHARS]).await?,
-            Target::Page(slug) => tx.query_opt(PAGE, &[&slug, &at, &PAGE_CHARS]).await?,
+            Target::Page(slug) => tx.query_opt(&PAGE.replace("{rival}", trust::RIVAL), &[&slug, &at, &PAGE_CHARS]).await?,
             Target::Goal(id) => tx.query_opt(GOAL, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Todo(id) => tx.query_opt(TODO, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Decision(id) => tx.query_opt(DECISION, &[&id, &at, &PAGE_CHARS]).await?,
