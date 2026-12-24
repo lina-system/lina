@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::audio_input;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Signal {
@@ -77,15 +79,53 @@ fn linux_signal(available: u64, floor: u64, cpu: f64, memory: f64, latency_ms: u
     }
 }
 
+/// Signs of the person on a Mac they share with the core. `None` is a failed reading, not absence.
 #[cfg(any(target_os = "macos", test))]
-fn mac_signal(level: u8, idle: u64) -> Option<Signal> {
+#[derive(Clone, Copy)]
+struct Presence {
+    idle_seconds: Option<u64>,
+    recording: Option<bool>,
+}
+
+/// A dedicated worker has no `presence` to protect.
+#[cfg(any(target_os = "macos", test))]
+fn mac_signal(level: u8, presence: Option<Presence>) -> Option<Signal> {
+    let Presence {
+        idle_seconds,
+        recording,
+    } = presence.unwrap_or(Presence {
+        idle_seconds: Some(u64::MAX),
+        recording: Some(false),
+    });
     match level {
         4 => Some(Signal::Severe),
-        1 | 2 if idle < 60 => Some(Signal::Severe),
-        2 => Some(Signal::Busy),
-        1 if idle < 90 => Some(Signal::Recovering),
-        1 => Some(Signal::Clear),
+        // One sign of the person is enough; ruling them out takes every reading.
+        1 | 2 if recording == Some(true) || idle_seconds.is_some_and(|s| s < 60) => {
+            Some(Signal::Severe)
+        }
+        1 | 2 if recording.is_none() => None,
+        2 => idle_seconds.map(|_| Signal::Busy),
+        1 => idle_seconds.map(|s| {
+            if s < 90 {
+                Signal::Recovering
+            } else {
+                Signal::Clear
+            }
+        }),
         _ => None,
+    }
+}
+
+/// Whether any audio input runs, given each device's reading. A Mac lists at least its built-in
+/// output, so an empty list means the audio service did not answer.
+#[cfg(any(target_os = "macos", test))]
+fn any_running(devices: &[Option<bool>]) -> Option<bool> {
+    if devices.contains(&Some(true)) {
+        Some(true)
+    } else if devices.is_empty() || devices.contains(&None) {
+        None
+    } else {
+        Some(false)
     }
 }
 
@@ -176,12 +216,69 @@ mod tests {
 
     #[test]
     fn mac_recovery_requires_continuous_readings() {
+        let read = |level, idle| mac_signal(level, seen(Some(idle), Some(false)));
         exercise(
-            mac_signal(1, 120).unwrap(),
-            mac_signal(2, 120).unwrap(),
-            mac_signal(4, 120).unwrap(),
+            read(1, 120).unwrap(),
+            read(2, 120).unwrap(),
+            read(4, 120).unwrap(),
         );
-        assert!(matches!(mac_signal(1, 0), Some(Signal::Severe)));
-        assert!(mac_signal(0, 120).is_none());
+        assert!(matches!(read(1, 0), Some(Signal::Severe)));
+        assert!(read(0, 120).is_none());
+    }
+
+    fn seen(idle_seconds: Option<u64>, recording: Option<bool>) -> Option<Presence> {
+        Some(Presence {
+            idle_seconds,
+            recording,
+        })
+    }
+
+    #[test]
+    fn a_shared_mac_is_free_only_when_every_reading_says_so() {
+        for (devices, recording) in [
+            (&[Some(false), Some(true), None][..], Some(true)),
+            (&[Some(false), None], None),
+            (&[], None),
+            (&[Some(false), Some(false)], Some(false)),
+        ] {
+            assert_eq!(any_running(devices), recording);
+        }
+        for level in [1, 2] {
+            for idle in [Some(90), Some(3600), None] {
+                let signal = mac_signal(level, seen(idle, Some(true)));
+                assert!(matches!(signal, Some(Signal::Severe)));
+                assert!(mac_signal(level, seen(idle, None)).is_none());
+            }
+            assert!(mac_signal(level, seen(None, Some(false))).is_none());
+            let typing = mac_signal(level, seen(Some(0), None));
+            assert!(matches!(typing, Some(Signal::Severe)));
+        }
+        let critical = mac_signal(4, seen(None, None));
+        assert!(matches!(critical, Some(Signal::Severe)));
+        let free = mac_signal(1, seen(Some(90), Some(false)));
+        assert!(matches!(free, Some(Signal::Clear)));
+    }
+
+    #[test]
+    fn a_recording_drains_a_running_build_and_the_mac_recovers_after_it() {
+        let mut shared = Clock::default();
+        let mut at = |second, recording| {
+            let signal = mac_signal(1, seen(Some(600 + second), recording));
+            shared.update(Duration::from_secs(second), signal)
+        };
+        assert_eq!(at(0, Some(false)), Ok);
+        assert_eq!(at(1, Some(true)), Backpressure);
+        assert_eq!(at(2, Some(true)), Drain);
+        assert_eq!(at(3, None), Backpressure);
+        assert_eq!(at(60, None), Backpressure);
+        assert_eq!(at(61, Some(false)), Backpressure);
+        assert_eq!(at(90, Some(false)), Backpressure);
+        assert_eq!(at(91, Some(false)), Ok);
+
+        let mut dedicated = Clock::default();
+        for second in 0..3 {
+            let signal = mac_signal(1, None);
+            assert_eq!(dedicated.update(Duration::from_secs(second), signal), Ok);
+        }
     }
 }
