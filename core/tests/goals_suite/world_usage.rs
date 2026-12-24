@@ -76,6 +76,7 @@ async fn insert_plain_call(
 async fn every_world_step_routes_through_table_and_matches_gateway_request_ids() {
     let db = db_init("world_usage_steps", &["alpha"]);
     let o = owner(&db).await;
+    db.world_on();
     // Saturate the separate memory extraction daily counter to confirm World has no blocking cap.
     o.execute(
         "INSERT INTO memory.extraction_calls (day, calls) VALUES (current_date, 2000)",
@@ -108,6 +109,7 @@ async fn every_world_step_routes_through_table_and_matches_gateway_request_ids()
             cheap: "cheap-world".into(),
             strong: "strong-world".into(),
         },
+        store(&db, 2).await,
     );
     let alpha = AgentId::new("alpha");
     let mut expected_by_id: BTreeMap<Uuid, (WorldStep, Uuid, bool)> = BTreeMap::new();

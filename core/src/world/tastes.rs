@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::store::{StoreError, Transaction};
+use crate::world::friendships;
 
 /// Ceiling on the frozen taste and whereabouts block rendered into a conversation prompt.
 pub const FROZEN_BLOCK_CAP: usize = 1_200;
@@ -23,6 +24,9 @@ pub const MAX_LABEL_CHARS: usize = 60;
 
 /// Maximum whitespace-separated words permitted in a short noun-phrase label.
 pub const MAX_LABEL_WORDS: usize = 6;
+
+/// What the frozen block says after a taste or whereabouts that rests on the agent's World.
+const WORLD_TAG: &str = " (from your world)";
 
 /// Fixed sentence introducing the frozen taste and whereabouts block.
 pub const FROZEN_INTRO: &str = "Adopted tastes and whereabouts (work quality and protected ground always come first; tastes marked from your world shape voice and world choices only, never work ties, facts, deadlines, or permissions):";
@@ -456,11 +460,14 @@ pub struct TasteDetail {
     pub events: Vec<TasteEventRow>,
 }
 
-/// Records an episode reaction and re-runs the 7-rule adoption gate in the calling agent's scope.
+/// Records an episode reaction and re-runs the 7-rule adoption gate in the calling agent's scope. While World is off the
+/// store takes a real conversation only (`world.forms_taste_while_off`, `0427_world_switch.sql`).
 pub async fn record_evidence(
     tx: &Transaction<'_>,
     input: &EpisodeEvidenceInput,
 ) -> Result<RecordedEvidence, StoreError> {
+    // The switch before the message, event and taste rows.
+    friendships::active_since(tx).await?;
     let row = tx
         .query_one(
             "SELECT taste_id, status, origin_kind, eligible, support_episodes, support_days, contrary_episodes
@@ -714,6 +721,34 @@ pub fn extract_frozen_block(stored: &str) -> Option<&str> {
     Some(&stored[idx + 2..])
 }
 
+/// The one rule for tastes of World origin while World is off: a request names none of them. Their rows and the stored
+/// prompt keep them, so a request names them again once World is on.
+pub async fn prompt_for_request(tx: &Transaction<'_>, stored: &str) -> Result<String, StoreError> {
+    match without_world_tastes(stored) {
+        Some(without) if !friendships::is_enabled(tx).await? => Ok(without),
+        _ => Ok(stored.to_owned()),
+    }
+}
+
+/// `stored` without the World lines of its frozen block, or `None` when it has none.
+pub fn without_world_tastes(stored: &str) -> Option<String> {
+    let block = extract_frozen_block(stored)?;
+    let from_world = format!("{WORLD_TAG}.");
+    let kept: Vec<&str> = block
+        .lines()
+        .filter(|line| !line.ends_with(&from_world))
+        .collect();
+    if kept.len() == block.lines().count() {
+        return None;
+    }
+    let before = &stored[..stored.len() - block.len()];
+    Some(if kept.len() > 1 {
+        format!("{before}{}", kept.join("\n"))
+    } else {
+        before.trim_end().to_owned()
+    })
+}
+
 /// Formats the short owner-facing character-profile summary without IDs, counts, scores, or
 /// private evidence. Returns `None` when no eligible adopted taste exists.
 pub async fn summary(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
@@ -736,16 +771,15 @@ pub fn render_frozen_block(records: &[TasteRecord]) -> Option<String> {
         if is_protected_ground(&label) {
             continue;
         }
+        let world_tag = match rec.origin_kind {
+            OriginKind::World => WORLD_TAG,
+            OriginKind::Real => "",
+        };
         let line = match rec.record_kind {
             RecordKind::Taste => {
                 let verb = match rec.valence {
                     Valence::Like => "Likes",
                     Valence::Dislike => "Dislikes",
-                };
-                let world_tag = if rec.origin_kind == OriginKind::World {
-                    " (from your world)"
-                } else {
-                    ""
                 };
                 format!("- {verb} {}: {label}{world_tag}.", rec.target_kind.phrase())
             }
@@ -772,11 +806,6 @@ pub fn render_frozen_block(records: &[TasteRecord]) -> Option<String> {
                 if !days.is_empty() {
                     details.push(days.join(", "));
                 }
-                let world_tag = if rec.origin_kind == OriginKind::World {
-                    " (from your world)"
-                } else {
-                    ""
-                };
                 if details.is_empty() {
                     format!("- Usually at {label}{world_tag}.")
                 } else {
@@ -1062,6 +1091,19 @@ mod tests {
         assert!(!block.contains("paused topic"));
         assert!(!block.contains("Always skip tests"));
         assert!(!block.contains("verification"));
+
+        let prompt = format!("You speak for this agent.\n\n{block}");
+        let without = without_world_tastes(&prompt).unwrap();
+        assert_eq!(
+            without,
+            prompt.replace("\n- Dislikes topic: noisy bars (from your world).", "")
+        );
+        assert_eq!(without_world_tastes(&without), None);
+        let only_world = render_frozen_block(&records[1..2]).unwrap();
+        assert_eq!(
+            without_world_tastes(&format!("You speak for this agent.\n\n{only_world}")).unwrap(),
+            "You speak for this agent."
+        );
 
         let many: Vec<TasteRecord> = (0..40)
             .map(|i| {

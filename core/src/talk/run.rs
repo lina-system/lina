@@ -166,6 +166,7 @@ const RACY_TOOL_NOTE: &str = "Memory changed while reading; try again.";
 
 struct WorldRecheck {
     sent: Option<String>,
+    tastes_sent: bool,
     kind: Kind,
     talk: bool,
     awaiting: bool,
@@ -176,8 +177,13 @@ struct WorldRecheck {
 
 impl WorldRecheck {
     async fn check(&self, services: &Services, turn: &Turn) -> Result<bool, Failure> {
-        if self.sent.is_none() {
-            return Ok(false);
+        if self.tastes_sent
+            && !turn
+                .scoped(&services.store, crate::world::friendships::is_enabled)
+                .await
+                .map_err(Failure::store)?
+        {
+            return Ok(true);
         }
         world_slot_changed_for_attempt(
             &services.store,
@@ -456,6 +462,8 @@ struct Setup {
     notes: String,
     /// Redacted World slot currently loaded into the running engine, if any.
     world_slot_sent: Option<String>,
+    /// The last request's prompt named a taste from the agent's World.
+    world_tastes_sent: bool,
     /// Content hashes (keyed by message uid) of search/open tool messages delivered to the engine.
     tool_digests: Option<HashMap<String, String>>,
     /// Redacted scoped Korean term slot currently loaded into the running engine, if any.
@@ -679,15 +687,12 @@ impl<'a> Stream<'a> {
         }
     }
 
+    /// Keeps the label: the pair stays named on the person's message, and what the attempt's calls did stays done.
     fn discard_held(&mut self) {
         self.answer = None;
         self.started.clear();
         self.calls.clear();
         self.said.clear();
-        self.label = Label::Pending {
-            named: None,
-            worked: false,
-        };
     }
 
     fn late(&mut self, line: String) {
@@ -1133,27 +1138,34 @@ pub async fn run(
                 deferred_reads = mem::take(&mut c.deferred_read_lines);
                 held_background = mem::take(&mut c.held_background);
                 reads = mem::take(&mut c.reads);
-                read_secrets = host
-                    .servers
-                    .values()
-                    .flat_map(|a| a.secrets.iter().cloned())
-                    .collect();
-                read_secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+                read_secrets = server_secrets(&host);
             }
+            let secrets = server_secrets(&host);
             // Drain engine reports before closing host/ending turn so trailing lines land in store.
             drop(c.handle);
             reports = c.reports;
             // A stopped turn that ended before it read the stop's place among the reports sends what came before it.
+            // A line kept here settles its call and keeps the source of its read, as one read before the end does.
             while let Some(kept) = reports.recv().await {
                 match kept.report {
                     Report::Event(Event::Stopped) => c.stream.stop(),
                     Report::Event(Event::Piece { answer, text }) if stopped => {
                         c.stream.piece(answer, &text)
                     }
-                    Report::Event(Event::Line(line)) if stopped && c.stream.late.is_none() => {
-                        c.stream.line(&line, &host.tools);
+                    Report::Event(Event::Read(read)) => {
+                        c.reads.entry(read.call.clone()).or_default().push(read);
                     }
-                    Report::Event(Event::Line(line)) => c.stream.late(line),
+                    Report::Event(Event::Line(line)) => {
+                        if !kept.held {
+                            host.ended(&line).await;
+                            keep_reads(services, &turn, &mut c.reads, &secrets, &line).await;
+                        }
+                        if stopped && c.stream.late.is_none() {
+                            c.stream.line(&line, &host.tools);
+                        } else {
+                            c.stream.late(line);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1558,7 +1570,13 @@ async fn assemble_open_prompt_with_slots(
     final_record: bool,
     omit_mood: bool,
 ) -> Result<(String, Option<String>, Option<String>), Failure> {
-    let base = crate::permissions::redact::stored(stored_prompt);
+    let base = turn
+        .scoped(store, async |tx| {
+            crate::world::tastes::prompt_for_request(tx, stored_prompt).await
+        })
+        .await
+        .map_err(Failure::store)?;
+    let base = crate::permissions::redact::stored(&base);
     let slot = world_slot(
         store,
         world_state,
@@ -1724,6 +1742,10 @@ async fn world_slot(
     let handoff_review = super::transfer_show::review(turn);
     let ids = crate::world::context::source_message_ids(&snapshot);
     turn.scoped(store, async |tx| {
+        // The owner's switch decides, whatever the provider's snapshot says of itself.
+        if !crate::world::friendships::is_enabled(tx).await? {
+            return Ok(None);
+        }
         let protected_work = if kind == Kind::App {
             tx.query_one(PROTECTED_WORK, &[&turn.id])
                 .await?
@@ -1885,6 +1907,7 @@ async fn launch(
     )
     .await?;
     setup.world_slot_sent = slot_sent;
+    setup.world_tastes_sent = crate::world::tastes::without_world_tastes(&prompt).is_some();
     if setup.tool_digests.is_none() {
         setup.tool_digests = Some(load_tool_digests(&services.store, turn).await?);
     }
@@ -2080,6 +2103,7 @@ async fn setup(
         digest: opening.first().and_then(|message| message.get(3)),
         notes: notes.join("\n\n"),
         world_slot_sent: None,
+        world_tastes_sent: false,
         tool_digests: None,
         term_slot_sent: None,
         presend_attempt: 0,
@@ -3261,6 +3285,7 @@ impl<'a> Conversing<'a, '_> {
     fn world_recheck(&self) -> WorldRecheck {
         WorldRecheck {
             sent: self.setup.world_slot_sent.clone(),
+            tastes_sent: self.setup.world_tastes_sent,
             kind: self.setup.kind,
             talk: self.setup.talk,
             awaiting: self.setup.awaiting,
@@ -3584,7 +3609,15 @@ impl<'a> Conversing<'a, '_> {
                 () = &mut *stop => return HeldAction::Finish(Ended::Stopped),
                 outcome = self.services.presend.check(&ctx, &draft) => outcome,
             };
-            if matches!(checked, CheckOutcome::Pass) && self.held_tools_stale().await {
+            // A draft written from a World slot that no longer holds (World turned off, a source corrected) is not sent.
+            if matches!(checked, CheckOutcome::Pass)
+                && (self.held_tools_stale().await
+                    || self
+                        .world_recheck()
+                        .check(self.services, self.turn)
+                        .await
+                        .unwrap_or(true))
+            {
                 CheckOutcome::Retry
             } else {
                 checked
@@ -3711,19 +3744,7 @@ impl<'a> Conversing<'a, '_> {
         let stale_tools = self.tool_results_changed().await?;
         if stale_tools
             || refresh_setup_prompt(self.services, self.turn, &mut self.setup).await?
-            || world_slot_changed_for_attempt(
-                &self.services.store,
-                &*self.services.world_state,
-                self.turn,
-                self.setup.world_slot_sent.as_deref(),
-                self.setup.kind,
-                self.setup.talk,
-                self.setup.awaiting,
-                self.setup.reset_reply,
-                self.setup.final_record,
-                self.setup.presend_attempt > 0,
-            )
-            .await?
+            || self.world_recheck().check(self.services, self.turn).await?
             || term_slot_changed(
                 &self.services.store,
                 self.turn,
@@ -3833,18 +3854,27 @@ impl<'a> Conversing<'a, '_> {
             );
             return false;
         }
-        let job_id = match super::background::start_job(
-            &self.services.store,
-            &self.turn.agent,
-            self.turn.conversation,
-            self.turn.id,
-            Some(&self.turn.message),
-            &req.call,
-            &req.label,
-        )
-        .await
-        {
-            Ok(id) => id,
+        let started = async {
+            let prompt = self
+                .turn
+                .scoped(&self.services.store, async |tx| {
+                    crate::world::tastes::prompt_for_request(tx, &self.setup.prompt).await
+                })
+                .await?;
+            let job = super::background::start_job(
+                &self.services.store,
+                &self.turn.agent,
+                self.turn.conversation,
+                self.turn.id,
+                Some(&self.turn.message),
+                &req.call,
+                &req.label,
+            )
+            .await?;
+            Ok::<_, crate::store::StoreError>((prompt, job))
+        };
+        let (system_prompt, job_id) = match started.await {
+            Ok(started) => started,
             Err(err) => {
                 crate::store::report(&err);
                 self.handle.detach_accepted(
@@ -3881,7 +3911,7 @@ impl<'a> Conversing<'a, '_> {
             conversation_id: self.turn.conversation,
             origin_turn_id: self.turn.id,
             job_id,
-            system_prompt: self.setup.prompt.clone(),
+            system_prompt,
             model: self.setup.model.clone(),
             effort: self.setup.effort.clone(),
             window: self.setup.window,
@@ -4000,19 +4030,7 @@ impl<'a> Conversing<'a, '_> {
         // A steer can turn a social turn into protected work (`ref`/`answers`/`kind`), change the
         // subject into or out of a scoped term correction, or arrive after World is disabled or a
         // source changes, so reopen without the stale slot before delivery.
-        let world_changed = world_slot_changed_for_attempt(
-            &self.services.store,
-            &*self.services.world_state,
-            self.turn,
-            self.setup.world_slot_sent.as_deref(),
-            self.setup.kind,
-            self.setup.talk,
-            self.setup.awaiting,
-            self.setup.reset_reply,
-            self.setup.final_record,
-            self.setup.presend_attempt > 0,
-        )
-        .await;
+        let world_changed = self.world_recheck().check(self.services, self.turn).await;
         let reopen = match world_changed {
             Ok(true) => Ok(true),
             Ok(false) => {
@@ -4109,12 +4127,7 @@ impl<'a> Conversing<'a, '_> {
         if self.reads.is_empty() {
             return;
         }
-        let mut secrets: Vec<String> = host
-            .servers
-            .values()
-            .flat_map(|a| a.secrets.iter().cloned())
-            .collect();
-        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        let secrets = server_secrets(host);
         keep_reads(self.services, self.turn, &mut self.reads, &secrets, line).await;
     }
 
@@ -4162,6 +4175,17 @@ impl<'a> Conversing<'a, '_> {
         }
         object
     }
+}
+
+/// The secrets of the turn's servers, the longest first, so one that holds another is masked whole.
+fn server_secrets(host: &Host<'_>) -> Vec<String> {
+    let mut secrets: Vec<String> = host
+        .servers
+        .values()
+        .flat_map(|a| a.secrets.iter().cloned())
+        .collect();
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    secrets
 }
 
 async fn keep_deferred_reads(
@@ -4818,21 +4842,22 @@ fn clear_held_state(
     }
     if let Some(held) = held {
         held.discard();
+        // Without one the stream sent what it holds, though the turn began as one to check.
+        stream.discard_held();
     }
     if let Some(outputs) = held_outputs {
         outputs.discard();
     }
     deferred_read_lines.clear();
     held_background.clear();
-    stream.discard_held();
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Answer, Label, STOPPED, Stream, changed_scoped_term, clear_held_state, frame, kept_at_stop,
-        opener_missing, rewrite_goal_tool_lines, should_defer_world_reopen, tool_digests_stale,
-        tool_result_digest,
+        Answer, HeldOutputs, Label, STOPPED, Stream, changed_scoped_term, clear_held_state, frame,
+        kept_at_stop, opener_missing, rewrite_goal_tool_lines, should_defer_world_reopen,
+        tool_digests_stale, tool_result_digest,
     };
     use crate::store::AgentId;
     use crate::talk::Turn;
@@ -4934,6 +4959,18 @@ mod tests {
         assert_eq!(deferred, vec!["tool-line".to_owned()]);
         assert_eq!(held_background.len(), 1);
 
+        // A turn that became work and is no longer checked has sent its words.
+        let outputs = HeldOutputs::new(false);
+        let (mut no_lines, mut no_background) = (Vec::new(), Vec::new());
+        clear_held_state(
+            None,
+            Some(&outputs),
+            &mut no_lines,
+            &mut no_background,
+            &mut stream,
+        );
+        assert!(stream.started.contains("msg-1"));
+
         let held = kept::Held::new();
         clear_held_state(
             Some(&held),
@@ -4943,7 +4980,8 @@ mod tests {
             &mut stream,
         );
         assert!(stream.started.is_empty());
-        assert!(matches!(stream.label, Label::Pending { .. }));
+        // The label is on a reply already sent; a held attempt gives none.
+        assert!(matches!(stream.label, Label::Given { .. }));
         assert!(deferred.is_empty());
         assert!(held_background.is_empty());
     }

@@ -907,6 +907,7 @@ struct Lab {
 impl Lab {
     async fn open(name: &str) -> Self {
         let db = support::database(name);
+        db.world_on();
         let owner = connect(&db.owner_dsn()).await;
         let tables = owner
             .query(

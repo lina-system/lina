@@ -104,6 +104,7 @@ fn runner_for(owner_store: OwnerStore, app_store: Store, magpie: &Magpie) -> Wor
             cheap: "cheap-world".into(),
             strong: "strong-world".into(),
         },
+        app_store.clone(),
     ));
     WorldRunner::new(owner_store, app_store, client)
 }

@@ -291,6 +291,7 @@ async fn seed_turn(own: &Client) -> (Turn, Uuid, Uuid) {
 async fn insult_is_never_stored_and_retry_omits_mood_from_open_prompt() {
     let db = support::database("bond_guard_retry");
     let own = owner(&db).await;
+    db.world_on();
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let (turn, _conv, turn_id) = seed_turn(&own).await;
     let alpha = AgentId::new(AGENT);
@@ -407,6 +408,7 @@ async fn insult_is_never_stored_and_retry_omits_mood_from_open_prompt() {
 async fn unheld_upset_repeated_admission_and_unavailable_judge_are_held_back() {
     let db = support::database("bond_guard_unheld");
     let own = owner(&db).await;
+    db.world_on();
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let (_turn, conv, turn_id) = seed_turn(&own).await;
     let at = ts("2026-12-21T00:00:00Z");

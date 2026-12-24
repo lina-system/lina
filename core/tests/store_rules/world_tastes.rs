@@ -106,7 +106,7 @@ fn taste_ev(
 
 #[tokio::test]
 async fn adoption_gate_counts_independent_episodes_across_days_and_rejects_noise() {
-    let (db, owner) = open_owner("world_tastes_gate").await;
+    let (db, owner) = open_world("world_tastes_gate").await;
     seed_agent(&owner, "alpha", "Alpha keeps notes carefully.").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let alpha = AgentId::new("alpha");
@@ -1174,7 +1174,7 @@ async fn disagreement_fact_correction_topic_stop_and_forgetting_are_distinct() {
 
 #[tokio::test]
 async fn world_events_dedupe_retellings_block_self_feeding_isolate_work_and_cascade_withdrawal() {
-    let (db, _owner) = open_owner("world_tastes_world_events").await;
+    let (db, _owner) = open_world("world_tastes_world_events").await;
     let owner_cfg: tokio_postgres::Config = db.owner_dsn().parse().unwrap();
     let owner_store = OwnerStore::connect(owner_cfg, 2).await.unwrap();
     let app_store = Store::connect(&db.app_dsn(), 4).await.unwrap();
@@ -1583,7 +1583,7 @@ async fn world_events_dedupe_retellings_block_self_feeding_isolate_work_and_casc
 
 #[tokio::test]
 async fn multi_root_world_event_retold_across_days_counts_as_one_origin() {
-    let (db, _owner) = open_owner("world_tastes_multi_root_retell").await;
+    let (db, _owner) = open_world("world_tastes_multi_root_retell").await;
     let owner_cfg: tokio_postgres::Config = db.owner_dsn().parse().unwrap();
     let owner_store = OwnerStore::connect(owner_cfg, 2).await.unwrap();
     let app_store = Store::connect(&db.app_dsn(), 4).await.unwrap();

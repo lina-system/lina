@@ -1187,6 +1187,7 @@ async fn stored_inner_notes_never_leak_to_api_settings_notebook_search_or_live_t
         "/agents/alpha/talk/references",
         "/agents/alpha/notebook",
         "/settings",
+        "/settings/world",
         "/goals/items",
         "/reports",
         "/notices",

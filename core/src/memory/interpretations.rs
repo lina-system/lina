@@ -45,10 +45,13 @@ pub struct WorldInterpretation {
     pub trust_grade: String,
 }
 
+/// The store refuses a new interpretation while World is off (`0427_world_switch.sql`).
 pub async fn record(
     tx: &Transaction<'_>,
     input: &NewInterpretation,
 ) -> Result<RecordedInterpretation, StoreError> {
+    // The switch before the event and observation rows.
+    tx.execute("SELECT memory.hold_world_switch()", &[]).await?;
     let row = tx
         .query_one(
             "SELECT interpretation_id, revision, event_ids, source_keys, independent_source_count
