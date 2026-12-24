@@ -972,12 +972,9 @@ impl Folder {
                     continued = false;
                 } else if let Some(old) = &old
                     && given.pinned.is_none()
-                    && !checkout.follows(old, &self.log).await?
+                    && let Some(why) = checkout.left_behind(old, &self.log).await?
                 {
-                    self.set_aside(
-                        old,
-                        "origin's branch of the task moved where this folder cannot follow",
-                    )?;
+                    self.set_aside(old, &why)?;
                     continued = false;
                 }
                 if !continued {
@@ -1327,8 +1324,11 @@ impl Checkout {
         Ok(())
     }
 
-    /// Brings the checkout `work` to origin's branch. No when git refuses, or stopped halfway.
-    async fn follows(&self, work: &Dir, log: &File) -> Result<bool, SetUp> {
+    /// Brings the checkout `work` to origin's branch, or says why it cannot follow: git refuses, or stopped halfway, or an
+    /// uncommitted file could steer the person's filters. Such a folder is not touched, and one that is not behind goes on.
+    async fn left_behind(&self, work: &Dir, log: &File) -> Result<Option<String>, SetUp> {
+        let refused =
+            || Some("origin's branch of the task moved where this folder cannot follow".to_owned());
         let seal = sealed(&self.node, &work.path()?, &self.repo, log).await?;
         let origin = self
             .ask_first(&seal, log)
@@ -1339,23 +1339,33 @@ impl Checkout {
         seal.land_fetch(work)
             .map_err(|e| step("landing the fetch", e))?;
         if origin.branch.is_none() {
-            return Ok(true);
+            return Ok(None);
+        }
+        if let Some(why) = steered(&seal, work, Some(&remote)).await? {
+            let mut held = command(&seal);
+            held.args(["merge-base", "--is-ancestor", &remote, "HEAD"]);
+            if git_bytes(&mut held).await.is_some() {
+                return Ok(None);
+            }
+            return Ok(Some(format!(
+                "origin's branch of the task moved, and the node runs no filter program of its user in this folder, because {why}"
+            )));
         }
         heed_filters(&seal, log).await?;
         // Git opens the `.gitattributes` files of the work tree, and one that is a pipe holds it for good.
         match time::timeout(PUSH_LIMIT, merge_into(&seal, work, log, &remote)).await {
             Ok(Ok(())) => {}
-            Ok(Err(SetUp::Git(_))) => return Ok(false),
+            Ok(Err(SetUp::Git(_))) => return Ok(refused()),
             // Git did not start, for example because its write limit could not be set.
             Ok(Err(e)) => return Err(e),
             Err(_) => {
                 note(log, "git merge did not end; it is given up");
-                return Ok(false);
+                return Ok(refused());
             }
         }
         seal.land_branch(work)
             .map_err(|e| step("landing the merge", e))?;
-        Ok(true)
+        Ok(None)
     }
 
     /// The branch in a new clone of origin that no run can write. A run can write any object of its checkout, so the
@@ -1387,6 +1397,9 @@ impl Checkout {
     /// unchanged files.
     pub async fn refresh_index(&self, work: &Dir, log: &File) -> Result<(), SetUp> {
         let seal = sealed(&self.node, &work.path()?, &self.repo, log).await?;
+        if let Some(why) = steered(&seal, work, None).await? {
+            return Err(io::Error::other(why).into());
+        }
         let mut git = command(&seal);
         git.args(["-c", "core.splitIndex=false", "--work-tree"])
             .arg(work.path()?)
@@ -1395,7 +1408,7 @@ impl Checkout {
             .stderr(Stdio::null());
         hold(&mut git, &seal, work, log)?;
         let spawned = git.spawn();
-        // A `.gitattributes` that is a pipe holds git for good, as in `follows`. The exit code only says whether the
+        // A `.gitattributes` that is a pipe holds git for good, as in `left_behind`. The exit code only says whether the
         // worker's own changes remain.
         time::timeout(PUSH_LIMIT, wait_git_output(spawned))
             .await
@@ -1580,6 +1593,12 @@ async fn unsaved(node: &Path, work: &Path, seal: Seal) -> Result<Option<String>,
                 top.join(&at)
             )));
         };
+        let Some(folder) = root.below(&at)? else {
+            return Ok(Some(format!("no folder at {:?}", top.join(&at))));
+        };
+        if let Some(why) = steered(&seal, &folder, None).await? {
+            return Ok(Some(format!("in {:?}, {why}", top.join(&at))));
+        }
         let status = from_commit(&[
             "status",
             "--porcelain",
@@ -1697,18 +1716,21 @@ fn absent(work: &Path, path: &[u8]) -> bool {
     false
 }
 
+/// Mode, object and path of each line in the `-z` output of `git ls-files --stage` or `git ls-tree`.
+fn entries(listing: &[u8]) -> impl Iterator<Item = (&str, &str, &Path)> {
+    listing.split(|byte| *byte == 0).filter_map(|line| {
+        let tab = line.iter().position(|byte| *byte == b'\t')?;
+        let mut words = str::from_utf8(&line[..tab]).ok()?.split(' ');
+        let (mode, id) = (words.next()?, words.find(|word| seal::is_sha(word))?);
+        Some((mode, id, Path::new(OsStr::from_bytes(&line[tab + 1..]))))
+    })
+}
+
 /// Path and commit of each submodule in the `-z` output of `git ls-files --stage`.
 fn submodules(listing: &[u8]) -> BTreeMap<PathBuf, String> {
-    listing
-        .split(|byte| *byte == 0)
-        .filter_map(|line| {
-            let line = line.strip_prefix(b"160000 ")?;
-            let tab = line.iter().position(|byte| *byte == b'\t')?;
-            let commit = str::from_utf8(&line[..tab]).ok()?;
-            let commit = commit.split(' ').find(|word| seal::is_sha(word))?;
-            let path = PathBuf::from(OsStr::from_bytes(&line[tab + 1..]));
-            Some((path, commit.to_owned()))
-        })
+    entries(listing)
+        .filter(|(mode, ..)| *mode == "160000")
+        .map(|(_, commit, path)| (path.to_owned(), commit.to_owned()))
         .collect()
 }
 
@@ -1737,14 +1759,119 @@ fn submodule_git(root: &Dir, at: &Path, folder: &Dir) -> io::Result<Option<Dir>>
     root.below(path)
 }
 
-/// Makes git stop, in this seal, when a filter program the person set up for it fails. Otherwise git leaves the file as
-/// the repository holds it and says that all is well. Gives each setting it wrote, with the value the seal had there
-/// before.
-async fn heed_filters(seal: &Seal, log: &File) -> Result<Vec<(String, Option<String>)>, SetUp> {
+const ATTRIBUTES: &str = ".gitattributes";
+/// Where Git LFS, a filter, finds its address. It reads only the one at the top of a checkout.
+const LFS_CONFIG: &str = ".lfsconfig";
+
+/// Why the checkout `work`, whose git `seal` holds, can steer the filter programs of the person otherwise than its commit
+/// does, or nothing when it cannot: a file that names the filters or their address is not the one of the commit. Git would
+/// run the filters to tell, so it is not asked. Such a file counts only in a folder above a file that git may filter, which
+/// the commit, the index or `next`, the commit of an update, names; packages that a tool unpacked have many others. One
+/// that is gone, as in a sparse checkout, steers nothing: git and Git LFS then read the index. A worker can still change a
+/// file between this look and git's own.
+async fn steered(seal: &Seal, work: &Dir, next: Option<&str>) -> Result<Option<String>, SetUp> {
+    let programs = ["clean", "smudge", "process"];
+    let set = filters(seal).await?;
+    if !set
+        .values()
+        .any(|ways| programs.iter().any(|way| ways.contains(*way)))
+    {
+        return Ok(None);
+    }
+    let tree = ["ls-tree", "-r", "-z", "--full-tree"];
+    let commit = git_bytes(command(seal).args(tree).arg("HEAD")).await;
+    let index = git_bytes(command(seal).args(["ls-files", "--stage", "-z"])).await;
+    let next = match next {
+        Some(next) => git_bytes(command(seal).args(tree).arg(next)).await,
+        None => Some(Vec::new()),
+    };
+    let (Some(commit), Some(index), Some(next)) = (commit, index, next) else {
+        return Ok(Some(
+            "git could not list the files of its commit".to_owned(),
+        ));
+    };
+    let (committed, staged) = (steering(&commit), steering(&index));
+    if committed != staged {
+        return Ok(Some(format!(
+            "a staged {ATTRIBUTES} or {LFS_CONFIG} is not the one of the commit"
+        )));
+    }
+    let mut folders = BTreeSet::from([Path::new("")]);
+    for (_, _, path) in [&commit, &index, &next]
+        .into_iter()
+        .flat_map(|l| entries(l))
+    {
+        for folder in path.ancestors().skip(1) {
+            if !folders.insert(folder) {
+                break;
+            }
+        }
+    }
+    // A folder comes before what is in it.
+    for at in folders {
+        let folder = match work.below(at) {
+            Ok(Some(folder)) => folder,
+            // Git reads these files through a link in the place of a folder.
+            Ok(None) if matches!(work.target(at), Ok(None)) => continue,
+            _ => return Ok(Some(format!("{at:?} is not the folder of the commit"))),
+        };
+        let top = at.as_os_str().is_empty().then_some(LFS_CONFIG);
+        for name in top.into_iter().chain([ATTRIBUTES]) {
+            let path = at.join(name);
+            let object = committed.get(path.as_path()).copied();
+            // What cannot be read is not taken for the commit's.
+            if !as_committed(seal, &folder, name, object)
+                .await
+                .unwrap_or(false)
+            {
+                return Ok(Some(format!("{path:?} is not the one of the commit")));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The files of `listing` that steer filters, each with its mode and object.
+fn steering(listing: &[u8]) -> BTreeMap<&Path, (&str, &str)> {
+    entries(listing)
+        .filter(|(_, _, path)| path.ends_with(ATTRIBUTES) || *path == Path::new(LFS_CONFIG))
+        .map(|(mode, id, path)| (path, (mode, id)))
+        .collect()
+}
+
+/// Whether `name` in `folder` holds the `object` of the commit, given by mode and id, or nothing is there. Git itself may
+/// have written it with other line endings.
+async fn as_committed(
+    seal: &Seal,
+    folder: &Dir,
+    name: &str,
+    object: Option<(&str, &str)>,
+) -> io::Result<bool> {
+    let (kind, here) = if let Some(file) = folder.regular(name)? {
+        ("100", whole(file, FILE_MAX)?)
+    } else if let Some(target) = folder.target(name)? {
+        ("120", target.as_os_str().as_bytes().to_vec())
+    } else {
+        return Ok(folder.kind(name)?.is_none());
+    };
+    let Some((_, id)) = object.filter(|(mode, _)| mode.starts_with(kind)) else {
+        return Ok(false);
+    };
+    let committed = git_bytes(command(seal).args(["cat-file", "blob", id])).await;
+    let lines = |text: &[u8]| -> Vec<Vec<u8>> {
+        text.split(|byte| *byte == b'\n')
+            .map(|line| line.strip_suffix(b"\r").unwrap_or(line).to_vec())
+            .collect()
+    };
+    Ok(committed.is_some_and(|committed| lines(&committed) == lines(&here)))
+}
+
+/// The filters that git's settings name for this seal, each with those of its settings that are not empty.
+async fn filters(seal: &Seal) -> Result<BTreeMap<String, BTreeSet<String>>, SetUp> {
     let set = git_bytes(command(seal).args(["config", "--list", "-z"]))
         .await
         .ok_or_else(|| SetUp::Git("config".into()))?;
-    let mut programs: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    let mut programs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for entry in set.split(|byte| *byte == 0) {
         if !entry.starts_with(b"filter.") {
             continue;
@@ -1761,12 +1888,19 @@ async fn heed_filters(seal: &Seal, log: &File) -> Result<Vec<(String, Option<Str
             if value.is_empty() {
                 ways.remove(way)
             } else {
-                ways.insert(way)
+                ways.insert(way.to_owned())
             };
         }
     }
+    Ok(programs)
+}
+
+/// Makes git stop, in this seal, when a filter program the person set up for it fails. Otherwise git leaves the file as
+/// the repository holds it and says that all is well. Gives each setting it wrote, with the value the seal had there
+/// before.
+async fn heed_filters(seal: &Seal, log: &File) -> Result<Vec<(String, Option<String>)>, SetUp> {
     let mut heeded = Vec::new();
-    for (name, ways) in programs {
+    for (name, ways) in filters(seal).await? {
         if !ways.contains("smudge") && !ways.contains("process") {
             continue;
         }
@@ -2245,7 +2379,8 @@ exec "$REAL_GIT" "$@"
         assert!(set_aside(&folder).is_empty(), "the folder was moved");
     }
 
-    /// Runs `test` again in a child whose git has the person's `settings`. In that child, gives the folder of the test.
+    /// Runs `test` again in a child whose git has the person's `settings` and none of the machine's, which can name filters
+    /// too. In that child, gives the folder of the test.
     fn with_git_settings(test: &str, settings: &str) -> Option<PathBuf> {
         if let Some(dir) = std::env::var_os("LINA_TEST_SETTINGS") {
             return Some(dir.into());
@@ -2257,6 +2392,7 @@ exec "$REAL_GIT" "$@"
             .args(["--exact", &format!("folder::tests::{test}")])
             .env("LINA_TEST_SETTINGS", dir)
             .env("GIT_CONFIG_GLOBAL", dir.join("settings"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&ran.stdout).into_owned();
@@ -2422,6 +2558,123 @@ exec "$REAL_GIT" "$@"
         folder.checkout(&given).await.unwrap();
         assert_eq!(fs::read_to_string(folder.work.join("x.txt")).unwrap(), "words\n", "set-up: no update");
         assert!(!asked().contains("named-by-the-worker"), "the person's filter was led to an address the worker left: {}", asked());
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_an_uncommitted_file_keeps_from_an_update_is_set_aside_with_all_its_work() {
+        let test = "a_folder_that_an_uncommitted_file_keeps_from_an_update_is_set_aside_with_all_its_work";
+        let Some(dir) = with_git_settings(test, "[filter \"f\"]\n\tclean = cat\n\tsmudge = cat\n") else { return };
+        for (file, text) in [(".gitattributes", "* filter=f\n"), (".lfsconfig", "[lfs]\n\turl = https://a.invalid/\n")] {
+            let (folder, given, origin) = behind(&dir.join(&file[1..])).await;
+            assert!(folder.checkout(&given).await.unwrap().0, "set-up: the first update was refused");
+            let unsaved = [(file, text), ("1.txt", "changed\n"), ("notes.md", "new\n")];
+            for (name, text) in unsaved { write(&folder.work.join(name), text); }
+            assert!(folder.checkout(&given).await.unwrap().0, "{file}: a folder that is not behind was set aside");
+            moves_on(&origin, "three\n");
+            assert!(!folder.checkout(&given).await.unwrap().0, "{file}: the folder was updated");
+            assert_eq!(fs::read_to_string(folder.work.join("README.md")).unwrap(), "three\n");
+            assert_eq!(set_aside(&folder), texts(&["two\n"]), "{file}: the old folder is not kept as it was");
+            let copy = &copies(&folder)[0];
+            for (name, text) in unsaved { assert_eq!(fs::read_to_string(copy.join(name)).unwrap(), text, "{name}"); }
+            let (log, at) = (fs::read_to_string(folder.root.join(LOG)).unwrap(), copy.strip_prefix(&folder.root).unwrap());
+            let said = log.lines().any(|line| line.contains(file) && line.contains(at.to_str().unwrap()));
+            assert!(said, "{file}: the log does not say in one line why the folder was set aside and where it is: {log}");
+        }
+    }
+
+    #[tokio::test]
+    async fn committed_attribute_and_address_files_keep_working_and_cost_no_new_clone() {
+        let test = "committed_attribute_and_address_files_keep_working_and_cost_no_new_clone";
+        // Git writes these files with other line endings here.
+        let settings = "[core]\n\tautocrlf = true\n[filter \"f\"]\n\tclean = cat\n\tsmudge = DIR/filter\n";
+        let Some(dir) = with_git_settings(test, settings) else { return };
+        script(&dir, "filter", "#!/bin/sh\necho \"asks $(git config -f .lfsconfig lfs.url)\" >> .git/asked\ncat\n");
+        let (folder, given, origin) = before_the_first_clone(&dir, "f");
+        write(&origin.join(".lfsconfig"), "[lfs]\n\turl = https://of-the-repository.invalid/\n");
+        write(&origin.join(".gitignore"), "packages/\n");
+        write(&origin.join("d/.gitattributes"), "*.md filter=f\n");
+        for file in ["d/a.md", "e/a.md"] { write(&origin.join(file), "one\n"); }
+        git_at(&origin, &["add", "."]);
+        git_at(&origin, &["commit", "-qm", "filters"]);
+        folder.checkout(&given).await.unwrap();
+        assert!(fs::read_to_string(folder.work.join(".gitattributes")).unwrap().ends_with("\r\n"), "set-up: line endings");
+        write(&folder.work.join("packages/p/.gitattributes"), "* filter=f\n");
+        git_at(&origin, &["checkout", "-q", "-b", &format!("lina/{}", given.task)]);
+        for (new, text, sparse) in [("x.txt", "two\n", false), ("y.txt", "three\n", true)] {
+            if sparse {
+                // Of one folder the files are gone, of the other the folder too.
+                git_at(&folder.work, &["update-index", "--skip-worktree", "d/.gitattributes", "d/a.md", "e/a.md"]);
+                for file in ["d/.gitattributes", "d/a.md"] { fs::remove_file(folder.work.join(file)).unwrap(); }
+                fs::remove_dir_all(folder.work.join("e")).unwrap();
+            }
+            write(&origin.join(new), text);
+            moves_on(&origin, text);
+            fs::remove_file(folder.work.join(".git/asked")).unwrap();
+            let (continued, checkout) = folder.checkout(&given).await.unwrap();
+            assert!(continued && copies(&folder).is_empty(), "sparse {sparse}: committed files cost a new clone");
+            let asked = fs::read_to_string(folder.work.join(".git/asked")).unwrap();
+            assert_eq!(asked, "asks https://of-the-repository.invalid/\n", "sparse {sparse}: the filter did not run as before");
+            let clean = checkout.unwrap().clean_at_push(&folder.log).await.unwrap();
+            assert!(clean, "sparse {sparse}: a clean checkout is refused: {}", fs::read_to_string(folder.root.join(LOG)).unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn no_way_to_leave_an_attribute_file_uncommitted_names_a_filter_for_the_node() {
+        let test = "no_way_to_leave_an_attribute_file_uncommitted_names_a_filter_for_the_node";
+        let Some(dir) = with_git_settings(test, "[filter \"other\"]\n\tclean = DIR/other\n") else { return };
+        // It leaves its mark in the checkout, because the refresh of an index may write nowhere else.
+        script(&dir, "other", "#!/bin/sh\n: > .git/ran\ncat\n");
+        let mut led = Vec::new();
+        for case in ["written", "staged", "behind a link", "in a submodule"] {
+            let (folder, given, origin) = before_the_first_clone(&dir.join(case), "f");
+            let (work, part, names) = (&folder.work, origin.join("part"), "* filter=other\n");
+            let ran = || [".git/ran", "part/.git/ran"].map(|mark| fs::remove_file(work.join(mark)).is_ok()).contains(&true);
+            write(&origin.join("d/a.md"), "one\n");
+            write(&part.join("part.md"), "one\n");
+            for at in [&part, &origin] {
+                git_at(at, &["init", "-q"]);
+                git_at(at, &["add", "."]);
+                git_at(at, &["commit", "-qm", "more"]);
+            }
+            let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+            git_at(work, &["clone", "-q", part.to_str().unwrap(), "part"]);
+            assert!(checkout.clean_at_push(&folder.log).await.unwrap() && !ran(), "set-up: {case}");
+            match case {
+                "written" => write(&work.join(".gitattributes"), names),
+                "staged" => {
+                    write(&work.join(".gitattributes"), names);
+                    git_at(work, &["add", ".gitattributes"]);
+                    fs::remove_file(work.join(".gitattributes")).unwrap();
+                }
+                "behind a link" => {
+                    fs::rename(work.join("d"), folder.root.join("d")).unwrap();
+                    write(&folder.root.join("d/.gitattributes"), names);
+                    symlink("../d", work.join("d")).unwrap();
+                }
+                _ => write(&work.join("part/.gitattributes"), names),
+            }
+            // The index is older than the files, so its refresh reads each of them.
+            let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+            File::options().write(true).open(work.join(".git/index")).unwrap().set_modified(then).unwrap();
+            // Either may refuse.
+            let _ = checkout.refresh_index(&folder.opened_work().unwrap(), &folder.log).await;
+            if ran() { led.push((case, "refresh")); }
+            assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "{case}: the checkout counts as clean");
+            if ran() { led.push((case, "look")); }
+        }
+        assert!(led.is_empty(), "a file the worker left chose a filter of the person: {led:?}");
+    }
+
+    #[tokio::test]
+    async fn an_uncommitted_attribute_file_costs_a_person_without_filters_no_new_clone() {
+        let test = "an_uncommitted_attribute_file_costs_a_person_without_filters_no_new_clone";
+        let Some(dir) = with_git_settings(test, "[filter \"off\"]\n\tclean =\n\trequired = false\n") else { return };
+        let (folder, given, _) = behind(&dir).await;
+        write(&folder.work.join(".gitattributes"), "* text\n");
+        assert!(folder.checkout(&given).await.unwrap().0, "the folder was set aside although no filter can run");
+        assert_eq!(fs::read_to_string(folder.work.join("README.md")).unwrap(), "two\n");
+        assert_eq!(fs::read_to_string(folder.work.join(".gitattributes")).unwrap(), "* text\n");
     }
 
     #[tokio::test]
@@ -3143,8 +3396,9 @@ exec "$REAL_GIT" "$@"
 
     #[test]
     fn a_merge_past_its_limit_is_given_up_for_a_new_clone() {
-        let temp = TempDir::new("merge-pipe");
-        let (origin, node, task) = (temp.path().join("origin"), temp.path().join("node"), Uuid::new_v4());
+        // With a filter the node would see the pipe itself and start no merge.
+        let Some(dir) = with_git_settings("a_merge_past_its_limit_is_given_up_for_a_new_clone", "") else { return };
+        let (origin, node, task) = (dir.join("origin"), dir.join("node"), Uuid::new_v4());
         fs::create_dir_all(&origin).unwrap();
         git_at(&origin, &["init", "-q", "-b", "main"]);
         write(&origin.join("README.md"), "one\n");
