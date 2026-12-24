@@ -184,9 +184,10 @@ newer release of `main`.
 - A node works with a core of its own release or one release ahead: upgrade the core first, then the nodes.
 - The app supports a core of its own release, whatever build of it runs: the two ship in one archive. It tells its
   user to update when the core it talks to is of another release.
-- Store migrations only go forward. The way back from an upgrade is the backup taken right before the core upgrades;
-  the upgrade takes it by itself (#2052), and until it does the [upgrade steps](../operations/install.md#upgrade)
-  take it by hand. The release audit restores one such backup under the previous release before every release.
+- Store migrations only go forward. The way back from an upgrade is the backup taken right before the core upgrades:
+  the [install command](../operations/install.md#upgrade) takes it by itself, stops when it fails, and prints the command
+  that restores it. The Release workflow's `Install` jobs upgrade the previous release to every build and restore that
+  backup under the previous release (`scripts/release/check_upgrade.sh`), so each release has done it once.
 
 ## Nightly builds
 

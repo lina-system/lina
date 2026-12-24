@@ -51,6 +51,8 @@ const LEAVE_OUT: &str =
     "UPDATE channels.rooms AS r SET left_out = true FROM channels.accounts AS own
      WHERE own.account_id = r.account_id AND own.channel = $1 AND own.key = $2 AND r.key = $3
      RETURNING r.room_id";
+const LEFT_OUT_ROOMS: &str = "SELECT own.key, r.key FROM channels.rooms AS r
+     JOIN channels.accounts AS own USING (account_id) WHERE own.channel = $1 AND r.left_out ORDER BY 1, 2";
 const FORGET: &str = "DELETE FROM channels.messages WHERE room_id = $1";
 /// Every room the owner left out, by the channel's own keys.
 const ALL_LEFT_OUT: &str = "SELECT own.channel, own.key, r.key FROM channels.rooms AS r
@@ -312,6 +314,15 @@ pub async fn leave_out(
     tx.commit().await?;
     println!("lina-core: left out room {room}, forgot {forgot} messages");
     Ok(())
+}
+
+/// The account and key of each room of `channel` the owner left out.
+pub async fn left_out_rooms(
+    client: &Client,
+    channel: &str,
+) -> Result<Vec<(String, String)>, tokio_postgres::Error> {
+    let rows = client.query(LEFT_OUT_ROOMS, &[&channel]).await?;
+    Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
 }
 
 const LINE_SHAPE: &str = "a line is a JSON object with the string fields channel, account, room, id, sender, ts and text; \
