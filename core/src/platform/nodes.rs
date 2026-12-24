@@ -53,10 +53,16 @@ const JOIN: &str = "UPDATE public.nodes
     WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now() AND removed_at IS NULL
     RETURNING node_id";
 const SEEN: &str = "UPDATE public.nodes m SET seen_at = CASE WHEN $3 THEN now() ELSE m.seen_at END,
-        seen_current = $3 OR m.seen_current, tools = report.tools
+        seen_current = $3 OR m.seen_current, tools = report.tools,
+        contact_at = CASE WHEN $3 THEN now() ELSE m.contact_at END,
+        last_live = CASE WHEN $3 THEN NULL ELSE m.last_live END
     FROM (SELECT coalesce(jsonb_object_agg(tool, '{}'::jsonb), '{}') AS tools
           FROM unnest($2::text[]) AS tool) AS report
     WHERE m.node_id = $1 AND ($3 OR m.tools IS DISTINCT FROM report.tools)";
+/// What an offline node still shows after a core restart. At most one write in five minutes, since a node polls every
+/// few seconds and the running core holds the newest report in memory.
+const LAST_LIVE: &str = "UPDATE public.nodes SET last_live = $2, contact_at = now()
+    WHERE node_id = $1 AND (contact_at IS NULL OR contact_at <= now() - interval '5 minutes')";
 const FACTS: &str = "UPDATE public.nodes SET facts = $2
     WHERE node_id = $1 AND facts IS DISTINCT FROM $2";
 /// Preserves existing `since`; call before `machine_seen` so `tools` still reflects previously working tools.
@@ -77,7 +83,8 @@ const FAILING: &str = "WITH next AS (
         FROM jsonb_each(next.failing) AS t
         WHERE NOT next.was ? t.key AND next.working ? t.key)";
 const REMOVE: &str = "UPDATE public.nodes
-    SET token_sha256 = NULL, seen_current = false, join_code_sha256 = sha256(convert_to($2, 'UTF8')),
+    SET token_sha256 = NULL, seen_current = false, last_live = NULL, contact_at = NULL,
+        join_code_sha256 = sha256(convert_to($2, 'UTF8')),
         join_until = CASE WHEN $2 IS NOT NULL THEN now() + make_interval(secs => $3) END,
         removed_at = CASE WHEN $2 IS NULL THEN now() END
     WHERE name = $1 AND removed_at IS NULL RETURNING node_id";
@@ -98,6 +105,11 @@ pub struct Facts {
     pub gpus: Vec<Gpu>,
     #[serde(default)]
     pub permissions: Permissions,
+    #[serde(default, skip_serializing_if = "Grants::unchecked")]
+    pub grants: Grants,
+    /// None from a node too old to say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allocation: Option<Allocation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unconfined: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -168,6 +180,40 @@ impl Permissions {
         }
         Self(grants)
     }
+}
+
+/// What the node measured of each permission. None is "not checked", which `Permissions` cannot tell from "denied".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Grants {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_recording: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accessibility: Option<bool>,
+    /// A browser that LINA's workers can use on this node. No node measures it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<bool>,
+}
+
+impl Grants {
+    fn unchecked(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn held(self) -> Permissions {
+        Permissions::new(
+            self.screen_recording == Some(true),
+            self.accessibility == Some(true),
+        )
+    }
+}
+
+/// How the node separates the runs it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Allocation {
+    ContainerSlots,
+    AccountSlots,
+    WholeDevice,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -405,7 +451,7 @@ pub async fn machine_seen(
     tools: &[String],
     facts: &Facts,
 ) -> Result<(), StoreError> {
-    machine_report(tx, machine, tools, facts, true, false).await
+    machine_report(tx, machine, tools, facts, None, false).await
 }
 
 pub(crate) async fn machine_report(
@@ -413,12 +459,16 @@ pub(crate) async fn machine_report(
     machine: MachineId,
     tools: &[String],
     facts: &Facts,
-    legacy: bool,
+    live: Option<Value>,
     first_report: bool,
 ) -> Result<(), StoreError> {
     lock(tx).await?;
     let facts = serde_json::to_value(facts).expect("facts are strings, numbers and booleans");
-    tx.execute(SEEN, &[&machine.0, &tools, &legacy]).await?;
+    tx.execute(SEEN, &[&machine.0, &tools, &live.is_none()])
+        .await?;
+    if let Some(live) = live {
+        tx.execute(LAST_LIVE, &[&machine.0, &live]).await?;
+    }
     // A renewed machine can report identical facts. The open join sheet still needs a refresh.
     if tx.execute(FACTS, &[&machine.0, &facts]).await? > 0 || first_report {
         event(tx, machine.0).await?;
@@ -963,6 +1013,12 @@ pub struct Machine {
     /// When true, the node accepts only tasks whose joined needs explicitly require its OS.
     #[serde(rename = "osOnly")]
     pub os_only: bool,
+    /// Each permission as true, false or null (not checked).
+    pub grants: Value,
+    pub allocation: Option<String>,
+    /// The newest report the core knows, with its time: the running core's own, else the stored one.
+    #[serde(rename = "lastReport", skip_serializing_if = "Option::is_none")]
+    pub last_report: Option<Value>,
 }
 
 // A room poll survives a restart. A live report belongs only to the running core.
@@ -1044,7 +1100,20 @@ const MACHINES: &str = concat!("SELECT m.name, m.keeper, m.token_sha256 IS NOT N
         (m.os_only OR coalesce((m.facts->>'os_only')::boolean, false)),
         CASE WHEN m.token_sha256 IS NOT NULL THEN $3::jsonb->'live'->m.node_id::text END,
         m.token_sha256 IS NOT NULL AND ((m.seen_current AND m.seen_at IS NOT NULL)
-            OR coalesce($3::jsonb ? m.node_id::text, false))
+            OR coalesce($3::jsonb ? m.node_id::text, false) OR m.contact_at IS NOT NULL),
+        -- An older node sends only the permissions it holds, so an absent one is unknown.
+        jsonb_build_object(
+            'screenRecording', coalesce(m.facts->'grants'->'screen_recording',
+                CASE WHEN m.facts->'permissions' ? 'screen_recording' THEN 'true'::jsonb END),
+            'accessibility', coalesce(m.facts->'grants'->'accessibility',
+                CASE WHEN m.facts->'permissions' ? 'accessibility' THEN 'true'::jsonb END),
+            'browser', m.facts->'grants'->'browser'),
+        m.facts->>'allocation',
+        CASE WHEN m.token_sha256 IS NULL THEN NULL
+            WHEN $3::jsonb ? m.node_id::text THEN jsonb_strip_nulls(jsonb_build_object(
+                'at', $3::jsonb->m.node_id::text, 'live', $3::jsonb->'live'->m.node_id::text))
+            WHEN m.contact_at IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
+                'at', floor(extract(epoch FROM m.contact_at))::bigint, 'live', m.last_live)) END
     FROM public.nodes m WHERE m.removed_at IS NULL ORDER BY m.name");
 
 const NAMES: &str = "SELECT node_id, name FROM public.nodes WHERE node_id = ANY($1)";
@@ -1097,6 +1166,9 @@ pub(crate) async fn machines_with_contacts(
             proven_at: r.get(16),
             os_only: r.get(17),
             live: r.get(18),
+            grants: r.get(20),
+            allocation: r.get(21),
+            last_report: r.get(22),
         })
         .collect())
 }

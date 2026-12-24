@@ -93,9 +93,9 @@ export const toolAccess = (node: RecordNode) => (node.tools.length ? node.tools.
 export const gib = (mib: number) => Number((mib / 1024).toFixed(1));
 /** Rounded down, so that too little space never reads as the 16 GB that would be enough. */
 export const freeGib = (mib: number) => Math.floor((mib / 1024) * 10) / 10;
-// The core's WORKSPACE_MIB: a node with less free space gets no work. A failed measurement arrives as zero.
+// The core's WORKSPACE_MIB: a node with less free space, or without a measurement, gets no work. An older node sends a failed measurement as zero.
 const WORKSPACE_MIB = 16 * 1024;
-export const lacksSpace = (live: NonNullable<RecordNode["live"]>) => live.disk_mib !== undefined && live.disk_mib < WORKSPACE_MIB;
+export const lacksSpace = (live: NonNullable<RecordNode["live"]>) => (live.disk_mib ?? 0) < WORKSPACE_MIB;
 export const joinCommand = (origin: string, invite: NodeInvite) => `lina-node join ${origin} ${invite.code}`;
 export const nodeMeasure = (node: RecordNode) => [node.os && W.osWord[node.os], node.arch, node.cpus !== null && W.cpuCount(node.cpus), node.memory !== null && W.memoryGb(Math.round(node.memory / 1024)), W.gpuCount(node.gpus.length)].filter(Boolean).join(SEP);
 

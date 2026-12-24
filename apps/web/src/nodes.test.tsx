@@ -103,6 +103,18 @@ describe("nodes screen", () => {
     expect(load.textContent).toBe(`${W.nodeLoad}2 / 2`);
     expect(view.getByRole("switch", { name: W.takesWork }).getAttribute("aria-checked")).toBe("true");
   });
+
+  test.each([
+    ["a missing", undefined, true],
+    ["a zero", 0, true],
+    ["a measured", 65536, false],
+  ])("%s disk space decides whether the node row warns about the disk", async (_, disk, warns) => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    source.scene.devices.nodes[0].live!.disk_mib = disk;
+    const view = await openApp("#/nodes", { source });
+    const [row] = await view.findAllByTestId("node-row");
+    expect(row.querySelector(".sub")!.textContent!.startsWith(warns ? W.nodeDisk : W.nodePressure.ok)).toBe(true);
+  });
 });
 
 describe("join a node", () => {
@@ -179,10 +191,11 @@ describe("a node's state and measured facts", () => {
     expect(view.getByTestId("device-room").textContent?.includes("남은 자원 측정 안 됨")).toBe(report === undefined);
   });
 
-  test("a node whose free space was never measured is called usable neither on its page nor in the list", async () => {
+  test("a node whose free space was never measured is told to check its disk, on its page and in the list, and never called usable", async () => {
     const view = await openWith("모래톱", (node) => { node.live = live(); });
     const pill = view.getByTestId("device-room").querySelector(".settings-pill")!;
-    expect([pill.textContent, pill.className.includes("done")]).toEqual(["여유 공간 측정 안 됨", false]);
+    expect([pill.textContent, pill.className.includes("done")]).toEqual(["디스크 공간 확인 필요", false]);
+    expect(view.getByTestId("device-room").textContent).toContain("여유 공간 측정 안 됨");
     await act(async () => { window.location.hash = "#/nodes"; });
     const row = await waitFor(() => { const found = view.getAllByTestId("node-row").find((each) => each.textContent?.includes("모래톱")); if (!found) throw new Error("no row"); return found; });
     expect(row.textContent).toContain("여유 공간 측정 안 됨");

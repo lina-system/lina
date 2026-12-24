@@ -112,7 +112,7 @@ A node polls the core every third of its lease. Each regular poll carries two se
 | Object | What it holds | How often it changes | What the core does with it |
 | --- | --- | --- | --- |
 | `facts` | Static hardware and setup: OS, architecture, logical CPUs, total memory, each GPU's memory and vendor, granted permissions, node marks | On a hardware, OS or permission change | Stores it and emits a machine event only when it changes |
-| `live` | What the node can give to new work right now, and its pressure | On almost every poll | Keeps it in memory for placement and the **Nodes** screen. Nothing is written to the database per poll. |
+| `live` | What the node can give to new work right now, and its pressure | On almost every poll | Keeps it in memory for placement and the **Nodes** screen. The node's row gets a copy with its time at most every five minutes, so `lastReport` in `GET /api/lina/nodes` survives a core restart. |
 
 `facts.memory` is always the machine's physical memory. Reserves never lower it. They come off `live` only, so the **Nodes** screen shows both the hardware and what is free.
 
