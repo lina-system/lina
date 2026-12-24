@@ -194,14 +194,14 @@ export const resources = (decisions, results) => countedRuns(decisions, results)
 
 /**
  * For each counted run, how the last earlier run of the same setup and case ended and what is different now.
- * Every other earlier failure on exactly the same versions is listed too.
+ * Every other earlier failure on the same versions is listed too. The `setup` hash covers the branch and is no version.
  */
 export function sinceEarlier(decisions, results, earlier) {
   const before = earlier.flatMap((batch) => batch.passes.flat());
   return countedRuns(decisions, results).flatMap((run) => {
     return before.filter((one) => one.graded_case === run.graded_case && one.side.setup === run.side.setup)
       .map((old) => ({ run: run.graded.run, earlier: old.graded.run, verdict: old.graded.verdict, changed: differences(old, run) }))
-      .filter(({ verdict, changed }, i, all) => i === all.length - 1 || (verdict === 'product_failure' && !changed.length));
+      .filter(({ verdict, changed }, i, all) => i === all.length - 1 || (verdict === 'product_failure' && changed.every((key) => key === 'started_runtime.setup')));
   });
 }
 

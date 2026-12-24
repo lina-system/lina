@@ -429,13 +429,16 @@ test('an earlier failure on the same versions is shown as a failure', () => {
   assert.deepEqual(sinceEarlier(decisions, recheck.results, [readResults(root, 'base', recheck.data)]).find((one) => one.run === candidate),
     { run: candidate, earlier: 'base-1-hours-final-birch-script', verdict: 'product_failure', changed: [] });
 
-  // A pass after it does not hide it, and a failure on other versions says nothing about these.
-  const [base, later, other] = [0, 1, 2].map(() => readResults(root, 'base', recheck.data));
+  // A pass after it does not hide it, also when it ran on another branch. A failure on other versions says nothing about
+  // these, and an older pass is not listed.
+  const [base, passed, later, other] = [0, 1, 2, 3].map(() => readResults(root, 'base', recheck.data));
   const first = (results) => run({ results }, 1, 'hours-final', 'birch-script').graded;
+  run({ results: base }, 1, 'hours-final', 'birch-script').side.started_runtime.setup = 'another-branch';
+  Object.assign(first(passed), { run: 'passed', verdict: 'pass' });
   Object.assign(first(later), { run: 'later', verdict: 'pass' });
   first(other).run = 'other';
   first(other).routing.at(-1).usage_model = 'synthetic/birch@0';
-  assert.deepEqual(sinceEarlier(decisions, recheck.results, [other, base, later]).filter((one) => one.run === candidate).map(({ earlier, verdict }) => [earlier, verdict]),
+  assert.deepEqual(sinceEarlier(decisions, recheck.results, [other, base, passed, later]).filter((one) => one.run === candidate).map(({ earlier, verdict }) => [earlier, verdict]),
     [['base-1-hours-final-birch-script', 'product_failure'], ['later', 'pass']]);
 });
 
