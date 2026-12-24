@@ -70,7 +70,7 @@ CREATE FUNCTION talk.message_names(p_agent_id text, p_source_ref text, p_words t
         SELECT
         FROM talk.messages AS m
         WHERE m.agent_id = p_agent_id AND 'msg:' || m.uid = p_source_ref AND m.forgotten_at IS NULL
-          AND strpos(lower(regexp_replace(m.content, '\s+', ' ', 'g')), lower(p_words)) > 0
+          AND strpos(lower(regexp_replace(m.content, '[\s\u00a0\u2000-\u200b\u202f\u3000\ufeff]+', ' ', 'g')), lower(p_words)) > 0
     );
 $$;
 REVOKE ALL ON FUNCTION talk.message_names(text, text, text) FROM PUBLIC, lina_app;
