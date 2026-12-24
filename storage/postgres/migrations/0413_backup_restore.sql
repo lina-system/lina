@@ -1,6 +1,11 @@
 -- Scheduled backups and a restore that keeps newer withdrawals (lina#2225).
 -- Rollback: DROP TABLE public.backup_runs, public.installation;
 --     recreate memory.forget_check_order(bigint, text) as in 0321_forget_source.sql;
+--     recreate memory.extraction_page(text, text, text, bigint) as in 0384_channel_records.sql;
+--     DROP TRIGGER forgotten_keep_source_keys ON memory.forgotten;
+--     DROP FUNCTION memory.forgotten_keep_source_keys(), memory.extraction_input(text, bigint),
+--         talk.message_identity(bigint), channels.message_identity(bigint);
+--     ALTER TABLE memory.forgotten DROP COLUMN source_keys;
 --     ALTER TABLE memory.forgotten ALTER COLUMN order_message_id SET NOT NULL, once no replayed row is left;
 --     ALTER TABLE public.nodes DROP COLUMN withdrawn_tokens.
 
@@ -62,3 +67,86 @@ BEGIN ATOMIC
     END;
 END;
 REVOKE ALL ON FUNCTION memory.forget_check_order(bigint, text) FROM PUBLIC;
+
+-- A restored store reads again what came after its backup, and those messages get other ids. The messenger's own keys name
+-- a message in every copy of the store, and only their digest is kept.
+CREATE FUNCTION channels.message_identity(target bigint) RETURNS TABLE (key bytea, sent timestamptz)
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+BEGIN ATOMIC
+    SELECT sha256(convert_to(jsonb_build_array(own.channel, own.key, r.key, m.key)::text, 'UTF8')), m.ts
+    FROM channels.messages AS m
+    JOIN channels.rooms AS r ON r.room_id = m.room_id
+    JOIN channels.accounts AS own ON own.account_id = r.account_id
+    WHERE m.message_id = target;
+END;
+
+-- The same for a message the collector kept, whose uid is a digest already.
+CREATE FUNCTION talk.message_identity(target bigint) RETURNS TABLE (key bytea, sent timestamptz)
+    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
+BEGIN ATOMIC
+    SELECT sha256(convert_to(m.uid, 'UTF8')), m.ts FROM talk.messages AS m WHERE m.message_id = target;
+END;
+
+-- What memory.extraction_page reads, by the kind of its job.
+CREATE FUNCTION memory.extraction_input(intake text, input_id bigint) RETURNS TABLE (key bytea, sent timestamptz)
+    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
+BEGIN ATOMIC
+    SELECT i.key, i.sent FROM channels.message_identity(input_id) AS i WHERE intake = 'channel'
+    UNION ALL
+    SELECT i.key, i.sent FROM talk.message_identity(input_id) AS i WHERE intake = 'kept';
+END;
+REVOKE ALL ON FUNCTION channels.message_identity(bigint), talk.message_identity(bigint),
+    memory.extraction_input(text, bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION channels.message_identity(bigint), talk.message_identity(bigint),
+    memory.extraction_input(text, bigint) TO lina_app;
+
+ALTER TABLE memory.forgotten ADD COLUMN source_keys bytea[];
+COMMENT ON COLUMN memory.forgotten.source_keys IS
+    'For a line: the keys memory.extraction_input gives the messages it was drawn from.';
+
+-- The line's sources go with the line, so they are read when its row is written, just before.
+CREATE FUNCTION memory.forgotten_keep_source_keys() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    NEW.source_keys := (
+        SELECT array_agg(DISTINCT i.key)
+        FROM (SELECT 'channel' AS intake, c.message_id FROM memory.line_channel_sources AS c
+              WHERE c.line_id = substr(NEW.target_key, 6)::bigint
+              UNION ALL
+              -- A message that only repeated the line is in its events alone.
+              SELECT 'channel', e.channel_source FROM memory.line_events AS e
+              WHERE e.line_id = substr(NEW.target_key, 6)::bigint AND e.kind = 'repeated'
+              UNION ALL
+              SELECT 'kept', k.message_id FROM memory.line_sources AS k
+              WHERE k.line_id = substr(NEW.target_key, 6)::bigint) AS s,
+            memory.extraction_input(s.intake, s.message_id) AS i);
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION memory.forgotten_keep_source_keys() FROM PUBLIC;
+CREATE TRIGGER forgotten_keep_source_keys BEFORE INSERT ON memory.forgotten
+    FOR EACH ROW WHEN (NEW.kind = 'line' AND NEW.source_keys IS NULL) EXECUTE FUNCTION memory.forgotten_keep_source_keys();
+
+-- A withdrawal a restore replayed has no order. It blocks by when a message was sent and by its key, because the ids it
+-- names are those of the lost store. Any other blocks as before.
+CREATE OR REPLACE FUNCTION memory.extraction_page(subject_type text, subject_name text, intake text, input_id bigint)
+    RETURNS SETOF text LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    input record;
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('memory.page_for:' || subject_type || ':*', 0));
+    SELECT i.key, i.sent INTO input FROM memory.extraction_input(intake, input_id) AS i;
+    IF EXISTS (
+        SELECT FROM memory.forgotten f WHERE f.agent_id = '*'
+            AND (input_id <= CASE intake WHEN 'source' THEN f.page_source_through
+                    WHEN 'kept' THEN f.page_message_through WHEN 'channel' THEN f.page_channel_through END
+                OR (intake = 'channel' AND channels.history_sent_before(input_id, f.forgotten_at))
+                OR (f.order_message_id IS NULL AND input.sent <= f.forgotten_at))
+            AND f.page_names @> ARRAY[sha256(convert_to(subject_type || ':' || memory.name_key(subject_name), 'UTF8'))]
+    ) OR EXISTS (
+        SELECT FROM memory.forgotten f
+        WHERE f.kind = 'line' AND f.order_message_id IS NULL AND input.key = ANY (f.source_keys)
+    ) THEN
+        RETURN;
+    END IF;
+    RETURN NEXT memory.page_for(subject_type, subject_name, '{}', false, intake = 'source');
+END $$;

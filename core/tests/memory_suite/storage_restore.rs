@@ -14,6 +14,7 @@ use lina_core::channels::intake::{self, ChannelMessage};
 use lina_core::forge::{Author, BRAIN, Change, Forge as _, Git};
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::pages;
+use lina_core::memory::{Extract, Refiner as _};
 use lina_core::nodes::{self, INVITE_LIFE, NodeChange};
 use lina_core::permissions::mcp_oauth::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
 use lina_core::permissions::write_grant::{self, Write};
@@ -25,6 +26,7 @@ use tokio_postgres::Client;
 use uuid::Uuid;
 
 use crate::forget::insert_turn_msg;
+use crate::magpie::{Magpie, Reply};
 use crate::storage_check::run_in_films;
 use crate::storage_schedule::{calls, program, raised};
 use crate::{
@@ -237,6 +239,31 @@ impl Rig {
         ok! { left("env") && left("skills/standup") && left("repos/inbox.git") };
         let server = connect_pg(&self.target.owner_dsn("postgres")).await;
         batch! { server, "DROP DATABASE lina" };
+    }
+    /// The person orders `target` forgotten, in a turn of its own.
+    pub async fn forget(
+        &self,
+        s: &Store,
+        brain: &Git,
+        target: TargetRef,
+        reach: Scope,
+        order: &str,
+    ) {
+        let (agent, by) = ("alpha", Some("person:owner"));
+        let said = insert_turn_msg(
+            &self.c,
+            self.conversation,
+            agent,
+            "running",
+            order,
+            by,
+            order,
+        );
+        let (turn, ..) = said.await;
+        let agent = AgentId::new(agent);
+        let out = forget::run(s, Some(brain), &agent, turn, &[target], reach).await;
+        eq! { out.unwrap().forgotten.len(), 1 };
+        ex! { self.c, "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1", turn };
     }
     pub async fn restored(&self) -> Client {
         connect_pg(&self.target.owner_dsn("lina")).await
@@ -572,7 +599,6 @@ async fn a_reference_the_backup_could_not_find_is_named_and_does_not_hide_a_new_
 async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_opens() {
     let mut r = Rig::new("restore_withdrawn").await;
     let s = store(&r.db, 2).await;
-    let alpha = AgentId::new("alpha");
     let brain = Git::new(&r.forge(), &r.dir);
     let page = |title: &str| {
         format!("---\ntype: person\ntitle: {title}\n---\n\nWhat {title} said.\n").into_bytes()
@@ -638,19 +664,7 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
             "Delete page:ivy and all its history.",
         ),
     ] {
-        let (turn, ..) = insert_turn_msg(
-            &r.c,
-            r.conversation,
-            "alpha",
-            "running",
-            order,
-            Some("person:owner"),
-            order,
-        )
-        .await;
-        let out = forget::run(&s, Some(&brain), &alpha, turn, &[target], reach).await;
-        eq! { out.unwrap().forgotten.len(), 1 };
-        ex! { r.c, "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1", turn };
+        r.forget(&s, &brain, target, reach, order).await;
     }
     intake::leave_out(&mut r.c, "slack", "account", "left")
         .await
@@ -705,6 +719,138 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
         git_cfg(&bare, &[], &["log", "--all", "--format=%H", "--", path])
     };
     ok! { history("people/ivy.md").is_empty() && !history("people/oak.md").is_empty() };
+}
+
+/// The store's clock, which also dates what is forgotten.
+async fn clock(c: &Client) -> String {
+    q1!(
+        c,
+        "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')"
+    )
+}
+
+/// Lets the extract refiner read all that is new. `facts` is what the model says of each message, in the order they are
+/// read: the message's key, who and what.
+async fn learn(s: &Store, c: &Client, facts: &[(&str, &str, &str)]) {
+    let mut replies = Vec::new();
+    for (key, who, what) in facts {
+        let source: String = q1!(
+            c,
+            "SELECT coalesce((SELECT 'chan:' || message_id FROM channels.messages WHERE key = $1), 'msg:' || $1)",
+            key
+        );
+        let said = serde_json::json!({"source_id": source, "who": who, "when": "2026-01-01", "what": what});
+        replies.push(Reply::Stream(vec![said.to_string()], None));
+    }
+    let mock = Magpie::start(replies);
+    let model = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let (job, agent) = (Extract::Remaining, AgentId::new("alpha"));
+    while let Some(batch) = sc!(s, "alpha", |tx| job.next(tx).await) {
+        let output = job.refine(&model, &agent, &batch).await.unwrap();
+        sc!(s, "alpha", |tx| job.store(tx, batch, output).await);
+    }
+    eq! { mock.requests().len(), facts.len() };
+}
+
+#[tokio::test]
+async fn what_was_forgotten_is_not_learned_again_from_a_message_that_is_read_again() {
+    let mut r = Rig::new("restore_learned").await;
+    let s = store(&r.db, 2).await;
+    let brain = Git::new(&r.forge(), &r.dir);
+    let message = |id: &str, sender: &str, ts: &str| ChannelMessage {
+        channel: "slack".into(),
+        account: "account".into(),
+        room: "room".into(),
+        room_name: None,
+        id: id.into(),
+        sender: sender.into(),
+        sender_name: None,
+        sender_phone: None,
+        sender_mail: None,
+        ts: ts.into(),
+        text: format!("The words of {id}."),
+        attachments: Vec::new(),
+    };
+    // What `lina-core keep` stores of a line of the collector's spool.
+    let collect = async |c: &Client, uid: &str, ts: &str| {
+        ex! { c, "INSERT INTO talk.messages (uid, source, scope, role, content, content_sha256, conversation_id, ts)
+        VALUES ($1, 'messages', 'agents', 'user', 'The words of ' || $1, 'x', 'messages:room', $2::text::timestamptz)", uid, ts }
+    };
+    // The owner takes part in the room, and the account is read from now on.
+    let mine = message("mine", "account", "2026-01-01T00:00:00Z");
+    intake::ingest(&mut r.c, &[mine]).await.unwrap();
+    ex! { r.c, "UPDATE channels.messages SET history_read = true" };
+    for name in ["Ivy", "Oak"] {
+        let page = "SELECT memory.page_for('person', $1, '{}', false, true)";
+        sc!(&s, "alpha", |tx| {
+            tx.execute(page, &[&name]).await?;
+            Ok(())
+        });
+    }
+    let bees = message("bees", "oak", &clock(&r.c).await);
+    intake::ingest(&mut r.c, &[bees]).await.unwrap();
+    learn(&s, &r.c, &[("bees", "Oak", "Oak keeps bees.")]).await;
+    cli_ok(&r.backup());
+
+    let sent = clock(&r.c).await;
+    let lost = ["move", "again", "hens"].map(|id| message(id, "ivy", &sent));
+    intake::ingest(&mut r.c, &lost).await.unwrap();
+    collect(&r.c, "figs", &sent).await;
+    let facts = [
+        ("figs", "Elm", "Elm grows figs."),
+        ("move", "Ivy", "Ivy moved to Oslo."),
+        ("again", "Oak", "Oak keeps bees."),
+        ("hens", "Oak", "Oak keeps hens."),
+    ];
+    learn(&s, &r.c, &facts).await;
+    let page = TargetRef::Page("person:Ivy".into());
+    r.forget(&s, &brain, page, Scope::Item, "Delete page:person:Ivy.")
+        .await;
+    for (_, _, what) in [facts[0], facts[2], facts[3]] {
+        let line: i64 = q1!(
+            r.c,
+            "SELECT line_id FROM memory.lines WHERE text = $1",
+            what
+        );
+        let order = format!("Forget line:{line}.");
+        r.forget(&s, &brain, TargetRef::Line(line), Scope::Item, &order)
+            .await;
+    }
+    let later = clock(&r.c).await;
+    let folder = r.backups();
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+    let list = fs::read_to_string(folder.join("withdrawals.json")).unwrap();
+    let words = ["Oslo", "bees", "hens", "figs", "The words"];
+    ok! { words.iter().all(|word| !list.contains(word)), "{list}" };
+
+    cli_ok(&r.restore());
+    let mut c = r.restored().await;
+    let copy = Store::connect(&r.target.app_dsn("lina"), 2).await.unwrap();
+    // The readers go on from what the backup has, and then there is news.
+    intake::ingest(&mut c, &lost).await.unwrap();
+    let news = ["cafe", "eggs"].map(|id| message(id, "ivy", &later));
+    intake::ingest(&mut c, &news).await.unwrap();
+    collect(&c, "figs", &sent).await;
+    collect(&c, "plums", &later).await;
+    let [figs, moved, again, hens] = facts;
+    let new = [
+        ("plums", "Elm", "Elm grows plums."),
+        ("cafe", "Ivy", "Ivy opened a cafe."),
+        ("eggs", "Oak", "Oak sells eggs."),
+    ];
+    learn(
+        &copy,
+        &c,
+        &[figs, new[0], moved, again, hens, new[1], new[2]],
+    )
+    .await;
+    let texts: Vec<String> = rows! { c, "SELECT text FROM memory.lines ORDER BY line_id" };
+    let has = |(_, _, what): (&str, &str, &str)| texts.iter().any(|text| text == what);
+    ok! { !has(moved), "a forgotten page is learned again: {texts:?}" };
+    ok! { !has(hens), "a forgotten line is learned again: {texts:?}" };
+    ok! { !has(again), "a forgotten line is learned again from what repeated it: {texts:?}" };
+    ok! { !has(figs), "a forgotten line is learned again from a kept message: {texts:?}" };
+    ok! { new.into_iter().all(has), "what was sent after the forget is not learned: {texts:?}" };
 }
 
 #[tokio::test]

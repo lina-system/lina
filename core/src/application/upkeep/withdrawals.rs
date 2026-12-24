@@ -1,7 +1,7 @@
 //! What the person withdrew, kept beside the backups (docs/core/storage.md). A backup cannot know what was forgotten,
 //! left out or revoked after it was taken, so the folder that holds the backups holds these ids too, and a restore
 //! applies them again before anyone can read the restored store. It holds ids, digests, the names and paths of forgotten
-//! pages and the keys of rooms, never the text of anything or a token, and only its owner can read it.
+//! pages and the keys of rooms and messages, never the text of anything or a token, and only its owner can read it.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
