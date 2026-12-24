@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Directional per-agent friendships and persistent World on/off state (lina#1635).
 //!
 //! Private agent exchanges live only as conservative World state (who met whom, how it went, and

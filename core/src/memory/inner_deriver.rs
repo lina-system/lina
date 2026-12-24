@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Durable queue, source cursor, event-scheduled timers, and correction withdrawal accessors for
 //! the inner deriver (`lina#568`, migration `0376_memory_inner_deriver.sql`).
 //!

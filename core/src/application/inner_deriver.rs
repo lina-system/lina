@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Background inner deriver job (`lina#568`). `application::inner_events` decides when it runs.
 //!
 //! It holds the durable queue, cursor and timer orchestration, cross-session `episode_key`

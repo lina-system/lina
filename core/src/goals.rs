@@ -74,10 +74,12 @@ pub(crate) use pull_request::{
 };
 mod read;
 pub mod recheck;
+pub(crate) mod recorded;
 pub mod recovery;
 pub(crate) mod requests;
 pub mod requeue;
 pub mod resume;
+mod resume_card;
 mod run;
 pub mod run_after;
 pub mod run_result;
@@ -108,7 +110,7 @@ pub async fn test_transfer_finish(
 pub mod verify;
 pub mod worker;
 
-pub(crate) use goal::{goal_link, goal_resume_checked, goal_resume_gate};
+pub(crate) use goal::{goal_link, goal_resume_checked};
 pub(crate) use read::no_node;
 pub(crate) use run::Admission;
 pub(crate) use run::wake;
@@ -205,6 +207,23 @@ pub(crate) async fn work_snapshots(
     Ok(out)
 }
 
+/// Blanks the text of an agent's goals, to-dos and decisions. `memory.search` finds the work records of every agent,
+/// and the voice check must not let one situation find another's. The rows stay, since others refer to them; a space
+/// stands where the store refuses an empty text.
+pub(crate) async fn blank_records(
+    owner: &tokio_postgres::Client,
+    agent: &AgentId,
+) -> Result<(), tokio_postgres::Error> {
+    const BLANK: &str = "WITH goal AS (
+            UPDATE goals.goals SET title = ' ', direction = '', line = '' WHERE agent = $1
+        ), todo AS (
+            UPDATE goals.todos SET what = ' ', why = '', line = '', note = NULL, answer = NULL WHERE keeper = $1
+        )
+        UPDATE goals.decisions SET sentence = ' ', data = NULL WHERE agent = $1";
+    owner.execute(BLANK, &[&agent.as_str()]).await?;
+    Ok(())
+}
+
 use tokio_postgres::Row;
 use tokio_postgres::types::{FromSql, ToSql};
 use uuid::Uuid;
@@ -281,6 +300,10 @@ pub use recheck::{
     CloseOutcome, ConfirmedDelivery, DeliveryCheck, DeliveryStatus, Evaluated as RecheckEvaluated,
     ReadResult as DeliveryReadResult, Target as DeliveryTarget, TaskOutcome as DeliveryTaskOutcome,
     close_with as goal_close_with, recheck_with,
+};
+pub use resume_card::ask as resume_ask;
+pub(crate) use resume_card::{
+    answered as resume_answered, declined as resume_declined, is_card as is_resume_card,
 };
 pub(crate) use run::{
     Availability, claim_queued, confirm_exit, leave_note, machine_can_take, pin_allows_claim,

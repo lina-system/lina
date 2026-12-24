@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Per-agent affection and mood toward the person, plus persona display rules (`docs/core/world.md`,
 //! lina#179).
 //!
