@@ -91,6 +91,13 @@ function typedOf(value: string, grouped: boolean, edge: RegExp | null): Typed {
   return { units, borders, grouped, edge };
 }
 
+/** Whether an escape of a URL (`%20`) or of JSON (`\n`) ends right before the place. Its last character is no part of a word
+ * or number that starts there. */
+function afterEscape(text: string, start: number): boolean {
+  if (text[start - 2] === "\\") return "bfnrt".includes(text[start - 1]!);
+  return text[start - 3] === "%" && /^[0-9a-f]{2}$/i.test(text.slice(start - 2, start));
+}
+
 /** Marks where the text holds the value. Knuth-Morris-Pratt, because its time does not depend on the value: a page can
  * repeat the start of a long value everywhere. */
 function mark(text: string, { units: seen, at }: View, { units, borders, edge }: Typed, held: Uint8Array): void {
@@ -101,7 +108,7 @@ function mark(text: string, { units: seen, at }: View, { units, borders, edge }:
     if (n < units.length) continue;
     n = borders[n - 1]!;
     const [start, end] = [at[i - units.length + 1]!, at[i]! + 1];
-    if (edge && (edge.test(text.charAt(start - 1)) || edge.test(text.charAt(end)))) continue;
+    if (edge && ((edge.test(text.charAt(start - 1)) && !afterEscape(text, start)) || edge.test(text.charAt(end)))) continue;
     held.fill(1, Math.max(start, marked), end);
     marked = end;
   }
@@ -164,13 +171,11 @@ export class Secrets {
       if (length > MAX_TYPED) throw new Error("the page holds too many values to search for");
       const compact = value.replace(SEPARATOR, "");
       if (compact.length < MIN_TYPED) continue;
-      if (value.length < 8) all.#typed.push(typedOf(value, false, /^\d+$/.test(compact) ? /\d/ : /[\p{L}\p{N}]/u));
-      else {
-        const grouped = compact.length >= 8 && GROUPED.test(compact);
-        if (grouped) all.#typed.push(typedOf(value, true, null));
-        // A URL writes a separator as `+` or `%20` and JSON a tab as `\t`, which are no separators themselves.
-        all.#typed.push(...forms(value).filter((form) => !grouped || form !== value).map((form) => typedOf(form, false, null)));
-      }
+      const edge = value.length >= 8 ? null : /^\d+$/.test(compact) ? /\d/ : /[\p{L}\p{N}]/u;
+      const grouped = compact.length >= 8 && GROUPED.test(compact);
+      if (grouped) all.#typed.push(typedOf(value, true, null));
+      // A URL writes a separator as `+` or `%20` and JSON a tab as `\t`, which are no separators themselves.
+      all.#typed.push(...forms(value).filter((form) => !grouped || form !== value).map((form) => typedOf(form, false, edge)));
     }
     return all;
   }

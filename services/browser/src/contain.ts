@@ -306,8 +306,14 @@ function drawnIn(this: Element, selectors: string[]): (string[] | null)[] {
   });
 }
 
-/** A computed value with the characters its strings and addresses stand for. */
-const unescaped = (value: string) => value.replace(/\\(?:([0-9a-f]{1,6})\s?|(.))/gis, (_, code: string | undefined, char: string) => (code ? String.fromCodePoint(parseInt(code, 16)) : char));
+/** A CSS value with the characters its strings and addresses stand for. A page can write a code that is no character, which
+ * CSS shows as a replacement character, and an escaped line end stands for nothing. */
+const unescaped = (value: string) =>
+  value.replace(/\\(?:([0-9a-f]{1,6})(?:\r\n|[ \t\r\n\f])?|\r\n|[\r\n\f]|(.))/gi, (_, code?: string, char = "") => {
+    if (code === undefined) return char;
+    const point = parseInt(code, 16);
+    return point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : "\ufffd";
+  });
 
 /** The variables and counters a `style` sets. A box of any element inside can draw them. */
 function handedDown(node: DomNode): string[] {
@@ -326,7 +332,7 @@ function textsOf(node: DomNode, field: Field | undefined): { text: string; longO
     if (i % 2 === 0) return;
     const name = all[i - 1]!;
     texts.push({ text, longOnly: NOT_TEXT.has(name) });
-    if (name === "style") for (const drawn of text.match(DRAWN) ?? []) texts.push({ text: drawn, longOnly: false });
+    if (name === "style") for (const drawn of text.match(DRAWN) ?? []) texts.push({ text: unescaped(drawn), longOnly: false });
   });
   return texts;
 }

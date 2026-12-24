@@ -57,13 +57,14 @@ const PAGES: Record<string, string> = {
     <div ${at([40, 200, 200, 30], `background-image:url(&quot;${image("4242%204242%204242%204242")}&quot;)`)}></div>
     <p class="s" ${at([40, 240, 10, 10])}></p><div data-n="${CARD}"><p class="v" ${at([40, 280, 10, 10])}></p></div><p class="b" ${at([40, 320, 10, 10])}></p>
     <ul ${at([400, 360, 200, 30], `font:20px monospace;list-style-type:'${CARD}'`)}><li>item</li></ul>${plain(ORDINARY)}`,
-  // Each value stands only where the styles of one kind of box draw it, so each kind is needed.
+  // Each value stands only where the styles of one kind of box draw it, so each kind is needed. CSS writes the tab of the
+  // password in another way than JSON, so none of the forms that are looked for equals what its box computes to.
   "/generated": `${STYLE}<style>p::after,b::after,li::marker,div::scroll-marker,div::scroll-button(right){font:20px monospace;color:rgb(${RED})}p::after,b::after{position:absolute;left:0;top:0}
-    .q::after{content:"pa\\\\ss\\"12"}.i{list-style-image:url("${sized(CARD)}")}.n::after{counter-reset:n 739164;content:counter(n)}.w{counter-reset:n var(--c)}.w b::after,.e::after{content:counter(n)}
+    .q::after{content:"pa\\"\\9 s12"}.i{list-style-image:url("${sized(CARD)}")}.n::after{counter-reset:n 739164;content:counter(n)}.w{counter-reset:n var(--c)}.w b::after,.e::after{content:counter(n)}
     .o::after{content:"";width:200px;height:30px;border:15px solid transparent;border-image:url("${sized(CARD)}") 0 fill / 0 stretch}.k::after{content:"";width:200px;height:30px;background:rgb(${RED});mask-image:url("${sized(CARD)}")}
     .s{overflow:auto;scroll-marker-group:after}.s::scroll-marker-group{position:absolute;left:40px;top:480px;width:300px;height:40px}.s>div{height:100px}.s>div::scroll-marker{content:"${CARD}"}
     .r{overflow:auto}.r>div{width:900px;height:10px}.r::scroll-button(right){content:"${CARD}";position:absolute;left:700px;top:480px}</style>
-    <input type="password" value="pa\\ss&quot;12" ${field([40, 40, 200, 30])}><input autocomplete="cc-number" value="${CARD}" ${field([40, 80, 200, 30])}>
+    <input type="password" value="pa&quot;&#9;s12" ${field([40, 40, 200, 30])}><input autocomplete="cc-number" value="${CARD}" ${field([40, 80, 200, 30])}>
     <input autocomplete="cc-csc" value="739" ${field([40, 120, 200, 30])}><input autocomplete="one-time-code" value="739164" ${field([40, 160, 200, 30])}>
     <p class="q" ${at([40, 220, 10, 10])}></p><ul ${at([400, 220, 200, 30])}><li class="i">item</li></ul><ol ${at([700, 220, 200, 30])}><li value="739">item</li></ol>
     <p class="n" ${at([40, 280, 10, 10])}></p><div style="--c:739164"><div class="w"><b ${at([400, 280, 10, 10])}></b></div></div><p class="e" ${at([700, 280, 10, 10], "counter-reset:n 739164")}></p>
@@ -75,6 +76,13 @@ const PAGES: Record<string, string> = {
   "/encoded": `${STYLE}<input autocomplete="cc-number" value="4242 4242 4242 4242" ${field([40, 40, 200, 30])}>
     <a href="#" ${red([40, 200, 600, 30])}>shop.test/pay?card=4242+4242+4242+4242</a><a href="#" ${red([40, 240, 600, 30])}>shop.test/pay?card=4242%204242%204242%204242</a>
     <p ${red([40, 280, 600, 30])}>4242+4242<b>+4242+4242</b></p><p ${red([40, 320, 600, 30])}>4242%204242%2<b>04242%204242</b></p>${plain(ORDINARY)}`,
+  "/short-encoded": `${STYLE}<input type="password" value="pa&quot;ss12" ${field([40, 40, 200, 30])}><input type="password" value="ab c12" ${field([40, 80, 200, 30])}><input autocomplete="cc-csc" value="739" ${field([40, 120, 200, 30])}>
+    <a href="#" ${red([40, 200, 600, 30])}>shop.test/in?p=pa%22ss12</a><a href="#" ${red([40, 240, 600, 30])}>shop.test/in?p=ab+c12</a><a href="#" ${red([40, 280, 600, 30])}>shop.test/in?p=ab%20c12</a>
+    <a href="#" ${red([40, 320, 600, 30])}>pa\\"ss12</a><a href="#" ${red([40, 360, 600, 30])}>%20739</a><p ${red([40, 400, 600, 30])}>pa%2<b>2ss12</b></p><p ${red([40, 440, 600, 30])}>pa\\<b>"ss12</b></p>${plain(ORDINARY)}`,
+  "/short-escaped": `${STYLE}<style>.v::after{content:var(--n);position:absolute;left:0;top:0;font:20px monospace;color:rgb(${RED})}li::marker{color:rgb(${RED})}</style><input autocomplete="cc-csc" value="739" ${field(PW)}>
+    <div ${at([40, 200, 200, 30], `background-image:url(&quot;${image("7\\33 9")}&quot;)`)}></div><div ${at([300, 200, 200, 30], `background-image:url(&quot;${image("7\\\n39")}&quot;)`)}></div>
+    <div style="--n:'7\\33 9'"><p class="v" ${at([40, 260, 10, 10])}></p></div><ul ${at([400, 260, 200, 30], "font:20px monospace;list-style-type:'7\\33 9'")}><li>item</li></ul>
+    <p style="font-family:'\\ffffff','\\0'">text</p>${plain(ORDINARY)}`,
   "/form": `${STYLE}<input type="password" value="hunter22" aria-label="Password" ${field(PW)}>
     <input id="cc" autocomplete="billing cc-number" ${field(CC)}>
     <label for="acc" style="position:absolute;top:160px;left:300px">Account number</label><input id="acc" value="001234567890" ${field(ACCOUNT)}>
@@ -346,6 +354,28 @@ describe("a screenshot of a page with sensitive fields", () => {
     });
   });
 
+  it("finds a short value where the page repeats it encoded for a URL or JSON, also in a name and a dialog", async () => {
+    await withRun("/short-encoded", async (run, page) => {
+      await page.evaluate(() => alert('pa%22ss12, pa\\"ss12, ab+c12, ab%20c12 and %20739'));
+      const shot = await shoot(run, { annotate: true });
+      assert.equal(shot.count(RED), 0, "an encoded copy shows");
+      const { legend } = shot.result.value as { legend: { role: string; name: string }[] };
+      assert.deepEqual(legend.filter((l) => l.role === "link").map((l) => l.name), [...Array.from({ length: 3 }, () => "shop.test/in?p=[secret]"), "[secret]", "%20[secret]"]);
+      assert.match(shot.result.text, /dialog: alert "\[secret\], \[secret\], \[secret\], \[secret\] and %20\[secret\]" was dismissed$/);
+      shot.filled(ORDINARY, PLAIN, "the ordinary region");
+    });
+  });
+
+  it("finds a short value that a style attribute writes with escapes, and reads on past one that is no character", async () => {
+    await withRun("/short-escaped", async (run) => {
+      const shot = await shoot(run);
+      assert.equal(shot.count(RED), 0, "an escaped copy shows");
+      shot.filled([40, 200, 200, 30], BLACK, "the element whose style escapes a digit");
+      shot.filled([300, 200, 200, 30], BLACK, "the element whose style escapes a line end");
+      shot.filled(ORDINARY, PLAIN, "the ordinary region");
+    });
+  });
+
   for (const [what, url] of [["a class, id or style", "/short"], ["an empty generated box", "/short-overlay"], ["a variable around an empty generated box", "/short-variable"], ["a class and a width around a generated box", "/short-around"], ["a table width", "/short-table"], ["a viewBox", "/short-drawing"]] as const) {
     it(`paints nothing for a short value that ${what} happens to hold`, async () => {
       await withRun(url, async (run) => assert.equal((await shoot(run)).count(BLACK), PW[2] * PW[3]));
@@ -383,6 +413,7 @@ describe("a screenshot of a page with sensitive fields", () => {
     assert.equal(mask(CARD, "Pay 4242 4242 4242 424212/30"), "Pay [secret]12/30");
     assert.equal(mask("100", "1100 100 1000"), "1100 [secret] 1000");
     assert.equal(mask("1234567", "91234567"), "91234567");
+    assert.equal(mask("hunter2", "a\\nhunter2 %20hunter2 200hunter2 nhunter2"), "a\\n[secret] %20[secret] 200hunter2 nhunter2");
   });
 
   it("finds a value typed in groups in the forms a URL or JSON gives it, also split over nodes", () => {
