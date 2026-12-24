@@ -928,7 +928,7 @@ async fn relocating_a_worker_preserves_local_notes_and_spill_ids() {
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fetched_files_survive_relocation() {
-    for case in ["hash", "pointer", "shared"] {
+    for case in ["hash", "pointer", "shared", "replaced"] {
         fetch_case(case).await;
     }
 }
@@ -941,7 +941,6 @@ async fn large_recovery_rejects_untrusted_links_and_records_the_cause() {
         "escape",
         "existing",
         "missing",
-        "replaced",
         "target_link",
         "download",
     ] {
@@ -1151,7 +1150,6 @@ async fn fetch_case(case: &str) {
     if matches!(
         case,
         "download"
-            | "replaced"
             | "target_link"
             | "existing"
             | "missing"
