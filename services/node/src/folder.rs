@@ -5,12 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read as _, Write};
+use std::io::{self, Read as _, Seek as _, Write};
 use std::os::fd::{AsRawFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -458,6 +459,8 @@ pub struct Folder {
     pub lock: File,
     /// The task's folder, opened once and locked as long as a run holds the task.
     in_use: Dir,
+    /// Whether this set-up moved an old work folder to [`KEPT`].
+    kept_old: AtomicBool,
 }
 
 pub struct Checkout {
@@ -545,6 +548,24 @@ async fn git_bytes(git: &mut Command) -> Option<Vec<u8>> {
     let spawned = git.stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
     let out = wait_git_output(spawned).await.ok()?;
     out.status.success().then_some(out.stdout)
+}
+
+/// What git prints. More than `most` bytes are an error.
+async fn limited(git: &mut Command, most: u64) -> io::Result<Vec<u8>> {
+    let mut child = git.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut group = Group::of(&child);
+    let mut out = Vec::new();
+    let printed = child.stdout.take().expect("git's stdout is piped");
+    printed.take(most + 1).read_to_end(&mut out).await?;
+    if out.len() as u64 > most {
+        return Err(io::Error::other(format!("git printed over {most} bytes")));
+    }
+    let status = child.wait().await?;
+    group.ended();
+    if !status.success() {
+        return Err(io::Error::other("git failed"));
+    }
+    Ok(out)
 }
 
 /// What the node knows of origin in this run. The checkout keeps such a record too, and the commits behind it, but its
@@ -808,6 +829,7 @@ impl Folder {
             log,
             lock,
             in_use,
+            kept_old: AtomicBool::new(false),
         }))
     }
 
@@ -863,6 +885,7 @@ impl Folder {
         let at = at.display();
         // A tool on the host can put something else at `work` at any time.
         if kept.holds(&name, old).unwrap_or(false) {
+            self.kept_old.store(true, Ordering::Relaxed);
             note(
                 &self.log,
                 format_args!(
@@ -1047,24 +1070,7 @@ impl Folder {
     /// trees can name files without end, so more than `most` bytes are an error.
     pub async fn tracked(&self, work: &Dir, revision: &str, most: u64) -> io::Result<Vec<u8>> {
         let seal = Seal::of_git(&self.node, work.folder(".git")?.as_ref())?;
-        let mut child = command(&seal)
-            .args(["ls-tree", "-r", "-z", revision])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let mut group = Group::of(&child);
-        let mut listing = Vec::new();
-        let listed = child.stdout.take().expect("ls-tree's stdout is piped");
-        listed.take(most + 1).read_to_end(&mut listing).await?;
-        if listing.len() as u64 > most {
-            return Err(io::Error::other("the commit names too many files"));
-        }
-        let status = child.wait().await?;
-        group.ended();
-        if !status.success() {
-            return Err(io::Error::other("git ls-tree failed"));
-        }
-        Ok(listing)
+        limited(command(&seal).args(["ls-tree", "-r", "-z", revision]), most).await
     }
     pub fn revision(&self) -> Result<String, SetUp> {
         Self::revision_in(&self.opened_work()?)
@@ -1111,6 +1117,9 @@ impl Folder {
             )?);
             if matches!(location, Location::Warm) {
                 brief.push_str("\nYour work folder is /lina-work.\n");
+            }
+            if self.kept_old.load(Ordering::Relaxed) {
+                brief.push_str("\nYour work folder is a new clone: uncommitted work of an earlier run is not in it, and the person finds that work in kept-work/ of the task's folder on the node.\n");
             }
             brief.push_str(&answers.brief_note());
         }
@@ -1762,13 +1771,18 @@ fn submodule_git(root: &Dir, at: &Path, folder: &Dir) -> io::Result<Option<Dir>>
 const ATTRIBUTES: &str = ".gitattributes";
 /// Where Git LFS, a filter, finds its address. It reads only the one at the top of a checkout.
 const LFS_CONFIG: &str = ".lfsconfig";
+/// Most bytes of one list of files, and of one file that steers filters, that the node compares. What is longer counts as
+/// not the one of the commit.
+const LISTING_MAX: u64 = 128 << 20;
+const STEERING_MAX: u64 = 1 << 20;
 
 /// Why the checkout `work`, whose git `seal` holds, can steer the filter programs of the person otherwise than its commit
 /// does, or nothing when it cannot: a file that names the filters or their address is not the one of the commit. Git would
 /// run the filters to tell, so it is not asked. Such a file counts only in a folder above a file that git may filter, which
 /// the commit, the index or `next`, the commit of an update, names; packages that a tool unpacked have many others. One
-/// that is gone, as in a sparse checkout, steers nothing: git and Git LFS then read the index. A worker can still change a
-/// file between this look and git's own.
+/// that is gone, as in a sparse checkout, steers nothing: git and Git LFS then read the index. A `.lfsconfig` that takes
+/// its settings from another file always counts, because that file is not compared. A worker can still change a file between
+/// this look and git's own.
 async fn steered(seal: &Seal, work: &Dir, next: Option<&str>) -> Result<Option<String>, SetUp> {
     let programs = ["clean", "smudge", "process"];
     let set = filters(seal).await?;
@@ -1778,23 +1792,49 @@ async fn steered(seal: &Seal, work: &Dir, next: Option<&str>) -> Result<Option<S
     {
         return Ok(None);
     }
+    let look = differs(seal, work, next, LISTING_MAX);
+    Ok(time::timeout(PUSH_LIMIT, look).await.unwrap_or_else(|_| {
+        Some(format!(
+            "the look at each {ATTRIBUTES} and {LFS_CONFIG} did not end"
+        ))
+    }))
+}
+
+/// As [`steered`], whatever filters there are. A list of over `most` bytes is not compared.
+async fn differs(seal: &Seal, work: &Dir, next: Option<&str>, most: u64) -> Option<String> {
     let tree = ["ls-tree", "-r", "-z", "--full-tree"];
-    let commit = git_bytes(command(seal).args(tree).arg("HEAD")).await;
-    let index = git_bytes(command(seal).args(["ls-files", "--stage", "-z"])).await;
+    let commit = limited(command(seal).args(tree).arg("HEAD"), most).await;
+    let index = limited(command(seal).args(["ls-files", "--stage", "-z"]), most).await;
     let next = match next {
-        Some(next) => git_bytes(command(seal).args(tree).arg(next)).await,
-        None => Some(Vec::new()),
+        Some(next) => limited(command(seal).args(tree).arg(next), most).await,
+        None => Ok(Vec::new()),
     };
-    let (Some(commit), Some(index), Some(next)) = (commit, index, next) else {
-        return Ok(Some(
-            "git could not list the files of its commit".to_owned(),
-        ));
+    let (Ok(commit), Ok(index), Ok(next)) = (commit, index, next) else {
+        return Some("git could not list the files of its commit, or they are too many".to_owned());
     };
     let (committed, staged) = (steering(&commit), steering(&index));
     if committed != staged {
-        return Ok(Some(format!(
+        return Some(format!(
             "a staged {ATTRIBUTES} or {LFS_CONFIG} is not the one of the commit"
-        )));
+        ));
+    }
+    // Git reads these from the commits when they are not in the folder.
+    let stored: BTreeSet<_> = committed
+        .clone()
+        .into_iter()
+        .chain(steering(&next))
+        .collect();
+    for (path, (mode, id)) in stored {
+        let own = if path == Path::new(LFS_CONFIG) {
+            stands_alone(seal, mode, id).await
+        } else {
+            blob(seal, id).await.map(|_| true)
+        };
+        if !own.unwrap_or(false) {
+            return Some(format!(
+                "the committed {path:?} leads to another file or cannot be read"
+            ));
+        }
     }
     let mut folders = BTreeSet::from([Path::new("")]);
     for (_, _, path) in [&commit, &index, &next]
@@ -1809,11 +1849,13 @@ async fn steered(seal: &Seal, work: &Dir, next: Option<&str>) -> Result<Option<S
     }
     // A folder comes before what is in it.
     for at in folders {
+        // Nothing else here waits when no such file is there, and only a wait lets the time limit end the look.
+        tokio::task::yield_now().await;
         let folder = match work.below(at) {
             Ok(Some(folder)) => folder,
             // Git reads these files through a link in the place of a folder.
             Ok(None) if matches!(work.target(at), Ok(None)) => continue,
-            _ => return Ok(Some(format!("{at:?} is not the folder of the commit"))),
+            _ => return Some(format!("{at:?} is not the folder of the commit")),
         };
         let top = at.as_os_str().is_empty().then_some(LFS_CONFIG);
         for name in top.into_iter().chain([ATTRIBUTES]) {
@@ -1824,11 +1866,11 @@ async fn steered(seal: &Seal, work: &Dir, next: Option<&str>) -> Result<Option<S
                 .await
                 .unwrap_or(false)
             {
-                return Ok(Some(format!("{path:?} is not the one of the commit")));
+                return Some(format!("{path:?} is not the one of the commit"));
             }
         }
     }
-    Ok(None)
+    None
 }
 
 /// The files of `listing` that steer filters, each with its mode and object.
@@ -1848,7 +1890,7 @@ async fn as_committed(
     object: Option<(&str, &str)>,
 ) -> io::Result<bool> {
     let (kind, here) = if let Some(file) = folder.regular(name)? {
-        ("100", whole(file, FILE_MAX)?)
+        ("100", whole(file, STEERING_MAX)?)
     } else if let Some(target) = folder.target(name)? {
         ("120", target.as_os_str().as_bytes().to_vec())
     } else {
@@ -1857,13 +1899,51 @@ async fn as_committed(
     let Some((_, id)) = object.filter(|(mode, _)| mode.starts_with(kind)) else {
         return Ok(false);
     };
-    let committed = git_bytes(command(seal).args(["cat-file", "blob", id])).await;
-    let lines = |text: &[u8]| -> Vec<Vec<u8>> {
-        text.split(|byte| *byte == b'\n')
-            .map(|line| line.strip_suffix(b"\r").unwrap_or(line).to_vec())
-            .collect()
-    };
-    Ok(committed.is_some_and(|committed| lines(&committed) == lines(&here)))
+    Ok(lines(&blob(seal, id).await?).eq(lines(&here)))
+}
+
+fn lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+    text.split(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+}
+
+/// Whether the committed `.lfsconfig`, given by mode and id, is a file that includes no other. Git itself reads it.
+async fn stands_alone(seal: &Seal, mode: &str, id: &str) -> io::Result<bool> {
+    if !mode.starts_with("100") {
+        return Ok(false);
+    }
+    let list = [
+        "config",
+        "--no-includes",
+        "-f",
+        "-",
+        "--list",
+        "--name-only",
+        "-z",
+    ];
+    let keys = fed(seal, &list, &blob(seal, id).await?).await?;
+    Ok(!keys
+        .split(|byte| *byte == 0)
+        .any(|key| key == b"include.path" || key.starts_with(b"includeif.")))
+}
+
+/// The content of the blob `id`. A run can write any object of its checkout and git gives it out as it is, so the id is
+/// worked out from the content.
+async fn blob(seal: &Seal, id: &str) -> io::Result<Vec<u8>> {
+    let content = limited(command(seal).args(["cat-file", "blob", id]), STEERING_MAX).await?;
+    let named = fed(seal, &["hash-object", "--stdin"], &content).await?;
+    if named.trim_ascii_end() != id.as_bytes() {
+        return Err(io::Error::other("an object does not hold what its id says"));
+    }
+    Ok(content)
+}
+
+/// What git prints for `input`.
+async fn fed(seal: &Seal, args: &[&str], input: &[u8]) -> io::Result<Vec<u8>> {
+    let mut file = Dir::open(seal.dir(), "")?.unnamed("input")?;
+    file.write_all(input)?;
+    file.rewind()?;
+    limited(command(seal).args(args).stdin(file), STEERING_MAX).await
 }
 
 /// The filters that git's settings name for this seal, each with those of its settings that are not empty.
@@ -2626,7 +2706,7 @@ exec "$REAL_GIT" "$@"
         // It leaves its mark in the checkout, because the refresh of an index may write nowhere else.
         script(&dir, "other", "#!/bin/sh\n: > .git/ran\ncat\n");
         let mut led = Vec::new();
-        for case in ["written", "staged", "behind a link", "in a submodule"] {
+        for case in ["written", "ignored", "staged", "behind a link", "in a submodule"] {
             let (folder, given, origin) = before_the_first_clone(&dir.join(case), "f");
             let (work, part, names) = (&folder.work, origin.join("part"), "* filter=other\n");
             let ran = || [".git/ran", "part/.git/ran"].map(|mark| fs::remove_file(work.join(mark)).is_ok()).contains(&true);
@@ -2642,6 +2722,7 @@ exec "$REAL_GIT" "$@"
             assert!(checkout.clean_at_push(&folder.log).await.unwrap() && !ran(), "set-up: {case}");
             match case {
                 "written" => write(&work.join(".gitattributes"), names),
+                "ignored" => [(".gitignore", "*\n"), (".gitattributes", names)].map(|(file, text)| write(&work.join(file), text))[0],
                 "staged" => {
                     write(&work.join(".gitattributes"), names);
                     git_at(work, &["add", ".gitattributes"]);
@@ -2664,6 +2745,92 @@ exec "$REAL_GIT" "$@"
             if ran() { led.push((case, "look")); }
         }
         assert!(led.is_empty(), "a file the worker left chose a filter of the person: {led:?}");
+    }
+
+    #[tokio::test]
+    async fn an_update_runs_the_filters_only_by_what_its_commits_hold() {
+        let test = "an_update_runs_the_filters_only_by_what_its_commits_hold";
+        let settings = "[filter \"f\"]\n\tclean = cat\n\tsmudge = DIR/filter\n[filter \"other\"]\n\tclean = cat\n\tsmudge = DIR/other\n";
+        let Some(dir) = with_git_settings(test, settings) else { return };
+        // As Git LFS does, it follows a link and an include.
+        script(&dir, "filter", "#!/bin/sh\necho \"asks $(git config --includes -f .lfsconfig lfs.url)\" >> .git/asked\ncat\n");
+        script(&dir, "other", "#!/bin/sh\necho 'asks left' >> .git/asked\ncat\n");
+        let (names, left, include) = ("* filter=other\n", "[lfs]\n\turl = left\n", "[lfs]\n[Include]\n\tPath = address\n");
+        let mut led = Vec::new();
+        for case in ["new folder", "link", "include", "new include", "object", "object of no file"] {
+            let (folder, given, origin) = before_the_first_clone(&dir.join(case), "f");
+            let work = &folder.work;
+            write(&origin.join(".gitignore"), "address\n");
+            match case {
+                "link" => symlink("address", origin.join(".lfsconfig")).unwrap(),
+                "include" => write(&origin.join(".lfsconfig"), include),
+                "object" => write(&origin.join(".lfsconfig"), "[lfs]\n\turl = committed\n"),
+                _ => {}
+            }
+            git_at(&origin, &["add", "."]);
+            git_at(&origin, &["commit", "-qm", "more"]);
+            folder.checkout(&given).await.unwrap();
+            // Another content under the name of the committed one, in the folder and in its git.
+            let other_content = |name: &str, text: &str| {
+                let id = git_at(work, &["rev-parse", &format!("HEAD:{name}")]);
+                write(&work.join(name), text);
+                let other = git_at(work, &["hash-object", "-w", name]);
+                let [id, other] = [id, other].map(|id| work.join(".git/objects").join(&id[..2]).join(&id[2..]));
+                fs::remove_file(&id).unwrap();
+                fs::copy(other, id).unwrap();
+            };
+            match case {
+                "new folder" => write(&work.join("new/.gitattributes"), names),
+                "object" => other_content(".lfsconfig", left),
+                "object of no file" => {
+                    other_content(".gitattributes", names);
+                    fs::remove_file(work.join(".gitattributes")).unwrap();
+                }
+                _ => write(&work.join("address"), left),
+            }
+            git_at(&origin, &["checkout", "-q", "-b", &format!("lina/{}", given.task)]);
+            for file in ["x.txt", "new/a.md"] { write(&origin.join(file), "words\n"); }
+            if case == "new include" { write(&origin.join(".lfsconfig"), include); }
+            moves_on(&origin, "two\n");
+            folder.checkout(&given).await.unwrap();
+            assert_eq!(fs::read_to_string(work.join("new/a.md")).unwrap(), "words\n", "set-up: {case}: no update");
+            if fs::read_to_string(work.join(".git/asked")).unwrap().contains("asks left") { led.push(case); }
+        }
+        assert!(led.is_empty(), "a filter followed what no commit holds: {led:?}");
+    }
+
+    #[tokio::test]
+    async fn a_list_or_a_file_over_its_limit_counts_as_not_the_commits() {
+        let temp = TempDir::new("steering-limits");
+        let (folder, given, _) = before_the_first_clone(temp.path(), "f");
+        folder.checkout(&given).await.unwrap();
+        let work = folder.opened_work().unwrap();
+        let seal = || Seal::of(&folder.node, &folder.work).unwrap();
+        assert_eq!(differs(&seal(), &work, None, LISTING_MAX).await, None, "set-up: the checkout differs");
+        assert!(differs(&seal(), &work, None, 16).await.is_some(), "a list over the limit was compared");
+        write(&folder.work.join(".gitattributes"), "#\n".repeat(1 << 19) + "#\n");
+        git_at(&folder.work, &["commit", "-qam", "long"]);
+        assert!(differs(&seal(), &work, None, LISTING_MAX).await.is_some(), "a file over the limit was compared");
+    }
+
+    #[tokio::test]
+    async fn the_brief_says_when_the_work_folder_is_a_new_clone_beside_kept_work() {
+        let temp = TempDir::new("brief-kept");
+        let (folder, given, _) = behind(temp.path()).await;
+        let tool = lina_core::goals::contract::node_tools::TOOLS.iter().find(|t| t.name == "codex").unwrap();
+        let answers = Answers::write(&temp.path().join("run"), Vec::new()).unwrap();
+        for set_aside in [false, true] {
+            if set_aside {
+                write(&folder.work.join("README.md"), "unsaved\n");
+                moves_on(&temp.path().join("origin"), "three\n");
+            }
+            let workspace = folder.checkout(&given).await.unwrap();
+            assert_eq!(workspace.0, !set_aside, "set-up");
+            let brief = folder.prepare(&given, workspace, tool, 1 << 30, Location::Host, &answers).await.unwrap().brief;
+            let said: Vec<_> = brief.lines().filter(|line| line.contains("kept-work/")).collect();
+            assert_eq!(said.len(), usize::from(set_aside), "set aside {set_aside}: the brief says {said:?}");
+            assert!(said.iter().all(|line| !line.contains(temp.path().to_str().unwrap())), "a path of the machine: {said:?}");
+        }
     }
 
     #[tokio::test]
