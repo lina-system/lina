@@ -42,6 +42,8 @@ N is the last alpha released (`alpha.0` before the first), `<next>` the next rel
   whose epics the first two alphas shipped. Topics numbered from 01 replaced it. It stays closed as their record.
 - M0 and M1 shipped as `0.0.1-alpha.1`, followed by the fix `0.0.1-alpha.1.1`. Those two tags stay as the record of
   the first alpha; every new version sorts above them.
+- `Upkeep (rolling)` holds maintenance that never finishes as a whole. It is neither a version's milestone nor a
+  topic. [Delivery](delivery.md#issues-without-a-target-version) says how to review it and the `(later)` topics.
 
 Semantic Versioning orders them:
 
@@ -149,6 +151,8 @@ Every release needs the owner's approval. The steps for a release from the trunk
      check ran and what it showed). A later release's notes have a `## Milestones` table with one such row for
      each milestone `.github/release-milestones.json` declares for it, in that order and by its full title. A `|` in a
      title is written `\|`: `| 01. Icarus \| Sessions, workers and recovery (0.1.0) | Done: <evidence> |`.
+     The core is built with the names of these files as its list of releases, which decides the nodes it works with
+     ([the upgrade promise](#the-upgrade-promise)).
    - Set the version in `Cargo.toml`, `Cargo.lock`, `apps/package.json` and `apps/package-lock.json` to the release.
 2. After it merges, audit the commit. Run the pre-release audit
    ([.agents/skills/release-upgrade-safety/SKILL.md](../../.agents/skills/release-upgrade-safety/SKILL.md)) on its
@@ -173,7 +177,8 @@ minor M counts releases in order (`0.1.0`, `0.2.0`, ...), and the patch P counts
 closes the milestones declared for it. `0.M.0` is still a tag on `main`. Only when `0.M.0` needs a fix is a
 branch `release/0.M` cut from its tag; every `0.M.P` with P above 0 is built and tagged there. A fix merges into `main`
 first and is picked onto `release/0.M` by a pull request; a fix that only the release line needs goes to `release/0.M`
-with a matching change to `main`. `1.0.0` comes when the owner declares a stable release. Before the first fix
+with a matching change to `main`. The notes of a fix release also go to `main` before the next `0.M.0` is tagged, so that
+its core knows which release came before it. `1.0.0` comes when the owner declares a stable release. Before the first fix
 release, `scripts/ci/check_release_migrations.py` takes its baseline from the release line being fixed, not from a
 newer release of `main`.
 
@@ -181,7 +186,13 @@ newer release of `main`.
 
 - Each release is tested upgrading from the release just before it (`0.0.1-alpha.1.1` before `0.1.0-alpha.1`, then
   `0.1.0-alpha.1` before `0.1.0-alpha.2`), with a database backup first and the way back restored from it.
-- A node works with a core of its own release or one release ahead: upgrade the core first, then the nodes.
+- A node works with a core of its own release or one release ahead: upgrade the core first, then the nodes. With a core
+  one release ahead a node finishes the work it has and gets no new work until it is upgraded. The core refuses any
+  other node and says which side to upgrade ([Versions a core works with](../core/nodes.md#versions-a-core-works-with)).
+  A build that is not a release counts as the last release it is built on, so every development build after
+  `0.1.0-alpha.2` counts as `0.1.0-alpha.2`. Development builds and candidates of `0.1.0` made after its alphas are
+  accepted by every alpha core, because they do not name the alpha they follow. The core counts the releases between the
+  two versions from the files of `docs/releases` it was built with, so `0.1.0` works with the last alpha only, and `0.2.0` with the last `0.1.P` only.
 - The app supports a core of its own release, whatever build of it runs: the two ship in one archive. It tells its
   user to update when the core it talks to is of another release.
 - Store migrations only go forward. The way back from an upgrade is the backup taken right before the core upgrades;

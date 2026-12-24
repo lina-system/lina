@@ -90,10 +90,10 @@ for (const phone of [false, true]) {
       )
     return s
   }
-  // Do-not-disturb and the scheme are set in the profile menu and nowhere else.
+  // The notification switch and the scheme are set in the profile menu and nowhere else.
   const onlyInProfile = (html, where) => {
     assert.equal((html.match(/data-do="profile"/g) || []).length, 1, where + ' profile button')
-    assert(!/data-do="(?:quiet|theme)/.test(html), where + ' sets do-not-disturb or the scheme outside the menu')
+    assert(!/data-do="(?:notifyAll|theme)/.test(html), where + ' sets notifications or the scheme outside the menu')
   }
   for (const m4 of [false, true]) {
     const path = phone ? 'menu' : 'desk'
@@ -158,9 +158,10 @@ for (const phone of [false, true]) {
   run('m4=false')
   const profile = run('profileRows()')
   check('profile', profile)
-  assert.match(profile, /data-do="go:account"[^]*role="switch" aria-checked="false" data-do="quiet"[^]*data-do="theme:light" aria-pressed="true"[^]*data-do="theme:dark" aria-pressed="false"[^]*data-do="go:settings"/)
-  assert.match(run(`quiet=true;profileButton('')`), /방해 금지 켜짐[^]*class="quiet-mark"/)
-  assert.doesNotMatch(run(`quiet=false;profileButton('')`), /quiet-mark|방해 금지/)
+  assert.match(profile, /data-do="go:account"[^]*role="switch" aria-checked="true" data-do="notifyAll"[^]*data-do="theme:light" aria-pressed="true"[^]*data-do="theme:dark" aria-pressed="false"[^]*data-do="go:settings"/)
+  assert.match(run(`notifyAll=false;profileRows()`), /aria-checked="false" data-do="notifyAll"[^]*꺼짐/)
+  assert.doesNotMatch(run(`notifyAll=null;notifyWhy='읽기 실패';profileRows()`), /role="switch"|aria-checked|켜짐|꺼짐/)
+  run(`notifyAll=true;notifyWhy=''`)
   if (phone) {
     for (const path of ['home', 'related/1', 'profile']) check(path, run(`current=parse('${path}');screen(current)`))
     // Share and the profile menu are pages on a phone. Nothing is drawn from the bottom.

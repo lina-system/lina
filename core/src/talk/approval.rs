@@ -2,7 +2,7 @@
 
 use uuid::Uuid;
 
-use crate::permissions::ask::grant::{self, ApprovalRef};
+use crate::permissions::ask::grant::{self, ApprovalRef, Spent};
 use crate::store::{StoreError, Transaction};
 
 async fn forget(tx: &Transaction<'_>, conv: Uuid, version: &str) -> Result<bool, StoreError> {
@@ -59,7 +59,7 @@ pub async fn take_with_answer(
     version: &str,
     summary: &str,
     expected: Option<ApprovalRef>,
-) -> Result<Option<Option<i64>>, StoreError> {
+) -> Result<Option<Spent>, StoreError> {
     if let Some(answer) = expected {
         if !turn_complete(tx, conv, answer.request_turn).await? {
             return Ok(None);
