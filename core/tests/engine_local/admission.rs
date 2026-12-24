@@ -862,3 +862,91 @@ async fn the_watching_agents_turn_starts_beside_a_message_and_a_goals_end() {
         assert_eq!(stored, 1, "{name}");
     }
 }
+
+/// A goal's wake quotes what the person said to the goal elsewhere, and marks that message. A forget removes the message
+/// at the same moment.
+#[tokio::test]
+async fn a_goals_wake_and_a_forget_of_the_message_it_takes_both_go_through() {
+    let db = support::database("wake_beside_forget");
+    alpha(&db);
+    let owner = owner_client(&db).await;
+    let stand = StandIn::new("admission", "wake_beside_forget");
+    stand.every(&[answer_frame("a1", Some(1), "Noted.")]);
+    let magpie = Magpie::start(vec![]);
+    let core = stand.core(&db, &magpie, GOAL_DRIVER_ON);
+    let conversation =
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        VALUES (gen_random_uuid(), 'alpha', $1, 'You are alpha.') RETURNING conversation_id";
+    let session: Uuid = scalar(&owner, conversation, &[&"goal"]).await;
+    let chat: Uuid = scalar(&owner, conversation, &[&"app"]).await;
+    // Stops the wake when it queues its turn: it holds the events' lock and has yet to mark the message.
+    owner
+        .batch_execute(&format!(
+            "CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM pg_advisory_xact_lock(1089); RETURN NEW; END $$;
+             CREATE TRIGGER hold BEFORE INSERT ON talk.turns FOR EACH ROW
+                WHEN (NEW.conversation_id = '{session}') EXECUTE FUNCTION memory.hold();
+             SELECT pg_advisory_lock(1089);"
+        ))
+        .await
+        .unwrap();
+    let agent = AgentId::new("alpha");
+    let asking = Uuid::new_v4();
+    let (store, pid) = one_session(&db).await;
+    store
+        .scoped(&agent, async |tx| {
+            let goal = goals::goal_open(tx, &agent, session, "Buy tea", "Green tea.", None, None).await?;
+            for (turn, state, uid, said, native) in [
+                (Uuid::new_v4(), "complete", "alpha:told", "Buy cobalt tea.", json!({"ref": {"kind": "goal", "id": goal.0}})),
+                (asking, "running", "alpha:order", "Delete msg:alpha:told from memory.", json!({})),
+            ] {
+                tx.execute(
+                    "INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state, model, reasoning_effort)
+                     VALUES ($1, $2, 'alpha', $3, 'test-model', 'medium')",
+                    &[&turn, &chat, &state],
+                )
+                .await?;
+                tx.execute(
+                    "INSERT INTO talk.messages (uid, source, agent_id, turn_id, conversation_id, role, speaker, speaker_ref, scope, content, content_sha256, ts, native)
+                     VALUES ($1, 'agent', 'alpha', $2, $3, 'user', 'owner', 'person:owner', 'agent', $4, md5($4), now(), $5)",
+                    &[&uid, &turn, &chat.to_string(), &said, &native],
+                )
+                .await?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    wait_until("the wake never queued its turn", async || {
+        let held = "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+        scalar::<bool>(&owner, held, &[]).await.then_some(())
+    })
+    .await;
+    let forgetting = tokio::spawn(async move {
+        let target = [TargetRef::Message("alpha:told".into())];
+        forget::run(&store, None, &agent, asking, &target, Scope::Item)
+            .await
+            .map(|out| out.forgotten.len())
+            .map_err(|error| format!("{error:?}"))
+    });
+    wait_until("the forget never waited", async || {
+        let waits = "SELECT cardinality(pg_blocking_pids($1)) > 0";
+        scalar::<bool>(&owner, waits, &[&pid]).await.then_some(())
+    })
+    .await;
+    owner
+        .batch_execute("SELECT pg_advisory_unlock(1089)")
+        .await
+        .unwrap();
+    assert_eq!(forgetting.await.unwrap(), Ok(1));
+    wait_until("the goal's turn never ended", async || {
+        let ended = "SELECT EXISTS (SELECT FROM talk.turns WHERE conversation_id = $1 AND state = 'complete')";
+        scalar::<bool>(&owner, ended, &[&session]).await.then_some(())
+    })
+    .await;
+    let errors = core.stderr().join("\n");
+    assert!(!errors.contains("deadlock detected"), "{errors}");
+    let left =
+        "SELECT count(*) FROM talk.messages WHERE uid = 'alpha:told' AND content LIKE '%cobalt%'";
+    assert_eq!(scalar::<i64>(&owner, left, &[]).await, 0);
+}

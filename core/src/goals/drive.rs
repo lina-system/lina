@@ -970,6 +970,12 @@ pub(crate) async fn pass(
 }
 
 async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven, StoreError> {
+    // A wake marks the messages it quotes. A forget holds this lock and such a message when it asks for the events' lock.
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
+        &[],
+    )
+    .await?;
     // Take events::LOCK before any read so concurrent core rejections/resumes cannot race this pass.
     tx.execute(events::LOCK, &[]).await?;
     let Some(row) = talk::agent(tx, &goal.agent).await? else {
