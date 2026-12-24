@@ -511,9 +511,7 @@ impl Folder {
     }
 
     fn try_open(folder: &Path, task: Uuid) -> io::Result<Result<Self, File>> {
-        let gate = disk::gate(folder)?;
-        gate.lock()?;
-        let _gate = disk::UnlockOnDrop(gate);
+        let _gate = disk::Lock::Gate.hold(folder, "task folder open")?;
         let root = folder.join("tasks").join(task.to_string());
         fs::create_dir_all(&root)?;
         let log = OpenOptions::new()
@@ -920,6 +918,14 @@ mod tests {
 
     fn after_file(task: i32, name: &str) -> AfterFile {
         AfterFile { task, name: name.to_owned(), content: b"notes\n".to_vec() }
+    }
+
+    #[test]
+    fn opening_a_task_folder_records_it_as_the_gate_holder() {
+        let temp = TempDir::new("gate-holder");
+        Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        let record = fs::read_to_string(temp.path().join("gate.holder")).ok();
+        assert_eq!(record, Some(format!("task folder open (pid {})", std::process::id())));
     }
 
     #[test]

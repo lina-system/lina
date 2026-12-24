@@ -174,10 +174,12 @@ async fn contended_layer_names_the_holder_and_waits_a_bounded_time() {
         let held = lock.hold(&store.node, "test holder").unwrap();
         // The holder stays, so the wait ends at its bound and the run starts cold.
         store.wait = Duration::ZERO;
+        let limit = Duration::from_secs(30);
+        let layer = tokio::time::timeout(limit, store.layer(&owner(), &cfg, base)).await;
+        assert!(layer.expect("the wait has no end").is_none());
         let busy = store.reserve(&owner(), &cfg.image, Some(base)).unwrap_err();
         assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(busy.to_string(), expected);
-        assert!(store.layer(&owner(), &cfg, base).await.is_none());
         // The holder leaves only once the reservation has met it.
         store.wait = Duration::from_secs(60);
         let mut met = None;
