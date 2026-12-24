@@ -91,7 +91,7 @@ A task goes to its run by one handoff contract (lina#167, `core/src/goals/handof
 | `done_when` | A condition for review or one [typed check](#typed-checks) encoded as a JSON string. | Required. `plan` refuses blank or empty conditions, unknown check names, extra fields and more than one check in an object. |
 | `proof` | What the result must bring, as a numbered list of `{kind, what}` with kind `test`, `source`, `picture`, `file` or `branch`. | Required, at least one item, each with a `what`. For a `source` on a new code task, start `what` with `web:` or `upload:` and name the material. Local playbook steps and skips belong in the memo's `Steps` section. |
 | `outward` | The outward steps the task allows: `push`, `pull_request`, `comment`. | Optional, none when left out. Refused on a part handed to an agent. |
-| `repo`, `base` | The repository and the branch a code task starts from. | `repo` required for `code`. |
+| `repo`, `base` | The repository and the branch a code task starts from. | `repo` required for `code`, and refused when it [carries a sign-in](#a-sign-in-in-the-repository-address). |
 | `paths` | The files and folders, from the repository root, a code task's branch may change. | Optional, any file when left out. Only on `code`; each is relative, with no `.` or `..` part. Kept in the task's `needs`. |
 | `outputs` | Fields the run records in `outputs.json`, each with a name, a type and optional values. | Optional. Refused on a part handed to an agent. |
 | `after` | Numbers of the tasks that must be done first. | Optional. Each one also stands in `uses` or in `order_only`, in one of the two. |
@@ -128,6 +128,18 @@ The worker answers each numbered proof except a `branch` with one `proof <number
 | `branch` | None. The node pushes after the worker writes `RESULT.md`, so a line for it is ignored. | The [Forge record](#run-verification-resultmd) links the run to a pull request that is still at the run's head, and `pushed`, `changes` and `merges` passed for that run and head. |
 
 `verify` refuses `accept` if a proof is missing, repeated, numbered outside the task's list or unsupported by the evidence. A worker's test counts alone cannot prove a task or allow acceptance, even when all required files were uploaded. A run with a pull request needs the same Forge record as a `branch` proof, whether or not its task names one. The goal digest and `plan`'s `read` show that record under the run: the head, the pull request, its newer head if it moved, and the checks. Tasks that predate the proof list keep their previous review path.
+
+### A sign-in in the repository address
+
+A task passes its repository address on: it stands in the brief, in the Git settings of the checkout and in the node's own Git folder, where the task's tool can read it. So the address of a code task may carry no sign-in (lina#2733). Sign the node in to Git instead, for example with an SSH key or a credential helper of the user the node runs as.
+
+- **Refused:** a URL with a password, a user, a query or a fragment.
+- **Allowed:** `git@host:owner/name.git`, `ssh://git@host/owner/name.git` (its user is only a name), a plain `https://` URL, and a plain path, also one with `?` or `#` in a folder's name.
+- **A new task:** `plan` refuses the whole call and says why.
+- **A task saved before:** the core offers its run to no node, and a node refuses it as well, before it makes a checkout or gets the brief. The run ends `unverified`, its `line` tells the person why in one sentence, and it is not offered again. The run of a [hand-back](#a-runs-branch-on-the-persons-mac) is `cancelled` with the same reason, and the branch stays the person's. Plan the task again with a plain address (`replaces`). Files that earlier runs left on a node, such as an old checkout or one in `kept-work/`, may still hold the sign-in until the node removes them, and the saved task in the core's store keeps it. So change that password or token.
+- **The Forge:** when the address given as `--forge` holds a sign-in itself, code tasks on its repositories are refused too. Give a plain address and sign the core in to Git.
+
+No refusal repeats any part of the address. The rule sees only a URL: a sign-in written into a path or an address without `://` is not found. Git takes `user:token@host/path` for an SSH address, so it cannot sign in that way, but the text still stands in the brief.
 
 ### A task on a signed-in site
 
@@ -269,11 +281,12 @@ Any other failed run in an open goal is not listed, since the goal's agent takes
 `failure.line` says why the goal waits and is never empty. The first of these that applies is shown:
 
 1. A run lost with its node reads as lost.
-2. A run whose result says `blocked` gives the reason in that result (`stands`).
-3. A rejected run gives its recorded `failure_kind` in the core's words.
-4. An unverified run gives what the core found wrong with its proof, if a proof is why.
-5. The goal's line, and for a goal its agent stopped with nothing failed the reason given for the stop when it has no line.
-6. The recorded failure of the run, or the limit the goal stopped at, in the core's words.
+2. A run whose [repository address](#a-sign-in-in-the-repository-address) was refused says that the address holds a sign-in and that the node is to be signed in to Git instead.
+3. A run whose result says `blocked` gives the reason in that result (`stands`).
+4. A rejected run gives its recorded `failure_kind` in the core's words.
+5. An unverified run gives what the core found wrong with its proof, if a proof is why.
+6. The goal's line, and for a goal its agent stopped with nothing failed the reason given for the stop when it has no line.
+7. The recorded failure of the run, or the limit the goal stopped at, in the core's words.
 
 The progress line of a failed run and a success it claims are never shown as the reason.
 
@@ -554,7 +567,7 @@ A limit without a known reset and every other failure count as before.
 `verify::drive` (`core/src/goals/verify.rs`) verifies `checking` runs at startup, on `POST /api/lina/node/runs/{run}/end`, and every 10s via guarded `run_check` transitions:
 
 - **`RESULT.md` format.** Required header lines `result` (`done|blocked`), `stands`, and `next`; optional `title`, `artifacts`, `needs`, and one `proof <number>` line for each proof the task named ([Task handoff and proof](#task-handoff-and-proof)); followed by a blank line and notes.
-- **The line of an `unverified` run.** `task.runs[].line` never repeats the worker's own words, which can claim a success nothing checked. It names the missing or unconfirmed proof by number, or says the report names a proof the task does not have. For any other cause it is null and the state stands alone. A `blocked` report claims no success, so its line stays.
+- **The line of an `unverified` run.** `task.runs[].line` never repeats the worker's own words, which can claim a success nothing checked. It names the missing or unconfirmed proof by number, or says the report names a proof the task does not have. When the core or the node refused the [repository address](#a-sign-in-in-the-repository-address), it says that the address holds a sign-in and that the node is to be signed in to Git instead. For any other cause it is null and the state stands alone. A `blocked` report claims no success, so its line stays.
 - **`result: blocked`** marks the run `unverified` (`cause: <end>: the run says it is blocked[, needs <needs>]`).
 - **`TaskKind::Code`.** After five minutes in `checking`, the core rejects the run and records the actual wait in seconds. A stopped or timed-out worker and a missing or nonzero exit code cause rejection even if the report says `blocked`. The existing recovery rules handle authentication, permission and missing program errors. After a clean exit, a blocked run waits for the goal session. Other runs need a full lowercase SHA-1 or SHA-256 commit ID. The core rejects a missing or invalid ID. For a [Forge area repository](storage.md#current-storage-layout), the Forge records the pull request and checks for that run and commit before the decision. A run outside those repositories with a reported commit goes to the goal session as `unverified`. Core rejections use the existing follow-up limits.
 - **`TaskKind::Other`.** The core requires a clean exit with code zero and a readable `RESULT.md` that says `done`. A file named in `artifacts` but missing from the uploads makes the run `rejected`. A successful upload, command, file or URL check marks the run `proven` and the task `done` together. Every proof the task names, of any kind, must also be in its report and hold ([Task handoff and proof](#task-handoff-and-proof)); a test proof names the command that passed. Otherwise the run is `unverified` with the first missing proof as its cause, and the task stays open, so the goal cannot end on it. Code tasks still require branch review. Free text and unrecognized conditions already in storage go to the goal session for review.

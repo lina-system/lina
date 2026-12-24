@@ -22,5 +22,6 @@
   ", last activity {} minutes ago.": "마지막 활동 {}분 전",
   "The report names a proof the task does not have.": "보고서에 작업에서 요구하지 않은 증거가 있음",
   "Proof {} is missing.": "{}번 증거 누락",
-  "Proof {} was not confirmed.": "{}번 증거 미확인"
+  "Proof {} was not confirmed.": "{}번 증거 미확인",
+  "The repository address holds a sign-in. Sign the node in to Git instead.": "저장소 주소에 로그인 정보가 있음, 대신 노드에서 Git에 로그인 필요"
 }

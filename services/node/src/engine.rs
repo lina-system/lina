@@ -137,6 +137,14 @@ async fn record(core: &Core, held: Held, journal: &mut Journal) -> Result<(), Fa
     Ok(())
 }
 
+/// Reports the usage that an earlier claim of the run left unacknowledged in its journal.
+pub(super) async fn recover_usage(core: &Core, root: &Path, held: Held) -> io::Result<()> {
+    let mut journal = Journal::recover_usage(root, held.run)?;
+    record(core, held, &mut journal)
+        .await
+        .map_err(io::Error::other)
+}
+
 impl Session {
     pub async fn start(
         core: &Core,
@@ -170,10 +178,7 @@ impl Session {
             if !prepared.continued {
                 return Err(io::Error::other("the previous work folder is missing"));
             }
-            let mut journal = Journal::recover_usage(&folder.root, given.run)?;
-            record(core, held, &mut journal)
-                .await
-                .map_err(io::Error::other)?;
+            recover_usage(core, &folder.root, held).await?;
             Start::Resume
         } else {
             Start::First(&prepared.brief)

@@ -531,7 +531,7 @@ components:
             disk_refused: {$ref: '#/components/schemas/Held'}
         - type: object
           required: [checkout_failed]
-          description: A fresh repository checkout failed before start. Send the run for review without releasing input.
+          description: A fresh repository checkout failed before start, or the node refuses the repository address because it carries a sign-in. Send the run for review without releasing input.
           properties:
             checkout_failed: {$ref: '#/components/schemas/Held'}
         - type: object
@@ -1036,7 +1036,7 @@ components:
         line: {type: string, nullable: true}
         limit_until: {type: integer, nullable: true}
         checkpoint: {$ref: '#/components/schemas/WorkerSave'}
-        resume_error: {type: string, enum: [workspace, large_file_mismatch, large_file_unavailable, journal, missing_journal, session_files, snapshot, confirmation]}
+        resume_error: {type: string, enum: [workspace, large_file_mismatch, large_file_unavailable, journal, missing_journal, session_files, snapshot, confirmation, repository]}
         leak: {type: object, nullable: true, required: [item, file], properties: {item: {type: string}, file: {type: string}}}
         read: {type: array, items: {type: string, format: uuid}, description: "The receipt (answer) of each note that was written into the tool's input before its result (lina#1058). Only a note handed under this claim counts, and only for the version of the answer it carried; the core accepts no run that ends with an answer of the person it has not read."}
         resources:
