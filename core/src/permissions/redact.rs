@@ -726,7 +726,7 @@ pub(crate) fn stored_json(content: &Value) -> Value {
 /// number is masked too, and the name of an array labels each number in it.
 pub(crate) fn captured_json(content: &Value) -> Value {
     json(content, captured, |name, value| match value {
-        Value::String(text) => numbers::named(name, text),
+        Value::String(text) => numbers::named(name, &text.replace('\0', "")),
         Value::Number(n) => {
             let text = n.to_string();
             captured(&text) != text || numbers::named(name, &text)
@@ -735,7 +735,8 @@ pub(crate) fn captured_json(content: &Value) -> Value {
     })
 }
 
-/// `hides` judges a value by the name of its nearest field, beside the names of secrets.
+/// `hides` judges a value by the name of its nearest field, beside the names of secrets. Names and texts are judged
+/// without NUL bytes, which `mask` removes: they must not split a label or a secret.
 fn json(content: &Value, mask: fn(&str) -> String, hides: fn(&str, &Value) -> bool) -> Value {
     // `above` holds the fields around `content` whose names can convict a value, so ordinary names cost nothing below.
     fn walk(
@@ -749,7 +750,9 @@ fn json(content: &Value, mask: fn(&str) -> String, hides: fn(&str, &Value) -> bo
             above.iter().any(|&(l, pw)| masks(Some(l), text, pw)) || hides(field, content)
         };
         match content {
-            Value::String(text) if concealed(text) => Value::String(SECRET.into()),
+            Value::String(text) if concealed(&text.replace('\0', "")) => {
+                Value::String(SECRET.into())
+            }
             Value::Number(n) if concealed(&n.to_string()) => Value::String(SECRET.into()),
             Value::String(text) => Value::String(mask(text)),
             Value::Array(items) => Value::Array(
@@ -761,13 +764,14 @@ fn json(content: &Value, mask: fn(&str) -> String, hides: fn(&str, &Value) -> bo
             Value::Object(map) => Value::Object(
                 map.iter()
                     .map(|(name, value)| {
+                        let name = name.replace('\0', "");
                         let outer = above.len();
-                        if let Some(l) = label(&name_words(name), false) {
-                            above.push((l, named(name, PASSWORD_PARTS)));
+                        if let Some(l) = label(&name_words(&name), false) {
+                            above.push((l, named(&name, PASSWORD_PARTS)));
                         }
-                        let value = walk(value, name, above, mask, hides);
+                        let value = walk(value, &name, above, mask, hides);
                         above.truncate(outer);
-                        (mask(name), value)
+                        (mask(&name), value)
                     })
                     .collect(),
             ),

@@ -148,7 +148,7 @@ fn iban(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{SECRET, captured, captured_json, stored};
+    use super::super::{SECRET, captured, captured_json, stored, stored_json};
     use serde_json::json;
 
     #[test]
@@ -249,6 +249,22 @@ mod tests {
             json!({"password": [SECRET, [SECRET]], "body": {"pin": SECRET, "card": SECRET},
                 "login": {"password": {"value": SECRET, "set": true}}, "accountNumbers": [SECRET, "harbor"]})
         );
+    }
+
+    #[test]
+    fn a_nul_splits_neither_a_field_name_nor_a_number() {
+        for given in [
+            json!({"account_number": "110\0234567890"}),
+            json!({"account\0_number": "110234567890"}),
+        ] {
+            assert_eq!(captured_json(&given), json!({"account_number": SECRET}));
+        }
+        for mask in [captured_json, stored_json] {
+            assert_eq!(
+                mask(&json!({"pass\0word": ["orchard"]})),
+                json!({"password": [SECRET]})
+            );
+        }
     }
 
     #[test]
