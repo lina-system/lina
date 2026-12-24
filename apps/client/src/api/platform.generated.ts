@@ -246,7 +246,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Only the owner's device can undo. It adds a revision that brings back restore, or the revision before the newest. A node invited or joined since keeps its entry, a removed one stays retired unless it is a user computer, and a renamed one gets its old name back. When another entry has that name now, it returns 422 invalid_roster. */
+        /** @description Only the owner's device can undo. It adds a revision that brings back restore, or the revision before the newest, and adds none when nothing would change. A node invited or joined since keeps an entry: the one of the restored revision, or the newest one when that was retired. A removed one stays retired unless it is a user computer, and a renamed one gets its old name back. When another entry has that name now, it returns 422 invalid_roster. */
         post: operations["undoMachines"];
         delete?: never;
         options?: never;
