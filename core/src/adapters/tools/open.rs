@@ -24,6 +24,8 @@ const OPEN_MAX_BYTES: usize = 24 * 1024;
 /// Text on each side of a cut that is looked at so the cut does not split a secret: more than a 4096-bit RSA key block.
 const MASK_CHARS: i32 = 4_000;
 const READ_CHARS: i32 = PAGE_CHARS + MASK_CHARS;
+/// Places a cut tries, each of which masks the text again. A private key block of `MASK_CHARS` has fewer.
+const CUT_TRIES: usize = 256;
 /// Characters of the line that holds today shown beside a replaced one: enough for any remembered fact, and small enough
 /// to leave the page to the replaced line's own text. The rest is behind that line's own ref.
 const NOW_CHARS: usize = 2_000;
@@ -404,7 +406,9 @@ pub(super) async fn open(
                         .filter(|&off| off < shown_len)
                         .collect();
                     page_bound = Some((*slug, shown_text.to_owned(), raw_compiled, raw_entry_starts));
-                    let mut p = json!({"ref": reference, "kind": "page", "title": label(row.get(0)), "text": shown_text, "next": next});
+                    // Masked before the header goes in front of it: a `NAME=value` is known only at the start of its line.
+                    let text = format!("{}{}", leading_line.as_deref().unwrap_or_default(), stored(slice));
+                    let mut p = json!({"ref": reference, "kind": "page", "title": label(row.get(0)), "text": text, "next": next});
                     if let Some(other) = row.get::<_, Option<String>>("other") {
                         p[if row.get::<_, bool>("is_shared") { "own" } else { "shared" }] = json!(other);
                     }
@@ -619,7 +623,7 @@ fn paged<T>(text: &str, build: impl Fn(&str) -> (Value, T)) -> Result<(Value, T)
 }
 
 /// The last place up to `end` that splits no secret: both parts, masked alone, read as the masked whole does.
-/// 0 when the text before `end` has no such place within `MASK_CHARS`.
+/// 0 when the last `MASK_CHARS` bytes before `end` have no such place among the first `CUT_TRIES` tried.
 fn clean_cut(text: &str, end: usize) -> usize {
     if end == text.len() {
         return end;
@@ -638,6 +642,7 @@ fn clean_cut(text: &str, end: usize) -> usize {
             earlier.filter(|&i| !(text[..i].ends_with(in_word) && text[i..].starts_with(in_word))),
         )
         .take_while(|cut| end - cut <= MASK_CHARS as usize)
+        .take(CUT_TRIES)
         .find(clean)
         .unwrap_or(0)
 }

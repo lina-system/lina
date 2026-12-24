@@ -245,6 +245,29 @@ async fn no_cut_splits_a_secret() {
     );
 }
 
+/// The page that starts at such a line puts the line's reference in front of it.
+#[tokio::test]
+async fn a_named_secret_at_the_start_of_a_page_stays_masked() {
+    let c = budget_ctx("open_budget_named").await;
+    let body = "Zq7Xw9Lm";
+    let text = format!("{}\nAPI_KEY={}\nend", "a".repeat(7_930), body.repeat(10));
+    c.owner
+        .execute(
+            "WITH page AS (
+                INSERT INTO memory.pages (slug, agent_id, type, title) VALUES ('shed', '*', 'concept', 'Shed') RETURNING slug
+             )
+             INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+             SELECT '*', slug, '2026-11-20', 'agent', $1 FROM page",
+            &[&text],
+        )
+        .await
+        .unwrap();
+    let (first, whole) = read_whole(&c, "shed", "page:shed", 0).await;
+    assert!(first["next"].is_number(), "one page holds it all: {first}");
+    assert!(whole.contains("API_KEY="), "{whole}");
+    assert!(!whole.contains(body), "{}", &whole[7_900..]);
+}
+
 #[tokio::test]
 async fn a_finding_with_many_sources_reads_to_its_end() {
     let c = budget_ctx("open_budget_finding").await;
