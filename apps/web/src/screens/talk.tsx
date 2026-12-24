@@ -297,7 +297,7 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     scroller.scrollTop += off();
     // The scroll event can arrive after the panel changes width again. Keep the same message through both reflows.
     lastTop.current = scroller.scrollTop;
-    if (off() > 1 && !restoring.current) { atEnd.current = true; setAway(false); setUnseen(0); }
+    if (off() > 1 && !restoring.current) { atEnd.current = true; lastPad.current = padOf(); setAway(false); setUnseen(0); }
   };
   // Where the owner has scrolled, read from the scroller itself: a size change can be handled before the scroll event
   // that moved it, and must not take the old place for the owner's (lina#745).
