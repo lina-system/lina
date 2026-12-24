@@ -155,24 +155,26 @@ async fn remove_pairing(core: &Core, id: &str) -> (u16, Value) {
     .await
 }
 
-async fn lock_events(dsn: &str) -> (tokio_postgres::Client, i32) {
+/// Holds the row of a pairing, so its removal waits there. The events lock would not do: the dispatcher takes it too, and
+/// a test that sees the dispatcher wait goes on before the removal has begun.
+async fn lock_pairing(dsn: &str, pairing: &str) -> (tokio_postgres::Client, i32) {
     let (client, conn) = tokio_postgres::connect(dsn, NoTls).await.unwrap();
     tokio::spawn(async move {
         let _ = conn.await;
     });
-    client
-        .batch_execute("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0));")
-        .await
-        .unwrap();
+    client.batch_execute("BEGIN").await.unwrap();
     let pid: i32 = client
-        .query_one("SELECT pg_backend_pid()", &[])
+        .query_one(
+            "SELECT pg_backend_pid() FROM permissions.pairings WHERE pairing_id::text = $1 FOR UPDATE",
+            &[&pairing],
+        )
         .await
         .unwrap()
         .get(0);
     (client, pid)
 }
 
-async fn wait_for_blocked_advisory_lock(dsn: &str, holder_pid: i32) {
+async fn wait_for_blocked_removal(dsn: &str, holder_pid: i32) {
     let (client, conn) = tokio_postgres::connect(dsn, NoTls).await.unwrap();
     tokio::spawn(async move {
         let _ = conn.await;
@@ -181,20 +183,8 @@ async fn wait_for_blocked_advisory_lock(dsn: &str, holder_pid: i32) {
     loop {
         let waiting: i64 = client
             .query_one(
-                "SELECT count(*)
-                 FROM pg_locks waiter
-                 JOIN pg_locks holder
-                   ON holder.pid = $1
-                  AND holder.locktype = 'advisory'
-                  AND holder.granted
-                  AND waiter.database = holder.database
-                  AND waiter.classid = holder.classid
-                  AND waiter.objid = holder.objid
-                  AND waiter.objsubid = holder.objsubid
-                 WHERE waiter.locktype = 'advisory'
-                   AND NOT waiter.granted
-                   AND waiter.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-                   AND waiter.pid <> holder.pid",
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))",
                 &[&holder_pid],
             )
             .await
@@ -205,7 +195,7 @@ async fn wait_for_blocked_advisory_lock(dsn: &str, holder_pid: i32) {
         }
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for pair_remove to block on events lock"
+            "timed out waiting for pair_remove to block on its pairing"
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
@@ -346,10 +336,10 @@ async fn disconnecting_during_pair_remove_still_closes_the_removed_pairing_socke
     eq! { initial["events"], json!([]) };
     let pre_cursor = initial["cursor"].as_str().unwrap().to_owned();
 
-    // Hold the events advisory lock so pair_remove pauses inside its detached task, then drop the
+    // Hold the pairing's row so pair_remove pauses inside its detached task, then drop the
     // HTTP client before releasing the lock.
     let dsn = db.owner_dsn();
-    let (locker, holder_pid) = lock_events(&dsn).await;
+    let (locker, holder_pid) = lock_pairing(&dsn, &phone_id).await;
     let mut tcp = TcpStream::connect(core_addr(&core)).await.unwrap();
     let req = format!(
         "POST /api/lina/pairings/{phone_id}/remove HTTP/1.1\r\n\
@@ -364,7 +354,7 @@ async fn disconnecting_during_pair_remove_still_closes_the_removed_pairing_socke
     tcp.write_all(req.as_bytes()).await.unwrap();
     tcp.flush().await.unwrap();
 
-    wait_for_blocked_advisory_lock(&dsn, holder_pid).await;
+    wait_for_blocked_removal(&dsn, holder_pid).await;
     drop(tcp);
     tokio::time::sleep(Duration::from_millis(100)).await;
     locker.batch_execute("ROLLBACK").await.unwrap();
@@ -409,7 +399,7 @@ async fn a_ticket_redeemed_around_removal_receives_no_batches() {
     // 1008 and receives no subsequent batches.
     let ticket_race = issue_ticket(&core, &phone2_tok).await;
     let dsn = db.owner_dsn();
-    let (locker, holder_pid) = lock_events(&dsn).await;
+    let (locker, holder_pid) = lock_pairing(&dsn, &phone2_id).await;
     let remove_url = format!(
         "{}/pairings/{phone2_id}/remove",
         core.agents.strip_suffix("/agents").unwrap()
@@ -429,7 +419,7 @@ async fn a_ticket_redeemed_around_removal_receives_no_batches() {
             .status()
             .as_u16()
     });
-    wait_for_blocked_advisory_lock(&dsn, holder_pid).await;
+    wait_for_blocked_removal(&dsn, holder_pid).await;
 
     let mut ws_race = ws_connect(&core, &format!("?ticket={ticket_race}"), None)
         .await
