@@ -581,6 +581,34 @@ async fn a_commit_made_while_the_core_is_away_is_pushed_before_the_run_is_report
     );
 }
 
+/// A node without a network reaches neither the core nor origin.
+#[tokio::test]
+async fn a_commit_made_while_core_and_origin_are_away_is_pushed_before_the_run_is_reported() {
+    let h = Harness::new("offline_push").await;
+    let (relay, _runner, task, run, work) = committing(&h).await;
+    let origin = h.scratch.0.join("origin.git");
+    let away = h.scratch.0.join("origin.away");
+    relay.refuse(&["/"]);
+    fs::rename(&origin, &away).unwrap();
+    fs::write(work.join("proceed"), b"").unwrap();
+    // The node asks to push again, or it gave the push up and reports the end.
+    eventually(
+        "the node did not ask the core after the tool ended",
+        async || {
+            let seen = relay.seen.lock().unwrap();
+            seen.iter()
+                .any(|(n, s)| (n == "push" || n == "end-report") && *s == StatusCode::BAD_GATEWAY)
+                .then_some(())
+        },
+    )
+    .await;
+    fs::rename(&away, &origin).unwrap();
+    relay.refuse(&[]);
+    let (.., head) = h.reaches(run, "unverified").await;
+    let pushed = lina_node::tip(&origin, &format!("lina/{}", task.0));
+    assert!(head.is_some() && head == pushed, "{head:?} {pushed:?}");
+}
+
 #[tokio::test]
 async fn a_stop_ends_the_wait_for_the_last_push() {
     let h = Harness::new("stop_last_push").await;
