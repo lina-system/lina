@@ -609,6 +609,34 @@ async fn a_commit_made_while_core_and_origin_are_away_is_pushed_before_the_run_i
     assert!(head.is_some() && head == pushed, "{head:?} {pushed:?}");
 }
 
+/// The commit an earlier run left on the branch is no work of the next run.
+#[tokio::test]
+async fn a_run_that_pushes_nothing_is_not_taken_for_the_run_before_it() {
+    let h = Harness::new("nothing_pushed").await;
+    let (_, token) = h.join("worker").await;
+    let opts = TaskOpts {
+        kind: TaskKind::Code {
+            repo: lina_node::origin(&h.scratch.0).to_str().unwrap().into(),
+            base: None,
+        },
+        brief: "echo one > one; git add one; git commit -qm one; exit 3",
+        ..Default::default()
+    };
+    let (_, task, first) = h.queue_one("work", opts).await;
+    let _runner = h.runner("worker", &token, 1, &[]);
+    let (.., head) = h.reaches(first, "rejected").await;
+    let pushed = lina_node::tip(&h.scratch.0.join("origin.git"), &format!("lina/{}", task.0));
+    assert!(head.is_some() && head == pushed, "{head:?} {pushed:?}");
+
+    let brief = "printf 'result: done\\nstands: It is written.\\nnext: Read it.\\n' > RESULT.md";
+    let second = h.queue_run(task, brief, None).await;
+    let (cause, exit_code, _, head) = h.reaches(second, "rejected").await;
+    assert_eq!(
+        (cause.as_str(), exit_code, head),
+        ("exit: no branch head was pushed", Some(0), None)
+    );
+}
+
 #[tokio::test]
 async fn a_stop_ends_the_wait_for_the_last_push() {
     let h = Harness::new("stop_last_push").await;
