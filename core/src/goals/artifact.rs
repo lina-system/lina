@@ -3,7 +3,7 @@
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-use super::{Claim, GoalId, RunId, TaskId, exec, exec_hit, exists, lock, query_map};
+use super::{Claim, GoalId, RunId, exec, exec_hit, exists, lock, query_map};
 use crate::forge;
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -43,14 +43,10 @@ const KEEPERS: &str = "SELECT DISTINCT g.agent
     JOIN goals.goals g USING (goal_id)
     WHERE g.goal_id = $1 AND a.name = $2 AND a.repo = $3 AND r.state IN ('proven', 'accepted')";
 const AFTER: &str =
-    "SELECT d.n, d.title, a.run_id, a.name, a.sha256, a.bytes, a.commit, d.goal_id, a.repo, a.large
-    FROM goals.tasks t
-    JOIN goals.tasks d ON d.goal_id = t.goal_id AND d.n = ANY (t.after)
-    JOIN LATERAL (SELECT run_id FROM goals.runs r
-                  WHERE r.task_id = d.task_id AND r.state IN ('proven', 'accepted')
-                  ORDER BY r.attempt DESC LIMIT 1) r ON true
-    JOIN goals.artifacts a ON a.run_id = r.run_id
-    WHERE t.task_id = $1 ORDER BY d.n, a.name";
+    "SELECT i.after_n, d.title, i.source_run, i.name, i.sha256, a.bytes, a.commit, d.goal_id, a.repo, a.large
+    FROM goals.run_inputs i JOIN goals.tasks d ON d.task_id = i.source_task
+    JOIN goals.artifacts a ON a.run_id = i.source_run AND a.name = i.name
+    WHERE i.run_id = $1 ORDER BY i.after_n, i.name";
 const AREAS: &str = "SELECT DISTINCT area FROM goals.goals WHERE area IS NOT NULL ORDER BY area";
 pub const AREA_REPOS: &str = "SELECT area FROM goals.area_repos UNION
     SELECT area FROM goals.goals WHERE area IS NOT NULL AND area <> 'inbox' AND area <> 'brain' ORDER BY 1";
@@ -226,11 +222,12 @@ pub async fn result_keepers(
     query_map(tx, KEEPERS, &[&goal, &name, &repo], |row| row.get(0)).await
 }
 
+/// The files recorded for the run when it was queued. `task` is the number the run's own task names in `after`.
 pub async fn artifacts_after(
     tx: &Transaction<'_>,
-    task: TaskId,
+    run: RunId,
 ) -> Result<Vec<AfterRow>, StoreError> {
-    query_map(tx, AFTER, &[&task.0], |row| AfterRow {
+    query_map(tx, AFTER, &[&run.0], |row| AfterRow {
         task: row.get(0),
         title: row.get(1),
         run: RunId(row.get(2)),

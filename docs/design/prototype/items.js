@@ -3,6 +3,7 @@ const labels = {
   todo: '할 일',
   scenario: '시나리오',
   feed: '피드',
+  compose: '글쓰기',
   world: '타임라인',
   desk: '데스크',
   settings: '설정',
@@ -17,8 +18,11 @@ Object.assign(paths, {
   heart: 'M12 21 3 12C-3 4 7-1 12 6c5-7 15-2 9 6Z',
   more: 'M4 12h.5M12 12h.5M20 12h.5',
   copy: 'M8 8h12v13H8zM4 16H3V3h12v1',
+  warning: 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01',
 })
 const options = new URLSearchParams(location.search),
+  coreWord = { old: '코어 업데이트 필요', new: '앱 업데이트 필요' }[options.get('core')],
+  coreNotice = coreWord ? `<div class="core-notice" role="status"><p class="banner">${icon('warning')}${coreWord}</p></div>` : '',
   recent = names.map((_, i) => i),
   saved = new Set(),
   discussions = new Map(),
@@ -151,6 +155,7 @@ function shareWith(a) {
   const ref = sharing
   thread(ref.key).shares++
   messages[a].push({ card: cards.push(ref) - 1 }, { incoming: true, text: ref.answer })
+  readingPlace.drop('agent:' + a)
   // On a phone the share page gives way to the conversation, so Back returns to the item.
   talk(a, null, { replace: current.sub === 'share' })
 }

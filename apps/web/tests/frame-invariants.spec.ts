@@ -15,21 +15,15 @@ test("Home groups stay flat and settings family sections are raised", async ({ p
     }
     for (const [route, selector] of [
       ["todos", ".todo-section > .rows.group-card, .todo-agent"], ["me", ".me-controls, .me-screen .rows"],
-      ["settings", ".settings-index .rows"], ["settings/agents", ".settings-page .rows"],
-      ["nodes", ".nodes > .rows"], ["scenarios", ".scenario-catalog .empty"],
+      ["settings", ".settings-index .rows"], ["settings/agents", ".settings-body .is-titled, .settings-page .rows:not(.settings-body .is-titled > .rows)"],
+      ["nodes", ".nodes .rows"], ["scenarios", ".scenario-catalog .empty"],
       ["talk/ag-1/me", ".agent-work .rows"],
     ]) {
       await gotoSynthetic(page, `#/${route}`, "&chats=demo&todos=prepared");
       const sections = page.locator(selector);
       await expect(sections.first(), route).toBeVisible();
       for (const section of await sections.all()) {
-        if (route === "scenarios") {
-          await expect(section).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-          await expect(section).toHaveCSS("border-radius", "0px");
-          await expect(section).toHaveCSS("box-shadow", "none");
-          continue;
-        }
-        await expect(section).toHaveCSS("background-color", colorScheme === "dark" ? "rgb(36, 42, 47)" : "rgb(255, 255, 255)");
+        await expect(section).toHaveCSS("background-color", colorScheme === "dark" ? "rgb(35, 37, 48)" : "rgb(255, 255, 255)");
         await expect(section).toHaveCSS("border-radius", "16px");
         await expect(section).toHaveCSS("box-shadow", colorScheme === "dark" ? /inset.*0px 2px 8px|0px 2px 8px.*inset/ : /0px 1px 2px.*0px 3px 10px/);
       }
@@ -58,18 +52,19 @@ test("the desktop frame keeps its geometry, two shadows and quieter dividers", a
         edge: alpha(getComputedStyle(el).getPropertyValue("--edge")),
         frameEdge: alpha(getComputedStyle(el.parentElement!, "::before").boxShadow.match(/^[^(]+\([^)]+\)/)![0]),
         divider: alpha(getComputedStyle(el).borderRightColor),
-        guide: alpha(getComputedStyle(el.querySelector(".goal-row")!, "::before").borderLeftColor),
+        guide: getComputedStyle(el.querySelector(".goal-row")!, "::before").borderLeftColor,
       };
     });
     expect(surface.edge).toBeCloseTo(0.10, 2);
     expect(surface.frameEdge).toBeCloseTo(colorScheme === "dark" ? 0.22 : 0.10, 2);
+    const separator = colorScheme === "dark" ? "rgb(52, 56, 72)" : "rgb(221, 226, 238)";
     expect(surface.divider).toBeCloseTo(0.08, 2);
-    expect(surface.guide).toBeCloseTo(0.08, 2);
+    expect(surface.guide).toBe(separator);
     expect(surface.shadow).toContain("0px 1px 2px");
     expect(surface.shadow).toContain(colorScheme === "dark" ? "0px 16px 40px -12px" : "0px 12px 32px -12px");
     if (colorScheme === "dark") {
-      await expect(page.getByTestId("nav-home")).toHaveCSS("background-color", "rgb(39, 68, 60)");
-      await expect(page.getByTestId("nav-home")).toHaveCSS("color", "rgb(170, 214, 199)");
+      await expect(page.getByTestId("nav-home")).toHaveCSS("background-color", "rgb(44, 49, 69)");
+      await expect(page.getByTestId("nav-home")).toHaveCSS("color", "rgb(190, 203, 255)");
     }
   }
 });
@@ -91,13 +86,24 @@ for (const width of [390, 768, 1440]) {
       } else await gotoSynthetic(page, `#/${route}`);
       const pane = (await page.locator(".phone-main, .list-pane").boundingBox())!;
       const layered = ["me", "settings", "scenarios"].includes(route);
-      const columnInset = layered ? Math.max(0, (pane.width - 850) / 2)
+      // Beside the settings menu the index is a 568px column with 24px at its sides, a 20px inset and a 32px mark, 14px before the words.
+      const beside = route === "settings" && width >= 900;
+      const columnInset = beside ? (pane.width - 568) / 2 : layered ? Math.max(0, (pane.width - 850) / 2)
         : route === "feed" && width >= 900 ? Math.max(0, (pane.width - 690) / 2) : 0;
       for (const selector of selectors) {
-        const insideCard = layered && selector !== ".settings-head span";
-        const edge = pane.x + columnInset + 16 + (insideCard ? 16 : 0);
+        const edge = pane.x + columnInset + (beside ? 24 + 20 + (selector === ".settings-head span" ? 0 : 1 + 32 + 14) : 16 + (layered ? 16 : 0));
         const labels = page.locator(selector);
         await expect(labels.first()).toBeVisible();
+        if (route === "scenarios") {
+          const centers = await labels.evaluateAll(nodes => nodes.map(node => {
+            const range = document.createRange();
+            range.selectNode(node.lastChild!);
+            const box = range.getBoundingClientRect();
+            return box.left + box.width / 2;
+          }));
+          expect.soft(centers.filter(x => Math.abs(x - pane.x - pane.width / 2) > 1), `${route} centred title`).toEqual([]);
+          continue;
+        }
         const positions = await labels.evaluateAll(nodes => nodes.map(node => {
           if (node instanceof SVGElement) return node.getBoundingClientRect().left;
           const range = document.createRange();
@@ -297,20 +303,63 @@ test("the rail marks Settings and Nodes on its settings button, Me on the person
   await expect(page.getByTestId("toggle-goals")).toHaveAttribute("aria-expanded", "true");
 });
 
-test("the + menu stands clear of the rail that clips it and starts a to-do with the keyboard alone", async ({ page }) => {
-  for (const width of [768, 1440]) {
-    await page.setViewportSize({ width, height: 900 });
-    await gotoSynthetic(page, "#/feed");
-    await page.getByTestId("create").focus();
-    await page.keyboard.press("Enter");
-    const last = page.getByTestId("create-todo"), box = (await last.boundingBox())!;
-    expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("button")?.dataset.testid, [box.x + box.width - 4, box.y + box.height / 2])).toBe("create-todo");
-    await page.keyboard.press("ArrowDown");
-    await expect(last).toBeFocused();
-    await page.keyboard.press("Enter");
-    await expect(page.locator(".quick-add-form input").first()).toBeFocused();
-    await expect(page.getByTestId("create-menu")).toHaveCount(0);
+test("the LINA symbol tops the rail in the version its scheme asks for and goes home", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await gotoSynthetic(page, "#/desk");
+  const symbol = page.getByTestId("sidebar").getByRole("button").first();
+  await expect(symbol).toHaveAccessibleName("LINA 홈");
+  const drawing = symbol.locator(".brand-symbol"), picture = () => drawing.evaluate(el => fetch(getComputedStyle(el).backgroundImage.slice(5, -2)).then(file => file.text()));
+  expect(await drawing.boundingBox()).toMatchObject({ width: 26, height: 26 });
+  const light = await picture();
+  expect(light, "a dark drop on the light scheme").toContain("#1f212b");
+  await page.emulateMedia({ colorScheme: "dark" });
+  const night = await picture();
+  expect(night, "a white drop on the dark scheme").toContain("#ffffff");
+  await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+  expect(await picture()).toBe(light);
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+  expect(await picture()).toBe(night);
+  await symbol.click();
+  await expect(page.getByTestId("goal-list")).toBeVisible();
+  await expect(page.getByTestId("nav-home")).toHaveAttribute("aria-current", "page");
+});
+
+test("in forced colours the brand picture follows the system's palette, not the chosen theme", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoSynthetic(page, "#/desk");
+  const picture = () => page.locator(".brand-symbol").evaluate(el => fetch(getComputedStyle(el).backgroundImage.slice(5, -2)).then(file => file.text()));
+  for (const [system, chosen, drop] of [["dark", "light", "#ffffff"], ["light", "dark", "#1f212b"]] as const) {
+    await page.emulateMedia({ forcedColors: "active", colorScheme: system });
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, chosen);
+    expect(await picture(), `${system} palette`).toContain(drop);
   }
+});
+
+test("unfolding the list beside a panel in a narrow window leaves the kept fold choice alone", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo");
+  const toggle = page.getByTestId("toggle-goals"), list = page.getByTestId("goal-list"), strip = page.getByTestId("goal-strip"), panel = page.getByTestId("side-panel");
+  await toggle.click();
+  await expect(strip).toBeVisible();
+  await page.getByTestId("talk-panel").click();
+  await expect(panel).toBeVisible();
+  await toggle.click();
+  await expect(list).toBeVisible();
+  await toggle.click();
+  await expect(strip).toBeVisible();
+  // Unfolded by hand, then widened past the squeeze: the kept choice decides again.
+  await toggle.click();
+  await expect(list).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(strip).toBeVisible();
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(strip).toBeVisible();
+  await page.reload();
+  await expect(strip).toBeVisible();
 });
 
 test("Desk opens with a large title, search, recent cards and sortable columns before tools", async ({ page }) => {

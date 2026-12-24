@@ -6,8 +6,8 @@ export const BACKOFF_BASE_MS = 1_000, BACKOFF_MAX_MS = 30_000, LIVE_SETTLE_MS = 
 export const backoffMs = (attempt: number, random: () => number) =>
   Math.round(Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** attempt) * (0.5 + random() / 2));
 
-export const SETTINGS_ROUTES: Want = [["settings"], ["dnd"], ["modelUses"], ["settingsHistory", SETTINGS_HISTORY.recent], ["settingsHistory", SETTINGS_HISTORY.all]];
-export const SETTINGS_REVISED: Want = [...SETTINGS_ROUTES, ["settingsModels"]];
+export const SETTINGS_ROUTES: Want = [["settings"], ["settingsHistory", SETTINGS_HISTORY.recent], ["settingsHistory", SETTINGS_HISTORY.all]];
+export const SETTINGS_REVISED: Want = [...SETTINGS_ROUTES, ["settingsModels"], ["quota"]];
 
 export function routesFor(events: readonly ChangeEvent[], store: Pick<Store, "readIds" | "wantedIds">): Want {
   const routes: (readonly [Parameters<Store["get"]>[0], string?])[] = [];
@@ -53,13 +53,14 @@ export class Live {
   private timer: number | null = null;
   private settling: number | null = null;
   private healing: number | null = null;
+  private asking: number | null = null;
   private attempt = 0;
   private stopped = false;
   private healTries = 0;
   private turnedAway = false;
   constructor(private readonly store: Store, private readonly host: LiveHost = browserHost()) {}
   private hidden = () => this.host.document.visibilityState === "hidden";
-  private clear(field: "timer" | "settling" | "healing") { if (this[field] !== null) this.host.clearTimeout(this[field]!); this[field] = null; }
+  private clear(field: "timer" | "settling" | "healing" | "asking") { if (this[field] !== null) this.host.clearTimeout(this[field]!); this[field] = null; }
 
   start(): () => void {
     const onVisibility = () => { if (this.hidden()) return this.pause(); if (this.store.status("settings") !== "pending") void this.store.invalidate(SETTINGS_ROUTES); this.resume(); };
@@ -84,7 +85,7 @@ export class Live {
     };
   }
 
-  private pause(): void { this.clear("timer"); this.clear("settling"); this.clear("healing"); this.socket?.close(); this.socket = null; }
+  private pause(): void { this.clear("timer"); this.clear("settling"); this.clear("healing"); this.clear("asking"); this.socket?.close(); this.socket = null; }
 
   private reconnectIfTaken(): void {
     if (!this.turnedAway || this.store.denied || this.stopped || this.socket || this.timer !== null || this.hidden()) return;
@@ -108,6 +109,15 @@ export class Live {
     this.clear("healing"); this.healTries = 0; void this.store.readFailed();
   }
 
+  /** Its tries are its own: a version that cannot be read must not use up those of the lists. */
+  private askCore(refreshing: boolean, tries = 0): void {
+    const socket = this.socket;
+    void this.store.readCore(refreshing).then((failed) => {
+      if (!failed || this.socket !== socket || tries >= HEAL_TRIES) return;
+      this.asking = this.host.setTimeout(() => { this.asking = null; if (!this.store.denied) this.askCore(false, tries + 1); }, backoffMs(tries, this.host.random));
+    });
+  }
+
   private wentDown(): void {
     if (this.settling === null && this.store.live === "open") this.settling = this.host.setTimeout(() => { this.settling = null; this.store.setLive("down"); }, LIVE_SETTLE_MS);
   }
@@ -124,7 +134,7 @@ export class Live {
       },
       closed: (refused) => {
         if (this.socket !== socket) return;
-        this.socket = null; this.wentDown();
+        this.socket = null; this.clear("asking"); this.wentDown();
         if (!refused) return this.retry();
         this.turnedAway = true; this.store.credentialRefused();
       },
@@ -136,6 +146,8 @@ export class Live {
     this.cursor = message.cursor;
     // Desk writes have no event of their own. Even an idle batch can follow a save.
     this.store.refreshViews(opened || "resync" in message);
+    if (opened || "resync" in message) this.store.talksDoubted();
+    if (opened || "resync" in message || message.events.some((e) => e.source === "outgoing")) this.store.outgoingChanged();
     if ("resync" in message) { this.store.talkChanged(); this.store.reportsChanged(); }
     else if (fromTail || opened) this.store.talkTailed();
     if (opened || "resync" in message) this.store.runsChanged();
@@ -143,12 +155,15 @@ export class Live {
       const runs = new Set(message.events.filter((e) => e.source === "goals" && e.kind === "run").map((e) => e.id));
       if (runs.size) this.store.runsChanged(runs);
     }
-    if ("resync" in message || fromTail) void this.store.refresh();
+    const refreshing = "resync" in message || fromTail;
+    // The core may have been replaced while the stream was down.
+    if (opened) this.askCore(refreshing);
+    if (refreshing) void this.store.refresh();
     else {
       const routes = routesFor(message.events, this.store), agents = talkAgents(message.events);
       const reports = [...new Set(message.events.filter((e) => e.source === "reports").map((e) => e.id))];
       if (routes.length) void this.store.invalidate(routes);
-      if (agents.length) this.store.talkChanged(agents);
+      if (agents.length) { if (!opened) this.store.talksDoubted(agents); this.store.talkChanged(agents); }
       if (reports.length) this.store.reportsChanged(reports);
       if (opened) this.healNow();
     }

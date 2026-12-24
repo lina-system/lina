@@ -1,9 +1,15 @@
-import type { GoalItem, Item, Run, TaskItem } from "../api/client";
+import type { Answer, GoalItem, Item, Run, TaskItem } from "../api/client";
 import { imagesOnly } from "../../../web/src/markdown";
 import { dayLabel } from "../time";
 import { READING_WORD, SEP, W } from "../words";
 import { endable, ownTodo } from "./items";
 import { answerLabel, choices, goalAsk, todoTitle } from "./todos";
+
+/** An approval names the request it was read on, so the core refuses it once the card asks for something else. */
+export function optionAnswer(item: Item, option: string): Answer {
+  const revision = item.kind === "todo" ? item.todo.approval?.revision : undefined;
+  return option === "approve" && revision ? { option, revision } : { option };
+}
 
 export interface Spend { readonly budget: string; readonly used: string; readonly left: string; readonly results: readonly { readonly label: string; readonly href: string }[] }
 
@@ -72,6 +78,10 @@ export interface Card {
   readonly id: string; readonly mark: Mark; readonly title: string; readonly struck: boolean; readonly agent: string;
   /** An open question's small line above its title: that it is a question, whose it is and which goal it belongs to. */
   readonly above: string | null;
+  /** A judgement recommends nothing, and its small line says that it is one. */
+  readonly judgement: boolean;
+  /** Why a question is asked, open or answered; null on every other card and when the agent gave none in words. */
+  readonly reason: string | null;
   readonly status: string; readonly folded: boolean; readonly options: readonly CardOption[]; readonly pictures: boolean;
   readonly rest: boolean; readonly approval: { readonly line: string | null; readonly code: boolean; readonly wraps: boolean } | null; readonly file: ResultFile | null;
   readonly spend: Spend | null;
@@ -83,7 +93,7 @@ const closed = (item: Item) => item.state === "done" || item.state === "dropped"
 
 export function cardOf(item: Item, context: CardContext): Card {
   const name = context.names.get(item.agent) ?? "";
-  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, above: null, status: item.line, folded: false, options: [], pictures: false, rest: false, approval: null, file: item.state === "done" ? resultFile(item, context.rows) : null, spend: null };
+  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, above: null, judgement: false, reason: null, status: item.line, folded: false, options: [], pictures: false, rest: false, approval: null, file: item.state === "done" ? resultFile(item, context.rows) : null, spend: null };
   if (item.kind === "task") return { ...card, mark: { kind: "task", step: item.state === "not_started" ? "not_started" : item.state === "done" ? "passed" : "going" } };
   if (item.kind === "goal") {
     const spend = spendOf(item);
@@ -102,13 +112,16 @@ export function cardOf(item: Item, context: CardContext): Card {
   // A question that went ahead on its recommendation stays a question the person can still answer (lina#709). The gate
   // never goes ahead (lina#112).
   const wentAhead = item.todo.went_ahead && !item.todo.approval;
+  // The core makes a question without options endable once its goal ends; one already answered stays a question.
+  const answered = closed(item) && !!item.todo.answer;
+  const reason = item.todo.approval || (endable(item) && !answered) || goalAsk(item) ? null : item.todo.reason.trim() || null;
 
   if (closed(item) && !wentAhead) {
     if (item.todo.answered_by === "agent" && item.todo.answer_source !== "this_turn") {
-      return { ...card, mark: { kind: "agent" }, folded: true, title: todoTitle(item, goal?.title), status: (item.todo.note ?? item.line).replace(/\s+/g, " ").trim() };
+      return { ...card, reason, mark: { kind: "agent" }, folded: true, title: todoTitle(item, goal?.title), status: (item.todo.note ?? item.line).replace(/\s+/g, " ").trim() };
     }
     const answer = item.todo.answer === null ? "" : optionOf(answerLabel(item, item.todo.answer)).label.replace(/\s+/g, " ").trim();
-    return { ...card, folded: true, struck: !answer, title: todoTitle(item, goal?.title), status: answer };
+    return { ...card, reason, folded: true, struck: !answer, title: todoTitle(item, goal?.title), status: answer };
   }
   const mark: Mark = endable(item) ? { kind: "checkbox", ticked: context.ticked } : { kind: "question" };
   const struck = endable(item) && context.ticked;
@@ -124,18 +137,19 @@ export function cardOf(item: Item, context: CardContext): Card {
       approval: { line: words.about ?? null, code: words.command, wraps: words.beside.length > 0 },
     };
   }
-  const asked = goalAsk(item), recommend = item.todo.recommend;
+  const asked = goalAsk(item), { judgement } = item.todo, recommend = judgement ? undefined : item.todo.recommend;
   const options = choices(item).map((value): CardOption => ({ value, ...optionOf(answerLabel(item, value)), recommended: value === recommend }));
   // Gone ahead, the card says what was taken and that it was taken by default; another option is the person's correction.
-  const taken = wentAhead ? optionOf(answerLabel(item, item.todo.answer ?? recommend ?? "")).label.replace(/\s+/g, " ").trim() : "";
+  const taken = wentAhead ? optionOf(answerLabel(item, item.todo.answer ?? item.todo.recommend ?? "")).label.replace(/\s+/g, " ").trim() : "";
   const canTakeRest = (row: Item) => row.kind === "todo" && row.goal_id !== null && row.goal_id === item.goal_id
     && !closed(row) && (row.on_person || row.todo.went_ahead) && !row.todo.approval && !row.todo.judgement
     && row.todo.options.length > 0 && !!row.todo.recommend;
   // A goal's ask with no line of its own has the goal's title in its own title, so only the agent names it.
   const owner = (asked && !item.line) || !goal?.title ? name : goal.title;
   return {
-    ...card, mark, struck, title: todoTitle(item, goal?.title),
-    above: mark.kind === "question" ? [W.ask, name, owner === name ? null : owner].filter(Boolean).join(SEP) : null,
+    ...card, reason, mark, struck, title: todoTitle(item, goal?.title),
+    judgement,
+    above: mark.kind === "question" ? [judgement ? W.judgement : W.ask, name, owner === name ? null : owner].filter(Boolean).join(SEP) : null,
     status: wentAhead ? `${W.byDefault}${SEP}${taken}` : mark.kind === "question" ? "" : owner,
     options: [...options.filter((option) => option.recommended), ...options.filter((option) => !option.recommended)],
     pictures: options.every((option) => option.picture !== null),

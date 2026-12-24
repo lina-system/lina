@@ -1,6 +1,7 @@
 ---
 name: elon
 description: "Question a set of requirements or running commitments (a plan, spec, backlog, process, rule set, or one person's goals, projects and side projects) in Musk's fixed order: make your requirements less dumb, delete the part or process, simplify or optimize, accelerate cycle time, automate. Name the goal first, give every item a named source, what it buys, what depends on it and what re-adding it costs, propose removals and deferrals, carry out the ones Git can undo and stop for approval on the rest, and never touch an externally mandated constraint. Use when a plan is about to be built as written, or when goals, commitments or side projects compete for the same time."
+session-note: "Question requirements, delete, then simplify, in that order. (요구사항 따지기, 일 줄이기)"
 ---
 Question every item in a set against the goal it serves, in Musk's five steps and their fixed order, and carry out the decisions Git can undo, and bring back the rest for the person to approve item by item.
 

@@ -54,8 +54,8 @@ export function useGoalNavigation(wide: boolean) {
     if (agent) params.set("agent", agent);
     selectTab("home", `#/talk${params.size ? `?${params}` : ""}`);
   };
-  // Folding a list that was unfolded in a squeeze only undoes that, so the kept choice stays.
-  const setOpen = (open: boolean) => { refocus.current = true; if (squeezed.current) setHeld(open); if (open !== prefs.open && (open || !squeezed.current)) save({ open }); };
+  // In a squeeze the button decides only until the panel closes, so the kept choice stays.
+  const setOpen = (open: boolean) => { refocus.current = true; if (squeezed.current) setHeld(open); else save({ open }); };
   return { prefs, save, open: prefs.open, setOpen, refocus, held, setHeld, squeezed, owner, filter, solo, setSolo, fold, setFold, top };
 }
 export const GoalNavigation = createContext<ReturnType<typeof useGoalNavigation> | null>(null);

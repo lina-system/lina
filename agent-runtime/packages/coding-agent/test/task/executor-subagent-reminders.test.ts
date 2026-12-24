@@ -580,11 +580,11 @@ describe("runSubprocess", () => {
 	});
 
 	it.each([
-		// A failed turn is attributed with its resolved provider and model.
+		// A failed turn reports the error as it came, with neither its provider nor its model.
 		[
 			"error",
 			"Connect error invalid_argument: Error",
-			{ aborted: false, error: "[openai/mock] Connect error invalid_argument: Error" },
+			{ aborted: false, error: "Connect error invalid_argument: Error" },
 		],
 		// An internal turn abort (no caller signal or runtime limit) reports the assistant's errorMessage, not
 		// "Cancelled by caller": the eval agent() bridge re-raises it, so a generic reason surfaces opaquely.

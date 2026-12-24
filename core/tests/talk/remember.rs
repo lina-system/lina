@@ -183,6 +183,49 @@ async fn remember_shared_own_replaces_and_similarity() {
     }
 }
 
+/// A line replaced by one agent's private line: only that agent is told which line replaced it.
+#[tokio::test]
+async fn remember_names_a_private_successor_only_to_its_own_agent() {
+    const NEW: &str = "Rowan moved to Porto in December.";
+    let (db, _, _) = start_agents(
+        "talk_remember_private_successor",
+        &["alpha", "beta"],
+        vec![],
+    );
+    page(&db, PAGE, "*").await;
+    let old = line(&db, PAGE, "agent", "Rowan lives in Lisbon.").await;
+    let private: i64 = q1(
+        &db,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+         VALUES ('alpha', $1, '2026-11-21', 'agent', 'Rowan lives in Faro.') RETURNING line_id",
+        &[&PAGE],
+    )
+    .await;
+    db_exec(
+        &db,
+        "UPDATE memory.lines SET state = 'replaced', replaced_by = $2 WHERE line_id = $1",
+        &[&old, &private],
+    )
+    .await;
+    let args = json!({"text": NEW, "replaces": format!("line:{old}")});
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_alpha", remember (args.clone())), says("Known."),
+            rcall!("call_beta", remember (args)), says("Known.")
+        },
+    );
+    for agent in ["alpha", "beta"] {
+        post(&core, agent, "I moved from there to Porto in December.").await;
+    }
+    let sent = m.requests();
+    let alphas = res(&sent[1], "call_alpha").to_string();
+    has! { &alphas; &format!("line:{old} was already replaced by line:{private}") };
+    let betas = res(&sent[3], "call_beta").to_string();
+    has! { &betas; &format!("line:{old} is already ended or replaced") };
+    lacks! { &betas; &format!("line:{private}") };
+}
+
 #[tokio::test]
 async fn remember_refusals_and_page_scope() {
     // 1. Secret, empty, long, bad ref, unserved about, and missing person message.

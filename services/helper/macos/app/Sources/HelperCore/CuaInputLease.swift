@@ -16,6 +16,7 @@ final class CuaInputLease: Sendable {
         let expires: TimeInterval
     }
     private let state = Locked<Lease?>(nil)
+    private let granted = Locked(0)
     private let now: @Sendable () -> TimeInterval
 
     init(now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
@@ -45,6 +46,7 @@ final class CuaInputLease: Sendable {
             if let current = active(&lease, at: time), current.holder != holder {
                 throw HelperError(.busy, current.detail)
             }
+            granted.withLock { $0 += 1 }
             lease = Lease(holder: holder, expires: time + ttl)
             return Snapshot(holder: holder, seconds: Int(ceil(ttl))).json
         }
@@ -59,6 +61,9 @@ final class CuaInputLease: Sendable {
             lease = nil
         }
     }
+
+    /// How often a lease was granted, so a lease that began and ended between two checks still shows.
+    var grants: Int { granted.withLock { $0 } }
 
     func status() -> JSONValue {
         state.withLock { active(&$0, at: now()).map { .object($0.json) } ?? .null }

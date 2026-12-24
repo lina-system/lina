@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
+use lina_core::intake::{self, IntakeConfig, IntakeRequest, Source};
+use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::permissions::redact::SECRET;
 use lina_core::store::{AgentId, Store};
 use lina_mock_magpie as magpie;
@@ -29,7 +31,7 @@ use support::Database;
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
+    lina_core::http_client::builder()
         .no_proxy()
         .default_headers(support::client_headers("web"))
         .build()
@@ -1371,4 +1373,167 @@ async fn saving_goal_edit_and_holding_later_turn_share_lock_order() {
         .unwrap();
     assert!(refreshed.contains("Updated A"), "{refreshed}");
     assert!(!refreshed.contains("Original A"), "{refreshed}");
+}
+
+/// Lets a hold of `queued` and `rival` queue for the events' lock, in the order `rival_first` names, before either gets
+/// it. `pid` is the session `rival` runs on.
+async fn hold_beside<T: Send + 'static>(
+    db: &Database,
+    core: &Core,
+    queued: &str,
+    (pid, rival): (i32, impl Future<Output = T> + Send + 'static),
+    rival_first: bool,
+) -> (reqwest::Response, T) {
+    let (owner, conn) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let blocked = async |what: &str, waiting: &str| {
+        let sql =
+            format!("SELECT EXISTS (SELECT FROM pg_locks AS w WHERE NOT w.granted AND {waiting})");
+        timeout(Duration::from_secs(20), async {
+            while !owner.query_one(&sql, &[]).await.unwrap().get::<_, bool>(0) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{what} never waited, rival first: {rival_first}"));
+    };
+    let rival_waits = format!("w.pid = {pid}");
+    // Only a hold locks a row of talk.queued_edits. pg_stat_activity would stand still in the transaction that asks.
+    let hold_waits = "EXISTS (SELECT FROM pg_locks AS l WHERE l.pid = w.pid AND l.granted
+        AND l.mode = 'RowShareLock' AND l.relation = 'talk.queued_edits'::regclass
+        AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+    let hold = post_edit(core, "alpha", queued, "hold", json!({}));
+    tokio::pin!(hold);
+
+    owner
+        .batch_execute("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))")
+        .await
+        .unwrap();
+    let mut rival = Some(rival);
+    let mut running = None;
+    if rival_first {
+        running = rival.take().map(tokio::spawn);
+        blocked("the rival", &rival_waits).await;
+    }
+    tokio::select! {
+        early = &mut hold => panic!("the hold did not wait: {:?}", early.text().await),
+        () = blocked("the hold", hold_waits) => {}
+    }
+    if let Some(rival) = rival {
+        running = Some(tokio::spawn(rival));
+        blocked("the rival", &rival_waits).await;
+    }
+    owner.batch_execute("COMMIT").await.unwrap();
+    (hold.await, running.unwrap().await.unwrap())
+}
+
+/// A store with one connection, and the session it runs on.
+async fn one_session(db: &Database) -> (Store, i32) {
+    let one = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let pid = one
+        .shared(async |tx| Ok(tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0)))
+        .await
+        .unwrap();
+    (one, pid)
+}
+
+#[tokio::test]
+async fn holding_and_forgetting_the_same_queued_message_share_lock_order() {
+    for (name, forget_first) in [("edit_forget_first", true), ("edit_hold_first", false)] {
+        let (db, store, _magpie, core) = setup(name).await;
+        let conv = seed_app_conversation(&store, "alpha").await;
+        let seed = async |state, text: String| {
+            seed_turn_message(&store, "alpha", conv, state, "user", &text, json!({})).await
+        };
+        let (_, _, queued) = seed("queued", "I like green tea.".into()).await;
+        let (asking, _, _) = seed("running", format!("Forget msg:{queued}")).await;
+
+        let (one, pid) = one_session(&db).await;
+        let refs = [TargetRef::Message(queued.clone())];
+        let forget = async move {
+            forget::run(
+                &one,
+                None,
+                &AgentId::new("alpha"),
+                asking,
+                &refs,
+                Scope::Item,
+            )
+            .await
+        };
+        let (held, forgotten) = hold_beside(&db, &core, &queued, (pid, forget), forget_first).await;
+
+        assert_eq!(
+            forgotten
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"))
+                .forgotten,
+            [format!("msg:{queued}")],
+            "{name}"
+        );
+        // A message that is already forgotten is no longer queued; that is the hold's own answer, not a failure.
+        let status = held.status();
+        let body = held.text().await.unwrap();
+        assert_eq!(
+            status,
+            if forget_first { 409 } else { 200 },
+            "{name}: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn holding_a_queued_message_and_a_new_message_to_its_chat_both_go_through() {
+    const TEXT: &str = "Please also look at the lemon tree.";
+    for (name, message_first) in [("edit_message_first", true), ("edit_message_second", false)] {
+        let (db, store, _magpie, core) = setup(name).await;
+        let conv = seed_app_conversation(&store, "alpha").await;
+        let (_, _, queued) = seed_turn_message(
+            &store,
+            "alpha",
+            conv,
+            "queued",
+            "user",
+            "I like green tea.",
+            json!({}),
+        )
+        .await;
+
+        let (one, pid) = one_session(&db).await;
+        let request = IntakeRequest {
+            request_key: Uuid::new_v4().to_string(),
+            agent: "alpha".into(),
+            source: Source::Owner,
+            sender: "owner".into(),
+            text: TEXT.into(),
+            outside: None,
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        };
+        let message = async move {
+            intake::receive(&one, &request, &IntakeConfig::default())
+                .await
+                .map(drop)
+                .map_err(|error| format!("{error:?}"))
+        };
+        let (held, received) =
+            hold_beside(&db, &core, &queued, (pid, message), message_first).await;
+
+        let status = held.status();
+        let body = held.text().await.unwrap();
+        assert_eq!((status.as_u16(), received), (200, Ok(())), "{name}: {body}");
+        let stored: i64 = store
+            .scoped(&AgentId::new("alpha"), async |tx| {
+                let sql = "SELECT count(*) FROM talk.turns JOIN talk.messages USING (turn_id)
+                    WHERE talk.turns.conversation_id = $1 AND state = 'queued' AND strpos(content, $2) > 0";
+                Ok(tx.query_one(sql, &[&conv, &TEXT]).await?.get(0))
+            })
+            .await
+            .unwrap();
+        assert_eq!(stored, 1, "{name}");
+    }
 }

@@ -1,6 +1,9 @@
 import { writeFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import { drawnContrast, gotoSynthetic, settledAnimations } from "./helpers";
+import { type AgentTalkHistory, type CoreReportSummary, routePath, talkPath } from "../../client/src/api/client";
+import { SyntheticSource } from "../src/data/synthetic-source";
+import { drawnContrast, gotoSynthetic, LIST_ROUTES, serveCore, settledAnimations } from "./helpers";
+import { longTalk } from "./long-talk";
 
 // The chat layout rules of docs/design/chat.md, measured on the drawn page in Chromium and WebKit (projects layout-*).
 const SIZES = [
@@ -98,7 +101,12 @@ async function openLayout(page: Page, panel: boolean): Promise<void> {
   if (panel) await expect(page.getByTestId("side-head")).toBeVisible();
   await settledAnimations(page);
   const scroller = page.locator((page.viewportSize()?.width ?? 0) < 900 ? ".phone-main" : ".agent-talk-turns");
-  await expect.poll(() => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThanOrEqual(1);
+  // The approval card makes the controls taller before the browser reports that size and the app makes room for it. Until
+  // then the thread can stand at its end with its last lines under the card, so the end counts only with that room made.
+  await expect.poll(() => scroller.evaluate((el) => {
+    const controls = document.querySelector<HTMLElement>(".talk-controls"), room = document.documentElement.style.getPropertyValue("--chat-controls-height");
+    return controls && room === `${controls.offsetHeight}px` ? Math.round(el.scrollHeight - el.scrollTop - el.clientHeight) : Infinity;
+  })).toBeLessThanOrEqual(1);
 }
 
 type JumpWindow = typeof window & { jumpTrace: ReturnType<typeof traceJump> };
@@ -454,7 +462,7 @@ test.describe("conversation surfaces", () => {
     }
   });
 
-  test("the agent panel close button shares the identity row and the ground fills the panel", async ({ page }) => {
+  test("the agent panel close button shares the identity row and the page's ground fills the panel", async ({ page }) => {
     for (const width of [1024, 1440]) {
       await page.setViewportSize({ width, height: 900 });
       await gotoSynthetic(page, "#/talk/ag-1/me", "&chats=demo&todos=prepared");
@@ -465,7 +473,7 @@ test.describe("conversation surfaces", () => {
         return box.top + box.height / 2;
       });
       expect.soft(await center("side-close")).toBeCloseTo(await center("side-agent"), 0);
-      await expect.soft(panel).toHaveCSS("background-color", await page.locator(".agent-talk-turns").evaluate(el => getComputedStyle(el).backgroundColor));
+      await expect.soft(panel).toHaveCSS("background-color", await page.locator("body").evaluate(el => getComputedStyle(el).backgroundColor));
     }
   });
 
@@ -517,7 +525,7 @@ test.describe("conversation surfaces", () => {
       await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared&chat=long");
       const dock = page.locator(".talk-dock");
       await expect(dock).toBeVisible();
-      for (const group of [dock, page.locator(".talk-card:has(.item-card-star)").first()]) {
+      for (const group of [dock, page.locator(".talk-card:has(.item-card-pick)").first()]) {
         const buttons = group.locator(".item-card-tile");
         const primary = await buttons.first().evaluate(el => {
           const style = getComputedStyle(el);
@@ -553,8 +561,8 @@ test.describe("conversation surfaces", () => {
       expect.soft(details.date).not.toBe("none");
       expect.soft(details.input).not.toBe("rgba(0, 0, 0, 0)");
       expect.soft(details.bottom).toBeGreaterThanOrEqual(8);
-      const [red, green] = details.bubbleChannels;
-      expect.soft(green - red).toBeGreaterThanOrEqual(12);
+      const [red, , blue] = details.bubbleChannels;
+      expect.soft(blue - red).toBeGreaterThanOrEqual(12);
     });
   }
 
@@ -573,7 +581,7 @@ test.describe("conversation surfaces", () => {
       for (const colorScheme of ["light", "dark"] as const) {
         await page.emulateMedia({ colorScheme });
         await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared");
-        const reference = await page.locator(".talk-card .item-card.is-row:has(.item-card-ring)").first().evaluate(surface);
+        const reference = await page.locator(".talk-card .item-card.is-todo.is-row:has(.prepared)").first().evaluate(surface);
         await gotoSynthetic(page, "#/threads/ag-1/G1", "&chats=demo&todos=prepared");
         const rows = page.locator(".thread-context > ul:first-child > li");
         await expect(rows.nth(1)).toContainText("할 일");
@@ -613,14 +621,14 @@ test.describe("conversation surfaces", () => {
       const left = (selector: string) => el.querySelector(selector)!.getBoundingClientRect().left;
       const dash = el.querySelector(".item-card-ring-dash")!;
       return {
-        ground: getComputedStyle(el).backgroundColor, chat: getComputedStyle(document.querySelector(".agent-talk-turns")!).backgroundColor,
-        edge: left(".group-card") - left("h3"), divider: left(".row") - left(".item-card-ring"),
+        ground: getComputedStyle(el.closest(".side-panel")!).backgroundColor, page: getComputedStyle(document.body).backgroundColor,
+        edge: left(".rows.group-card") - left("h3"), inset: left(".row-mark") - left(".row"),
         dash: dash.getBoundingClientRect().width, ink: getComputedStyle(dash).stroke,
       };
     });
-    expect.soft(panel.ground).toBe(panel.chat);
+    expect.soft(panel.ground).toBe(panel.page);
     expect.soft(panel.edge).toBe(0);
-    expect.soft(panel.divider).toBe(0);
+    expect.soft(panel.inset).toBe(12);
     expect.soft(panel.dash).toBeGreaterThanOrEqual(12);
     expect.soft(panel.ink).not.toContain("rgba");
     for (const selector of [".talk-waiting button span", ".talk-card .item-card-status span"]) {
@@ -675,6 +683,8 @@ test.describe("conversation surfaces", () => {
   for (const colorScheme of ["light", "dark"] as const) {
     test(`${colorScheme}: transcript cards stand apart from the page and message bubbles`, async ({ page }) => {
       await page.emulateMedia({ colorScheme });
+      // The scene's messages are minutes old: shortly after midnight a date line would part the two cards.
+      await page.clock.setFixedTime(new Date(2026, 11, 20, 12));
       await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=many&finished=many&chat=long");
       const chat = page.getByTestId("agent-talk");
       await expect(chat.locator(".talk-card .is-question").first()).toBeVisible();
@@ -865,6 +875,145 @@ test.describe("reading up while the thread changes size (lina#745)", () => {
   }
 });
 
+test.describe("lists that arrive after the chat is drawn (lina#2665)", () => {
+  test.use({ serviceWorkers: "block" });
+  for (const size of [SIZES[0], SIZES[1], SIZES[2]]) for (const up of [false, true]) {
+    test(`${size.name}: a chat ${up ? "read further up stays where the person reads" : "at its end stays there"} when the lists arrive and a card docks`, async ({ page }) => {
+      const layout = new SyntheticSource({ layout: true }), history = await layout.agentTalkHistory("ag-1");
+      if (history.kind !== "data") throw new Error("no history");
+      const lists = new Map<string, unknown>();
+      for (const [name, id] of LIST_ROUTES) { const read = await layout.read(name, id); if (read.kind === "data") lists.set(routePath(name, id), read.data); }
+      let arrive = () => {};
+      const arrived = new Promise<void>((done) => { arrive = done; });
+      await serveCore(page, {
+        talk: history.data as AgentTalkHistory,
+        mutate: (_source, bodies) => { for (const [path, body] of lists) bodies.set(path, body); },
+        onApi: async (_route, url) => { if (lists.has(`${url.pathname}${url.search}`)) await arrived; return false; },
+      });
+      await page.setViewportSize(size.viewport);
+      await page.goto(`/app/#/talk/ag-1${size.viewport.width >= 1280 ? "/me" : ""}`);
+      const scroller = page.locator(size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns"), docked = page.locator(".item-card.is-docked");
+      const fromEnd = () => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
+      await expect(page.getByTestId("talk-mine").last()).toBeAttached();
+      await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+      await expect(docked).toHaveCount(0);
+      // Halfway up, so that there is thread above the place as well as below it. The message at the window's top edge is the
+      // one that stays: a card further down is drawn empty until its item is read, and moves what follows it.
+      const key = up ? await scroller.evaluate((el) => {
+        el.scrollTo({ top: Math.round((el.scrollHeight - el.clientHeight) / 2), behavior: "instant" });
+        const edge = el.getBoundingClientRect().top;
+        return [...el.querySelectorAll(".talk-group")].find((group) => group.getBoundingClientRect().bottom > edge + 1)!.getAttribute("data-thread-key")!;
+      }) : "";
+      const top = () => scroller.evaluate((el, key) => el.querySelector(`[data-thread-key="${key}"]`)!.getBoundingClientRect().top - el.getBoundingClientRect().top, key);
+      if (up) await expect(page.getByTestId("talk-jump")).toBeVisible();
+      const before = up ? await top() : 0;
+      arrive();
+      await expect(docked).toBeVisible();
+      await expect(page.getByTestId("talk-waiting")).toBeVisible();
+      await settledAnimations(page);
+      if (up) {
+        await expect.poll(async () => Math.abs((await top()) - before)).toBeLessThanOrEqual(1);
+        await expect(page.getByTestId("talk-jump")).toBeVisible();
+      } else {
+        await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+        await expect(page.getByTestId("talk-jump")).toHaveCount(0);
+      }
+    });
+  }
+});
+
+test.describe("a thread that shrinks and grows again before the scroll event (lina#2043)", () => {
+  test.use({ serviceWorkers: "block" });
+  for (const size of [SIZES[1], SIZES[2]]) {
+    test(`${size.name}: the chat stays at its end, and an owner who scrolled up stays where they are`, async ({ page }) => {
+      await page.setViewportSize(size.viewport);
+      await openLayout(page, false);
+      const m = await page.locator(size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns").evaluate(async (el) => {
+        const frames = async () => { for (let i = 0; i < 4; i += 1) await new Promise((done) => requestAnimationFrame(done)); };
+        const thread = document.querySelector<HTMLElement>("ol.talk")!, tall = thread.getBoundingClientRect().height;
+        const left = () => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight);
+        // Two changes with a layout between them and no frame, so the scroll event comes after both.
+        const shrinkThenGrow = async (less: number) => {
+          const before = el.scrollTop;
+          Object.assign(thread.style, { height: `${tall - less}px`, overflow: "hidden" });
+          await Promise.resolve();
+          const lowered = before - el.scrollTop;
+          thread.style.height = `${tall + 600}px`;
+          await frames();
+          const result = { lowered, left: left(), top: el.scrollTop };
+          thread.style.height = thread.style.overflow = "";
+          await frames();
+          return result;
+        };
+        const part = await shrinkThenGrow(200), whole = await shrinkThenGrow(tall);
+        const place = Math.round(el.scrollTop / 2);
+        el.scrollTo({ top: place, behavior: "instant" });
+        return { part, whole, place, up: await shrinkThenGrow(24) };
+      });
+      expect(m.part.lowered, JSON.stringify(m)).toBeGreaterThan(48);
+      expect(m.whole.lowered, JSON.stringify(m)).toBeGreaterThan(48);
+      expect([m.part.left, m.whole.left], JSON.stringify(m)).toEqual([0, 0]);
+      expect(Math.abs(m.up.top - m.place), JSON.stringify(m)).toBeLessThanOrEqual(1);
+      await expect(page.getByTestId("talk-jump")).toBeVisible();
+    });
+
+    test(`${size.name}: an owner who scrolls up slowly gets away from a thread that grows fast`, async ({ page }) => {
+      await page.setViewportSize(size.viewport);
+      await openLayout(page, false);
+      const tops = await page.locator(size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns").evaluate(async (el) => {
+        const frame = () => new Promise((done) => requestAnimationFrame(done));
+        const task = () => new Promise((done) => { const { port1, port2 } = new MessageChannel(); port1.onmessage = done; port2.postMessage(null); });
+        const thread = document.querySelector<HTMLElement>("ol.talk")!, seen: number[] = [];
+        let height = thread.getBoundingClientRect().height;
+        // Less than the 48 px that still count as the end, after two growths in the same frame.
+        for (let step = 0; step < 12; step += 1) {
+          await frame();
+          for (let grown = 0; grown < 2; grown += 1) { thread.style.minHeight = `${height += 60}px`; await task(); }
+          el.scrollBy({ top: -20, behavior: "instant" });
+          await task();
+          await frame();
+          seen.push(el.scrollTop);
+        }
+        return seen;
+      });
+      expect(tops.at(-1), JSON.stringify(tops)).toBeLessThan(tops[0]);
+      await expect(page.getByTestId("talk-jump")).toBeVisible();
+    });
+  }
+
+  test("1280: report cards that arrive under a goal's thread leave the latest answer in view", async ({ page }) => {
+    await page.setViewportSize(SIZES[1].viewport);
+    const now = Math.floor(Date.now() / 1000), talk = longTalk("ag-1", now);
+    const reports = Array.from({ length: 6 }, (_, i): CoreReportSummary => ({ id: `rep_${i}`, agent: "ag-1", item_id: "G1", private: false, title: `보고서 ${i + 1}`, summary: "변경 목록", version: 1, createdAt: now, updatedAt: now }));
+    let release = () => {};
+    const held = new Promise<void>((done) => { release = done; });
+    await serveCore(page, {
+      routes: [...LIST_ROUTES, ["item", "G1"]],
+      onApi: async (route, url) => {
+        if (url.pathname === "/api/lina/reports") { await held; await route.fulfill({ json: { reports } }); return true; }
+        if (url.pathname !== talkPath("G1")) return false;
+        await route.fulfill({ json: { ...talk, session_id: "conv-G1" } });
+        return true;
+      },
+    });
+    await page.goto("/app/#/threads/ag-1/G1");
+    const thread = page.getByTestId("goal-thread"), scroller = thread.locator(".agent-talk-turns");
+    await expect(thread.getByTestId("talk-reply")).toHaveCount(talk.messages.length / 2);
+    await settledAnimations(page);
+    const top = () => scroller.evaluate(async (el) => {
+      for (let i = 0; i < 4; i += 1) await new Promise((done) => requestAnimationFrame(done));
+      return el.scrollTop;
+    });
+    const before = await top();
+    expect(before).toBeGreaterThan(2000);
+    release();
+    await expect(thread.getByTestId("goal-outputs").getByRole("listitem")).toHaveCount(reports.length);
+    await settledAnimations(page);
+    expect(await top()).toBeCloseTo(before, 0);
+    await expect(thread.getByTestId("talk-reply").last()).toBeInViewport();
+  });
+});
+
 test.describe("phone screen change and arrivals (lina#665)", () => {
   test.use({ serviceWorkers: "block" });
 
@@ -1012,8 +1161,13 @@ test.describe("agent parts (lina#668)", () => {
         await expect(many.locator(".step.is-failed")).toHaveCount(1);
         // Plain lines with grey marks: a failed step says so in words, on its row and on the summary row.
         await expect(many.locator(".step.is-failed")).toHaveText("명령 실행 · restic snapshots --host mail실패 · 1.3초");
-        await expect(many.getByRole("button")).toContainText("실패");
-        expect(await many.locator(".step").evaluateAll((rows) => rows.map((row) => [row.getBoundingClientRect().height, getComputedStyle(row).borderTopWidth, getComputedStyle(row.querySelector(".step-icon")!).color === getComputedStyle(row.querySelector(".steps-time")!).color]))).toEqual([[22, "0px", true], [22, "0px", true], [22, "0px", true]]);
+        await expect(many.locator(":scope > button.steps-row")).toContainText("실패");
+        // Only the summary row and the one step with a decision are buttons; the plain steps are not.
+        await expect(many.getByRole("button")).toHaveCount(2);
+        expect(await many.locator(".step").evaluateAll((rows) => rows.map((row) => row.querySelectorAll("button, [role=button]").length))).toEqual([0, 1, 0]);
+        // The second step has a decision to open: on a phone its row keeps the full touch height.
+        const opens = size.viewport.width < 900 ? 44 : 22;
+        expect(await many.locator(".step").evaluateAll((rows) => rows.map((row) => [row.getBoundingClientRect().height, getComputedStyle(row).borderTopWidth, getComputedStyle(row.querySelector(".step-icon")!).color === getComputedStyle(row.querySelector(".steps-time")!).color]))).toEqual([[22, "0px", true], [opens, "0px", true], [22, "0px", true]]);
         // The code block: its language, numbered lines, and the numbers are not part of the text.
         const code = labelled.getByTestId("code-block");
         await expect(code.locator(".code-lang")).not.toBeEmpty();
@@ -1026,10 +1180,11 @@ test.describe("agent parts (lina#668)", () => {
           await expect(code.getByRole("button", { name: "복사됨" })).toBeVisible();
           expect((await page.evaluate(() => navigator.clipboard.readText())).split("\n")).toHaveLength(lines);
         }
-        // The question's options are round chips, the recommended one first with its star.
+        // The question's options are round chips, the recommended one first and marked in words, with the reason under them.
         const chips = page.locator(".talk-card .item-card.is-question:not(.is-approval) .item-card-tile");
-        await expect(chips.first().locator(".item-card-star")).toBeVisible();
-        await expect(chips.nth(1).locator(".item-card-star")).toBeHidden();
+        await expect(chips.first().locator(".item-card-pick")).toBeVisible();
+        await expect(chips.nth(1).locator(".item-card-pick")).toHaveCount(0);
+        await expect(page.locator(".talk-card .item-card-tiles + .item-card-reason").first()).toBeVisible();
         // The docked approval keeps its label above it.
         await expect(page.getByTestId("talk-dock").getByTestId("kind-label")).toHaveText("처리하기");
         await labelled.scrollIntoViewIfNeeded();

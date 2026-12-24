@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! The peer refiner: what an agent learns from an ended handed part is kept on its own private
 //! page about the other agent (`agent:<doer>@<caller>`), citing the row that told it the end.
 

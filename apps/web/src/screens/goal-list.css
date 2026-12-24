@@ -17,27 +17,29 @@
 /* The rail stands on the mat: destinations from the top, the person at the foot. */
 .split[data-rail] > .sidebar { padding: 0; border: 0; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .app-sidebar, .destinations { display: flex; align-items: center; }
-.app-sidebar[data-mode=rail] { --rail-box: 42px; --rail-item: clamp(34px, (100dvh - 116px) / 7, 42px); flex-direction: column; width: var(--rail-width); overflow-y: auto; scrollbar-width: none; padding-block: 6px 0; }
+.app-sidebar[data-mode=rail] { --rail-box: 42px; --rail-item: clamp(34px, (100dvh - 122px) / 7, 42px); flex-direction: column; width: var(--rail-width); overflow-y: auto; scrollbar-width: none; padding-block: 10px 0; }
 .app-sidebar[data-mode=rail] .destinations { flex-direction: column; flex: 1; gap: 6px; }
-.app-sidebar[data-mode=rail] button { position: relative; display: grid; place-items: center; flex: none; width: var(--rail-box); height: var(--rail-item); min-height: 0; border-radius: var(--r-box); color: var(--label-2); transition: background-color var(--motion); }
+.app-sidebar[data-mode=rail] button { position: relative; display: grid; place-items: center; flex: none; width: var(--rail-box); height: var(--rail-item); min-height: 0; border-radius: var(--r-box); color: inherit; transition: background-color var(--motion); }
 .app-sidebar[data-mode=rail] button:hover { background: var(--hover); }
 .app-sidebar[data-mode=rail] :is(button[aria-current], .open-search[aria-expanded=true]) { background: var(--flat-select); color: var(--flat-ink); }
 [data-look=rail-b] .app-sidebar[data-mode=rail] button[aria-current]::before { content: ""; position: absolute; left: calc(-1 * var(--gap)); width: 3px; height: 50%; border-radius: var(--r-pill); background: currentColor; }
 .app-sidebar[data-mode=rail] button > .icon { width: 20px; height: 20px; }
-.app-sidebar[data-mode=rail] .create { flex: none; margin-bottom: 18px; }
-.app-sidebar[data-mode=rail] .create > button { width: 36px; height: 36px; border-radius: var(--r-ctl); background: var(--accent-fill); color: var(--on-accent); }
-.app-sidebar[data-mode=rail] .create > button:hover { filter: brightness(0.92); }
-.app-sidebar[data-mode=rail] .create > button > .icon { width: 18px; height: 18px; }
-/* A menu of actions. The entry in hand is the focused one. It is fixed, because the rail clips what leaves it. */
-.action-menu { position: fixed; z-index: 10; display: flex; flex-direction: column; width: 200px; padding: 6px; border: var(--line) solid var(--edge); border-radius: var(--r-box); background: var(--raised); box-shadow: var(--shadow-float); }
-.create > .action-menu { top: calc(var(--frame-inset) + 6px); left: calc(var(--rail-width) - 6px); }
-.app-sidebar[data-mode=rail] .action-menu > button { display: flex; align-items: center; gap: 10px; width: 100%; height: auto; min-height: 36px; padding: 0 10px; border-radius: var(--r-ctl); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); text-align: left; }
-.app-sidebar[data-mode=rail] .action-menu > button:focus { background: color-mix(in srgb, var(--label) 7%, transparent); }
-.app-sidebar[data-mode=rail] .action-menu > button > .icon { flex: none; width: 17px; height: 17px; color: var(--label-2); }
+.app-sidebar[data-mode=rail] .brand-home { height: 36px; margin-bottom: 20px; }
+/* The brand's small drawing, for heights under 36px. The files carry the brand's own colours, which no token may restate. */
+.brand-symbol { width: 26px; height: 26px; background: url("../brand/lina-symbol-small.svg") center / contain no-repeat; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .brand-symbol { background-image: url("../brand/lina-symbol-small-dark.svg"); } }
+:root[data-theme="dark"] .brand-symbol { background-image: url("../brand/lina-symbol-small-dark.svg"); }
+/* Forced colours paint the rail in the system's palette, whatever theme was chosen, so the picture follows the system there. */
+@media (forced-colors: active) and (prefers-color-scheme: light) { :root[data-theme] .brand-symbol { background-image: url("../brand/lina-symbol-small.svg"); } }
+@media (forced-colors: active) and (prefers-color-scheme: dark) { :root[data-theme] .brand-symbol { background-image: url("../brand/lina-symbol-small-dark.svg"); } }
+:is(.app-sidebar, .goal-list) .mark { box-shadow: var(--shadow-face); }
+/* A picture covers the edge its face draws, so the edge is drawn once more above it. */
+:is(.app-sidebar, .goal-list) .mark:has(> .mark-picture)::after { content: ""; position: absolute; inset: 0; border-radius: var(--r-face); box-shadow: inherit; }
+:is(.app-sidebar, .goal-list) .mark-person:has(> .mark-picture)::after { border-radius: var(--r-round); }
 .app-sidebar[data-mode=rail] .rail-head { flex: none; margin-bottom: 6px; }
 .app-sidebar[data-mode=rail] .destinations button:last-child { margin-top: auto; }
 .app-sidebar[data-mode=rail] .tab-face .mark { width: 30px; height: 30px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
-@media (pointer: coarse) { .app-sidebar[data-mode=rail] { --rail-item: var(--touch-min); } .app-sidebar[data-mode=rail] :is(.create, .action-menu) > button { min-width: var(--touch-min); min-height: var(--touch-min); } }
+@media (pointer: coarse) { .app-sidebar[data-mode=rail] { --rail-item: var(--touch-min); } .app-sidebar[data-mode=rail] .brand-home { min-width: var(--touch-min); min-height: var(--touch-min); } }
 /* A tablet keeps its single scroll owner within the desktop mat. */
 .stack[data-rail] { --rail: calc(var(--rail-width) + 8px); --navbar: var(--toolbar); padding: var(--frame-inset) var(--frame-inset) var(--frame-inset) var(--rail); }
 .stack[data-rail][data-layout=phone] { background: var(--sidebar); }
@@ -46,7 +48,7 @@
 .stack[data-rail] > .phone-main { border-bottom-left-radius: var(--r-frame); border-bottom-right-radius: var(--r-frame); }
 .stack[data-rail] > .bottombar { left: var(--rail); right: var(--frame-inset); bottom: var(--frame-inset); border-bottom-left-radius: var(--r-frame); border-bottom-right-radius: var(--r-frame); }
 /* The phone bar floats above a constant bottom clearance, so shrinking it never scrolls the page. */
-.stack:has(> .app-sidebar[data-mode=bar]) {
+.stack:has(> .app-sidebar[data-mode=bar]), .stack:has(> .app-sidebar[data-mode=bar]) ~ .toast-slot {
   --bar-height: 64px;
   --bar-bottom: calc(var(--phone-end) + var(--control-gap));
   --scroll-end: calc(var(--bar-bottom) + var(--bar-height) + var(--control-gap));
@@ -55,7 +57,7 @@
   mask-image: linear-gradient(to bottom, var(--label) calc(100% - var(--scroll-end)), transparent calc(100% - var(--scroll-end) + var(--control-gap)));
 }
 .stack:has(> .app-sidebar[data-mode=bar]) > .phone-page { z-index: 3; }
-.stack:has(> .app-sidebar[data-mode=bar]) .phone-page > :is(.phone-page-body, .side-body) { padding-bottom: var(--scroll-end); scroll-padding-bottom: var(--scroll-end); }
+.stack:has(> .app-sidebar[data-mode=bar]) .phone-page > :is(.phone-page-body, .side-body) { padding-bottom: var(--list-end); scroll-padding-bottom: var(--list-end); }
 .stack > .app-sidebar[data-mode=bar] { --bar-icon: 24px; flex-direction: row; position: absolute; z-index: 4; left: calc(var(--inset) + var(--safe-left)); right: calc(var(--inset) + var(--safe-right)); bottom: var(--bar-bottom); gap: 8px; }
 .stack > .app-sidebar[data-mode=bar][data-shrunk] { --bar-height: 60px; --bar-icon: 20px; }
 .app-sidebar[data-mode=bar][data-shrunk] .destinations button { gap: 2px; }
@@ -68,13 +70,13 @@
 .app-sidebar[data-mode=bar] .open-search { width: var(--bar-height); color: var(--label); }
 
 .goal-list { --fold-width: 28px; --face: 24px; --trunk: 19px; --words: 58px; --row-start: 52px; display: flex; flex-direction: column; min-width: 0; background: var(--bg); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
-.split > .goal-list { overflow: hidden; border-right: var(--line) solid var(--separator); border-radius: var(--r-frame); border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split > .goal-list { overflow: hidden; border-right: var(--line) solid var(--pane-divider); border-radius: var(--r-frame); border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .goal-list :is(a, button) { color: inherit; border-radius: var(--r-row); }
 .goal-list button { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 30px; min-height: 34px; color: var(--label-2); }
 .goals-head, .goal-filters, .goal-agent, .goal-row, .thread-head, .thread-head a { display: flex; align-items: center; }
 .goals-head { flex: none; gap: 8px; min-height: var(--toolbar); padding-inline: 20px 13px; border-bottom: var(--line) solid var(--separator); background: var(--bar); }
 .goals-head > h2 { flex: 1; font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--w-title); }
-.goal-list .goals-head > .tool { width: 34px; border-radius: var(--r-ctl); }
+.goal-list .goals-head > .tool { width: 34px; border-radius: var(--r-ctl); color: var(--label); }
 .goals-head > .tool > .icon { width: 16px; height: 16px; }
 
 /* A mark's count, a dot for how an agent stands and a pill for how a goal stands: one form each across the screens. */
@@ -101,23 +103,22 @@
 
 .home-todos { display: flex; align-items: center; flex: none; gap: 10px; min-height: 40px; margin: 8px 8px 0; padding-inline: 12px; font-weight: var(--w-row); transition: background-color var(--motion); }
 .goal-list .home-todos, .goal-row { border-radius: var(--r-ctl); }
-.home-todos .icon { width: 18px; height: 18px; color: var(--label-2); }
-.home-todos small { margin-left: auto; color: var(--label-2); font-size: var(--t-meta); font-variant-numeric: tabular-nums; font-weight: var(--w-strong); }
-.home-todos[aria-current] > .icon { color: inherit; }
-.home-todos[aria-current] > small { color: var(--accent); }
+.home-todos .icon { width: 18px; height: 18px; }
+.home-todos small { margin-left: auto; font-size: var(--t-meta); font-variant-numeric: tabular-nums; font-weight: var(--w-strong); }
 .stack .home-todos { position: sticky; top: 0; z-index: 1; min-height: var(--touch-min); margin: 0; padding-inline: var(--inset); background: var(--bg); }
 .goal-list .home-todos[aria-current], .goal-agent:has([aria-current]) { color: var(--flat-ink); background: var(--flat-select); }
 .goal-filters { flex: none; gap: 4px; padding: var(--control-gap) var(--inset) 0; overflow-x: auto; scrollbar-width: none; }
 .split .goal-filters { padding-inline: 20px; }
 .goal-filters button { width: 36px; min-height: 36px; border-radius: var(--r-round); color: var(--label); }
 .goal-filters .mark { width: 26px; height: 26px; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
-.goal-filters .goal-everyone { width: 28px; min-width: 28px; min-height: 28px; color: var(--label-2); }
+.goal-filters .goal-everyone { width: 28px; min-width: 28px; min-height: 28px; }
 .goal-everyone > .icon { width: 16px; height: 16px; }
+.split .goal-everyone[aria-pressed=true] { box-shadow: var(--shadow-pressed); }
 .goal-filters [aria-pressed=true] { color: var(--flat-ink); background: var(--flat-select); }
 .goal-filters [aria-pressed=true]:not(.goal-everyone) { box-shadow: inset 0 0 0 var(--line) var(--ring); }
 .goals-body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; padding: 8px 8px 22px; overscroll-behavior: contain; }
 .goal-list .empty { padding: 22px 8px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); text-align: center; }
-.goals-hidden { display: flex; align-items: center; gap: 8px; margin: 14px 6px 0; padding: 9px 12px; border-radius: var(--r-box); background: var(--fill); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+.goals-hidden { display: flex; align-items: center; gap: 8px; margin: 18px 6px 0; padding: 9px 12px; border-radius: var(--r-box); background: var(--fill); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .goals-hidden > span { flex: 1; min-width: 0; }
 .goals-hidden > .icon { width: 15px; height: 15px; flex: none; }
 .goal-list .goals-hidden > button { padding-inline: 13px; color: var(--accent); font-weight: var(--w-strong); }
@@ -129,13 +130,13 @@
 .goal-list .goal-agent a { display: grid; grid-template-columns: auto minmax(0, 1fr); flex: 1; min-width: 0; gap: 6px 8px; padding: 7px 0 7px 1px; }
 .goal-list .goal-agent .mark { width: var(--face); height: var(--face); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
 .goal-agent-title { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: var(--face); }
-.goal-agent-name, .goal-agent-state { color: var(--label); }
+.goal-agent-state { color: var(--label-2); }
 .goal-agent-name { flex: 0 1 auto; font-size: var(--t-body); font-weight: var(--w-strong); }
 .goal-agent-state { flex: none; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .goal-agent small { margin-left: auto; }
 .goal-agent .talk-preview-line { position: relative; grid-column: 2; margin-left: -8px; }
 .goal-agent .talk-unseen { position: absolute; z-index: 1; top: calc(var(--lh-sub) / 2); left: calc(var(--trunk) - var(--words)); transform: translate(-50%, -50%); }
-.goal-agent [aria-current] .talk-preview { color: inherit; }
+.goal-agent [aria-current] :is(.goal-agent-state, .talk-preview) { color: inherit; }
 /* One line runs down from the agent's arrow and turns into each of its goals. */
 .goal-agent:has([aria-expanded=true]):has(+ .goal-branch > *)::after { content: ""; position: absolute; top: 32px; bottom: 0; left: var(--trunk); border-left: var(--line) solid var(--separator); pointer-events: none; }
 .goal-branch { padding-top: 2px; }
@@ -211,7 +212,7 @@
 .stack .goal-branch { margin-top: 4px; padding-top: 0; }
 .stack .goal-list .goal-agent a { row-gap: 4px; padding-block: 10px; }
 .stack .goal-row a { min-height: 48px; padding: 13px 0 13px var(--row-start); }
-.stack .goal-row:has(> button:focus) a { padding-right: calc(var(--touch-min) + 2px); }
+.stack .goal-row:has(> button:is(:focus, :active)) a { padding-right: calc(var(--touch-min) + 2px); }
 .stack .goal-row > button { top: 2px; right: 0; width: var(--touch-min); }
 /* On a phone the state stands under the title, and the title's touch area reaches down over it. */
 /* Five 44 px buttons share this header, so nothing between them takes room from the title. */
@@ -247,6 +248,3 @@ html[data-nav=tab]::view-transition-group(*), html[data-nav=tab]::view-transitio
 .tab-face { position: relative; display: grid; place-items: center; }
 .tab-face .mark { width: 24px; height: 24px; }
 .tab-face .state-dot { position: absolute; right: -1px; bottom: -1px; box-shadow: 0 0 0 2px var(--sidebar); }
-.tab-face .person-unread { background: var(--red-text); }
-.tab-face .person-quiet { position: absolute; left: auto; right: -4px; top: auto; bottom: 0; }
-.tab-face .person-quiet .icon { width: 12px; height: 12px; }

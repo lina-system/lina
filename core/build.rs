@@ -102,15 +102,16 @@ fn build_version() -> String {
     }
 }
 
-/// An array of `(key, file text)` for the parts under `toolbox/workflows/<folder>`, sorted by key (the file name without
-/// `.md`). The files are compiled in, so nothing under the home can change what the agent is told (lina#537).
-fn parts(manifest: &Path, folder: &str) -> String {
-    let directory = fs::canonicalize(manifest.join("../toolbox/workflows").join(folder)).unwrap();
+/// An array of `(key, file text)` for the files under `toolbox/<folder>` that end in `.<extension>`, sorted by key (the
+/// file name without it). The files are compiled in, so nothing under the home can change what the agent is told
+/// (lina#537) or what an official scenario promises (lina#851).
+fn parts(manifest: &Path, folder: &str, extension: &str) -> String {
+    let directory = fs::canonicalize(manifest.join("../toolbox").join(folder)).unwrap();
     println!("cargo:rerun-if-changed={}", directory.display());
     let mut files: Vec<(String, PathBuf)> = fs::read_dir(&directory)
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
+        .filter(|path| path.extension().is_some_and(|found| found == extension))
         .map(|path| (path.file_stem().unwrap().to_str().unwrap().to_owned(), path))
         .collect();
     files.sort();
@@ -121,6 +122,20 @@ fn parts(manifest: &Path, folder: &str) -> String {
     }
     array += "]\n";
     array
+}
+
+/// The releases, by the names of their notes: `docs/releases/<version>.md`.
+fn releases(manifest: &Path) -> String {
+    let directory = manifest.join("../docs/releases");
+    println!("cargo:rerun-if-changed={}", directory.display());
+    let mut names: Vec<String> = fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter_map(|name| name.strip_suffix(".md").map(str::to_owned))
+        .filter(|name| name.starts_with(|first: char| first.is_ascii_digit()))
+        .collect();
+    names.sort();
+    format!("{names:?}")
 }
 
 fn talk_modules(manifest: &Path, out: &Path) -> std::io::Result<()> {
@@ -156,12 +171,13 @@ fn main() -> std::io::Result<()> {
     if cfg!(all(feature = "engine", feature = "test-tools")) {
         talk_modules(&manifest, &out)?;
     }
-    for folder in ["how", "what"] {
-        fs::write(
-            out.join(format!("{folder}_parts.rs")),
-            parts(&manifest, folder),
-        )
-        .unwrap();
+    fs::write(out.join("releases.rs"), releases(&manifest))?;
+    for (file, folder, extension) in [
+        ("how_parts.rs", "workflows/how", "md"),
+        ("what_parts.rs", "workflows/what", "md"),
+        ("scenarios.rs", "scenarios", "yaml"),
+    ] {
+        fs::write(out.join(file), parts(&manifest, folder, extension)).unwrap();
     }
     let directory = fs::canonicalize(manifest.join("../storage/postgres/migrations")).unwrap();
     println!("cargo:rerun-if-changed={}", directory.display());

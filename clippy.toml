@@ -1,0 +1,6 @@
+disallowed-methods = [
+    { path = "reqwest::Client::new", reason = "panics without a TLS provider; use http_client::new" },
+    { path = "reqwest::Client::builder", reason = "panics without a TLS provider; use http_client::builder" },
+    { path = "reqwest::ClientBuilder::new", reason = "panics without a TLS provider; use http_client::builder" },
+    { path = "reqwest::get", reason = "panics without a TLS provider; use http_client::new" },
+]
