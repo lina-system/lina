@@ -1780,3 +1780,75 @@ async fn goal_set_refuses_to_resume_without_the_owners_word_and_allows_it_after_
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_yes_that_names_its_goal_in_chat_grants_the_act_only_from_an_owner_device() {
+    let (db, s) = store("goal_routed_yes").await;
+    let (goal, conv, _) = one_task(&s).await;
+    let m = keyed(vec![
+        ("goal", text("I will ask.")),
+        ("goal", text("Noted.")),
+        ("goal", text("Noted again.")),
+        ("goal", text("Noted once more.")),
+    ]);
+    let core = owner_core(&db, &m, "goal-routed-yes", false);
+    talk_item(&core, goal.0, "Tidy the folder.").await;
+    wait_settled(&s, conv).await;
+    let sql = "SELECT turn_id FROM talk.turns WHERE conversation_id = $1";
+    let turn: Uuid = sq1(&s, "alpha", sql, &[&conv]).await;
+    let yes = format!("Yes, run it for goal {}", goal.0);
+    let options = [yes.clone(), "No".to_owned()];
+    // A question of the goal's session, as `clarify` stores it with its act.
+    let ask = async |version: &str| {
+        let act = json!({"kind": "clarify", "version": version,
+            "act": {"key": "act:chmod", "what": "chmod 777 notes", "yes": yes}});
+        scoped(&s, "alpha", async |tx| {
+            tx.execute(
+                "INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name, writes,
+                    dispatch, question, asked_at)
+                 VALUES ($1, $2, 'alpha', $3, 'done', 'clarify', false, 'not_sent', $4, now())",
+                &[&conv, &version, &turn, &act],
+            )
+            .await?;
+            Ok(())
+        })
+        .await;
+        let key = format!("question:{conv}:clarify:{version}");
+        let new = NewTodo {
+            once_key: Some(&key),
+            options: &options,
+            ..new_todo(None, "May I run it?")
+        };
+        open_todo(&s, "alpha", new).await.0
+    };
+    let grants = async || -> i64 {
+        scoped(&s, "alpha", async |tx| {
+            let sql =
+                "SELECT count(*) FROM permissions.call_grants WHERE content_version = 'act:chmod'";
+            Ok(tx.query_one(sql, &[]).await?.get(0))
+        })
+        .await
+    };
+
+    let elsewhere = ask("ab12").await;
+    talk_routed(&core, "alpha", &yes, None).await;
+    wait_settled(&s, conv).await;
+    assert_eq!(todo_state(&s, elsewhere).await, "done");
+    assert_eq!(grants().await, 0);
+
+    // The intake route takes the source from the request, so it grants nothing from any device.
+    let submitted = ask("bc23").await;
+    let request =
+        json!({"request_key": "routed-yes", "agent": "alpha", "source": "owner", "text": yes});
+    let (status, body) = post_json(&core, "/intake", Some(&request), true).await;
+    assert_eq!(status, 200, "{body}");
+    wait_settled(&s, conv).await;
+    assert_eq!(todo_state(&s, submitted).await, "done");
+    assert_eq!(grants().await, 0);
+
+    let owners = ask("cd34").await;
+    talk_routed(&core, "alpha", &yes, Some(OWNER_ADDRESS)).await;
+    wait_settled(&s, conv).await;
+    assert_eq!(todo_state(&s, owners).await, "done");
+    assert_eq!(grants().await, 1);
+}
