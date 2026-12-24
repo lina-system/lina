@@ -25,7 +25,7 @@ struct WindowOwners: Sendable {
 
 /// Fixed sentences: the audit log writes them as they are, so they never quote the request.
 enum CuaTargetRefusal: Error {
-    case ownWindow, unknownTarget, freeCode, foreground, drag
+    case ownWindow, unknownTarget, freeCode, foreground, drag, browserDrag
 
     /// Not the lease's 75: trying again does not help.
     static let exitCode = 77
@@ -36,6 +36,7 @@ enum CuaTargetRefusal: Error {
         case .freeCode: "hands.excluded_app: this tool can reach any window and is not allowed"
         case .foreground: "hands.excluded_app: the pointer can hit any window in the foreground; leave delivery_mode out or use background, without foreground_fallback"
         case .drag: "hands.excluded_app: drag is not available, because its end point cannot be checked"
+        case .browserDrag: "hands.excluded_app: a drag in a web page works only with input_route \"dom_event\" and refs, as a single call"
         }
     }
     var auditError: String {
@@ -45,6 +46,7 @@ enum CuaTargetRefusal: Error {
         case .freeCode: "hands.excluded_app: free code"
         case .foreground: "hands.excluded_app: foreground pointer"
         case .drag: "hands.excluded_app: drag"
+        case .browserDrag: "hands.excluded_app: browser drag"
         }
     }
 }
@@ -89,6 +91,10 @@ struct CuaTargetGuard: Sendable {
     func check(_ name: String, _ args: [String: JSONValue]) throws {
         if Self.drags(name, args) { throw CuaTargetRefusal.drag }
         switch name {
+        // Provisional: on its other route, also the default, the driver sends mouse events without intercepting the drag,
+        // so the browser may start a system drag, and its drop follows the real pointer. No step may use this tool.
+        case "browser_pointer" where args["action"] == .string("drag") && args["input_route"] != .string("dom_event"):
+            throw CuaTargetRefusal.browserDrag
         case "clipboard_write", "launch_app": return // They put no input into a window.
         // Starts a browser of the driver's own.
         case "browser_prepare" where !["pid", "window_id", "target"].contains(where: { Self.has(args, $0) }): return

@@ -66,6 +66,7 @@ Under `operate`, the gate at `run/cua.sock` refuses input aimed at a window of L
 | Names none | The window in front is checked. A pointer call for the whole screen (`scope: "desktop"`) and an `element_token` without a `pid` are refused. |
 | Names an app or a window title instead | Refused, also beside a `pid`: only the driver knows which window it finds. |
 | `drag`, as a call or as a step | Always refused, in every app and every mode. The driver does not check that a drag ends in the named window, and macOS lets a drop follow the real pointer, also when the drag was sent in the background. |
+| `browser_pointer` with `action: "drag"` | Refused unless `input_route` is exactly `dom_event`. That route makes the drag of page events and starts from a `ref`. On the other route, which is the default, the driver sends mouse events without intercepting the drag, so the browser may start a system drag. The other actions work on both routes. As a step, `browser_pointer` is always refused. |
 | Uses the pointer (`click`, `double_click`, `right_click`, `scroll`, `move_cursor`) | Only in the background, which is the default. `delivery_mode` and its old name `dispatch` must be absent or exactly `background`, in the call, in a step and on the batch, and `foreground_fallback` absent or `false`. This holds by element too. In the foreground the driver sends real pointer input to a point of the screen and does not check that it lies in the named window. |
 | Sends text or keys with `x` and `y` in the foreground | Refused for the same reason: they click that point first. Without a point they work in the foreground. |
 | `run_steps` (old name `run_actions`) | Every step is checked by the rules above before the first one runs. One step that is refused, or that the gate does not understand, refuses the whole call. A step counts as aimed only at the target it names itself or at the `pid` or `window_id` of the batch, never at that of an earlier step. So put the `pid` on the batch when steps have only an `element_token`, or a `role` or `name`. |
@@ -80,7 +81,7 @@ This does not protect LINA's windows fully:
 - A window can change between the check and the input, also between two steps.
 - A LINA build signed with another identifier is not recognised.
 
-The cost: agents cannot drag at all, in any app. A click with modifier keys needs the foreground, so it does not work in any app, and neither do foreground clicks by coordinates.
+The cost: agents cannot drag in any app. In a web page only a drag made of page events works (`browser_pointer` with `input_route: "dom_event"`), and only as a single call. A click with modifier keys needs the foreground, so it does not work in any app, and neither do foreground clicks by coordinates.
 
 The gate also refuses input to an app that is not signed, or whose signature does not verify, such as some self-built apps: the gate cannot tell who owns their windows.
 

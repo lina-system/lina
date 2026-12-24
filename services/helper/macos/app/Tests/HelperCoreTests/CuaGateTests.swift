@@ -505,7 +505,8 @@ final class CuaGateTests: XCTestCase {
     private static let freeCode = "hands.excluded_app: this tool can reach any window and is not allowed"
     private static let foreground = "hands.excluded_app: the pointer can hit any window in the foreground; leave delivery_mode out or use background, without foreground_fallback"
     private static let drag = "hands.excluded_app: drag is not available, because its end point cannot be checked"
-    private static let auditErrors = [drag: "hands.excluded_app: drag", ownWindow: "hands.excluded_app", unknownTarget: "hands.excluded_app: unresolved",
+    private static let browserDrag = "hands.excluded_app: a drag in a web page works only with input_route \"dom_event\" and refs, as a single call"
+    private static let auditErrors = [drag: "hands.excluded_app: drag", browserDrag: "hands.excluded_app: browser drag", ownWindow: "hands.excluded_app", unknownTarget: "hands.excluded_app: unresolved",
                                       freeCode: "hands.excluded_app: free code", foreground: "hands.excluded_app: foreground pointer"]
 
     /// Sends one line through a gate of its own and returns the reply, what the daemon received, and the log.
@@ -718,6 +719,34 @@ final class CuaGateTests: XCTestCase {
         }
         let entry = try XCTUnwrap(ask(call("drag", "{\(window)\(points)}")).log.first)
         XCTAssertEqual(entry["args"], .object(["pid": .number(900), "window_id": .number(90)]))
+    }
+
+    /// The driver takes a route that is absent, null or no string as the trusted one.
+    func testADragInAWebPageWorksOnlyWithPageEvents() throws {
+        let tab = #""target_id":"t","tab_id":"1","session":"s","ref":"secret""#, drag = "\(tab),\"action\":\"drag\",\"destination_ref\":\"p1:2\""
+        for route in [""] + [#""trusted""#, "null", "1", #"["dom_event"]"#, #""DOM_EVENT""#, #""dom_event ""#, #""future""#].map({ ",\"input_route\":\($0)" }) {
+            for mode in ["", #","delivery_mode":"background""#, #","delivery_mode":"foreground""#] {
+                try assertRefused(call("browser_pointer", "{\(drag)\(route)\(mode)}"), Self.browserDrag)
+            }
+        }
+        let pageEvents = #","input_route":"dom_event""#
+        try assertForwarded(call("browser_pointer", "{\(drag)\(pageEvents)}"))
+        try assertRefused(call("browser_pointer", "{\(drag)\(pageEvents)}"), Self.ownWindow, front: 700)
+        try assertRefused(call("browser_pointer", "{\(drag)\(pageEvents),\"pid\":700}"), Self.ownWindow)
+        for action in ["hover", "right_click", "double_click", "scroll"] {
+            for route in ["", #","input_route":"trusted""#] { try assertForwarded(call("browser_pointer", "{\(tab),\"action\":\"\(action)\"\(route)}")) }
+        }
+    }
+
+    func testBrowserPointerIsRefusedAsAStep() throws {
+        for route in ["", #","input_route":"trusted""#, #","input_route":"dom_event""#] {
+            let args = "{\"target_id\":\"t\",\"tab_id\":\"1\",\"action\":\"drag\",\"ref\":\"secret\",\"destination_ref\":\"p1:2\"\(route)}"
+            for step in ["{\"browser_pointer\":\(args)}", "{\"tool\":\"browser_pointer\",\"args\":\(args)}"] {
+                for name in ["run_steps", "run_actions"] {
+                    try assertRefused(call(name, "{\"pid\":900,\"steps\":[{\"key\":{\"key\":\"a\"}},\(step)]}"), Self.unknownTarget)
+                }
+            }
+        }
     }
 
     func testFreeCodeAndRecordedInputAreRefused() throws {
