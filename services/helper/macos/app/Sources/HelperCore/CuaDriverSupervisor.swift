@@ -242,9 +242,16 @@ public final class CuaDriverSupervisor: @unchecked Sendable {
         }
     }
 
+    /// Why no child is started now: a refused signature waits for cua.restart, a crash for its backoff.
+    private var blockedReason: JSONValue {
+        guard policy.runsCuaDriver else { return .null }
+        if blocked { return .string("restart_required") }
+        return pid == nil && deps.now() < nextStart ? .string("restart_backoff") : .null
+    }
+
     public func status() -> [String: JSONValue] {
         queue.sync {
-            ["running": .bool(ready), "pid": pid.map { .number(Double($0)) } ?? .null,
+            ["blocked_reason": blockedReason, "running": .bool(ready), "pid": pid.map { .number(Double($0)) } ?? .null,
              "version": .string(CuaDriverPin.version), "socket": .string(gateSocket),
              "gate_socket": .string(gateSocket), "daemon_socket": .string(socket),
              "last_error": lastError.map(JSONValue.string) ?? .null, "restarts": .number(Double(max(0, launches - 1))),

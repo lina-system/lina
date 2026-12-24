@@ -77,7 +77,7 @@ final class CuaDriverTests: XCTestCase {
 
     func testGateAbsentDuringObserveAndReadinessWait() throws {
         let home = try makeSocketHome(prefix: "cs-")
-        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"))
+        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"))
         let f = CuaFixture(home: home, gate: gate)
         defer { f.close() }
         _ = f.supervisor.checkPolicy()
@@ -93,7 +93,7 @@ final class CuaDriverTests: XCTestCase {
 
     func testGateReadyExitRestartAndObserveLifecycle() throws {
         let home = try makeSocketHome(prefix: "cs-")
-        let gate = try CuaGate(runtime: RuntimeDirectory(path: home + "/run"), audit: try AuditLog(directory: home + "/logs"))
+        let gate = CuaGate(home: home, audit: try AuditLog(directory: home + "/logs"))
         let f = CuaFixture(home: home, gate: gate)
         defer { f.close() }
         // Probe only the environment restriction; no assertions are relaxed.
@@ -161,6 +161,17 @@ final class CuaDriverTests: XCTestCase {
         f.policy = .observe; _ = f.supervisor.checkPolicy()
         f.signatureOK = true; f.operate(); _ = f.supervisor.checkPolicy()
         XCTAssertEqual(f.launches.count, 2)
+    }
+
+    func testStatusNamesTheRestartLimitInForce() throws {
+        let f = fixture(); f.operate(); _ = f.supervisor.checkPolicy()
+        XCTAssertEqual(f.supervisor.status()["blocked_reason"], .null)
+        f.dead.insert(f.nextPID); f.supervisor.poll()
+        XCTAssertEqual(f.supervisor.status()["blocked_reason"], .string("restart_backoff"))
+        f.signatureOK = false; f.now += 1; f.supervisor.poll()
+        XCTAssertEqual(f.supervisor.status()["blocked_reason"], .string("restart_required"))
+        f.signatureOK = true; try f.supervisor.restart()
+        XCTAssertEqual(f.supervisor.status()["blocked_reason"], .null)
     }
 
     func testPermissionsSignatureFailureAlsoLatches() {

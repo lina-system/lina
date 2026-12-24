@@ -91,3 +91,9 @@ The decision's own row stays as it was written. The store refuses a delete of a 
 The view says which decisions still count. It gives no access to the sources they cite: a source's text is read from its own table under that table's rules, as before. A source that is still stored but that a reader may not read withdraws nothing.
 
 A decision cannot be left standing on a source that went while it was being written. Citing a row locks it against a delete until the writer's transaction ends, as a foreign key does: after a delete that came first the insert fails, and a delete that comes after waits and then withdraws the new decision. This holds at the store's default isolation level, read committed.
+
+## Reading the screen through LINA Helper
+
+The [screen actions of LINA Helper](../../services/helper/macos/README.md#reading-the-window-in-front) are off until the policy file on that Mac grants them by name. No built-in profile allows them, and the core does not call them yet.
+
+The helper itself never returns the value of a field with the secure role, or of anything below one. It does not recognise payment fields, or a password field that lacks this role. Whoever calls `screen.values` leaves them out, and it is not granted to a caller before a test shows that (lina#23, lina#49).

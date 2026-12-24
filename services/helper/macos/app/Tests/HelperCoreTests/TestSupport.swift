@@ -56,6 +56,28 @@ extension XCTestCase {
     }
 }
 
+extension CuaGate {
+    /// The gate for tests of the target guard and the relay. Every process has an ordinary bundle id, so `windows` alone tells
+    /// LINA's apps, and calls that are off in the helper pass: these tests use them as calls the guard does not check.
+    /// Tests of the helper's own list use the designated initializer.
+    convenience init(home: String, audit: AuditLog, lease: CuaInputLease = CuaInputLease(), windows: WindowOwners = .system,
+                     own: CodeIdentity = PeerAuthorization.ownIdentity(),
+                     development: Bool = false, capacity: Int = 16, readTimeout: TimeInterval = 10,
+                     relayTimeout: TimeInterval = 120,
+                     now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                     inspect: @escaping @Sendable (Int32) -> Peer = PeerAuthorization.inspect(socket:),
+                     connect: @escaping @Sendable (String) throws -> Int32 = Transport.connect(path:)) {
+        var allowed = CuaAllowList()
+        allowed.methods.formUnion(["future_opaque", "trusted_session_begin"])
+        allowed.otherTools.formUnion(allowed.readTools.union(["clipboard_read", "future_tool"]))
+        allowed.readTools = []
+        try! self.init(runtime: RuntimeDirectory(path: home + "/run"), audit: audit, lease: lease, windows: windows,
+                       apps: AppLookup(bundleID: { _ in "com.example.Other" }, windowOwner: { _ in nil }), allowed: allowed, own: own,
+                       development: development, capacity: capacity, readTimeout: readTimeout, relayTimeout: relayTimeout,
+                       now: now, inspect: inspect, connect: connect)
+    }
+}
+
 func parsePolicy(_ raw: String, owner: uid_t = 0, mode: mode_t = 0o644) -> Policy {
     Policy.parse(Data(raw.utf8), owner: owner, mode: mode)
 }

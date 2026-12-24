@@ -1,6 +1,26 @@
 import Foundation
 import Darwin
 
+/// What a client may send over `cua.sock`, from the pinned release. A method or tool that an upgrade adds stays off
+/// until it is listed. Left off on purpose: capture of a whole display, `kill_app`, settings, recording, reading the
+/// clipboard, and the browser tools the target guard does not check (`get_browser_state`, `browser_motion_policy`).
+struct CuaAllowList: Sendable {
+    /// The daemon has others that hand the connection to a stream of tool calls, which this gate could not check.
+    var methods: Set<String> = ["call", "list", "describe", "metadata", "session_begin", "session_end"]
+    /// The target guard has checked these, and refused `drag`, `run_script` and `replay_trajectory` with its own reason.
+    var inputTools = CuaGate.inputTools.subtracting(["kill_app", "type_text_chars"])
+    /// Reads of one app, which the call must name.
+    var readTools: Set<String> = ["get_window_state", "verify_state", "zoom"]
+    /// They name no app.
+    var otherTools: Set<String> = [
+        "list_apps", "list_windows", "get_screen_size", "get_cursor_position", "check_permissions", "health_report",
+        "get_config", "get_guide", "start_session", "end_session", "get_session", "list_sessions",
+        "get_agent_cursor_state", "set_agent_cursor_enabled", "set_agent_cursor_motion", "set_agent_cursor_theme",
+        "set_agent_cursor_badge",
+    ]
+    var tools: Set<String> { inputTools.union(readTools).union(otherTools) }
+}
+
 /// The public cua socket. Each line is audited before a fresh daemon connection
 /// receives it. Replies are opaque byte streams, bounded only by inactivity.
 public final class CuaGate: @unchecked Sendable {
@@ -15,33 +35,18 @@ public final class CuaGate: @unchecked Sendable {
         let seen: TimeInterval
     }
     private let identities = Locked<[pid_t: Identity]>([:])
-    private static let inputTools: Set<String> = [
+    static let inputTools: Set<String> = [
         "click", "double_click", "right_click", "drag", "scroll", "move_cursor", "type_text", "type_text_chars",
         "press_key", "hotkey", "set_value", "invoke_menu", "launch_app", "bring_to_front", "kill_app",
-        "run_steps", "run_script", "set_window_frame", "clipboard_write", "browser_click", "browser_type",
+        "run_steps", "run_actions", "run_script", "set_window_frame", "clipboard_write", "browser_prepare", "browser_click", "browser_type",
         "browser_navigate", "browser_pointer", "browser_select", "browser_set_input_files", "browser_dialog",
         "browser_download", "page", "replay_trajectory",
     ]
-    /// The wire methods a client may use. The daemon has others that hand the connection to a stream
-    /// of tool calls (`packed_mcp_stream`, `mcp_envelope_stream`), which this gate could not check.
-    private static let methods: Set<String> = ["call", "list", "describe", "metadata", "session_begin", "session_end"]
-    /// The tools a client may call, from the pinned release. A tool that an upgrade adds stays off
-    /// until it is listed. Left off on purpose: capture of a whole display, `run_script` and `run_steps`
-    /// (their steps would not pass this gate), `kill_app`, settings, recording, the clipboard (it belongs to no app)
-    /// and the browser tools that name only the driver's own tab id.
-    private static let appTools: Set<String> = [
-        "click", "double_click", "right_click", "drag", "scroll", "move_cursor", "type_text", "press_key", "hotkey",
-        "set_value", "invoke_menu", "bring_to_front", "set_window_frame", "launch_app",
-        "get_window_state", "verify_state", "zoom", "page",
-    ]
-    private static let otherTools: Set<String> = [
-        "list_apps", "list_windows", "get_screen_size", "get_cursor_position", "check_permissions", "health_report",
-        "get_config", "get_guide", "start_session", "end_session", "get_session", "list_sessions",
-        "get_agent_cursor_state", "set_agent_cursor_enabled", "set_agent_cursor_motion", "set_agent_cursor_theme",
-        "set_agent_cursor_badge",
-    ]
-    private static let allowedTools = appTools.union(otherTools)
+    /// They hand the connection to a stream of tool calls, which this gate could not check.
+    private static let streamMethods: Set<String> = ["packed_mcp_stream", "mcp_envelope_stream"]
+    private let targets: CuaTargetGuard
     private let apps: AppLookup
+    private let allowed: CuaAllowList
     private let own: CodeIdentity
     private let development: Bool
     private let capacity: Int
@@ -55,8 +60,8 @@ public final class CuaGate: @unchecked Sendable {
     private var source: DispatchSourceRead?
     private var connections: [Int32: GateConnection] = [:]
 
-    init(runtime: RuntimeDirectory, audit: AuditLog, lease: CuaInputLease = CuaInputLease(),
-         apps: AppLookup = .system,
+    init(runtime: RuntimeDirectory, audit: AuditLog, lease: CuaInputLease = CuaInputLease(), windows: WindowOwners = .system,
+         apps: AppLookup = .system, allowed: CuaAllowList = CuaAllowList(),
          own: CodeIdentity = PeerAuthorization.ownIdentity(),
          development: Bool = false, capacity: Int = 16, readTimeout: TimeInterval = 10,
          relayTimeout: TimeInterval = 120,
@@ -64,8 +69,8 @@ public final class CuaGate: @unchecked Sendable {
          inspect: @escaping @Sendable (Int32) -> Peer = PeerAuthorization.inspect(socket:),
          connect: @escaping @Sendable (String) throws -> Int32 = Transport.connect(path:)) throws {
         path = try runtime.socket("cua.sock"); daemonPath = try runtime.socket("cua-daemon.sock")
-        self.audit = audit; self.apps = apps; self.own = own; self.development = development
-        self.lease = lease; self.now = now
+        self.audit = audit; self.apps = apps; self.allowed = allowed; self.own = own; self.development = development
+        self.lease = lease; self.now = now; targets = CuaTargetGuard(owners: windows, apps: apps)
         self.capacity = capacity; self.readTimeout = readTimeout; self.relayTimeout = relayTimeout
         self.inspect = inspect; self.connect = connect
     }
@@ -171,32 +176,44 @@ public final class CuaGate: @unchecked Sendable {
         var pending = Data()
         while !connection.cancelled {
             var request: [String: JSONValue]?
-            let line: Data
+            var line: Data
             do {
-                let received = try readRequest(client, pending: &pending)
-                guard String(data: received, encoding: .utf8) != nil, !received.contains(0),
-                      let object = try? JSONDecoder().decode([String: JSONValue].self, from: received) else {
+                line = try readRequest(client, pending: &pending)
+                guard String(data: line, encoding: .utf8) != nil, !line.contains(0),
+                      let object = try? JSONDecoder().decode([String: JSONValue].self, from: line) else {
                     throw HelperError(.badRequest, "expected a JSON object")
                 }
-                let adapted = Self.adaptForDriver(object) ?? object
-                request = adapted
-                // Never the received bytes: for a repeated key this decoder keeps the first value and
-                // the daemon keeps the last, so it could act on a target that was not checked.
-                line = try WireJSON.encode(adapted)
+                try Self.checkSpelling(line)
+                request = object
+                if let adapted = Self.adaptForDriver(object) {
+                    request = adapted
+                    line = try WireJSON.encode(adapted)
+                }
             } catch {
                 let message = (error as? HelperError)?.detail ?? "invalid request"
                 refuse(message, request: request, peer: peer, client: client); return
             }
+            if let method = request?["method"]?.string, Self.streamMethods.contains(method) {
+                refuse("stream methods are not supported", request: Self.withoutContent(request), peer: peer, client: client); return
+            }
             let identity = leaseIdentity(request, peer: peer)
-            if request?["method"]?.string == "call", let name = request?["name"]?.string,
-               Self.inputTools.contains(name), let held = lease.refusal(identity: identity) {
-                refuse(held.detail, request: request, peer: peer, client: client,
-                       auditError: "lease held by \(held.holder)", exitCode: 75)
-                return
+            if request?["method"]?.string == "call", let name = request?["name"]?.string, Self.inputTools.contains(name) {
+                if let held = lease.refusal(identity: identity) {
+                    refuse(held.detail, request: request, peer: peer, client: client,
+                           auditError: "lease held by \(held.holder)", exitCode: 75)
+                    return
+                }
+                do { try targets.check(name, request?["args"]?.object ?? [:]) }
+                catch {
+                    let refusal = error as? CuaTargetRefusal ?? .unknownTarget
+                    refuse(refusal.message, request: Self.withoutContent(request), peer: peer, client: client,
+                           auditError: refusal.auditError, exitCode: CuaTargetRefusal.exitCode)
+                    return
+                }
             }
             do { try authorize(request ?? [:]) }
             catch {
-                refuse((error as? HelperError)?.detail ?? "request refused", request: request, peer: peer, client: client)
+                refuse((error as? HelperError)?.detail ?? "request refused", request: Self.withoutContent(request), peer: peer, client: client)
                 return
             }
             do { try audit.recordCuaRequest(request, peer: peer) }
@@ -225,32 +242,29 @@ public final class CuaGate: @unchecked Sendable {
         }
     }
 
+    /// What the target guard leaves open: the listed methods and tools, the app to start, and the app to read.
     private func authorize(_ request: [String: JSONValue]) throws {
-        guard let method = request["method"]?.string, Self.methods.contains(method) else {
+        guard let method = request["method"]?.string, allowed.methods.contains(method) else {
             throw HelperError(.notAllowed, "method is not allowed")
         }
         guard method == "call" else { return }
-        guard let name = request["name"]?.string, Self.allowedTools.contains(name) else {
+        guard let name = request["name"]?.string, allowed.tools.contains(name) else {
             throw HelperError(.notAllowed, "tool is not allowed")
         }
-        guard Self.appTools.contains(name) else { return }
         let args = request["args"]?.object ?? [:]
         // The driver also takes an app's display name here, which can match more than one app.
-        if name == "launch_app" { return try ExcludedApps.check(ActionArguments.bundleID(args["bundle_id"])) }
-        try authorizeTarget(args)
+        if name == "launch_app" { try ExcludedApps.check(ActionArguments.bundleID(args["bundle_id"])) }
+        if allowed.readTools.contains(name) { try authorizeRead(args) }
     }
 
     /// Checks every process and window the call names, both at the top level and in `target`.
-    private func authorizeTarget(_ args: [String: JSONValue]) throws {
+    private func authorizeRead(_ args: [String: JSONValue]) throws {
         var places = [args], named = false
         if let target = args["target"], target != .null {
             guard let object = target.object else { throw HelperError(.badRequest, "target must be an object") }
             places.append(object)
         }
         for place in places {
-            guard place["scope"] != .string("desktop"), place["kind"] != .string("desktop") else {
-                throw HelperError(.notAllowed, "a call must target an app, not the whole display")
-            }
             if let pid = place["pid"], pid != .null {
                 try apps.check(pid: pid_t(ActionArguments.integer(pid, name: "pid", range: 1...Int(Int32.max))))
                 named = true
@@ -289,9 +303,9 @@ public final class CuaGate: @unchecked Sendable {
     ///   A request without `tree_format` gets `"both"`.
     /// - 0.38 identifies elements by `element_token` and rejects `element_index` as an unknown argument. When both
     ///   are present the token is authoritative, so the index is dropped.
-    /// - Since 0.84 a `session_begin` with `args` turns the connection into a stream of tool calls. Without
-    ///   them the daemon answers as older ones did, and its own clients then send each call by itself.
-    /// Returns nil when the request needs no change.
+    /// - Since 0.84 a `session_begin` with `args` turns the connection into a stream of tool calls. Without them
+    ///   the session starts as it does in older releases.
+    /// Returns nil when the request needs no change (it is then forwarded byte for byte).
     static func adaptForDriver(_ request: [String: JSONValue]) -> [String: JSONValue]? {
         if request["method"]?.string == "session_begin", request["args"] != nil {
             return request.filter { $0.key != "args" }
@@ -309,6 +323,50 @@ public final class CuaGate: @unchecked Sendable {
         var adapted = request
         adapted["args"] = .object(args)
         return adapted
+    }
+
+    /// Refuses what the decoder hides and the daemon may read in another way: of a repeated key each keeps
+    /// one value, and an id written as `1.0` is a number here but missing there.
+    private static func checkSpelling(_ line: Data) throws {
+        let bytes = [UInt8](line)
+        func skipSpace(from start: Int) -> Int {
+            bytes[start...].firstIndex { ![32, 9, 10, 13].contains($0) } ?? bytes.count
+        }
+        var objects: [Set<String>] = [], index = 0
+        while index < bytes.count {
+            switch bytes[index] {
+            case UInt8(ascii: "{"): objects.append([])
+            case UInt8(ascii: "}"): objects.removeLast()
+            case UInt8(ascii: "\""):
+                let start = index
+                index += 1
+                while bytes[index] != UInt8(ascii: "\"") { index += bytes[index] == UInt8(ascii: "\\") ? 2 : 1 }
+                let colon = skipSpace(from: index + 1)
+                guard colon < bytes.count, bytes[colon] == UInt8(ascii: ":") else { break } // A value, not a key.
+                let key = try JSONDecoder().decode(String.self, from: Data(bytes[start...index]))
+                guard objects[objects.count - 1].insert(key).inserted else {
+                    throw HelperError(.badRequest, "a JSON key is repeated")
+                }
+                if key == "pid" || key == "window_id" {
+                    let number = bytes[skipSpace(from: colon + 1)...].prefix { Array("+-.0123456789eE".utf8).contains($0) }
+                    guard !number.contains(where: { [UInt8(ascii: "."), UInt8(ascii: "e"), UInt8(ascii: "E")].contains($0) }) else {
+                        throw HelperError(.badRequest, "pid and window_id must be whole numbers")
+                    }
+                }
+            default: break
+            }
+            index += 1
+        }
+    }
+
+    /// For the audit entry of a refusal. Its redaction keeps the length and hash of each string, and the hash of a
+    /// short typed text can be guessed.
+    private static func withoutContent(_ request: [String: JSONValue]?) -> [String: JSONValue]? {
+        let ids = (request?["args"]?.object ?? [:]).filter {
+            guard case .number = $0.value else { return false }
+            return $0.key == "pid" || $0.key == "window_id"
+        }
+        return request?.merging(["args": .object(ids)]) { _, trimmed in trimmed }
     }
 
     private func readRequest(_ client: Int32, pending: inout Data) throws -> Data {

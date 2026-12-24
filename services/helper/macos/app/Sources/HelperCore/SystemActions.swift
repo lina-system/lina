@@ -37,6 +37,7 @@ public enum SystemActions {
         let started = ProcessInfo.processInfo.systemUptime
         let alert = ScreenAlertState(path: home + "/screen-recording-first-grant.json")
         let outbox = outbox ?? Outbox(home: home)
+        let screen = ScreenActions(probe: probe, dependencies: .system(apps: apps, probe: probe))
         return [
             "cua.status": Action { context in
                 guard context.args.isEmpty else { throw HelperError(.badRequest, "cua.status takes no arguments") }
@@ -103,6 +104,10 @@ public enum SystemActions {
             },
             "screenshot": ScreenshotAction.make(outbox: outbox, apps: apps, probe: probe),
             "ax.tree": AXTreeAction.make(apps: apps, probe: probe),
+            "screen.next": screen.next,
+            "screen.outline": screen.outline,
+            "screen.values": screen.values,
+            "screen.text": screen.text,
             "status": Action { context in
                 guard context.args.isEmpty else { throw HelperError(.badRequest, "status takes no arguments") }
                 let grants = probe()

@@ -14,6 +14,12 @@ enum ExcludedApps {
         return entries.contains { id == $0 || id.hasPrefix($0 + ".") }
     }
 
+    /// Only for the wording of a refusal, and only for an id that the list contains.
+    static func isLINA(_ excludedID: String) -> Bool {
+        let id = excludedID.lowercased()
+        return id.hasPrefix("app.lina") || id.hasPrefix("system.lina")
+    }
+
     /// An app that cannot be identified is refused too: it could be any of the excluded ones.
     static func check(_ bundleID: String?) throws {
         guard let bundleID, !bundleID.isEmpty else {
@@ -29,15 +35,14 @@ enum ExcludedApps {
 public struct AppLookup: Sendable {
     var bundleID: @Sendable (pid_t) -> String?
     var windowOwner: @Sendable (CGWindowID) -> pid_t?
-    var frontmost: @MainActor @Sendable () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+    var frontmost: @MainActor @Sendable () -> pid_t? = {
+        NSWorkspace.shared.frontmostApplication.flatMap { $0.isTerminated ? nil : $0.processIdentifier }
+    }
 
     func check(pid: pid_t) throws { try ExcludedApps.check(bundleID(pid)) }
     func check(window: CGWindowID) throws { try ExcludedApps.check(windowOwner(window).flatMap(bundleID)) }
 
     public static let system = AppLookup(
         bundleID: { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier },
-        windowOwner: { window in
-            let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, window) as? [[CFString: Any]]
-            return (list?.first?[kCGWindowOwnerPID] as? NSNumber)?.int32Value
-        })
+        windowOwner: WindowOwners.system.owner)
 }
