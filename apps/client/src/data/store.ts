@@ -232,10 +232,13 @@ export class Store {
     this.keep();
   }
 
-  async write<T>(send: (source: Source) => Promise<WriteResult<T>>, options: { refresh?: boolean } = {}): Promise<WriteResult<T>> {
-    let result: WriteResult<T>;
+  /** Counts a write that answers in a form of its own. A page is not reloaded for a new build while `writing` is above zero. */
+  async whileWriting<T>(send: () => Promise<T>): Promise<T> {
     this.writing += 1;
-    try { result = await send(this.source); } finally { this.writing -= 1; }
+    try { return await send(); } finally { this.writing -= 1; }
+  }
+  async write<T>(send: (source: Source) => Promise<WriteResult<T>>, options: { refresh?: boolean } = {}): Promise<WriteResult<T>> {
+    const result = await this.whileWriting(() => send(this.source));
     if (result.ok && options.refresh !== false) await this.refresh();
     return result;
   }
