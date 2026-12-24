@@ -462,9 +462,12 @@ async fn each_host_tool_answers_through_the_boundary() {
         json!({"command": "ls"}),
     ));
 
-    // Send in batches so the combined tool-call script stays under the talk route's body limit.
-    for chunk in calls.chunks(16) {
-        c.post(&awaiting(&Value::Array(chunk.to_vec()))).await;
+    // Send in batches so the combined tool-call script stays under the talk route's body limit. Each ends with a reply:
+    // the core runs a turn of its own for a message without one, and the next batch would only steer that turn.
+    for (n, chunk) in calls.chunks(16).enumerate() {
+        let mut frames = chunk.to_vec();
+        frames.push(answer_frame(&format!("h-reply-{n}"), None, "Done."));
+        c.post(&awaiting(&Value::Array(frames))).await;
     }
 
     for tool in &tools {
