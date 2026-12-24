@@ -12,6 +12,7 @@ use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::{Person, Refiner};
 use lina_core::store::{AgentId, Store};
 use lina_core::world::bonds::{self, BondEventInput, EventKind};
+use lina_core::world::context::system_clock;
 use serde_json::json;
 use tokio_postgres::Client;
 use uuid::Uuid;
@@ -101,7 +102,7 @@ async fn an_ended_quarrel_is_one_line_of_the_pairs_memory_and_none_of_world() {
         .await
         .map(|r| (r.get(0), r.get(1)))
         .unwrap();
-    let now = chrono::Utc::now();
+    let now = system_clock()();
     let mut hurt =
         BondEventInput::deriver_reading(EventKind::RoughWords, "quarrel", now.date_naive(), now);
     hurt.message_id = Some(said.0);
