@@ -702,6 +702,40 @@ final class CaptureTextTests: XCTestCase {
         }
     }
 
+    func testAClickAfterThePauseKeepsTheDraftUnderItsOwnConversation() throws {
+        for wait in [2.05, 2.2, 2.3] {
+            let field = FakeField(1), name = "\(wait) s"
+            let rig = try CaptureRig(home: makeTempDir(), field: field) { $0.rename(field, "Alice") }
+            rig.type("draft for alice", in: field)
+            for _ in 0..<3 { rig.advance(0.5) }
+            rig.advance(0.4)
+            // The pause is over, and the owner opens another conversation before the next tick.
+            rig.elapse(wait - 1.9)
+            rig.tap.post(.leftMouseDown); rig.settle()
+            rig.advance(2.4 - wait)
+            rig.rename(field, "Bob")
+            rig.set(field, "")
+            rig.advance(0.5)
+            XCTAssertEqual(rig.texts, ["draft for alice"], name)
+            XCTAssertEqual(typedTitles(rig), [.known("Alice")], name)
+            XCTAssertEqual(rig.service.status()["dropped"], .object([:]), name)
+        }
+    }
+
+    func testRepeatedClicksDoNotDelayTheHandOverWithoutEnd() throws {
+        let field = FakeField(1)
+        let rig = try CaptureRig(home: makeTempDir(), field: field)
+        rig.type("on my way", in: field)
+        // A click 0.1 s before every tick.
+        for _ in 0..<6 {
+            rig.elapse(0.4)
+            rig.tap.post(.leftMouseDown); rig.settle()
+            rig.advance(0.1)
+        }
+        XCTAssertEqual(rig.texts, ["on my way"])
+        XCTAssertEqual(rig.service.status()["dropped"], .object([:]))
+    }
+
     func testArrowKeysDoNotVouchForTheTextOfAnotherDocument() throws {
         for order in ["title first", "text first", "together"] {
             let field = FakeField(1)

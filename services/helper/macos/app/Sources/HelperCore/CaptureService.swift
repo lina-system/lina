@@ -540,8 +540,10 @@ public final class CaptureService: @unchecked Sendable {
         // report composition be trusted to hold finished text.
         if !leaving {
             if current.composition != .none || !readAgain { return }
-            // A cut late in the pause may not show yet. The next tick looks again.
-            if let since = current.doubt.since, environment.now().timeIntervalSince(since) < Self.tickInterval { return }
+            // A cut late in the pause may not show yet. The next tick looks again. Input after the pause
+            // does not count: the text had stood long enough by then.
+            if let since = current.doubt.since, since.timeIntervalSince(current.lastKeyAt) < Self.burstPause,
+               environment.now().timeIntervalSince(since) < Self.tickInterval { return }
             // The text has stood for a whole pause since the last key.
             if current.keys.isEmpty { live?.doubt = .none }
         }
