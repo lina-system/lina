@@ -590,7 +590,7 @@ async fn hosted_stop_cancels_running_detached_job_without_waking() {
 }
 
 /// Makes the insert of a job labelled "Held" wait for as long as the test has advisory lock 1999.
-async fn hold_jobs(owner: &Client) {
+pub(super) async fn hold_jobs(owner: &Client) {
     owner
         .batch_execute(
             "CREATE FUNCTION public.hold_job() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -604,7 +604,11 @@ async fn hold_jobs(owner: &Client) {
 
 /// Stops the running turn while the insert of its job waits, so the stop's cancel cannot see the row. `one` stops the
 /// message instead of the agent. Gives the turn's conversation, its id and its message.
-async fn stop_during_the_insert(core: &Core, owner: &Client, one: bool) -> (Uuid, Uuid, String) {
+pub(super) async fn stop_during_the_insert(
+    core: &Core,
+    owner: &Client,
+    one: bool,
+) -> (Uuid, Uuid, String) {
     wait_until("the insert of the job waits", async || {
         scalar::<bool>(
             owner,
@@ -642,7 +646,7 @@ async fn stop_during_the_insert(core: &Core, owner: &Client, one: bool) -> (Uuid
 
 /// A detach request whose subagent works until it is stopped, or until the core is gone, so a failed test leaves no
 /// process behind.
-fn detach_until_stopped(id: &str, label: &str) -> Value {
+pub(super) fn detach_until_stopped(id: &str, label: &str) -> Value {
     let task = format!("await:{}", json!([{"type": "wait", "for": "stop"}]));
     json!({"type": "detach_task", "id": id, "call": id, "label": label, "task": task, "context": ""})
 }

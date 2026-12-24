@@ -8,6 +8,7 @@ use std::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use super::*;
+use crate::background::{detach_until_stopped, hold_jobs, stop_during_the_insert};
 use crate::magpie::Request;
 
 const WINDOW: i32 = 4_000;
@@ -777,6 +778,48 @@ async fn a_stop_is_heard_while_a_yes_is_given_back() {
     fs::write(&end, "").unwrap();
     let ev = talking.await.unwrap();
     assert!(events(&ev).contains(&"run.cancelled"), "{ev:?}");
+    assert_eq!(kept.ran(APPROVED), 0);
+    assert_eq!(unused(&kept).await, 0, "a stop ends the yes");
+}
+
+/// The loop also finds a stop while it starts a background job, and not only where it waits for the next event.
+#[tokio::test]
+async fn a_stop_found_while_a_job_is_started_ends_a_yes_that_is_given_back() {
+    let (kept, _) = Kept::approved("kept_twice_stop_job").await;
+    let c = &kept.c;
+    let (start, end) = (kept.file("start"), kept.file("end"));
+    let then = [
+        json!({"type": "wait", "file": start}),
+        detach_until_stopped("d1", "Held"),
+        json!({"type": "wait", "for": "stop"}),
+        json!({"type": "wait", "file": end}),
+        json!({"type": "settled", "says": 1, "outcome": "stopped"}),
+    ];
+    let (talking, goals) = asked_twice(&kept, &then).await;
+    hold_jobs(&c.owner).await;
+    c.owner
+        .batch_execute("SELECT pg_advisory_lock(1999)")
+        .await
+        .unwrap();
+    fs::write(&start, "").unwrap();
+    stop_during_the_insert(&c.core, &c.owner, false).await;
+    c.owner
+        .batch_execute("SELECT pg_advisory_unlock(1999)")
+        .await
+        .unwrap();
+    wait_until("the stop was not heard", async || {
+        (!c.of("stop").is_empty()).then_some(())
+    })
+    .await;
+    goals.batch_execute("ROLLBACK").await.unwrap();
+    // A give-back that went on would be stored by now.
+    kept.idle().await;
+    fs::write(&end, "").unwrap();
+    let ev = talking.await.unwrap();
+    assert!(events(&ev).contains(&"run.cancelled"), "{ev:?}");
+    let jobs = c.of("detach_accepted");
+    assert_eq!(jobs.len(), 1);
+    assert!(jobs[0]["job_id"].is_null(), "the job was started");
     assert_eq!(kept.ran(APPROVED), 0);
     assert_eq!(unused(&kept).await, 0, "a stop ends the yes");
 }
