@@ -55,8 +55,17 @@ static RELEASED: LazyLock<Regex> = LazyLock::new(|| {
             |(?:lift|release|cancel|remove|end)\s+(?:the\s+|that\s+|my\s+)?exclusion\b.*
         )$
         |(?:기억|저장|기록|보관)\s*해도\s*(?:돼요?|됩니다|괜찮아요?|좋아요?)$
+        |^(?:이제|이제부터|이젠)\s+.+\s(?:기억|저장|기록|보관)\s*해$
         |(?:^|\s)다시\s+(?:.*\s)?(?:기억|저장|기록|보관)\s*해(?:\s*(?:줘요?|주세요|주십시오|도\s+돼요?))?$
         |제외(?:를|는)?\s*(?:풀어|해제\s*해|취소\s*해)(?:\s*(?:줘요?|주세요|주십시오))?$",
+    )
+    .unwrap()
+});
+
+/// A whole message that agrees to keeping. Without the "yes" it could be about anything.
+static AGREED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?:(?:yes|yeah|yep|sure|ok(?:ay)?)[,.!\s]+)+(?:please\s+)?keep\s+it(?:[,.!\s]+(?:thanks|thank\s+you))?[.!\s]*$",
     )
     .unwrap()
 });
@@ -297,6 +306,7 @@ pub(crate) async fn stated_in(tx: &Transaction<'_>, doc: &Value) -> Result<bool,
 /// Whether `text` may add or release an exclusion, which only an agent's turn can do.
 pub(crate) fn changes(text: &str) -> bool {
     asked(text).is_some()
+        || AGREED.is_match(&plain(text).trim().to_lowercase())
         || sentences(text).any(|sentence| RELEASED.is_match(without_courtesy(&sentence)))
 }
 
@@ -460,15 +470,21 @@ fn asked(text: &str) -> Option<Asked> {
 }
 
 /// Whether `text` lets LINA keep `detail` again: a sentence that allows keeping and names it, or a message that says no more
-/// than "you can keep it" right after `earlier` named it.
+/// than "you can keep it" or "yes, keep it" right after `earlier` named it.
 fn asks_release(text: &str, detail: &str, earlier: &str) -> bool {
     let whole = plain(text).to_lowercase();
+    if AGREED.is_match(whole.trim()) {
+        return names(earlier, detail);
+    }
     let whole = without_courtesy(whole.trim().trim_end_matches(['.', '!']));
     sentences(text).any(|sentence| {
         let sentence = without_courtesy(&sentence);
-        let points_back = sentence
-            .split_whitespace()
-            .any(|word| matches!(word, "it" | "that" | "exclusion" | "이제" | "이젠" | "다시"));
+        let points_back = sentence.split_whitespace().any(|word| {
+            matches!(
+                word,
+                "it" | "that" | "exclusion" | "이제" | "이제부터" | "이젠" | "다시"
+            )
+        });
         RELEASED.is_match(sentence)
             && only_allows(sentence, detail)
             && (names(sentence, detail)
@@ -480,7 +496,7 @@ fn asks_release(text: &str, detail: &str, earlier: &str) -> bool {
 fn without_courtesy(sentence: &str) -> &str {
     static INNER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"^(?:(?:yes|yeah|yep|sure|ok(?:ay)?|네|예|응|그래|좋아)[,.!\s]+)*(.*?)(?:[,.!\s]+(?:thanks|thank\s+you|고마워요?|고맙습니다|감사합니다|감사해요))?$",
+            r"^(?:(?:yes|yeah|yep|sure|ok(?:ay)?|actually|네|예|응|그래|좋아)[,.!\s]+)*(.*?)(?:[,.!\s]+(?:thanks|thank\s+you|고마워요?|고맙습니다|감사합니다|감사해요))?$",
         )
         .unwrap()
     });
@@ -555,6 +571,7 @@ fn only_allows(sentence: &str, detail: &str) -> bool {
                         | "of"
                         | "for"
                         | "이제"
+                        | "이제부터"
                         | "이젠"
                         | "다시"
                         | "앞으로"
@@ -995,6 +1012,10 @@ mod tests {
             ("You can keep my wi fi password.", "wi-fi password"),
             ("You can keep my pass code again.", "passcode"),
             ("이제 전화 번호 기억해도 돼", "전화번호"),
+            ("이제 방 번호 기억해.", "방 번호"),
+            ("이제부터 방 번호 기억해.", "방 번호"),
+            ("이제부터 방 번호 기억해도 돼.", "방 번호"),
+            ("Actually, you can keep my room number.", "room number"),
             ("You can keep my therapist name, thanks!", "therapist name"),
         ] {
             assert!(asks_release(text, detail, ""), "{text}");
@@ -1014,6 +1035,14 @@ mod tests {
             "방 번호는 비밀로 다시 기억해 줘",
             "방 번호는 1207호야",
             "방 번호 기억해 줘",
+            "방 번호 기억해.",
+            "이제 방 번호 기억해?",
+            "이제 방 번호는 비밀로 기억해.",
+            "이제 기억해.",
+            "Actually, keep my room number secret.",
+            "Actually, my room number is 1207.",
+            "Stop excluding my room number.",
+            "Remove my room number exclusion.",
             "방 번호 기억해도 돼?",
             "You can keep my studio room number from being stored.",
             "You can keep my studio room number between us.",
@@ -1036,6 +1065,14 @@ mod tests {
         for (text, detail, earlier, releases) in [
             ("You can keep it.", "room number", named, true),
             ("Yes, you can keep it.", "room number", named, true),
+            ("Yes, keep it.", "room number", named, true),
+            ("Sure, keep it.", "room number", named, true),
+            ("Okay. Please keep it, thanks!", "room number", named, true),
+            ("Keep it.", "room number", named, false),
+            ("Yes, keep it?", "room number", named, false),
+            ("Yes, keep it secret.", "room number", named, false),
+            ("No, keep it.", "room number", named, false),
+            ("Yes, keep it.", "room number", "The map is old.", false),
             ("Yes. You can keep it. Thanks!", "room number", named, true),
             (
                 "네, 이제 기억해도 돼요. 감사합니다.",
