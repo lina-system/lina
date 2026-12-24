@@ -646,10 +646,18 @@ async fn one_opt(
             };
             let found = if r.get::<_, &str>("kind") == "code" {
                 let pushed = r.get("pushed");
+                let done = reported(end.cause, end.result.and_then(RunResult::parse)).is_ok();
+                let found = code::check(end, r.get("tool"), pushed);
                 if let Some(timeout) =
                     code::verification_timeout(tx, run, r.get("waited"), at).await?
                 {
                     timeout
+                } else if let Some(Recorded::Invalid(why)) = &outputs
+                    && done
+                    && matches!(found, Found::Unverified(_))
+                {
+                    // Its branch is good, but `accept` would be refused, so it goes back with the difference.
+                    Found::Rejected(format!("{}: {OUTPUTS_FILE}: {why}", end.cause))
                 } else if pushed
                     && let Some(repo) = forge.and_then(|git| git.repo_named(r.get("repo")))
                     && goals::area_repos(tx).await?.contains(&repo)
@@ -657,7 +665,7 @@ async fn one_opt(
                     // The Forge records the checks, pull request and decision in one transaction.
                     return Ok(None);
                 } else {
-                    with_branch_check(code::check(end, r.get("tool"), pushed), spec, &evidence)
+                    with_branch_check(found, spec, &evidence)
                 }
             } else if let Some(failure) = worker_failure(end.cause) {
                 failure

@@ -1074,3 +1074,44 @@ async fn a_correction_inside_the_review_window_sends_the_run_back_and_starts_not
         "nothing starts on it"
     );
 }
+
+#[tokio::test]
+async fn a_code_run_that_ignored_the_earlier_result_goes_back_with_both_values_and_a_right_one_waits_for_review()
+ {
+    let mut fix = NewTask {
+        kind: TaskKind::Code {
+            repo: "https://git.example.com/shop.git".into(),
+            base: None,
+        },
+        done_when: "The form shows the count.".into(),
+        ..counting("Fix the form", &[1])
+    };
+    fix.needs.planned_kind = Some(PlannedKind::Code);
+    let replies = vec![("goal", text("I review the branch later."))];
+    let g = Steps::start("steps_code", &[counting("Collect", &[]), fix], replies).await;
+    let collect = g.runner().take().await;
+    g.record(&collect, br#"{"count": 3}"#).await;
+    let head = "0123456789abcdef0123456789abcdef01234567";
+    let ignored = "exit: outputs.json: count must be the count task 1 recorded, 3, and is 4";
+    for (attempt, outputs, judged) in [
+        (0, &br#"{"count": 4}"#[..], ("rejected", ignored)),
+        (
+            1,
+            &br#"{"count": 3}"#[..],
+            ("unverified", "exit: the pushed branch needs review"),
+        ),
+    ] {
+        let given = g.runner().take().await;
+        assert_eq!(given.task, g.tasks[1]);
+        g.runner().upload(&given, "notes.md", b"fixed").await;
+        g.runner().upload(&given, "outputs.json", outputs).await;
+        let end = json!({"cause": "exit", "exit_code": 0, "result": REVIEWED, "head": head});
+        assert_eq!(g.runner().end(&given, end).await, StatusCode::NO_CONTENT);
+        until("the code run is not judged", async || {
+            runs(&g.s, given.task).await[attempt].state != "checking"
+        })
+        .await;
+        let run = &runs(&g.s, given.task).await[attempt];
+        assert_eq!((run.state.as_str(), run.cause.as_str()), judged);
+    }
+}
