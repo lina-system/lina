@@ -55,10 +55,6 @@ const DUPLICATE_TITLE: &str = "SELECT lower(btrim(title)) FROM unnest($1::text[]
 const ADDED: &str = "SELECT t.n, t.title, g.goal_id, t.task_id
     FROM goals.tasks t LEFT JOIN goals.goals g ON g.task_id = t.task_id
     WHERE t.task_id = ANY($1) ORDER BY t.n";
-const PROVEN: &str = "SELECT DISTINCT k FROM public.nodes m,
-        jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
-    WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL
-    ORDER BY k";
 /// A task an earlier attempt at this turn's instruction saved under the same title, whatever became of it since: a
 /// retry keeps the one it has (lina#827). `$4` holds the numbers already matched in this call.
 const KEPT: &str = "SELECT n, title, state FROM goals.tasks
@@ -495,8 +491,10 @@ async fn change(
         .filter(|t| !node_tools::outside(t))
         .collect();
     if !named.is_empty() {
-        let rows = tx.query(PROVEN, &[]).await?;
-        let proven: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
+        let offers = crate::nodes::proven_tools(tx).await?;
+        let mut proven: Vec<String> = offers.into_iter().map(|(_, tool, _)| tool).collect();
+        proven.sort();
+        proven.dedup();
         if let Some(tool) = named.into_iter().find(|t| !proven.iter().any(|o| o == t)) {
             let offered = if proven.is_empty() {
                 "none".to_owned()

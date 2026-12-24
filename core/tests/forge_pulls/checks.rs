@@ -366,6 +366,38 @@ async fn queued_agent_reclaims_the_check_even_when_no_memory_is_free() {
 }
 
 #[tokio::test]
+async fn a_core_that_only_reports_takes_no_check_and_offers_no_platform() {
+    use lina_core::nodes::roster::{self, Edit, Written};
+    let mut c = Ctx::setup("reporting_core").await;
+    let tip = c.push_branch("origin/main", "main", "forge-checks.json", POLICY);
+    let (run, _) = c.worker_push(&tip, "change", "new").await;
+    c.accept(run).await;
+    c.drive().await;
+    let hold = async |role: &str| {
+        let machines = serde_json::json!([{"name": "box", "roles": [role], "lifecycle": "joined"}]);
+        c.shared(async |tx| {
+            let base = roster::current(tx).await?.rev;
+            let by = serde_json::json!({"kind": "cli"});
+            let written = roster::edit(tx, base, Edit::Replace(&machines), &by, "Role").await?;
+            assert!(matches!(written, Written::Written(_)), "{written:?}");
+            Ok(())
+        })
+        .await;
+    };
+    hold("main_core").await;
+    assert!(c.slot(c.machine).await.is_none());
+    let offers: i64 = c
+        .shared(async |tx| {
+            let sql = "SELECT count(*) FROM goals.forge_offers";
+            Ok(tx.query_one(sql, &[]).await?.get(0))
+        })
+        .await;
+    assert_eq!(offers, 0);
+    hold("linux_build_server").await;
+    assert!(c.slot(c.machine).await.is_some());
+}
+
+#[tokio::test]
 async fn vanished_platform_returns_to_waiting_without_another_offer() {
     let mut c = Ctx::setup("vanished").await;
     let tip = c.push_branch("origin/main", "main", "forge-checks.json", POLICY);
@@ -631,7 +663,14 @@ async fn lost_and_preempted_claims_do_not_spend_the_flaky_retry() {
     let link = c.seen(run).await.pull_request.unwrap();
     c.accept(run).await;
     c.drive().await;
-    let other = MachineId(Uuid::new_v4());
+    let other = c
+        .shared(async |tx| {
+            let owner = AgentId::new("alpha");
+            nodes::machine_invite(tx, "other", &owner, "second", Duration::from_secs(60)).await?;
+            nodes::machine_join(tx, "second", "synthetic-second").await
+        })
+        .await
+        .unwrap();
     let lost = c.slot(other).await.unwrap();
     assert!(c.slot(c.machine).await.is_none());
     c.shared(async |tx| {

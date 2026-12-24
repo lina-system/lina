@@ -113,6 +113,40 @@ paths:
         '403': {$ref: '#/components/responses/ErrorResponse'}
         '409': {$ref: '#/components/responses/ErrorResponse'}
         '500': {$ref: '#/components/responses/ErrorResponse'}
+  /machines:
+    get:
+      operationId: getMachines
+      description: Every machine of the installation. entry is what a person declared. node and report are what the machine reported, are read-only and are not part of an edit.
+      parameters: [{$ref: '#/components/parameters/IfNoneMatch'}]
+      responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/RosterView'}}}}, '304': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+    put:
+      operationId: replaceMachines
+      description: Only the owner's device can replace the list. base is the revision the edit was made on, and an older one returns 409 stale. An invalid list returns 422 invalid_roster with the path of each offending field, such as machines[1].roles[0]. A list that changes nothing adds no revision.
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [base, reason, machines], properties: {base: {$ref: '#/components/schemas/RosterRev'}, reason: {type: string, minLength: 1}, machines: {type: array, items: {$ref: '#/components/schemas/MachineEntry'}}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RosterDocument'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '422': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /machines/history:
+    get:
+      operationId: getMachinesHistory
+      parameters: [{name: limit, in: query, schema: {type: integer, default: 20, minimum: 1, maximum: 500}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RosterHistory'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /machines/history/{rev}:
+    get:
+      operationId: getMachinesRevision
+      parameters: [{name: rev, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RosterDocument'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/CoreRefused'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /machines/undo:
+    post:
+      operationId: undoMachines
+      description: Only the owner's device can undo. It adds a revision that brings back restore, or the revision before the newest, and adds none when nothing would change. A node invited or joined since keeps an entry, the one of the restored revision or, when that was retired, the newest one. A removed one stays retired unless it is a user computer, and a renamed one gets its old name back. When another entry has that name now, it returns 422 invalid_roster.
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [base, reason], properties: {base: {$ref: '#/components/schemas/RosterRev'}, reason: {type: string, minLength: 1}, restore: {$ref: '#/components/schemas/RosterRev'}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RosterDocument'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '422': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /machines/reports/{name}:
+    put:
+      operationId: reportMachine
+      description: The helper on a user computer reports for that computer only. The report changes the shown status. It makes no node, takes no work and adds no revision.
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [ok, line], properties: {ok: {type: boolean}, line: {type: string, maxLength: 500}}}}}}
+      responses: {'204': {description: Recorded}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
   /nodes:
     get:
       operationId: getDevices
@@ -121,9 +155,9 @@ paths:
   /nodes/invites:
     post:
       operationId: inviteNode
-      description: Replaces a pending invite. Reusing a removed name creates a new node ID. A joined node with this name returns 409 node_exists.
-      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 64}}}}}}
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeInvite'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+      description: Replaces a pending invite. Reusing a removed name creates a new node ID. A joined node with this name returns 409 node_exists. The invite creates or reuses the machine's roster entry. Without roles, a new entry's role is assumed until the owner or the node's first report settles it. Roles that do not stack with the roster return 422 invalid_roster.
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 64}, roles: {type: array, minItems: 1, items: {$ref: '#/components/schemas/MachineRole'}}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeInvite'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '422': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /nodes/{name}:
     patch:
       operationId: updateNode
@@ -473,6 +507,77 @@ components:
         provenAt: {type: integer, nullable: true, description: 'Unix seconds of the last passing probe. A failed or timed-out probe sets it to null.'}
         osOnly: {type: boolean, description: 'When true, the node accepts only tasks whose joined needs explicitly require its OS.'}
         refused: {type: string, description: 'Why the node gets no new work because of the version it last joined or polled with, and which side to upgrade. A node one release behind the core still joins, polls and finishes its runs; any other version named here is refused. Absent when the node has the release of the core, and after a core restart until the node asks again.'}
+    RosterRev: {type: string, pattern: '^r[0-9]+$'}
+    MachineRole: {type: string, enum: [main_core, user_computer, gpu_server, linux_build_server, mac_build_machine]}
+    MachineEntry:
+      type: object
+      additionalProperties: false
+      required: [name, roles]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 64}
+        roles: {type: array, minItems: 1, description: 'One machine at most holds main_core. user_computer combines only with main_core. mac_build_machine combines with neither linux_build_server nor gpu_server.', items: {$ref: '#/components/schemas/MachineRole'}}
+        roles_assumed: {type: boolean, description: Nobody chose the roles yet. The first report of the machine's node settles them.}
+        lifecycle: {type: string, enum: [preparing, conformed, joined, draining, retired], default: preparing}
+        add_ons: {type: array, items: {$ref: '#/components/schemas/MachineAddOn'}}
+        identity:
+          type: object
+          additionalProperties: false
+          properties: {network_name: {type: string}, address: {type: string}, tags: {type: array, items: {type: string}}, host_key: {type: string, description: The public host key.}, gateway_key_name: {type: string, description: 'The name of the key, never the key.'}}
+        exceptions: {type: array, items: {type: object, additionalProperties: false, required: [item, reason, date], properties: {item: {type: string}, reason: {type: string}, date: {type: string, format: date}}}}
+        data: {type: array, items: {type: object, additionalProperties: false, required: [id, kind], properties: {id: {type: string}, kind: {type: string, enum: [original, rebuildable]}}}}
+        proofs:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [capability, level]
+            description: proven needs check and date. partial needs step.
+            properties: {capability: {type: string}, level: {type: string, enum: [declared, partial, proven]}, check: {type: string}, date: {type: string, format: date}, step: {type: string}}
+        read_by: {type: string, description: The machine whose node reports a read-only check of this one.}
+    MachineAddOn:
+      oneOf:
+        - {type: object, additionalProperties: false, required: [kind, reason, date, drains], properties: {kind: {type: string, enum: [owner_window]}, reason: {type: string, description: Why the machine has it.}, date: {type: string, format: date, description: Since when.}, drains: {type: string, enum: [gpus, node]}}}
+        - {type: object, additionalProperties: false, required: [kind, reason, date, name], properties: {kind: {type: string, enum: [attachable_accelerator]}, reason: {type: string, description: Why the machine has it.}, date: {type: string, format: date, description: Since when.}, name: {type: string}}}
+        - {type: object, additionalProperties: false, required: [kind, reason, date, name, reservation], properties: {kind: {type: string, enum: [extra_service]}, reason: {type: string, description: Why the machine has it.}, date: {type: string, format: date, description: Since when.}, name: {type: string}, reservation: {type: object, additionalProperties: false, required: [memory_mib, cpus], properties: {memory_mib: {type: integer, minimum: 0}, cpus: {type: integer, minimum: 0}}}, key_name: {type: string, description: 'The name of the scoped key, never the key.'}}}
+        - {type: object, additionalProperties: false, required: [kind, reason, date], properties: {kind: {type: string, enum: [unsteady_link]}, reason: {type: string, description: Why the machine has it.}, date: {type: string, format: date, description: Since when.}}}
+    RosterRevision:
+      type: object
+      additionalProperties: false
+      required: [rev, by, reason, base, changes]
+      properties:
+        rev: {$ref: '#/components/schemas/RosterRev'}
+        at: {type: number}
+        by: {type: object, description: 'Who made the edit: an owner device (app), the command line (cli), a node, the core or the upgrade (migration).'}
+        reason: {type: string}
+        base: {$ref: '#/components/schemas/RosterRev'}
+        changes: {type: array, items: {$ref: '#/components/schemas/Change'}}
+        restores: {$ref: '#/components/schemas/RosterRev'}
+    RosterDocument: {type: object, additionalProperties: false, required: [version, at, revision, machines], properties: {version: {type: integer, enum: [1]}, at: {type: number}, revision: {$ref: '#/components/schemas/RosterRevision'}, machines: {type: array, items: {$ref: '#/components/schemas/MachineEntry'}}}}
+    RosterHistory: {type: object, additionalProperties: false, required: [version, at, revisions], properties: {version: {type: integer, enum: [1]}, at: {type: number}, revisions: {type: array, items: {$ref: '#/components/schemas/RosterRevision'}}}}
+    RosterView:
+      type: object
+      additionalProperties: false
+      required: [version, at, revision, machines]
+      properties:
+        version: {type: integer, enum: [1]}
+        at: {type: number}
+        revision: {$ref: '#/components/schemas/RosterRevision'}
+        machines:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [entry, node, report]
+            properties:
+              entry: {$ref: '#/components/schemas/MachineEntry'}
+              node: {nullable: true, oneOf: [{$ref: '#/components/schemas/RecordNode'}, {enum: [null]}]}
+              report:
+                type: object
+                nullable: true
+                additionalProperties: false
+                description: The last report of a machine without a node, kept until the server restarts.
+                required: [ok, line, via, from, at]
+                properties: {ok: {type: boolean}, line: {type: string}, via: {type: string, enum: [helper, check]}, from: {type: string}, at: {type: number}}
     NodeInvite: {type: object, additionalProperties: false, required: [name, code, expires_in], properties: {name: {type: string}, code: {type: string}, expires_in: {type: integer, minimum: 1}}}
     NodeUpdate:
       oneOf:

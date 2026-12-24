@@ -19,19 +19,22 @@ public enum SystemActions {
         return false
     }
 
+    /// The OS permissions this app holds now.
+    @Sendable public static func grants() -> [String: JSONValue] {
+        [
+            "accessibility": .bool(AXIsProcessTrusted()),
+            "screen_recording": .bool(CGPreflightScreenCaptureAccess()),
+            "full_disk_access": .bool(fullDiskAccessGranted()),
+        ]
+    }
+
     public static func registry(
         home: String,
         outbox: Outbox? = nil,
         cua: CuaDriverSupervisor? = nil,
         channels: ChannelReaderScheduler? = nil,
         capture: CaptureService? = nil,
-        probe: @escaping @Sendable () -> [String: JSONValue] = {
-            [
-                "accessibility": .bool(AXIsProcessTrusted()),
-                "screen_recording": .bool(CGPreflightScreenCaptureAccess()),
-                "full_disk_access": .bool(SystemActions.fullDiskAccessGranted()),
-            ]
-        },
+        probe: @escaping @Sendable () -> [String: JSONValue] = SystemActions.grants,
         openPane: @escaping @MainActor @Sendable (URL) -> Bool = { NSWorkspace.shared.open($0) }
     ) -> [String: Action] {
         let started = ProcessInfo.processInfo.systemUptime

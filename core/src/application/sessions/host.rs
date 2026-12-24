@@ -700,6 +700,28 @@ impl Host<'_> {
         }
     }
 
+    /// The person's own machines this command may name. Only a command over `ssh` (lina#614) or a copy with `scp` or
+    /// `rsync` (lina#574) needs them, and a copy only those with a joined node.
+    async fn own(&self, text: Option<&str>) -> Vec<String> {
+        let over_ssh = text.and_then(command::ssh).is_some();
+        if !over_ssh && text.and_then(command::copy_host).is_none() {
+            return Vec::new();
+        }
+        self.store
+            .shared(async |tx| {
+                if over_ssh {
+                    crate::nodes::own_hosts(tx).await
+                } else {
+                    crate::nodes::node_hosts(tx).await
+                }
+            })
+            .await
+            .unwrap_or_else(|error| {
+                report(&error);
+                Vec::new()
+            })
+    }
+
     async fn remote_copy(
         &self,
         call: &str,
@@ -799,19 +821,7 @@ impl Host<'_> {
         let text = (ask.server.is_none() && ask.tool == "bash")
             .then(|| ask.arguments.get("command").and_then(Value::as_str))
             .flatten();
-        let own = if text.and_then(command::ssh).is_some()
-            || text.and_then(command::copy_host).is_some()
-        {
-            self.store
-                .shared(async |tx| crate::nodes::own_hosts(tx).await)
-                .await
-                .unwrap_or_else(|error| {
-                    report(&error);
-                    Vec::new()
-                })
-        } else {
-            Vec::new()
-        };
+        let own = self.own(text).await;
         let roots = Roots {
             workdir: &self.workdir,
             home: &self.home,
@@ -831,22 +841,11 @@ impl Host<'_> {
 
     pub async fn ask(&self, ask: &Ask) -> Verdict {
         let mutating = Self::ask_mutating(ask);
-        // Only a command over `ssh` (lina#614) or a copy with `scp` or `rsync` (lina#574) needs the person's own machines.
         let text = (ask.server.is_none() && ask.tool == "bash")
             .then(|| ask.arguments.get("command").and_then(Value::as_str))
             .flatten();
         let ssh = text.and_then(command::ssh);
-        let own = if ssh.is_some() || text.and_then(command::copy_host).is_some() {
-            self.store
-                .shared(async |tx| crate::nodes::own_hosts(tx).await)
-                .await
-                .unwrap_or_else(|error| {
-                    report(&error);
-                    Vec::new()
-                })
-        } else {
-            Vec::new()
-        };
+        let own = self.own(text).await;
         let roots = Roots {
             workdir: &self.workdir,
             home: &self.home,

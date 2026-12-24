@@ -16,6 +16,10 @@ fn output(program: &str, args: &[&str]) -> Option<String> {
         .flatten()
 }
 
+pub(super) fn beside_server() -> bool {
+    std::env::var_os("HOME").is_some_and(|h| std::path::Path::new(&h).join("lina-server").is_dir())
+}
+
 pub(super) fn sample(policy: &mut Policy) -> Option<Signal> {
     let level = output(
         "/usr/sbin/sysctl",
@@ -24,9 +28,7 @@ pub(super) fn sample(policy: &mut Policy) -> Option<Signal> {
     .trim()
     .parse()
     .ok()?;
-    let shared = std::env::var_os("HOME")
-        .is_some_and(|h| std::path::Path::new(&h).join("lina-server").is_dir());
-    let presence = shared.then(|| {
+    let presence = beside_server().then(|| {
         policy.role_mib = policy.role_mib.saturating_add(2048);
         let recording = recording();
         if !UNREADABLE.swap(recording.is_none(), Ordering::Relaxed) && recording.is_none() {
