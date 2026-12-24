@@ -19,7 +19,7 @@ use lina_core::goals::contract::node_tools::{SHELL, Tool};
 use lina_core::goals::contract::run_after::{self, AfterFile};
 use rustix::fs::{self as at, AtFlags, CWD, Mode, OFlags};
 use rustix::io::Errno;
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 use tokio::process::{ChildStdout, Command};
 use tokio::time;
 use uuid::Uuid;
@@ -341,6 +341,7 @@ pub struct Checkout {
     /// Core-supplied URL; work/.git/config is tool-writable and untrusted.
     repo: String,
     excludes: Vec<u8>,
+    task: Uuid,
     seen: Mutex<Seen>,
 }
 
@@ -416,8 +417,6 @@ struct Seen {
 
 /// What origin itself says it has.
 struct Origin {
-    /// Every ref, as `rev-list --stdin` takes commits to leave out.
-    tips: String,
     heads: Vec<String>,
     /// Where the task's branch is.
     branch: Option<String>,
@@ -433,7 +432,7 @@ async fn ask_origin(seal: &Seal, branch: &str, log: &File) -> io::Result<Origin>
     if !out.status.success() {
         return Err(io::Error::other("git ls-remote failed"));
     }
-    let (mut tips, mut heads, mut at) = (String::new(), Vec::new(), None);
+    let (mut heads, mut at) = (Vec::new(), None);
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let (id, name) = line
             .split_once('\t')
@@ -444,7 +443,6 @@ async fn ask_origin(seal: &Seal, branch: &str, log: &File) -> io::Result<Origin>
                     "git ls-remote line does not parse",
                 )
             })?;
-        tips.extend(["^", id, "\n"]);
         if let Some(head) = name.strip_prefix("refs/heads/") {
             heads.push(id.to_owned());
             if head == branch {
@@ -452,41 +450,30 @@ async fn ask_origin(seal: &Seal, branch: &str, log: &File) -> io::Result<Origin>
             }
         }
     }
-    Ok(Origin {
-        tips,
-        heads,
-        branch: at,
-    })
+    Ok(Origin { heads, branch: at })
 }
 
-async fn scan_secrets(
-    seal: &Seal,
-    commit: &str,
-    tips: &str,
-    secrets: &[Handed],
-) -> io::Result<Option<Leak>> {
-    let mut list = command(seal)
+/// Searches what `commit` adds to origin. `own` is the node's clone of origin.
+async fn scan_secrets(own: &Seal, commit: &str, secrets: &[Handed]) -> io::Result<Option<Leak>> {
+    let mut list = command(own)
         .args([
             "rev-list",
             "--objects",
-            "--ignore-missing",
             commit,
-            "--stdin",
+            "--not",
+            "--remotes=origin",
+            "--tags",
         ])
-        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
     let mut listing = Group::of(&list);
-    let mut given = list.stdin.take().expect("rev-list's stdin is piped");
-    given.write_all(tips.as_bytes()).await?;
-    drop(given);
     let names: Stdio = list
         .stdout
         .take()
         .expect("rev-list's stdout is piped")
         .try_into()?;
-    let mut batch = command(seal)
+    let mut batch = command(own)
         .args(["cat-file", OBJECT])
         .stdin(names)
         .stdout(Stdio::piped())
@@ -708,6 +695,7 @@ impl Folder {
                         .clone()
                         .unwrap_or_else(|| format!("lina/{}", given.task)),
                     repo: repo.clone(),
+                    task: given.task,
                     seen: Mutex::new(Seen::default()),
                 };
                 if continued && given.branch_at.is_some() {
@@ -762,7 +750,7 @@ impl Folder {
                             let seal = sealed(&self.node, &self.work, repo, &self.log).await?;
                             checkout.ask_first(&seal, &self.log).await?;
                         }
-                        checkout.look_up_start(given.task, &self.log).await
+                        checkout.look_up_start(&self.log).await
                     };
                     match time::timeout(PUSH_LIMIT, look).await {
                         Ok(Ok(())) => {}
@@ -915,11 +903,11 @@ impl Checkout {
     }
 
     /// For a folder of an earlier run: whether origin's branches hold the commit it is at, by origin's own history.
-    async fn look_up_start(&self, task: Uuid, log: &File) -> Result<(), SetUp> {
+    async fn look_up_start(&self, log: &File) -> Result<(), SetUp> {
         let Some(at) = seal::sha(&self.work.join(".git"), "HEAD").filter(|at| !self.saw(at)) else {
             return Ok(());
         };
-        let own = Seal::for_clone(&self.node, task)?;
+        let own = Seal::for_clone(&self.node, self.task)?;
         let args = [
             "--no-checkout",
             "--no-tags",
@@ -1018,6 +1006,31 @@ impl Checkout {
         Ok(true)
     }
 
+    /// The branch in a new clone of origin that no run can write. A run can write any object of its checkout, so the
+    /// checkout cannot say which part of the branch origin has. Git works out the id of each object it fetches from the
+    /// content and refuses a history with gaps, so what is searched here is what a push from here sends.
+    async fn beside_origin(&self, seal: &Seal, log: &File) -> Result<Seal, SetUp> {
+        let from = fs::canonicalize(seal.dir())?;
+        let from = from
+            .to_str()
+            .ok_or_else(|| io::Error::other("the path of the node's folder is not UTF-8"))?;
+        let own = Seal::for_clone(&self.node, self.task)?;
+        let made = async {
+            let clone = ["--no-checkout", "--origin", "origin", "--", &self.repo, "."];
+            git(&own, log, "clone", &clone).await?;
+            let branch = format!("+refs/heads/{}:refs/run/branch", self.branch);
+            git(
+                &own,
+                log,
+                "fetch",
+                &["--no-tags", "--no-recurse-submodules", "--", from, &branch],
+            )
+            .await
+        };
+        while_room(|| disk::free(own.dir()), made).await?;
+        Ok(own)
+    }
+
     /// Pushes the branch when it is ahead of origin, as the one commit `may` lets through (lina#600).
     pub async fn push(
         &self,
@@ -1030,13 +1043,10 @@ impl Checkout {
             .map_err(|e| note(log, e))
             .ok()?;
         let local = format!("refs/heads/{}", self.branch);
-        let origin = match self.ask_again(&seal, log).await {
-            Ok(origin) => origin,
-            Err(e) => {
-                note(log, format_args!("the push was not made: {e}"));
-                return None;
-            }
-        };
+        if let Err(e) = self.ask_again(&seal, log).await {
+            note(log, format_args!("the push was not made: {e}"));
+            return None;
+        }
         let tip = format!("{local}^{{commit}}");
         let Some(commit) = read_git(&seal, &["rev-parse", "--verify", "--quiet", &tip]).await
         else {
@@ -1046,13 +1056,18 @@ impl Checkout {
         if self.saw(&commit) {
             return None;
         }
-        let (commit, tags) = if secrets.is_empty() {
-            (commit, None)
+        // A run with secrets is pushed from the clone in which it was searched, without tags, which are not searched.
+        let own = if secrets.is_empty() {
+            None
         } else {
-            match check_secrets(&seal, &local, secrets, &origin.tips).await {
+            let searched = async {
+                let own = self.beside_origin(&seal, log).await?;
+                let leak = scan_secrets(&own, &commit, secrets).await?;
+                Ok::<_, SetUp>((own, leak))
+            };
+            match searched.await {
                 Ok((_, Some(leak))) => return Some(leak),
-                // Push only the scanned commit and skip tags, which are not scanned.
-                Ok((commit, None)) => (commit, Some("--no-follow-tags")),
+                Ok((own, None)) => Some(own),
                 Err(e) => {
                     note(
                         log,
@@ -1066,8 +1081,10 @@ impl Checkout {
             return None;
         }
         let pushed = format!("{commit}:{local}");
+        let tags = own.as_ref().map(|_| "--no-follow-tags");
         let args: Vec<&str> = tags.into_iter().chain(["origin", &pushed]).collect();
-        if let Err(e) = git(&seal, log, "push", &args).await {
+        let from = own.as_ref().unwrap_or(&seal);
+        if let Err(e) = git(from, log, "push", &args).await {
             note(log, e);
             // Origin may have taken the commit although the answer was lost.
             if let Err(e) = self.ask_again(&seal, log).await {
@@ -1077,7 +1094,7 @@ impl Checkout {
         }
         self.seen().commits.insert(commit.clone());
         self.seen().branch = Some(commit);
-        if let Err(e) = seal.land_ref(&self.work, &format!("refs/remotes/origin/{}", self.branch)) {
+        if let Err(e) = from.land_ref(&self.work, &format!("refs/remotes/origin/{}", self.branch)) {
             note(log, e);
         }
         None
@@ -1120,22 +1137,6 @@ impl Checkout {
     pub fn pushed(&self) -> Option<String> {
         self.seen().branch.clone()
     }
-}
-
-async fn check_secrets(
-    seal: &Seal,
-    local: &str,
-    secrets: &[Handed],
-    tips: &str,
-) -> io::Result<(String, Option<Leak>)> {
-    let ref_arg = format!("{local}^{{commit}}");
-    let commit = read_git(seal, &["rev-parse", "--verify", "--quiet", &ref_arg])
-        .await
-        .ok_or_else(|| io::Error::other("git rev-parse failed"))?;
-    Ok((
-        commit.clone(),
-        scan_secrets(seal, &commit, tips, secrets).await?,
-    ))
 }
 
 fn step(name: &str, error: io::Error) -> io::Error {
@@ -2239,6 +2240,68 @@ exec "$REAL_GIT" "$@"
         fs::create_dir_all(main.parent().unwrap()).unwrap();
         fs::rename(made, main).unwrap();
         assert!(!checkout.clean_at_push(&folder.log).await.unwrap(), "origin does not have the commit");
+    }
+
+    #[tokio::test]
+    async fn the_secrets_check_does_not_rest_on_the_checkouts_objects() {
+        const VALUE: &str = "a-synthetic-value-for-this-test";
+        let mail = || vec![Handed { item: "mail".into(), env: "MAIL".into(), file: false, value: VALUE.into() }];
+        let mut wrong = Vec::new();
+        for case in ["plain", "branch", "tag"] {
+            let temp = TempDir::new(&format!("scan-objects-{case}"));
+            let (origin, given) = origin_and_run(&temp);
+            let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+            let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+            write(&origin.join("a.md"), "moved\n");
+            git_at(&origin, &["commit", "-qam", "moved"]);
+            let moved = seal::sha(&origin.join(".git"), "HEAD").unwrap();
+            if case == "tag" {
+                git_at(&origin, &["tag", "-a", "v1", "-m", "v1"]);
+                git_at(&origin, &["reset", "-q", "--hard", "HEAD^"]);
+            }
+            write(&folder.work.join("mail.txt"), VALUE);
+            git_at(&folder.work, &["add", "mail.txt"]);
+            git_at(&folder.work, &["commit", "-qm", "work"]);
+            if case != "plain" {
+                let git = folder.work.join(".git");
+                let object = |id: &str| git.join("objects").join(&id[..2]).join(&id[2..]);
+                git_at(&folder.work, &["commit", "-q", "--allow-empty", "-m", "next"]);
+                let next = object(&seal::sha(&git, "HEAD").unwrap());
+                git_at(&folder.work, &["reset", "-q", "--hard", "HEAD^"]);
+                fs::create_dir_all(object(&moved).parent().unwrap()).unwrap();
+                fs::rename(next, object(&moved)).unwrap();
+            }
+            let leak = checkout.push(&folder.log, &mail(), async |_: &str| true).await;
+            assert!(case != "plain" || leak.is_some(), "the value is found");
+            if seal::sha(&origin.join(".git"), &format!("refs/heads/{}", checkout.branch)).is_some() {
+                wrong.push(case);
+            }
+        }
+        assert!(wrong.is_empty(), "a handed value reached origin: {wrong:?}");
+    }
+
+    #[tokio::test]
+    async fn the_secrets_check_lets_through_what_origin_already_has() {
+        let temp = TempDir::new("scan-known");
+        let (origin, given) = origin_and_run(&temp);
+        let value = "a-synthetic-value-origin-has";
+        write(&origin.join("known.md"), value);
+        git_at(&origin, &["add", "."]);
+        git_at(&origin, &["commit", "-qm", "known"]);
+        let folder = Folder::open(&temp.path().join("node"), given.task).unwrap();
+        let checkout = folder.checkout(&given).await.unwrap().1.unwrap();
+        write(&origin.join("a.md"), "moved\n");
+        git_at(&origin, &["commit", "-qam", "moved"]);
+        let handed = [Handed { item: "mail".into(), env: "MAIL".into(), file: false, value: value.into() }];
+        for text in ["two\n", "three\n"] {
+            write(&folder.work.join("a.md"), text);
+            git_at(&folder.work, &["commit", "-qam", "work"]);
+            assert!(checkout.push(&folder.log, &handed, async |_: &str| true).await.is_none());
+            let head = seal::sha(&folder.work.join(".git"), "HEAD");
+            assert!(head.is_some());
+            assert_eq!(seal::sha(&origin.join(".git"), &format!("refs/heads/{}", checkout.branch)), head);
+            assert_eq!(checkout.pushed(), head);
+        }
     }
 
     #[tokio::test]
