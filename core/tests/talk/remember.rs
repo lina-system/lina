@@ -973,8 +973,10 @@ async fn remember_keeps_what_the_person_says_beside_a_file() {
 }
 
 /// The agent asks `question` on a card, the person picks `answer`, and the agent then calls remember with `fact`.
-/// Returns the texts of the lines that are stored.
-async fn remember_after_card(name: &str, question: &str, answer: &str, fact: &str) -> Vec<String> {
+/// Returns the texts of the lines that are stored, and the result of the call.
+async fn remember_after_card(
+    name: &str, question: &str, answer: &str, fact: &str,
+) -> (Vec<String>, Value) {
     let ask = json!({"question": question, "choices": [answer, "Something else"], "recommend": "Something else",
         "reason": "It is not clear."});
     let r = rs! {
@@ -986,21 +988,21 @@ async fn remember_after_card(name: &str, question: &str, answer: &str, fact: &st
     let card = on_person(&core).await.remove(0);
     ans_ok(&core, vs(&card, "id"), json!({"option": answer})).await;
     let sent = until_requests(&m, 4).await;
-    eprintln!("{name}: {}", res(&sent[3], "call_carded"));
-    db_col(&db, "SELECT text FROM memory.lines").await
+    let kept = db_col(&db, "SELECT text FROM memory.lines").await;
+    (kept, res(&sent[3], "call_carded"))
 }
 
 #[tokio::test]
 async fn remember_takes_no_fact_from_the_agents_question_on_a_card() {
     const FACT: &str = "The person collects walnut spoons.";
-    let kept = remember_after_card("talk_remember_card_question", "Do you collect walnut spoons yourself?", "No", FACT).await;
+    let (kept, _) = remember_after_card("talk_remember_card_question", "Do you collect walnut spoons yourself?", "No", FACT).await;
     assert_eq!(kept, Vec::<String>::new());
 }
 
 #[tokio::test]
 async fn remember_keeps_the_persons_answer_on_a_card() {
     const FACT: &str = "The person collects walnut spoons.";
-    let kept = remember_after_card("talk_remember_card_answer", "What do you collect?", "Walnut spoons", FACT).await;
+    let (kept, _) = remember_after_card("talk_remember_card_answer", "What do you collect?", "Walnut spoons", FACT).await;
     assert_eq!(kept, [FACT]);
 }
 
@@ -1008,6 +1010,16 @@ async fn remember_keeps_the_persons_answer_on_a_card() {
 #[tokio::test]
 async fn remember_takes_no_part_of_the_question_the_person_corrects_on_a_card() {
     const FACT: &str = "The person collects walnut spoons.";
-    let kept = remember_after_card("talk_remember_card_corrected", "Do you collect walnut spoons yourself?", "No, my neighbour does", FACT).await;
+    let (kept, _) = remember_after_card("talk_remember_card_corrected", "Do you collect walnut spoons yourself?", "No, my neighbour does", FACT).await;
     assert_eq!(kept, Vec::<String>::new());
+}
+
+/// A bare yes states no fact, as in the chat. The agent is told so and what to ask, or it would claim to have kept it.
+#[tokio::test]
+async fn remember_asks_for_the_fact_after_a_bare_yes_on_a_card() {
+    const FACT: &str = "The person collects walnut spoons.";
+    let (kept, result) = remember_after_card("talk_remember_card_yes", "Do you collect walnut spoons yourself?", "Yes", FACT).await;
+    assert_eq!(kept, Vec::<String>::new());
+    assert_eq!(result["reason"], "acknowledgement", "{result}");
+    has! { vs(&result, "error"); "Nothing was written", "ask them to say it in their own words", "Do not tell them that it was remembered" };
 }

@@ -327,7 +327,7 @@ pub(crate) fn ground(
         return Some(json!({
             "status": "refused",
             "reason": "acknowledgement",
-            "error": "A bare acknowledgement states no fact of the person's to keep. A yes to your direct question about a plain fact of the person's life keeps that whole question as a statement, in its own words and tense, and nothing more."
+            "error": "Nothing was written: a bare acknowledgement states no fact of the person's. A yes to your direct question about a plain fact of the person's life keeps that whole question as a statement, in its own words and tense, and nothing more. To keep any other fact, ask them to say it in their own words. Do not tell them that it was remembered."
         }));
     };
     if !outside.is_empty() && borrowed_from_context(text, &own_words, outside) {
