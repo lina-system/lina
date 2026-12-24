@@ -10,3 +10,14 @@
 .desk-search-hit:hover, .desk-search-hit:active { background: var(--hover); }
 .desk-search-hit > .title { font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); }
 .desk-search-excerpt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; min-width: 0; margin-top: 4px; overflow: hidden; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+.desk-search-form[hidden] { display: none; }
+.split .desk-search-form { position: relative; gap: 10px; }
+.split .desk-search-go { position: absolute; left: calc(var(--inset) + 2px); top: 0; width: 40px; height: var(--touch-min); display: grid; place-items: center; border-radius: var(--r-box); color: var(--label-2); }
+.split .desk-search-go:enabled:hover { color: var(--label); }
+.split .desk-search-go > .icon { width: 18px; height: 18px; }
+.split .desk-search-form > .note.is-inline { flex: 0 1 400px; }
+.split .desk-search .desk-search-form .note.is-inline input { padding-left: 42px; border-radius: var(--r-box); background: var(--bg-2); }
+.split .desk-search .desk-search-form .note.is-inline input:not(:focus) { border-color: transparent; }
+/* The keys lie over the field's end and take no room of their own in the row. */
+.desk-search-keys { position: relative; width: 0; height: var(--touch-min); margin-left: -10px; pointer-events: none; }
+.desk-search-keys > kbd { position: absolute; right: 10px; top: 50%; padding: 2px 6px; transform: translateY(-50%); border: var(--line) solid var(--separator); border-radius: var(--r-row); background: var(--raised); color: var(--label-2); font: inherit; font-size: var(--t-meta); line-height: var(--lh-meta); white-space: nowrap; }

@@ -7,16 +7,15 @@ const CHUNK = 256 * 1024;
 
 async function pdfSource(content: Content, size: number, signal: AbortSignal, fail: (error: unknown) => void) {
   if (typeof content !== "string") return { data: new Uint8Array(await content.arrayBuffer()) };
-  const part = (begin: number, end: number) => download(content, { signal, headers: { Range: `bytes=${begin}-${end - 1}` } });
-  const first = await part(0, CHUNK), data = new Uint8Array(await first.arrayBuffer());
-  if (first.status !== 206 || data.length === size) return { data };
+  const part = (begin: number, end: number) => download(content, async (r) => ({ status: r.status, data: new Uint8Array(await r.arrayBuffer()) }), { signal, headers: { Range: `bytes=${begin}-${end - 1}` } });
+  const { status, data } = await part(0, CHUNK);
+  if (status !== 206 || data.length === size) return { data };
   if (data.length !== CHUNK) throw new Error("Incomplete PDF range");
   const { PDFDataRangeTransport } = await import("pdfjs-dist");
   const range = new PDFDataRangeTransport(size, data, true);
   const read = async (begin: number, end: number) => {
-    const response = await part(begin, end);
-    if (response.status !== 206) throw new Error("Expected a PDF range");
-    const chunk = new Uint8Array(await response.arrayBuffer());
+    const { status, data: chunk } = await part(begin, end);
+    if (status !== 206) throw new Error("Expected a PDF range");
     if (chunk.length !== end - begin) throw new Error("Incomplete PDF range");
     if (!signal.aborted) range.onDataRange(begin, chunk);
   };
