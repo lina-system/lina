@@ -1197,7 +1197,7 @@ async fn a_note_loses_each_kind_of_quote_and_keeps_what_is_none() {
 /// What one person had forgotten leaves the notes and receipts about another person as they are.
 #[tokio::test]
 async fn a_forgotten_message_takes_quotes_only_out_of_what_its_own_holder_has() {
-    let (db, owner) = open_owner("inner_notes_two_holders").await;
+    let (_db, owner) = open_owner("inner_notes_two_holders").await;
     seed_agent(&owner, "alpha").await;
     let said = "See you tomorrow morning.";
     let mut messages = Vec::new();
