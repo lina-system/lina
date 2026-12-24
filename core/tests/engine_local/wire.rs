@@ -131,7 +131,10 @@ fn core_frame(kind: &str) -> ToEngine {
             images: Some(false),
             may_end_empty: false,
         },
-        "hold" => ToEngine::Hold { hard: false },
+        "hold" => ToEngine::Hold {
+            hard: false,
+            keep_subagents: false,
+        },
         "tool_result" => ToEngine::ToolResult {
             id: "c1".into(),
             text: "The last build passed.".into(),

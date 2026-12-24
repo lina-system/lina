@@ -324,3 +324,96 @@ async fn is_told_without_its_model(db_name: &str, fails: bool, said: &str) {
     has! { told; "<task-result", said };
     lacks! { told; "test:model", "lina-0", "high" };
 }
+
+/// World on with a judge set, so what the agent says in a social turn is checked before the person sees it.
+async fn with_world_and_judge(name: &str) -> Database {
+    let db = alpha_db(name);
+    db.world_on();
+    owner(&db)
+        .await
+        .batch_execute(
+            r#"INSERT INTO public.settings (rev, by, base, settings, changes) VALUES (1, '{"kind": "test"}', 0,
+                   '{"model_uses": {"judge": {"model": "judge-small", "reasoning_effort": "low"}}}', '[]')"#,
+        )
+        .await
+        .unwrap();
+    db
+}
+
+/// The first tool call of such a turn starts the model over from what is stored. What the turn delegated is work, so it
+/// ends whole first, as with World off (lina#181).
+#[tokio::test]
+async fn work_that_ends_the_check_of_a_reply_leaves_its_subagents_running() {
+    for beside in [false, true] {
+        let db = with_world_and_judge(&format!("subagent_reply_check_{beside}")).await;
+        let m = Magpie::answering(move |req| {
+            if req.body["tools"].is_null() {
+                return says("");
+            }
+            let first = results(&req.body).is_empty();
+            if subagent(req) {
+                return if first {
+                    bash("call_step", "true")
+                } else {
+                    says("Looked at the whole build.")
+                };
+            }
+            if !first {
+                return says("The build is fine.");
+            }
+            let task = json!({"context": "Check the build.", "tasks": [
+                {"task": "Look.", "solutionSpace": "one look", "name": "Looker"}
+            ]});
+            let mut made = vec![("call_task", "task", task)];
+            if beside {
+                made.insert(0, ("call_ink", "todo_open", json!({"what": "Buy ink", "own": true})));
+            }
+            calls(&made)
+        });
+        let core = Core::start(&db, &m);
+        say_ok(&core, "How was your morning?").await;
+        let asked = m.requests();
+        let helper = asked.iter().filter(|req| subagent(req)).count();
+        assert_eq!(helper, 2, "beside={beside}: the subagent's requests");
+        let last = asked
+            .iter()
+            .rfind(|req| !subagent(req) && !req.body["tools"].is_null())
+            .unwrap();
+        let told = results(&last.body);
+        let (_, told) = told.iter().find(|(id, _)| id == "call_task").unwrap();
+        has! { told; "Looked at the whole build." };
+        lacks! { told; "was paused" };
+    }
+}
+
+/// A process that a command leaves behind keeps the engine from pausing. The reply is written again on a new engine, and
+/// the process is neither ended nor started again, as at the end of any turn (lina#181, lina#1953).
+#[tokio::test]
+async fn writing_a_reply_again_leaves_a_background_process_alone() {
+    const SERVE: &str = r#"nohup sh -c 'echo started >> "$TMPDIR/starts"; until [ -e "$TMPDIR/release" ]; do sleep 0.05; done; touch "$TMPDIR/ended"' >/dev/null 2>&1 &"#;
+    let db = with_world_and_judge("reply_check_background").await;
+    let m = Magpie::answering(|req| {
+        if req.body["tools"].is_null() {
+            says("")
+        } else if results(&req.body).is_empty() {
+            bash("call_serve", SERVE)
+        } else {
+            says("It is running.")
+        }
+    });
+    let core = Core::start(&db, &m);
+    say_ok(&core, "How was your morning?").await;
+    let starts = written(&core.home, "starts").await;
+    let lead = m
+        .requests()
+        .iter()
+        .filter(|req| !req.body["tools"].is_null())
+        .count();
+    assert_eq!(lead, 3, "the call, the reply behind it, and the reply again");
+    let said = "SELECT count(*) FROM talk.messages WHERE role = 'assistant' AND content = 'It is running.'";
+    assert_eq!(db_one::<i64>(&db, said).await, 1);
+    // Only a process that still lives can answer this.
+    fs::write(starts.with_file_name("release"), "").unwrap();
+    written(&core.home, "ended").await;
+    assert_eq!(fs::read_to_string(&starts).unwrap(), "started\n");
+}

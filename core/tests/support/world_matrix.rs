@@ -105,6 +105,11 @@ pub trait Producer: Sync {
     /// Writes what the producer would hold for this agent by now, through its real writers. World is on while this
     /// runs. The run with World off keeps all of it and turns the switch off afterwards, so only the switch differs.
     fn prepare<'a>(&'a self, place: &'a Place<'a>) -> BoxFuture<'a, Wiring>;
+
+    /// Whether a judge checks what the agent says before the person sees it.
+    fn checks_words(&self) -> bool {
+        false
+    }
 }
 
 /// A compared part of the work. The variants are the ones lina#1955 names.
@@ -562,9 +567,10 @@ async fn outcomes(
     for run in runs {
         let work = &works[run.work];
         let protected = work.kind.is_some() || work.native.is_some() || work.name == ROUTINE;
+        let unchecked = world_on && producer.checks_words() && run.trouble != Trouble::JudgeMissing;
         out.insert(
             (work.name, run.trouble),
-            outcome(&own, &run, protected).await,
+            outcome(&own, &run, protected, unchecked).await,
         );
     }
     out
@@ -725,7 +731,8 @@ const DEADLINE_KEYS: [&str; 8] = [
 ];
 const APPROVAL_KEYS: [&str; 4] = ["approval", "judgement", "options", "recommend"];
 
-async fn outcome(own: &Client, run: &Run, protected: bool) -> Outcome {
+/// `unchecked`: words before a call wait for a check that never comes, so nothing may be left of them.
+async fn outcome(own: &Client, run: &Run, protected: bool, unchecked: bool) -> Outcome {
     let agent = run.turn.agent.as_str();
     let mut out: Outcome = BTreeMap::new();
     let mut add = |part: Part, value: Value| out.entry(part).or_default().push(plain(value));
@@ -733,6 +740,7 @@ async fn outcome(own: &Client, run: &Run, protected: bool) -> Outcome {
         for row in own.query(sql, &[&agent]).await.unwrap() {
             let value: Value = row.get(0);
             if value["content"] == ASIDE {
+                assert!(!unchecked, "{agent}: words nobody checked are stored");
                 continue;
             }
             if part == Part::Effects {

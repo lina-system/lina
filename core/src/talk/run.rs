@@ -49,8 +49,8 @@ use crate::tools::{Needs, Tools, secrets};
 use crate::voice::checks::{Language, language};
 use crate::wire::engines::{Engines, Priority};
 use crate::wire::frame::{
-    self, Body, CommandEnv, Effort, McpServer, Open, Outcome, Tier, UnknownEffort, Usage, When,
-    Words,
+    self, Body, CommandEnv, Effort, Hold, McpServer, Open, Outcome, Tier, UnknownEffort, Usage,
+    When, Words,
 };
 use crate::wire::pump::{Handle, Launch, Report};
 use crate::wire::servers::{self, Access, Granted};
@@ -154,7 +154,7 @@ type PendingAnswer = (
     Answer,
     Heard,
     Result<Option<(HashMap<String, String>, ForgetMark)>, Failure>,
-    Result<bool, Failure>,
+    Result<Option<Hold>, Failure>,
     Memory,
 );
 
@@ -192,15 +192,21 @@ struct WorldRecheck {
 
 impl WorldRecheck {
     async fn check(&self, services: &Services, turn: &Turn) -> Result<bool, Failure> {
+        Ok(self.hold(services, turn).await?.is_some())
+    }
+
+    /// The hold for a request that would carry World text which no longer holds. A subagent's prompt can name a taste of
+    /// the agent's World, but never has the slot.
+    async fn hold(&self, services: &Services, turn: &Turn) -> Result<Option<Hold>, Failure> {
         if self.tastes_sent
             && !turn
                 .scoped(&services.store, crate::world::friendships::is_enabled)
                 .await
                 .map_err(Failure::store)?
         {
-            return Ok(true);
+            return Ok(Some(Hold::Turn));
         }
-        world_slot_changed_for_attempt(
+        let changed = world_slot_changed_for_attempt(
             &services.store,
             &*services.world_state,
             turn,
@@ -212,7 +218,8 @@ impl WorldRecheck {
             self.final_record,
             self.feeling,
         )
-        .await
+        .await?;
+        Ok(changed.then_some(Hold::Session))
     }
 }
 
@@ -359,8 +366,7 @@ impl Retries {
 
 enum Answer {
     Result {
-        hold: bool,
-        hard_hold: bool,
+        hold: Option<Hold>,
         gate: bool,
         id: String,
         text: String,
@@ -368,8 +374,7 @@ enum Answer {
         note: Option<String>,
     },
     Verdict {
-        hold: bool,
-        hard_hold: bool,
+        hold: Option<Hold>,
         id: String,
         call: String,
         /// Only a stored verdict lets a call run (lina#586).
@@ -386,8 +391,7 @@ impl Answer {
     /// Takes the place of a search/open result that a forget overtook.
     fn racy(id: String, note: Option<String>) -> Self {
         Self::Result {
-            hold: true,
-            hard_hold: true,
+            hold: Some(Hold::Now),
             gate: false,
             id,
             text: format!(r#"{{"error":"{RACY_TOOL_NOTE}"}}"#),
@@ -399,8 +403,7 @@ impl Answer {
     /// Takes the place of a search/open result whose freshness the store could not tell.
     fn unverified(id: String, note: Option<String>) -> Self {
         Self::Result {
-            hold: true,
-            hard_hold: true,
+            hold: Some(Hold::Now),
             gate: false,
             id,
             text: json!({"error": UNVERIFIED}).to_string(),
@@ -947,6 +950,12 @@ impl<'a> Stream<'a> {
         self.end_drafts(DraftEnd::Discarded);
     }
 
+    /// Whether a call of the session was let run and its result is not a line yet.
+    fn runs_a_call(&self) -> bool {
+        let running = |call: &Shown| matches!(call, Shown::Open(_) | Shown::Allowed);
+        self.calls.values().any(running)
+    }
+
     fn start(&mut self, call: ToolCall) -> Shown {
         self.label.started(&call);
         send(self.frames, Frame::ToolStarted(call.clone()));
@@ -1140,6 +1149,7 @@ pub async fn run(
                 dropped: Vec::new(),
                 told: HashSet::new(),
                 stopped: false,
+                starts_over: false,
             };
             let ended = match (c.converse(&host, stop).await, c.repeated.take()) {
                 (Ended::Stopped, Some(failure)) => Ended::Failed(failure),
@@ -2304,7 +2314,7 @@ async fn check_again(
     (answer, heard, digests, stale_world, memory): PendingAnswer,
 ) -> PendingAnswer {
     let stale_world = match stale_world {
-        Ok(false) => world.check(services, turn).await,
+        Ok(None) => world.hold(services, turn).await,
         known => known,
     };
     let digests = match digests {
@@ -2668,6 +2678,8 @@ struct Conversing<'a, 's> {
     told: HashSet<String>,
     /// The person stopped the turn while it ran.
     stopped: bool,
+    /// The engine was told to pause so that the turn starts over from what is stored, and that has not happened yet.
+    starts_over: bool,
 }
 
 fn now_millis() -> u64 {
@@ -2711,7 +2723,10 @@ impl<'a> Conversing<'a, '_> {
                 .extend(self.setup.background_ids.iter().copied());
         }
         let mut init_length = Length::Idle;
-        match self.steers(&host.tools, false, &mut init_length).await {
+        match self
+            .steers(&host.tools, false, false, &mut init_length)
+            .await
+        {
             Ok(Steered {
                 count, reopened, ..
             }) => {
@@ -2739,7 +2754,7 @@ impl<'a> Conversing<'a, '_> {
                     self.handle.ender().end(End::Unsettled);
                     return Ended::Stopped;
                 }
-                Ok(()) = pushes.changed(), if course == Course::Running => match self.steers(&host.tools, !answers.is_empty(), &mut length).await {
+                Ok(()) = pushes.changed(), if course == Course::Running => match self.steers(&host.tools, !answers.is_empty(), pending > 0, &mut length).await {
                     Ok(Steered { count, reopened, .. }) if count > 0 => {
                         self.stream.end_drafts(DraftEnd::Steered);
                         pending = if reopened { count } else { pending + count };
@@ -2764,7 +2779,7 @@ impl<'a> Conversing<'a, '_> {
                     let due = match covered { Ok(due) => due, Err(e) => return Ended::Failed(Failure::store(e)) };
                     match mem::replace(&mut length, Length::Idle) {
                         Length::Covering { kept, .. } => {
-                            if due && again.is_none() { self.handle.hold(); length = Length::Holding; }
+                            if due && again.is_none() { self.handle.hold(Hold::Turn); length = Length::Holding; }
                             self.send_kept(host, answers, &mut length, kept);
                         }
                         Length::Refused { outcome, .. } => {
@@ -2799,20 +2814,11 @@ impl<'a> Conversing<'a, '_> {
                         Ok(changed) => changed,
                         Err(failure) => return Ended::Failed(failure),
                     };
-                    let stale_context = stale_world || stale_tools;
-                    if stale_context {
-                        match &mut answer {
-                            Answer::Result {
-                                hold, hard_hold, ..
-                            }
-                            | Answer::Verdict {
-                                hold, hard_hold, ..
-                            } => {
-                                *hold = true;
-                                *hard_hold |= stale_tools;
-                            }
-                        }
-                    }
+                    let stale_context = stale_world.is_some() || stale_tools;
+                    let (Answer::Result { hold, .. } | Answer::Verdict { hold, .. }) = &mut answer;
+                    *hold = (*hold)
+                        .max(stale_world)
+                        .max(stale_tools.then_some(Hold::Now));
                     match heard {
                         Ok(Some(note)) if course == Course::Running => {
                             let note = Words::from(note);
@@ -2834,7 +2840,7 @@ impl<'a> Conversing<'a, '_> {
                     {
                         search.commit();
                         if !subagent {
-                            let gated = matches!(&answer, Answer::Result { hold: false, .. });
+                            let gated = matches!(&answer, Answer::Result { hold: None, .. });
                             if gated
                                 && let Answer::Result { gate, .. } = &mut answer
                             {
@@ -2849,8 +2855,8 @@ impl<'a> Conversing<'a, '_> {
                     if replaced {
                         // Only the hold of the answer still counts: the engine that asked reads nothing more, and the next
                         // one could have a call of its own under this id.
-                        let (Answer::Result { hold, hard_hold, .. } | Answer::Verdict { hold, hard_hold, .. }) = &answer;
-                        self.hold_for(*hold, *hard_hold);
+                        let (Answer::Result { hold, .. } | Answer::Verdict { hold, .. }) = &answer;
+                        self.hold_for(*hold);
                         if course == Course::Running {
                             self.dropped.push(answer);
                         }
@@ -2893,7 +2899,7 @@ impl<'a> Conversing<'a, '_> {
                                 let text = "Skipped because the person interrupted the report.".to_owned();
                                 host.refuse_call(&call, BlockRule::InterruptedReport, &text).await;
                                 self.push_answer(answers, &mut length, async move {
-                                    Answer::Result { hold: false, hard_hold: false, gate: false, id: call.id, text, is_error: true, note: None }
+                                    Answer::Result { hold: None, gate: false, id: call.id, text, is_error: true, note: None }
                                 });
                             }
                             Gate::Open(note) if matches!(call.tool.as_str(), "search" | "open" | "expand" | "ask") => {
@@ -2912,22 +2918,23 @@ impl<'a> Conversing<'a, '_> {
                             }
                             Gate::Open(note) => {
                                 let hold_for_term = self.setup.term_slot_sent.is_some();
-                                let hold_for_work = !call.subagent && self.work_ends_hold();
+                                let hold_for_work = self.hold_for_work(call.subagent);
                                 self.push_answer(answers, &mut length, async move {
                                     let (text, is_error) = host.tool_call(&call).await;
                                     // Hold after rule(end) or rule(correct) commits a scoped term
                                     // change so the continuation drops or replaces it without
                                     // querying the pool inside recheck_world_for_answer.
-                                    let hard_hold = call.tool == "forget";
-                                    let hold = hard_hold
-                                        || hold_for_work
-                                        || (hold_for_term
-                                            && changed_scoped_term(
-                                                &call.tool, is_error, &text,
-                                            ));
+                                    let hold = if call.tool == "forget" {
+                                        Some(Hold::Now)
+                                    } else if hold_for_term
+                                        && changed_scoped_term(&call.tool, is_error, &text)
+                                    {
+                                        Some(Hold::Turn)
+                                    } else {
+                                        hold_for_work
+                                    };
                                     Answer::Result {
                                         hold,
-                                        hard_hold,
                                         gate: false,
                                         id: call.id,
                                         text,
@@ -2938,7 +2945,7 @@ impl<'a> Conversing<'a, '_> {
                             }
                             Gate::Shut { rule, reason, ends } => {
                                 host.refuse_call(&call, rule, &reason).await;
-                                let answer = Answer::Result { hold: false, hard_hold: false, gate: false, id: call.id, text: reason, is_error: true, note: None };
+                                let answer = Answer::Result { hold: self.hold_for_work(call.subagent), gate: false, id: call.id, text: reason, is_error: true, note: None };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
                                     self.push_answer(answers, &mut length, async move { answer });
                                 }
@@ -2957,7 +2964,7 @@ impl<'a> Conversing<'a, '_> {
                         let hosted = host.tools.hosts(&ask.tool);
                         let gate = if ask.search && !self.setup.final_record && !self.setup.reset_reply { Gate::Open(None) } else { self.gate(&ask.tool, &ask.arguments, course) };
                         let (earlier, open) = (self.closed_asks.clone(), self.asks.subscribe());
-                        let hold = !ask.subagent && self.work_ends_hold();
+                        let hold = self.hold_for_work(ask.subagent);
                         match gate {
                             Gate::Open(note) => self.push_answer(answers, &mut length, async move {
                                 for asks in earlier {
@@ -2973,7 +2980,7 @@ impl<'a> Conversing<'a, '_> {
                             }),
                             Gate::Shut { rule, reason, ends } => {
                                 let verdict = Err(host.refuse(&ask, rule, &reason).await);
-                                let answer = Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict, note: None, again: None, open };
+                                let answer = Answer::Verdict { hold, id: ask.id, call: ask.call, verdict, note: None, again: None, open };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
                                     self.push_answer(answers, &mut length, async move { answer });
                                 }
@@ -3021,7 +3028,7 @@ impl<'a> Conversing<'a, '_> {
                                     {
                                         line = scrubbed;
                                     }
-                                    self.handle.hold_now();
+                                    self.handle.hold(Hold::Now);
                                     if matches!(length, Length::Idle | Length::Long) {
                                         length = Length::Holding;
                                     }
@@ -3044,7 +3051,7 @@ impl<'a> Conversing<'a, '_> {
                                 {
                                     line = scrubbed;
                                 }
-                                self.handle.hold_now();
+                                self.handle.hold(Hold::Now);
                                 if matches!(length, Length::Idle | Length::Long) {
                                     length = Length::Holding;
                                 }
@@ -3056,6 +3063,7 @@ impl<'a> Conversing<'a, '_> {
                         let work_ends = !line_held && self.work_ends_hold();
                         if work_ends && lines::starts_work(&line) {
                             self.drop_words().await;
+                            self.starts_over = true;
                         }
                         if lines::is_tool_result(&line) {
                             self.setup.worked = true;
@@ -3065,7 +3073,7 @@ impl<'a> Conversing<'a, '_> {
                                 && course == Course::Running
                                 && matches!(length, Length::Idle | Length::Long)
                             {
-                                self.handle.hold();
+                                self.handle.hold(Hold::Session);
                                 length = Length::Holding;
                             }
                         }
@@ -3202,7 +3210,7 @@ impl<'a> Conversing<'a, '_> {
                         if self.repeats.call(&call.tool, &call.arguments) == repeats::Step::End && course == Course::Running {
                             self.repeated = Some(repeats::failure(&call.tool));
                             // The session goes on to its next model request until it reads the stop (see `shut`).
-                            self.handle.hold();
+                            self.handle.hold(Hold::Turn);
                             self.stop_turn(&mut length, &mut course);
                         }
                         // A subagent's next request waits for this, so the hold above reaches it first (lina#844).
@@ -3277,7 +3285,6 @@ impl<'a> Conversing<'a, '_> {
             match answer {
                 Answer::Verdict {
                     hold,
-                    hard_hold,
                     id,
                     call,
                     verdict: Ok(allowed),
@@ -3288,7 +3295,6 @@ impl<'a> Conversing<'a, '_> {
                     let (verdict, note) = noted(host.ask_again(&ask, allowed).await, note);
                     Answer::Verdict {
                         hold,
-                        hard_hold,
                         id,
                         call,
                         verdict,
@@ -3306,11 +3312,9 @@ impl<'a> Conversing<'a, '_> {
         kept.into_iter().for_each(|a| self.answer(a));
     }
 
-    fn hold_for(&self, hold: bool, hard_hold: bool) {
-        if hard_hold {
-            self.handle.hold_now();
-        } else if hold {
-            self.handle.hold();
+    fn hold_for(&self, hold: Option<Hold>) {
+        if let Some(hold) = hold {
+            self.handle.hold(hold);
         }
     }
 
@@ -3489,7 +3493,7 @@ impl<'a> Conversing<'a, '_> {
         course: &mut Course,
     ) -> Option<Answer> {
         if ends {
-            self.handle.hold();
+            self.handle.hold(Hold::Turn);
             self.answer(answer);
             self.stop_turn(length, course);
             None
@@ -3505,7 +3509,7 @@ impl<'a> Conversing<'a, '_> {
         fut: impl Future<Output = Answer> + Send + 'a,
     ) {
         if matches!(length, Length::Long) && self.setup.kind == Kind::Goal {
-            self.handle.hold();
+            self.handle.hold(Hold::Turn);
             *length = Length::Holding;
         } else if matches!(length, Length::Long) {
             *length = Length::Covering {
@@ -3519,7 +3523,7 @@ impl<'a> Conversing<'a, '_> {
         answers.push(Box::pin(async move {
             let answer = fut.await;
             let heard = hear(services, turn, tz).await;
-            let stale_world = world_recheck.check(services, turn).await;
+            let stale_world = world_recheck.hold(services, turn).await;
             let digests = load_tool_digests_and_mark(&services.store, turn)
                 .await
                 .map(Some);
@@ -3539,7 +3543,7 @@ impl<'a> Conversing<'a, '_> {
         'a: 'h,
     {
         if matches!(length, Length::Long) && self.setup.kind == Kind::Goal {
-            self.handle.hold();
+            self.handle.hold(Hold::Turn);
             *length = Length::Holding;
         } else if matches!(length, Length::Long) {
             *length = Length::Covering {
@@ -3549,25 +3553,25 @@ impl<'a> Conversing<'a, '_> {
         }
         let tz = (self.setup.kind == Kind::Goal).then(|| self.setup.timezone.clone());
         let world_recheck = self.world_recheck();
-        let hold_for_work = !call.subagent && self.work_ends_hold();
+        let hold_for_work = self.hold_for_work(call.subagent);
         let (services, turn) = (self.services, self.turn);
         answers.push(Box::pin(async move {
             let Ok(mut before) = load_forget_mark(&services.store, turn).await else {
                 host.refuse_call(&call, BlockRule::MemoryUnverified, UNVERIFIED)
                     .await;
                 let answer = Answer::unverified(call.id, note);
-                return (answer, Ok(None), Ok(None), Ok(false), Memory::Failed);
+                return (answer, Ok(None), Ok(None), Ok(None), Memory::Failed);
             };
             // Each attempt below runs on this one verdict.
             let admitted = host.admit(&call).await;
             let (mut text, mut is_error) = host.run(&call, &admitted).await;
             let heard = hear(services, turn, tz).await;
             let mut last_digests = None;
-            let mut last_stale_world = Ok(false);
+            let mut last_stale_world = Ok(None);
             // Check steers and the World slot before the final combined (digests, forget_mark)
             // query so no store await sits between freshness validation and delivery.
             for _ in 0..3 {
-                last_stale_world = world_recheck.check(services, turn).await;
+                last_stale_world = world_recheck.hold(services, turn).await;
                 let Ok((digests, after)) = load_tool_digests_and_mark(&services.store, turn).await
                 else {
                     let answer = Answer::unverified(call.id, note);
@@ -3585,8 +3589,7 @@ impl<'a> Conversing<'a, '_> {
                         })
                     };
                     let answer = Answer::Result {
-                        hold: false,
-                        hard_hold: false,
+                        hold: None,
                         gate: false,
                         id: call.id,
                         text,
@@ -3597,7 +3600,7 @@ impl<'a> Conversing<'a, '_> {
                         answer,
                         heard,
                         Ok(Some((digests, after))),
-                        last_stale_world.map(|stale| stale || hold_for_work),
+                        last_stale_world.map(|stale| stale.max(hold_for_work)),
                         memory,
                     );
                 }
@@ -3649,7 +3652,6 @@ impl<'a> Conversing<'a, '_> {
         match answer {
             Answer::Result {
                 hold,
-                hard_hold,
                 gate,
                 id,
                 text,
@@ -3658,7 +3660,7 @@ impl<'a> Conversing<'a, '_> {
             } => {
                 // Hold before the result unblocks the next request (after a committed forget or
                 // World-slot invalidation before a tool continuation), then reopen from the saved result.
-                self.hold_for(hold, hard_hold);
+                self.hold_for(hold);
                 if gate {
                     self.handle.tool_result_gated(id, text, is_error, note);
                 } else {
@@ -3667,7 +3669,6 @@ impl<'a> Conversing<'a, '_> {
             }
             Answer::Verdict {
                 hold,
-                hard_hold,
                 id,
                 call,
                 verdict,
@@ -3675,7 +3676,7 @@ impl<'a> Conversing<'a, '_> {
                 again: _,
                 open,
             } => {
-                self.hold_for(hold, hard_hold);
+                self.hold_for(hold);
                 self.stream.verdict(&call, verdict.is_ok());
                 self.handle.verdict(id, verdict.into(), note);
                 self.told.insert(call);
@@ -3697,6 +3698,11 @@ impl<'a> Conversing<'a, '_> {
 
     fn work_ends_hold(&self) -> bool {
         self.held.as_ref().is_some_and(kept::Held::work_ends)
+    }
+
+    /// The hold a call of the session gets when work ends the held part. What it delegated goes on.
+    fn hold_for_work(&self, subagent: bool) -> Option<Hold> {
+        (!subagent && self.work_ends_hold()).then_some(Hold::Session)
     }
 
     /// Forgets the held words before a tool call, which is stored without them. The findings of background jobs the
@@ -3764,7 +3770,9 @@ impl<'a> Conversing<'a, '_> {
             crate::store::report(&error);
         }
         let ctx = self.setup.turn_context(self.turn);
-        let outcome = if self.held_tools_stale().await {
+        // An engine that never paused, as while a process of its shell lives, still had the dropped words or a stale slot
+        // in the request behind this reply.
+        let outcome = if self.starts_over || self.held_tools_stale().await {
             CheckOutcome::Retry
         } else if messages.is_empty() {
             return HeldAction::Finish(end);
@@ -3814,7 +3822,13 @@ impl<'a> Conversing<'a, '_> {
                     let safe = self.services.presend.unavailable(&ctx);
                     return self.apply_safe_path(safe, Ended::RoundLimit);
                 }
-                self.handle.ender().end(End::Reopened);
+                // Closing an engine that settled leaves alone what its shell started, as the end of a turn does.
+                let end = if self.starts_over {
+                    End::Closed
+                } else {
+                    End::Reopened
+                };
+                self.handle.ender().end(end);
                 while let Some(kept) = self.reports.recv().await {
                     if let Report::End(end @ (End::Size | End::Store)) = kept.report {
                         self.discard_held_attempt();
@@ -4134,6 +4148,7 @@ impl<'a> Conversing<'a, '_> {
     }
 
     async fn resume(&mut self, tools: &Tools, stripped: bool) -> Result<u32, Failure> {
+        self.starts_over = false;
         let mut heard = if self.setup.kind == Kind::Goal {
             compact::user_texts(&compact::parsed_entries(&self.setup.goal_lines, 0))
         } else {
@@ -4210,6 +4225,7 @@ impl<'a> Conversing<'a, '_> {
         &mut self,
         tools: &Tools,
         answers_in_flight: bool,
+        engine_runs: bool,
         length: &mut Length<'_>,
     ) -> Result<Steered, Failure> {
         if self.turn.routine || self.setup.reset_reply || super::transfer_show::review(self.turn) {
@@ -4222,19 +4238,18 @@ impl<'a> Conversing<'a, '_> {
         // A steer can turn a social turn into protected work (`ref`/`answers`/`kind`), change the
         // subject into or out of a scoped term correction, or arrive after World is disabled or a
         // source changes, so reopen without the stale slot before delivery.
-        let world_changed = self.world_recheck().check(self.services, self.turn).await;
+        let world_changed = self.world_recheck().hold(self.services, self.turn).await;
         let reopen = match world_changed {
-            Ok(true) => Ok(true),
-            Ok(false) => {
-                term_slot_changed(
-                    &self.services.store,
-                    self.turn,
-                    self.setup.term_slot_sent.as_deref(),
-                    self.setup.kind,
-                    self.setup.final_record,
-                )
-                .await
-            }
+            Ok(Some(hold)) => Ok(Some(hold)),
+            Ok(None) => term_slot_changed(
+                &self.services.store,
+                self.turn,
+                self.setup.term_slot_sent.as_deref(),
+                self.setup.kind,
+                self.setup.final_record,
+            )
+            .await
+            .map(|changed| changed.then_some(Hold::Turn)),
             Err(failure) => Err(failure),
         };
         let reopen = match reopen {
@@ -4247,24 +4262,28 @@ impl<'a> Conversing<'a, '_> {
                 return Err(failure);
             }
         };
-        if reopen {
+        if let Some(hold) = reopen {
             let mut pending = Vec::with_capacity(stored.len());
             for (steer, words) in stored {
                 self.steered.push(words);
                 pending.push(steer);
             }
-            // Never replace the runtime while tool/approval futures still hold its `c`/`a` IDs, or before it has read the
-            // result of a call that ran.
+            // Never replace the runtime while tool/approval futures still hold its `c`/`a` IDs, while a tool of its own runs, or
+            // before it has read the result of a call that ran.
             let unread = matches!(&*length, Length::Covering { kept, .. }
                 if kept.iter().any(|a| matches!(a, Answer::Result { .. })));
+            let runs_a_call = engine_runs && self.stream.runs_a_call();
             if should_defer_world_reopen(
-                answers_in_flight || unread,
+                answers_in_flight || unread || runs_a_call,
                 matches!(*length, Length::Holding),
             ) {
                 for steer in pending {
                     steer.steered(self.turn.conversation);
                 }
-                self.handle.hold();
+                // The pause comes after the result of a tool that runs, also when that tool leaves a process behind:
+                // the message waits for it.
+                self.handle
+                    .hold(if runs_a_call { hold.now() } else { hold });
                 let kept = match mem::replace(length, Length::Holding) {
                     Length::Covering { kept, .. } => kept,
                     _ => Vec::new(),
@@ -5068,8 +5087,7 @@ mod tests {
     #[test]
     fn an_approval_kept_back_until_the_stop_goes_after_it_and_allows_nothing() {
         let verdict = |id: &str, verdict| Answer::Verdict {
-            hold: false,
-            hard_hold: false,
+            hold: None,
             id: id.into(),
             call: format!("call_{id}"),
             verdict,
@@ -5081,8 +5099,7 @@ mod tests {
             reason: reason.into(),
         };
         let result = Answer::Result {
-            hold: false,
-            hard_hold: false,
+            hold: None,
             gate: false,
             id: "done".into(),
             text: "5".into(),

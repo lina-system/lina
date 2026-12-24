@@ -506,7 +506,7 @@ export class Engine {
 				} else {
 					this.#turn.hold ??= "armed";
 				}
-				this.#subagents.pause();
+				if (frame.keep_subagents !== true) this.#subagents.pause();
 				this.#releaseAllGates(false);
 			}
 		} else if (frame.type === "tool_result") {

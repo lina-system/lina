@@ -141,6 +141,10 @@ impl Producer for Today {
         }
         .boxed()
     }
+
+    fn checks_words(&self) -> bool {
+        true
+    }
 }
 
 struct Held(Snapshot);
@@ -178,6 +182,10 @@ impl Producer for Guard {
             }
         }
         .boxed()
+    }
+
+    fn checks_words(&self) -> bool {
+        true
     }
 }
 

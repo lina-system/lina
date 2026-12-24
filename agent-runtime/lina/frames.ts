@@ -185,7 +185,7 @@ export type CoreFrame =
 	| { type: "note"; note_id: string; text: string }
 	| { type: "stop" }
 	| RetryFrame
-	| { type: "hold"; hard?: boolean }
+	| { type: "hold"; hard?: boolean; keep_subagents?: boolean }
 	| ToolResultFrame
 	| VerdictFrame
 	| MaskedFrame
@@ -590,7 +590,8 @@ export function parseCoreFrame(line: string): CoreFrame {
 			return { type: frame.type };
 		case "hold": {
 			const hard = opt(frame, "hard", isBool, "a boolean");
-			return { type: "hold", ...(hard !== undefined && { hard }) };
+			const keep_subagents = opt(frame, "keep_subagents", isBool, "a boolean");
+			return { type: "hold", ...(hard !== undefined && { hard }), ...(keep_subagents !== undefined && { keep_subagents }) };
 		}
 		case "retry": {
 			if (frame.images !== undefined && frame.images !== false)

@@ -1235,11 +1235,13 @@ async fn a_message_whose_reach_out_cannot_be_dropped_still_gets_its_turn() {
         .batch_execute(
             "SELECT world.set_enabled(true, now());
              INSERT INTO public.outgoing (id, agent, kind, purpose, class, title, deliver_after)
-             VALUES (gen_random_uuid(), 'alpha', 'reach_out', 'answer', 'now', 'Hello', now() + interval '1 day');
+             SELECT gen_random_uuid(), 'alpha', 'reach_out', 'answer', 'now', title, now() + interval '1 day'
+             FROM unnest(ARRAY['Hello', 'Stuck', 'Good evening']) AS title;
              CREATE SEQUENCE memory.refusals;
              CREATE FUNCTION memory.refuse() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
                 BEGIN PERFORM nextval('memory.refusals'); RAISE EXCEPTION 'refused by the test'; END $$;
-             CREATE TRIGGER refuse BEFORE UPDATE ON public.outgoing FOR EACH ROW EXECUTE FUNCTION memory.refuse();",
+             CREATE TRIGGER refuse BEFORE UPDATE ON public.outgoing FOR EACH ROW
+                WHEN (OLD.title = 'Stuck') EXECUTE FUNCTION memory.refuse();",
         )
         .await
         .unwrap();
@@ -1250,6 +1252,12 @@ async fn a_message_whose_reach_out_cannot_be_dropped_still_gets_its_turn() {
     assert!(
         scalar::<bool>(&owner, tried, &[]).await,
         "the drop was tried"
+    );
+    let left = "SELECT string_agg(title, ',') FROM public.outgoing WHERE state <> 'dropped'";
+    assert_eq!(
+        scalar::<String>(&owner, left, &[]).await,
+        "Stuck",
+        "one failed drop keeps no other row open"
     );
     let body = answer.text().await.unwrap();
     assert!(has_event(&body, "run.completed"), "{body}");

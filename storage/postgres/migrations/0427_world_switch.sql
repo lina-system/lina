@@ -6,8 +6,8 @@
 -- the public.events lock, then the bond advisory lock 179 or the event graph lock, then job, timer, bond, event, taste
 -- and outgoing rows. Several messages are locked in ascending message_id before the first is changed, by a writer that
 -- cites them and by a forget. A transaction that changes several open reach_out rows takes the events lock before the
--- first. A person's message waits for no events lock, so it drops them one per transaction and holds none while it waits
--- for another. A World writer calls world.active_since() first, also before the events lock if it appends an event. The
+-- first. What a person's message drops takes no events lock: it goes one row per transaction, and holds none while it
+-- waits for another. A World writer calls world.active_since() first, also before the events lock if it appends an event. The
 -- refusing triggers below run after a writer's row locks, so they are not where the order is kept.
 -- Rollback:
 --   DROP TRIGGER messages_hold_events_on_delete ON talk.messages;

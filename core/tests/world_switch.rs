@@ -90,6 +90,21 @@ impl Provider for Offering {
     }
 }
 
+/// World recall alone, without private feeling.
+struct Recalling;
+
+impl Provider for Recalling {
+    fn snapshot<'a>(&'a self, agent: &'a AgentId) -> SnapshotFuture<'a> {
+        Box::pin(async move {
+            let offered = Offering.snapshot(agent).await?;
+            Ok(Snapshot {
+                private_feeling: None,
+                ..offered
+            })
+        })
+    }
+}
+
 struct Passing;
 
 impl Boundary for Passing {
@@ -499,6 +514,104 @@ async fn work_behind_unchecked_words_stands_and_is_done_once_and_the_words_reach
             "{case}: private feeling"
         );
     }
+}
+
+/// An engine whose shell left a process behind does not pause at a call. Its reply follows words that nobody saw or
+/// checked, so the reply is written again without them (lina#1953).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_that_follows_dropped_words_is_written_again() {
+    const RUDE: &str = "Only a fool would need that.";
+    const FOLLOWS: &str = "As I said, the ink is on your list.";
+    const REPLY: &str = "The ink is on your list.";
+    let db = support::database("world_words_unpaused");
+    let own = owner(&db).await;
+    seed_agent(&own, "alpha").await;
+    switch(&own, true).await;
+    own.batch_execute(
+        r#"INSERT INTO public.settings (rev, by, base, settings, changes) VALUES (1, '{"kind": "test"}', 0,
+               '{"model_uses": {"judge": {"model": "test-judge", "reasoning_effort": "low"}}}', '[]')"#,
+    )
+    .await
+    .unwrap();
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let turn = seed_turn(&own, "alpha", None, "Put ink on my list.", None).await;
+    let boundary = Arc::new(BondReplyBoundary::new(
+        store.clone(),
+        Arc::new(Gateway::new("http://127.0.0.1:9/v1", "test-key").unwrap()),
+        Arc::new(EmptyInner),
+        system_clock(),
+    ));
+    let home = Engine::home("unpaused");
+    let services =
+        TestServices::with_world_state(store.clone(), home, boundary, Arc::new(Recalling));
+    let steps = [
+        json!({"do": "linger"}),
+        json!({"do": "say", "text": RUDE, "once": true}),
+        json!({"do": "call", "tool": "todo_open", "arguments": {"what": "Buy ink", "own": true}}),
+        json!({"do": "say", "text": FOLLOWS, "once": true}),
+        say(REPLY),
+    ];
+    let played = play(&services, "unpaused", &turn, &steps, End::Completed).await;
+    assert_eq!(played.prompts().len(), 2, "the turn starts over once");
+    let read = read_anew(&own, &services, &turn).await;
+    assert!(!read.contains(RUDE) && !read.contains(FOLLOWS), "{read}");
+    assert!(read.contains(REPLY), "{read}");
+    let todos = "SELECT count(*) FROM goals.todos";
+    assert_eq!(count(&own, todos).await, 1);
+}
+
+/// A message about an item takes World state out of the turn. A command of the engine that runs at that moment ends first,
+/// as with World off, and is not run again (lina#181).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_about_an_item_waits_for_a_command_that_runs() {
+    const REPLY: &str = "The build is green.";
+    let db = support::database("world_switch_running_command");
+    let own = owner(&db).await;
+    seed_agent(&own, "alpha").await;
+    switch(&own, true).await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let turn = seed_turn(&own, "alpha", None, "Is the build green?", None).await;
+    let services = services(&store, "running-command", Arc::new(presend::Disabled));
+    let (meeting, port) = Meeting::open().await;
+    let steps = [
+        json!({"do": "ask", "tool": "bash", "tier": "exec", "arguments": {"command": "true"}, "until_held": true}),
+        json!({"do": "call", "tool": "calculate", "arguments": {"expression": "2 + 2"}}),
+        say(REPLY),
+    ];
+    let engine = Engine::new("running-command", &steps, port);
+    let runs = talk::test_engine(engine.program(), Engine::home("running-command-engine"));
+    let (frames, _kept) = mpsc::unbounded_channel();
+    let person = async {
+        let here = meeting.arrived().await;
+        let stopping = talk::test_steer(&services, &turn, "This one.", Uuid::new_v4());
+        (here, stopping)
+    };
+    let running = talk::test_run_turn(
+        &services,
+        &runs,
+        turn.clone(),
+        frames,
+        std::future::pending(),
+    );
+    let whole = async { tokio::join!(running, person) };
+    let _ = tokio::time::timeout(WAIT, whole)
+        .await
+        .expect("the turn ends in time");
+    let played = engine.played();
+    let sent = |kind: &str| -> Vec<&Value> {
+        let all = played.frames.iter().flatten();
+        all.filter(|frame| frame["type"] == kind).collect()
+    };
+    assert_eq!(sent("verdict").len(), 1, "the command ran once");
+    assert_eq!(
+        sent("hold"),
+        [&json!({"type": "hold", "hard": true, "keep_subagents": true})]
+    );
+    assert!(played.everything().contains("This one."));
+    let unsure = "SELECT count(*) FROM talk.messages WHERE native ->> 'outcome_unknown' = 'true'";
+    assert_eq!(count(&own, unsure).await, 0);
+    let told = format!("SELECT count(*) FROM talk.messages WHERE content = '{REPLY}'");
+    assert_eq!(count(&own, &told).await, 1);
 }
 
 /// Naming a request as work takes World state out of the turn, which starts the model over. A person who stops the turn

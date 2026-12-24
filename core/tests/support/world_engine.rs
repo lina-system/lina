@@ -35,6 +35,8 @@ attempt = len([name for name in os.listdir(here) if name.startswith("seen-")])
 seen = open(os.path.join(here, f"seen-{attempt}.jsonl"), "w")
 results = open(os.path.join(here, "results.jsonl"), "a")
 held = False
+# A process of the engine's shell is alive, which puts a soft hold off.
+lingers = False
 says = 0
 unread = b""
 
@@ -120,12 +122,17 @@ def called(n, step, frame, answer, result):
         reply = receive()
         if reply["type"] == answer and reply["id"] == frame["id"]:
             break
+    # The tool runs until the core asks for the pause, which it must wait for.
+    if step.get("until_held") and not attempt:
+        with socket.create_connection(("127.0.0.1", plan["port"])):
+            while not held:
+                receive()
     kept, words, failed = result(reply)
     results.write(json.dumps({"n": n, "tool": step["tool"], **kept}) + "\n")
     results.flush()
     if not step.get("late"):
         returned(n, step, call, words, failed)
-    if held:
+    if held and not lingers:
         send({"type": "held"})
         drain()
 
@@ -177,6 +184,8 @@ for n, step in enumerate(plan["steps"]):
         called(n, step, frame, "verdict",
                lambda reply: ({"verdict": reply["verdict"], "reason": reply.get("reason")},
                               reply.get("reason") or "It ran.", reply["verdict"] == "block"))
+    elif step["do"] == "linger":
+        lingers = attempt == 0
     elif step["do"] == "read":
         line(f"asked-{n}", {"role": "assistant", "timestamp": stamp(n), "content": [
             {"type": "toolCall", "id": call, "name": "read", "arguments": {"path": step["source"]}}]})

@@ -932,14 +932,16 @@ pub async fn drop_for_agent_talk(store: &Store, agent: &str) -> Result<u64, Stor
     let open = store
         .shared(async |tx| Ok(tx.query(OPEN_FOR_AGENT_TALK, &[&agent]).await?))
         .await?;
-    let mut dropped = 0;
+    // A row that cannot be dropped keeps none of the others open.
+    let mut dropped = Ok(0);
     for row in open {
         let id: Uuid = row.get(0);
-        dropped += store
+        let one = store
             .shared(async |tx| Ok(tx.execute(DROP_OPEN, &[&id]).await?))
-            .await?;
+            .await;
+        dropped = dropped.and_then(|n| one.map(|m| n + m));
     }
-    Ok(dropped)
+    dropped
 }
 
 /// Upgrades a pending/held todo outgoing row's kind from `question` to `approval` when

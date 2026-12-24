@@ -8,8 +8,8 @@ use crate::permissions::redact;
 use crate::quoted::{self, Quoted};
 
 use super::frame::{
-    Ask, BackgroundDelivered, BackgroundItem, Body, Broken, Call, DetachTask, FromEngine, Open,
-    Outcome, Read, ReportCard, Retry, Settled, Subagent, SubagentProgress, ToEngine, Unasked,
+    Ask, BackgroundDelivered, BackgroundItem, Body, Broken, Call, DetachTask, FromEngine, Hold,
+    Open, Outcome, Read, ReportCard, Retry, Settled, Subagent, SubagentProgress, ToEngine, Unasked,
     Usage, VERSION, Verdict, When, Words,
 };
 
@@ -325,18 +325,8 @@ impl Session {
     }
 
     #[rustfmt::skip]
-    pub fn hold(&mut self) -> Vec<Act> {
-        self.hold_mode(false)
-    }
-
-    #[rustfmt::skip]
-    pub fn hold_now(&mut self) -> Vec<Act> {
-        self.hold_mode(true)
-    }
-
-    #[rustfmt::skip]
-    fn hold_mode(&mut self, hard: bool) -> Vec<Act> {
-        if matches!(self.phase, Phase::Open) { vec![Act::Send(ToEngine::Hold { hard })] } else { Vec::new() }
+    pub fn hold(&mut self, hold: Hold) -> Vec<Act> {
+        if matches!(self.phase, Phase::Open) { vec![Act::Send(hold.frame())] } else { Vec::new() }
     }
 
     #[rustfmt::skip]
