@@ -67,6 +67,9 @@
 .app-sidebar[data-mode=bar] .destinations button[aria-current] { color: var(--flat-ink); background: var(--flat-select); font-weight: var(--w-strong); }
 .app-sidebar[data-mode=bar] :is(button > .icon, .tab-face .mark) { width: var(--bar-icon); height: var(--bar-icon); transition: width var(--motion), height var(--motion); }
 .app-sidebar[data-mode=bar] .open-search { width: var(--bar-height); color: var(--label); }
+/* Enlarged text shortens a label inside its own tab; the button's name keeps the whole word. */
+.app-sidebar[data-mode=bar] .destinations button > span:last-of-type { max-width: 100%; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
+@media (forced-colors: active) { .app-sidebar[data-mode=bar] .destinations button[aria-current]:not(:focus-visible) { outline: 2px solid Highlight; outline-offset: -2px; } }
 /* Five tabs keep a full touch target on the narrowest phones. */
 @media (max-width: 340px) { .stack > .app-sidebar[data-mode=bar] { left: calc(10px + var(--safe-left)); right: calc(10px + var(--safe-right)); gap: 8px; } }
 
