@@ -2191,13 +2191,13 @@ async fn telegram_a_yes_of_someone_else_grants_no_act() {
 }
 
 #[tokio::test]
-async fn telegram_a_repeated_or_late_yes_grants_its_act_once_and_no_other() {
+async fn telegram_a_repeated_or_late_yes_answers_one_question_and_grants_no_act() {
     let other = "May I run the other one?";
     let (act, second) = (marked("run"), marked("second"));
     let (db, m, core) = start_alpha(
         "telegram_act_once",
         rs! {
-            asks_act("call_may", MAY_I, &act), says("I asked."), bash("call_act", &act), says("Done."),
+            asks_act("call_may", MAY_I, &act), says("I asked."), bash("call_act", &act), says("Waiting."),
             asks_act("call_other", other, &second), says("I asked again."),
             bash("call_repeat", &act), bash("call_second", &second), says("Waiting.")
         },
@@ -2226,23 +2226,26 @@ async fn telegram_a_repeated_or_late_yes_grants_its_act_once_and_no_other() {
     confirmed(&bot, polls, 2).await;
     let by = |who: &str| (Some(YES.to_owned()), Some(who.to_owned()));
     assert_eq!(answer_of(&db, MAY_I).await, by("person"));
-    assert_eq!(ran(&core), "run\n");
-    assert_eq!(db_cnt(&db, "permissions.call_grants").await, 1);
+    let open = on_person(&core).await;
+    assert!(
+        open.len() == 1 && open[0]["id"] != card["id"],
+        "Telegram is no owner device, so the act asks on its own card: {open:?}"
+    );
+    assert_eq!(ran(&core), "");
 
     // A late yes to the first question, while another one with the same yes is open.
     say_ok(&core, "And the other one?").await;
     deliver_reply(&bot, 3, at, YES, json!({}));
     confirmed(&bot, polls, 3).await;
     assert_eq!(answer_of(&db, other).await, (None, None));
-    assert_eq!(db_cnt(&db, "permissions.call_grants").await, 1);
 
     // A yes to a message the bridge does not know. The agent then tries both acts.
     deliver_reply(&bot, 4, 900, YES, json!({}));
     confirmed(&bot, polls, 4).await;
     assert_eq!(answer_of(&db, other).await, by("core"));
     assert_eq!(m.requests().len(), 9, "the agent tried both acts");
-    assert_eq!(ran(&core), "run\n", "neither act ran");
-    assert_eq!(db_cnt(&db, "permissions.call_grants").await, 1);
+    assert_eq!(ran(&core), "", "neither act ran");
+    assert_eq!(db_cnt(&db, "permissions.call_grants").await, 0);
 }
 
 #[tokio::test]
