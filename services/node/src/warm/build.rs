@@ -63,8 +63,10 @@ impl Store {
             }
             let source = Seal::of(&job.source)?;
             let copy = Seal::at(dir.join("source.partial"))?;
+            // A worker could write the objects there. `--local` would copy them as they are, but a transfer names each by
+            // what it holds, so a changed one is missing and the build fails.
             let clone = command(&copy)
-                .args(["clone", "--local", "--no-hardlinks", "--no-checkout", "--"])
+                .args(["clone", "--no-local", "--no-checkout", "--"])
                 .arg(fs::canonicalize(source.dir())?)
                 .arg(".")
                 .kill_on_drop(true)
@@ -73,11 +75,21 @@ impl Store {
             if !clone.status.success() {
                 return Err(io::Error::other("local clone failed"));
             }
-            // A build script that names its commit watches the branch's ref, or the folder of refs while the branch is
-            // packed. That folder also exists in a task's checkout and changes with its commits. A detached HEAD would
-            // leave only HEAD watched, which a commit on the task's branch does not write.
             for args in [
-                &["checkout", "-B", "lina-warm", &job.base.commit][..],
+                // The clone has only what a branch or tag leads to. Version 2 lets a commit be asked for by its name.
+                &[
+                    "-c",
+                    "protocol.version=2",
+                    "fetch",
+                    "--no-tags",
+                    "--no-write-fetch-head",
+                    "origin",
+                    &job.base.commit,
+                ][..],
+                // A build script that names its commit watches the branch's ref, or the folder of refs while the branch is
+                // packed. That folder also exists in a task's checkout and changes with its commits. A detached HEAD would
+                // leave only HEAD watched, which a commit on the task's branch does not write.
+                &["checkout", "-B", "lina-warm", &job.base.commit],
                 &["pack-refs", "--all"],
             ] {
                 let out = command(&copy)
@@ -94,11 +106,14 @@ impl Store {
                 .await
                 .map_err(io::Error::other)??;
             // The new times must not read as changes to a build script that asks Git.
-            command(&copy)
+            let refreshed = command(&copy)
                 .args(["update-index", "-q", "--refresh"])
                 .kill_on_drop(true)
                 .output()
                 .await?;
+            if !refreshed.status.success() {
+                eprintln!("lina-node: warm build: the Git index was not refreshed");
+            }
             let blob = command(&copy)
                 .args(["show", "HEAD:.lina/warm.json"])
                 .output()
