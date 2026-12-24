@@ -778,7 +778,13 @@ async fn a_store_put_back_in_place_drops_what_was_forgotten_and_leaves_a_newer_p
         page
     };
     write("Ivy hides the tea.").await;
+    let settings = |mail: bool, outside: &str| {
+        serde_json::json!({"channels": {"mail": mail}, "channel_readers": {"mail": {"item": "Mail"}},
+            "intake": {"accept_mode": {"outside": outside}}})
+    };
+    set_settings(&r.c, &settings(true, "auto")).await;
     cli_ok(&r.backup());
+    set_settings(&r.c, &settings(false, "observe")).await;
     let page = TargetRef::Page("ivy".into());
     let order = "Delete page:ivy and all its history.";
     r.forget(&s, &brain, page, Scope::PageAndHistory, order)
@@ -807,15 +813,23 @@ async fn a_store_put_back_in_place_drops_what_was_forgotten_and_leaves_a_newer_p
     let c = connect_pg(&place.owner_dsn("lina")).await;
     let old = "memory.pages WHERE compiled_truth LIKE '%hides the tea%'";
     ok! { cnt!(c, old) == 1 };
-    let mut reapply = r.command(&["storage", "reapply", folder.to_str().unwrap()]);
-    let said = cli_ok(
-        &reapply
-            .env("LINA_STORE_OWNER_DSN", place.owner_dsn("lina"))
-            .output()
-            .unwrap(),
-    );
+    let reapply = || {
+        let mut command = r.command(&["storage", "reapply", folder.to_str().unwrap()]);
+        command.env("LINA_STORE_OWNER_DSN", place.owner_dsn("lina"));
+        cli_ok(&command.output().unwrap())
+    };
+    let said = reapply();
     ok! { said.contains("1 forgotten"), "{said}" };
     eq! { cnt!(c, old), 0 };
+    let (read, accept) = intake_switches(&c).await;
+    eq! { read, Vec::<String>::new() };
+    eq! { accept, serde_json::json!({"outside": "observe"}) };
+    // Settings newer than the list stay.
+    set_settings(&c, &settings(true, "auto")).await;
+    reapply();
+    let (read, accept) = intake_switches(&c).await;
+    eq! { read, ["mail"] };
+    eq! { accept, serde_json::json!({"outside": "auto"}) };
     let opened = Store::connect(&place.app_dsn("lina"), 2).await.unwrap();
     pages::sync(&opened, &brain).await.unwrap();
     eq! { brain.read(BRAIN, None, "people/ivy.md").await.unwrap(), newer };
