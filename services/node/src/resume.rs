@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
@@ -466,12 +466,19 @@ pub(super) async fn take_over(
         let mut pause = crate::PAUSE;
         loop {
             match folder.checkout(given).await {
-                Err(SetUp::Git(step)) if step == "clone" => {
-                    note(&folder.log, "the clone failed; trying it again");
+                Err(error)
+                    if matches!(&error, SetUp::Git(step) if step == "clone")
+                        || matches!(&error, SetUp::Io(e) if e.kind() == ErrorKind::StorageFull) =>
+                {
+                    note(
+                        &folder.log,
+                        format_args!("the clone failed: {error}; trying it again"),
+                    );
                     tokio::time::sleep(pause).await;
                     pause = (pause * 2).min(LONGEST_PAUSE);
                 }
-                made => return made,
+                // The run's own work was set aside above, so what a failed try left at `work` is only a new clone.
+                made => return made.map(|(_, checkout)| (false, checkout)),
             }
         }
     };
