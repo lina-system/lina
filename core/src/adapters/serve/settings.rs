@@ -7,15 +7,17 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::gate::Device;
+use super::passkeys::refused;
 use super::{App, AppState, JsonRes, Refusal, Res, holds, query, stamped};
 use crate::goals;
 use crate::model::Embed as _;
+use crate::permissions::passkey::{self, Assertion};
 use crate::settings::{self, ModelChoice, SettingsEdit, SettingsRevision, SettingsWrite};
 use crate::store::AgentId;
 use crate::world::agent::{self, Apply, Fault, Levels, SetError, Settings};
@@ -44,6 +46,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
             "/settings/models/uses",
             get(model_uses).patch(patch_model_uses),
         )
+        .route("/settings/approvals/passkey", put(put_passkey_approvals))
         .route("/settings/history", get(history))
         .route("/settings/history/{rev}", get(one))
         .route("/settings/rollback", post(rollback))
@@ -256,12 +259,61 @@ async fn rollback(State(app): AppState, device: Device, headers: HeaderMap) -> R
     write(&app, &if_match(&headers)?, SettingsEdit::Rollback, &device).await
 }
 
+/// Whether an approval needs a passkey. Only a registered passkey turns that on, or off again (lina#84).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasskeyApprovals {
+    on: bool,
+    #[serde(default)]
+    passkey: Option<Assertion>,
+}
+
+async fn put_passkey_approvals(
+    State(app): AppState,
+    device: Device,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Res {
+    let expect = if_match(&headers)?;
+    let Json(wanted) = Json::<PasskeyApprovals>::from_bytes(&body).map_err(|_| {
+        Refusal::bad_request(
+            "invalid_passkey_approvals",
+            "the body holds on and passkey, which signed that the check may be switched",
+        )
+    })?;
+    let (by, name, picture) = (
+        device.by(),
+        device.owner_identity(),
+        has_picture(&app).await,
+    );
+    let written = app
+        .shared(async |tx| {
+            tx.execute(crate::events::LOCK, &[]).await?;
+            let site = app.owner.passkey_site();
+            let signed = wanted.passkey.as_ref();
+            if let Err(why) = passkey::may_switch(tx, site, wanted.on, &name, signed).await? {
+                return Ok(Err(refused(why)));
+            }
+            let edit = SettingsEdit::PasskeyApprovals(wanted.on);
+            Ok(Ok(settings::settings_write(
+                tx, &expect, edit, &by, picture,
+            )
+            .await?))
+        })
+        .await??;
+    answered(written)
+}
+
 async fn write(app: &App, expect: &str, edit: SettingsEdit<'_>, device: &Device) -> Res {
     let (by, picture) = (device.by(), has_picture(app).await);
-    match app
-        .shared(async |tx| settings::settings_write(tx, expect, edit, &by, picture).await)
-        .await?
-    {
+    answered(
+        app.shared(async |tx| settings::settings_write(tx, expect, edit, &by, picture).await)
+            .await?,
+    )
+}
+
+fn answered(written: SettingsWrite) -> Res {
+    match written {
         SettingsWrite::Written {
             revision: w,
             changes,

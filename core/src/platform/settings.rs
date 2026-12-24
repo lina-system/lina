@@ -151,6 +151,8 @@ pub struct ChannelReadersConfig {
 pub enum SettingsEdit<'a> {
     Patch(&'a Value),
     ModelUses(&'a Value),
+    /// Whether an approval needs a passkey (lina#84). The caller has checked that it may change.
+    PasskeyApprovals(bool),
     Rollback,
 }
 
@@ -202,6 +204,31 @@ pub(crate) async fn subagent_models(
     let current = newest(tx).await?;
     let sizes = &current.settings["model_uses"]["subagent"];
     Ok(serde_json::from_value(sizes.clone()).unwrap_or_default())
+}
+
+/// Whether an approval needs a passkey (lina#84): off unless the owner turned it on.
+pub(crate) async fn passkey_approvals(tx: &Transaction<'_>) -> Result<bool, StoreError> {
+    let current = newest(tx).await?;
+    Ok(current.settings["approvals"]["passkey"] == json!(true))
+}
+
+/// Turns the passkey check off from the server, the way back when every passkey is lost.
+pub async fn passkey_approvals_off(
+    tx: &Transaction<'_>,
+    by: &Value,
+) -> Result<SettingsWrite, StoreError> {
+    tx.execute(events::LOCK, &[]).await?;
+    let current = newest(tx).await?;
+    let areas = crate::world::responsibilities::list_areas(tx).await?;
+    let expect = current.etag_with_responsibilities(&person(tx).await?, false, &areas);
+    settings_write(
+        tx,
+        &expect,
+        SettingsEdit::PasskeyApprovals(false),
+        by,
+        false,
+    )
+    .await
 }
 
 /// The optional daily alert on prompt-cache breaks (lina#20): off unless the person turns it on, and then sent once a
@@ -537,6 +564,12 @@ pub async fn settings_write(
                     "use PATCH /settings/models/uses to change model choices".into(),
                 )]));
             }
+            if patch.get("approvals").is_some() {
+                return Ok(SettingsWrite::Invalid(vec![(
+                    "approvals".into(),
+                    "use PUT /settings/approvals/passkey to change the passkey check".into(),
+                )]));
+            }
             let mut settings = newest.settings.clone();
             merge(&mut settings, patch);
             (settings, None, "revised")
@@ -553,6 +586,16 @@ pub async fn settings_write(
             }
             (settings, None, "revised")
         }
+        SettingsEdit::PasskeyApprovals(on) => {
+            let approvals = if on {
+                json!({"passkey": true})
+            } else {
+                Value::Null
+            };
+            let mut settings = newest.settings.clone();
+            merge(&mut settings, &json!({ "approvals": approvals }));
+            (settings, None, "revised")
+        }
         SettingsEdit::Rollback if newest.rev == 0 => {
             return Ok(SettingsWrite::Invalid(vec![(
                 String::new(),
@@ -560,11 +603,18 @@ pub async fn settings_write(
             )]));
         }
         SettingsEdit::Rollback => {
-            let settings = tx
+            let settings: Value = tx
                 .query_opt(PREVIOUS, &[&newest.rev])
                 .await?
                 .map(|row| row.get(0))
                 .unwrap_or_else(|| json!({}));
+            if settings.get("approvals") != newest.settings.get("approvals") {
+                return Ok(SettingsWrite::Invalid(vec![(
+                    "approvals".into(),
+                    "the last change switched the passkey check: use PUT /settings/approvals/passkey"
+                        .into(),
+                )]));
+            }
             if let Some(by) = by.as_object_mut() {
                 by.insert("kind".to_owned(), json!("rollback"));
             }

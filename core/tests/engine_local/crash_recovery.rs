@@ -11,7 +11,7 @@ use lina_core::goals::{
 };
 use lina_core::nodes;
 use lina_core::store::{AgentId, CoreLock, Store};
-use lina_core::wire::frame::{Ask, Call, Tier, Verdict};
+use lina_core::wire::frame::{Ask, Call, Tier};
 use lina_core::{CallDispatch, Host, Tools};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -20,7 +20,7 @@ use super::magpie::Magpie;
 use super::server::{GOAL_DRIVER_ON, TOKEN};
 use super::{StandIn, alpha, client, owner_client, scalar, support, wait_until};
 
-fn new_host<'a>(
+pub(super) fn new_host<'a>(
     store: &'a Store,
     agent: &'a AgentId,
     conversation: Uuid,
@@ -42,11 +42,12 @@ fn new_host<'a>(
         role: "planner".into(),
         settling: Default::default(),
         staged_asks: Default::default(),
+        hosted: Default::default(),
         mutations_blocked: Default::default(),
     }
 }
 
-fn counting_tools(home: &std::path::Path, counter: Arc<AtomicUsize>) -> Tools {
+pub(super) fn counting_tools(home: &std::path::Path, counter: Arc<AtomicUsize>) -> Tools {
     let mut tools = Tools::new(home.to_path_buf(), std::time::Duration::from_secs(10));
     tools.test_register(
         "mutate_target",
@@ -67,7 +68,7 @@ fn counting_tools(home: &std::path::Path, counter: Arc<AtomicUsize>) -> Tools {
     tools
 }
 
-async fn seed_turn(
+pub(super) async fn seed_turn(
     owner: &tokio_postgres::Client,
     agent: &str,
     conv: Uuid,
@@ -534,7 +535,7 @@ async fn local_edit_interrupt_records_outcome_unknown_without_goal_and_preserves
         search: false,
     };
     let mut edit_count = 0usize;
-    assert!(matches!(host.ask(&ask).await, Verdict::Allow));
+    assert!(host.ask(&ask).await.is_ok());
     fs::write(&target, "after\n").unwrap();
     edit_count += 1;
 
@@ -892,7 +893,7 @@ async fn subagent_allowed_mutation_does_not_stage_row_and_respects_turn_halt() {
         search: false,
     };
 
-    assert!(matches!(host.ask(&sub_ask).await, Verdict::Allow));
+    assert!(host.ask(&sub_ask).await.is_ok());
     assert_eq!(
         scalar::<i64>(
             &owner,
@@ -914,7 +915,7 @@ async fn subagent_allowed_mutation_does_not_stage_row_and_respects_turn_halt() {
     );
 
     host.mutations_blocked.store(true, Ordering::SeqCst);
-    assert!(matches!(host.ask(&sub_ask).await, Verdict::Block { .. }));
+    assert!(host.ask(&sub_ask).await.is_err());
     let _ = fs::remove_dir_all(&tmp);
 }
 

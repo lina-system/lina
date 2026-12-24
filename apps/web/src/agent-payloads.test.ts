@@ -48,7 +48,7 @@ test("the panel's payloads hold no number but those about the work", () => {
     ...["crossed_at", "crossed_value", "deadline", "ended_at", "fires[].at", "fires[].gap_from", "fires[].gap_to", "fires[].missed", "fires[].reading", "fires[].slot",
       "next_run", "promised_report_at", "promised_reported_at", "revision", "threshold"].map((path) => `Automation.${path}`),
     ...["edit_version", "outcome.results[].n", "outcome.saved.added[].n", "outcome.saved.decided", "outcome.saved.dropped[]", "parts[].size", "question.answered_at", "resets_at",
-      "timestamp", "tools[].ms"].map((path) => `AgentTalkHistory.messages[].${path}`),
+      "timestamp", "tools[].decision", "tools[].ms"].map((path) => `AgentTalkHistory.messages[].${path}`),
   ]);
 });
 

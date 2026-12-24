@@ -36,7 +36,7 @@ use crate::goals::handoff::{self, Handed};
 use crate::goals::{self, GoalId, GoalTitle, NewTodo, OpenedBy, TodoId};
 use crate::model::Magpie;
 use crate::permissions::ask::todo::{APPROVE, REJECT};
-use crate::permissions::redact;
+use crate::permissions::{floor, redact};
 use crate::scheduler::{self, RoutineChange};
 use crate::settings;
 use crate::store::{AgentId, OwnerStore, Store, StoreError, Transaction};
@@ -1677,7 +1677,13 @@ pub(crate) async fn commit_prepared_with_steers(
                                     "prompt": text,
                                 }
                             });
-                            goals::todo_approval(tx, todo_id, &approval).await?;
+                            goals::todo_approval(
+                                tx,
+                                todo_id,
+                                floor::ROUTINE_PROPOSAL,
+                                &approval,
+                            )
+                            .await?;
                             todo_id.0
                         }
                         None => store::find_open_todo_by_once_key(tx, &once_key)
@@ -2211,6 +2217,7 @@ async fn deliver_to_conversation(
             turn_id,
             &input,
             native,
+            false,
         )
         .await;
     }

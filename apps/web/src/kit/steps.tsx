@@ -2,9 +2,11 @@
 // LICENSES/prompt-kit-MIT.txt) and AI Elements' Tool (vercel/ai-elements, Apache-2.0, LICENSES/ai-elements-NOTICE.txt):
 // Tailwind, Radix and lucide replaced by chat.css, local state and inline SVG; the words are the app's (docs/licenses.md).
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
-import type { AgentTalkEvent, ToolStep, UsedTool } from "../../../client/src/api/client";
+import { useEffect, useState } from "preact/hooks";
+import type { AgentTalkEvent, CallDecision, ToolStep, UsedTool } from "../../../client/src/api/client";
+import type { ReadResult } from "../../../client/src/data/source";
 import type { TalkBubble } from "../screens/talk";
+import { useApp } from "../ui/parts";
 import { REASON_WORD, SEP, STEP_DONE_WORD, STEP_WORD, stepTook, W } from "../../../client/src/words";
 
 type FoundPage = NonNullable<UsedTool["found"]>["pages"][number];
@@ -14,11 +16,13 @@ export interface StepView {
   readonly state: "running" | "done" | "failed"; readonly ms?: number; readonly started?: number;
   /** What a web search or a page read found (lina#686): untrusted, written by the web, drawn only as plain text. */
   readonly found?: readonly FoundPage[];
+  /** The decision that let the call run or stopped it (lina#586), read only when the owner opens the call. */
+  readonly decision?: number;
 }
 
 const foundOf = (found: UsedTool["found"]) => (found?.trust === "untrusted" && found.pages.length > 0 ? { found: found.pages.slice(0, 3) } : {});
 
-export const keptStep = (used: UsedTool): StepView => ({ call: used.call_id, step: used.step, name: used.tool_name, preview: used.preview, state: used.state, ...(used.ms === undefined ? {} : { ms: used.ms }), ...foundOf(used.found) });
+export const keptStep = (used: UsedTool): StepView => ({ call: used.call_id, step: used.step, name: used.tool_name, preview: used.preview, state: used.state, ...(used.ms === undefined ? {} : { ms: used.ms }), ...foundOf(used.found), ...(used.decision === undefined ? {} : { decision: used.decision }) });
 
 /** A live tool frame: a started call joins the bubble that is open for what comes next; an ended one closes in place. */
 export function withStep(bubbles: readonly TalkBubble[], event: AgentTalkEvent): readonly TalkBubble[] {
@@ -66,6 +70,42 @@ function StepLine({ step, name }: { step: StepView; name: string }) {
   );
 }
 
+/** The rule or approval behind an opened call, in the core's words. */
+function StepRule({ decision }: { decision: number }) {
+  const { store } = useApp(), [result, setResult] = useState<ReadResult<CallDecision>>();
+  useEffect(() => {
+    let active = true;
+    void store.source.callDecision(decision).then((read) => { if (active) setResult(read); });
+    return () => { active = false; };
+  }, [store, decision]);
+  const words = () => {
+    if (!result) return W.loading;
+    if (result.kind !== "data") return result.kind === "missing" ? W.notFound : W.readFailed();
+    const { kind, guard, label } = result.data;
+    const ran = !guard && (kind === "allowed" || kind === "kept");
+    return `${ran ? W.callRan : W.callHeld}${SEP}${guard ?? label ?? W.ruleUnnamed}`;
+  };
+  return <div class="step-rule" data-testid="step-rule" role="status">{words()}</div>;
+}
+
+/** One step of the open list. A call with a decision is a row that opens to its rule. */
+function Step({ step, name, alone }: { step: StepView; name: string; alone: boolean }) {
+  const [open, setOpen] = useState(alone), line = <><Mark state={step.state} /><StepLine step={step} name={name} /></>;
+  return (
+    <li class={`step is-${step.state}`}>
+      {step.decision === undefined || alone ? <div class="steps-row">{line}</div> : (
+        <button type="button" class="steps-row" aria-expanded={open} onClick={() => setOpen(!open)}>{line}<Chevron open={open} /></button>
+      )}
+      {step.decision !== undefined && open ? <StepRule key={step.decision} decision={step.decision} /> : null}
+      {step.found ? (
+        <ul class="step-found" data-testid="step-found">
+          {step.found.map((p) => <li key={p.url} class="one-line" title={p.url}>{p.title ? `${site(p.url)} · ${p.title}` : address(p.url)}</li>)}
+        </ul>
+      ) : null}
+    </li>
+  );
+}
+
 /**
  * The steps before a reply: a summary row (what, total time) at the turn's left edge that opens to one row per step,
  * each with its mark, name, input and time. While a step runs, the row says what is going on and how far along it is.
@@ -75,8 +115,8 @@ export function ToolSteps({ steps }: { steps: readonly StepView[] }) {
   const open = opened ?? running !== undefined, failed = steps.some((s) => s.state === "failed");
   const took = steps.reduce((sum, s) => sum + (s.ms ?? 0), 0), done = steps.filter((s) => s.state !== "running").length;
   const name = (s: StepView) => STEP_DONE_WORD[known(s.step)];
-  // A step that found pages opens to them, so even one step alone is a row that opens.
-  if (steps.length === 1 && !running && !steps[0].found) {
+  // A step that found pages or has a decision opens to it, so even one step alone is a row that opens.
+  if (steps.length === 1 && !running && !steps[0].found && steps[0].decision === undefined) {
     const [one] = steps;
     return (
       <div class="steps is-one" data-testid="tool-steps">
@@ -94,16 +134,7 @@ export function ToolSteps({ steps }: { steps: readonly StepView[] }) {
       </button>
       {open ? (
         <ol class="steps-list">
-          {steps.map((s) => (
-            <li key={s.call} class={`step is-${s.state}`}>
-              <div class="steps-row"><Mark state={s.state} /><StepLine step={s} name={name(s)} /></div>
-              {s.found ? (
-                <ul class="step-found" data-testid="step-found">
-                  {s.found.map((p) => <li key={p.url} class="one-line" title={p.url}>{p.title ? `${site(p.url)} · ${p.title}` : address(p.url)}</li>)}
-                </ul>
-              ) : null}
-            </li>
-          ))}
+          {steps.map((s) => <Step key={s.call} step={s} name={name(s)} alone={steps.length === 1} />)}
         </ol>
       ) : null}
     </div>

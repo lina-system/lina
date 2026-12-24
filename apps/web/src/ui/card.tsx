@@ -2,7 +2,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { Item } from "../../../client/src/api/client";
 import { Glass } from "../kit/glass";
-import { cardOf, type Card } from "../../../client/src/model/card";
+import { cardOf, optionAnswer, type Card } from "../../../client/src/model/card";
 import { assignedOther, ownTodo } from "../../../client/src/model/items";
 import { heldQuestion } from "../../../client/src/model/todos";
 import { dayLabel, dueLabel } from "../../../client/src/time";
@@ -118,7 +118,7 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, reas
       {card.options.length ? (
         <div class={`item-card-tiles${card.pictures ? " is-pictures" : ""}`} role="group" aria-label={card.title}>
           {card.options.map((option) => (
-            <button key={option.value} type="button" class={`item-card-tile${option.recommended ? " is-recommended" : ""}`} disabled={busy || (left !== null && left <= 0 && option.value === "approve")} onClick={() => void actions.choose(id, { option: option.value })}>
+            <button key={option.value} type="button" class={`item-card-tile${option.recommended ? " is-recommended" : ""}`} disabled={busy || (left !== null && left <= 0 && option.value === "approve")} onClick={() => void actions.choose(id, optionAnswer(item, option.value))}>
               {option.picture ? <img src={option.picture} alt="" /> : null}
               <span class="item-card-word">
                 {option.label}

@@ -4,6 +4,9 @@ mod server;
 #[allow(dead_code)]
 mod support;
 
+#[path = "support/passkey.rs"]
+mod passkey;
+
 macro_rules! sh {
     ($s:expr, |$tx:ident| $e:expr) => {
         $crate::shared($s, async |$tx| $e).await
@@ -100,6 +103,8 @@ mod node_invite;
 mod outgoing;
 #[path = "goals_suite/pairing.rs"]
 mod pairing;
+#[path = "goals_suite/passkeys.rs"]
+mod passkeys;
 #[path = "goals_suite/progress.rs"]
 mod progress;
 #[path = "goals_suite/push.rs"]

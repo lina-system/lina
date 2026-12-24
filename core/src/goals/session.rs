@@ -47,10 +47,15 @@ const HANDED_BY: &str = "SELECT p.agent
 const DECIDED_IN_WORDS: &str = "SELECT decision_id, message_id FROM goals.decisions
     WHERE goal_id = $1 AND origin = 'person' AND message_id IS NOT NULL";
 
+/// What an open to-do's line says while the person has it on hold (lina#607).
+macro_rules! on_hold {
+    () => { "CASE WHEN w.on_hold_since IS NOT NULL THEN ' On hold by the person: do not go on with your recommendation until they answer or lift it.' ELSE '' END" };
+}
+
 /// Goal reading, decisions (data fallback for own writes), open to-dos, and run/wake counts.
 const RECORD: &str = concat!("SELECT g.direction, s.reading, s.detail,
         ARRAY(SELECT jsonb_build_array(d.decision_id, coalesce(d.choice, d.data::text) || ' (' || d.origin || coalesce(', tier ' || d.tier, '') || ')') FROM ", super::drift::current!(), " d WHERE d.goal_id = g.goal_id ORDER BY d.decision_id),
-        ARRAY(SELECT w.todo_id::text || ' ' || w.what || '. Why: ' || w.why || coalesce('. Recommended: ' || nullif(w.recommend, ''), '') || '.' || coalesce(' (task ' || t.n || ')', '') FROM goals.todos w LEFT JOIN goals.tasks t ON t.task_id = w.task_id WHERE w.goal_id = g.goal_id AND w.state = 'open' ORDER BY w.created_at, w.todo_id),
+        ARRAY(SELECT w.todo_id::text || ' ' || w.what || '. Why: ' || w.why || coalesce('. Recommended: ' || nullif(w.recommend, ''), '') || '.' || coalesce(' (task ' || t.n || ')', '') || ", on_hold!(), " FROM goals.todos w LEFT JOIN goals.tasks t ON t.task_id = w.task_id WHERE w.goal_id = g.goal_id AND w.state = 'open' ORDER BY w.created_at, w.todo_id),
         (SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = g.goal_id AND r.state_at >= g.state_at),
         g.wakes,
         g.expected, g.how, g.what
@@ -110,7 +115,7 @@ macro_rules! todos {
     };
 }
 macro_rules! line {
-    () => { concat!("w.todo_id::text || ' ' || w.what || '.' || CASE WHEN cardinality(w.options) > 0 THEN ' Choices: ' || array_to_string(w.options, ' / ') || '.' ELSE '' END || ' Where: ' || ", place!()) };
+    () => { concat!("w.todo_id::text || ' ' || w.what || '.' || CASE WHEN cardinality(w.options) > 0 THEN ' Choices: ' || array_to_string(w.options, ' / ') || '.' ELSE '' END || ", on_hold!(), " || ' Where: ' || ", place!()) };
 }
 macro_rules! answered_line {
     () => {

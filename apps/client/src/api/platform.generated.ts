@@ -636,6 +636,23 @@ export interface paths {
         patch: operations["patchWorkSettings"];
         trace?: never;
     };
+    "/settings/approvals/passkey": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description An owner device turns the passkey check on approvals on or off. Turning it on, and turning it off while it is on, needs passkey, which signed a challenge with purpose switch: 403 passkey_required without it, 403 passkey_invalid when it does not hold. Either also needs a core started with --passkey-origin (409 no_passkey_origin), and turning it on needs a registered passkey (409 no_passkey). PATCH /settings and a rollback do not change this setting. */
+        put: operations["putPasskeyApprovals"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/settings/history": {
         parameters: {
             query?: never;
@@ -1632,6 +1649,17 @@ export interface components {
             state: "pending" | "sent" | "held" | "dropped";
             title: string;
         };
+        PasskeyApprovals: {
+            on: boolean;
+            passkey?: components["schemas"]["PasskeyAssertion"];
+        };
+        /** @description What navigator.credentials.get returned for a challenge of POST /passkeys/challenge. Each field is base64url without padding: rawId, response.authenticatorData, response.clientDataJSON and response.signature. */
+        PasskeyAssertion: {
+            authenticator_data: string;
+            client_data: string;
+            credential_id: string;
+            signature: string;
+        };
         PathError: {
             message: string;
             path: string;
@@ -1900,6 +1928,14 @@ export interface components {
             ok: true;
         };
         Settings: {
+            /** @description Use PUT /settings/approvals/passkey to change this entry. */
+            approvals?: {
+                /**
+                 * @description An approval also needs a registered passkey.
+                 * @default false
+                 */
+                passkey: boolean;
+            };
             /** @description One message a day when the day's known prompt-cache rewrite cost passes the threshold. Off unless set. */
             cache_break_alert?: {
                 /** @default false */
@@ -3443,6 +3479,32 @@ export interface operations {
             400: components["responses"]["NotOwnerDevice"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["NotOwnerDevice"];
+            412: components["responses"]["Stale"];
+            422: components["responses"]["InvalidSettings"];
+            428: components["responses"]["PreconditionRequired"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    putPasskeyApprovals: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeyApprovals"];
+            };
+        };
+        responses: {
+            200: components["responses"]["Written"];
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
             412: components["responses"]["Stale"];
             422: components["responses"]["InvalidSettings"];
             428: components["responses"]["PreconditionRequired"];

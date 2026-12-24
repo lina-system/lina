@@ -25,8 +25,8 @@ use super::magpie_reads::{models, quotas, usage};
 use super::server::{self, Core, KEY, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN};
 use super::store::{evidence, report, revisions};
 use super::{
-    Answer, FILES, Magpie, NO_ITEM, WAIT, arr, client, contract, eq, etag_of, get, goal, mapv,
-    plan, queue_run, seed, send, seq, setup_store, sh, stream_reply, task, todo, url,
+    Answer, FILES, Magpie, NO_ITEM, WAIT, arr, ask_a, client, contract, eq, etag_of, get, goal,
+    mapv, plan, queue_run, seed, send, seq, setup_store, sh, stream_reply, task, todo, url,
 };
 
 #[path = "calendar_coverage.rs"]
@@ -38,6 +38,7 @@ mod mail_recovery;
 
 const NOT_YET: &[(&str, &str, u32)] = &[];
 const LENS: &str = "synthetic-token-lens";
+const PASSKEY_ORIGIN: &str = "https://lina.example.com";
 const PUSH_KEY: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
 
 fn operations() -> BTreeSet<(String, String)> {
@@ -233,6 +234,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let reopen = todo(&store, "alpha", None, "Buy stamps").await;
     let lease = todo(&store, "alpha", None, "Send the signed lease").await;
     evidence(&database, lease.0).await;
+    let seat = ask_a(&store, None, "Which seat?", &["Window", "Aisle"], "Aisle").await;
+    sh! { store, |tx| goals::todo_wait(tx, seat, SystemTime::now() + Duration::from_secs(600)).await };
     let (garden, _) = seed::goal(&store, "alpha", "Water the plants").await;
     let picture = "msg_picture_000001";
     picture_message(&store, conv, picture).await;
@@ -376,8 +379,17 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
                     "rm notes.txt",
                     &[],
                     &handle,
+                    &permissions::decision::CallRef {
+                        turn: Uuid::new_v4(),
+                        call: "kept-call",
+                        tool: "bash",
+                        server: None,
+                        subagent: false,
+                        search: false,
+                    },
                 )
-                .await?;
+                .await?
+                .id();
                 permissions::decision::settle(tx, id, &after).await?;
                 Ok(id)
             })
@@ -420,7 +432,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let magpie = Magpie::start(rs);
     let mut cmd = server::command(&database, &magpie);
     seq! {
-        cmd.args(server::owner_args(&out)).args(["--forge", &forge.url, "--hold", "0", "--large-files", &large_files]);
+        cmd.args(server::owner_args(&out)).args(["--passkey-origin", PASSKEY_ORIGIN]).args(["--forge", &forge.url, "--hold", "0", "--large-files", &large_files]);
         cmd.env("LINA_LARGE_FILES_KEY_ID", "synthetic-key-id").env("LINA_LARGE_FILES_SECRET", "synthetic-secret");
         cmd.env("LINA_HOME", &home).env("LINA_PUSH_VAPID_PRIVATE_KEY", PUSH_KEY);
         cmd.stdout(File::create(&stdout).unwrap()).stderr(File::create(&stderr).unwrap());
@@ -588,7 +600,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
                 &[&todo_id.0, &approval_once],
             )
             .await?;
-            goals::todo_approval(tx, todo_id, &approval_json).await?;
+            goals::todo_approval(tx, todo_id, permissions::floor::Code::listed("world_writable"), &approval_json).await?;
             assert!(
                 goals::todo_close(tx, todo_id, Some("approve"), EndedBy::Person, None).await?
             );
@@ -645,6 +657,14 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         .as_array_mut()
         .unwrap()
         .push(json!({"name": "phone", "roles": ["user_computer"]}));
+    let passkey = permissions::passkey::stand_in::StandIn::new(PASSKEY_ORIGIN);
+    let (secret, challenge) = ([7u8; 32], "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc");
+    sh! { store, |tx|
+        tx.execute("INSERT INTO permissions.passkey_challenges (challenge, purpose, device, expires_at) VALUES ($1, 'register', 'owner@example.com/phone', now() + interval '5 minutes')", &[&secret.as_slice()]).await?;
+        Ok(())
+    };
+    let add = json!({"name": "phone", "created": passkey.create(challenge)});
+    let lose = format!("/passkeys/{}/remove", passkey.credential());
     let rows = ops! {
         "permissions" "POST /oauth/flows" => start(), start().other_device();
         "permissions" "GET /oauth/flows/{flow_id}" => to(&path), to(&path).other_device();
@@ -709,6 +729,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "POST /goals/items" => with("/goals/items", json!({"agent": "alpha", "text": "Buy milk", "due": "2026-12-24"})), with("/goals/items", json!({"agent": "nobody", "text": "Buy milk"}));
         "goals" "POST /goals/items/{id}/budget" => with(format!("/goals/items/{g}/budget"), json!({"kind": "goal", "estimate": 1000000})), with(format!("/goals/items/{g}/budget"), json!({"kind": "goal"}));
         "goals" "POST /goals/items/{id}/answer" => with(format!("/goals/items/{t}/answer"), tue.clone()), with(format!("/goals/items/{z}/answer"), tue);
+        "goals" "POST /goals/items/{id}/hold" => with(format!("/goals/items/{}/hold", seat.0), json!({"hold": true})), with(format!("/goals/items/{t}/hold"), json!({"hold": "yes"}));
         "goals" "POST /goals/items/{id}/done" => to(format!("/goals/items/{p}/done")), to(format!("/goals/items/{g}/done"));
         "goals" "POST /goals/items/{id}/seen" => to(format!("/goals/items/{p}/seen")), to(format!("/goals/items/{z}/seen"));
         "goals" "POST /goals/items/{id}/title" => with(format!("/goals/items/{p}/title"), json!({"title": "Bags are packed"})), with(format!("/goals/items/{z}/title"), json!({"title": "A title"}));
@@ -755,6 +776,11 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "platform" "POST /settings/rollback" => to("/settings/rollback").on_newest(), to("/settings/rollback");
         "permissions" "GET /pairings" => to("/pairings");
         "permissions" "GET /connections" => to("/connections");
+        "permissions" "POST /passkeys/challenge" => with("/passkeys/challenge", json!({"purpose": "register"})), with("/passkeys/challenge", json!({"purpose": "lunch"}));
+        "permissions" "POST /passkeys" => with("/passkeys", add.clone()), with("/passkeys", add);
+        "permissions" "GET /passkeys" => to("/passkeys"), to("/passkeys").other_device();
+        "platform" "PUT /settings/approvals/passkey" => with("/settings/approvals/passkey", json!({"on": false})).on_newest(), with("/settings/approvals/passkey", json!({"on": false}));
+        "permissions" "POST /passkeys/{id}/remove" => to(&lose), to(&lose).other_device();
         "permissions" "POST /pairings" => with("/pairings", json!({"name": "laptop"})), with("/pairings", json!({"name": " "}));
         "permissions" "POST /pair" => with("/pair", json!({"code": "abcde-fghjk"})).open(), with("/pair", json!({"code": "abcde-fghjk"})).open();
         "permissions" "POST /pairings/{id}/remove" => to(format!("/pairings/{}/remove", pairing.0));
