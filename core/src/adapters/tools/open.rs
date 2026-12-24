@@ -10,6 +10,7 @@ use super::{Needs, Step, Tools, arg_str, err, refuse, scoped_tx, store_err};
 use crate::artifacts;
 use crate::forge::Git;
 use crate::goals::{self, RunId};
+use crate::memory::expand;
 use crate::memory::learn::findings;
 use crate::memory::reads;
 use crate::memory::trust;
@@ -28,11 +29,12 @@ const LINE: &str = "SELECT l.at::text, l.grade, 'page:' || l.page_slug, substr(l
         length(l.text) AS length,
         memory.line_channel_refs(l.line_id),
         coalesce('line of page:' || l.page_slug, 'line about ' || l.who) AS origin,
-        l.state, l.replaced_by, successor.grade AS successor_grade, left(successor.text, $3) AS successor_text,
+        {state} AS state, successor.line_id AS replaced_by, successor.grade AS successor_grade, left(successor.text, $3) AS successor_text,
         to_char(l.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at, l.end_reason,
-        l.contested_with,
+        rival.line_id AS contested_with,
         ARRAY(SELECT s.message_id FROM memory.line_sources AS s WHERE s.line_id = l.line_id AND s.message_id IS NOT NULL ORDER BY s.message_id)
     FROM memory.lines AS l LEFT JOIN memory.lines AS successor ON successor.line_id = l.replaced_by
+    {rival}
     WHERE l.line_id = $1";
 
 const SPAN: &str = "SELECT to_char(s.read_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
@@ -46,15 +48,17 @@ const PAGE: &str = "WITH entries AS (
         SELECT l.line_id, l.at,
             '[line:' || l.line_id || '] ' || l.at || ' ' || l.grade
                 || CASE l.state
-                       WHEN 'replaced' THEN ' replaced' || coalesce(' by line:' || l.replaced_by, '')
+                       WHEN 'replaced' THEN ' replaced' || coalesce(' by line:' || successor.line_id, '')
                        WHEN 'ended' THEN ' ended ' || to_char(l.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
                                          || ' ' || l.end_reason
-                       ELSE CASE WHEN l.state = 'contested' THEN ' contested with line:' || l.contested_with
+                       ELSE CASE WHEN rival.line_id IS NOT NULL THEN ' contested with line:' || rival.line_id
                                  ELSE '' END
                             || CASE WHEN l.grade = 'external' THEN '' ELSE ' ' || l.text END
                    END AS entry
         FROM memory.pages AS p
         JOIN memory.lines AS l ON l.page_slug = p.slug
+        LEFT JOIN memory.lines AS successor ON successor.line_id = l.replaced_by
+        {rival}
         WHERE p.slug = $1
     ), spanned AS (
         SELECT e.line_id,
@@ -185,7 +189,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         needs.services.learned_findings,
     );
     let mut desc = format!(
-        "Open the whole text behind the ref of a search hit ({REFS}), at most {PAGE_CHARS} characters per call. A sum: ref is a summary of older turns: it opens to the messages it stands for, or to the summaries under it, each behind its own ref. A line: ref is a line of a brain page: it gives its page's ref and the msg: refs of its sources. A page: ref is a brain page: it opens to its text, then its lines, each behind its own ref; a replaced or ended line shows its state in place of its text. A goal, to-do or decision ref is a row of the work record, and every agent may open every one of them. Its text is the text search indexes. A decision's grade says who made it: owner the person, agent the agent's assumption, default the default. A goal ref may carry the goal's title instead of its id: one goal of that title opens, several answer with their refs. A file:<run id>/<name> ref is a file a proven run of a goal of yours handed in, by the name its result gives; its text comes in pages like a message, and only the goal's own agent may open it. When 'next' is a number, call again with at=next for the rest. A person's shared page and your own page about the same person are two pages, and opening one names the other when it exists."
+        "Open the whole text behind the ref of a search hit ({REFS}), at most {PAGE_CHARS} characters per call. A sum: ref is a summary of older turns: it opens to the messages it stands for, or to the summaries under it, each behind its own ref. To read from a summary down to the original messages in one call, pass the same ref to expand. A line: ref is a line of a brain page: it gives its page's ref and the msg: refs of its sources. A page: ref is a brain page: it opens to its text, then its lines, each behind its own ref; a replaced or ended line shows its state in place of its text. A goal, to-do or decision ref is a row of the work record, and every agent may open every one of them. Its text is the text search indexes. A decision's grade says who made it: owner the person, agent the agent's assumption, default the default. A goal ref may carry the goal's title instead of its id: one goal of that title opens, several answer with their refs. A file:<run id>/<name> ref is a file a proven run of a goal of yours handed in, by the name its result gives; its text comes in pages like a message, and only the goal's own agent may open it. When 'next' is a number, call again with at=next for the rest. A person's shared page and your own page about the same person are two pages, and opening one names the other when it exists."
     );
     if needs.services.learned_findings {
         desc.push_str(
@@ -339,9 +343,9 @@ pub(super) async fn open(
                 tx.query_opt(&crate::memory::summaries::open(), &[&id, &at, &PAGE_CHARS])
                     .await?
             }
-            Target::Line(id) => tx.query_opt(LINE, &[&id, &at, &PAGE_CHARS]).await?,
+            Target::Line(id) => tx.query_opt(&LINE.replace("{state}", trust::SHOWN_STATE).replace("{rival}", trust::RIVAL), &[&id, &at, &PAGE_CHARS]).await?,
             Target::Span(id) => tx.query_opt(SPAN, &[&id, &at, &PAGE_CHARS]).await?,
-            Target::Page(slug) => tx.query_opt(PAGE, &[&slug, &at, &PAGE_CHARS]).await?,
+            Target::Page(slug) => tx.query_opt(&PAGE.replace("{rival}", trust::RIVAL), &[&slug, &at, &PAGE_CHARS]).await?,
             Target::Goal(id) => tx.query_opt(GOAL, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Todo(id) => tx.query_opt(TODO, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Decision(id) => tx.query_opt(DECISION, &[&id, &at, &PAGE_CHARS]).await?,
@@ -436,6 +440,9 @@ pub(super) async fn open(
                 let q = [Quoted { source: reference, date, origin: row.get("origin"), text: slice }];
                 answer["external"] = json!(quoted::block(&q));
                 answer.as_object_mut().expect("an answer is an object").remove("text");
+            }
+            if matches!(target, Target::Summary(_)) && total_len == 0 {
+                answer["note"] = json!(expand::NO_SOURCE);
             }
             (crate::permissions::redact::stored_json(&answer), page_bound)
         };
@@ -604,7 +611,7 @@ async fn file(
     ensure!(
         !art.large,
         format!(
-            "{reference} is {} bytes, kept in the large-file store; open reads files up to 8 MiB. It is on the Desk.",
+            "{reference} is {} bytes, kept in the large-file store, which open does not read. It is on the Desk.",
             art.bytes
         )
     );
