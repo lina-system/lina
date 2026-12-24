@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use lina_core::goals::{
-    self, Begun, Check, Claimed, End, GoalId, NewAct, NewRun, NewTask, Outcome, Output, OutputType,
-    PlannedKind, Reading, Reported, RunId, RunWhen, Standing, StartedBy, TaskId, TaskNeeds,
-    Verdict,
+    self, Begun, BlockerKind, Check, Claimed, End, GoalId, NewAct, NewOwnerRequest, NewRun,
+    NewTask, Outcome, Output, OutputType, PlannedKind, Reading, Reported, RunId, RunWhen, Standing,
+    StartedBy, TaskId, TaskNeeds, Verdict, ledger,
 };
 use lina_core::nodes::{self, MachineId};
 use lina_core::store::{AgentId, Store};
@@ -907,4 +907,62 @@ async fn a_skip_names_the_step_whose_result_it_was_read_from() {
     g.finish(newer, 2, Some(json!({"approved": true}))).await;
     let unmet = "its condition does not hold: approved of \"Review\" must be true and is false";
     eq! { g.waits("skipped").await, one("Publish", unmet) };
+}
+
+#[tokio::test]
+async fn a_request_waits_for_access_until_no_goal_it_started_has_lost_it() {
+    let g = Steps::new("steps_request_access").await;
+    let mine = plan(
+        &g.s,
+        g.goal,
+        &[new_task("Write report", &[]), new_task("Count", &[])],
+    )
+    .await;
+    let other = open_goal(&g.s, "alpha", "Tell the shops", None).await;
+    let theirs = plan(&g.s, other, &[new_task("Mail the shops", &[])]).await[0];
+    let agent = AgentId::new("alpha");
+    let request = sh! { &g.s, |tx| {
+        let new = NewOwnerRequest {
+            request_key: "steps-request-access",
+            agent: &agent,
+            intake_decision_id: None,
+            conversation_id: None,
+            turn_id: None,
+            owner_message_id: None,
+            summary: "Tell everyone",
+            next_action: "follow the goals",
+        };
+        let request = ledger::record_owner_request(tx, new).await?.ledger_id;
+        ledger::link_goal(tx, request, g.goal, None).await?;
+        ledger::link_goal(tx, request, other, None).await?;
+        Ok(request)
+    } };
+    let entry = async || sh! { &g.s, |tx| ledger::get_owner_request(tx, request).await }.unwrap();
+    let mut failed = Vec::new();
+    for step in [mine[0], theirs] {
+        let run = g.queue(step, StartedBy::Plan).await.unwrap();
+        let run = g.claim(run).await;
+        g.lose_access(&run, "authentication").await;
+        failed.push(run);
+    }
+    let count = g.queue(mine[1], StartedBy::Agent).await.unwrap();
+    g.prove(&g.claim(count).await, 1, None).await;
+    eq! { entry().await.blocker_kind, Some(BlockerKind::Authentication), "neither step has its sign-in back" };
+
+    for (run, blocked) in failed.iter().zip([Some(BlockerKind::Authentication), None]) {
+        let again = NewRun {
+            brief: "use the new sign-in",
+            started_by: StartedBy::Agent,
+            tool: Some("codex"),
+        };
+        let queued = sh! { &g.s, |tx| {
+            ok! { goals::run_verdict(tx, run.run, &agent, Verdict::Rejected, "signed in now").await? };
+            goals::run_queue(tx, run.task, again).await
+        } };
+        g.prove(&g.claim(queued.unwrap()).await, 1, None).await;
+        eq! { entry().await.blocker_kind, blocked };
+    }
+    let open = entry().await;
+    eq! { (open.state, open.blocker_reason), (ledger::LedgerState::Open, None) };
+    eq! { open.next_action, Some(format!("follow goal {}", other.0)) };
 }

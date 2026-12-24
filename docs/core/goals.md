@@ -62,7 +62,7 @@ When a step's last ended run failed on authentication, a missing permission or a
 
 A step that names no tool counts as using the failed one. The `shell` tool is never a shared tool: another script need not use the same account or program. Steps after the failed one wait for it as always. A run that already started goes on, and a run the goal session or the person asks for is given out.
 
-The card lists the failed step and each held one in `goal.waits` as `held`, with the reason. The goal's `detail` says the same in place of `queued` or `to start`, on the card and wherever an agent reads the goal: the session's digest and wake, the note of changed goals, and `work_list`. The hold ends when a retry of the failed step ends any other way, when that step is dropped, or when the goal is resumed. While the request is blocked on lost access, the goal session wakes only when another step's ended run needs a decision, or for what the person says.
+The card lists the failed step and each held one in `goal.waits` as `held`, with the reason. The goal's `detail` says the same in place of `queued` or `to start`, on the card and wherever an agent reads the goal: the session's digest and wake, the note of changed goals, and `work_list`. The hold ends when a retry of the failed step ends any other way, when that step is dropped, or when the goal is resumed. Once no goal of the request has such a failure left, the next run that makes verified progress opens the request again. While the request is blocked on lost access, the goal session wakes only when another step's ended run needs a decision, or for what the person says.
 
 ## Task handoff and proof
 

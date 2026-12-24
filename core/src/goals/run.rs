@@ -866,6 +866,7 @@ async fn finish_run(tx: &Transaction<'_>, run: RunId, m: Move<'_>) -> Result<boo
             .await?
             .get(0);
         super::ledger::record_progress_for_goal(tx, GoalId(goal_id)).await?;
+        super::access::reopen_requests(tx, GoalId(goal_id)).await?;
     }
     Ok(true)
 }

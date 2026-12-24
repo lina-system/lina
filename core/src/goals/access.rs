@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::recovery::Cause;
-use super::{GoalId, TaskId, query_col};
+use super::{GoalId, TaskId, exec, query_col};
 use crate::nodes::{ACTIVE_OFFERS, MachineId};
 use crate::store::{StoreError, Transaction};
 
@@ -141,6 +141,24 @@ pub(super) async fn waits_for_person(
     goal: GoalId,
 ) -> Result<bool, StoreError> {
     query_col(tx, WAITS, &[&goal.0]).await
+}
+
+/// The goal's requests that lost access blocks, once no such failure stands in any goal they started.
+const REOPEN: &str = concat!(
+    "UPDATE goals.request_ledger l SET state = 'open', blocker_kind = NULL, blocker_reason = NULL,
+            next_action = format('follow goal %s', lg.goal_id), no_progress_count = 0, last_failure_sig = NULL, updated_at = now()
+        FROM goals.request_ledger_goals lg
+        WHERE lg.ledger_id = l.ledger_id AND lg.goal_id = $1 AND l.state = 'blocked' AND l.blocker_kind IN ",
+    kinds!(),
+    " AND NOT EXISTS (SELECT FROM goals.request_ledger_goals part JOIN ",
+    lost!(),
+    " f ON f.goal_id = part.goal_id WHERE part.ledger_id = l.ledger_id)"
+);
+
+/// Lets go of the requests that no longer wait for access, after a run of the goal made verified progress. The goal went
+/// on without a stop, so no resume clears them.
+pub(super) async fn reopen_requests(tx: &Transaction<'_>, goal: GoalId) -> Result<(), StoreError> {
+    exec(tx, REOPEN, &[&goal.0]).await
 }
 
 struct Shown {
