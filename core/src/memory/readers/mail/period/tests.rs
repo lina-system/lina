@@ -68,6 +68,24 @@ async fn only_complete_mail_ranges_count() {
     }
 }
 
+/// The final answer of a count that leaves the thread `out` out. One call also stops as pending after a second of real
+/// time, whatever it has read by then.
+async fn final_count(root: &str) -> Option<Result<Count, ReadError>> {
+    let token = Secret::from("fixture".to_owned());
+    let (start, end) = (
+        DateTime::from_timestamp(1, 0).unwrap(),
+        DateTime::from_timestamp(3, 0).unwrap(),
+    );
+    let (excluded, progress) = (HashSet::from(["out".to_owned()]), Progress::default());
+    loop {
+        let mailbox = Mailbox::open(root, &token, &[]).await.unwrap();
+        let counted = mailbox.count(start, end, &excluded, &progress).await;
+        if !matches!(counted, Some(Ok(Count::Pending))) {
+            return counted;
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_scheduled_count_never_fetches_a_body_or_a_left_out_thread() {
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -96,16 +114,7 @@ async fn a_scheduled_count_never_fetches_a_body_or_a_left_out_thread() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
-    let token = Secret::from("fixture".to_owned());
-    let mailbox = Mailbox::open(&root, &token, &[]).await.unwrap();
-    let counted = mailbox
-        .count(
-            DateTime::from_timestamp(1, 0).unwrap(),
-            DateTime::from_timestamp(3, 0).unwrap(),
-            &HashSet::from(["out".to_owned()]),
-            &Progress::default(),
-        )
-        .await;
+    let counted = final_count(&root).await;
     assert_eq!(counted.unwrap().unwrap(), Count::Complete(1));
     let asked = |id: &str| (id.to_owned(), true);
     assert_eq!(*calls.lock().unwrap(), [asked("kept"), asked("late")]);
@@ -145,17 +154,7 @@ async fn listing(messages: serde_json::Value) -> (String, Arc<std::sync::Mutex<V
 #[tokio::test]
 async fn a_scheduled_count_without_a_thread_is_incomplete() {
     let (root, calls) = listing(json!([{"id": "threadless"}])).await;
-    let token = Secret::from("fixture".to_owned());
-    let mailbox = Mailbox::open(&root, &token, &[]).await.unwrap();
-    let counted = mailbox
-        .count(
-            DateTime::from_timestamp(1, 0).unwrap(),
-            DateTime::from_timestamp(3, 0).unwrap(),
-            &HashSet::from(["out".to_owned()]),
-            &Progress::default(),
-        )
-        .await;
-    assert!(matches!(counted, Some(Err(_))));
+    assert!(matches!(final_count(&root).await, Some(Err(_))));
     let expected = ["messages labelIds=INBOX", "threadless format=metadata"];
     assert_eq!(*calls.lock().unwrap(), expected);
 }
