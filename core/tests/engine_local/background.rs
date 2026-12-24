@@ -968,7 +968,12 @@ async fn wake_turn_delivers_newly_queued_result_at_next_tool_boundary() {
     })
     .await;
     assert_eq!(r2.delivery_turn_id, Some(wake_turn_id));
-    let r1 = background::job(&store, &agent, j1).await.unwrap().unwrap();
+    // The turn's end marks each group of results in its own transaction, the second job's first.
+    let r1 = wait_until("first job delivered to the wake turn", async || {
+        let rec = background::job(&store, &agent, j1).await.unwrap()?;
+        (rec.state == "delivered").then_some(rec)
+    })
+    .await;
     assert_eq!(
         (r1.state.as_str(), r1.delivery_turn_id),
         ("delivered", Some(wake_turn_id))
