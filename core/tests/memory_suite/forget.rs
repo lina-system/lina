@@ -1,6 +1,7 @@
 //! Core-enforced forgetting: scope separation, person-vs-agent authority, anti-recreation,
 //! kept sources/spans (#1899), briefing freshness, and disposable Brain repository history purge (lina#95).
 
+use lina_core::Tools;
 use lina_core::channels::intake::{self, ChannelMessage};
 use lina_core::forge::{Author, BRAIN, Change, Forge, Git};
 use lina_core::memory::briefing::{self, RuleReceipt};
@@ -8,6 +9,8 @@ use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
 use lina_core::memory::pages;
 use lina_core::memory::reads::{self, Target};
 use lina_core::store::{AgentId, Store, StoreError};
+use lina_core::talk::{TestServices, Turn, presend};
+use serde_json::{Value, json};
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
@@ -2989,4 +2992,158 @@ async fn pending_summary(name: &str, depth: i32) {
         ),
         1
     );
+}
+
+/// Stores what a tool answered in a turn, as the talk does.
+async fn keep_result(c: &Client, conv: Uuid, turn: Uuid, uid: &str, tool: &str, answer: &Value) {
+    ex!(
+        c,
+        "INSERT INTO talk.messages(uid,source,agent_id,conversation_id,turn_id,role,speaker,scope,content,
+             content_sha256,ts,tool_call_id,tool_name)
+         VALUES ($1,'agent','a',$2,$3,'tool','gateway','agent',$4,'x',now(),$1,$5)",
+        uid,
+        conv.to_string(),
+        turn,
+        answer.to_string(),
+        tool
+    );
+}
+
+/// A goal wake's digest that quotes these summaries.
+async fn keep_digest(c: &Client, conv: Uuid, uid: &str, quoted: &[(i64, &str)]) {
+    let lines: String = quoted
+        .iter()
+        .map(|(id, text)| format!("- [sum:{id}] {text}\n"))
+        .collect();
+    let digest = format!(
+        "[LINA goal] 2026-12-21 12:00 UTC\n\nGoal: Find vendors\nEarlier in this goal:\n{lines}Limits used: 1 of 3 runs."
+    );
+    insert_turn_msg(c, conv, "a", "complete", uid, None, &digest).await;
+    let ids: Vec<i64> = quoted.iter().map(|(id, _)| *id).collect();
+    ex!(
+        c,
+        "UPDATE talk.messages SET speaker='gateway',
+             native=jsonb_build_object('digest','{}'::jsonb,'digest_summaries',to_jsonb($2::bigint[]))
+         WHERE uid=$1",
+        uid,
+        ids
+    );
+}
+
+#[tokio::test]
+async fn forgotten_words_leave_the_results_that_copied_a_goal_digest() {
+    let db = db_init("forget_digest_copies", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("a");
+    let who = Some("person:owner");
+    let line: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines(agent_id,at,grade,text,who)
+         VALUES ('a','2026-01-01','owner','Lives at a private address.','person:owner') RETURNING line_id"
+    );
+    let goal = open_conv(&c, "a", "goal").await;
+    let (searched, _, first) =
+        insert_turn_msg(&c, goal, "a", "complete", "where", who, "Where to?").await;
+    let (_, _, second) =
+        insert_turn_msg(&c, goal, "a", "complete", "wood", who, "Which wood?").await;
+    let mut summaries = Vec::new();
+    for (seq, text) in [
+        (first, "Named a private address."),
+        (second, "Compared oak and pine."),
+    ] {
+        let id: i64 = q1!(
+            c,
+            "INSERT INTO memory.summaries(agent_id,conversation_id,depth,from_turn,to_turn,text)
+             VALUES ('a',$1,0,$2,$2,$3) RETURNING summary_id",
+            goal,
+            seq,
+            text
+        );
+        summaries.push((id, text));
+    }
+    keep_digest(&c, goal, "both", &summaries).await;
+    keep_digest(&c, goal, "wood-only", &summaries[1..]).await;
+
+    let app = open_conv(&c, "a", "app").await;
+    let words = format!("Forget line:{line}.");
+    let (order, _, _) = insert_turn_msg(&c, app, "a", "running", "order", who, &words).await;
+    let turn = Turn::test_new(agent.clone(), app, order, "order".into(), words, false);
+    let services = TestServices::new(
+        s.clone(),
+        tmp_dir("forget-digest-copies"),
+        std::sync::Arc::new(presend::Disabled),
+    );
+    for (uid, tool, arguments) in [
+        ("found", "search", json!({"query": "private address"})),
+        ("opened", "open", json!({"ref": "msg:both"})),
+        ("reopened", "open", json!({"ref": "msg:opened"})),
+        ("other", "open", json!({"ref": "msg:wood-only"})),
+    ] {
+        let answer = Tools::test_run(&services, &turn, tool, &arguments).await;
+        keep_result(&c, app, order, uid, tool, &answer).await;
+    }
+    // The result the first summary was made from has the newest id: the forget has then rewritten `found` before it
+    // reaches the digest, and rewrites it once more after that.
+    let hit = json!({"hits": [{"ref": format!("line:{line}"), "excerpt": "Lives at a private address."}]});
+    keep_result(&c, goal, searched, "source", "search", &hit).await;
+    let stored = async |uid: &str| -> String {
+        q1!(c, "SELECT content FROM talk.messages WHERE uid=$1", uid)
+    };
+    for uid in ["found", "opened", "reopened"] {
+        let text = stored(uid).await;
+        assert!(text.contains("Named a private address."), "{uid}: {text}");
+        assert!(text.contains("Compared oak and pine."), "{uid}: {text}");
+    }
+    assert!(stored("found").await.contains("\"msg:both\""));
+    let (other, opened) = (stored("other").await, stored("opened").await);
+    ex!(
+        c,
+        "INSERT INTO talk.session_lines(agent_id,conversation_id,seq,line) VALUES ('a',$1,0,$2)",
+        app,
+        json!({"type": "message", "id": "e1", "message": {"role": "toolResult", "toolCallId": "opened",
+            "toolName": "open", "content": [{"type": "text", "text": opened}]}})
+        .to_string()
+    );
+
+    let target = [TargetRef::Line(line)];
+    let forgotten = forget::run(&s, None, &agent, order, &target, Scope::Item).await;
+    assert_eq!(forgotten.unwrap().forgotten, [format!("line:{line}")]);
+    for (uid, name) in [
+        ("both", "the digest"),
+        ("opened", "a copy by open"),
+        ("found", "a copy by search"),
+        ("reopened", "a copy of a copy"),
+    ] {
+        let text = stored(uid).await;
+        assert!(!text.contains("private address"), "{name} keeps it: {text}");
+        assert!(
+            text.contains("Compared oak and pine."),
+            "{name} lost the other summary: {text}"
+        );
+    }
+    assert_eq!(stored("other").await, other);
+    let saved: String = q1!(
+        c,
+        "SELECT line::jsonb #>> '{message,content,0,text}' FROM talk.session_lines WHERE conversation_id=$1",
+        app
+    );
+    assert_eq!(saved, stored("opened").await, "the saved session differs");
+
+    // Forgetting a message withdraws its summary after the earlier results were rewritten.
+    ex!(
+        c,
+        "UPDATE talk.turns SET state='complete', ended_at=now() WHERE turn_id=$1",
+        order
+    );
+    let (order, _, _) =
+        insert_turn_msg(&c, app, "a", "running", "next", who, "Forget msg:wood.").await;
+    let target = [TargetRef::Message("wood".into())];
+    let forgotten = forget::run(&s, None, &agent, order, &target, Scope::Item).await;
+    assert_eq!(forgotten.unwrap().forgotten, ["msg:wood"]);
+    for uid in ["both", "wood-only", "opened", "found", "reopened", "other"] {
+        let text = stored(uid).await;
+        assert!(!text.contains("oak"), "{uid} after the message: {text}");
+        assert!(text.contains("Find vendors"), "{uid} lost the rest: {text}");
+    }
 }
