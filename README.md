@@ -1,8 +1,4 @@
-<p align="center">
-  <img src="apps/web/public/icons/icon-512.png" alt="LINA" width="84">
-</p>
-
-<h1 align="center">LINA</h1>
+<p align="center"><img src="docs/assets/lina-og.jpg" alt="LINA: Lina smiling at a cafe table with a cup of coffee" width="100%"></p>
 
 <p align="center">
   <b>Lifelong Intelligent Navigator &amp; Ally</b><br>
@@ -11,37 +7,47 @@
 
 <p align="center">
   <a href="https://github.com/lina-system/lina/actions/workflows/ci.yml"><img src="https://github.com/lina-system/lina/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Sustainable%20Use-blue.svg" alt="License: Sustainable Use 1.0"></a>
-  <a href="https://github.com/lina-system/lina/issues/1"><img src="https://img.shields.io/badge/status-alpha-amber.svg" alt="Status: Alpha"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Sustainable%20Use-3A62F0.svg" alt="License: Sustainable Use 1.0"></a>
+  <a href="https://github.com/lina-system/lina/issues/1"><img src="https://img.shields.io/badge/status-alpha-orange.svg" alt="Status: Alpha"></a>
 </p>
 
 <p align="center">
-  <a href="docs/README.md">Documentation map</a> ·
-  <a href="docs/MANIFESTO.md">Manifesto</a> ·
-  <a href="docs/MANIFESTO.ko.md">선언문 (한국어)</a> ·
-  <a href="docs/ARCHITECTURE.md">Architecture</a> ·
-  <a href="docs/ARCHITECTURE.ko.md">아키텍처 (한국어)</a> ·
-  <a href="docs/AGENT-ROLES.md">Agent roles</a> ·
-  <a href="docs/AGENT-ROLES.ko.md">에이전트 역할 (한국어)</a> ·
-  <a href="docs/WORKFLOWS.md">Workflows</a> ·
-  <a href="docs/WORKFLOWS.ko.md">워크플로 (한국어)</a> ·
   <a href="docs/operations/install.md">Install</a> ·
+  <a href="docs/README.md">Documentation</a> ·
+  <a href="docs/MANIFESTO.md">Manifesto</a> (<a href="docs/MANIFESTO.ko.md">한국어</a>) ·
   <a href="https://github.com/lina-system/lina/issues/1">Roadmap</a>
 </p>
 
+Personal agents that carry conversation, experience, and work through to verified outcomes. LINA is more than a single agent: inside it are agents with different names and voices that share one memory, pick their own tools, and see the work through.
+
 > [!WARNING]
-> **Alpha: under active development.** LINA does not yet work reliably end to end for daily use. Expect breaking changes, unfinished flows, and rough edges while core milestones land on the [Roadmap (#1)](https://github.com/lina-system/lina/issues/1).
+> **Alpha: under active development.** LINA does not yet work reliably end to end for daily use. Expect breaking changes and unfinished flows while core milestones land on the [Roadmap](https://github.com/lina-system/lina/issues/1).
 
-Personal agents that carry conversation, experience, and work through to verified outcomes. LINA is more than a single agent: inside it are agents with different names and voices that share one memory, turn conversations into goals, pick their own tools, and deliver proof rather than progress reports.
+## What LINA does
 
-- **Many voices, one shared memory.** Distinct agents build their own relationship with you while sharing one history across conversations and devices, isolated where needed by database row-level security.
-- **Legwork with proof.** Agents break goals into tasks, pick playbooks and work kits, dispatch workers across nodes, and call nothing done until the core verifies the evidence.
-- **Approval only where it counts.** Routine steps run without nagging. Actions on the approval floor (direct billed spending, external delivery, or irreversible acts) ask first. Silence is never taken for consent.
-- **Outlives any device or model.** Decisions, deliverables, and knowledge endure in the core database, Forge (Desk and Brain), and large-file store. Swap nodes or upgrade models while keeping your memory intact.
+- **Many voices, one shared memory.** Each agent builds its own relationship with you, and all of them share one history across conversations and devices.
+- **Legwork with proof.** Agents break goals into tasks, send workers to do them, and call nothing done until the core verifies the evidence.
+- **Approval only where it counts.** Routine steps run without nagging. Spending, external delivery, and irreversible acts ask first. Silence is never taken for consent.
+- **Outlives any device or model.** Decisions, deliverables, and knowledge stay in your own core. Swap devices or upgrade models and keep your memory.
+
+## Install
+
+On one Linux machine (x86_64 or arm64) with Docker and a Magpie model gateway:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/deploy/server/install.sh | bash
+```
+
+The [install guide](docs/operations/install.md) lists everything you need and what the command does.
+
+To change things from the app, register your own device: set `LINA_SERVE_FLAGS=--owner-login <Tailscale login> --owner-devices <device>` in `~/lina-server/env` and run `systemctl --user restart lina-server` ([docs/operations/install.md](docs/operations/install.md)).
 
 ## Architecture
 
 The [documentation map](docs/README.md) connects the product design to implementation guides and tests. The [module map](docs/development/modules.md) and [`contracts/module-graph.json`](contracts/module-graph.json) define the ten product modules and allowed dependencies. Changes to the manifesto and architecture require the owner's approval.
+
+<details>
+<summary><b>What lives in each folder</b></summary>
 
 | Path | What lives here |
 | --- | --- |
@@ -62,18 +68,9 @@ The [documentation map](docs/README.md) connects the product design to implement
 
 The tenth product module, `world-engine` (Cradle), is specified in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#world-engine-cradle); identity access currently lives in `core/src/world/`.
 
-## Install
+</details>
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/deploy/server/install.sh | bash
-```
-
-To change things from the app, register your own device: set `LINA_SERVE_FLAGS=--owner-login <Tailscale login> --owner-devices <device>` in `~/lina-server/env` and run `systemctl --user restart lina-server` ([docs/operations/install.md](docs/operations/install.md)).
-
-## Repository
-
-`main` is the default branch and the one trunk; a release is a `v*` tag on it. Every component of `lina-server` and its clients lives in this
-repository: the Rust core (`core/`), storage crate and PostgreSQL migrations (`storage/`), cognition engine (`cognition-engine/`), agent runtime (`agent-runtime/`), shared prompts (`agents/`), shared contracts (`contracts/`), web, glasses, and native clients (`apps/`), runtime services and macOS helper (`services/`), deploy recipes (`deploy/`), Larnax (`toolbox/`), docs (`docs/`), and test suites (`tests/`).
+`main` is the default branch and the one trunk; a release is a `v*` tag on it.
 
 ## License and contributions
 

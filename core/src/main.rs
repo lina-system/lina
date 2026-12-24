@@ -492,7 +492,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         ),
         (
             local,
-            "no --owner-login and --owner-devices: the app talks and reads, and every owner-only change is refused",
+            "no --owner-login and --owner-devices: the app talks and reads, and every owner-only change is refused, answers to approval requests included; set both to approve",
         ),
     ] {
         if absent {
