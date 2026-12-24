@@ -530,7 +530,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .item-card-tiles.is-pictures { display: grid; grid-template-columns: repeat(2, minmax(0, 240px)); gap: 12px; }
 .item-card-tile, .item-card-tile > img + .item-card-word { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 0; min-height: 36px; padding: 0 16px; border: 1px solid var(--separator); border-radius: var(--r-pill); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
 .stack :is(.item-card-tile, .item-card-tile > img + .item-card-word) { min-height: var(--hit); }
-.item-card-word { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; }
+.item-card-word { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .item-card-pick { flex: none; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-weight: var(--w-regular); }
 .item-card-reason { margin: 0; padding: 0 16px 12px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); overflow-wrap: anywhere; }
 .item-card-tiles.is-pictures .item-card-tile { display: grid; justify-content: stretch; gap: 8px; min-height: 0; padding: 0; border: 0; border-radius: var(--r-ctl); }
