@@ -195,6 +195,32 @@ async fn a_sign_in_answers_at_once_and_its_end_shows_in_the_tool_with_no_address
     }
 }
 
+/// An agent's command reaches the core as this test does: over loopback, as the core's own user, with a valid token.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_local_program_of_the_core_s_own_user_cannot_name_an_owner_device() {
+    let db = crate::db_init("devices_local_caller", &["alpha"]);
+    let m = crate::magpie::Magpie::start(Vec::new());
+    let mut args = owner_args(&crate::tmp_dir("devices_local_caller"));
+    let body = json!({"name": "tablet"});
+    let mut answers = Vec::new();
+    let own: u32 = args.last().unwrap().parse().unwrap();
+    // The believed proxy runs as this test's user, then as another one.
+    for proxy in [own, own + 1] {
+        *args.last_mut().unwrap() = proxy.to_string();
+        let flags: Vec<&str> = args.iter().map(String::as_str).collect();
+        let core = Core::start_with_args(&db, &m, &flags);
+        let sent = Some(OWNER_ADDRESS);
+        let (status, answer) =
+            crate::api_json(&core, reqwest::Method::POST, "/pairings", sent, Some(&body)).await;
+        answers.push((status, answer["error"]["code"].clone()));
+    }
+    assert_eq!(
+        answers,
+        [(200, Value::Null), (403, json!("not_owner_device"))]
+    );
+}
+
 #[tokio::test]
 async fn a_restart_and_a_sign_in_from_a_device_that_is_not_the_owner_s_are_refused() {
     let s = Served::start("devices_not_owner").await;
@@ -431,7 +457,7 @@ async fn only_the_dispatched_node_can_finish_an_open_sign_in_once() {
     };
     let poll = async |token: &str| {
         api_req(Method::POST, &s.core, "/node/poll", None, None)
-        .bearer_auth(token).json(&json!({"room":0,"tools":["codex"],"claims":[],"accepts_sign_in":true,
+        .bearer_auth(token).json(&json!({"build":lina_core::VERSION,"room":0,"tools":["codex"],"claims":[],"accepts_sign_in":true,
         "facts":{"os":"linux","arch":"x86_64","cpus":1,"memory":1,"slots":1,"steady":true,"fast_link":true}}))
         .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap()
     };
@@ -494,7 +520,7 @@ async fn runner_evidence_and_owner_cancellation_are_bound_to_one_request() {
     };
     let poll = async || {
         api_req(Method::POST, &s.core, "/node/poll", None, None)
-        .bearer_auth("fixture-node").json(&json!({"room":0,"tools":["codex"],"claims":[],"accepts_sign_in":true,
+        .bearer_auth("fixture-node").json(&json!({"build":lina_core::VERSION,"room":0,"tools":["codex"],"claims":[],"accepts_sign_in":true,
         "facts":{"os":"linux","arch":"x86_64","cpus":1,"memory":1,"slots":1,"steady":true,"fast_link":true}}))
         .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap()
     };

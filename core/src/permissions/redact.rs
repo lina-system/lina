@@ -719,19 +719,24 @@ pub(crate) fn stored_json(content: &Value) -> Value {
             Value::Array(items) => {
                 Value::Array(items.iter().map(|item| walk(item, above)).collect())
             }
-            Value::Object(map) => Value::Object(
-                map.iter()
-                    .map(|(name, value)| {
-                        let outer = above.len();
-                        if let Some(l) = label(&name_words(name), false) {
-                            above.push((l, named(name, PASSWORD_PARTS)));
-                        }
-                        let value = walk(value, above);
-                        above.truncate(outer);
-                        (stored(name), value)
-                    })
-                    .collect(),
-            ),
+            Value::Object(map) => {
+                let mut masked = serde_json::Map::new();
+                for (name, value) in map {
+                    let outer = above.len();
+                    if let Some(l) = label(&name_words(name), false) {
+                        above.push((l, named(name, PASSWORD_PARTS)));
+                    }
+                    let value = walk(value, above);
+                    above.truncate(outer);
+                    let mut name = stored(name);
+                    // Two names can mask to one text. Both values stay.
+                    while masked.contains_key(&name) {
+                        name = format!("{name} #{}", masked.len() + 1);
+                    }
+                    masked.insert(name, value);
+                }
+                Value::Object(masked)
+            }
             other => other.clone(),
         }
     }
@@ -937,6 +942,15 @@ mod tests {
         ] {
             assert_eq!(stored_json(&given), kept);
         }
+    }
+
+    #[test]
+    fn two_names_that_mask_alike_keep_both_values() {
+        let names = ["ghp_aaaaaaaaaa1", "ghp_aaaaaaaaaa2"];
+        let masked = stored_json(&serde_json::json!({names[0]: "first", names[1]: "second"}));
+        let values: Vec<_> = masked.as_object().unwrap().values().collect();
+        assert_eq!(values, ["first", "second"], "{masked}");
+        assert!(!masked.to_string().contains("ghp_aaaaaaaaaa"), "{masked}");
     }
 
     #[test]
