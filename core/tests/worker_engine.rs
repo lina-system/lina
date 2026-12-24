@@ -61,6 +61,7 @@ fn open() -> Open {
         browser: None,
         request_ids: false,
         async_jobs: false,
+        takes_over: false,
     }
 }
 
@@ -69,6 +70,22 @@ async fn next(worker: &mut Worker) -> Report {
         .await
         .unwrap()
         .unwrap()
+}
+
+#[tokio::test]
+async fn a_worker_does_not_start_in_a_work_folder_that_is_a_link() {
+    let (task, other) = (Task::new(), Task::new());
+    let program = task.script("cat >/dev/null");
+    let work = task.0.join("work");
+    let mut worker = Worker::start(&program, &task.0, open(), Start::First("read")).unwrap();
+    worker.handle.stop();
+    while !matches!(next(&mut worker).await, Report::End(_)) {}
+    fs::remove_dir(&work).unwrap();
+    std::os::unix::fs::symlink(other.0.join("work"), &work).unwrap();
+    assert!(
+        Worker::start(&program, &task.0, open(), Start::First("read")).is_err(),
+        "the worker may write where the link leads"
+    );
 }
 
 #[tokio::test]

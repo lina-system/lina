@@ -3,7 +3,8 @@ import Darwin
 
 public struct Configuration: Sendable {
     public let home: String
-    public let socketPath: String
+    let runtime: RuntimeDirectory
+    public var socketPath: String { get throws { try runtime.socket("helper.sock") } }
     public let policyPath: String
     public let auditDirectory: String
     public let development: Bool
@@ -18,7 +19,7 @@ public struct Configuration: Sendable {
         let userHome = FileManager.default.homeDirectoryForCurrentUser.path
         development = (ownTeam == nil || ownTeam == "") && environment["LINA_HELPER_DEV"] == "1"
         home = environment["LINA_HELPER_HOME"] ?? userHome + "/Library/Application Support/LINA Helper"
-        socketPath = home + "/run/helper.sock"
+        runtime = environment["LINA_HELPER_HOME"] != nil ? RuntimeDirectory(path: home + "/run") : .perUser
         policyPath = development ? environment["LINA_HELPER_POLICY"] ?? Self.defaultPolicy : Self.defaultPolicy
         // Keep all state isolated when using a test home, including the audit log.
         auditDirectory = environment["LINA_HELPER_HOME"] != nil ? home + "/logs" : userHome + "/Library/Logs/LINA Helper"
@@ -33,6 +34,29 @@ public struct Configuration: Sendable {
             ?? userHome + "/Library/Messages/chat.db"
     }
     public static let defaultPolicy = "/Library/Application Support/LINA Helper/policy.json"
+}
+
+/// Where the control sockets live. A socket path has to fit `sockaddr_un.sun_path`, which a long
+/// account name under `Application Support` or a deep checkout exceeds.
+struct RuntimeDirectory: Sendable {
+    let path: String
+
+    /// macOS makes this folder per user with mode 0700 and, unlike the temporary folder, does not purge it.
+    static let perUser: RuntimeDirectory = {
+        var base = [CChar](repeating: 0, count: Int(PATH_MAX))
+        confstr(_CS_DARWIN_USER_CACHE_DIR, &base, base.count)
+        return RuntimeDirectory(path: String(cString: base) + "app.lina-os.helper")
+    }()
+
+    func socket(_ name: String) throws -> String {
+        let socket = path + "/" + name
+        let limit = MemoryLayout.size(ofValue: sockaddr_un().sun_path) - 1 // The last byte is the NUL.
+        guard socket.utf8.count <= limit else {
+            throw HelperError(.badRequest, "socket path is \(socket.utf8.count) bytes and macOS allows \(limit); "
+                + "set LINA_HELPER_HOME to a shorter folder: \(socket)")
+        }
+        return socket
+    }
 }
 
 enum PrivateFiles {

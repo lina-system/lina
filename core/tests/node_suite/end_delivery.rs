@@ -573,7 +573,8 @@ async fn a_commit_made_while_the_core_is_away_is_pushed_before_the_run_is_report
     fs::write(work.join("proceed"), b"").unwrap();
     relay.answered("push", StatusCode::BAD_GATEWAY).await;
     lease_runs_out(&h, run).await;
-    // No poll renews the lease before the push went through, so the push always meets a lease that is over.
+    // No poll renews the lease before the core answered that the run still holds its branch, so that question always
+    // meets a lease that is over. A poll may renew it before the push that follows.
     relay.refuse(&["/poll"]);
     relay.answered("push", StatusCode::NO_CONTENT).await;
     relay.refuse(&[]);
@@ -584,6 +585,62 @@ async fn a_commit_made_while_the_core_is_away_is_pushed_before_the_run_is_report
     assert_eq!(
         fs::read_to_string(work.join("work-count")).unwrap(),
         "once\n"
+    );
+}
+
+/// A node without a network reaches neither the core nor origin.
+#[tokio::test]
+async fn a_commit_made_while_core_and_origin_are_away_is_pushed_before_the_run_is_reported() {
+    let h = Harness::new("offline_push").await;
+    let (relay, _runner, task, run, work) = committing(&h).await;
+    let origin = h.scratch.0.join("origin.git");
+    let away = h.scratch.0.join("origin.away");
+    relay.refuse(&["/"]);
+    fs::rename(&origin, &away).unwrap();
+    fs::write(work.join("proceed"), b"").unwrap();
+    // The node asks to push again, or it gave the push up and reports the end.
+    eventually(
+        "the node did not ask the core after the tool ended",
+        async || {
+            let seen = relay.seen.lock().unwrap();
+            seen.iter()
+                .any(|(n, s)| (n == "push" || n == "end-report") && *s == StatusCode::BAD_GATEWAY)
+                .then_some(())
+        },
+    )
+    .await;
+    fs::rename(&away, &origin).unwrap();
+    relay.refuse(&[]);
+    let (.., head) = h.reaches(run, "unverified").await;
+    let pushed = lina_node::tip(&origin, &format!("lina/{}", task.0));
+    assert!(head.is_some() && head == pushed, "{head:?} {pushed:?}");
+}
+
+/// The commit an earlier run left on the branch is no work of the next run.
+#[tokio::test]
+async fn a_run_that_pushes_nothing_is_not_taken_for_the_run_before_it() {
+    let h = Harness::new("nothing_pushed").await;
+    let (_, token) = h.join("worker").await;
+    let opts = TaskOpts {
+        kind: TaskKind::Code {
+            repo: lina_node::origin(&h.scratch.0).to_str().unwrap().into(),
+            base: None,
+        },
+        brief: "echo one > one; git add one; git commit -qm one; exit 3",
+        ..Default::default()
+    };
+    let (_, task, first) = h.queue_one("work", opts).await;
+    let _runner = h.runner("worker", &token, 1, &[]);
+    let (.., head) = h.reaches(first, "rejected").await;
+    let pushed = lina_node::tip(&h.scratch.0.join("origin.git"), &format!("lina/{}", task.0));
+    assert!(head.is_some() && head == pushed, "{head:?} {pushed:?}");
+
+    let brief = "printf 'result: done\\nstands: It is written.\\nnext: Read it.\\n' > RESULT.md";
+    let second = h.queue_run(task, brief, None).await;
+    let (cause, exit_code, _, head) = h.reaches(second, "rejected").await;
+    assert_eq!(
+        (cause.as_str(), exit_code, head),
+        ("exit: no branch head was pushed", Some(0), None)
     );
 }
 

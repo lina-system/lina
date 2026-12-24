@@ -41,10 +41,23 @@ const NO_GOOD_LIST: &str = "Put the right file back. If there is none, move it o
      `--missing-withdrawals accept`: what was forgotten after the backup may then come back";
 /// Where the files are put together, in `LINA_HOME` so that giving them their names is a rename.
 const STAGE: &str = ".restoring";
+/// What a restore adds when the list does not hold these switches.
+const SWITCHES_UNKNOWN: &str = "messenger, mail or calendar reading that you switched off after the backup is on again, and outside messages or agents that you no longer let start work by themselves do so again: switch them off again";
 /// What this restore makes outside the database, written before it makes any of it.
 const MADE: &str = "made.json";
 /// The list until all of it is written.
 const MADE_PARTIAL: &str = "made.json.partial";
+
+/// The last words of a restore: the settings it does not bring up to date, which the person has to look at.
+const LOOK_AGAIN: &str = "Settings are those of the day of the backup: what you changed after it is not in this store. Look again at:
+- spending allowances and limits: one you raised is as low as before. What was spent after the backup is not counted, and a call you approved before it can run once more
+- nodes with --os-only: one you restricted takes other work again
+- tool servers in mcp.json: an entry you deleted is there again with its keys
+- messenger, mail and calendar reading: one you switched on is off again, and so is one whose account or vault item you changed
+- outside messages and agents that may start work by themselves (accept mode auto): if you allowed it, it is off again
+- routines and goals: one you switched off, removed or stopped goes on
+- notices: they are on again if you switched them off, also in a browser you unsubscribed
+- World and each agent's self refiner: one you switched off is on again";
 
 #[derive(Default, Deserialize, Serialize)]
 struct Made {
@@ -582,10 +595,11 @@ impl Restore<'_> {
             browser_profiles::renumber(&tx).await?;
             tx.commit().await?;
             println!(
-                "withdrawals since the backup: not known, {} is not beside the set: what was forgotten, left out or revoked after {} may be back",
+                "withdrawals since the backup: not known, {} is not beside the set: what was forgotten, left out or revoked after {} may be back, tool servers you took off an agent too, and spending you lowered may be as high as before",
                 withdrawals::FILE,
                 self.manifest.database.taken_at()
             );
+            println!("{SWITCHES_UNKNOWN}");
             return Ok(());
         };
         if self.manifest.installation.is_none() {
@@ -619,6 +633,9 @@ impl Restore<'_> {
             applied.revoked + signed_out,
             withdrawals.through.format("%F %H:%M:%S UTC")
         );
+        if !withdrawals.knows_switches() {
+            println!("{SWITCHES_UNKNOWN}");
+        }
         if applied.no_passkey_left {
             println!("{NO_PASSKEY_LEFT}");
         }
@@ -712,6 +729,7 @@ impl Restore<'_> {
             self.database,
             self.home.display()
         );
+        println!("{LOOK_AGAIN}");
         Ok(())
     }
 }

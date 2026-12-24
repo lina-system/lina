@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use std::{env, fs, io};
 
 use chrono::{DateTime, NaiveDate, Utc};
-use lina_core::backup::{LOST, REPLACED, days};
+use lina_core::backup::{LOST, REPLACED, days, sync};
 use lina_core::forge::{self, ForgeError};
 use lina_core::large_files::Address;
 use lina_core::withdrawals;
@@ -35,8 +35,6 @@ pub const FORGET_DAYS: i64 = 30;
 const ATTEMPTS: usize = 3;
 /// The bare clones the bundles are made from. They are gone from a finished set.
 const CLONES: &str = "clones";
-/// Held for a whole run, because two backups into one folder would write the same `<date>.partial`.
-const LOCK: &str = ".backup.lock";
 
 struct Source<'a> {
     config: Config,
@@ -73,7 +71,8 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
     // umask, so what stands in the folder itself asks for its mode as well.
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
     fs::create_dir_all(folder)?;
-    let _alone = alone(folder)?;
+    let lock = alone(folder)?;
+    finish_replacements(folder, &lock)?;
     let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
     let partial = folder.join(format!("{today}.partial"));
 
@@ -100,7 +99,8 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
 
     // A set replaces an older one only once a power loss cannot take its contents.
     to_disk(&partial)?;
-    publish(folder, &partial, today)?;
+    publish(folder, &lock, &partial, today)?;
+    finish_replacements(folder, &lock)?;
     prune(folder, today, keep)?;
     if let Some(home) = home.filter(|_| keeps_withdrawals) {
         // The set does not know what was withdrawn while it was taken.
@@ -121,26 +121,58 @@ fn private(options: &mut fs::OpenOptions, file: &Path) -> io::Result<File> {
     options.mode(0o600).open(file)
 }
 
-fn alone(folder: &Path) -> io::Result<File> {
-    let lock = private(File::options().write(true).create(true), &folder.join(LOCK))?;
+/// Locks the folder for a whole run, because two backups into it would write the same `<date>.partial`. The lock ends with
+/// the process.
+fn alone(folder: &Path) -> Result<File, Error> {
+    let lock = File::open(folder)?;
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
-            eprintln!(
-                "lina-core: another backup into {} is running: this one starts after it",
+            return Err(Error::Storage(format!(
+                "another backup is running in {}",
                 folder.display()
-            );
-            lock.lock()?;
+            )));
         }
-        Err(TryLockError::Error(error)) => return Err(error),
+        // Some network filesystems cannot lock a folder: a backup without the guard is better than none.
+        Err(TryLockError::Error(e)) => {
+            eprintln!(
+                "lina-core: could not lock the backup folder, so do not start a second backup: {e}"
+            );
+        }
     }
     Ok(lock)
 }
 
+/// Ends the replacement of a day's set, also one that a stopped run left: the earlier set goes once the new one has the
+/// day's name for good, and gets the name back when no new one took it. `opened` is the folder.
+fn finish_replacements(folder: &Path, opened: &File) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let replaced = entry?.path();
+        let Some(day) = replaced
+            .file_name()
+            .and_then(|n| n.to_str()?.strip_suffix(REPLACED)?.strip_suffix('.'))
+            .filter(|d| {
+                d.parse::<NaiveDate>()
+                    .is_ok_and(|date| date.to_string() == **d)
+            })
+        else {
+            continue;
+        };
+        let day = folder.join(day);
+        if day.exists() {
+            sync(opened)?;
+            fs::remove_dir_all(replaced)?;
+        } else {
+            fs::rename(replaced, day)?;
+        }
+    }
+    Ok(())
+}
+
 /// Gives the finished set its day's name. An earlier set of that day keeps a name [`days`] knows until then, so a stop
-/// between any two steps leaves a set to restore. [`prune`] removes it. One that has what the new set lacks stays under
-/// a number, until a later set of that day has it all or its days are over.
-fn publish(folder: &Path, partial: &Path, today: NaiveDate) -> Result<(), Error> {
+/// between any two steps leaves a set to restore. [`finish_replacements`] removes it. One that has what the new set lacks
+/// stays under a number, until a later set of that day has it all or its days are over. `opened` is the folder.
+fn publish(folder: &Path, opened: &File, partial: &Path, today: NaiveDate) -> Result<(), Error> {
     let day = folder.join(today.to_string());
     let new = storage_set::read(partial)?;
     let (mut next, mut covered) = (1, Vec::new());
@@ -172,7 +204,7 @@ fn publish(folder: &Path, partial: &Path, today: NaiveDate) -> Result<(), Error>
     }
     fs::rename(partial, day)?;
     // The new name first, then the removal of the earlier sets.
-    File::open(folder)?.sync_all()?;
+    sync(opened)?;
     for set in covered {
         fs::remove_dir_all(set)?;
     }
@@ -408,12 +440,6 @@ async fn bundle(
 }
 
 fn prune(folder: &Path, today: NaiveDate, keep: i64) -> io::Result<()> {
-    for entry in fs::read_dir(folder)? {
-        let path = entry?.path();
-        if path.extension().is_some_and(|e| e == REPLACED) && path.with_extension("").is_dir() {
-            fs::remove_dir_all(path)?;
-        }
-    }
     for (date, path, partial) in days(folder)? {
         let age = today.signed_duration_since(date).num_days();
         if partial || age > keep {

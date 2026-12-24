@@ -44,6 +44,7 @@ import { setHostCommandEnv } from "../packages/coding-agent/src/tools/bash";
 import { createBrowserTool } from "../packages/coding-agent/src/tools/browser";
 import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
+import { setUnpackedAsarMembersEnabled } from "../packages/utils/src/ar/asar";
 import { setSearchGate } from "../packages/coding-agent/src/tools/search-gate";
 import { EventBus } from "../packages/coding-agent/src/utils/event-bus";
 import { recordedKind } from "./failure";
@@ -189,6 +190,7 @@ export class Engine {
 	static async start(open: OpenFrame, agentDir: string, stored: readonly string[]): Promise<Engine> {
 		setCommandConfigValuesEnabled(false);
 		setReadPathVariantsEnabled(false);
+		setUnpackedAsarMembersEnabled(false);
 		const index = open.models.findIndex(spec => spec.id === open.model);
 		const worker = open.tools.some(tool => tool.name === "lina_recall");
 		if (worker) {
@@ -212,6 +214,7 @@ export class Engine {
 			// Shell auto-backgrounding stays off until shell jobs have durable ownership beyond the turn's engine process.
 			"bash.autoBackground.enabled": false,
 			"bash.remindBackground": false,
+			"bash.reapOrphans": open.takes_over !== true,
 			"compaction.enabled": open.compaction,
 			// One method, whose every request `#summarized` reports, and no summary made ahead of time, so a held turn has none in flight.
 			...(open.compaction && { "compaction.methodOrder": ["soft"], "compaction.asyncEnabled": false }),

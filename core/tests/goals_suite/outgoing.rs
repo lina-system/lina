@@ -1,5 +1,5 @@
 use chrono::{DateTime, TimeDelta, Utc};
-use lina_core::goals::{EndedBy, NewTodo, OpenedBy, Source};
+use lina_core::goals::{self, EndedBy, NewTodo, OpenedBy, Source};
 use lina_core::outgoing::{
     self, Attention, Class, DispatchBatch, InterruptionLevel, Kind, NewOutgoing, NewRisk,
     OutgoingError, Purpose, Released,
@@ -195,6 +195,47 @@ async fn same_transaction_recording_once_key_and_restart_safe_single_delivery() 
     eq!(first.released.len(), 1);
     let second = sh!(&s, |tx| outgoing::dispatch_due(tx, now, "UTC").await);
     ok!(second.released.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_stop_of_a_resumed_goal_is_recorded_once() {
+    let db = db_init("outgoing_second_stop", &["alpha"]);
+    let s = store(&db, 2).await;
+    let goal = open_goal(&s, "alpha", "Check delivery", None).await;
+    let recorded = "SELECT count(*) FROM public.outgoing
+        WHERE kind = 'goal_end' AND item_kind = 'goal' AND item_id = $1";
+    let unsent = format!("{recorded} AND state IN ('pending', 'held')");
+
+    ok!(sh!(&s, |tx| goals::goal_stop(tx, goal, "First stop").await));
+    let first: i64 = q1!(&s, recorded, goal.0.to_string());
+    eq!(first, 1);
+
+    ok!(sh!(&s, |tx| goals::goal_resume(tx, goal).await));
+    let running: i64 = q1!(&s, &unsent, goal.0.to_string());
+    eq!(
+        running,
+        0,
+        "a goal that runs again is not reported as stopped"
+    );
+    ok!(sh!(&s, |tx| goals::goal_stop(tx, goal, "Second stop").await));
+    let second: i64 = q1!(&s, recorded, goal.0.to_string());
+    eq!(second, 2);
+    let told: i64 = q1!(&s, &unsent, goal.0.to_string());
+    eq!(told, 1);
+
+    // Stopping a stopped goal is not another stop.
+    ok!(!sh!(&s, |tx| goals::goal_stop(tx, goal, "Second stop").await));
+    let repeated: i64 = q1!(&s, recorded, goal.0.to_string());
+    eq!(repeated, 2);
+
+    // A notice already on a device is taken back when the goal runs again.
+    subscribe(&s).await;
+    let digest = dispatch(&s, utc("2099-01-01T09:00:00Z")).await;
+    eq!(titles(&digest), ["Check delivery"]);
+    eq!(pushed(&s).await.len(), 1);
+    ok!(sh!(&s, |tx| goals::goal_resume(tx, goal).await));
+    let owed = sh!(&s, |tx| lina_core::push::push_owed(tx).await);
+    eq!(owed.iter().map(|one| one.close).collect::<Vec<_>>(), [true]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

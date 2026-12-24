@@ -147,6 +147,10 @@ needs no app and no account:
    restored: /mnt/backup/lina/2026-12-23 of 2026-12-23T16:49:11.317670Z into the store lina and /srv/lina-server
    ```
 
+   A list of settings to look at again follows, because they are those of the day of the backup: spending allowances and
+   limits, nodes with `--os-only`, tool servers in `mcp.json`, messenger, mail and calendar reading, outside messages,
+   routines and goals, notices, World and each agent's self refiner.
+
    If the list shows an earlier set of that day, such as `<date>.1`, it has something that the later one lacks: restore it
    by that name, or copy what is missing from it.
 

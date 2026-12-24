@@ -6,7 +6,7 @@
 
 - Requires `LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`, `MAGPIE_API_KEY`, `MAGPIE_BASE_URL`, `LINA_HOME`, and the exclusive core database lock. Both `<set folder>` and `<output folder>` must sit outside any Git checkout.
 - Offers `clarify`, `goal_open`, `kind`, `todo_open`, `search`, `open`, and `remember` (plus `secrets` when `--secrets` and `LINA_SECRETS_TOKEN` are set; `--all-tools on` adds engine tools and MCP servers). Does not run background refiners or goal sessions.
-- Takes World from its store, as the server does. With World on and a `judge` model in [`model_uses`](model-uses.md), each agent's display rule is read from its persona before its first turn, the request carries how the agent stands with the person, and the judge checks each reply before it is sent. A reply the judge holds back or answers too late counts as failed. With World off, neither happens.
+- Takes World from its store, as the server does. With World on and a `judge` model in [`model_uses`](model-uses.md), each agent's display rule is read from its persona before its first turn, the request carries how the agent stands with the person, and the judge checks each reply before it is sent, except in a turn that used a tool. A reply the judge holds back or answers too late counts as failed. With World off, neither happens.
 - Creates temporary `voice-<tag>-<label>` agent rows (`fresh-<id>`, `taste-<id>`, `long`), drives `talk::admit` and `talk::run` on `--engine <lina-agent-runtime>`, and closes cards immediately. `--transcripts` writes `<agent id>.turns.json` (contains private persona text; keep out of Git).
 
 ## Input set and fixed checks

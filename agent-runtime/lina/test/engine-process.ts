@@ -16,7 +16,8 @@ export const HOST_SEARCH = {
 	parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
 };
 export const say = (text: string, when: "now" | "after" = "now", extra: Record<string, unknown> = {}): Frame => ({ type: "say", text, when, ...extra });
-export const call = (name: string, args: Record<string, unknown> = {}) => ({ toolCall: { name, arguments: args } });
+export interface CallPart { toolCall: { name: string; arguments: Record<string, unknown> } }
+export const call = (name: string, args: Record<string, unknown> = {}): CallPart => ({ toolCall: { name, arguments: args } });
 export const toolResult = (id: unknown, text = "ok", is_error = false): Frame => ({ type: "tool_result", id, text, is_error });
 
 export function coreLines(frames: readonly Frame[], stored: readonly string[] = []): string[] {
