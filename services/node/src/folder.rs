@@ -40,7 +40,8 @@ pub const SECRETS: &str = "secrets";
 pub const KEPT: &str = "kept-work";
 const OBJECT: &str = "--batch=%(objectname) %(objecttype) %(objectsize) %(rest)";
 
-/// What a clone leaves free on the disk of the node's folder when `tasks` is on another file system.
+/// What a clone leaves free on the disk of the node's folder when `tasks` is on another file system. On every node, a
+/// clone that failed with no more than this left counts as one that found the disk full.
 const CLONE_KEEPS_FREE: u64 = 1 << 30;
 
 const DIR_FLAGS: OFlags = OFlags::RDONLY
@@ -1083,16 +1084,28 @@ impl Folder {
 }
 
 /// Runs the clone `made`. When it lies `elsewhere` than the task, its disk is watched meanwhile, see [`while_room`].
+/// Git tells only which step failed, so a step that failed is taken for a full disk when the disk has no room after it.
 async fn cloned(
     elsewhere: bool,
     free: impl Fn() -> io::Result<u64>,
     made: impl Future<Output = Result<(), SetUp>>,
 ) -> Result<(), SetUp> {
-    if elsewhere {
+    let done = if elsewhere {
         while_room(&free, made).await
     } else {
         made.await
+    };
+    match done {
+        Err(SetUp::Git(_)) if free().is_ok_and(|free| free <= CLONE_KEEPS_FREE) => {
+            Err(no_room().into())
+        }
+        done => done,
     }
+}
+
+fn no_room() -> io::Error {
+    let why = "the disk of the node's folder has no room for the clone";
+    io::Error::new(io::ErrorKind::StorageFull, why)
 }
 
 /// Runs the clone `made` as long as its disk, which no other check looks at, has room as `free` tells.
@@ -1104,10 +1117,7 @@ async fn while_room(
         loop {
             match free() {
                 Ok(free) if free > CLONE_KEEPS_FREE => time::sleep(Duration::from_secs(1)).await,
-                Ok(_) => {
-                    let why = "the disk of the node's folder has no room for the clone";
-                    return io::Error::new(io::ErrorKind::StorageFull, why);
-                }
+                Ok(_) => return no_room(),
                 Err(error) => return error,
             }
         }
