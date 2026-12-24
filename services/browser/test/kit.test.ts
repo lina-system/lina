@@ -5,12 +5,13 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { after, before, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { type Browser, chromium } from "playwright-core";
+import { startGate } from "../../../tests/browser/src/gate.ts";
 import { decodePng, findColor } from "../../../tests/browser/src/reference/png.ts";
 import { Rng } from "../../../tests/browser/src/rng.ts";
 import { drop, escape, type FixtureRequest, html, json, listen, notFound, page, type Reply } from "../../../tests/browser/src/server.ts";
+import { launch } from "../src/egress.ts";
 import type { Result } from "../src/protocol.ts";
 import { Run } from "../src/run.ts";
 
@@ -58,17 +59,13 @@ class Script {
 }
 
 describe("the browser kit's method", () => {
-  let browser: Browser;
-  before(async () => {
-    browser = await chromium.launch({ chromiumSandbox: true });
-  });
-  after(() => browser.close());
-
   /** Serves `handle`, opens `/` in a new run and follows `script`. */
   async function follow(handle: (req: FixtureRequest) => Reply | Promise<Reply>, script: (s: Script, origin: string) => Promise<void>): Promise<void> {
     const server = await listen({ handle: async (req) => handle(req) });
     const runDir = await fs.mkdtemp(path.join(os.tmpdir(), "kit-"));
     const { origin } = server;
+    const gate = await startGate([origin]);
+    const browser = await launch(gate.url);
     const run = await Run.create("kit", { url: origin, origins: { a: origin, b: origin }, control: origin, runDir }, browser);
     try {
       const s = new Script(run, runDir);
@@ -76,6 +73,8 @@ describe("the browser kit's method", () => {
       await script(s, origin);
     } finally {
       await run.release();
+      await browser.close();
+      await gate.stop();
       await server.stop();
       await fs.rm(runDir, { recursive: true, force: true });
     }
