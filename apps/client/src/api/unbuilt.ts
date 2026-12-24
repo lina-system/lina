@@ -57,13 +57,14 @@ export interface Scenario extends ScenarioSummary {
   description: string;
   example: string;
   steps: readonly string[];
-  agent: string;
-  reason: string;
+  agent: string | null;
+  reason: string | null;
 }
 
 export type ServiceResult<T> =
   | { kind: "unbuilt"; issue: typeof UNBUILT[keyof typeof UNBUILT] }
-  | { kind: "data"; data: T };
+  | { kind: "data"; data: T }
+  | { kind: "missing" | "retired" | "failed" };
 
 export const readFeed = async (): Promise<ServiceResult<readonly FeedArticle[]>> =>
   ({ kind: "unbuilt", issue: UNBUILT.feed });

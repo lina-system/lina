@@ -32,7 +32,9 @@
   --phone-t-title: 18px; /* type.phone.title.size */
   --phone-lh-title: 24px; /* type.phone.title.line */
   --w-regular: 400; /* type.body-weight */
+  --w-row: 500; /* type.row-weight */
   --w-strong: 600; /* type.heading-weight */
+  --w-title: 700; /* type.title-weight */
   --t-large-title: 23px; /* type.large-title */
   --ls-small: 0; /* type.small-tracking */
   --ls-label: -0.01em; /* type.tracking */
@@ -64,6 +66,7 @@
   --field-line: #81847c; /* light.field-line */
   --ring: #237162; /* light.ring */
   --error-text: #8a3418; /* light.error-text */
+  --danger-soft: #fbe9e7; /* light.danger-soft */
   --field-line-width: 1px; /* shape.divider-width */
   --tab-underline: 2px; /* shape.tab-underline */
   --icon-stroke: 1.4px; /* shape.icon-stroke */
@@ -216,6 +219,7 @@
     --accent-fill: #699487;
     --on-accent: #0b1512;
     --ring: #78a698;
+    --danger-soft: #45231f;
     /* END dark tokens.json */
     --paper-brightness: 82%;
     --choice-bg: var(--soft); --choice-ink: var(--accent);
@@ -251,6 +255,7 @@
   --accent-fill: #699487;
   --on-accent: #0b1512;
   --ring: #78a698;
+  --danger-soft: #45231f;
   /* END dark tokens.json */
   --paper-brightness: 82%;
   --choice-bg: var(--soft); --choice-ink: var(--accent);
