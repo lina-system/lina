@@ -715,6 +715,15 @@ pub(super) async fn adopt_carried(
 ) -> Result<Vec<Uuid>, StoreError> {
     store
         .scoped(agent, async |tx| {
+            // An update locks the table against others even when it changes nothing, and most turns take over nothing.
+            let carried =
+                "SELECT 1 FROM talk.background_jobs WHERE conversation_id = $1 AND agent_id = $2
+                AND state = 'queued' AND delivery_turn_id <> $3 LIMIT 1";
+            let params: [&(dyn tokio_postgres::types::ToSql + Sync); 3] =
+                [&conversation_id, &agent.as_str(), &turn_id];
+            if tx.query_opt(carried, &params).await?.is_none() {
+                return Ok(Vec::new());
+            }
             let sql = format!(
                 "UPDATE talk.background_jobs j SET delivery_turn_id = $3
                  FROM talk.conversations c
@@ -723,9 +732,7 @@ pub(super) async fn adopt_carried(
                    AND j.delivery_turn_id <> $3 AND {ELIGIBLE_PREDICATE}
                  RETURNING j.job_id"
             );
-            let rows = tx
-                .query(&sql, &[&conversation_id, &agent.as_str(), &turn_id])
-                .await?;
+            let rows = tx.query(&sql, &params).await?;
             Ok(rows.iter().map(|row| row.get(0)).collect())
         })
         .await
