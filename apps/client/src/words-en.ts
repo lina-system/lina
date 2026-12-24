@@ -167,7 +167,7 @@ export const en: WordFile = {
     connected: "Connected", statusOnly: "Status only", concurrency: "Work limit",
     fewer: (what) => `Decrease ${what}`, moreOf: (what) => `Increase ${what}`,
     repoWork: "Repository work", fastMachine: "Fast machine",
-    quotaLeft: (left, reset) => [`${Math.round(left)}% left`, reset && `Resets ${reset}`].filter(Boolean).join(SEP),
+    quotaLeft: (left, reset) => [`${Math.max(1, Math.round(left))}% left`, reset && `Resets ${reset}`].filter(Boolean).join(SEP),
     usedUp: "Used up", quotaSpent: (reset) => ["Used up", reset && `Resets ${reset}`].filter(Boolean).join(SEP), quotaUnknown: "Not known",
     modelsDown: (time) => `Could not read model status · As of ${time}`,
     history: "History", changes: "Changes",

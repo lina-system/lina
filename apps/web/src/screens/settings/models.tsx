@@ -18,7 +18,7 @@ export function Remaining() {
     if (state === "unknown") return W.quotaUnknown;
     if (state === "none") return S.noUsableAccount;
     if (state === "paused" || state === "reauth") return S.accountState[state];
-    const reset = state.resetAt === null ? null : until(state.resetAt - now);
+    const reset = state.resetAt === null || state.resetAt <= now ? null : until(state.resetAt - now);
     return [!own && state.lowest && S.lowest, state.left > 0 ? W.quotaLeft(state.left, reset) : W.quotaSpent(reset)].filter(Boolean).join(SEP);
   };
   const tone = (state: QuotaState) => (typeof state === "object" ? (state.left > 0 ? "" : "is-red") : state === "reauth" || state === "stopped" ? "is-red" : "is-grey");

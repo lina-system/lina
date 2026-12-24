@@ -61,6 +61,7 @@ describe("the language of the page", () => {
     expect([time.dateClock(at), time.dayLabel("2026-11-01"), time.ago(86_400), time.ago(2 * 86_400), time.until(7200), time.duration(30)])
       .toEqual(["Nov 16, 03:30", "Nov 1", "1 day ago", "2 days ago", "in 2 hr", "Started 1 min ago"]);
     expect([tables.A.tokenCount(12_345), tables.A.tokenCount(1), tables.W.talkDate(3, 2, 2025)]).toEqual(["12,345 tokens", "1 token", "Mar 2, 2025"]);
+    expect([tables.W.quotaLeft(0.3, null), tables.W.quotaLeft(40, "in 2 hr"), tables.W.quotaSpent(null)]).toEqual(["1% left", "40% left · Resets in 2 hr", "Used up"]);
   });
 });
 

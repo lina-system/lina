@@ -30,6 +30,13 @@ export const tabOf = (route: Route): Tab => (route.name === "talks" || route.nam
 const versionOf = (q: URLSearchParams) => { const v = q.get("v"); return v && /^[1-9]\d*$/.test(v) ? { version: Number(v) } : {}; };
 const segs = (...parts: string[]) => parts.map(encodeURIComponent).join("/");
 
+/** The name of a node or a coding tool may hold a slash, so all that follows `device/` or `runner/` is the name, but for a tool's own `effort` page. */
+export function pageParts(page: string): string[] {
+  const [, kind, name] = /^(device|runner)\/(.+)$/.exec(page) ?? [], effort = "/effort";
+  if (!kind) return page.split("/");
+  return kind === "runner" && name.endsWith(effort) ? [kind, name.slice(0, -effort.length), "effort"] : [kind, name];
+}
+
 export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
   const root: Route = { name: workOnly ? "todos" : "talks" };
   if (hash === "") return root;
@@ -99,8 +106,7 @@ export function href(route: Route): string {
     case "scenario": return `#/scenarios/${encodeURIComponent(route.id)}`;
     case "home": return "#/";
     case "thread": return `#/threads/${segs(route.agent, route.id)}`;
-    // A node's name is one segment even when it holds slashes, so `node/` stays `node/`.
-    case "setting": return route.page === "me" ? "#/me" : route.page.startsWith("device/") ? `#/settings/device/${encodeURIComponent(route.page.slice("device/".length))}` : `#/settings/${segs(...route.page.split("/"))}`;
+    case "setting": return route.page === "me" ? "#/me" : `#/settings/${segs(...pageParts(route.page))}`;
     case "talk": { const side = route.side ? sidePath(route.side) : { path: "", query: {} }, query = new URLSearchParams({ ...side.query, ...(route.card ? { card: route.card } : {}), ...(route.message ? { session: route.message.session, message: route.message.id } : {}) }).toString(); return `#/talk/${encodeURIComponent(route.id)}${side.path}${query ? `?${query}` : ""}`; }
     case "file": return `#/desk/${segs(route.repo, ...route.path.split("/"))}`;
     case "result": return `#/runs/${segs(route.run, ...route.path.split("/"))}`;
