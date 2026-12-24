@@ -104,6 +104,8 @@ impl Kept {
             "reason": "It cannot be undone.", "act": {"command": APPROVED}, "yes": "Yes"});
         c.post(&awaiting(&json!([
             tool_call("q1", "clarify", first),
+            // Only one question is shown at a time: the one that is stored first.
+            {"type": "wait", "for": "tool_result"},
             tool_call("q2", "clarify", second)
         ])))
         .await;
@@ -1087,46 +1089,62 @@ async fn take_back(kept: &Kept, [first, second]: &[String; 2], reopen: bool) {
     assert_eq!(status, 200);
 }
 
-/// The engine that asked is still there when the summary ends.
-#[tokio::test]
-async fn a_kept_yes_to_an_act_that_is_taken_back_lets_nothing_run() {
-    for (name, reopen) in [
-        ("kept_act", None),
-        ("kept_act_no", Some(false)),
-        ("kept_act_reopened", Some(true)),
-    ] {
-        let (kept, cards) = Kept::act_approved(name).await;
-        let done = [answer_frame("done", Some(9), "Done.")];
-        let act = kept.act("a1", "kept", APPROVED);
-        let talking = kept.keep("Open the folder.", act, &done).await;
-        if let Some(reopen) = reopen {
-            take_back(&kept, &cards, reopen).await;
-        }
-        drop(kept.held.take());
-        talking.await.unwrap();
-        assert_eq!(kept.ran(APPROVED), usize::from(reopen.is_none()), "{name}");
+/// The engine that asked is still there when the summary ends. `reopen` says how the yes is taken back, if it is.
+async fn act_kept_for_its_engine(name: &str, reopen: Option<bool>) {
+    let (kept, cards) = Kept::act_approved(name).await;
+    let done = [answer_frame("done", Some(9), "Done.")];
+    let act = kept.act("a1", "kept", APPROVED);
+    let talking = kept.keep("Open the folder.", act, &done).await;
+    if let Some(reopen) = reopen {
+        take_back(&kept, &cards, reopen).await;
+    }
+    drop(kept.held.take());
+    talking.await.unwrap();
+    assert_eq!(kept.ran(APPROVED), usize::from(reopen.is_none()), "{name}");
+    if reopen.is_some() {
         let answer = kept.c.answer("a1");
-        if reopen.is_some() {
-            let reason = answer["reason"].as_str().unwrap();
-            assert!(reason.contains("took back their yes"), "{reason}");
-        }
+        let reason = answer["reason"].as_str().unwrap();
+        assert!(reason.contains("took back their yes"), "{reason}");
     }
 }
 
 #[tokio::test]
-async fn a_kept_yes_to_an_act_that_is_taken_back_does_not_return_with_a_new_engine() {
-    for (name, reopen) in [("kept_act_new_no", false), ("kept_act_new_reopened", true)] {
-        let (kept, cards) = Kept::act_approved(name).await;
-        kept.add_term().await;
-        let act = kept.act("a1", "kept", APPROVED);
-        let talking = kept.keep("Open the folder.", act, &[]).await;
-        take_back(&kept, &cards, reopen).await;
-        kept.replace(&[kept.act("a1", "again", APPROVED)]).await;
-        talking.await.unwrap();
-        assert_eq!(kept.ran(APPROVED), 0, "{name}");
-        assert_card(&kept.c.stand_in, "a1");
-        kept.assert_never_started("kept").await;
-    }
+async fn a_kept_yes_to_an_act_lets_it_run_once() {
+    act_kept_for_its_engine("kept_act", None).await;
+}
+
+#[tokio::test]
+async fn a_kept_yes_to_an_act_lets_nothing_run_after_a_later_no() {
+    act_kept_for_its_engine("kept_act_no", Some(false)).await;
+}
+
+#[tokio::test]
+async fn a_kept_yes_to_an_act_lets_nothing_run_after_its_question_is_reopened() {
+    act_kept_for_its_engine("kept_act_reopened", Some(true)).await;
+}
+
+/// The yes is taken back before the engine that asked is replaced.
+async fn act_kept_then_replaced(name: &str, reopen: bool) {
+    let (kept, cards) = Kept::act_approved(name).await;
+    kept.add_term().await;
+    let act = kept.act("a1", "kept", APPROVED);
+    let talking = kept.keep("Open the folder.", act, &[]).await;
+    take_back(&kept, &cards, reopen).await;
+    kept.replace(&[kept.act("a1", "again", APPROVED)]).await;
+    talking.await.unwrap();
+    assert_eq!(kept.ran(APPROVED), 0, "{name}");
+    assert_card(&kept.c.stand_in, "a1");
+    kept.assert_never_started("kept").await;
+}
+
+#[tokio::test]
+async fn a_yes_to_an_act_does_not_return_with_a_new_engine_after_a_later_no() {
+    act_kept_then_replaced("kept_act_new_no", false).await;
+}
+
+#[tokio::test]
+async fn a_yes_to_an_act_does_not_return_with_a_new_engine_after_its_question_is_reopened() {
+    act_kept_then_replaced("kept_act_new_reopened", true).await;
 }
 
 /// A search result lets the engine that asked go on once its line is stored. One that comes too late for its engine
