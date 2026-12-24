@@ -793,7 +793,7 @@ async fn what_was_forgotten_is_not_learned_again_from_a_message_that_is_read_aga
     cli_ok(&r.backup());
 
     let sent = clock(&r.c).await;
-    let lost = ["move", "again", "hens"].map(|id| message(id, "ivy", &sent));
+    let lost = ["move", "again", "hens", "boat"].map(|id| message(id, "ivy", &sent));
     intake::ingest(&mut r.c, &lost).await.unwrap();
     collect(&r.c, "figs", &sent).await;
     let facts = [
@@ -801,6 +801,7 @@ async fn what_was_forgotten_is_not_learned_again_from_a_message_that_is_read_aga
         ("move", "Ivy", "Ivy moved to Oslo."),
         ("again", "Oak", "Oak keeps bees."),
         ("hens", "Oak", "Oak keeps hens."),
+        ("boat", "Oak", "Oak bought a boat."),
     ];
     learn(&s, &r.c, &facts).await;
     let page = TargetRef::Page("person:Ivy".into());
@@ -832,7 +833,9 @@ async fn what_was_forgotten_is_not_learned_again_from_a_message_that_is_read_aga
     intake::ingest(&mut c, &news).await.unwrap();
     collect(&c, "figs", &sent).await;
     collect(&c, "plums", &later).await;
-    let [figs, moved, again, hens] = facts;
+    let [figs, moved, again, hens, _] = facts;
+    // Nothing on the page came from this one, so only the time it was sent speaks against it.
+    let boat = ("boat", "Ivy", "Ivy bought a boat.");
     let new = [
         ("plums", "Elm", "Elm grows plums."),
         ("cafe", "Ivy", "Ivy opened a cafe."),
@@ -841,12 +844,12 @@ async fn what_was_forgotten_is_not_learned_again_from_a_message_that_is_read_aga
     learn(
         &copy,
         &c,
-        &[figs, new[0], moved, again, hens, new[1], new[2]],
+        &[figs, new[0], moved, again, hens, boat, new[1], new[2]],
     )
     .await;
     let texts: Vec<String> = rows! { c, "SELECT text FROM memory.lines ORDER BY line_id" };
     let has = |(_, _, what): (&str, &str, &str)| texts.iter().any(|text| text == what);
-    ok! { !has(moved), "a forgotten page is learned again: {texts:?}" };
+    ok! { !has(moved) && !has(boat), "a forgotten page is learned again: {texts:?}" };
     ok! { !has(hens), "a forgotten line is learned again: {texts:?}" };
     ok! { !has(again), "a forgotten line is learned again from what repeated it: {texts:?}" };
     ok! { !has(figs), "a forgotten line is learned again from a kept message: {texts:?}" };
@@ -872,7 +875,8 @@ async fn read_all<J: Refiner>(
 }
 
 /// What the model draws from the conversation: `(words of a message, fact, whom it is about)`.
-async fn converse(s: &Store, facts: [(&'static str, &'static str, &'static str); 3]) {
+async fn converse(s: &Store, facts: &[(&'static str, &'static str, &'static str)]) {
+    let facts = facts.to_vec();
     let answer = move |shown: &str| {
         if let Some((_, drawn)) = shown.split_once("Conclusions:") {
             let all: Vec<_> = (1..=drawn.trim().lines().count()).collect();
@@ -883,17 +887,21 @@ async fn converse(s: &Store, facts: [(&'static str, &'static str, &'static str);
             let n = said.iter().position(|one| one.contains(words))? + 1;
             Some(serde_json::json!({"text": fact, "messages": [n], "about": about}))
         };
-        let facts: Vec<_> = facts.into_iter().filter_map(fact).collect();
+        let facts: Vec<_> = facts.iter().copied().filter_map(fact).collect();
         serde_json::json!({"conclusions": facts})
     };
     read_all(s, Person::NIGHT, answer).await;
 }
 
-/// What the model draws from the tool results: `(name, exact words of the result, fact)`.
-async fn read_results(s: &Store, facts: [(&'static str, &'static str, &'static str); 2]) {
+/// What the model draws from the tool results: `(name, exact words of the result, fact, its date)`. The name is the
+/// topic too, so a fact of a later date takes the place of the one before.
+async fn read_results(
+    s: &Store,
+    facts: [(&'static str, &'static str, &'static str, &'static str); 5],
+) {
     let answer = move |shown: &str| {
-        let (name, quote, fact) = facts.into_iter().find(|f| shown.contains(f.1)).unwrap();
-        let fact = serde_json::json!({"kind": "company", "name": name, "date": "2026-01-01", "fact": fact, "quote": quote});
+        let (name, quote, fact, date) = facts.into_iter().find(|f| shown.contains(f.1)).unwrap();
+        let fact = serde_json::json!({"kind": "company", "name": name, "date": date, "fact": fact, "quote": quote, "subject_key": name});
         serde_json::json!({"facts": [fact]})
     };
     read_all(s, Extract::Remaining, answer).await;
@@ -908,6 +916,7 @@ async fn what_was_forgotten_is_not_learned_again_from_what_was_unread_at_the_bac
         ("alpha:ivy", "My friend Ivy moved to Oslo."),
         ("alpha:figs", "I grow figs at home."),
         ("alpha:korean", "Let us speak Korean here."),
+        ("alpha:brief", "Keep the answers brief."),
     ] {
         let by = Some("person:owner");
         insert_turn_msg(&r.c, r.conversation, "alpha", "complete", uid, by, said).await;
@@ -915,6 +924,9 @@ async fn what_was_forgotten_is_not_learned_again_from_what_was_unread_at_the_bac
     for (uid, body) in [
         ("alpha:acme", "Acme delivered 42 units."),
         ("alpha:birch", "Birch opened a mill."),
+        ("alpha:dale-1", "Dale leased the barn in March."),
+        ("alpha:dale-2", "Dale still has the barn in April."),
+        ("alpha:cedar", "Cedar makes chairs in Turku."),
     ] {
         let turn = Uuid::new_v4();
         ex! { r.c, "INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state, model, reasoning_effort) VALUES ($1, $2, 'alpha', 'running', 'test-model', 'medium')", turn, r.conversation };
@@ -926,44 +938,67 @@ async fn what_was_forgotten_is_not_learned_again_from_what_was_unread_at_the_bac
     cli_ok(&r.backup());
 
     let figs = ("grow figs", "The person grows figs.", "person");
-    let birch = ("Birch", "Birch opened a mill", "Birch runs a mill.");
     let ivy = ("moved to Oslo", "Ivy moved to Oslo.", "person");
     let korean = ("speak Korean", "We speak Korean.", "us");
-    converse(&s, [ivy, figs, korean]).await;
-    let acme = ("Acme", "Acme delivered 42 units", "Acme shipped 42 units.");
-    read_results(&s, [acme, birch]).await;
-    for what in [ivy.1, acme.2] {
+    converse(&s, &[ivy, figs, korean]).await;
+    let day = "2026-01-01";
+    let birch = ("Birch", "Birch opened a mill", "Birch runs a mill.", day);
+    let acme = (
+        "Acme",
+        "Acme delivered 42 units",
+        "Acme shipped 42 units.",
+        day,
+    );
+    // One fact, told on two days: the later line ends the earlier one.
+    let dale = [("in March", "2026-03-01"), ("in April", "2026-04-01")]
+        .map(|(quote, date)| ("Dale", quote, "Dale rents a barn.", date));
+    let cedar = ("Cedar", "Cedar makes chairs", "Cedar builds chairs.", day);
+    read_results(&s, [acme, birch, dale[0], dale[1], cedar]).await;
+    eq! { cnt!(r.c, "memory.lines WHERE text = 'Dale rents a barn.'"), 2 };
+    for what in [ivy.1, acme.2, dale[1].2] {
         let line: i64 = q1!(
             r.c,
-            "SELECT line_id FROM memory.lines WHERE text = $1",
+            "SELECT line_id FROM memory.lines WHERE text = $1 AND state = 'current'",
             what
         );
         let order = format!("Forget line:{line}.");
         r.forget(&s, &brain, TargetRef::Line(line), Scope::Item, &order)
             .await;
     }
-    let (own, order) = ("person:owner@alpha", "Delete page:person:owner@alpha.");
-    r.forget(&s, &brain, TargetRef::Page(own.into()), Scope::Item, order)
+    for page in ["person:owner@alpha", "organization:Cedar"] {
+        let order = format!("Delete page:{page}.");
+        r.forget(
+            &s,
+            &brain,
+            TargetRef::Page(page.into()),
+            Scope::Item,
+            &order,
+        )
         .await;
+    }
     let folder = r.backups();
     cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
     let list = fs::read_to_string(folder.join("withdrawals.json")).unwrap();
-    ok! { ["Oslo", "Korean", "42 units", "alpha:acme"].iter().all(|word| !list.contains(word)), "{list}" };
+    ok! { ["Oslo", "Korean", "42 units", "barn", "chairs", "alpha:acme"].iter().all(|word| !list.contains(word)), "{list}" };
 
     cli_ok(&r.restore());
     let copy = Store::connect(&r.target.app_dsn("lina"), 2).await.unwrap();
-    // The model finds other words this time.
+    // The model finds other words this time, and other names for what the forgotten pages were about.
     let ivy = (ivy.0, "Ivy lives in Norway now.", ivy.2);
-    let korean = (korean.0, "Korean is our language.", korean.2);
-    converse(&copy, [ivy, figs, korean]).await;
-    let acme = (acme.0, acme.1, "42 units left Acme.");
-    read_results(&copy, [acme, birch]).await;
+    let korean = (korean.0, "Korean is the person's language.", "person");
+    let brief = ("answers brief", "We keep the answers short.", "us");
+    converse(&copy, &[ivy, figs, korean, brief]).await;
+    let acme = (acme.0, acme.1, "42 units left Acme.", day);
+    let cedar = ("Cedar Chairs", cedar.1, "Cedar Chairs is in Turku.", day);
+    read_results(&copy, [acme, birch, dale[0], dale[1], cedar]).await;
     let c = r.restored().await;
     let texts: Vec<String> = rows! { c, "SELECT text FROM memory.lines ORDER BY line_id" };
     let has = |what: &str| texts.iter().any(|text| text == what);
     ok! { !has(ivy.1), "a forgotten line is learned again from the person's words: {texts:?}" };
     ok! { !has(acme.2), "a forgotten line is learned again from a tool result: {texts:?}" };
-    ok! { !has(korean.1), "a forgotten page is learned again from the person's words: {texts:?}" };
+    ok! { !has(dale[0].2), "a forgotten line is learned again from the day before: {texts:?}" };
+    ok! { !has(brief.1), "a forgotten page is learned again from the person's words: {texts:?}" };
+    ok! { !has(korean.1) && !has(cedar.2), "a forgotten page is learned again under another name: {texts:?}" };
     ok! { has(figs.1) && has(birch.2), "what nobody forgot is not learned: {texts:?}" };
 }
 

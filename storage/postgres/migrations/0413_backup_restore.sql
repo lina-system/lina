@@ -108,32 +108,43 @@ GRANT EXECUTE ON FUNCTION channels.message_identity(bigint), talk.message_identi
 
 ALTER TABLE memory.forgotten ADD COLUMN source_keys bytea[];
 COMMENT ON COLUMN memory.forgotten.source_keys IS
-    'For a line: the keys memory.extraction_input gives the messages and tool results it was drawn from.';
+    'For a line or a page: the keys memory.extraction_input gives the messages and tool results its lines were drawn from.';
 
--- The line's sources go with the line, so they are read when its row is written, just before.
+-- The sources of a line go with it, so they are read when the row of the line or of its page is written, just before.
 CREATE FUNCTION memory.forgotten_keep_source_keys() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    gone bigint[];
 BEGIN
+    IF NEW.kind = 'line' THEN
+        -- A fact told again on a later day ends the earlier line, which keeps its own message.
+        gone := ARRAY(SELECT l.line_id FROM memory.lines AS own
+            JOIN memory.lines AS l ON l.line_id = own.line_id
+                OR (l.page_slug = own.page_slug AND memory.fold(l.text) = memory.fold(own.text))
+            WHERE own.line_id = substr(NEW.target_key, 6)::bigint);
+    ELSE
+        gone := ARRAY(SELECT l.line_id FROM memory.lines AS l WHERE l.page_slug = NEW.page_slug);
+    END IF;
     NEW.source_keys := (
         SELECT array_agg(DISTINCT i.key)
         FROM (SELECT 'channel' AS intake, c.message_id FROM memory.line_channel_sources AS c
-              WHERE c.line_id = substr(NEW.target_key, 6)::bigint
+              WHERE c.line_id = ANY (gone)
               UNION ALL
-              -- A message that only repeated the line is in its events alone.
+              -- A message that only repeated a line is in its events alone.
               SELECT 'channel', e.channel_source FROM memory.line_events AS e
-              WHERE e.line_id = substr(NEW.target_key, 6)::bigint AND e.kind = 'repeated'
+              WHERE e.line_id = ANY (gone) AND e.kind = 'repeated'
               UNION ALL
-              SELECT 'kept', k.message_id FROM memory.line_sources AS k
-              WHERE k.line_id = substr(NEW.target_key, 6)::bigint
+              SELECT 'kept', k.message_id FROM memory.line_sources AS k WHERE k.line_id = ANY (gone)
               UNION ALL
               SELECT 'source', p.source_id FROM memory.line_sources AS k JOIN memory.spans AS p USING (span_id)
-              WHERE k.line_id = substr(NEW.target_key, 6)::bigint) AS s,
+              WHERE k.line_id = ANY (gone)) AS s,
             memory.extraction_input(s.intake, s.message_id) AS i);
     RETURN NEW;
 END $$;
 REVOKE ALL ON FUNCTION memory.forgotten_keep_source_keys() FROM PUBLIC;
 CREATE TRIGGER forgotten_keep_source_keys BEFORE INSERT ON memory.forgotten
-    FOR EACH ROW WHEN (NEW.kind = 'line' AND NEW.source_keys IS NULL) EXECUTE FUNCTION memory.forgotten_keep_source_keys();
+    FOR EACH ROW WHEN (NEW.kind IN ('line', 'page', 'page_history') AND NEW.source_keys IS NULL)
+    EXECUTE FUNCTION memory.forgotten_keep_source_keys();
 
 -- A withdrawal a restore replayed has no order. It blocks by when a message was sent and by its key, because the ids it
 -- names are those of the lost store. Any other blocks as before.
@@ -153,20 +164,20 @@ BEGIN
             AND f.page_names @> ARRAY[sha256(convert_to(subject_type || ':' || memory.name_key(subject_name), 'UTF8'))]
     ) OR EXISTS (
         SELECT FROM memory.forgotten f
-        WHERE f.kind = 'line' AND f.order_message_id IS NULL AND input.key = ANY (f.source_keys)
+        WHERE f.order_message_id IS NULL AND input.key = ANY (f.source_keys)
     ) THEN
         RETURN;
     END IF;
     RETURN NEXT memory.page_for(subject_type, subject_name, '{}', false, intake = 'source');
 END $$;
 
--- Whether a restore replayed the forget of a line drawn from this stored message. The refiners that read a conversation
--- ask it: what was unread at the backup is read again.
+-- Whether a restore replayed the forget of a line drawn from this stored message, or of its page. The refiners that read a
+-- conversation ask it: what was unread at the backup is read again.
 CREATE FUNCTION memory.message_withdrawn(message bigint) RETURNS boolean
     LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
 BEGIN ATOMIC
     SELECT EXISTS (SELECT FROM memory.forgotten AS f, memory.extraction_input('kept', message) AS i
-        WHERE f.kind = 'line' AND f.order_message_id IS NULL AND i.key = ANY (f.source_keys));
+        WHERE f.order_message_id IS NULL AND i.key = ANY (f.source_keys));
 END;
 
 -- Whether a restore replayed the forget of the page memory.page_of gives, and one of these messages was sent before it.
