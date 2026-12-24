@@ -42,6 +42,8 @@ macro_rules! ne {
 
 #[path = "goals_suite/acts.rs"]
 mod acts;
+#[path = "goals_suite/board.rs"]
+mod board;
 #[path = "goals_suite/branch.rs"]
 mod branch;
 #[path = "goals_suite/cors.rs"]

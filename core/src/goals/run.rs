@@ -656,7 +656,7 @@ const NOT_HANDED: &str =
 
 const LOST: &str = "lost";
 const ROUNDS: &str = "round_limit";
-const STOPPED_BY_PERSON: &str = "stopped by the person";
+pub(super) const STOPPED_BY_PERSON: &str = "stopped by the person";
 const BRANCH_TAKEN: &str = "the person took the branch over";
 
 /// The code of a cause the core itself writes on a run, or None when `cause` is any other text. An agent's verdict can hold
