@@ -10,6 +10,7 @@ export function OAuthForm({ source, agents }: Props) {
   const [stage, setStage] = useState<Stage>({ kind: "ready" });
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const [agent, setAgent] = useState(""), [route, setRoute] = useState(""), [account, setAccount] = useState("");
+  const [refused, setRefused] = useState("");
   const current = agent || agents[0]?.id || "";
   const pending = stage.kind === "pending" ? stage.flow : null;
   const ready = stage.kind === "ready" || stage.kind === "cancelled";
@@ -53,9 +54,15 @@ export function OAuthForm({ source, agents }: Props) {
   };
   const start = async () => {
     if (pending && !await cancel()) return;
-    const redirect_mode = !pending ? "loopback_ip" : pending.redirect_mode === "loopback_ip" ? "loopback_localhost" : "deep_link";
-    const result = await source.startOAuth({ agent: current, route: route.trim(), account: account.trim() || "default", redirect_mode });
-    if (!result.ok) return setError(result.detail || W.writeFailed);
+    // The core picks the first address: its callback page when it can offer one. Each next try needs a paste.
+    // A provider that refused the callback page for this account is asked with a loopback address the next time.
+    const input = { agent: current, route: route.trim(), account: account.trim() || "default" }, key = JSON.stringify(input);
+    const redirect_mode = !pending ? refused === key ? "loopback_ip" : undefined : pending.redirect_mode === "server" ? "loopback_ip" : pending.redirect_mode === "loopback_ip" ? "loopback_localhost" : "deep_link";
+    const result = await source.startOAuth({ ...input, redirect_mode });
+    if (!result.ok) {
+      if (!redirect_mode && result.code === "registration_refused") setRefused(key);
+      return setError(result.detail || W.writeFailed);
+    }
     const url = new URL(result.data.authorize_url);
     if (url.protocol !== "https:" || !result.data.state || url.searchParams.get("state") !== result.data.state) return setError(W.badCallback);
     setStage({ kind: "pending", flow: result.data });

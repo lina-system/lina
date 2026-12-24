@@ -312,9 +312,42 @@ impl GrantStore {
         self.atomic_write_0600(&self.grant_path(record.grant_id), &payload)
     }
 
-    /// Marks a grant inactive on disk so it cannot be reused after restart.
+    /// Proves that a grant as large as `record` can be stored now, and leaves the stored one alone. The trial file holds
+    /// only spaces, so one that a crash leaves behind is neither a grant nor a credential.
+    pub(super) fn check_writable(&self, record: &GrantRecord) -> io::Result<()> {
+        let trial = vec![b' '; serde_json::to_vec_pretty(record)?.len()];
+        fs::remove_file(self.write_sibling(&self.grant_path(record.grant_id), &trial, true)?)
+    }
+
+    /// The stored grant, or an empty inactive one for an account whose first sign-in has not ended.
+    pub(super) fn known(&self, grant_id: GrantId) -> io::Result<Option<GrantRecord>> {
+        if let Some(record) = self.get_by_id(grant_id)? {
+            return Ok(Some(record));
+        }
+        let _guard = self.index_lock.lock().expect("index lock");
+        let index = self.read_index_locked()?;
+        let entry = index.entries.into_iter().find(|e| e.grant_id == grant_id);
+        Ok(entry.map(|entry| GrantRecord {
+            grant_id,
+            key: entry.key,
+            upstream_url: String::new(),
+            token_endpoint: None,
+            client_id: None,
+            client_secret: None,
+            generation: 0,
+            tokens: TokenPair {
+                access_token: String::new(),
+                refresh_token: None,
+                expires_at: None,
+            },
+            active: false,
+        }))
+    }
+
+    /// Marks a grant inactive on disk so it cannot be reused after restart. An account that is not signed in yet gets
+    /// an inactive grant too, so a first sign-in that ends later finds that it was signed out.
     pub fn revoke(&self, grant_id: GrantId) -> io::Result<bool> {
-        let Some(mut record) = self.get_by_id(grant_id)? else {
+        let Some(mut record) = self.known(grant_id)? else {
             return Ok(false);
         };
         record.active = false;
@@ -369,6 +402,16 @@ impl GrantStore {
         bytes: &[u8],
         run_hook: bool,
     ) -> io::Result<()> {
+        let tmp_path = self.write_sibling(dest, bytes, run_hook)?;
+        let renamed = fs::rename(&tmp_path, dest).and_then(|()| sync_dir(&self.grants_dir));
+        if renamed.is_err() {
+            let _ = fs::remove_file(&tmp_path);
+        }
+        renamed
+    }
+
+    /// Writes and syncs a private file next to `dest` and returns its path.
+    fn write_sibling(&self, dest: &Path, bytes: &[u8], run_hook: bool) -> io::Result<PathBuf> {
         ensure_private_dir(&self.grants_dir)?;
         let file_name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("grant");
         let tmp_path = self
@@ -393,16 +436,13 @@ impl GrantStore {
             {
                 hook(&tmp_path)?;
             }
-
-            fs::rename(&tmp_path, dest)?;
-            sync_dir(&self.grants_dir)?;
             Ok(())
         })();
 
         if write_result.is_err() {
             let _ = fs::remove_file(&tmp_path);
         }
-        write_result
+        write_result.map(|()| tmp_path)
     }
 }
 
@@ -480,6 +520,65 @@ mod tests {
         assert_eq!(loaded.generation, 1);
         assert_eq!(loaded.tokens.access_token, "acc-gen-1");
         assert_eq!(loaded.tokens.refresh_token.as_deref(), Some("ref-gen-1"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_storage_check_writes_a_private_trial_and_leaves_the_folder_as_it_was() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+        let (dir, store) = temp_store("trial");
+        let key = GrantKey::new("alpha", "mail", "work");
+        let record = GrantRecord {
+            grant_id: store.ensure_grant_id(&key).unwrap(),
+            key,
+            upstream_url: "https://mcp.example.test/mail".into(),
+            token_endpoint: None,
+            client_id: None,
+            client_secret: None,
+            generation: 1,
+            tokens: TokenPair {
+                access_token: "sample-access".into(),
+                refresh_token: Some("sample-refresh".into()),
+                expires_at: None,
+            },
+            active: true,
+        };
+        store.commit(&record).unwrap();
+        let files = || {
+            fs::read_dir(store.grants_dir())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .map(|path| (path.clone(), fs::read(path).unwrap()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let before = files();
+        let trials = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&trials);
+        store.set_write_hook(Some(Box::new(move |path: &Path| {
+            let mode = fs::metadata(path)?.permissions().mode() & 0o777;
+            let parent = path.parent().unwrap().to_owned();
+            seen.lock().unwrap().push((parent, mode, fs::read(path)?));
+            Ok(())
+        })));
+        store.check_writable(&record).unwrap();
+        assert!(files() == before);
+        store.set_write_hook(Some(Box::new(|_| Err(io::Error::other("disk full")))));
+        assert!(store.check_writable(&record).is_err());
+        assert!(files() == before);
+
+        let trials = trials.lock().unwrap();
+        let [(parent, mode, bytes)] = trials.as_slice() else {
+            panic!("one check writes one trial");
+        };
+        assert_eq!((parent.as_path(), *mode), (store.grants_dir(), 0o600));
+        assert_eq!(
+            bytes.len(),
+            before[&store.grant_path(record.grant_id)].len()
+        );
+        assert!(serde_json::from_slice::<GrantRecord>(bytes).is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }

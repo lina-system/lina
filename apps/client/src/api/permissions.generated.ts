@@ -399,7 +399,7 @@ export interface components {
             status: "completed";
         };
         /** @enum {string} */
-        OAuthMode: "loopback_ip" | "loopback_localhost" | "deep_link" | "manual_paste";
+        OAuthMode: "server" | "loopback_ip" | "loopback_localhost" | "deep_link" | "manual_paste";
         OAuthQuery: {
             query: string;
         };

@@ -80,7 +80,7 @@ use crate::{
 
 /// Kills every engine that runs with its process group; `main` calls it as the core shuts down.
 pub use crate::wire::pump::end_engines;
-pub use gate::{HalfOwner, Origin, Owner};
+pub use gate::{HalfOwner, Origin, Owner, PublicUrl};
 pub use receipt::goal_receipt;
 
 pub const DEFAULT_ENGINE_LIMIT: std::num::NonZeroU16 = std::num::NonZeroU16::new(4).unwrap();
@@ -111,6 +111,9 @@ pub struct Core {
     pub owner_store: OwnerStore,
     /// How long an address of a run's preview answers (docs/core/preview.md).
     pub preview_life: Duration,
+    /// Where the owner's browsers open this core. Unset, no sign-in is offered the core's callback page as its
+    /// address (docs/core/mcp.md).
+    pub public_url: Option<PublicUrl>,
     pub secrets: Option<Arc<Vault>>,
     pub spool: Option<PathBuf>,
     /// When a quiet running run wakes its goal session, and when the core stops it (crate::goals::stall).
@@ -312,6 +315,7 @@ pub async fn serve_with_routine_clock(
             core.home.clone(),
             core.store.clone(),
             core.owner_store.clone(),
+            core.public_url.map(PublicUrl::into_origin),
         )
         .await?,
     );
@@ -421,6 +425,7 @@ pub async fn serve_with_routine_clock(
         .route("/api/lina/pair", post(devices::pair))
         .merge(large_files::signed_routes())
         .merge(preview::page_routes())
+        .merge(oauth::page_routes())
         .with_state(Arc::clone(&app));
     if let Some(folder) = app_folder {
         router = router.merge(app::routes(folder));

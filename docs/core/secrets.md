@@ -69,9 +69,9 @@ Before model requests, tool outputs, logs, or persisted records leave `lina-core
 
 Permissions binds each exact agent, route and account to a unique grant ID under `LINA_HOME/mcp-tokens/grants/`. Sign in again after upgrading from name-based files. Those files do not establish the agent and account. Remove them after confirming the new connection.
 
-The core stores the access token, refresh token and generation in one private file. It writes a new sibling with mode `0600`, syncs the file, renames it and syncs the directory. A failed write before rename leaves the old pair intact and stops the route. Revocation clears the pair and advances the generation. A refresh that finishes later cannot publish its result.
+The core stores the access token, refresh token and generation in one private file. It writes a new sibling with mode `0600`, syncs the file, renames it and syncs the directory. A failed write before rename leaves the old pair intact and stops the route. Before a refresh the core writes and removes a trial file of the same size. If that fails, it asks the provider for nothing, and the grant and its route stay. Revocation clears the pair and advances the generation. A refresh that finishes later cannot publish its result.
 
-The engine receives a session bearer scoped to one grant. The core masks raw, JSON-escaped and URL-encoded values during exchange. Provider error bodies stay out of logs. Session masks cover both generations during rotation and are released with the turn. See [owner sign-in](mcp.md#remote-sign-in).
+The engine receives a session bearer scoped to one grant. The core masks raw, JSON-escaped and URL-encoded values during exchange. Provider error bodies stay out of logs. The [callback page](mcp.md#callback-page) receives the authorization code in its address. The core never logs that address, answers with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, and redirects a finished sign-in to a page without a query. Session masks cover both generations during rotation and are released with the turn. See [owner sign-in](mcp.md#remote-sign-in).
 
 ## Browser sign-in containment
 
