@@ -232,7 +232,7 @@ async fn default_limit_four_handles_1_4_8_bursts_and_mixed_priority() {
     let stand = StandIn::new("admission", "bursts");
     let dir = write_admission_engine(&stand);
     let magpie = Magpie::start(vec![]);
-    // No --engine-limit passed: exercises DEFAULT_ENGINE_LIMIT (4) and its default store pool (17).
+    // No --engine-limit passed: exercises DEFAULT_ENGINE_LIMIT (4) and its default store pool (19).
     let core = stand.core(&db, &magpie, &[]);
 
     for (count, round, gated) in [(1usize, 0usize, false), (4, 1, true), (8, 2, true)] {
