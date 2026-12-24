@@ -789,7 +789,7 @@ async fn cancelled_worker_exit_survives_a_stale_end_before_stop() {
         .post(format!("{}/runs/{}/end-report", node.base, run.0))
         .bearer_auth(&token)
         .header("x-lina-claim", claim.to_string())
-        .json(&json!({"claim":claim,"cause":"exit","exit_code":0}))
+        .json(&json!({"claim":claim,"cause":"exit","exit_code":3}))
         .send()
         .await
         .unwrap();
