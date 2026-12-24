@@ -624,6 +624,10 @@ test("a notification setting that failed says why in red and keeps its name and 
   const before = await places();
   await toggle.click();
   await reasonIsRed(refusal);
+  // Announced where it was pressed, and no longer once the focus is elsewhere.
+  await expect(menu.getByRole("alert")).toHaveText(refusal);
+  await page.getByTestId("bell").focus();
+  await expect(menu.getByRole("alert")).toHaveCount(0);
   await expect(toggle).toHaveAttribute("aria-checked", "true");
   expect(await places()).toEqual(before);
 

@@ -4,7 +4,7 @@ import type { Settings, SettingsPatch, SettingsView, SettingsWritten } from "../
 import { SETTINGS_REVISED } from "../../../client/src/data/live";
 import type { WriteResult } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
-import { mergePatch } from "../../../client/src/model/settings";
+import { diffSettings, mergePatch } from "../../../client/src/model/settings";
 import { W } from "../../../client/src/words";
 import type { Actions } from "./actions";
 import { needContext } from "./parts";
@@ -45,18 +45,18 @@ export class SettingsEdits {
     this.edits.push(edit); this.errors.delete(key); this.notify();
     void this.inTurn(key, (rev) => this.store.write((s) => s.patchSettings(patch, rev), { refresh: false }), () => {
       this.edits = this.edits.filter((e) => e.id !== edit.id);
-    });
+    }, () => { const now = this.view?.settings; return diffSettings(now, mergePatch(now, patch)).length === 0; });
   }
 
   rollback(): Promise<void> {
     if (!this.writable || this.rolling) return Promise.resolve();
     this.rolling = true; this.errors.delete(ROLLBACK_KEY); this.notify();
-    return this.inTurn(ROLLBACK_KEY, (rev) => this.store.write((s) => s.rollbackSettings(rev), { refresh: false }), () => {}).then(() => {
+    return this.inTurn(ROLLBACK_KEY, (rev) => this.store.write((s) => s.rollbackSettings(rev), { refresh: false }), () => {}, (status) => status === 0).then(() => {
       this.rolling = false; this.notify();
     });
   }
 
-  private inTurn(key: string, send: (revision: string) => Promise<WriteResult<SettingsWritten>>, sent: () => void): Promise<void> {
+  private inTurn(key: string, send: (revision: string) => Promise<WriteResult<SettingsWritten>>, sent: () => void, landed: (status: number) => boolean): Promise<void> {
     if (this.pending++ === 0) this.basis = this.view?.revision.id ?? null;
     const generation = this.generation;
     const run = async () => {
@@ -64,14 +64,14 @@ export class SettingsEdits {
         if (generation !== this.generation) return;
         const revision = this.basis;
         if (revision === null || this.view?.revision.id !== revision) await this.stale();
-        else await this.settle(key, revision, await send(revision), sent);
+        else await this.settle(key, revision, await send(revision), sent, landed);
         this.notify();
       } finally { this.pending -= 1; }
     };
     return (this.sending = this.sending.then(run, run));
   }
 
-  private async settle(key: string, revision: string, result: WriteResult<SettingsWritten>, sent: () => void): Promise<void> {
+  private async settle(key: string, revision: string, result: WriteResult<SettingsWritten>, sent: () => void, landed: (status: number) => boolean): Promise<void> {
     if (result.ok) {
       const written = this.basis = result.data.revision.id;
       for (const { revisions } of this.errors.values()) if (revisions.has(revision)) revisions.add(written);
@@ -81,8 +81,8 @@ export class SettingsEdits {
     else {
       const text = settingsError(result);
       this.errors.set(key, { text, revisions: new Set([revision]) }); await this.dropQueued();
-      // A newer state already hides the reason, so it is said once instead. Without an answer the save may have landed.
-      if (result.status !== 0 && this.view && this.view.revision.id !== revision) this.actions.note(text);
+      // A newer state already hides the reason, so it is said once instead, unless that state holds the choice: the save may have landed.
+      if (!landed(result.status) && this.view && this.view.revision.id !== revision) this.actions.note(text);
     }
   }
 

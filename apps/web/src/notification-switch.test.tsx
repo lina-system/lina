@@ -113,7 +113,19 @@ test("a refusal is also said when the change made elsewhere is first read after 
   await waitFor(() => expect(note.mock.calls).toEqual([["refused"]]));
 });
 
-test("a choice that was saved without an answer is not called unsent", async () => {
+test("a choice that got no answer and is not in the newer setting is said once", async () => {
+  const source = new SyntheticSource(), { view, toggle } = await openSwitch(source), note = vi.fn();
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  let ended = 0;
+  const edits = new SettingsEdits(view.store, { note }, () => { ended += 1; });
+  vi.spyOn(source, "patchSettings").mockImplementationOnce(async () => { source.settingsWrittenElsewhere(); return { ok: false, status: 0, detail: null }; });
+  edits.change("notifications", { notifications: { enabled: false } });
+  // One notice when the choice is made, one when its save has ended and the settings are read again.
+  await waitFor(() => expect(ended).toBe(2));
+  expect([edits.settings().notifications?.enabled ?? true, edits.error("notifications"), note.mock.calls]).toEqual([true, undefined, [[W.writeFailed]]]);
+});
+
+test.each([0, 504])("a choice that was saved without the core's answer (%i) is not called unsent", async (status) => {
   const source = new SyntheticSource(), send = source.patchSettings.bind(source), { view, toggle } = await openSwitch(source), note = vi.fn();
   await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
   let ended = 0;
@@ -121,7 +133,7 @@ test("a choice that was saved without an answer is not called unsent", async () 
   vi.spyOn(source, "patchSettings").mockImplementationOnce(async (...args) => {
     await send(...args);
     await waitFor(() => expect(edits.view!.revision.id).not.toBe(before));
-    return { ok: false, status: 0, detail: null };
+    return { ok: false, status, detail: null };
   });
   edits.change("notifications", { notifications: { enabled: false } });
   // One notice when the choice is made, one when its save has ended and the settings are read again.
@@ -177,6 +189,20 @@ test("a refusal is announced where it was pressed, and not again when the menu o
   const again = within(openProfile(view));
   expect(await again.findByText(W.writeFailed)).toBeTruthy();
   expect(again.queryByRole("alert")).toBeNull();
+});
+
+test("a refusal stops being announced once the focus moves on, also where a press gives a button no focus", async () => {
+  const source = new SyntheticSource();
+  vi.spyOn(source, "patchSettings").mockResolvedValueOnce({ ok: false, status: 0, detail: null });
+  const { view, toggle } = await openSwitch(source), menu = within(view.getByTestId("profile-menu"));
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  // WebKit takes the focus off a button that is pressed by pointer.
+  toggle.blur();
+  fireEvent.click(toggle);
+  expect((await menu.findByRole("alert")).textContent).toBe(W.writeFailed);
+  await act(async () => view.getByTestId("profile-close").focus());
+  expect(menu.getByText(W.writeFailed)).toBeTruthy();
+  expect(menu.queryByRole("alert")).toBeNull();
 });
 
 test("a saved choice whose new setting cannot be read shows neither on nor off, and a retry reads it again", async () => {
