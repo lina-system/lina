@@ -56,13 +56,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_machine_that_refuses_the_connection_is_up_and_an_unknown_one_is_not() {
-        // Bound but not listening, so it refuses. A closed listener may not: a process that another test starts can
-        // hold it open for a moment.
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let port = socket.local_addr().unwrap().port();
-        assert!(check("127.0.0.1", port).await.ok);
-        let _listener = socket.listen(1).unwrap();
+        // Nothing serves this port. A port of the test's own would not do: macOS leaves a call to a bound socket that
+        // does not listen unanswered, and a process that another test starts can hold a closed listener open.
+        const UNSERVED: u16 = 1;
+        let answer = TcpStream::connect(("127.0.0.1", UNSERVED)).await;
+        assert!(
+            matches!(&answer, Err(error) if error.kind() == ErrorKind::ConnectionRefused),
+            "this test needs port {UNSERVED} of this machine to refuse: {answer:?}"
+        );
+        assert!(check("127.0.0.1", UNSERVED).await.ok);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
         assert!(check("127.0.0.1", port).await.ok);
         let gone = check("tablet.invalid", port).await;
         assert!(!gone.ok, "{gone:?}");
