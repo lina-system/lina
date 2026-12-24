@@ -893,6 +893,82 @@ async fn a_sentence_states_the_value_it_links_to_the_scope() {
             &[][..],
             &["김하늘"][..],
         ),
+        // A space inside a scope of three syllables or six letters makes no difference.
+        (
+            "전화번호",
+            "제 전화 번호는 010-1234-5678입니다.",
+            &["010-1234-5678"][..],
+            &[][..],
+        ),
+        (
+            "비밀번호",
+            "비밀 번호는 QZ4471이야.",
+            &["QZ4471"][..],
+            &[][..],
+        ),
+        (
+            "계좌번호",
+            "계좌 번호는 110-234-567890이야.",
+            &["110-234-567890"][..],
+            &[][..],
+        ),
+        (
+            "여권번호",
+            "여권 번호는 M12345678이야.",
+            &["M12345678"][..],
+            &[][..],
+        ),
+        (
+            "집주소",
+            "집 주소는 해오름로 12야.",
+            &[][..],
+            &["해오름로 12"][..],
+        ),
+        (
+            "와이파이비밀번호",
+            "와이파이 비밀번호는 QZ4471이야.",
+            &["QZ4471"][..],
+            &[][..],
+        ),
+        (
+            "passcode",
+            "My pass code is QZ4471.",
+            &["QZ4471"][..],
+            &[][..],
+        ),
+        ("zipcode", "My zip code is 04471.", &["04471"][..], &[][..]),
+        (
+            "wifi password",
+            "My wi fi password is QZ4471.",
+            &["QZ4471"][..],
+            &[][..],
+        ),
+        (
+            "wifi password",
+            "The password for my wi fi is QZ4471.",
+            &["QZ4471"][..],
+            &[][..],
+        ),
+        (
+            "wi fi password",
+            "My wifi password is QZ4471.",
+            &["QZ4471"][..],
+            &[][..],
+        ),
+        (
+            "와이파이 비밀번호",
+            "와이파이 비밀 번호는 QZ4471이야.",
+            &["QZ4471"][..],
+            &[][..],
+        ),
+        ("전화번호", "전화 번호: 김하늘", &[][..], &["김하늘"][..]),
+        ("방 번호", "방번 호는 QZ4471이야", &["QZ4471"][..], &[][..]),
+        (
+            "비밀번호",
+            "비밀\u{a0}번호는 QZ4471이야.",
+            &["QZ4471"][..],
+            &[][..],
+        ),
     ] {
         for (reach, values) in [("wide", wide), ("turn", turn)] {
             let stated: Vec<String> = rows!(
@@ -1672,6 +1748,52 @@ async fn a_record_loses_the_sentence_that_names_an_excluded_detail() {
             "The xylophone is blue.",
             None,
             "The xylophone is blue.",
+        ),
+        // So a question about it stays a question, and what only looks like the scope stays.
+        (
+            "전화번호",
+            "내 전화 번호가 뭐였지?",
+            None,
+            "내 전화 번호가 뭐였지?",
+        ),
+        (
+            "passcode",
+            "What is my pass code?",
+            None,
+            "What is my pass code?",
+        ),
+        (
+            "전화번호",
+            "전화. 번호는 QZ4471이야.",
+            None,
+            "전화. 번호는 QZ4471이야.",
+        ),
+        (
+            "passcode",
+            "I will pass. Code QZ4471 opens it.",
+            None,
+            "I will pass. Code QZ4471 opens it.",
+        ),
+        (
+            "치료사",
+            "치료 사진은 QZ4471에 있어.",
+            None,
+            "치료 사진은 QZ4471에 있어.",
+        ),
+        ("치료사", "치료 사이에 쉬었어.", None, "치료 사이에 쉬었어."),
+        ("wifi", "My wi fi is QZ4471.", None, "My wi fi is QZ4471."),
+        (
+            "방 번호",
+            "3번 호텔 방은 넓어.",
+            None,
+            "3번 호텔 방은 넓어.",
+        ),
+        ("생일", "생 일은 많아.", None, "생 일은 많아."),
+        (
+            "passcode",
+            "The pass is a code word.",
+            None,
+            "The pass is a code word.",
         ),
     ] {
         batch!(

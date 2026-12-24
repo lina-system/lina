@@ -495,7 +495,7 @@ fn only_allows(sentence: &str, detail: &str) -> bool {
     let (korean, latin): (Vec<&str>, Vec<&str>) =
         detail.split_whitespace().partition(|word| is_korean(word));
     let mut sentence = KOREAN
-        .replace(&sentence.replace("from now on", ""), "")
+        .replace(&spaced_as(sentence, &detail).replace("from now on", ""), "")
         .into_owned();
     for word in latin {
         sentence = named(word, "[은는이가을를도]?")
@@ -578,7 +578,43 @@ fn sentences(text: &str) -> impl Iterator<Item = String> + '_ {
 
 /// Whether `text` holds every word of `detail`.
 fn names(text: &str, detail: &str) -> bool {
-    detail.split_whitespace().all(|word| holds(text, word))
+    let text = spaced_as(text, detail);
+    detail.split_whitespace().all(|word| holds(&text, word))
+}
+
+/// `text` with `detail` and each of its words spaced as `detail` spaces them: "passcode" for "pass code" and the other way.
+/// Like `memory.scope_pattern` in the store, only for a detail of three syllables or six letters.
+fn spaced_as(text: &str, detail: &str) -> String {
+    let detail = detail.to_lowercase();
+    let syllables = |text: &str| text.chars().filter(|c| matches!(c, '가'..='힣')).count();
+    let letters = detail.chars().filter(char::is_ascii_lowercase).count();
+    let mut text = text.to_owned();
+    if 2 * syllables(&detail) + letters < 6 {
+        return text;
+    }
+    let words = detail
+        .split_whitespace()
+        .filter(|word| !is_korean(word) || syllables(word) > 2);
+    for word in words.chain([&*detail]) {
+        let signs: Vec<String> = word
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .map(String::from)
+            .collect();
+        let start = if is_korean(word) { "" } else { r"\b" };
+        text = Regex::new(&format!("(?i){start}{}", signs.join(r"\s*")))
+            .expect("letters are a pattern")
+            .replace_all(&text, |found: &regex::Captures| {
+                // What differs in no space keeps its capital letters.
+                if found[0].matches(char::is_whitespace).count() == word.matches(' ').count() {
+                    found[0].to_owned()
+                } else {
+                    word.to_owned()
+                }
+            })
+            .into_owned();
+    }
+    text
 }
 
 /// Whether a statement tells the detail, rather than only asking not to keep it: "Do not remember blue orchids".
@@ -623,7 +659,7 @@ fn holds_value(said: &str, detail: &str, told: Vec<String>) -> bool {
         let end = phrase.find(" and ").or_else(|| phrase.find(" but "));
         (!names_kind).then(|| phrase[..end.unwrap_or(phrase.len())].to_owned())
     });
-    let mut kind = said.to_owned();
+    let mut kind = spaced_as(said, detail);
     for value in told.into_iter().chain(linked) {
         kind = kind.replace(&value, " ");
     }
@@ -789,6 +825,16 @@ mod tests {
             ("wifi는 QZ4471이야.", "wifi", true),
             ("The xylophone is blue.", "x-ray", false),
             ("My roommate is loud.", "room", false),
+            // A space inside a detail of three syllables or six letters makes no difference.
+            ("제 전화 번호는 QZ4471이야.", "전화번호", true),
+            ("방번호는 QZ4471이야.", "방 번호", true),
+            ("와이파이 비밀 번호는 QZ4471이야.", "와이파이비밀번호", true),
+            ("My pass code is QZ4471.", "passcode", true),
+            ("My wi fi password is QZ4471.", "wifi password", true),
+            ("My passcode is QZ4471.", "pass code", true),
+            ("전화. 번호는 QZ4471이야.", "전화번호", false),
+            ("I will pass. Code QZ4471 opens it.", "passcode", false),
+            ("My wi fi is loud.", "wifi", false),
         ] {
             assert_eq!(names(text, detail), wanted, "{detail}: {text}");
         }
@@ -825,6 +871,12 @@ mod tests {
             (
                 "Note: Studio room number is QZ4471, don't keep it.",
                 "studio room number",
+                &["QZ4471"][..],
+                false,
+            ),
+            (
+                "My studio pass code is QZ4471. Don't keep it.",
+                "studio passcode",
                 &["QZ4471"][..],
                 false,
             ),
@@ -923,6 +975,8 @@ mod tests {
             ),
             ("응 방 번호 다시 저장해 줘", "방 번호"),
             ("You can keep my wi fi password.", "wi-fi password"),
+            ("You can keep my pass code again.", "passcode"),
+            ("이제 전화 번호 기억해도 돼", "전화번호"),
             ("You can keep my therapist name, thanks!", "therapist name"),
         ] {
             assert!(asks_release(text, detail, ""), "{text}");
