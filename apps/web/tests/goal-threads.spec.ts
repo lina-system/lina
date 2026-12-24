@@ -768,6 +768,76 @@ test("a refused rename keeps its field, the typed name and the reason in the row
   await expect(name).not.toBeFocused();
 });
 
+const refuseNames = async (page: Page) => {
+  const sent: string[] = [];
+  await serveCore(page, { routes: LIST_ROUTES, onApi: async (route, url) => {
+    if (route.request().method() !== "POST" || url.pathname !== titlePath("G1")) return false;
+    sent.push(route.request().postDataJSON().title);
+    await route.fulfill({ status: 403, json: { error: { code: "not_owner_device", message: "refused" } } });
+    return true;
+  } });
+  await page.goto("/app/#/talk/ag-1");
+  await chatReady(page);
+  return sent;
+};
+const refusedName = async (page: Page, text: string) => {
+  const name = list(page).getByRole("textbox", { name: "목표 이름" });
+  await openMenu(page, "G1");
+  await page.getByRole("menuitem", { name: "이름 바꾸기" }).click();
+  await name.fill(text);
+  await name.press("Enter");
+  await expect(list(page).getByRole("alert")).toBeVisible();
+  return name;
+};
+
+test("leaving a name field after a refusal opens the goal pressed and does not send the same name again", async ({ page }) => {
+  test.skip(phoneViewport(page), "wide layout only");
+  const sent = await refuseNames(page), name = await refusedName(page, "거절될 이름");
+  await goal(page, "G2").click();
+  await expect(page).toHaveURL(/#\/threads\/ag-2\/G2$/);
+  await expect(name).toHaveValue("거절될 이름");
+  await name.focus();
+  await page.getByRole("textbox", { name: "메시지" }).focus();
+  await expect(name).not.toBeFocused();
+  expect(sent).toEqual(["거절될 이름"]);
+});
+
+test("related work stays at its row while the goal's name is being changed", async ({ page }) => {
+  test.skip(phoneViewport(page), "wide layout only");
+  await refuseNames(page);
+  const panel = page.getByTestId("goal-solo");
+  await openMenu(page, "G1");
+  await page.keyboard.press("Enter");
+  await expect(panel).toBeVisible();
+  const name = await refusedName(page, "거절될 이름");
+  await expect(panel).not.toHaveAttribute("data-loose");
+  // Another goal draws the list and the panel anew.
+  await goal(page, "G2").click();
+  await expect(page).toHaveURL(/#\/threads\/ag-2\/G2$/);
+  await expect(name).toBeVisible();
+  await expect(panel).not.toHaveAttribute("data-loose");
+  await expect(panel).toHaveAttribute("style", /top: \d/);
+  await panel.getByRole("button").focus();
+  await page.keyboard.press("Enter");
+  await expect(panel).toHaveCount(0);
+  await expect(name).toBeFocused();
+});
+
+test("an unfinished goal name does not outlast this device's token", async ({ page }) => {
+  test.skip(phoneViewport(page), "wide layout only");
+  await refuseNames(page);
+  const name = await refusedName(page, "거절될 이름"), entry = page.getByTestId("token-entry");
+  await page.evaluate(() => { location.hash = "#/settings"; });
+  await page.getByTestId("forget-device").click();
+  await entry.locator("input").fill("another-token");
+  await entry.getByRole("button").click();
+  await expect(entry).toHaveCount(0);
+  await page.evaluate(() => { location.hash = "#/talk/ag-1"; });
+  await expect(goal(page, "G2")).toBeVisible();
+  await expect(name).toHaveCount(0);
+  await expect(goal(page, "G1")).toBeVisible();
+});
+
 test("the row takes the focus when the window leaves its open menu or its related work closes from inside", async ({ page }) => {
   test.skip(phoneViewport(page), "wide layout only");
   await page.goto(`${APP}#/talk/ag-1`);

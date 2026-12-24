@@ -67,7 +67,9 @@ export function goalProgress(item: GoalLine["item"]) {
   return [STATE_WORD[readingOf(item).state], total ? `${done ?? 0}/${total}` : null].filter(Boolean).join(SEP);
 }
 
-const rowLink = (list: Element | null | undefined, id: string) => [...(list?.querySelectorAll<HTMLElement>("[data-goal]") ?? [])].find(each => each.dataset.goal === id)?.querySelector("a");
+const goalRow = (list: Element | null | undefined, id: string) => [...(list?.querySelectorAll<HTMLElement>("[data-goal]") ?? [])].find(each => each.dataset.goal === id);
+/** The row's link, or its name field while the name is being changed. */
+const rowFocus = (list: Element | null | undefined, id: string) => goalRow(list, id)?.querySelector<HTMLElement>("a, input");
 
 type Held = { readonly id: string; readonly low: boolean };
 const heldAt = (id: string, row: Element): Held => ({ id, low: row.getBoundingClientRect().top > window.innerHeight / 2 });
@@ -120,15 +122,18 @@ function Row({ goal, decision, active, related, menu, preview, openMenu }: { goa
   </div>;
 }
 
-/** A goal's name field in its row: Enter saves, Escape cancels, and leaving it saves a changed name. `typed` outlives the row, which a fold or a filter takes away. */
+/** A goal's name field in its row: Enter saves, Escape cancels, and leaving it saves a name not tried before. `typed` outlives the row, which a fold or a filter takes away. */
 function RenameRow({ goal: { id, title, item }, typed, onText, onClose }: { goal: GoalLine; typed: string | null; onText: (text: string) => void; onClose: (refocus: boolean) => void }) {
   const actions = useActions(), key = `title:${id}`, from = storedTitle(item.title) ?? title, text = typed ?? from;
   const [holdFocus, setHoldFocus] = useState(typed === null), done = useRef(false);
+  // Sending a refused name again on leaving would move the rows under the press, and could undo a name given elsewhere since.
+  const tried = useRef(typed);
   const close = (refocus: boolean) => { done.current = true; actions.dismiss(key); onClose(refocus); };
   const save = async (fromEnter: boolean) => {
     if (done.current || actions.busy(key)) return;
     if (text === from || (!fromEnter && !text.trim())) { close(fromEnter); return; }
-    if (!text.trim()) return;
+    if (!text.trim() || (!fromEnter && text === tried.current)) return;
+    tried.current = text;
     setHoldFocus(fromEnter);
     if (await actions.rename(id, text)) close(fromEnter);
   };
@@ -183,9 +188,9 @@ function GoalMenu({ goal, onClose, onRename }: { goal: GoalLine; onClose: () => 
   const menu = useRef<HTMLDivElement>(null), close = useRef(onClose);
   close.current = onClose;
   const list = () => menu.current!.closest(".goal-list")!;
-  const toRow = () => { rowLink(list(), id)?.focus({ preventScroll: true }); close.current(); };
+  const toRow = () => { rowFocus(list(), id)?.focus({ preventScroll: true }); close.current(); };
   useLayoutEffect(() => {
-    const el = menu.current!, body = list().querySelector(".goals-body")!, at = rowLink(list(), id)?.closest("[data-goal]")?.getBoundingClientRect().top ?? 0;
+    const el = menu.current!, body = list().querySelector(".goals-body")!, at = goalRow(list(), id)?.getBoundingClientRect().top ?? 0;
     el.style.top = `${Math.max(PANEL_INSET_PX, Math.min(at + MENU_DROP_PX, window.innerHeight - el.offsetHeight - PANEL_INSET_PX))}px`;
     const dismiss = () => { if (el.contains(document.activeElement)) toRow(); else close.current(); };
     window.addEventListener("blur", dismiss);
@@ -228,7 +233,7 @@ function useBesideRow(id: string) {
   const place = () => {
     const el = panel.current, body = list();
     if (!el || !body) return;
-    const row = rowLink(body, id)?.closest("[data-goal]")?.getBoundingClientRect();
+    const row = goalRow(body, id)?.getBoundingClientRect();
     const view = body.getBoundingClientRect(), at = row && row.top + row.height / 2;
     el.toggleAttribute("data-loose", at === undefined || at < view.top || at > view.bottom);
     if (at === undefined) return;
@@ -294,7 +299,7 @@ export function GoalList({ route }: { route: Route }) {
   // One name field per goal: a slow or refused save of one leaves the others alone. A field gives its row back, and the focus with it unless that has moved on.
   useLayoutEffect(() => {
     if (!renamed.current) return;
-    if (document.activeElement === document.body) rowLink(scroll.current, renamed.current)?.focus({ preventScroll: true });
+    if (document.activeElement === document.body) rowFocus(scroll.current, renamed.current)?.focus({ preventScroll: true });
     renamed.current = null;
   }, [renaming]);
   useLayoutEffect(() => { if (wide && scroll.current) scroll.current.scrollTop = nav.top.current; }, [wide, owner]);
@@ -315,7 +320,7 @@ export function GoalList({ route }: { route: Route }) {
   }, [selected?.id, selected?.item.conversation_id, store, wide]);
   // The panel takes its focused link or button along, so the row gets the focus.
   const closeRelated = () => {
-    if (solo && document.activeElement?.closest(".goal-related, .goal-solo")) rowLink(scroll.current, solo)?.focus({ preventScroll: true });
+    if (solo && document.activeElement?.closest(".goal-related, .goal-solo")) rowFocus(scroll.current, solo)?.focus({ preventScroll: true });
     nav.setSolo(null);
   };
   useLayoutEffect(() => {

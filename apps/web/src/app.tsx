@@ -401,7 +401,7 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   useEffect(() => push.tell(notices), [notices]);
   const [kept, setKept] = useState<string | null>(() => (store.source instanceof HttpSource ? readToken() : null)), entry = store.source instanceof HttpSource && (kept === null || store.denied);
   useLayoutEffect(() => {
-    if (entry) { clearPreviews(store.source); clearGoalDrafts(store); }
+    if (entry) { clearPreviews(store.source); clearGoalDrafts(store); goals.setRenaming({}); }
     else return startLive(store);
   }, [store, entry]);
   useLayoutEffect(() => { if (!entry) store.want(wantsFor(nav.route, store)); }, [nav.hash, version, entry]);
