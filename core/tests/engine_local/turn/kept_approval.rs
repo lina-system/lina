@@ -304,20 +304,39 @@ impl Kept {
         .await;
     }
 
-    /// Waits until these are the locks the core's sessions wait for, in alphabetical order.
+    /// Waits until these are the locks the core's sessions wait for, in alphabetical order. A periodic job that queues
+    /// for the events lock before it touches a table is not counted: the run activity notifier does so every 10 seconds.
     async fn blocked(&self, locks: &[&str]) {
-        wait_until("the core never waited for these locks", async || {
-            let waiting: Vec<String> = self
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let waiting: Vec<(String, bool, String)> = self
                 .c
-                .col(
-                    "SELECT wait_event FROM pg_stat_activity
+                .owner
+                .query(
+                    "SELECT wait_event, wait_event <> 'advisory' OR EXISTS (
+                         SELECT FROM pg_locks l WHERE l.pid = a.pid AND l.locktype = 'relation'), query
+                     FROM pg_stat_activity a
                      WHERE datname = current_database() AND wait_event_type = 'Lock' ORDER BY wait_event",
                     &[],
                 )
-                .await;
-            (waiting == locks).then_some(())
-        })
-        .await;
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| (row.get(0), row.get(1), row.get(2)))
+                .collect();
+            let counted = waiting.iter().filter(|(_, counts, _)| *counts);
+            if counted
+                .map(|(lock, ..)| lock.as_str())
+                .eq(locks.iter().copied())
+            {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the core never waited for {locks:?}; waiting (lock, counted, query): {waiting:#?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     /// Sends a message that starts a new engine in the running turn, which then writes `frames`.
