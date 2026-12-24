@@ -24,6 +24,10 @@ private final class RecordingTransport: ChannelIntakeTransport, @unchecked Senda
         return answer
     }
 
+    func leftOut(of rooms: [String], channel: String) async throws -> Set<String> {
+        Set(rooms).intersection(try await leftOutRooms(channel: channel).map(\.room))
+    }
+
     func setFail(_ value: Bool) {
         state.withLock {
             $0.shouldFail = value
@@ -74,12 +78,12 @@ private final class StandInCore: URLProtocol {
         var leftOut: Set<String> = []
         var calls: [Call] = []
         /// Decides a call before the core does: a status other than 200 refuses it.
-        var before: (@Sendable (Call) -> Int)?
+        var before: ((Call) -> Int)?
     }
 
     static let state = Locked(State())
 
-    static func client(leftOut: Set<String>, before: (@Sendable (Call) -> Int)? = nil) -> HTTPChannelIntakeClient {
+    static func client(leftOut: Set<String>, before: ((Call) -> Int)? = nil) -> HTTPChannelIntakeClient {
         state.withLock { $0 = State(leftOut: leftOut, before: before) }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StandInCore.self]
@@ -475,8 +479,6 @@ final class ChannelReadersTests: XCTestCase {
         let (scheduler, cursors) = try leftOutScheduler(dir, transport, batchBytes: 1024)
         let before: Set = [
             ChannelRoom(account: "user-1", room: "10"),
-            // Another account's room with the same key stays.
-            ChannelRoom(account: "user-2", room: "11"),
             ChannelRoom(account: "owner@example.com", room: "iMessage;-;+15550101"),
         ]
         // Room 12 is left out after the read, while its batch waits.
@@ -498,6 +500,170 @@ final class ChannelReadersTests: XCTestCase {
         let sent = transport.reports.flatMap { $0.messages ?? [] }
         XCTAssertEqual(sent.map(\.id), ["2", "rcs-1", "sms-ok-1", "sms-ok-2"])
         XCTAssertEqual(cursors.cursor(for: "kakao"), 3)
+    }
+
+    func testAChatThatAppearsBetweenTheListAndTheReadWaitsForTheNextPass() async throws {
+        let dir = try makeTempDir()
+        let store = try buildMessagesStore(in: dir)
+        let failure = Locked<Error?>(nil)
+        let core = StandInCore.client(leftOut: []) { call in
+            // While the core is asked for the first time, a new chat and a later message in a known one arrive.
+            guard call.method == "POST", StandInCore.calls("/left-out").count == 1 else { return 200 }
+            do {
+                try self.addChat("iMessage;-;new@example.test", rowID: 60, to: store)
+                try self.addChat("iMessage;-;+15550101", rowID: 61, to: store)
+            } catch {
+                failure.withLock { $0 = error }
+            }
+            return 200
+        }
+        let first = await pass(in: dir, core, messages: store)
+        XCTAssertNil(failure.withLock { $0 })
+        XCTAssertEqual(try StandInCore.sent().map(\.id), ["im-1", "rcs-1", "sms-ok-1", "sms-ok-2"])
+        XCTAssertEqual(first.cursors.cursor(for: "messages"), 4)
+        _ = await pass(in: dir, core, messages: store)
+        XCTAssertEqual(try StandInCore.sent().suffix(2).map(\.id), ["im-60", "im-61"])
+    }
+
+    func testARoomLeftOutAfterTheReadIsNotSentWhateverItsAccount() async throws {
+        let dir = try makeTempDir()
+        let store = try buildMessagesStore(in: dir)
+        try addChat(Self.maskedChat, rowID: 50, to: store)
+        // The core lists it under "user-1", the store has it under another account of the owner.
+        let core = StandInCore.client(leftOut: []) { _ in
+            if StandInCore.calls("/left-out").count == 2 {
+                StandInCore.state.withLock { $0.leftOut = [Self.maskedChat] }
+            }
+            return 200
+        }
+        let done = await pass(in: dir, core, messages: store)
+        XCTAssertEqual(StandInCore.calls("/left-out").count, 2)
+        XCTAssertEqual(try StandInCore.sent().map(\.id), ["im-1", "rcs-1", "sms-ok-1", "sms-ok-2"])
+        XCTAssertEqual(done.cursors.cursor(for: "messages"), 50)
+    }
+
+    func testAnyAnswerOtherThan200MeansNoReadAndNoSend() async throws {
+        func copies() throws -> Set<String> {
+            let names = try FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)
+            return Set(names.filter { $0.hasPrefix("lina-channel-copy-") })
+        }
+        // 405 is what a core without this question answers.
+        for status in [204, 400, 405, 500] {
+            // The first question comes before the read, the second before the batch.
+            for refused in [1, 2] {
+                let dir = try makeTempDir()
+                let kakao = try buildEncryptedKakaoStore(
+                    in: dir,
+                    hardwareUUID: "HW-UUID-1",
+                    userID: "user-1",
+                    rows: [(1, 10, "Room", 2, "Sam", nil, 1_797_238_800, "Hello", nil)]
+                )
+                let store = try buildMessagesStore(in: dir)
+                for (channel, kakaoURL, messagesURL) in [("kakao", kakao, nil), ("messages", nil, store)] {
+                    let before = try copies()
+                    let held = Locked<Set<String>>([])
+                    let core = StandInCore.client(leftOut: []) { call in
+                        guard call.url.contains("/left-out") else { return 200 }
+                        if let now = try? copies() { held.withLock { $0.formUnion(now.subtracting(before)) } }
+                        return StandInCore.calls("/left-out").count == refused ? status : 200
+                    }
+                    let done = await pass(in: dir, core, kakao: kakaoURL, messages: messagesURL)
+                    let which = "\(channel), \(status) to question \(refused)"
+                    XCTAssertEqual(done.reports.map(\.code), ["rooms_unknown"], which)
+                    XCTAssertEqual(try StandInCore.sent(), [], which)
+                    XCTAssertEqual(done.cursors.cursor(for: channel), 0, which)
+                    let copy = held.withLock { $0 }
+                    XCTAssertEqual(copy.isEmpty, channel == "kakao", which)
+                    XCTAssertTrue(try copies().isDisjoint(with: copy), "a copy was left behind: \(which)")
+                }
+            }
+        }
+    }
+
+    func testAQuestionNamesOnlyRoomsTheReadWouldTakeAndOnlyInItsBody() async throws {
+        let dir = try makeTempDir()
+        let store = try buildMessagesStore(in: dir)
+        try addChat(Self.maskedChat, rowID: 50, to: store)
+        try addChat("", rowID: 70, to: store)
+        let core = StandInCore.client(leftOut: [Self.maskedChat, "chat-70"])
+        _ = await pass(in: dir, core, messages: store)
+        let asked = try XCTUnwrap(StandInCore.calls("/left-out").first)
+        let question = try XCTUnwrap(JSONSerialization.jsonObject(with: asked.body) as? [String: Any])
+        XCTAssertEqual(question["channel"] as? String, "messages")
+        // The SMS chat in which the owner never wrote is not named.
+        XCTAssertEqual(Set(try XCTUnwrap(question["rooms"] as? [String])), [
+            "iMessage;-;+15550101", "RCS;-;rcs-peer@example.com", "SMS;-;+15550103", Self.maskedChat, "chat-70",
+        ])
+        XCTAssertEqual(try StandInCore.sent().map(\.id), ["im-1", "rcs-1", "sms-ok-1", "sms-ok-2"])
+
+        let refusing = StandInCore.client(leftOut: []) { $0.url.contains("/left-out") ? 500 : 200 }
+        _ = await pass(in: try makeTempDir(), refusing, messages: store)
+        let failed = try XCTUnwrap(StandInCore.calls("/intake").first)
+        XCTAssertFalse(String(decoding: failed.body, as: UTF8.self).contains("example"))
+        for call in [asked, failed] + StandInCore.calls("/left-out") {
+            XCTAssertNil(URLComponents(string: call.url)?.query, call.url)
+            XCTAssertTrue(call.url.hasSuffix("/channels/left-out") || call.url.hasSuffix("/channels/intake"), call.url)
+        }
+    }
+
+    func testAPassWithoutNewRoomsAsksNothing() async throws {
+        let dir = try makeTempDir()
+        let store = try buildMessagesStore(in: dir)
+        let core = StandInCore.client(leftOut: [])
+        _ = await pass(in: dir, core, messages: store)
+        let asked = StandInCore.calls("/left-out").count
+        let quiet = await pass(in: dir, core, messages: store)
+        XCTAssertEqual(quiet.reports.map(\.status), ["ok"])
+        XCTAssertEqual(StandInCore.calls("/left-out").count, asked)
+    }
+
+    func testALongQuestionIsSplitWithinTheLimitsOfTheCore() async throws {
+        func bodies() throws -> [[String]] {
+            try StandInCore.calls("/left-out").map {
+                XCTAssertLessThanOrEqual($0.body.count, 64 * 1024)
+                let question = try XCTUnwrap(JSONSerialization.jsonObject(with: $0.body) as? [String: Any])
+                return try XCTUnwrap(question["rooms"] as? [String])
+            }
+        }
+        let many = (0..<1001).map { "room-\($0)" }
+        let core = StandInCore.client(leftOut: ["room-0", "room-1000"])
+        let left = try await core.leftOut(of: many, channel: "messages")
+        XCTAssertEqual(left, ["room-0", "room-1000"])
+        XCTAssertEqual(try bodies().map(\.count), [500, 500, 1])
+        XCTAssertEqual(try bodies().flatMap { $0 }, many)
+
+        // JSON writes each slash as two bytes, so two of these fit a body and three do not.
+        let long = (0..<3).map { String(repeating: "a/", count: 10_000) + "\($0)" }
+        let other = StandInCore.client(leftOut: [long[2]])
+        let found = try await other.leftOut(of: long, channel: "messages")
+        XCTAssertEqual(found, [long[2]])
+        XCTAssertEqual(try bodies(), [[long[0], long[1]], [long[2]]])
+
+        // One part without an answer leaves the whole question open.
+        let half = StandInCore.client(leftOut: []) { _ in StandInCore.calls("/left-out").count == 2 ? 500 : 200 }
+        do {
+            _ = try await half.leftOut(of: many, channel: "messages")
+            XCTFail("half an answer was taken for a whole one")
+        } catch {
+            XCTAssertEqual(error as? ChannelIntakeError, .httpStatus(500))
+        }
+    }
+
+    func testAKakaoRoomLeftOutUnderAnEarlierAccountIsSkipped() async throws {
+        let dir = try makeTempDir()
+        let store = try buildEncryptedKakaoStore(
+            in: dir,
+            hardwareUUID: "HW-UUID-1",
+            userID: "user-1",
+            rows: [
+                (1, 10, "Out", 2, "Sam", nil, 1_797_238_800, "Left out.", nil),
+                (2, 11, "In", 2, "Sam", nil, 1_797_238_900, "Kept.", nil),
+            ]
+        )
+        let config = KakaoTalkStoreConfig(storePath: store.path, userID: "user-1", hardwareUUIDProvider: { "HW-UUID-1" })
+        let read = try KakaoTalkReader.readNew(
+            config: config, afterRowID: 0, leftOut: [ChannelRoom(account: "earlier", room: "10")])
+        XCTAssertEqual(read.messages.map(\.room), ["11"])
     }
 
     func testAKakaoRowWithoutAChatIsLeftOutOnlyAsItsOwnRoom() throws {

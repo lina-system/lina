@@ -60,7 +60,34 @@ public enum StoreSnapshotCopy {
         afterMainCopyHook: ((Int) throws -> Void)? = nil,
         work: (Snapshot) throws -> T
     ) throws -> T {
-        let attempts = max(1, maxAttempts)
+        let tempDir = try makePrivateDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        return try work(try stableCopy(
+            of: storePath,
+            in: tempDir,
+            maxAttempts: maxAttempts,
+            retryDelayNanoseconds: retryDelayNanoseconds,
+            afterMainCopyHook: afterMainCopyHook
+        ))
+    }
+
+    /// Keeps the copy while `work` waits, for example for the core, and removes it on every way out.
+    static func holdingReadOnlyCopy<T>(
+        of storePath: String,
+        work: (Snapshot) async throws -> T
+    ) async throws -> T {
+        let tempDir = try makePrivateDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        return try await work(try stableCopy(
+            of: storePath,
+            in: tempDir,
+            maxAttempts: defaultMaxAttempts,
+            retryDelayNanoseconds: defaultRetryDelayNanoseconds,
+            afterMainCopyHook: nil
+        ))
+    }
+
+    private static func makePrivateDirectory() throws -> URL {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("lina-channel-copy-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(
@@ -68,10 +95,17 @@ public enum StoreSnapshotCopy {
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
-        defer {
-            try? FileManager.default.removeItem(at: tempDir)
-        }
+        return tempDir
+    }
 
+    private static func stableCopy(
+        of storePath: String,
+        in tempDir: URL,
+        maxAttempts: Int,
+        retryDelayNanoseconds: UInt64,
+        afterMainCopyHook: ((Int) throws -> Void)?
+    ) throws -> Snapshot {
+        let attempts = max(1, maxAttempts)
         let baseName = (storePath as NSString).lastPathComponent
         let destMain = tempDir.appendingPathComponent(baseName)
         let walSource = storePath + "-wal"
@@ -146,7 +180,7 @@ public enum StoreSnapshotCopy {
         guard let snapshot = stableSnapshot else {
             throw ChannelReadError.storeUnreadable
         }
-        return try work(snapshot)
+        return snapshot
     }
 
     private static func captureStoreFingerprint(
