@@ -254,6 +254,69 @@ async fn a_core_that_restarted_tells_of_a_node_only_once_it_has_missed_it_for_th
     assert_eq!(count(&h, shown).await, 1);
 }
 
+/// Loaded into a core, this moves its wall clock on by a day once the file `WOKEN` names exists. Its monotonic clock
+/// stays as it is, as after a sleep of the host.
+#[cfg(target_os = "linux")]
+const SLEPT: &str = r#"
+#define _GNU_SOURCE
+#include <errno.h>
+#include <stdlib.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+int clock_gettime(clockid_t id, struct timespec *at) {
+    int done = syscall(SYS_clock_gettime, id, at), kept = errno;
+    const char *woken = getenv("WOKEN");
+    if (!done && id == CLOCK_REALTIME && woken && !access(woken, F_OK)) at->tv_sec += 86400;
+    errno = kept;
+    return done;
+}
+"#;
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_core_whose_host_slept_tells_of_a_node_only_once_it_has_missed_it_for_the_whole_silence()
+{
+    let silence = Duration::from_secs(15);
+    let dir = Scratch::new("quietslept-clock");
+    let path = |name: &str| dir.0.join(name).to_str().unwrap().to_owned();
+    let (source, clock, woken) = (path("clock.c"), path("clock.so"), path("woken"));
+    std::fs::write(&source, SLEPT).unwrap();
+    let built = std::process::Command::new("cc")
+        .args(["-shared", "-fPIC", "-o", &clock, &source])
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let h = Harness::start("quietslept", |db, magpie| {
+        let vars = [("LD_PRELOAD", &*clock), ("WOKEN", &*woken)];
+        let args = ["--lease", "1", "--hold", "14", "--goal-driver", "on"];
+        Core::launch(db, magpie, &vars, &args)
+    })
+    .await;
+    h.db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    let told = async |count: usize| {
+        eventually("the silent node was not told", async || {
+            Some(alerts(&h).await).filter(|a| a.len() >= count)
+        })
+        .await
+    };
+
+    // The alert of the first node shows that this core has listened for a whole silence before its host sleeps.
+    let (gone, token) = h.join("gone").await;
+    assert_eq!(send(&h.scripted(&token), &report()).await, StatusCode::OK);
+    let first = told(1).await;
+    assert_eq!(first, [(contact(&h, gone).await.1, true)]);
+
+    let (id, token) = h.join("box").await;
+    assert_eq!(send(&h.scripted(&token), &report()).await, StatusCode::OK);
+    let woke = std::time::Instant::now();
+    std::fs::write(&woken, "").unwrap();
+    let both = told(2).await;
+    let missed = woke.elapsed();
+    assert_eq!(both, [first[0].clone(), (contact(&h, id).await.1, true)]);
+    assert!(missed >= silence, "told {missed:?} after the host woke");
+}
+
 #[tokio::test]
 async fn a_lost_run_counts_its_quiet_time_from_the_lease_and_not_from_a_stored_first_contact() {
     let (h, gate) = gated("quietlease", &[]).await;

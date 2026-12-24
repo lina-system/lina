@@ -464,8 +464,8 @@ pub async fn nodes_record_quiet(
     record_quiet_with_contacts(tx, now, silence, None).await
 }
 
-/// `heard` is what this core heard and how long it has listened. The stored contact of a node it has not heard can be
-/// the first of an earlier core, long before the last, so this core first misses the node for all of `silence` itself.
+/// `heard` is what this core heard and how long it has listened without a gap. A contact can lie before a time in which
+/// no core listened, so this core first misses every node for all of `silence` itself.
 pub(crate) async fn record_quiet_with_contacts(
     tx: &Transaction<'_>,
     now: SystemTime,
@@ -475,8 +475,8 @@ pub(crate) async fn record_quiet_with_contacts(
     lock(tx).await?;
     let times = last_polls(tx, heard.map(|(contacts, _)| contacts)).await?;
     let missed = heard.is_none_or(|(_, listened)| listened > silence);
-    for ((id, seen), reported) in times.ids.into_iter().zip(times.seen).zip(times.reported) {
-        let Some(contact) = seen.filter(|at| *at + silence < now && (reported || missed)) else {
+    for (id, seen) in times.ids.into_iter().zip(times.seen) {
+        let Some(contact) = seen.filter(|at| *at + silence < now && missed) else {
             continue;
         };
         if incident_known(tx, &quiet_key(id, contact)).await? {

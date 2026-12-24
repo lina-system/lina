@@ -277,6 +277,8 @@ pub(super) async fn goals(app: Arc<App>) {
     let mut cursor = drive::Cursor::default();
     let mut after_report = (SystemTime::UNIX_EPOCH, Uuid::nil(), Uuid::nil());
     let mut looked = Instant::now();
+    let mut listening = app.started;
+    let mut last_look = (SystemTime::now(), Instant::now());
     loop {
         let ticked = tokio::select! {
             _ = interval.tick() => true,
@@ -308,11 +310,18 @@ pub(super) async fn goals(app: Arc<App>) {
             for id in revoked {
                 reports.forget(id);
             }
+            // An `Instant` stands still while the host sleeps. The core heard nobody then, so it listens anew.
+            let look = (SystemTime::now(), Instant::now());
+            let passed = look.0.duration_since(last_look.0).unwrap_or_default();
+            if passed > look.1.duration_since(last_look.1) + TICK {
+                listening = look.1;
+            }
+            last_look = look;
             // Its own transaction: a failure here undoes no recovery of a run.
             drive::shared_or(store, async |tx| {
                 let silence = app.lease + app.hold;
-                let heard = Some((&contacts, app.started.elapsed()));
-                nodes::record_quiet_with_contacts(tx, SystemTime::now(), silence, heard).await
+                let heard = Some((&contacts, look.1.duration_since(listening)));
+                nodes::record_quiet_with_contacts(tx, look.0, silence, heard).await
             })
             .await;
             drop(reports);
