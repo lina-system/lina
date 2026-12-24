@@ -42,7 +42,7 @@ const NO_GOOD_LIST: &str = "Put the right file back. If there is none, move it o
 /// Where the files are put together, in `LINA_HOME` so that giving them their names is a rename.
 const STAGE: &str = ".restoring";
 /// What a restore adds when the list does not hold these switches.
-const SWITCHES_UNKNOWN: &str = "messenger, mail or calendar reading that you switched off after the backup is on again, and outside messages or agents that you no longer let start work by themselves do so again: switch them off again";
+const SWITCHES_UNKNOWN: &str = "messenger, mail or calendar reading that you switched off after the backup is on again, one whose account or vault item you changed reads the earlier one, and outside messages or agents that you no longer let start work by themselves do so again: switch them off again";
 /// What this restore makes outside the database, written before it makes any of it.
 const MADE: &str = "made.json";
 /// The list until all of it is written.
