@@ -265,6 +265,27 @@ async fn the_core_samples_every_window_and_keeps_fourteen_days() {
 }
 
 #[tokio::test]
+async fn a_window_name_the_store_refuses_loses_no_other_sample() {
+    let db = db_init("quota_nul", &[]);
+    let o = owner(&db).await;
+    let magpie = Magpie::start(vec![]);
+    magpie.quotas(json!({"data": [
+        {"provider": "claude", "name": "main", "windows": [
+            {"name": "Odd\0name", "used": 5},
+            {"name": "7 days", "used": 40},
+        ]},
+        {"provider": "codex", "name": "other", "windows": [{"name": "7 days", "used": 50}]},
+    ]}));
+    let _core = Core::start(&db, &magpie);
+    let (main, other) = (account_id("claude", "main"), account_id("codex", "other"));
+    sampled(&o, &main, 1).await;
+    assert_eq!(
+        (samples(&o, &main).await, samples(&o, &other).await),
+        (1, 1)
+    );
+}
+
+#[tokio::test]
 async fn a_reading_the_gateway_keeps_is_one_sample_at_the_time_it_was_read() {
     let db = db_init("quota_kept", &[]);
     let o = owner(&db).await;

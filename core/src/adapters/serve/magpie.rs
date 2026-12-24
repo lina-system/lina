@@ -216,7 +216,8 @@ pub(super) async fn sampling_quota(app: Arc<App>) {
                 account
                     .windows
                     .iter()
-                    .filter(|w| w.not_read_since.is_none())
+                    // The store refuses a NUL, and with it every sample of the round.
+                    .filter(|w| w.not_read_since.is_none() && !w.key.contains('\0'))
                     .map(move |w| Reading {
                         account: &account.id,
                         window: &w.key,
