@@ -38,11 +38,11 @@ describe("nodes screen", () => {
     const invite = { name: "새 노드", code: NODE_INVITE_CODE, expires_in: 600 }, reported = machineRow("새 노드", "ag-1", 1_700_000_000, 1, 0, []);
     expect([joinStep(invite, [{ ...reported, seenAt: null, os: null, arch: null, cpus: null, memory: null }]).kind, joinStep(invite, [reported]).kind]).toEqual(["invited", "joined"]);
   });
-  test("both layouts reach nodes from the same four destinations, and the rail adds search and settings", async () => {
+  test("both layouts reach nodes from their own menu", async () => {
     for (const wide of [true, false]) {
       const view = await openApp("#/talk", { wide });
       const bar = view.getByTestId(wide ? "rail" : "tab-bar");
-      expect([...bar.querySelectorAll("button")].map(el => el.dataset.testid)).toEqual(["nav-home", "nav-feed", "nav-desk", ...(wide ? ["chat-search", "nav-preferences"] : []), "nav-settings"]);
+      expect([...bar.querySelectorAll("button")].map(el => el.dataset.testid)).toEqual(wide ? ["nav-home", "nav-feed", "nav-desk", "chat-search", "nav-preferences", "nav-settings"] : ["nav-home", "nav-todos", "nav-desk", "nav-feed", "nav-settings"]);
       fireEvent.click(view.getByTestId("nav-settings"));
       fireEvent.click(await within(view.getByTestId("screen-me")).findByRole("link", { name: W.nodes }));
       await view.findByTestId("screen-nodes");

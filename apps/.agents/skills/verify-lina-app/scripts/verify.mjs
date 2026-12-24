@@ -1255,7 +1255,8 @@ const drivers = {
       await openApp(page, "#/talk");
       const order = await page.locator(".destinations > button").evaluateAll(rows => rows.map(row => row.dataset.testid));
       const rail = page.viewportSize().width >= 900 ? ["chat-search", "nav-preferences"] : [];
-      check(JSON.stringify(order) === JSON.stringify(["nav-home", "nav-feed", "nav-desk", ...rail, "nav-settings"]), "unexpected tabs " + order);
+      const phone = page.viewportSize().width < 600;
+      check(JSON.stringify(order) === JSON.stringify(phone ? ["nav-home", "nav-todos", "nav-desk", "nav-feed", "nav-settings"] : ["nav-home", "nav-feed", "nav-desk", ...rail, "nav-settings"]), "unexpected tabs " + order);
       await page.getByTestId("nav-settings").click();
       await page.getByTestId("nav-nodes").getByRole("link").click();
       await page.getByTestId("screen-nodes").waitFor();
@@ -1706,13 +1707,13 @@ const drivers = {
       await openApp(page, "#/talk");
       const tabs = page.getByTestId(wide ? "rail" : "tab-bar");
       await tabs.waitFor();
-      check(await tabs.locator("button").count() === (wide ? 6 : 4), "missing destinations");
+      check(await tabs.locator("button").count() === (wide ? 6 : 5), "missing destinations");
       check(!await page.locator(".menu-button, .navbar .back").count(), "extra root control");
       check(await page.getByTestId("agent-talk").count() === Number(wide), "wrong chat visibility");
       const tasks = page.getByTestId("home-todos");
       check(!await page.getByTestId("goal-list").getByRole("radiogroup").count(), "unexpected Home filter");
-      if (wide) check(!await page.getByTestId("home-count").count(), "a second count on the rail");
-      else check(await page.getByTestId("home-count").innerText() === await tasks.locator("small").innerText(), "different counts");
+      if (wide) check(!await page.getByTestId("todos-dot").count(), "a second mark on the rail");
+      else check(await page.getByTestId("nav-todos").getAttribute("aria-label") === "할 일 " + await tasks.locator("small").innerText(), "different counts");
       await tasks.click();
       await page.getByTestId("todo-quick-add").waitFor();
       check(wide ? await tasks.getAttribute("aria-current") === "page" : !await tasks.count(), "wrong task layout");

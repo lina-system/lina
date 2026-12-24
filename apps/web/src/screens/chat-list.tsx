@@ -5,12 +5,12 @@ import { KoreanInput } from "../korean-input";
 import { WORK_ONLY } from "../mode";
 import { firstChat, sidebarAgents } from "../../../client/src/model";
 import { useWorkSearch, WorkResults } from "./work-search";
-import { activeTab, back, currentPath, homeList, href, linkClick, navigate, openPage, parse, recentFor, selectTab, tabStart, type Destination, type Route } from "../router";
+import { activeTab, back, currentPath, homeList, href, linkClick, navigate, openPage, parse, recentFor, selectHome, selectTab, selectTodos, tabStart, todosTab, type Destination, type Route } from "../router";
 import { containsText } from "../../../client/src/text-match";
 import { dateClock } from "../../../client/src/time";
 import { BackIcon, ChatIcon, DockIcon, DoneIcon, GearIcon, SearchIcon } from "../ui/icons";
 import { PageHeader } from "../ui/page-header";
-import { destinations } from "./destinations";
+import { destinations, phoneTabs } from "./destinations";
 import { ListFilters, waitingCount } from "../ui/list-filters";
 import { NoMatch } from "../ui/no-match";
 import { AgentMark, CountPair, useApp, useDismiss } from "../ui/parts";
@@ -143,8 +143,9 @@ export function SearchButton() {
   return <button type="button" class="tool open-search" title={W.search} aria-label={W.search} aria-expanded={open} onClick={() => open ? closeSearch() : openPage("search")} data-testid="chat-search"><SearchIcon /></button>;
 }
 
-export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {
-  const active = activeTab();
+/** The menu: a rail, or on a phone the bottom bar. `action` is the round button beside the bar, which a screen can replace. */
+export function AppSidebar({ rail: wide = true, action = <SearchButton /> }: { rail?: boolean; action?: ComponentChildren }) {
+  const active = activeTab(), shown = !wide && todosTab() ? "todos" : active;
   const { model, store, wide: split, page } = useApp();
   const path = currentPath();
   const address = path[path.length - 1];
@@ -197,18 +198,27 @@ export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {
     {wide && <button type="button" class="brand-home" title={`${W.wordmark} ${W.home}`} aria-label={`${W.wordmark} ${W.home}`} data-testid="brand-home" onClick={() => selectTab("home")}><span class="brand-symbol" /></button>}
     {wide && !split && <div class="rail-head"><button type="button" title={toggleName} aria-label={toggleName} aria-expanded={listOpen} data-testid="toggle-goals" onClick={toggleList}><DockIcon /></button></div>}
     <div class="destinations" data-testid={wide ? "rail" : "tab-bar"}>
-      {destinations.map(({ id, label, icon: Icon }) => <Fragment key={id}>{wide && id === "settings" && <>
-        <SearchButton />
-        <button type="button" title={W.settings} aria-label={W.settings} data-testid="nav-preferences" aria-current={inSettings && page !== "search" ? "page" : undefined} onClick={() => selectTab("settings", href({ name: "settings" }))}><GearIcon /></button>
-      </>}<button type="button" title={wide ? label : undefined} aria-label={label} data-testid={`nav-${id}`} aria-current={active === id && page !== "search" && !(wide && id === "settings" && inSettings) ? "page" : undefined} onPointerDown={() => { cancel(); hold.current = window.setTimeout(() => { if (recentFor(id).length) setRecent(id); }, 500); }}
-        onPointerLeave={cancel} onPointerCancel={cancel} onPointerUp={cancel}
-        onClick={() => { if (!recent) selectTab(id, wide && id === "settings" && tabStart(id) === href({ name: "settings" }) ? href({ name: "setting", page: "me" }) : undefined); }}><Icon />{!wide && <span>{label}</span>}{!wide && id === "home" && count > 0 && <small class="tab-badge" data-testid="home-count">{count}</small>}</button></Fragment>)}
+      {(wide ? destinations : phoneTabs).map(({ id, label, icon: Icon }) => {
+        const waits = id === "todos" && count > 0;
+        const open = () => {
+          if (recent) return;
+          if (id === "todos") selectTodos();
+          else if (!wide && id === "home") selectHome();
+          else selectTab(id, wide && id === "settings" && tabStart(id) === href({ name: "settings" }) ? href({ name: "setting", page: "me" }) : undefined);
+        };
+        return <Fragment key={id}>{wide && id === "settings" && <>
+          <SearchButton />
+          <button type="button" title={W.settings} aria-label={W.settings} data-testid="nav-preferences" aria-current={inSettings && page !== "search" ? "page" : undefined} onClick={() => selectTab("settings", href({ name: "settings" }))}><GearIcon /></button>
+        </>}<button type="button" title={wide ? label : undefined} aria-label={waits ? label + " " + count : label} data-testid={"nav-" + id} aria-current={shown === id && page !== "search" && !(wide && id === "settings" && inSettings) ? "page" : undefined}
+          onPointerDown={() => { cancel(); if (id !== "todos") hold.current = window.setTimeout(() => { if (recentFor(id).length) setRecent(id); }, 500); }}
+          onPointerLeave={cancel} onPointerCancel={cancel} onPointerUp={cancel} onClick={open}><Icon />{!wide && <span>{label}</span>}{waits && shown !== id && <i class="tab-dot" data-testid="todos-dot" aria-hidden="true" />}</button></Fragment>;
+      })}
     </div>
     {recent && <section class="recent-tabs" aria-label={W.recentScreens}>
       {recentFor(recent).map(hash => <a key={hash} href={hash} onClick={e => { linkClick(e, recent); setRecent(null); }}>{name(hash)}</a>)}
       <button type="button" onClick={() => setRecent(null)}>{W.close}</button>
     </section>}
-    {!wide && <SearchButton />}
+    {!wide && action}
   </nav>;
 }
 

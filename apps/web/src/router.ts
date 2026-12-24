@@ -172,7 +172,10 @@ export function nextPath(path: readonly string[], hash: string, pick = false): r
   const found = path.indexOf(hash);
   if (found >= 0) return path.slice(0, found + 1);
   if (pick) return [path[0], hash];
-  return path.length >= 6 ? [path[0], ...path.slice(2), hash] : [...path, hash];
+  if (path.length < 6) return [...path, hash];
+  // To-dos under a long path stay: they are the root of their own tab on a phone.
+  const drop = parse(path[1]).name === "todos" ? 2 : 1;
+  return [...path.slice(0, drop), ...path.slice(drop + 1), hash];
 }
 const recent: Partial<Record<Destination, string[]>> = {};
 export const recentFor = (tab: Destination) => recent[tab] ?? [];
@@ -253,14 +256,35 @@ function move(tab: Destination, stack: readonly string[], direction: Direction) 
 }
 /** Where a tab's kept path starts, once it has been opened. */
 export const tabStart = (tab: Destination) => paths[tab]?.[0];
+function homeStart() {
+  const first = paths.home?.[0];
+  return first && homeList(parse(first)) && !pageOf(first) ? first : roots.home;
+}
+function toTop() {
+  for (const pane of document.querySelectorAll<HTMLElement>(".phone-main, .goals-body, .list-pane")) pane.scrollTop = 0;
+}
 export function selectTab(tab: Destination, first?: string) {
   if (!first && active === tab && currentPath().length === 1 && tabRoot(parse(currentHash()))) {
-    for (const pane of document.querySelectorAll<HTMLElement>(".phone-main, .goals-body, .list-pane")) pane.scrollTop = 0;
+    toTop();
     return;
   }
   const stack = first || active === tab ? [first ?? roots[tab]] : paths[tab] ?? [roots[tab]];
   if (first) positions.delete(first);
   move(tab, stack, active === tab ? "none" : "tab");
+}
+const todosPath = (stack: readonly string[] = []) => stack.some(hash => parse(hash).name === "todos");
+/** The phone bar shows to-dos as a tab of their own. They stand on Home's path above its list, where Home's own row opens them too. */
+export const todosTab = () => active === "home" && todosPath(paths.home);
+export function selectTodos() {
+  if (todosTab() && currentHash() === "#/todos") return toTop();
+  // Back from another tab, they open where they were left.
+  if (active !== "home" && todosPath(paths.home)) return selectTab("home");
+  move("home", [homeStart(), "#/todos"], todosTab() ? "none" : "tab");
+}
+/** The phone bar's Home. A path kept in to-dos belongs to the tab beside it. */
+export function selectHome() {
+  if (todosPath(paths.home)) move("home", [homeStart()], "tab");
+  else selectTab("home");
 }
 function popped() {
   const depth = history.state?.i, direction = ownBack ? "pop" : "none";
@@ -322,7 +346,8 @@ function narrow() {
   const path = currentPath(), hash = currentHash(), route = parse(hash);
   // Settings links already follow the same parent hierarchy at both widths.
   if (path.length < 3 || route.name === "setting" || path.some(entry => pageOf(entry))) return;
-  const stack = [path[0]];
+  const stack = [path[0]], todos = path.slice(1, -1).find(entry => parse(entry).name === "todos");
+  if (todos && route.name !== "todos") stack.push(todos);
   if (route.name === "talk" && route.side) stack.push(href({ name: "talk", id: route.id }));
   if (route.name === "scenario") stack.push("#/scenarios");
   stack.push(hash);
@@ -330,13 +355,13 @@ function narrow() {
 }
 
 export function useNav(): { route: Route; state: NavState; hash: string } {
-  const read = () => ({ route: parse(currentHash()), state: { stack: currentPath(), scroll: positions.get(currentHash()) ?? {} }, hash: currentHash(), again: opensAgain });
+  const read = () => ({ route: parse(currentHash()), state: { stack: currentPath(), scroll: positions.get(currentHash()) ?? {} }, hash: currentHash(), again: opensAgain, tab: active });
   const [nav, setNav] = useState(() => { startSession(); return read(); }), shown = useRef(nav), committed = useRef(nav), settle = useRef<(() => void) | null>(null);
   useLayoutEffect(() => { committed.current = nav; settle.current?.(); settle.current = null; }, [nav]);
   useLayoutEffect(() => {
     const update = (direction?: Direction) => {
       const next = read();
-      if (next.hash === shown.current.hash && next.state.stack.length === shown.current.state.stack.length && next.again === shown.current.again && !(next.route.name === "talk" && next.route.message && direction === "none")) return;
+      if (next.hash === shown.current.hash && next.state.stack.length === shown.current.state.stack.length && next.again === shown.current.again && next.tab === shown.current.tab && !(next.route.name === "talk" && next.route.message && direction === "none")) return;
       const way = direction ?? directionOf(shown.current.state.stack, next.state.stack);
       shown.current = next;
       motion(way, () => new Promise<void>((resolve) => { if (committed.current === shown.current) return resolve(); settle.current?.(); settle.current = resolve; setNav(shown.current); }));
