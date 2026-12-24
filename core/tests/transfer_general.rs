@@ -1357,8 +1357,11 @@ async fn exercise(name: &str, mode: Case) {
         // The goal waits on an open of a line of another page while the line of one accepted item is forgotten.
         admin.batch_execute("INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES ('dock', '*', 'concept', 'Dock', '');
             INSERT INTO memory.lines (line_id, agent_id, page_slug, at, grade, text) OVERRIDING SYSTEM VALUE
-            VALUES (900000, '*', 'dock', '2026-11-20', 'agent', 'Birch oars hang by the dock.');
-            BEGIN; SELECT FROM memory.lines WHERE line_id = 900000 FOR UPDATE").await.unwrap();
+            VALUES (900000, '*', 'dock', '2026-11-20', 'agent', 'Birch oars hang by the dock.')").await.unwrap();
+        admin
+            .batch_execute("BEGIN; SELECT FROM memory.lines WHERE line_id = 900000 FOR UPDATE")
+            .await
+            .unwrap();
         let turn = async {
             let response = client().post(format!("{}/goals/items/{goal}/talk", api(&core)))
                 .header("x-lina-token", TOKEN).header("x-forwarded-for", OWNER_ADDRESS)
