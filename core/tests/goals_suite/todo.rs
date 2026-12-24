@@ -656,7 +656,7 @@ async fn a_hold_waits_for_a_running_forget_without_the_events_lock() {
     let held = post_hold(&core, todo.0, Some(OWNER_ADDRESS), json!({"hold": true}));
     tokio::pin!(held);
     let waits = async {
-        let sql = "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+        let sql = "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
         while !forget.query_one(sql, &[]).await.unwrap().get::<_, bool>(0) {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
