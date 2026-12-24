@@ -82,6 +82,7 @@ DECLARE
     sl_doc jsonb;
     sl_text text;
     sl_redacted text;
+    whole_result boolean;
 BEGIN
     gone_lines := coalesce((SELECT array_agg(DISTINCT 'line:' || id) FROM unnest(coalesce(p_line_ids, '{}')) AS id), '{}');
     gone_spans := coalesce((SELECT array_agg(DISTINCT 'span:' || id) FROM unnest(coalesce(p_span_ids, '{}')) AS id), '{}');
@@ -218,7 +219,13 @@ BEGIN
                 msg_slice_bounds := '{}'::jsonb;
             END IF;
 
-            IF msg_row.tool_name IN ('expand', 'ask') THEN
+            -- A note after the JSON, as on the third identical call, or a cut leaves no object to clean by parts.
+            whole_result := msg_row.tool_name IN ('expand', 'ask') OR (
+                msg_row.tool_name IN ('search', 'open') AND talk.try_jsonb(base_content) IS NULL
+                AND NOT starts_with(base_content, E'<lina-saved-result>\n')
+            );
+            IF whole_result THEN
+                bound_compiled_chars := NULL;
                 -- One span over the whole result, so an open(msg:...) copy of it is cut by the same map.
                 msg_spans := CASE
                     WHEN talk.result_rests_on(
@@ -472,7 +479,11 @@ BEGIN
                         WHERE p ->> 'type' = 'text' AND p ? 'text'
                     ), '');
                     -- A call id can repeat. This line is another call's, whose stored result is clean by now.
-                    IF sl_text <> tmsg_base AND EXISTS (
+                    IF sl_text <> tmsg_base AND NOT talk.result_rests_on(
+                        sl_text,
+                        gone_lines || gone_spans || gone_pages || gone_sums || gone_msgs || gone_refs,
+                        cleared_pages || touched_pages
+                    ) AND EXISTS (
                         SELECT 1 FROM talk.messages AS other
                         WHERE other.conversation_id = conv_key AND other.role = 'tool'
                             AND other.tool_call_id = tmsg_call_id AND other.tool_name = tmsg_tool_name

@@ -5173,6 +5173,48 @@ async fn forget_message_scrubs_earlier_search_and_open_results() {
     }
 }
 
+/// The third identical call gets a note after its JSON. A forget reaches that result too (lina#2505).
+#[tokio::test]
+async fn forget_message_reaches_an_open_result_that_ends_in_a_note() {
+    const GONE: &str = "The locker code is tangerine-4417.";
+    const KEPT: &str = "The bicycle stands behind the bakery.";
+    let db = alpha_db("talk_forget_message_noted");
+    let (_, core) = run(&db, rs! { says("Noted."), says("Noted.") });
+    say_ok(&core, GONE).await;
+    say_ok(&core, KEPT).await;
+    drop(core);
+    let by_text = "SELECT 'msg:' || uid FROM talk.messages WHERE role = 'user' AND strpos(content, $1) > 0";
+    let gone: String = q1(&db, by_text, &[&GONE]).await;
+    let kept: String = q1(&db, by_text, &[&KEPT]).await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_gone_1", open {"ref": &gone}),
+            rcall!("call_gone_2", open {"ref": &gone}),
+            rcall!("call_gone_3", open {"ref": &gone}),
+            rcall!("call_kept_1", open {"ref": &kept}),
+            rcall!("call_kept_2", open {"ref": &kept}),
+            rcall!("call_kept_3", open {"ref": &kept}),
+            says("Read all."),
+            rcall!("call_forget", forget {"refs": [&gone]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Go through what I said.").await;
+    let before = m.requests().last().unwrap().clone();
+    for (call, text) in [("call_gone_3", GONE), ("call_kept_3", KEPT)] {
+        let result = paired_tool_result(&before, call).to_string();
+        assert!(result.contains(text) && result.contains("third identical"), "{call}: {result}");
+    }
+
+    say_ok(&core, &format!("Forget {gone}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
+    for call in ["call_kept_1", "call_kept_3"] {
+        assert_eq!(paired_tool_result(&next, call), paired_tool_result(&before, call));
+    }
+}
+
 #[tokio::test]
 async fn forget_in_alpha_rebuilds_running_beta_engine_holding_an_ask_result() {
     const GONE: &str = "Rowan hides opal tokens in the cistern.";
