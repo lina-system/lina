@@ -1,9 +1,10 @@
 //! Read-only mail channel reader (Gmail REST API with read-only grant).
 //!
-//! Only three HTTP GET calls exist in this module:
+//! Only four HTTP GET calls exist in this module:
 //! - `GET /gmail/v1/users/me/profile`
 //! - `GET /gmail/v1/users/me/messages` (for INBOX and SENT, with `pageToken`)
-//! - `GET /gmail/v1/users/me/messages/{id}?format=full`
+//! - `GET /gmail/v1/users/me/messages/{id}?format=metadata` (only thread, labels and date)
+//! - `GET /gmail/v1/users/me/messages/{id}?format=full` (only once the message may be read)
 //!
 //! No send, draft, modify, mark-read, trash, delete, or attachment download call exists.
 //! A shared mailbox is read like any other. Attachments keep only name and kind.
@@ -23,7 +24,7 @@ use sha2::{Digest, Sha256};
 use url::form_urlencoded::Serializer;
 
 use crate::channels::intake::{ChannelAttachment, ChannelMessage};
-use crate::channels::readers::{ReadError, http_client, load_cursor};
+use crate::channels::readers::{ReadError, http_client, left_out, load_cursor};
 
 pub const DEFAULT_API: &str = "https://gmail.googleapis.com";
 const LABELS: [&str; 2] = ["INBOX", "SENT"];
@@ -55,9 +56,34 @@ pub struct MailDrain {
     pub before: i64,
     pub label_index: usize,
     pub page_token: Option<String>,
-    pub pending_ids: VecDeque<String>,
+    pub pending_ids: VecDeque<PendingMail>,
     #[serde(default)]
     pub unavailable: usize,
+}
+
+/// A listed message whose body is still to be read. Older state files hold the bare id.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(from = "StoredMail")]
+pub struct PendingMail {
+    pub id: String,
+    /// The room. Unknown until a metadata call names it.
+    pub thread: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredMail {
+    Id(String),
+    Mail { id: String, thread: Option<String> },
+}
+
+impl From<StoredMail> for PendingMail {
+    fn from(stored: StoredMail) -> Self {
+        match stored {
+            StoredMail::Id(id) => Self { id, thread: None },
+            StoredMail::Mail { id, thread } => Self { id, thread },
+        }
+    }
 }
 
 enum Call {
@@ -69,6 +95,8 @@ enum Call {
         before: i64,
         page_token: Option<String>,
     },
+    /// What tells whether a message may be read, without its headers, snippet or body.
+    GetMetadata(String),
     GetMessage(String),
 }
 
@@ -98,6 +126,9 @@ impl Call {
                 }
                 format!("{base}/gmail/v1/users/me/messages?{}", qs.finish())
             }
+            Self::GetMetadata(id) => format!(
+                "{base}/gmail/v1/users/me/messages/{id}?format=metadata&fields=id%2CthreadId%2ClabelIds%2CinternalDate"
+            ),
             Self::GetMessage(id) => format!("{base}/gmail/v1/users/me/messages/{id}?format=full"),
         }
     }
@@ -147,8 +178,8 @@ impl<'a> Reader<'a> {
             .map_err(|e| ReadError::decode(e.to_string()))
     }
 
-    async fn get_message(&mut self, id: String) -> Result<MessageFetch, ReadError> {
-        let Some(response) = self.send(Call::GetMessage(id)).await? else {
+    async fn get_message(&mut self, call: Call) -> Result<MessageFetch, ReadError> {
+        let Some(response) = self.send(call).await? else {
             return Ok(MessageFetch::BudgetExhausted);
         };
         if response.status() == StatusCode::NOT_FOUND {
@@ -238,6 +269,14 @@ pub(crate) async fn recheck(
 #[derive(Deserialize)]
 struct MessageRef {
     id: String,
+    #[serde(rename = "threadId")]
+    thread_id: Option<String>,
+}
+
+impl MessageRef {
+    fn thread(&self) -> Option<&str> {
+        self.thread_id.as_deref().filter(|t| !t.is_empty())
+    }
 }
 
 #[derive(Deserialize)]
@@ -324,7 +363,11 @@ pub async fn read_pass(
         unavailable: 0,
     });
 
-    let mut seen_pending: HashSet<String> = drain.pending_ids.iter().cloned().collect();
+    let mut seen_pending: HashSet<String> = drain
+        .pending_ids
+        .iter()
+        .map(|mail| mail.id.clone())
+        .collect();
     while drain.label_index < LABELS.len() {
         let label = LABELS[drain.label_index];
         let Some(list) = reader
@@ -350,7 +393,11 @@ pub async fn read_pass(
         let (messages, next_page) = list.page()?;
         for item in messages {
             if !cursor.known_keys.contains(&item.id) && seen_pending.insert(item.id.clone()) {
-                drain.pending_ids.push_back(item.id);
+                let thread = item.thread().map(str::to_owned);
+                drain.pending_ids.push_back(PendingMail {
+                    id: item.id,
+                    thread,
+                });
             }
         }
         match next_page {
@@ -363,12 +410,34 @@ pub async fn read_pass(
     }
 
     let mut out = Vec::new();
-    while let Some(id) = drain.pending_ids.front().cloned() {
+    while let Some(PendingMail { id, thread }) = drain.pending_ids.front().cloned() {
         if cursor.known_keys.contains(&id) {
             drain.pending_ids.pop_front();
             continue;
         }
-        match reader.get_message(id).await? {
+        let mut room = thread;
+        if room.is_none() {
+            match reader.get_message(Call::GetMetadata(id.clone())).await? {
+                MessageFetch::BudgetExhausted => break,
+                MessageFetch::NotFound => {
+                    drain.unavailable += 1;
+                    drain.pending_ids.pop_front();
+                    continue;
+                }
+                MessageFetch::Found(msg) => room = msg.thread_id.filter(|t| !t.is_empty()),
+            }
+        }
+        // Without a room nobody can say whether the message may be read.
+        let Some(room) = room else {
+            drain.unavailable += 1;
+            drain.pending_ids.pop_front();
+            continue;
+        };
+        if left_out(owner, "mail", Some(&account), &room).await? {
+            drain.pending_ids.pop_front();
+            continue;
+        }
+        match reader.get_message(Call::GetMessage(id)).await? {
             MessageFetch::BudgetExhausted => break,
             MessageFetch::NotFound => {
                 drain.unavailable += 1;
@@ -376,7 +445,7 @@ pub async fn read_pass(
             }
             MessageFetch::Found(msg) => {
                 drain.pending_ids.pop_front();
-                if let Some(converted) = convert_message(*msg, &account, &cursor.left_out_rooms) {
+                if let Some(converted) = convert_message(*msg, &account, room) {
                     out.push(converted);
                 }
             }
@@ -399,19 +468,7 @@ pub async fn read_pass(
     Ok(out)
 }
 
-fn convert_message(
-    msg: FullMessage,
-    account: &str,
-    left_out_rooms: &HashSet<String>,
-) -> Option<ChannelMessage> {
-    let room = msg
-        .thread_id
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| msg.id.clone());
-    if left_out_rooms.contains(&room) {
-        return None;
-    }
-
+fn convert_message(msg: FullMessage, account: &str, room: String) -> Option<ChannelMessage> {
     let headers = msg
         .payload
         .as_ref()

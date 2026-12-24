@@ -124,6 +124,20 @@ fn parts(manifest: &Path, folder: &str, extension: &str) -> String {
     array
 }
 
+/// The releases, by the names of their notes: `docs/releases/<version>.md`.
+fn releases(manifest: &Path) -> String {
+    let directory = manifest.join("../docs/releases");
+    println!("cargo:rerun-if-changed={}", directory.display());
+    let mut names: Vec<String> = fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter_map(|name| name.strip_suffix(".md").map(str::to_owned))
+        .filter(|name| name.starts_with(|first: char| first.is_ascii_digit()))
+        .collect();
+    names.sort();
+    format!("{names:?}")
+}
+
 fn talk_modules(manifest: &Path, out: &Path) -> std::io::Result<()> {
     let directory = manifest.join("tests/talk");
     println!("cargo:rerun-if-changed={}", directory.display());
@@ -157,6 +171,7 @@ fn main() -> std::io::Result<()> {
     if cfg!(all(feature = "engine", feature = "test-tools")) {
         talk_modules(&manifest, &out)?;
     }
+    fs::write(out.join("releases.rs"), releases(&manifest))?;
     for (file, folder, extension) in [
         ("how_parts.rs", "workflows/how", "md"),
         ("what_parts.rs", "workflows/what", "md"),

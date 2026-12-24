@@ -11,7 +11,7 @@ interface Entry { data?: unknown; receivedAt?: number; status: Status; asked?: n
 export type Want = readonly (readonly [RouteName, string?])[];
 export type LiveState = "connecting" | "open" | "down";
 export const LIST_ROUTES: Want = [["items"], ["items", finalItems()], ["agents"]];
-export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "status", "dnd", "modelUses", "agentUsage", "connections", "settings", "settingsHistory", "settingsModels", "report", "reports", "desk", "automations"]);
+export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "status", "modelUses", "agentUsage", "connections", "settings", "settingsHistory", "settingsModels", "report", "reports", "desk", "automations"]);
 export const SLOW_ROUTES: Want = WORK_ONLY ? [] : [["settingsModels"]];
 export const SLOW_REFRESH_S = 60;
 export interface StoreOptions { readonly afterPaint?: () => Promise<void>; readonly stored?: StoredCopy | null; }

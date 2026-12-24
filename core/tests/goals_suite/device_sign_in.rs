@@ -190,7 +190,7 @@ async fn only_the_requesting_owner_device_can_read_a_live_prompt() {
         let id = data["ask"].as_str().unwrap();
         let answer = node("/node/poll", "fixture")
             .json(&json!({
-                "room":0, "tools":["codex"], "claims":[], "accepts_sign_in":true,
+                "build":lina_core::VERSION, "room":0, "tools":["codex"], "claims":[], "accepts_sign_in":true,
                 "accepts_device_sign_in":case != "legacy",
                 "facts":{"os":"linux","arch":"x86_64","cpus":1,"memory":1,"slots":1,"steady":true,"fast_link":true}
             }))

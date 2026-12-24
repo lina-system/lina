@@ -4,13 +4,13 @@ How a change reaches `main` under GitHub required checks:
 
 1. **Issue.** Include `## Summary`, observable `## Done when` boxes, `## Context` (`Depends on: #n` or `none`), and `Size: S|M|L` ([template repo](https://github.com/lina-system/.github/tree/main/ISSUE_TEMPLATE)).
 2. **Start.** Only start an issue whose `Blocked by` dependencies are closed. Wait for chained dependencies to merge into `main`.
-3. **Labels & milestones.** Set milestone (a version such as `0.2.0`, `Upkeep (rolling)`, or a topic's `<Topic> (later)`), kind, and size at open ([versioning](versioning.md)). Urgent blockers carry `priority/1` with a one-line reason.
+3. **Labels & milestones.** Set milestone (`Upkeep (rolling)`, a topic's `<Topic> (later)`, or a version's when that release's scope includes the issue), kind, and size at open ([versioning](versioning.md#version-numbers)). An issue without a target version is reviewed [as below](#issues-without-a-target-version). Urgent blockers carry `priority/1` with a one-line reason.
 4. **Pull request.** One PR per issue into `main` from `<type>/<issue>-<slug>`, body with `Closes #<n>`, checked `## Done when`, and `## Verification` (commands + real output; see [Verification](#verification)). For a user-visible change, add `changelog.d/<issue>.md` with [one bullet per change](../../changelog.d/README.md). Otherwise add `no-changelog`. Small one-line fixes/typos may carry `no-issue`.
 5. **Parallel work.** Avoid concurrent edits on the same storage/wire/command contract; everything else runs in parallel.
 6. **Required checks.** See [CI](ci.md#required-checks-on-main) for the checks that `Lint` runs and the other required jobs. UI PRs (`ui` label) also run browser QA against `apps/.agents/skills/verify-lina-app/`. Automated reviews follow `## Code Review Rules` in [AGENTS.md](../../AGENTS.md).
 7. **Merge.** Only enqueue when every required check and `main` CI are green on the current head, with the [enqueue command](#enqueue); never `--admin`. A branch that adds a migration first passes the [migration number check](../../.agents/skills/store-migration/SKILL.md#before-the-last-push-and-before-enqueueing). Never merge over red `main` except via `main-red-fix` (passing a check red on `main` without adding reds) or explicit owner `main-red-approved` label. The gate still takes `dev-red-fix` and `dev-red-approved` as the same labels. Never push past intended red checks.
 8. **Post-merge.** Unresolved P2/P3 findings either fix/decline in one small follow-up round or file a normal issue; never file bundle follow-up issues. If `main` turns red, see [When `main` turns red](#when-main-turns-red).
-9. **Release.** An epic closes when its issues are done and its exit check passed; during the alpha `0.1.0-alpha.N` is tagged, with the owner's approval, after an epic of milestone `0.1.0` closes, and after it `0.M.P` once its milestone closes ([versioning](versioning.md)).
+9. **Release.** An epic closes when its issues are done and its exit check passed; during the alpha `0.1.0-alpha.N` is tagged, with the owner's approval, after an epic of `0.1.0` closes, and after it `0.M.P` once its version's milestones close ([versioning](versioning.md#making-a-release)).
 
 ## When `main` turns red
 
@@ -50,6 +50,39 @@ From 2026-12-17 the owner trials this rule: do not merge `main` into a branch ju
 4. the branch depends on a change that just merged.
 
 The merge queue still tests the merged tree, so a branch that is behind `main` is not unchecked. The owner ends the trial and restores "merge `main` into the branch before merging" if queue removals caused by merged-tree clashes rise above the 6 of 54 removals measured before the trial.
+
+## Issues without a target version
+
+A review of these issues decides where each one belongs and what it waits for. It changes an issue's milestone, labels and text. It never closes an issue because of its age, milestone or label, and it never leads to a tag: an issue closes when its `## Done when` is met, or when a person records why it is a duplicate or no longer wanted, and a release follows [its own steps](versioning.md#making-a-release) with the owner's approval.
+
+Read the current topics and the issues that have none. Take topic names from this list, not from an older issue or document:
+
+```sh
+gh api --paginate 'repos/lina-system/lina/milestones?state=open&per_page=100' --jq '.[] | [.number, .title, .open_issues] | join("  ")'
+gh issue list --repo lina-system/lina --state open --search 'no:milestone' --limit 200
+```
+
+`Upkeep (rolling)` is maintenance that never finishes as a whole: flaky tests, CI, and follow-ups of merged work. A `<Topic> (later)` milestone groups work toward one outcome that has no version yet. Neither is a release.
+
+| Issue | What to do |
+| --- | --- |
+| **Rolling follow-up**, in `Upkeep (rolling)` | Keep it there while it is plain maintenance. Move it to an open topic when that topic's outcome depends on it. |
+| **Unassigned**, no milestone | Give it the open topic whose outcome it serves, or `Upkeep (rolling)` for maintenance. Add a missing kind, size, `## Done when` and `Depends on`. When no topic fits, leave it unassigned and ask in the issue. |
+| **Explicit hold**, says it is on hold | Keep it open in its topic with the hold and its reason. Do not start it. Only a recorded decision lifts the hold; a review does not. |
+| **Deferred topic item with a trigger**, says what would start it | Check whether the trigger has happened. If not, leave it. If so, record the evidence in the issue, and it may start under step 2. If the text names no trigger, ask for one. |
+
+Any of them joins a release only when it is explicitly assigned to that release's scope. A trigger that happened, a finished topic or a full milestone does not assign it. Moving an issue to a topic does not start it either.
+
+The [roadmap](https://github.com/lina-system/lina/issues/1) is an index, not product work, so it gets none of these dispositions, whatever milestone it carries. Check it on its own: its topic links open the current open milestones, and the release it calls latest is the latest published one.
+
+History stays as it is. Do not reopen, rename or empty a closed milestone, move its closed issues, or touch a published tag. Older names read as follows:
+
+- **`Later`** (closed) was the one place for all unscheduled work. The `(later)` topics replaced it. Its rule that an issue says why it waits and what would start it still helps, as the trigger above.
+- **The one-cycle limit** in the description of `Upkeep (rolling)`, with a sweep before each alpha tag, comes from an earlier version of this page. It is no longer a rule: an old item is not closed or moved for its age, and open upkeep does not hold back a tag.
+- **Stage names** such as `M4` or `M5`, and closed milestones such as `0.2.0`, record an earlier plan. An open issue that mentions one is not assigned to that release.
+- **`follow-up`** and **`Upkeep`** labels say where an issue came from, not which milestone it belongs to. **`idea`** marks direction kept for later design, and no work starts from it alone. **`priority/1`** is urgency, not a target version.
+
+An issue that CI opened starts in `Upkeep (rolling)` or with no milestone, and may since have moved to a topic ([where CI files its issues](ci.md#where-ci-files-its-issues)). The topic it is in now is the one that counts.
 
 ## Verification
 

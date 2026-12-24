@@ -42,7 +42,10 @@ pub struct OutboundCa {
 
 impl OutboundCa {
     pub fn generate() -> Self {
-        let ca_key = random_signing_key();
+        Self::with_keys(random_signing_key(), random_signing_key())
+    }
+
+    fn with_keys(ca_key: SigningKey, leaf_key: SigningKey) -> Self {
         let ca_pub = uncompressed_point(&ca_key);
         let ca_spki = encode_spki(&ca_pub);
         let ca_ski = key_id(&ca_pub);
@@ -64,7 +67,6 @@ impl OutboundCa {
         );
         let ca_pem = to_pem(&ca_der);
 
-        let leaf_key = random_signing_key();
         let leaf_pub = uncompressed_point(&leaf_key);
         let leaf_spki = encode_spki(&leaf_pub);
         let leaf_key_der = encode_pkcs8(&leaf_key, &leaf_pub);
@@ -116,7 +118,7 @@ impl OutboundCa {
                 extension(OID_AUTHORITY_KEY_ID, false, &aki),
             ],
         );
-        let signing_key = rustls::crypto::ring::sign::any_ecdsa_type(&PrivateKeyDer::Pkcs8(
+        let signing_key = rustls::crypto::aws_lc_rs::sign::any_ecdsa_type(&PrivateKeyDer::Pkcs8(
             PrivatePkcs8KeyDer::from(self.leaf_key_der.clone()),
         ))
         .expect("generated P-256 PKCS#8 key is valid");
@@ -327,18 +329,20 @@ mod tests {
             .add(CertificateDer::from(ca.ca_der().to_vec()))
             .unwrap();
         let client_cfg = Arc::new(
-            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_root_certificates(roots)
-                .with_no_client_auth(),
+            ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
         );
 
         for host in ["api.example.com", "127.0.0.1"] {
             let leaf = ca.leaf_for(host);
             let server_cfg = Arc::new(
                 ServerConfig::builder_with_provider(Arc::new(
-                    rustls::crypto::ring::default_provider(),
+                    rustls::crypto::aws_lc_rs::default_provider(),
                 ))
                 .with_safe_default_protocol_versions()
                 .unwrap()
@@ -363,6 +367,18 @@ mod tests {
             assert_eq!(&reply, b"ping");
             server.await.unwrap();
         }
+    }
+
+    #[test]
+    fn the_tls_provider_keeps_the_leaf_key_fingerprint() {
+        let key = |byte: u8| SigningKey::from_bytes(&[byte; 32].into()).unwrap();
+        let leaf = OutboundCa::with_keys(key(1), key(2)).leaf_for("api.example.com");
+        leaf.keys_match().unwrap();
+        // SHA-256 of the public key `openssl ec -pubout -outform DER` writes for the same private key.
+        assert_eq!(
+            base16ct::lower::encode_string(&Sha256::digest(leaf.key.public_key().unwrap())),
+            "5a07a723c7956830ae2e6be0ef71b3991162f5ea42d2d54b869cf216734d78d3"
+        );
     }
 
     #[derive(Debug)]
