@@ -10,6 +10,7 @@ use tokio::task::JoinHandle;
 use super::*;
 use crate::background::{detach_until_stopped, hold_jobs, stop_during_the_insert};
 use crate::magpie::Request;
+use crate::turn::verdicts::{decision, decisions, made};
 
 const WINDOW: i32 = 4_000;
 const APPROVED: &str = "chmod 777 synthetic-path";
@@ -1119,6 +1120,44 @@ async fn a_kept_yes_whose_card_is_reopened_lets_nothing_run() {
             .await;
         c.assert_one_card("a2").await;
         assert_eq!(kept.ran(APPROVED), usize::from(!reopened), "{name}");
+    }
+}
+
+/// The history names the last verdict on the call, not the one that let it run before the yes was taken back.
+#[tokio::test]
+async fn the_history_names_the_refusal_of_a_kept_yes_that_was_taken_back() {
+    for (name, reopened, rules) in [
+        (
+            "kept_history_reopened",
+            true,
+            ["blocked policy.block.taken_back"],
+        ),
+        ("kept_history", false, ["allowed approval.grant"]),
+    ] {
+        let (kept, card) = Kept::approved(name).await;
+        let done = [
+            made("made", &[("kept", "bash")]),
+            answer_frame("done", Some(9), "Done."),
+        ];
+        let act = kept.act("a1", "kept", APPROVED);
+        let talking = kept.keep("Open the folder.", act, &done).await;
+        if reopened {
+            assert_eq!(kept.on_card(&card, "reopen").await, 200);
+        }
+        drop(kept.held.take());
+        talking.await.unwrap();
+        let mut named = Vec::new();
+        for (_, id) in decisions(&kept.c.history().await, "Done.") {
+            let row = decision(&kept.c, id.expect("the call names its decision")).await;
+            assert!(row["label"].as_str().is_some_and(|l| !l.is_empty()));
+            let part = |v: &Value| v.as_str().unwrap().to_owned();
+            named.push(format!(
+                "{} {}",
+                part(&row["kind"]),
+                part(&row["evidence"]["rule"])
+            ));
+        }
+        assert_eq!(named, rules, "{name}");
     }
 }
 

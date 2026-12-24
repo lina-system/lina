@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::permissions::ask::Act;
 use crate::permissions::ask::todo::{Key, Kind};
 use crate::permissions::decision;
+use crate::permissions::policy::AllowRule;
 use crate::store::{AgentId, StoreError, Transaction};
 
 #[derive(Clone, Copy, Debug)]
@@ -345,13 +346,12 @@ where
     {
         return Ok(Err(GrantRefusal::AlreadyUsed));
     }
-    let allowed_id = decision::allowed(
+    let allowed = decision::allowed(
         tx,
         check.agent,
         Some(check.conversation),
         &format!("{} {}", check.action, check.target),
-        "approval.grant",
-        "allowed by the owner's explicit approval on its card",
+        AllowRule::ApprovalGrant,
         json!({
             "card": check.card_id,
             "answer_id": check.answer_id,
@@ -360,12 +360,13 @@ where
             "revision": check.revision,
             "decision": check.decision_id,
         }),
+        None,
     )
     .await?;
     Ok(Ok(CheckedGrant {
         consumed: true,
         request_turn,
-        allowed_decision_id: Some(allowed_id),
+        allowed_decision_id: Some(allowed.id()),
     }))
 }
 

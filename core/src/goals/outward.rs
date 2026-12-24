@@ -255,7 +255,7 @@ async fn decide(
     again: bool,
     receipts: &[super::acts::PriorReceipt],
 ) -> Result<Standing, StoreError> {
-    if let Some(floor) = card.spend(tx, holder.conversation).await? {
+    if let Some(floor) = card.spend(tx, &holder.agent, holder.conversation).await? {
         return Ok(Standing::Go { floor });
     }
     if let Some(open) = tx.query_opt(OPEN, &[&card.once]).await? {

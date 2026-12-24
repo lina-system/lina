@@ -3,10 +3,14 @@
 //!
 //! The first kind is a snapshot kept before a command that may write runs (crate::permissions::keep). An undo puts
 //! its scopes back once each still looks as the command left it, and is a row of its own; so is the removal of a
-//! snapshot past its retention period or above the store limit. A call the rules refuse
-//! A call the rules refuse because it would change the engine's state, or a command refused for writing outside its
-//! confined folder (lina#566), is a `refused` row (lina#692).
+//! snapshot past its retention period or above the store limit. A call the rules refuse because it would change the
+//! engine's state, or a command refused for writing outside its confined folder (lina#566), is a `refused` row
+//! (lina#692).
+//!
+//! Each call's verdict is a row that names its rule and the call (lina#586): `allowed` or `kept` when it ran, `blocked`
+//! or `refused` when it did not. A call runs only on an [`Allowed`], which nothing but the writer of such a row makes.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::time::Duration;
 
@@ -17,9 +21,56 @@ use uuid::Uuid;
 
 use crate::nodes::{self, MachineId};
 use crate::permissions::keep::{self, Handle, Unrestored};
-use crate::permissions::redact;
+use crate::permissions::policy::{AllowRule, BlockRule};
+use crate::permissions::{redact, words};
 use crate::scheduler::{self, RoutineId};
 use crate::store::{AgentId, Store, StoreError, Transaction};
+
+/// Proof that a call was let through: the decision row that names its rule. The rows' writers here make it and nothing
+/// else can, so a path that lets a call run cannot leave its rule out (lina#586).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Allowed(i64);
+
+impl Allowed {
+    pub fn id(self) -> i64 {
+        self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unrecorded() -> Self {
+        Self(0)
+    }
+}
+
+/// The call a verdict is about. The model picks call ids, so only the turn and the id together name one.
+#[derive(Clone, Copy, Debug)]
+pub struct CallRef<'a> {
+    pub turn: Uuid,
+    pub call: &'a str,
+    pub tool: &'a str,
+    pub server: Option<&'a str>,
+    /// Made by a subagent, whose call ids may repeat the turn's own.
+    pub subagent: bool,
+    /// About the files a running search found, under the id of the search itself.
+    pub search: bool,
+}
+
+impl CallRef<'_> {
+    /// Puts the call into a row's evidence as it is, since a reader looks the row up by it.
+    fn name_in(&self, evidence: &mut Value) {
+        evidence["turn"] = json!(self.turn);
+        evidence["call"] = json!(self.call);
+        evidence["tool"] = json!(self.tool);
+        if let Some(server) = self.server {
+            evidence["server"] = json!(server);
+        }
+        for (flag, set) in [("subagent", self.subagent), ("search", self.search)] {
+            if set {
+                evidence[flag] = json!(true);
+            }
+        }
+    }
+}
 
 const ROUTINE: &str = "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence, undo)
     VALUES ($1, $2, 'routine', $3, 'created a routine', $4, $5)";
@@ -84,6 +135,18 @@ const ACT: &str =
 const ALLOWED: &str =
     "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
     VALUES ($1, $2, 'allowed', $3, $4, $5) RETURNING decision_id";
+const BLOCKED: &str =
+    "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
+    VALUES ($1, $2, $3, $4, $5, $6)";
+/// The verdict of each call the turns of one conversation made themselves, in the order they were given. The
+/// conversation's column is what finds the rows: row-level security keeps a condition on the JSON out of an index search.
+pub const OF_TURNS: &str = "SELECT (evidence ->> 'turn')::uuid, evidence ->> 'call', decision_id,
+        (evidence ->> 'replaces')::bigint
+    FROM permissions.decisions
+    WHERE agent_id = $1 AND conversation_id = $2 AND evidence ? 'call' AND evidence ->> 'turn' = ANY($3)
+        AND kind IN ('allowed', 'kept', 'blocked', 'refused')
+        AND NOT evidence ?| ARRAY['subagent', 'search']
+    ORDER BY decision_id";
 const APPLICABLE: &str = "SELECT decision_id, kind, choice FROM permissions.standing_decisions
     WHERE agent_id = $1
       AND (conversation_id IS NULL OR conversation_id IS NOT DISTINCT FROM $2)
@@ -99,7 +162,7 @@ const LIST: &str = "SELECT jsonb_build_object(
         'what', d.what,
         'choice', d.choice,
         'evidence', d.evidence,
-        'standing', (d.kind NOT IN ('withdrawn', 'approval_answer', 'allowed')
+        'standing', (d.kind NOT IN ('withdrawn', 'approval_answer', 'allowed', 'blocked', 'guarded')
             AND NOT EXISTS (
                 SELECT FROM permissions.decisions AS w
                 WHERE w.kind = 'withdrawn' AND w.evidence -> 'decision' = to_jsonb(d.decision_id)
@@ -121,13 +184,17 @@ const GET: &str = "SELECT jsonb_build_object(
         'what', d.what,
         'choice', d.choice,
         'evidence', d.evidence,
-        'standing', (d.kind NOT IN ('withdrawn', 'approval_answer', 'allowed')
+        'standing', (d.kind NOT IN ('withdrawn', 'approval_answer', 'allowed', 'blocked', 'guarded')
             AND NOT EXISTS (
                 SELECT FROM permissions.decisions AS w
                 WHERE w.kind = 'withdrawn' AND w.evidence -> 'decision' = to_jsonb(d.decision_id)
             )),
         'at', floor(extract(epoch FROM d.at))::bigint,
         'spent_by', d.spent_by
+    ), (
+        SELECT g.evidence ->> 'guard' FROM permissions.decisions AS g
+        WHERE g.kind = 'guarded' AND g.evidence -> 'allowed' = to_jsonb(d.decision_id)
+        ORDER BY g.decision_id LIMIT 1
     )
     FROM permissions.decisions AS d
     WHERE d.decision_id = $1";
@@ -141,6 +208,8 @@ pub const KINDS: &[&str] = &[
     "withdrawn",
     "approval_answer",
     "allowed",
+    "blocked",
+    "guarded",
 ];
 const SETTLE: &str = "UPDATE permissions.decisions SET undo = jsonb_set(undo, '{after}', $2)
     WHERE decision_id = $1 AND NOT undo ? 'after'";
@@ -166,6 +235,10 @@ pub(crate) struct Remote {
     pub after: Option<Vec<Option<String>>>,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "maps the kept row, its remote handle and the call it is the verdict of"
+)]
 pub(crate) async fn kept_on_node(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -174,10 +247,12 @@ pub(crate) async fn kept_on_node(
     rules: &[&str],
     remote: &Remote,
     paths: &[std::path::PathBuf],
-) -> Result<i64, StoreError> {
+    call: &CallRef<'_>,
+) -> Result<Allowed, StoreError> {
     nodes::lock_snapshot_registration(tx, MachineId(remote.ssh_node)).await?;
-    let evidence = json!({"rules":rules,"kept":paths,"node":remote.ssh_node});
-    Ok(tx
+    let mut evidence = json!({"rules":rules,"kept":paths,"node":remote.ssh_node,"rule":AllowRule::KeptOnNode.id()});
+    call.name_in(&mut evidence);
+    let id = tx
         .query_one(
             KEPT,
             &[
@@ -189,10 +264,11 @@ pub(crate) async fn kept_on_node(
             ],
         )
         .await?
-        .get(0))
+        .get(0);
+    Ok(Allowed(id))
 }
 
-/// Writes the row of a command that ran after the core kept a copy of what it changes; its handle has no `after`
+/// Writes the row of a call the core let through after keeping a copy of what it changes; its handle has no `after`
 /// prints until [`settle`] records them.
 pub async fn kept(
     tx: &Transaction<'_>,
@@ -201,13 +277,44 @@ pub async fn kept(
     command: &str,
     rules: &[&str],
     handle: &Handle,
+    call: &CallRef<'_>,
+) -> Result<Allowed, StoreError> {
+    let mut evidence = json!({"rule": AllowRule::KeptCopy.id()});
+    call.name_in(&mut evidence);
+    keep_row(tx, agent, conversation, command, rules, handle, evidence)
+        .await
+        .map(Allowed)
+}
+
+/// Writes the row of the copy kept for a command the person approved. The row of that approval is the call's verdict, so
+/// this one names no rule and no call, and lets nothing run.
+pub async fn kept_approved(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    command: &str,
+    rules: &[&str],
+    handle: &Handle,
+) -> Result<i64, StoreError> {
+    keep_row(tx, agent, conversation, command, rules, handle, json!({})).await
+}
+
+async fn keep_row(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    command: &str,
+    rules: &[&str],
+    handle: &Handle,
+    mut evidence: Value,
 ) -> Result<i64, StoreError> {
     let paths: Vec<String> = handle
         .roots
         .iter()
         .map(|r| r.path.display().to_string())
         .collect();
-    let evidence = json!({"rules": rules, "kept": paths});
+    evidence["rules"] = json!(rules);
+    evidence["kept"] = json!(paths);
     let undo = serde_json::to_value(handle).expect("a handle serializes");
     let row = tx
         .query_one(
@@ -224,7 +331,48 @@ pub async fn kept(
     Ok(row.get(0))
 }
 
-/// Writes the row of a call the rules refused without asking, with the reason the model read as `choice`.
+/// Why a call did not run, in the words the model read.
+#[derive(Clone, Copy, Debug)]
+pub struct Refusal<'a> {
+    pub rule: BlockRule,
+    pub what: &'a str,
+    pub reason: &'a str,
+    /// Whether later judgments may rest on it (`refused`). Any other block is the verdict of that call alone (`blocked`).
+    pub stands: bool,
+    /// The verdict that let the call run, when it was judged again before the engine was told.
+    pub replaces: Option<Allowed>,
+}
+
+/// Writes the verdict of a call the rules did not let run (lina#586).
+pub async fn blocked(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    refusal: Refusal<'_>,
+    call: &CallRef<'_>,
+) -> Result<(), StoreError> {
+    let kind = if refusal.stands { "refused" } else { "blocked" };
+    let mut evidence = json!({"rule": refusal.rule.id()});
+    if let Some(Allowed(id)) = refusal.replaces {
+        evidence["replaces"] = json!(id);
+    }
+    call.name_in(&mut evidence);
+    tx.execute(
+        BLOCKED,
+        &[
+            &agent.as_str(),
+            &conversation,
+            &kind,
+            &redact::stored(refusal.what),
+            &redact::stored(refusal.reason),
+            &Json(evidence),
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Writes the row of an outward act Permissions refused without asking, with the reason as `choice`.
 pub async fn refused(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -316,35 +464,63 @@ fn clean_evidence(value: Value) -> Value {
     }
 }
 
-/// Records the rule or recorded decision that allowed a call (lina#586, lina#2213).
+/// Records the rule or recorded decision that allowed a call (lina#586, lina#2213). An outward act of a run and an
+/// approval spent through the API are no call of a turn, and name none.
 pub async fn allowed(
     tx: &Transaction<'_>,
     agent: &AgentId,
     conversation: Option<Uuid>,
     what: &str,
-    rule: &str,
-    reason: &str,
+    rule: AllowRule,
     evidence: Value,
-) -> Result<i64, StoreError> {
+    call: Option<&CallRef<'_>>,
+) -> Result<Allowed, StoreError> {
     let what = redact::stored(what);
     let mut evidence = clean_evidence(evidence);
     if !evidence.is_object() {
         evidence = json!({});
     }
-    evidence["rule"] = json!(rule);
-    Ok(tx
+    evidence["rule"] = json!(rule.id());
+    if let Some(call) = call {
+        call.name_in(&mut evidence);
+    }
+    let id = tx
         .query_one(
             ALLOWED,
             &[
                 &agent.as_str(),
                 &conversation,
                 &what,
-                &reason,
+                &rule.reason(),
                 &Json(evidence),
             ],
         )
         .await?
-        .get(0))
+        .get(0);
+    Ok(Allowed(id))
+}
+
+/// The verdict rows of the calls these turns of the conversation made themselves, by turn and call id. A turn may use a
+/// call id again, so each id has its rows in the order of its calls. A row that replaces another stands for the same call.
+pub async fn of_turns(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    turns: &[Uuid],
+) -> Result<HashMap<(Uuid, String), VecDeque<i64>>, StoreError> {
+    let turns: Vec<String> = turns.iter().map(Uuid::to_string).collect();
+    let mut verdicts: HashMap<_, VecDeque<i64>> = HashMap::new();
+    for row in tx
+        .query(OF_TURNS, &[&agent.as_str(), &conversation, &turns])
+        .await?
+    {
+        let of_call = verdicts.entry((row.get(0), row.get(1))).or_default();
+        if let Some(replaced) = row.get::<_, Option<i64>>(3) {
+            of_call.retain(|id| *id != replaced);
+        }
+        of_call.push_back(row.get(2));
+    }
+    Ok(verdicts)
 }
 
 /// Returns the latest non-withdrawn standing decision matching `(agent, conversation, what)`.
@@ -393,12 +569,20 @@ pub async fn list(
         .collect())
 }
 
-/// Reads one decision row by id.
+/// Reads one decision row by id, with the label of the rule it names and the guard that refused the call after it was
+/// allowed, where there is one (lina#586).
 pub async fn get(tx: &Transaction<'_>, decision_id: i64) -> Result<Option<Value>, StoreError> {
-    Ok(tx
-        .query_opt(GET, &[&decision_id])
-        .await?
-        .map(|row| row.get(0)))
+    let Some(row) = tx.query_opt(GET, &[&decision_id]).await? else {
+        return Ok(None);
+    };
+    let mut found: Value = row.get(0);
+    if let Some(label) = found["evidence"]["rule"].as_str().and_then(words::verdict) {
+        found["label"] = json!(label);
+    }
+    if let Some(guard) = row.get::<_, Option<String>>(1) {
+        found["guard"] = json!(guard);
+    }
+    Ok(Some(found))
 }
 
 /// Records how each kept path looked once the command ended, which an undo compares with.

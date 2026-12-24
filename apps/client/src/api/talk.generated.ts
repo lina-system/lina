@@ -865,6 +865,11 @@ export interface components {
         ToolStep: "searching_the_web" | "reading_a_page" | "running_a_command" | "reading_a_file" | "writing_a_file" | "todo_list" | "goal" | "memory" | "report" | "asking_the_person" | "making_a_view" | "opening_a_view" | "changing_a_view" | "removing_a_view" | "other";
         UsedTool: {
             call_id: string;
+            /**
+             * Format: int64
+             * @description The decision that says why the call ran or did not (getDecision), read when the owner opens the call. Absent for a call made before verdicts were stored, one the engine ended without asking the core, and one whose refusal could not be stored.
+             */
+            decision?: number;
             found?: components["schemas"]["Found"];
             ms?: number;
             preview: string;

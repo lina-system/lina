@@ -331,6 +331,8 @@ button.steps-row { min-height: 26px; }
 .steps-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 /* What a search or a page read found (lina#686): one line per page, site and title, outside data as plain text. */
 .step-found { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px 6px; padding: 2px 12px; border-left: 2px solid var(--separator); list-style: none; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+/* The rule behind an opened call (lina#586), under the call's words. */
+.step-rule { padding: 0 0 4px 22px; color: var(--label-2); overflow-wrap: anywhere; }
 .step-icon { flex: none; width: 14px; height: 14px; }
 .step-icon.is-running { color: var(--accent); animation: step-turn 0.9s linear infinite; }
 .step-chevron { color: var(--label-2); transition: transform var(--motion); }

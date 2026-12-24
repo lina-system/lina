@@ -1,4 +1,4 @@
-import type { ModelUsesPatch, ActivityLine, AgentCard, AgentChange, AgentSettings, NotebookDetail, NotebookEntries, AgentTalkEvent, AgentTalkHistory, Answer, Automation, AutomationAction, ChangeMessage, CodexDevicePrompt, CodexDeviceRequest, DeviceAsk, Item, Items, NewItem, NewTitle, NodeChange, NodeDetails, NodeInvite, NodeUpdate, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest, TalkSources, WorkSearch } from "../api/client";
+import type { ModelUsesPatch, ActivityLine, AgentCard, AgentChange, AgentSettings, NotebookDetail, NotebookEntries, AgentTalkEvent, AgentTalkHistory, CallDecision, Answer, Automation, AutomationAction, ChangeMessage, CodexDevicePrompt, CodexDeviceRequest, DeviceAsk, Item, Items, NewItem, NewTitle, NodeChange, NodeDetails, NodeInvite, NodeUpdate, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest, TalkSources, WorkSearch } from "../api/client";
 import type { components } from "../api/goals.generated";
 import type { Lookup } from "./desk-versions";
 import type { readFeed, readTimeline, readScenarios, readScenario } from "../api/unbuilt";
@@ -92,6 +92,7 @@ export interface Source {
   picture(path: string, signal?: AbortSignal): Promise<ReportImage>;
   readonly deskVersions?: import("./desk-versions").VersionSource;
   goalSources(goal: string, instruction?: string, signal?: AbortSignal): Promise<ReadResult<GoalSources>>;
+  callDecision(id: number): Promise<ReadResult<CallDecision>>;
   deskLookup(repo: string, path: string, signal?: AbortSignal): Promise<ReadResult<Lookup>>;
   deskSearch(q: string, signal?: AbortSignal): Promise<ReadResult<DeskSearch>>;
   deskFile(repo: string, path: string): Promise<DeskFile>;

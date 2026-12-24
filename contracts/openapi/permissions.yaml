@@ -55,7 +55,7 @@ paths:
       parameters:
         - {name: agent, in: query, required: false, schema: {type: string}}
         - {name: conversation, in: query, required: false, schema: {type: string, format: uuid}}
-        - {name: kind, in: query, required: false, schema: {type: string, enum: [kept, undone, removed, refused, act, routine, withdrawn, approval_answer, allowed]}}
+        - {name: kind, in: query, required: false, schema: {type: string, enum: [kept, undone, removed, refused, act, routine, withdrawn, approval_answer, allowed, blocked, guarded]}}
         - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 200}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DecisionsView'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /decisions/{id}:
@@ -152,10 +152,12 @@ components:
         id: {type: integer, format: int64}
         agent: {type: string}
         conversation_id: {type: string, format: uuid, nullable: true}
-        kind: {type: string, enum: [kept, undone, removed, refused, act, routine, withdrawn, approval_answer, allowed]}
+        kind: {type: string, enum: [kept, undone, removed, refused, act, routine, withdrawn, approval_answer, allowed, blocked, guarded]}
         what: {type: string}
         choice: {type: string}
         evidence: {type: object, additionalProperties: true}
+        label: {type: string, description: 'On getDecision only: the rule or approval the row names, in the owner''s words (lina#586). Absent when the row names none.'}
+        guard: {type: string, description: 'On getDecision only: the stable id of the guard that refused the call before its first step, after this decision allowed it.'}
         standing: {type: boolean}
         at: {type: integer}
         spent_by: {type: integer, format: int64, nullable: true}

@@ -34,6 +34,8 @@ mod notebook;
 mod source_dates;
 #[path = "turn/unkept.rs"]
 mod unkept;
+#[path = "turn/verdicts.rs"]
+mod verdicts;
 
 const CARD: &str = "This call did not run: it needs the person's yes.";
 const MISSING: &str = "does not exist";

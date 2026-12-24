@@ -315,10 +315,14 @@ export interface components {
             evidence: {
                 [key: string]: unknown;
             };
+            /** @description On getDecision only: the stable id of the guard that refused the call before its first step, after this decision allowed it. */
+            guard?: string;
             /** Format: int64 */
             id: number;
             /** @enum {string} */
-            kind: "kept" | "undone" | "removed" | "refused" | "act" | "routine" | "withdrawn" | "approval_answer" | "allowed";
+            kind: "kept" | "undone" | "removed" | "refused" | "act" | "routine" | "withdrawn" | "approval_answer" | "allowed" | "blocked" | "guarded";
+            /** @description On getDecision only: the rule or approval the row names, in the owner's words (lina#586). Absent when the row names none. */
+            label?: string;
             /** Format: int64 */
             spent_by: number | null;
             standing: boolean;
@@ -581,7 +585,7 @@ export interface operations {
             query?: {
                 agent?: string;
                 conversation?: string;
-                kind?: "kept" | "undone" | "removed" | "refused" | "act" | "routine" | "withdrawn" | "approval_answer" | "allowed";
+                kind?: "kept" | "undone" | "removed" | "refused" | "act" | "routine" | "withdrawn" | "approval_answer" | "allowed" | "blocked" | "guarded";
                 limit?: number;
             };
             header?: never;

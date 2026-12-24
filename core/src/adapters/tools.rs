@@ -70,6 +70,7 @@ use uuid::Uuid;
 use crate::goals::session::{self, Goal};
 use crate::goals::{self, Content, Decision, GoalId, Origin, TaskId};
 use crate::permissions::ask::Question;
+use crate::permissions::decision::Allowed;
 use crate::services::{AppTools, Services};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::frames::Frame;
@@ -572,7 +573,14 @@ impl Tools {
         (self.check(name, arguments).ok()?.ask)(arguments)
     }
 
-    pub async fn run(&self, name: &str, arguments: &Value, call_id: &str) -> Value {
+    /// Runs a call the core let through: `_allowed` is the stored verdict it runs on.
+    pub(crate) async fn run(
+        &self,
+        name: &str,
+        arguments: &Value,
+        call_id: &str,
+        _allowed: Allowed,
+    ) -> Value {
         let entry = match self.check(name, arguments) {
             Ok(e) => e,
             Err(r) => return r,
@@ -711,7 +719,7 @@ mod tests {
             let tools = Tools::host(&needs);
             if kind == Kind::App { assert_eq!(tools.step("not_a_tool", &Value::Null), Step::Other); }
             assert_eq!(tools.hosts("kind"), kind == Kind::App);
-            if kind == Kind::App { assert!(tools.run("kind", &json!({"how": "mend-socks"}), "c").await["error"].as_str().unwrap().contains("mend-socks")); }
+            if kind == Kind::App { assert!(tools.run("kind", &json!({"how": "mend-socks"}), "c", Allowed::unrecorded()).await["error"].as_str().unwrap().contains("mend-socks")); }
             assert_eq!(tools.hosts("view"), kind == Kind::App, "a goal session has no tool for views");
             for tool in tools.engine_tools(kind) {
                 let step = tools.step(&tool.name, &Value::Null).as_str().to_owned();
