@@ -161,6 +161,18 @@ test.describe("core-backed chat window", () => {
     await page.goBack();
     await expect(copy).toBeVisible();
     await expect.poll(gap).toBeLessThanOrEqual(48);
+    // The window grows and shrinks again before the browser reports the place it lowered in between.
+    const lowered = await scroller.evaluate((el) => {
+      const before = el.scrollTop, kept = el.getAttribute("style"), height = el.getBoundingClientRect().height;
+      for (const [name, value] of [["flex", "none"], ["max-height", "none"], ["height", `${height + 200}px`]]) el.style.setProperty(name!, value!, "important");
+      const by = before - el.scrollTop;
+      if (kept === null) el.removeAttribute("style"); else el.setAttribute("style", kept);
+      window.dispatchEvent(new Event("resize"));
+      return by;
+    });
+    expect(lowered).toBeGreaterThan(100);
+    await scroller.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    expect(await gap()).toBeLessThanOrEqual(48);
     // A window that grows moves the end up by itself, which is not the person giving up the place.
     const size = page.viewportSize()!;
     for (const height of [size.height + 200, size.height]) {

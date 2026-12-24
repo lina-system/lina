@@ -307,9 +307,13 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
       if (!scroller || (event.target === document ? document.scrollingElement : event.target) !== scroller) return;
       moved(scroller);
     };
+    // A window that grows and shrinks again before the scroll event leaves a lowered place that looks like the owner's own.
+    const resized = () => { if (waiting.current && list.current) pin(scrollerOf(list.current)); };
     document.addEventListener("scroll", scrolled, true);
+    window.addEventListener("resize", resized);
     return () => {
       document.removeEventListener("scroll", scrolled, true);
+      window.removeEventListener("resize", resized);
       if (box && seen.current.lines.length) box.reading = atEnd.current ? undefined : readingPosition();
     };
   }, []);
