@@ -100,7 +100,7 @@ final class ScreenActions: Sendable {
 
     var next: Action {
         Action(timeout: Self.wait + 2, slots: .waiting) { [self] context in
-            try ActionArguments.grant("accessibility", probe: probe)
+            try ActionArguments.grants(for: "screen.next", probe: probe)
             try ActionArguments.keys(context, [])
             // A tighter policy timeout shortens the wait, so the facts still arrive in time.
             let limit = min(Self.wait, context.deadline - ProcessInfo.processInfo.systemUptime - 1)
@@ -137,7 +137,7 @@ final class ScreenActions: Sendable {
 
     var outline: Action {
         Action { [self] context in
-            try ActionArguments.grant("accessibility", probe: probe)
+            try ActionArguments.grants(for: "screen.outline", probe: probe)
             try ActionArguments.keys(context, ["window", "address"])
             // Web pages nest far deeper than ax.tree's default of 8.
             let depth = try ActionArguments.integer(context.limits["max_depth"] ?? .number(64), name: "max_depth", range: 0...64)
@@ -182,7 +182,7 @@ final class ScreenActions: Sendable {
 
     var values: Action {
         Action { [self] context in
-            try ActionArguments.grant("accessibility", probe: probe)
+            try ActionArguments.grants(for: "screen.values", probe: probe)
             try ActionArguments.keys(context, ["ids"])
             guard case .array(let ids) = context.args["ids"], !ids.isEmpty, ids.allSatisfy({ $0.string != nil }) else {
                 throw HelperError(.badRequest, "ids must be a nonempty array of node ids")
@@ -222,8 +222,7 @@ final class ScreenActions: Sendable {
 
     var text: Action {
         Action(timeout: 15, slots: .capture) { [self] context in
-            try ActionArguments.grant("screen_recording", probe: probe)
-            try ActionArguments.grant("accessibility", probe: probe)
+            try ActionArguments.grants(for: "screen.text", probe: probe)
             try ActionArguments.keys(context, ["window", "address"])
             let window = try approvedWindow(context)
             let before = try pagesUnlessSecure(window, context)

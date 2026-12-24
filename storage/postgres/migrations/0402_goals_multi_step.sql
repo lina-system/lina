@@ -100,10 +100,11 @@ BEGIN
 END $$;
 
 -- A repository's address without its sign-in, query and fragment. With no scheme only `user:password@` is a sign-in: the
--- `git@` of `git@host:path` belongs to the address.
+-- `git@` of `git@host:path` belongs to the address. Git also takes further slashes after `://` and a helper's `name::` before
+-- the scheme; after `file:///` comes a path.
 CREATE FUNCTION goals.repo_address(repo text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
     SELECT regexp_replace(regexp_replace(regexp_replace(repo,
-        '^\s*([a-z][a-z0-9+.-]*://)[^/]*@', '\1', 'i'), '^[^/@:]+:[^/]*@', ''), '[?#].*$', '')
+        '^\s*((?:[a-z0-9+.-]+::)*(?!file:///)[a-z][a-z0-9+.-]*://)/*[^/]*@', '\1', 'i'), '^[^/@:]+:[^/]*@', ''), '[?#].*$', '')
 $$;
 
 -- The steps of the goal's plan as they are saved. A vault item goes in by name alone.
