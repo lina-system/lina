@@ -24,8 +24,9 @@ private final class RecordingTransport: ChannelIntakeTransport, @unchecked Senda
         return answer
     }
 
-    func leftOut(of rooms: [String], channel: String) async throws -> Set<String> {
-        Set(rooms).intersection(try await leftOutRooms(channel: channel).map(\.room))
+    func leftOut(of rooms: [String], channel: String) async throws -> [String] {
+        let leftOut = try await leftOutRooms(channel: channel).map(\.room)
+        return rooms.filter { leftOut.contains($0) }
     }
 
     func setFail(_ value: Bool) {
@@ -66,16 +67,28 @@ private final class RecordingTransport: ChannelIntakeTransport, @unchecked Senda
 }
 
 /// A stand-in core behind the real HTTP client. Like the core it keeps the key-like part of a left-out room's id
-/// masked, so a raw id that the mask changes is not in its list.
+/// masked, so a raw id that the mask changes is not in its list, and it compares ids byte for byte.
 private final class StandInCore: URLProtocol {
     struct Call {
         let method: String
         let url: String
         let body: Data
+        let timeout: TimeInterval
+
+        /// The rooms a question names.
+        func rooms() throws -> [String] {
+            struct Question: Decodable { let rooms: [String] }
+            return try JSONDecoder().decode(Question.self, from: body).rooms
+        }
+
+        /// The messages handed in.
+        func messages() throws -> [ChannelMessage] {
+            try JSONDecoder().decode(ChannelPassReport.self, from: body).messages ?? []
+        }
     }
 
     struct State {
-        var leftOut: Set<String> = []
+        var leftOut: [String] = []
         var calls: [Call] = []
         /// Decides a call before the core does: a status other than 200 refuses it.
         var before: ((Call) -> Int)?
@@ -83,7 +96,7 @@ private final class StandInCore: URLProtocol {
 
     static let state = Locked(State())
 
-    static func client(leftOut: Set<String>, before: ((Call) -> Int)? = nil) -> HTTPChannelIntakeClient {
+    static func client(leftOut: [String], before: ((Call) -> Int)? = nil) -> HTTPChannelIntakeClient {
         state.withLock { $0 = State(leftOut: leftOut, before: before) }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StandInCore.self]
@@ -93,7 +106,7 @@ private final class StandInCore: URLProtocol {
 
     /// The messages the core was sent.
     static func sent() throws -> [ChannelMessage] {
-        try calls("/intake").flatMap { try JSONDecoder().decode(ChannelPassReport.self, from: $0.body).messages ?? [] }
+        try calls("/intake").flatMap { try $0.messages() }
     }
 
     static func calls(_ path: String) -> [Call] {
@@ -110,20 +123,21 @@ private final class StandInCore: URLProtocol {
 
     override func startLoading() {
         let call = Call(
-            method: request.httpMethod ?? "GET", url: request.url!.absoluteString, body: Self.body(of: request))
+            method: request.httpMethod ?? "GET", url: request.url!.absoluteString, body: Self.body(of: request),
+            timeout: request.timeoutInterval)
         let before = Self.state.withLock { state in
             state.calls.append(call)
             return state.before
         }
         let status = before?(call) ?? 200
-        let stored = Self.state.withLock { Set($0.leftOut.map(Self.masked)) }
+        let stored = Self.state.withLock { $0.leftOut.map(Self.masked) }
         var answer: [String: Any] = [:]
         if call.url.contains("/left-out") {
             if call.method == "GET" {
                 answer["rooms"] = stored.map { ["account": "user-1", "room": $0] }
             } else {
-                let asked = (try? JSONSerialization.jsonObject(with: call.body)) as? [String: Any]
-                answer["rooms"] = (asked?["rooms"] as? [String] ?? []).filter { stored.contains(Self.masked($0)) }
+                let known = Set(stored.map { Data($0.utf8) })
+                answer["rooms"] = (try? call.rooms())?.filter { known.contains(Data(Self.masked($0).utf8)) } ?? []
             }
         }
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
@@ -651,6 +665,145 @@ final class ChannelReadersTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? ChannelIntakeError, .httpStatus(500))
         }
+    }
+
+    func testTwoSpellingsOfOneCharacterAreTwoRooms() async throws {
+        // Swift holds these two ids for equal. The core and SQLite do not.
+        let ids = ["iMessage;-;jos\u{e9}@example.test", "iMessage;-;jose\u{301}@example.test"]
+        for out in [[0], [1], [0, 1]] {
+            for question in [1, 2] {
+                let dir = try makeTempDir()
+                let store = try buildMessagesStore(in: dir)
+                for (index, id) in ids.enumerated() { try addChat(id, rowID: 50 + Int64(index), to: store) }
+                let leftOut = out.map { ids[$0] }
+                let core = StandInCore.client(leftOut: question == 1 ? leftOut : []) { _ in
+                    if StandInCore.calls("/left-out").count == question {
+                        StandInCore.state.withLock { $0.leftOut = leftOut }
+                    }
+                    return 200
+                }
+                _ = await pass(in: dir, core, messages: store)
+                let which = "\(out) left out before question \(question)"
+                let kept = [0, 1].filter { !out.contains($0) }
+                let sent = try StandInCore.sent().map(\.id).filter { $0.hasPrefix("im-5") }
+                XCTAssertEqual(sent, kept.map { "im-\(50 + $0)" }, which)
+                // The question before the batch names what was read.
+                let read = try XCTUnwrap(StandInCore.calls("/left-out").last).rooms().map { Data($0.utf8) }
+                XCTAssertEqual([0, 1].filter { read.contains(Data(ids[$0].utf8)) }, question == 1 ? kept : [0, 1], which)
+            }
+        }
+        let listed = try await StandInCore.client(leftOut: ids).leftOutRooms(channel: "kakao")
+        XCTAssertEqual(listed.count, 2, "the list lost a spelling")
+    }
+
+    func testAMessageInSeveralChatsWaitsUntilAllAreHandedIn() async throws {
+        let chats = ["iMessage;-;ada@example.test", "iMessage;-;ben@example.test", "iMessage;-;cleo@example.test"]
+        for refusing in ["/left-out", "/intake"] {
+            let dir = try makeTempDir()
+            let store = try buildMessagesStore(in: dir)
+            try addChat(chats[0], rowID: 90, to: store)
+            var db: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(store.path, &db), SQLITE_OK)
+            try execSQL(try XCTUnwrap(db), """
+                UPDATE message SET text = '\(String(repeating: "a", count: 700))' WHERE ROWID = 90;
+                INSERT INTO chat VALUES (91, '\(chats[1])', 'iMessage', NULL, 'E:owner@example.com');
+                INSERT INTO chat VALUES (92, '\(chats[2])', 'iMessage', NULL, 'E:owner@example.com');
+                INSERT INTO chat_message_join VALUES (91, 90);
+                INSERT INTO chat_message_join VALUES (92, 90);
+                """)
+            sqlite3_close(db)
+            let refuses = Locked(true)
+            let accepted = Locked<[String]>([])
+            // Each chat's copy fills a batch of its own. The one of the last chat is refused.
+            let core = StandInCore.client(leftOut: []) { call in
+                let body = String(decoding: call.body, as: UTF8.self)
+                if refuses.withLock({ $0 }), call.url.contains(refusing), body.contains(chats[2]), !body.contains(chats[0]) {
+                    return 500
+                }
+                let rooms = (try? call.messages().filter { $0.id == "im-90" }.map(\.room)) ?? []
+                accepted.withLock { $0 += rooms }
+                return 200
+            }
+            for _ in 1...2 {
+                let refused = await pass(in: dir, core, messages: store, batchBytes: 1024)
+                XCTAssertEqual(refused.cursors.cursor(for: "messages"), 89, "the cursor passed a copy: \(refusing)")
+            }
+            refuses.withLock { $0 = false }
+            let done = await pass(in: dir, core, messages: store, batchBytes: 1024)
+            XCTAssertEqual(done.cursors.cursor(for: "messages"), 90, refusing)
+            // The first two were handed in again each time, and the core knows them by room and id.
+            XCTAssertEqual(accepted.withLock { $0 }, chats[0...1] + chats[0...1] + chats, refusing)
+            // Then it ends.
+            _ = await pass(in: dir, core, messages: store, batchBytes: 1024)
+            XCTAssertEqual(accepted.withLock { $0.count }, 7, refusing)
+        }
+    }
+
+    func testStartRemovesACopyLeftBehindAndNothingElse() async throws {
+        let files = FileManager.default
+        let dir = try makeTempDir()
+        let store = try buildMessagesStore(in: dir)
+        func temporary(_ name: String) -> URL {
+            let url = files.temporaryDirectory.appendingPathComponent(name)
+            addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+            return url
+        }
+        func copies() throws -> Set<String> {
+            Set(try files.contentsOfDirectory(atPath: files.temporaryDirectory.path).filter { $0.hasPrefix("lina-channel-copy-") })
+        }
+        let abandoned = temporary("lina-channel-copy-\(UUID().uuidString)")
+        let withoutLock = temporary("lina-channel-copy-\(UUID().uuidString)")
+        let link = temporary("lina-channel-copy-\(UUID().uuidString)")
+        let otherName = temporary("lina-channel-copy-notes")
+        let otherPrefix = temporary("another-channel-copy-\(UUID().uuidString)")
+        let linked = dir.appendingPathComponent("linked")
+        let before = try copies()
+        let used = Locked<[URL]>([])
+        let failure = Locked<Error?>(nil)
+        let policy = parsePolicy("{}")
+        let core = StandInCore.client(leftOut: []) { _ in
+            guard StandInCore.calls("/left-out").count == 1, used.withLock({ $0.isEmpty }) else { return 200 }
+            // A pass is waiting for the core. What a process that ended here leaves is the same folder without its lock held.
+            do {
+                let held = try copies().subtracting(before).map { files.temporaryDirectory.appendingPathComponent($0) }
+                used.withLock { $0 = held }
+                for place in [abandoned, otherName, otherPrefix, linked] { try files.copyItem(at: held[0], to: place) }
+                try files.createSymbolicLink(at: link, withDestinationURL: linked)
+                try files.createDirectory(at: withoutLock, withIntermediateDirectories: false)
+                try files.copyItem(at: store, to: withoutLock.appendingPathComponent("chat.db"))
+                let starting = ChannelReaderScheduler(
+                    settings: ChannelReaderSettings(machine: "mac-a"),
+                    cursors: ChannelCursorStore(home: dir.appendingPathComponent("second-home").path),
+                    transport: RecordingTransport(), policyProvider: { policy })
+                starting.start()
+                starting.stop()
+                for url in held where !files.fileExists(atPath: url.appendingPathComponent("chat.db").path) {
+                    XCTFail("a copy in use was removed")
+                }
+            } catch {
+                failure.withLock { $0 = error }
+            }
+            return 200
+        }
+        _ = await pass(in: dir, core, messages: store)
+        XCTAssertNil(failure.withLock { $0 })
+        XCTAssertEqual(used.withLock { $0.count }, 1)
+        XCTAssertEqual(try StandInCore.sent().map(\.id), ["im-1", "rcs-1", "sms-ok-1", "sms-ok-2"])
+        XCTAssertFalse(files.fileExists(atPath: abandoned.path), "the copy left behind is still there")
+        for (place, what) in [
+            (withoutLock, "a copy without a lock"), (otherName, "another name"), (otherPrefix, "another prefix"),
+            (link, "the target of a link"),
+        ] {
+            XCTAssertTrue(files.fileExists(atPath: place.appendingPathComponent("chat.db").path), "\(what) was removed")
+        }
+        XCTAssertTrue(try copies().isDisjoint(with: used.withLock { $0.map(\.lastPathComponent) }))
+    }
+
+    func testAQuestionToTheCoreHasAShortTimeLimit() async throws {
+        let core = StandInCore.client(leftOut: [])
+        _ = try await core.leftOutRooms(channel: "kakao")
+        _ = try await core.leftOut(of: ["room"], channel: "messages")
+        XCTAssertEqual(StandInCore.calls("/left-out").map(\.timeout), [15, 15])
     }
 
     func testAKakaoRoomLeftOutUnderAnEarlierAccountIsSkipped() async throws {

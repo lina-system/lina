@@ -29,7 +29,7 @@ public enum MessagesReader {
             let db = try open(snapshot)
             defer { sqlite3_close(db) }
             let result = try records(
-                db, config: config, afterRowID: afterRowID, leftOut: Set(leftOut.map(\.room)))
+                db, config: config, afterRowID: afterRowID, leftOut: leftOut.map(\.room))
             return (result.records.map(\.message), result.nextRowID)
         }
     }
@@ -39,7 +39,7 @@ public enum MessagesReader {
     static func readNewRecords(
         config: MessagesStoreConfig,
         afterRowID: Int64,
-        leftOut: ([String]) async throws -> Set<String>
+        leftOut: ([String]) async throws -> [String]
     ) async throws -> (records: [ChannelMessageRecord], nextRowID: Int64) {
         try await StoreSnapshotCopy.holdingReadOnlyCopy(of: config.storePath) { snapshot in
             let db = try open(snapshot)
@@ -104,7 +104,7 @@ public enum MessagesReader {
         _ db: OpaquePointer,
         config: MessagesStoreConfig,
         afterRowID: Int64,
-        leftOut: Set<String>
+        leftOut: [String]
     ) throws -> (records: [ChannelMessageRecord], nextRowID: Int64) {
         let sql = """
             SELECT

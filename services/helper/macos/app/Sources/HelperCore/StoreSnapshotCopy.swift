@@ -60,42 +60,106 @@ public enum StoreSnapshotCopy {
         afterMainCopyHook: ((Int) throws -> Void)? = nil,
         work: (Snapshot) throws -> T
     ) throws -> T {
-        let tempDir = try makePrivateDirectory()
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let folder = try CopyFolder()
+        defer { folder.remove() }
         return try work(try stableCopy(
             of: storePath,
-            in: tempDir,
+            in: folder.url,
             maxAttempts: maxAttempts,
             retryDelayNanoseconds: retryDelayNanoseconds,
             afterMainCopyHook: afterMainCopyHook
         ))
     }
 
-    /// Keeps the copy while `work` waits, for example for the core, and removes it on every way out.
+    /// Keeps the copy while `work` waits, for example for the core, and removes it on every return and error.
     static func holdingReadOnlyCopy<T>(
         of storePath: String,
         work: (Snapshot) async throws -> T
     ) async throws -> T {
-        let tempDir = try makePrivateDirectory()
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let folder = try CopyFolder()
+        defer { folder.remove() }
         return try await work(try stableCopy(
             of: storePath,
-            in: tempDir,
+            in: folder.url,
             maxAttempts: defaultMaxAttempts,
             retryDelayNanoseconds: defaultRetryDelayNanoseconds,
             afterMainCopyHook: nil
         ))
     }
 
-    private static func makePrivateDirectory() throws -> URL {
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lina-channel-copy-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: tempDir,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        return tempDir
+    private static let folderPrefix = "lina-channel-copy-"
+    private static let lockName = ".lina-copy.lock"
+
+    /// The private folder of one copy. It holds a lock while the copy is in use, and the system drops that lock when the
+    /// process ends, however it ends. So a folder whose lock is free belongs to nobody any more.
+    private struct CopyFolder {
+        let url: URL
+        private let lock: Int32
+
+        init() throws {
+            let files = FileManager.default
+            let id = UUID().uuidString
+            // Only a folder that is already locked gets the name removeLeftovers looks for.
+            let staged = files.temporaryDirectory.appendingPathComponent("lina-channel-new-\(id)")
+            url = files.temporaryDirectory.appendingPathComponent(folderPrefix + id)
+            try files.createDirectory(
+                at: staged,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            lock = open(staged.path + "/" + lockName, O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0, rename(staged.path, url.path) == 0 else {
+                if lock >= 0 { close(lock) }
+                try? files.removeItem(at: staged)
+                throw ChannelReadError.storeUnreadable
+            }
+        }
+
+        func remove() {
+            try? StoreSnapshotCopy.remove(url)
+            close(lock)
+        }
+    }
+
+    /// The lock file goes last, so the next start can finish a removal that was cut short.
+    private static func remove(_ folder: URL) throws {
+        let files = FileManager.default
+        for name in try files.contentsOfDirectory(atPath: folder.path) where name != lockName {
+            try files.removeItem(at: folder.appendingPathComponent(name))
+        }
+        try files.removeItem(at: folder)
+    }
+
+    /// Removes the copies of processes that ended during a read, and returns how many it could not remove. A copy that
+    /// this or another running Helper uses is locked and stays. A folder without a lock file stays as well: a Helper
+    /// from before the lock may still use it.
+    static func removeLeftovers() -> Int {
+        let files = FileManager.default
+        var failed = 0
+        for name in (try? files.contentsOfDirectory(atPath: files.temporaryDirectory.path)) ?? []
+        where name.hasPrefix(folderPrefix) && UUID(uuidString: String(name.dropFirst(folderPrefix.count))) != nil {
+            let folder = files.temporaryDirectory.appendingPathComponent(name)
+            guard let lock = lockIfAbandoned(folder) else { continue }
+            defer { close(lock) }
+            do { try remove(folder) } catch { failed += 1 }
+        }
+        return failed
+    }
+
+    private static func lockIfAbandoned(_ folder: URL) -> Int32? {
+        let directory = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard directory >= 0 else { return nil }
+        defer { close(directory) }
+        var info = stat()
+        guard fstat(directory, &info) == 0, info.st_uid == getuid() else { return nil }
+        let lock = openat(directory, lockName, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard lock >= 0 else { return nil }
+        guard fstat(lock, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
+              info.st_nlink == 1, flock(lock, LOCK_EX | LOCK_NB) == 0 else {
+            close(lock)
+            return nil
+        }
+        return lock
     }
 
     private static func stableCopy(

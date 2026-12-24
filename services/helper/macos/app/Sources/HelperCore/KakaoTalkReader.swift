@@ -94,7 +94,7 @@ public enum KakaoTalkReader {
                 afterRowID: afterRowID,
                 // Without the account: the mask can change it too. So a room left out under an earlier account of the
                 // owner is skipped under this one as well.
-                leftOut: Set(leftOut.map(\.room))
+                leftOut: leftOut.map(\.room)
             )
         }
     }
@@ -103,7 +103,7 @@ public enum KakaoTalkReader {
         plainSQLite: Data,
         accountID: String,
         afterRowID: Int64,
-        leftOut: Set<String>
+        leftOut: [String]
     ) throws -> (records: [ChannelMessageRecord], nextRowID: Int64) {
         var db: OpaquePointer?
         guard sqlite3_open(":memory:", &db) == SQLITE_OK, let db else {

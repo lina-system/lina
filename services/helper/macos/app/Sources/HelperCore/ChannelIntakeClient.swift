@@ -6,10 +6,11 @@ public protocol ChannelIntakeTransport: Sendable {
     /// The rooms of a channel the owner left out, as the core stores them: masked where the mask changes an id.
     func leftOutRooms(channel: String) async throws -> Set<ChannelRoom>
     /// Which of `rooms` the owner left out, in the form given. Only the core can match an id the mask changes.
-    func leftOut(of rooms: [String], channel: String) async throws -> Set<String>
+    func leftOut(of rooms: [String], channel: String) async throws -> [String]
 }
 
-/// A room as the core knows it.
+/// A room as the core knows it. Two ids are the same only byte for byte, as in the core and in SQLite. Swift would also
+/// hold two spellings of one character for equal, so no set or comparison here may use the strings themselves.
 public struct ChannelRoom: Hashable, Decodable, Sendable {
     public let account: String
     public let room: String
@@ -18,8 +19,12 @@ public struct ChannelRoom: Hashable, Decodable, Sendable {
         self.room = room
     }
 
+    private var bytes: [Data] { [Data(account.utf8), Data(room.utf8)] }
+    public static func == (one: Self, other: Self) -> Bool { one.bytes == other.bytes }
+    public func hash(into hasher: inout Hasher) { hasher.combine(bytes) }
+
     /// Binds the room keys as a JSON list for `json_each`, so a left-out room never leaves the query.
-    static func bind(_ rooms: Set<String>, to statement: OpaquePointer, at index: Int32) throws {
+    static func bind(_ rooms: [String], to statement: OpaquePointer, at index: Int32) throws {
         let keys = String(decoding: try JSONEncoder().encode(rooms), as: UTF8.self)
         let copied = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         guard sqlite3_bind_text(statement, index, keys, -1, copied) == SQLITE_OK else {
@@ -36,6 +41,8 @@ public enum ChannelIntakeError: Error, Equatable, Sendable {
 public struct HTTPChannelIntakeClient: ChannelIntakeTransport {
     /// The core refuses a question that names more rooms, or whose body is over `hardMaxBodyBytes`.
     static let maxAskedRooms = 500
+    /// How long the core may stay silent after a question about rooms. A copy of a store waits for the answer.
+    static let questionTimeout: TimeInterval = 15
 
     private let endpoint: URL
     private let leftOutEndpoint: URL
@@ -65,7 +72,8 @@ public struct HTTPChannelIntakeClient: ChannelIntakeTransport {
         }
         parts.queryItems = [URLQueryItem(name: "channel", value: channel)]
         guard let url = parts.url else { throw ChannelIntakeError.invalidEndpoint }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        var request = URLRequest(
+            url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.questionTimeout)
         request.setValue(token, forHTTPHeaderField: "X-Lina-Token")
         return try JSONDecoder().decode(Answer.self, from: try await answer(to: request, accepting: 200..<201)).rooms
     }
@@ -75,18 +83,19 @@ public struct HTTPChannelIntakeClient: ChannelIntakeTransport {
         let rooms: [String]
     }
 
-    public func leftOut(of rooms: [String], channel: String) async throws -> Set<String> {
-        struct Answer: Decodable { let rooms: Set<String> }
-        var leftOut: Set<String> = []
+    public func leftOut(of rooms: [String], channel: String) async throws -> [String] {
+        struct Answer: Decodable { let rooms: [String] }
+        var leftOut: [String] = []
         for question in try Self.questions(rooms, channel: channel) {
-            var request = URLRequest(url: leftOutEndpoint, cachePolicy: .reloadIgnoringLocalCacheData)
+            var request = URLRequest(
+                url: leftOutEndpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.questionTimeout)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue(token, forHTTPHeaderField: "X-Lina-Token")
             request.httpBody = question
             // An older core without this question answers 405, which is no answer.
             let data = try await answer(to: request, accepting: 200..<201)
-            leftOut.formUnion(try JSONDecoder().decode(Answer.self, from: data).rooms)
+            leftOut += try JSONDecoder().decode(Answer.self, from: data).rooms
         }
         return leftOut
     }
