@@ -2310,8 +2310,13 @@ async fn the_multi_step_migration_keeps_the_files_of_a_queued_run_and_names_only
         INSERT INTO goals.artifacts (run_id, name, sha256, bytes)
             VALUES ('{collected}', 'notes.md', decode(repeat('01', 32), 'hex'), 5);
     ") };
+    let saved = "SELECT to_jsonb(t) FROM goals.tasks t ORDER BY n";
+    let before: Vec<Value> = rows! { c, saved };
 
     store.migrate("lina");
+
+    let after: Vec<Value> = rows! { c, saved };
+    eq! { after, before, "a saved task is not written again" };
 
     let inputs: Vec<(Uuid, i32, Uuid, Uuid, String)> = rows! { c,
         "SELECT run_id, after_n, source_task, source_run, name FROM goals.run_inputs"
