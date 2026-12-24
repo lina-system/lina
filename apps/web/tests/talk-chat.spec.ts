@@ -161,6 +161,12 @@ test.describe("core-backed chat window", () => {
     await page.goBack();
     await expect(copy).toBeVisible();
     await expect.poll(gap).toBeLessThanOrEqual(48);
+    // A window that grows moves the end up by itself, which is not the person giving up the place.
+    const size = page.viewportSize()!;
+    for (const height of [size.height + 200, size.height]) {
+      await page.setViewportSize({ ...size, height });
+      await expect.poll(gap).toBeLessThanOrEqual(48);
+    }
     release();
     await expect(copy).toHaveCount(0);
     await expect.poll(place).toEqual(before);

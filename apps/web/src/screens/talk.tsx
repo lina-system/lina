@@ -258,6 +258,8 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
   const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null }>({ lines: [], lastMine: null });
   const topMessage = useRef<{ element: Element; gap: number } | null>(null), [away, setAway] = useState(false), [unseen, setUnseen] = useState(0);
   const name = agentName(model, agent) || "", { parts, docked, itemOf } = layout;
+  // Stands at the end until the full history brings the saved reading place.
+  const waiting = useRef(false);
   const pin = (scroller: HTMLElement) => { scroller.scrollTop = scroller.scrollHeight; lastTop.current = scroller.scrollTop; };
   // When new words show at the end while the owner is there, the ported use-stick-to-bottom's spring carries the window
   // down to them; reading up stops it. The window decides when to follow, as before: the kit only moves it. Opening the
@@ -292,7 +294,7 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
     if (pending && !changed) return;
     if (!topMessage.current || changed) noteTop();
     const end = atBottom(scroller);
-    if (pending) box.reading = end ? undefined : readingPosition();
+    if (pending && !(waiting.current && end)) { waiting.current = false; box.reading = end ? undefined : readingPosition(); }
     const up = scroller.scrollTop < lastTop.current || (!end && scroller.scrollTop <= 0);
     lastTop.current = scroller.scrollTop;
     if (up) { follow.stopScroll(); springing.current = false; }
@@ -317,7 +319,7 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
     return scroller ? [scroller, list.current, wide ? chat?.querySelector(".agent-talk-form") : chat] : [];
   }, () => {
     const scroller = list.current && scrollerOf(list.current);
-    if (!scroller || !seen.current.lines.length) return;
+    if (!scroller || !(seen.current.lines.length || waiting.current)) return;
     // Only a move up counts as the owner reading up: a move down is the layout's, and the anchor below brings it back.
     if (scroller.scrollTop < lastTop.current) moved(scroller);
     if (atEnd.current) {
@@ -341,8 +343,9 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
     const reading = !before.lines.length && !mark && !message ? box?.reading : undefined;
     const row = reading && list.current && [...list.current.children].find((el) => el.getAttribute("data-thread-key") === reading.key);
     if (reading && historyPending) return;
-    // A reading place above what a copy keeps waits at the end for the full history.
-    if (reading && partial && !row) { if (list.current) pin(scrollerOf(list.current)); return; }
+    // A reading place above what a copy keeps waits for the full history.
+    waiting.current = !!reading && partial && !row;
+    if (waiting.current) { if (list.current) pin(scrollerOf(list.current)); return; }
     seen.current = { lines, lastMine };
     if (reading && row) {
       const scroller = scrollerOf(row);
