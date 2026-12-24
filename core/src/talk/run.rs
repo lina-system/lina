@@ -3738,11 +3738,14 @@ impl<'a> Conversing<'a, '_> {
                 .await
                 .map_err(Failure::store)?;
         }
-        let needs_check = self
-            .services
-            .presend
-            .needs_check(&self.setup.turn_context(self.turn))
-            .await;
+        // A turn that started without the check stays without it: its tools hold nothing back. Its requests then carry no
+        // private feeling.
+        let needs_check = self.held_outputs.is_some()
+            && self
+                .services
+                .presend
+                .needs_check(&self.setup.turn_context(self.turn))
+                .await;
         self.setup.presend_held = needs_check;
         self.stream.hold = needs_check;
         if let Some(outputs) = &self.held_outputs {
