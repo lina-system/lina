@@ -14,11 +14,14 @@ use super::mcp_oauth::GrantStore;
 pub use super::mcp_oauth::store::SignedOut;
 use crate::store::{StoreError, Transaction};
 
-/// Paired devices that were removed, allowances on Desk files and tool servers that were revoked, and approvals of one
+/// Paired devices and passkeys that were removed, allowances on Desk files and tool servers that were revoked, and approvals of one
 /// act or of one write that were taken back or used: a used one must not allow the same a second time.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct Revoked {
     pub pairings: Vec<Uuid>,
+    /// The credential IDs in hexadecimal.
+    #[serde(default)]
+    pub passkeys: Vec<String>,
     pub desk_grants: Vec<DeskGrant>,
     pub mcp_registrations: Vec<Uuid>,
     /// Each with its conversation, the digest of the call it approved and when it ended. The person can
@@ -41,6 +44,8 @@ pub struct DeskGrant {
 
 const PAIRINGS: &str =
     "SELECT pairing_id FROM permissions.pairings WHERE removed_at IS NOT NULL ORDER BY 1";
+const PASSKEYS: &str = "SELECT encode(credential_id, 'hex') FROM permissions.passkeys
+    WHERE removed_at IS NOT NULL ORDER BY 1";
 const DESK_GRANTS: &str = "SELECT grant_id, revoked_by FROM permissions.desk_grants
     WHERE revoked_at IS NOT NULL ORDER BY 1";
 const MCP: &str = "SELECT registration_id FROM permissions.mcp_registrations
@@ -48,6 +53,8 @@ const MCP: &str = "SELECT registration_id FROM permissions.mcp_registrations
 const REMOVE_PAIRINGS: &str = "UPDATE permissions.pairings
     SET removed_at = now(), code_sha256 = NULL, code_until = NULL, token_sha256 = NULL
     WHERE pairing_id = ANY ($1) AND removed_at IS NULL";
+const REMOVE_PASSKEYS: &str = "UPDATE permissions.passkeys SET removed_at = now()
+    WHERE encode(credential_id, 'hex') = ANY ($1) AND removed_at IS NULL";
 const REVOKE_DESK_GRANT: &str =
     "UPDATE permissions.desk_grants SET revoked_at = now(), revoked_by = $2
     WHERE grant_id = $1 AND revoked_at IS NULL";
@@ -80,6 +87,7 @@ const REVOKE_WRITES: &str = "UPDATE permissions.write_grants AS g SET granted_at
 /// two looks leaves its row as it was, so the version of each row counts.
 const MARK: &str = "SELECT concat_ws(' ',
     (SELECT count(*) FROM permissions.pairings WHERE removed_at IS NOT NULL),
+    (SELECT count(*) FROM permissions.passkeys WHERE removed_at IS NOT NULL),
     (SELECT count(*) FROM permissions.desk_grants WHERE revoked_at IS NOT NULL),
     (SELECT count(*) FROM permissions.mcp_registrations WHERE revoked_at IS NOT NULL),
     (SELECT count(*) || ':' || max(coalesce(revoked_at, used_at)) FROM permissions.call_grants
@@ -102,6 +110,12 @@ pub(crate) async fn revoked(
     };
     Ok(Revoked {
         pairings: ids(PAIRINGS).await?,
+        passkeys: tx
+            .query(PASSKEYS, &[])
+            .await?
+            .iter()
+            .map(|r| r.get(0))
+            .collect(),
         desk_grants: tx
             .query(DESK_GRANTS, &[])
             .await?
@@ -155,6 +169,7 @@ pub(crate) async fn revoke_again(
     revoked: &Revoked,
 ) -> Result<u64, StoreError> {
     let mut applied = tx.execute(REMOVE_PAIRINGS, &[&revoked.pairings]).await?
+        + tx.execute(REMOVE_PASSKEYS, &[&revoked.passkeys]).await?
         + tx.execute(REVOKE_MCP, &[&revoked.mcp_registrations])
             .await?
         + tx.execute(REVOKE_APPROVALS, &[&Json(&revoked.approvals)])

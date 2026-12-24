@@ -646,6 +646,7 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
         .unwrap();
     ex! { r.c, "INSERT INTO permissions.pairings (pairing_id, name, token_sha256, paired_at) VALUES (gen_random_uuid(), 'phone', '\\x01', now()), (gen_random_uuid(), 'tablet', '\\x02', now())" };
     ex! { r.c, "INSERT INTO permissions.pairings (pairing_id, name, paired_at, removed_at) VALUES (gen_random_uuid(), 'old', now(), now())" };
+    ex! { r.c, "INSERT INTO permissions.passkeys (credential_id, public_key, name, registered_by) SELECT convert_to(name, 'UTF8'), decode(repeat('00', 65), 'hex'), name, '{}' FROM unnest(ARRAY['lost key', 'kept key']) AS name" };
     ex! { r.c, "INSERT INTO public.push_subscriptions (subscription_id, endpoint, p256dh, auth, pairing_id)
     SELECT md5(name), 'https://push.example.invalid/' || name, decode(repeat('00', 65), 'hex'), decode(repeat('00', 16), 'hex'), pairing_id FROM permissions.pairings" };
     ex! { r.c, "INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary) SELECT 'alpha', $1, 'act:' || act, act FROM unnest(ARRAY['mail', 'pay', 'post']) AS act", r.conversation };
@@ -674,6 +675,7 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
         .await
         .unwrap();
     ex! { r.c, "UPDATE permissions.pairings SET removed_at = now(), token_sha256 = NULL WHERE name = 'phone'" };
+    ex! { r.c, "UPDATE permissions.passkeys SET removed_at = now() WHERE name = 'lost key'" };
     ex! { r.c, "UPDATE permissions.call_grants SET revoked_at = clock_timestamp() WHERE summary = 'pay'" };
     ex! { r.c, "UPDATE permissions.call_grants SET used_at = clock_timestamp() WHERE summary = 'mail'" };
     ex! { r.c, "UPDATE permissions.desk_grants SET revoked_at = now(), revoked_by = '{}' WHERE path = 'cast.md'" };
@@ -691,7 +693,7 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
     fs::rename(&aside, &list).unwrap();
 
     let said = cli_ok(&r.restore());
-    ok! { said.contains(" 1 rooms left out, 5 access revoked"), "{said}" };
+    ok! { said.contains(" 1 rooms left out, 6 access revoked"), "{said}" };
     let c = r.restored().await;
     let messages: Vec<String> =
         rows! { c, "SELECT content FROM talk.messages WHERE forgotten_at IS NULL ORDER BY 1" };
@@ -704,6 +706,9 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
     eq! { texts, ["Hello from kept."] };
     let paired: Vec<String> = rows! { c, "SELECT name FROM permissions.pairings WHERE removed_at IS NULL AND token_sha256 IS NOT NULL" };
     eq! { paired, ["tablet"] };
+    let passkeys: Vec<String> =
+        rows! { c, "SELECT name FROM permissions.passkeys WHERE removed_at IS NULL" };
+    eq! { passkeys, ["kept key"] };
     // No notice goes to a device that was removed, before the backup or after it.
     let pushed: Vec<String> = rows! { c, "SELECT endpoint FROM public.push_subscriptions" };
     eq! { pushed, ["https://push.example.invalid/tablet"] };

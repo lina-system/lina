@@ -332,8 +332,9 @@ Run `lina-core node renew <name>` and join it again. A node that first joined af
 invite it. The runs that a removed or replaced node had in progress at the backup are queued again.
 
 What you only said goes back with the store. If you told LINA after the backup not to use an item of the vault any more, the
-restored server does not know it: say it again. Three more choices go back the same way: a capture source you switched off,
-a feed item you took back, and an edit of the machine roster.
+restored server does not know it: say it again. Four more choices go back the same way: a capture source you switched off,
+a feed item you took back, an edit of the machine roster, and turning on the passkey check for approvals. A passkey you
+removed stays removed.
 
 The restored server is not held: routines and notices that came due since the backup can run again when it starts (#587).
 

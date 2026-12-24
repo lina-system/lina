@@ -288,6 +288,7 @@ impl Withdrawals {
         }
         union(&mut self.left_out, kept.left_out);
         union(&mut self.revoked.pairings, kept.revoked.pairings);
+        union(&mut self.revoked.passkeys, kept.revoked.passkeys);
         union(&mut self.revoked.desk_grants, kept.revoked.desk_grants);
         union(
             &mut self.revoked.mcp_registrations,
