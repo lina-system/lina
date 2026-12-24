@@ -39,7 +39,8 @@ import { truncateForPrompt } from "./approval";
 import { readSnapshot } from "./file-changes";
 import { type WritethroughCallback, writethroughNoop } from "./file-write-fallback";
 import { earlierCalls, type FileTouchingTool, fileWriteOrder, touchesArtifactsDir } from "./earlier-calls";
-import { approvalTargetKey } from "./approval-targets";
+import { approvalContainerKeys, approvalTargetKeys } from "./approval-targets";
+import { assertOpenedJudged, assertTargetsJudged, judgedCall, type JudgedCall } from "./judged-targets";
 import { assertEditableFile } from "./auto-generated-guard";
 import { recoverConflictUriPrefix } from "./conflict-detect";
 import { splitPathAndSel } from "./details/read";
@@ -384,13 +385,28 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 		`Path: ${truncateForPrompt(stringArg(args, "path") ?? "(missing)")}`,
 		`Content:\n${truncateForPrompt(stringArg(args, "content") ?? "")}`,
 	];
-	/** `always-ask-cached` key: the unwrapped target path, so all writes to one file share a grant. */
+	/**
+	 * `always-ask-cached` keys: the target as {@link execute} takes it from the path, so all writes to one file share a
+	 * grant, and the archive or database it names a part of.
+	 */
 	readonly approvalCacheTargets = (args: unknown): readonly string[] | undefined => {
 		const rawPath = stringArg(args, "path");
 		if (!rawPath) return undefined;
-		const key = approvalTargetKey(this.session.cwd, unwrapHashlineHeaderPath(rawPath));
-		return key === undefined ? undefined : [key];
+		const target = this.#namedTarget(rawPath);
+		const keys = approvalTargetKeys(this.session.cwd, target);
+		return keys.length === 0
+			? undefined
+			: [...new Set([...keys, ...approvalContainerKeys(this.session.cwd, target)])];
 	};
+	/** What {@link execute} writes to; a path it refuses stays as given. */
+	#namedTarget(rawPath: string): string {
+		const unwrapped = unwrapHashlineHeaderPath(rawPath);
+		try {
+			return recoverConflictUriPrefix(InternalUrlRouter.instance().peelWriteSelector(unwrapped, "write")).path;
+		} catch {
+			return unwrapped;
+		}
+	}
 	/** The file this call writes, keyed as {@link approvalCacheTargets} keys it. */
 	touchedFiles(args: unknown): readonly string[] | undefined {
 		return this.approvalCacheTargets(args);
@@ -438,15 +454,18 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 
 	async #writeArchiveEntry(
 		toolCallId: string,
+		judged: JudgedCall | undefined,
 		resolved: ResolvedArchiveWritePath,
 		displayPath: string,
 		content: string,
 		contentBytes: number,
 		rawContent: string,
+		inUrl: boolean,
 		signal?: AbortSignal,
 	): Promise<AgentToolResult<WriteToolDetails>> {
 		const { absolutePath, archiveSubPath } = resolved;
 		const parentDir = path.dirname(absolutePath);
+		if (!inUrl) assertOpenedJudged(judged, absolutePath);
 		await fs.mkdir(parentDir, { recursive: true });
 		// Canonicalize so every spelling (symlinks, a not-yet-existing archive) locks the same resource.
 		const finalPath = await fs.realpath(absolutePath).catch(async error => {
@@ -494,6 +513,7 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 					// Inspect the bytes before another writer can replace the published file.
 					await afterWrite?.(tmpPath);
 					signal?.throwIfAborted();
+					if (!inUrl) assertOpenedJudged(judged, finalPath);
 					await fs.rename(tmpPath, finalPath);
 				} catch (error) {
 					await fs.rm(tmpPath, { force: true }).catch(() => {});
@@ -564,12 +584,14 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 		onUpdate?: AgentToolUpdateCallback<WriteToolDetails>,
 		context?: AgentToolContext,
 	): Promise<AgentToolResult<WriteToolDetails>> {
+		const judged = judgedCall(this.session, toolCallId);
 		// After the batch's earlier commands and its earlier calls on this file (or on files they cannot name);
 		// writes to other files run alongside. The batch's last edit/write waits for all the others first: its LSP
 		// flush covers their files.
 		const touched = this.touchedFiles({ path: rawPath });
 		const earlier = earlierCalls(context, signal, fileWriteOrder(touched, context?.toolCall));
 		if (earlier) await earlier;
+		assertTargetsJudged(judged);
 		const artifactsDir = this.session.getArtifactsDir?.() ?? null;
 		const artifacts = this.session.getArtifactManager?.() ?? null;
 		const touchesSession = artifacts !== null && touchesArtifactsDir(touched, artifactsDir);
@@ -658,11 +680,13 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 					emitWriteProgress(cleanBytes, displayPath, archive.absolutePath);
 					const result = await this.#writeArchiveEntry(
 						toolCallId,
+						judged,
 						archive,
 						displayPath,
 						cleanContent,
 						cleanBytes,
 						content,
+						target !== undefined,
 						signal,
 					);
 					if (stripped) appendNoteToResult(result, STRIPPED_NOTE);
@@ -682,6 +706,8 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 								toolCallId,
 								await fs.realpath(sqlite.absolutePath),
 							));
+					signal?.throwIfAborted();
+					if (!target) assertOpenedJudged(judged, sqlite.absolutePath);
 					const result = await this.#writeSqliteRow(path, cleanContent, sqlite);
 					if (afterWrite) await afterWrite(sqlite.absolutePath);
 					if (stripped) appendNoteToResult(result, STRIPPED_NOTE);
@@ -766,6 +792,7 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 				// Linters read a shebang's execute bits (Ruff's EXE001), so they are set once the final
 				// bytes land, before the writethrough collects diagnostics for them.
 				let madeExecutable = false;
+				if (!target) assertOpenedJudged(judged, absolutePath);
 				const result = await writethrough(
 					absolutePath,
 					writeContent,
