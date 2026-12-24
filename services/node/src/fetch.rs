@@ -479,9 +479,11 @@ async fn look(
 ) -> io::Result<(Option<Stamp>, Option<fs::File>)> {
     let seen = Stamp::at(kept)?;
     let files = kept.parent().unwrap_or(kept);
-    let Some(file) = present(Dir::open(files, ""))?
-        .map_or(Ok(None), |files| files.regular(sha256.to_string()))?
-    else {
+    let Some(files) = present(Dir::open(files, ""))? else {
+        return Ok((seen, None));
+    };
+    // A cached file that cannot be opened or read is a miss too: the download needs only its name to replace it.
+    let Ok(Some(file)) = files.regular(sha256.to_string()) else {
         return Ok((seen, None));
     };
     let meta = file.metadata()?;
@@ -489,8 +491,9 @@ async fn look(
     if !fits || seen != Some(Stamp::of(&meta)) {
         return Ok((seen, None));
     }
-    let (found, _) = hash_file(file.try_clone()?.take(meta.len())).await?;
-    Ok((seen, (found == sha256).then_some(file)))
+    let read = hash_file(file.try_clone()?.take(meta.len())).await;
+    let good = read.is_ok_and(|(found, _)| found == sha256);
+    Ok((seen, good.then_some(file)))
 }
 
 /// Links and pins the cached file `file`, which is at `kept`. The caller holds the gate, so no sweep removes it before.
@@ -861,6 +864,31 @@ mod tests {
             let mut runtime = tokio::runtime::Builder::new_current_thread();
             let runtime = runtime.enable_all().max_blocking_threads(1).build();
             runtime.unwrap().block_on(run(case));
+        }
+    }
+
+    /// Mode 0000 does not keep root from reading. Run as root, this shows only that the fetch gives the right content.
+    #[tokio::test]
+    async fn a_cached_file_that_cannot_be_read_is_downloaded_again() {
+        let payload = "the file as the core has it";
+        for case in ["of another size", "of the right size"] {
+            let (root, pointer, server) = node_with_truncated_cache(payload).await;
+            let cached = root.path().join("files").join(pointer.sha256.to_string());
+            if case == "of the right size" {
+                fs::remove_file(&cached).unwrap();
+                fs::write(&cached, payload).unwrap();
+            }
+            fs::set_permissions(&cached, Permissions::from_mode(0o000)).unwrap();
+            let dest = root.path().join("tasks/next/work/large/film.mp4");
+
+            let size = Some(pointer.size);
+            let fetch = ensure_cached(root.path(), pointer.sha256, size, 50, Some(&dest), None);
+            let ended = tokio::time::timeout(Duration::from_secs(10), fetch).await;
+
+            let ended = ended.expect("fetch ended");
+            assert!(ended.is_ok(), "{case}: {ended:?}");
+            assert_eq!(fs::read_to_string(&dest).unwrap(), payload, "{case}");
+            server.abort();
         }
     }
 

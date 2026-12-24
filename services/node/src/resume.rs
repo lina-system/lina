@@ -1286,6 +1286,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_checkpoint_takes_a_large_file_only_with_the_content_its_name_says() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let temp = TempDir::new("checkpoint_large");
+        let given: Given = serde_json::from_value(json!({
+            "run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":Uuid::new_v4(),"brief":"",
+            "checkpoint":{"generation":1}
+        }))
+        .unwrap();
+        let run = given.run.to_string();
+        let folder = Folder::open(temp.path(), given.task).unwrap();
+        let session = folder.root.join(&run);
+        fs::create_dir_all(session.join("home/sessions").join(&run).join("local")).unwrap();
+        fs::write(session.join("session.jsonl"), "{\"line\":\"{}\"}\n").unwrap();
+        let digest = hash(b"right");
+        let kept = folder.shared()[1].join(&digest);
+        let large = folder.work.join("large");
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::create_dir_all(&large).unwrap();
+        symlink(&kept, large.join(&digest)).unwrap();
+        let mut ends = Vec::new();
+        for content in ["right", "other"] {
+            let _ = fs::remove_file(&kept);
+            fs::write(&kept, content).unwrap();
+            fs::set_permissions(&kept, PermissionsExt::from_mode(0o444)).unwrap();
+            let saved = snapshot(&folder, &given, None, &BTreeSet::new()).await;
+            ends.push(saved.map(|save| save.pair.large.len()));
+        }
+        assert!(
+            matches!(ends[..], [Ok(1), Err(Failure::LargeFileMismatch)]),
+            "the save with the right and with other content: {ends:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_checkpoint_takes_nothing_from_where_a_swapped_folder_leads() {
         for whole in [false, true] {
             let temp = TempDir::new("checkpoint_swapped");
