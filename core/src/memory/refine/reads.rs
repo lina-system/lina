@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Match an extraction to the exact Unicode passage in the original.
 
 use chrono::{Datelike as _, NaiveDate};

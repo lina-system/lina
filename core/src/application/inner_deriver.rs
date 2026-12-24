@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Background inner deriver job foundation (`lina#568`).
 //!
 //! Moirai research split (placeholder / foundation only):
@@ -403,8 +404,9 @@ pub async fn enqueue_new_owner_messages(
                 cursor,
                 ..ScanOutcome::default()
             };
-            // Edited messages lie at or below the cursor and new ones above it. Taking them in this order locks every
-            // message in ascending order, as `0380_world_switch.sql` asks of a writer of several.
+            // Edited messages lie at or below the cursor and new ones above it. Taking them in this order locks the
+            // messages it reads in ascending order, as `0401_world_switch.sql` asks of a writer of several. A rescan that
+            // only clears the job of a message it can no longer read does not lock that message.
             if prev_cursor > 0 {
                 let mut rescan_after = 0i64;
                 loop {
@@ -948,7 +950,7 @@ pub async fn run_once(
 
     let commit_res = store
         .scoped_attempt(agent, async |tx| {
-            // The switch comes before any row lock (0380_world_switch.sql). Turned off, or off and on again, while
+            // The switch comes before any row lock (0401_world_switch.sql). Turned off, or off and on again, while
             // the call ran: the switch has withdrawn this job.
             if friendships::active_since(tx)
                 .await?

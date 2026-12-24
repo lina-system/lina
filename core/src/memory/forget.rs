@@ -414,6 +414,8 @@ async fn run_tx(
     )
     .await?;
 
+    // A line or page target locks its page. The promotion holds its messages when it asks for a page, so take every
+    // message first.
     let messages: Vec<&str> = refs
         .iter()
         .filter_map(|target| match target {

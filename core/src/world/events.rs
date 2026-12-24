@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Shared World events, per-agent observations, and separate Timeline posts (`docs/core/world.md`).
 //!
 //! Only the World writer (owner role) commits, corrects, or withdraws events, derives observations,
@@ -198,7 +199,7 @@ fn views_json(views: &BTreeMap<String, String>) -> Value {
 }
 
 /// Takes the World switch before the event rows a writer locks: the lock order of 0345. The store itself refuses the
-/// new row while World is off (`0380_world_switch.sql`).
+/// new row while World is off (`0401_world_switch.sql`).
 async fn hold_switch(tx: &Transaction<'_>) -> Result<(), StoreError> {
     crate::world::friendships::active_since(tx).await.map(drop)
 }

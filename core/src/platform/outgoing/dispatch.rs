@@ -1,5 +1,5 @@
 //! Single outgoing dispatcher: commit-immediate wakeup + 10-second tick, DND holding and
-//! title-only summary flush, `todos.times` batching, and channel release feed.
+//! title-only summary flush, `todos.times` batching, and the feed of released rows.
 
 use std::str::FromStr;
 use std::time::{Duration, SystemTime};
@@ -171,7 +171,7 @@ pub async fn dispatch_due(
     zone: &str,
     judge: Option<&Judge>,
 ) -> Result<DispatchBatch, StoreError> {
-    // Before any outgoing row, as a settings change and the World switch take them (`0380_world_switch.sql`).
+    // Before any outgoing row, as a settings change and the World switch take them (`0401_world_switch.sql`).
     tx.execute(events::LOCK, &[]).await?;
     let settings_rev = settings::settings_revision(tx, None).await?;
     let settings_val = settings_rev
@@ -373,7 +373,7 @@ pub async fn dispatch_due(
 }
 
 /// Lists outgoing rows that the dispatcher has already released (`state = 'sent'`).
-/// Channel bridges (such as `lina-telegram`) read only this feed so they never bypass DND or pacing.
+/// Messenger bridges (such as `lina-telegram`) read only this feed so they never bypass DND or pacing.
 /// Uses `(sent_at, id)` tie-breaking so sub-second and equal-timestamp rows are neither duplicated nor skipped.
 pub async fn released_since(
     tx: &Transaction<'_>,

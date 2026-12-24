@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Gate-managed per-agent tastes and whereabouts (`docs/core/world.md`, lina#96, lina#2224).
 //!
 //! Only the World domain writes episode-backed rows in `world.tastes`, `world.taste_evidence`, and
@@ -460,7 +461,7 @@ pub struct TasteDetail {
 }
 
 /// Records an episode reaction and re-runs the 7-rule adoption gate in the calling agent's scope. While World is off the
-/// store takes a real conversation only (`world.forms_taste_while_off`, `0380_world_switch.sql`).
+/// store takes a real conversation only (`world.forms_taste_while_off`, `0401_world_switch.sql`).
 pub async fn record_evidence(
     tx: &Transaction<'_>,
     input: &EpisodeEvidenceInput,

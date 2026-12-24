@@ -2579,7 +2579,7 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
     ));
 }
 
-/// Every World writer takes the switch before the messages and jobs it locks (`0380_world_switch.sql`). Otherwise it
+/// Every World writer takes the switch before the messages and jobs it locks (`0401_world_switch.sql`). Otherwise it
 /// waits for the switch with rows in hand that turning the switch, or a writer that holds it, waits for in turn.
 #[tokio::test(flavor = "multi_thread")]
 async fn world_writers_take_the_switch_before_message_and_job_rows() {

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Private per-agent interpretations of permitted World observations (`docs/core/world.md`).
 //!
 //! Stored in `memory.world_interpretations` under strict per-agent RLS so each agent keeps its own
@@ -44,7 +45,7 @@ pub struct WorldInterpretation {
     pub trust_grade: String,
 }
 
-/// The store refuses a new interpretation while World is off (`0380_world_switch.sql`).
+/// The store refuses a new interpretation while World is off (`0401_world_switch.sql`).
 pub async fn record(
     tx: &Transaction<'_>,
     input: &NewInterpretation,

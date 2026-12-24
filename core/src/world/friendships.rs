@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Directional per-agent friendships and persistent World on/off state (lina#1635).
 //!
 //! Private agent exchanges live only as conservative World state (who met whom, how it went, and
@@ -286,7 +287,7 @@ pub enum SwitchWrite {
 }
 
 /// Turns World on or off for an owner who last read `expected_generation`, and appends one settings
-/// event when it changed. The triggers of `0380_world_switch.sql` withdraw the World work still open.
+/// event when it changed. The triggers of `0401_world_switch.sql` withdraw the World work still open.
 pub async fn switch(
     tx: &Transaction<'_>,
     expected_generation: i64,
@@ -301,7 +302,7 @@ pub async fn switch(
     if current.enabled == enabled {
         return Ok(SwitchWrite::Written(current));
     }
-    // Before the job and outgoing rows the triggers change: the lock order of 0380.
+    // Before the job and outgoing rows the triggers change: the lock order of 0401.
     tx.execute(EVENTS_LOCK, &[]).await?;
     let written = set_enabled(tx, enabled, None).await?;
     tx.execute(

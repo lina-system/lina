@@ -1191,7 +1191,7 @@ const FORGET: &str =
     "SELECT outcome FROM talk.forget_message($1, (SELECT message_id FROM talk.messages
     JOIN talk.turns USING (turn_id) WHERE state = 'running'), 'owner')";
 
-/// `0380_world_switch.sql` names the order. Each of these also changes rows that turning World off changes, so one that
+/// `0401_world_switch.sql` names the order. Each of these also changes rows that turning World off changes, so one that
 /// takes them before the events lock deadlocks with it, and the owner's switch stays on.
 #[tokio::test(flavor = "multi_thread")]
 async fn turning_world_off_and_what_shares_its_rows_take_the_events_lock_first() {

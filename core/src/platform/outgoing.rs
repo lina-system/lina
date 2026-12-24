@@ -459,7 +459,7 @@ const OPEN_NOW_BADGE: &str = "SELECT count(*)::bigint
 ///
 /// Enforces all four purpose invariants, mid-run blocking, single-acknowledgement cap,
 /// core-only `risk` guard, single classification table, and `once_key` deduplication. A `reach_out`
-/// is refused while the owner's World switch is off (`0380_world_switch.sql` drops those still open).
+/// is refused while the owner's World switch is off (`0401_world_switch.sql` drops those still open).
 pub async fn record(
     tx: &Transaction<'_>,
     new: NewOutgoing<'_>,
@@ -787,7 +787,7 @@ pub async fn drop_for_item(
 }
 
 /// [`drop_for_item`] for an item of any kind, which may have several open `reach_out` rows. Turning World off drops those
-/// too, so this takes the events lock before the first (`0380_world_switch.sql`).
+/// too, so this takes the events lock before the first (`0401_world_switch.sql`).
 pub async fn drop_seen(
     tx: &Transaction<'_>,
     item_kind: &str,
