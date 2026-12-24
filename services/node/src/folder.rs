@@ -1057,9 +1057,8 @@ async fn unsaved(node: &Path, work: &Path, seal: Seal) -> Result<Option<String>,
         .stderr(Stdio::piped())
         .spawn();
         let status = wait_git_output(status).await?;
-        let warnings = String::from_utf8_lossy(&status.stderr);
-        if let Some(why) = warnings.lines().find(|line| !harmless(line)) {
-            return Ok(Some(format!("the look was not complete: {why:?}")));
+        if let Some(why) = unfinished(&status.stderr) {
+            return Ok(Some(why));
         }
         if !status.status.success() {
             return Ok(Some("git status failed".to_owned()));
@@ -1095,6 +1094,13 @@ async fn unsaved(node: &Path, work: &Path, seal: Seal) -> Result<Option<String>,
         }
     }
     Ok(None)
+}
+
+/// Why what git printed beside its answer leaves the look in doubt, or nothing when it does not.
+fn unfinished(stderr: &[u8]) -> Option<String> {
+    let lines = String::from_utf8_lossy(stderr);
+    let why = lines.lines().find(|line| !harmless(line))?;
+    Some(format!("the look was not complete: {why:?}"))
 }
 
 /// Whether git prints this line although it looked at everything: about an attribute or ignore file it does not follow
@@ -1869,6 +1875,21 @@ exec "$REAL_GIT" "$@"
             assert!(!matches!(clean, Ok(true)), "{case}: a closed folder is still refused beside the warning");
         }
         assert!(refused.is_empty(), "a clean checkout is refused for a warning: {refused:?}");
+    }
+
+    #[test]
+    fn a_warning_that_git_cut_short_is_not_harmless() {
+        let end = " is not a valid attribute name: .gitattributes:1";
+        let linked = "warning: unable to access '.gitignore': Too many levels of symbolic links\n";
+        assert_eq!(unfinished(format!("{linked}b@d{end}\n").as_bytes()), None);
+        let mut passed = Vec::new();
+        for (case, start) in [("one line", "warning: could not open directory '"), ("two lines", linked)] {
+            // Git cuts a message at 4095 bytes, and the system's error at its end is lost.
+            let cut = format!("{start}{}{end}", "n".repeat(4095 - start.len() - end.len()));
+            assert_eq!(cut.len(), 4095);
+            if unfinished(format!("{cut}\n").as_bytes()).is_none() { passed.push(case); }
+        }
+        assert!(passed.is_empty(), "a cut warning is taken for harmless: {passed:?}");
     }
 
     #[tokio::test]
