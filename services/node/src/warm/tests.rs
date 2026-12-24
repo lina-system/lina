@@ -431,8 +431,13 @@ async fn no_git_call_of_a_build_uses_what_lies_in_a_folder_the_recipe_can_write(
     const CHILD: &str = "LINA_TEST_PLANTED_CHILD";
     if let Some(dir) = std::env::var_os(CHILD) {
         let (ran, calls) = (Path::new(&dir).join("ran"), Path::new(&dir).join("calls"));
-        let (_temp, store, cfg, job) = fixture();
-        let checkout = job.source.clone();
+        let (_temp, store, cfg, mut job) = fixture();
+        // A run can write the whole folder of its task.
+        let task = store.node.join("tasks/task");
+        let checkout = task.join("work");
+        fs::create_dir_all(&task).unwrap();
+        fs::rename(&job.source, &checkout).unwrap();
+        job.source = checkout.clone();
         let planted = Command::new("plant").arg(&checkout).status().unwrap();
         assert!(planted.success());
         fs::remove_file(&calls).unwrap();
@@ -442,11 +447,11 @@ async fn no_git_call_of_a_build_uses_what_lies_in_a_folder_the_recipe_can_write(
         let calls = fs::read_to_string(calls).unwrap();
         let work = store.root.join(format!("runs/warm-{run}/source"));
         assert!(calls.contains("/source.partial\n"), "{calls}");
-        for folder in [&work, &checkout] {
-            let mut lines = calls.lines();
+        let named = calls.replace("/source.partial", "/copy");
+        for folder in [&work, &task] {
             assert!(
-                lines.all(|at| Path::new(at) != folder),
-                "git ran in a folder that the recipe or a worker can write: {calls}"
+                !named.contains(folder.to_str().unwrap()),
+                "git ran in or was given a folder that the recipe or a worker can write: {calls}"
             );
         }
         for folder in [work, checkout] {
@@ -484,7 +489,7 @@ done
 for work in "$TMPDIR"/*/warm/runs/*/source; do
   if test -d "$work/.git"; then plant "$work" || exit 97; fi
 done
-pwd -P >> "$TMPDIR/calls"
+{{ pwd -P; printf '%s\n' "$@"; }} >> "$TMPDIR/calls"
 exec '{}' "$@"
 "#,
             real.display()
