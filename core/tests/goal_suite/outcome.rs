@@ -1,9 +1,10 @@
 //! A closed goal hands its result to the owner once, with its finish, and opens no to-do for them (#55). A correction
 //! the owner writes on that result opens one goal that follows it (#54). The source of a correction is the owner's
-//! message, so a retry of one message opens one goal and two messages on the same goal open two.
+//! message, so a retry of one message opens one goal and two messages on the same goal open two. The correction is kept
+//! as feedback on the decisions the finish lists (#1684).
 
 use crate::common::*;
-use lina_core::goals::{Content, Decision, Origin};
+use lina_core::goals::{Content, Decision, Marked, Origin, Undone};
 
 const LINE: &str = "The work stands.";
 const FINISH: &str = "Finish report: The work stands.";
@@ -34,6 +35,11 @@ const MORE: [&str; 20] = [
 ];
 const GREEN: &str = "The shed should be green.";
 const WHEN: &str = "2026-12-01T09:00:00Z";
+const DECIDED: [(&str, Origin); 3] = [
+    ("Blue covers best.", Origin::Agent),
+    ("The ladder stays outside.", Origin::Default),
+    ("Paint it on Sunday.", Origin::Person),
+];
 /// A 1x1 PNG the engine decodes: a picture it cannot decode is left out of the request.
 const PICTURE: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
@@ -65,21 +71,55 @@ async fn closed_by_check(name: &str) -> (Database, Store, Magpie, Core, GoalId) 
 
 /// A goal already done and its end told to the owner, so a correction answers a delivered result.
 async fn closed(name: &str) -> (Database, Store, Magpie, Core, GoalId) {
+    closed_deciding(name, &[]).await
+}
+
+async fn closed_deciding(
+    name: &str,
+    decided: &[(&str, Origin)],
+) -> (Database, Store, Magpie, Core, GoalId) {
     let (db, s) = store(name).await;
     let (goal, _, _) = open_goal(&s, "alpha", "Paint the shed", "do it well", &[]).await;
+    for (sentence, origin) in decided {
+        decide(&s, goal, sentence, *origin).await;
+    }
     let ended = shared(&s, async |tx| {
         goals::goal_done(tx, goal, Some(LINE), &[], &[]).await
     })
     .await;
     assert!(ended);
-    let replies = (0..24).flat_map(|_| [("app", text("Noted.")), ("goal", text("Noted."))]);
-    let m = keyed(replies.collect());
+    let m = noting();
     let core = driver(&db, &m);
     until("the end was not told", async || {
         ended_notices(&s, goal).await == 1
     })
     .await;
     (db, s, m, core, goal)
+}
+
+/// A model that answers each session with a word and does nothing.
+fn noting() -> Magpie {
+    let replies = (0..24).flat_map(|_| [("app", text("Noted.")), ("goal", text("Noted."))]);
+    keyed(replies.collect())
+}
+
+async fn decide(s: &Store, goal: GoalId, sentence: &str, origin: Origin) {
+    let dec = Decision {
+        content: Content::Sentence(sentence),
+        origin,
+        tier: None,
+        todo: None,
+        message: None,
+        why: None,
+        turn: None,
+    };
+    shared(s, async |tx| goals::decision_add(tx, goal, dec).await).await;
+}
+
+/// The feedback kept on the goal's decisions, oldest first.
+async fn feedback(s: &Store, goal: GoalId) -> Vec<Value> {
+    let sql = "SELECT to_jsonb(f) FROM goals.decision_feedback f WHERE goal_id = $1 ORDER BY at, decision_id";
+    col1(s, sql, &[&goal.0]).await
 }
 
 async fn ended_notices(s: &Store, goal: GoalId) -> i64 {
@@ -92,8 +132,18 @@ async fn correct(core: &Core, goal: GoalId, id: &str, words: &str) {
     send(core, goal, id, json!([{"type": "text", "text": words}])).await;
 }
 
+/// The same as a new message that the client links to the message `earlier`, which it retries.
+async fn retry(core: &Core, goal: GoalId, id: &str, earlier: &str, words: &str) {
+    let parts = json!([{"type": "text", "text": words}]);
+    let body = json!({"parts": parts, "id": id, "retry_of": earlier});
+    post(core, goal, body).await;
+}
+
 async fn send(core: &Core, goal: GoalId, id: &str, parts: Value) {
-    let body = json!({"parts": parts, "id": id});
+    post(core, goal, json!({"parts": parts, "id": id})).await;
+}
+
+async fn post(core: &Core, goal: GoalId, body: Value) {
     let r = http()
         .post(format!("{}/goals/items/{}/talk", api(core), goal.0))
         .header("x-lina-token", TOKEN)
@@ -495,6 +545,127 @@ async fn one_correction_sent_twice_at_once_opens_one_linked_goal() {
     let after = followed_by(&core, goal).await;
     assert_eq!(after.len(), 1, "{after:?}");
     assert_eq!(goal_count(&s).await, before + 1);
+}
+
+#[tokio::test]
+async fn a_correction_is_feedback_on_each_decision_of_the_finish_the_owner_reviewed() {
+    let (_db, s, _m, core, goal) = closed_deciding("outcome_feedback", &DECIDED).await;
+    correct(&core, goal, SECOND, "Thanks!").await;
+    settle(&s, goal).await;
+    assert_eq!(feedback(&s, goal).await, Vec::<Value>::new());
+
+    correct(&core, goal, FIRST, GREEN).await;
+    settle(&s, goal).await;
+    let it = item(&core, goal.0).await;
+    let opened = &it["goal"]["followed_by"][0];
+    let sql = "SELECT uid FROM talk.messages WHERE native #>> '{opened,0}' = $1";
+    let message: String = sq1(&s, "alpha", sql, &[&opened.as_str().unwrap()]).await;
+    let sql = "SELECT to_jsonb(state_at) FROM goals.goals WHERE goal_id = $1";
+    let ended: Value = q1(&s, sql, &[&goal.0]).await;
+    let listed = it["goal"]["finish"]["decisions"].as_array().unwrap();
+    let origins: Vec<&Value> = listed.iter().map(|d| &d["origin"]).collect();
+    assert_eq!(origins, ["agent", "default"]);
+    let kept = feedback(&s, goal).await;
+    let kept: Vec<Value> = kept
+        .iter()
+        .map(|f| json!([f["message_uid"], f["decision_id"], f["finished_at"]]))
+        .collect();
+    let expected: Vec<Value> = listed
+        .iter()
+        .map(|d| json!([message, d["decision"], ended]))
+        .collect();
+    assert_eq!(kept, expected);
+}
+
+#[tokio::test]
+async fn a_correction_after_an_undone_done_mark_names_the_finish_that_stands() {
+    let (db, s) = store("outcome_feedback_undone").await;
+    let (goal, _, _) = open_goal(&s, "alpha", "Paint the shed", "do it well", &[]).await;
+    let finished = async || -> Value {
+        let marked = shared(&s, async |tx| goals::goal_done_by_person(tx, goal).await).await;
+        assert_eq!(marked, Marked::Done);
+        let sql = "SELECT to_jsonb(state_at) FROM goals.goals WHERE goal_id = $1";
+        q1(&s, sql, &[&goal.0]).await
+    };
+    decide(&s, goal, "Blue covers best.", Origin::Agent).await;
+    let undone = finished().await;
+    let reopened = shared(&s, async |tx| goals::goal_undo_done(tx, goal).await).await;
+    assert_eq!(reopened, Undone::Open);
+    decide(&s, goal, "The ladder stays outside.", Origin::Default).await;
+    let stands = finished().await;
+    assert_ne!(stands, undone);
+
+    let m = noting();
+    let core = driver(&db, &m);
+    correct(&core, goal, FIRST, GREEN).await;
+    settle(&s, goal).await;
+    let kept = feedback(&s, goal).await;
+    let named: Vec<&Value> = kept.iter().map(|f| &f["finished_at"]).collect();
+    assert_eq!(named, [&stands, &stands], "{kept:?}");
+}
+
+#[tokio::test]
+async fn a_later_result_or_correction_leaves_the_feedback_and_the_finish_as_they_were() {
+    let (_db, s, _m, core, goal) = closed_deciding("outcome_feedback_kept", &DECIDED).await;
+    correct(&core, goal, FIRST, GREEN).await;
+    settle(&s, goal).await;
+    let kept = feedback(&s, goal).await;
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    let finish = item(&core, goal.0).await["goal"]["finish"].clone();
+
+    let next = followed_by(&core, goal).await.swap_remove(0);
+    let next = GoalId(Uuid::parse_str(next.as_str().unwrap()).unwrap());
+    settle(&s, next).await;
+    decide(&s, next, "Two coats of green.", Origin::Agent).await;
+    let ended = shared(&s, async |tx| {
+        goals::goal_done(tx, next, Some("The shed is green."), &[], &[]).await
+    })
+    .await;
+    assert!(ended);
+    correct(&core, goal, SECOND, "The door should face north.").await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 2);
+
+    let both = feedback(&s, goal).await;
+    assert_eq!(both.len(), 4, "{both:?}");
+    assert_eq!(both[..2], kept);
+    assert_eq!(feedback(&s, next).await, Vec::<Value>::new());
+    assert_eq!(item(&core, goal.0).await["goal"]["finish"], finish);
+}
+
+#[tokio::test]
+async fn one_correction_sent_twice_is_feedback_once() {
+    let (_db, s, _m, core, goal) = closed_deciding("outcome_feedback_once", &DECIDED).await;
+    tokio::join!(
+        correct(&core, goal, FIRST, GREEN),
+        correct(&core, goal, FIRST, GREEN)
+    );
+    settle(&s, goal).await;
+    let kept = feedback(&s, goal).await;
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    correct(&core, goal, FIRST, GREEN).await;
+    settle(&s, goal).await;
+    assert_eq!(feedback(&s, goal).await, kept);
+}
+
+#[tokio::test]
+async fn a_correction_and_the_retries_linked_to_it_are_feedback_once() {
+    let (_db, s, _m, core, goal) = closed_deciding("outcome_feedback_linked", &DECIDED).await;
+    correct(&core, goal, FIRST, "Thanks!").await;
+    settle(&s, goal).await;
+    retry(&core, goal, SECOND, FIRST, GREEN).await;
+    settle(&s, goal).await;
+    let kept = feedback(&s, goal).await;
+    assert_eq!(kept.len(), 2, "{kept:?}");
+
+    // The kept correction is retried, then the message it retried, then a retry that was not kept itself.
+    for (id, earlier) in [(MORE[0], SECOND), (MORE[1], FIRST), (MORE[2], MORE[0])] {
+        retry(&core, goal, id, earlier, GREEN).await;
+        settle(&s, goal).await;
+        assert_eq!(feedback(&s, goal).await, kept, "a retry of {earlier}");
+    }
+    let sql = "SELECT count(*) FROM talk.messages WHERE native ? 'retry_of' AND native ? 'opened'";
+    assert_eq!(sq1::<i64>(&s, "alpha", sql, &[]).await, 4);
 }
 
 #[tokio::test]

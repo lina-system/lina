@@ -164,6 +164,12 @@ test('an artifact that fails after every condition is met is not applied', () =>
   assert.match(report.error, /late/);
 });
 
+test('an artifact that throws nothing readable has failed all the same', () => {
+  const dir = copy('glider', [EARN, "throw '';"]);
+  assert.equal(capture(dir, glider.action).error, 'an error without words');
+  assert.throws(() => createRecord(requestOf('glider'), dir), /baseline failed/);
+});
+
 test('one moment with the effects of two outcomes is mixed', () => {
   const request = requestOf('glider');
   request.choices.find(({ id }) => id === 'tipped-end-resets').effect = [{ path: 'resets', becomes: 'higher' }];
@@ -412,6 +418,7 @@ test('a shorter transition cannot hide a lost item, ignored reduced motion or a 
   const cases = [
     [[['state.bag += 1;', 'state.bag += 1; state.completed = [];']], { 'completed-items': 'broken-preserved' }],
     [[['observe: () => state,', 'observe: () => ({ ...state, completed: state.sliding ? [] : state.completed }),']], { 'completed-items': 'broken-preserved' }],
+    [[['observe: () => state,', 'observe: () => ({ ...state, completed: { ...state.completed } }),']], { 'completed-items': 'broken-preserved' }],
     [[['if (!state.reducedMotion) slideStart = t;', 'slideStart = t;']], { 'reduced-motion': 'broken-preserved' }],
   ];
   for (const [edits, expected] of cases) {
