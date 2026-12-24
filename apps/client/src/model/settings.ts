@@ -17,13 +17,17 @@ export function mergePatch<T>(target: T, patch: unknown): T {
   return result as T;
 }
 
+/** The same value with its keys in one order: the core's store does not keep the order it was sent. */
+const ordered = (value: unknown): unknown => Array.isArray(value) ? value.map(ordered)
+  : isObject(value) ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, ordered(value[key])])) : value;
+
 function diffEntries(before: unknown, after: unknown, path = "", wholeAt?: (path: string, from: unknown, to: unknown) => boolean): SettingsChange[] {
   const whole = wholeAt?.(path, before, after) ?? false;
   if (!whole && ((isObject(before) && isObject(after)) || (wholeAt && (isObject(before) || isObject(after))))) {
     const a = isObject(before) ? before : {}, b = isObject(after) ? after : {};
     return [...new Set([...Object.keys(a), ...Object.keys(b)])].flatMap((k) => diffEntries(a[k], b[k], path ? `${path}.${k}` : k, wholeAt));
   }
-  return JSON.stringify(before) === JSON.stringify(after) ? [] : [{ path, from: before ?? null, to: after ?? null }];
+  return JSON.stringify(ordered(before)) === JSON.stringify(ordered(after)) ? [] : [{ path, from: before ?? null, to: after ?? null }];
 }
 
 export const diffSettings = (before: unknown, after: unknown, path = ""): SettingsChange[] => diffEntries(before, after, path);
