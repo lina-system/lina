@@ -162,7 +162,8 @@ async fn a_worker_reaches_its_browser_host_but_neither_the_debugger_nor_the_prof
 
 #[tokio::test]
 async fn a_signed_in_run_gets_its_browser_and_the_next_one_waits_until_that_browser_is_saved() {
-    let h = Harness::with_args("node_browser", &["--lease", "90"]).await;
+    // The node polls every third of the lease. Two polls must fit well within the 60 seconds it gives a browser to save.
+    let h = Harness::with_args("node_browser", &["--lease", "30"]).await;
     h.install("lina-agent-runtime", ENGINE);
     h.install("node", HOST);
     let program = h.dir("main.ts");
