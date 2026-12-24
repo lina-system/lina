@@ -43,6 +43,8 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
   const talksKey = storedTalksKey(options.origin ?? window.location.origin, workOnly);
   const clearTalks = () => { writeStorage(talksKey, null, store()); };
   const clear = () => { writeStorage(key, null, store()); clearTalks(); };
+  // Another tab may have forgotten this device since the read began.
+  const signedIn = () => source.token() !== null;
   return {
     load() {
       let kept: Partial<Kept> | null;
@@ -53,6 +55,7 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
       return { cursor: kept.cursor, owner: typeof kept.owner === "string" ? kept.owner : null, routes: kept.routes };
     },
     save(snapshot) {
+      if (!signedIn()) return clear();
       const text = JSON.stringify({ format: STORED_FORMAT, app, mode, ...snapshot } satisfies Kept);
       if (text.length <= STORED_MAX_CHARS) {
         if (writeStorage(key, text, store())) return;
@@ -72,6 +75,7 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
       return {};
     },
     saveTalks(talks) {
+      if (!signedIn()) return clear();
       const fits: [string, StoredTalk][] = [];
       let room = STORED_TALKS_MAX_CHARS;
       for (const [address, talk] of Object.entries(talks).sort((a, b) => b[1]!.at - a[1]!.at)) {

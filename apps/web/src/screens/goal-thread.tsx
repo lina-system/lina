@@ -48,11 +48,11 @@ function mailbox(store: Store, goal: GoalItem) {
 }
 
 export function GoalThread({ route: { id, agent } }: { route: Address }) {
-  const { store } = useApp(), pending = store.status("item", id) === "pending", copied = useMemo(() => store.talkCopy(`goal:${id}`) !== undefined, [store, id]);
-  // The list's row stands in for the goal until it is read, so a conversation kept on this device shows at once.
-  const goal = store.get("item", id) ?? (pending && copied ? store.item(id) : undefined);
-  if (pending && !goal) return <p class="empty">{W.loading}</p>;
-  if (goal?.kind !== "goal" || goal.id !== id || goal.agent !== agent || !goal.conversation_id || (!pending && store.status("item", id) !== "ok")) {
+  const { store } = useApp(), status = store.status("item", id), copied = useMemo(() => store.talkCopy(`goal:${id}`) !== undefined, [store, id]);
+  // The list's row stands in for the goal until the core has answered, so a conversation kept on this device shows at once and stays without the core.
+  const unanswered = copied && (status === "pending" || store.unreached("item", id)), goal = store.get("item", id) ?? (unanswered ? store.item(id) : undefined);
+  if (status === "pending" && !goal) return <p class="empty">{W.loading}</p>;
+  if (goal?.kind !== "goal" || goal.id !== id || goal.agent !== agent || !goal.conversation_id || (!unanswered && status !== "ok")) {
     return <p class="empty" role="status">{W.historyFailed} <button class="text-button" onClick={() => void store.invalidate([["item", id]])}>{W.retry}</button></p>;
   }
   return <Conversation key={goal.conversation_id} goal={goal} />;
@@ -114,6 +114,8 @@ function Conversation({ goal }: { goal: GoalItem }) {
       if (box.sends.some(s => s.state === "unsent" && confirmed(s))) box.error = undefined;
       box.sends = box.sends.filter(s => !confirmed(s));
       setHistory(data); setFailed(false);
+      // The core is back, so the goal that could not be read is read now.
+      if (store.unreached("item", id)) void store.invalidate([["item", id]]);
       if (data.messages.some(m => m.state === "running" || m.state === "queued")) timer = window.setTimeout(refresh, 1200);
     };
     box.view = { redraw: () => change(n => n + 1), refresh };
@@ -178,7 +180,7 @@ function Conversation({ goal }: { goal: GoalItem }) {
   </TalkField> : showsCopy ? <p class="empty" role="status" data-testid="talk-copy">{failed ? <>{W.talkCopyOnly} <button class="text-button" onClick={() => box.view?.refresh()}>{W.retry}</button></> : W.talkCopyFetching}</p> : <p class="empty" role="status">{T.unavailable}</p>;
   return <section class="agent-talk" aria-label={`${goal.title} ${W.talk}`} data-testid="goal-thread">
     <div class="agent-talk-turns">
-      {lines.length > 0 && <Thread lines={lines} position={box.position} historyPending={false} layout={layout} jumpSlot={jumpSlot} agent={agent} onResend={resend} />}
+      {lines.length > 0 && <Thread lines={lines} position={box.position} historyPending={false} partial={showsCopy} layout={layout} jumpSlot={jumpSlot} agent={agent} onResend={resend} />}
       <ThreadContext goal={goal} />
     </div>
     <TalkControls jumpSlot={jumpSlot}>{layout.approval}{composer}</TalkControls>

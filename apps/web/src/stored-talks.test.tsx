@@ -11,20 +11,21 @@ import { W } from "../../client/src/words";
 import { App } from "./app";
 import { SyntheticSource } from "./data/synthetic-source";
 import { keptLines } from "./screens/talk";
-import { openGate, setWide, settle } from "./test/helpers";
+import { openGate, setWide } from "./test/helpers";
 
 const ORIGIN = "https://hub.test", TALKS = storedTalksKey(ORIGIN, false), LISTS = storedKey(ORIGIN, false);
 const SAID = "변경 목록을 모으는 중이에요", NOW = Math.floor(Date.now() / 1000);
 type Read = ReadResult<AgentTalkHistory>;
 
 class HeldCore extends SyntheticSource {
-  gate: Promise<void> | null = null; forgotten: string | null = null; fails: "offline" | "error" | null = null; asked: string[] = [];
+  gate: Promise<void> | null = null; forgotten: string | null = null; fails: "offline" | "error" | "denied" | null = null; running = false; asked: string[] = [];
   private async held(address: string, read: Promise<Read>): Promise<Read> {
-    const { gate, forgotten, fails } = this;
+    const { gate, forgotten, fails, running } = this;
     this.asked.push(address);
     const result = await read;
     await gate;
-    if (fails) return { kind: "failed", offline: fails === "offline", at: NOW };
+    if (fails) return { kind: "failed", offline: fails === "offline", denied: fails === "denied", at: NOW };
+    if (running && result.kind === "data") return { ...result, data: { ...result.data, messages: result.data.messages.map((m) => (m.role === "user" ? { ...m, state: "running" as const } : m)) } };
     return result.kind === "data" && forgotten ? { ...result, data: { ...result.data, messages: result.data.messages.filter((m) => !m.content.includes(forgotten)) } } : result;
   }
   override agentTalkHistory(agent: string) { return this.held(`agent:${agent}`, super.agentTalkHistory(agent)); }
@@ -135,28 +136,108 @@ test("a change in an agent's chat drops its copy, and an answer that began befor
   source.gate = null; source.forgotten = SAID;
   store.talksDoubted(["ag-1"]);
   expect(kept()).not.toContain(SAID);
-  await waitFor(() => expect(kept()).toContain("어디까지 왔어요?"));
   gate.open();
   const late = await early;
   expect(late.kind === "data" && late.data.messages.some((m) => m.content.includes(SAID))).toBe(true);
-  await settle();
+  await waitFor(() => expect(kept()).toContain("어디까지 왔어요?"));
   expect(kept()).not.toContain(SAID);
 });
 
-test("signing out clears the conversations and the lists, and a late answer brings neither back", async () => {
+test("without the core a goal's conversation keeps its copy, also when the goal itself cannot be read", async () => {
+  const said = "항목별 설명을 쓰고 있어요", hash = "#/threads/ag-1/G1", { scene } = await keptByOneVisit(hash, said), away = new HeldCore({ scene, live: "down" });
+  away.fails = "offline";
+  const read = away.read.bind(away), item = vi.fn();
+  vi.spyOn(away, "read").mockImplementation((async (name: Parameters<typeof read>[0], id?: string) => { if (name !== "item") return read(name, id); item(); return { kind: "failed", offline: true, at: NOW }; }) as typeof away.read);
+  const snapshot = JSON.parse(localStorage.getItem(LISTS)!);
+  delete snapshot.routes["item:G1"];
+  localStorage.setItem(LISTS, JSON.stringify(snapshot));
+  const view = open(away, hash);
+  await waitFor(() => expect(item).toHaveBeenCalled());
+  await waitFor(() => expect(view.getByTestId("talk-copy").textContent).toContain(W.talkCopyOnly));
+  await waitFor(() => expect(view.store.status("item", "G1")).toBe("failed"));
+  expect(view.container.textContent).toContain(said);
+});
+
+test("a copy shown without the core goes when the core then answers with a failure in the same window", async () => {
+  const { scene } = await keptByOneVisit(), source = new HeldCore({ scene, live: "down" });
+  source.fails = "offline";
+  const view = open(source, "#/talk/ag-1");
+  await waitFor(() => expect(view.getByTestId("talk-copy").textContent).toBe(W.talkCopyOnly));
+  source.fails = "error";
+  await act(async () => view.store.talkChanged(["ag-1"]));
+  await waitFor(() => expect(view.getByTestId("no-turns").textContent).toBe(W.historyFailed));
+  expect(view.container.textContent).not.toContain(SAID);
+});
+
+test("another agent's news neither loses nor repeats a conversation that is being read again", async () => {
+  const { scene } = await keptByOneVisit(), source = new HeldCore({ scene }), store = new Store(source, { stored: copyOf() }), gate = openGate();
+  source.gate = gate.promise;
+  store.talksDoubted();
+  await waitFor(() => expect(source.asked).toEqual(["agent:ag-1"]));
+  store.talksDoubted(["ag-2"]);
+  gate.open();
+  await waitFor(() => expect(kept()).toContain(SAID));
+  expect(source.asked).toEqual(["agent:ag-1"]);
+});
+
+test("news about the conversation itself while it is being read again reads it once more", async () => {
+  const { scene } = await keptByOneVisit(), source = new HeldCore({ scene }), store = new Store(source, { stored: copyOf() }), gate = openGate();
+  source.gate = gate.promise;
+  store.talksDoubted();
+  await waitFor(() => expect(source.asked).toEqual(["agent:ag-1"]));
+  source.gate = null; source.forgotten = SAID;
+  store.talksDoubted(["ag-1"]);
+  gate.open();
+  await waitFor(() => expect(kept()).toContain("어디까지 왔어요?"));
+  expect(kept()).not.toContain(SAID);
+  expect(source.asked).toEqual(["agent:ag-1", "agent:ag-1"]);
+});
+
+test("while a reply runs its conversation is written once, not at every read", async () => {
+  const source = new HeldCore({ now: NOW }), store = new Store(source, { stored: copyOf() }), set = vi.spyOn(Storage.prototype, "setItem");
+  source.running = true;
+  for (let i = 0; i < 3; i += 1) await store.readTalk("agent:ag-1");
+  expect(set.mock.calls.filter(([key]) => key === TALKS)).toHaveLength(1);
+  source.running = false;
+  await store.readTalk("agent:ag-1");
+  expect(set.mock.calls.filter(([key]) => key === TALKS)).toHaveLength(2);
+});
+
+test("an answer that lands after another tab forgot this device is not kept", async () => {
+  let token: string | null = "token-a";
+  const { scene } = await keptByOneVisit(), source = new HeldCore({ scene }), gate = openGate();
+  const store = new Store(source, { stored: copyOf(new HttpSource("web", { token: () => token })) });
+  source.gate = gate.promise;
+  const late = store.readTalk("agent:ag-1");
+  token = null; localStorage.clear();
+  gate.open();
+  await late;
+  expect(kept()).toBe("");
+});
+
+test("a conversation refused for its token clears everything this device kept", async () => {
+  const { scene } = await keptByOneVisit(), source = new HeldCore({ scene }), store = new Store(source, { stored: copyOf() });
+  source.fails = "denied";
+  await store.readTalk("agent:ag-1");
+  expect([kept(), localStorage.getItem(LISTS)]).toEqual(["", null]);
+});
+
+test.each(["signOut", "credentialRefused"] as const)("%s clears the conversations and the lists, and a late answer brings neither back", async (leave) => {
+  let access = true;
   const { scene } = await keptByOneVisit(), source = new HeldCore({ scene }), store = new Store(source, { stored: copyOf() }), gate = openGate();
   const stop = new Live(store).start();
   await waitFor(() => expect(kept()).toContain(SAID));
   source.gate = gate.promise;
   const read = source.read.bind(source);
-  vi.spyOn(source, "read").mockImplementation((async (name: Parameters<typeof read>[0], id?: string) => { await gate.promise; return read(name, id); }) as typeof source.read);
+  vi.spyOn(source, "read").mockImplementation((async (name: Parameters<typeof read>[0], id?: string) => { const had = access; await gate.promise; return had ? read(name, id) : { kind: "failed", offline: false, denied: true, at: NOW }; }) as typeof source.read);
   const late = Promise.all([store.readTalk("agent:ag-1"), store.refresh()]);
-  store.signOut();
+  await waitFor(() => expect(source.read).toHaveBeenCalledWith("agents", undefined));
+  store[leave](); access = false;
   expect([kept(), localStorage.getItem(LISTS)]).toEqual(["", null]);
   gate.open();
   await late;
   expect([kept(), localStorage.getItem(LISTS)]).toEqual(["", null]);
-  store.replaceToken();
+  access = true; store.replaceToken();
   await store.refresh();
   await store.readTalk("agent:ag-1");
   expect(kept()).toContain(SAID);

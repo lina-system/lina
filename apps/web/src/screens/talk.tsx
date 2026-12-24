@@ -252,7 +252,7 @@ export function threadLayout(lines: readonly ThreadLine[], store: Store, now: nu
 
 export interface ReadingPosition { reading?: { key: string; gap: number } }
 
-export function Thread({ lines, historyPending, layout, jumpSlot, agent, position, after, mark, message, inPage = false, onResend, onReply, quote }: { position?: ReadingPosition; lines: readonly ThreadLine[]; historyPending: boolean; layout: ReturnType<typeof threadLayout>; jumpSlot: RefObject<HTMLDivElement | null>; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; message?: MessageTarget; inPage?: boolean; onResend?: (key: string) => void; onReply?: (reply: ReplyTo) => void; quote?: { readonly goal: string | null; readonly toggle: (goal: string) => void } }) {
+export function Thread({ lines, historyPending, partial = false, layout, jumpSlot, agent, position, after, mark, message, inPage = false, onResend, onReply, quote }: { position?: ReadingPosition; lines: readonly ThreadLine[]; historyPending: boolean; partial?: boolean; layout: ReturnType<typeof threadLayout>; jumpSlot: RefObject<HTMLDivElement | null>; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; message?: MessageTarget; inPage?: boolean; onResend?: (key: string) => void; onReply?: (reply: ReplyTo) => void; quote?: { readonly goal: string | null; readonly toggle: (goal: string) => void } }) {
   const { model, wide, store } = useApp(), list = useRef<HTMLOListElement>(null), atEnd = useRef(true), lastTop = useRef(0);
   const box = position ?? (agent && !inPage ? outbox(store.source, agent) : null);
   const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null }>({ lines: [], lastMine: null });
@@ -339,8 +339,9 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     const before = seen.current;
     if (!lines.length) return;
     const reading = !before.lines.length && !mark && !message ? box?.reading : undefined;
-    if (reading && historyPending) return;
     const row = reading && list.current && [...list.current.children].find((el) => el.getAttribute("data-thread-key") === reading.key);
+    // A reading place above what a copy keeps waits for the full history.
+    if (reading && (historyPending || (partial && !row))) return;
     seen.current = { lines, lastMine };
     if (reading && row) {
       const scroller = scrollerOf(row);
@@ -357,7 +358,7 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     else if (before.lines.length === 0 || (lastMine !== null && lastMine !== before.lastMine) || atEnd.current) toEnd();
     else { const arrived = arrivedAfter(before.lines, lines); if (arrived) setUnseen((c) => c + arrived); }
     // A card that takes the typing bubble's place keeps its key and has no words: its ref is what changed (lina-app#474).
-  }, [historyPending, lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine, mark, message]);
+  }, [historyPending, partial, lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine, mark, message]);
   useLayoutEffect(() => { if (!atEnd.current) noteTop(); }, [historyPending, lines.length, last?.key, last?.text, last?.ref?.id]);
   const marked = useRef<string | MessageTarget | undefined>(undefined), again = openedAgain(), lastAgain = useRef(again);
   // The card is drawn only once its item is read, which can land after the lines (lina#33): its arrival moves to it too.
@@ -1069,7 +1070,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
         setChecked(message); setLines([]); setHistoryError(true); setLoaded(false);
         return;
       }
-      if (result.kind !== "data") { if (first) { const refused = result.kind !== "failed" || !result.offline; if (copy && refused) clearPreviews(store.source, agent); if (!copy || refused) setLines((shown) => shown ?? []); if (result.kind === "failed") setHistoryError(true); } return; }
+      if (result.kind !== "data") { if (first || (copy && readApplied.current === 0)) { const refused = result.kind !== "failed" || !result.offline; if (copy && refused) clearPreviews(store.source, agent); if (!copy || refused) setLines((shown) => shown ?? []); if (result.kind === "failed") setHistoryError(true); } return; }
       const kept = keptLines(result.data);
       if (boxNow.turns.some((t) => unsure(kept, number, t))) return;
       readApplied.current = token; setChecked(message); setHistoryError(false); setLoaded(true);
@@ -1191,7 +1192,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     if ((!message && !hasAttached(sentAttached)) || goalBox.goalSends.some((each) => each.state === "sending")) return;
     beginSend();
     const id = newMessageId();
-    const sent: GoalSend = { key: sentMessageId(agent, id), goal: to.id, message, attached: sentAttached, request: { expected_agent: agent, parts: partsOf(message, sentAttached), after_this: false, id, ...(to.source?.kind === "ready" ? { goal_source: to.source.selection } : {}) }, state: "sending", at: Date.now() / 1000, after: goalBox.last, ...(prior ? { overPrior: true as const } : {}) };
+    const sent: GoalSend = { key: sentMessageId(agent, id), goal: to.id, message, attached: sentAttached, request: { expected_agent: agent, parts: partsOf(message, sentAttached), after_this: false, id, ...(to.source?.kind === "ready" ? { goal_source: to.source.selection } : {}) }, state: "sending", at: Date.now() / 1000, after: goalBox.last ?? copyLines?.at(-1)?.id ?? null, ...(prior ? { overPrior: true as const } : {}) };
     goalBox.goalSends = [...goalBox.goalSends, sent];
     redraw((c) => c + 1);
     return deliverToGoal(sent);
@@ -1278,7 +1279,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
       <div class="agent-talk-turns">
         {loading ? <p class="empty" data-testid="talk-loading">{W.loading}</p>
           : failed ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p>
-          : layout ? <Thread lines={shown} historyPending={lines === null && !showsCopy} layout={layout} jumpSlot={jumpSlot} agent={agent} mark={card} message={message} onResend={resend} onReply={target || needsTarget || quoted ? undefined : reply} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : null}
+          : layout ? <Thread lines={shown} historyPending={lines === null && !showsCopy} partial={showsCopy} layout={layout} jumpSlot={jumpSlot} agent={agent} mark={card} message={message} onResend={resend} onReply={target || needsTarget || quoted ? undefined : reply} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : null}
       </div>
       <TalkControls jumpSlot={jumpSlot}>{layout?.approval}{composer}</TalkControls>
     </section>
