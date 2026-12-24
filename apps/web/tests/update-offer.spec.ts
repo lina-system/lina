@@ -168,6 +168,91 @@ test("unsaved text outside a conversation holds the reload", async ({ page }) =>
   expect(await running(page)).toBe(`${before}?build=next`);
 });
 
+/** Scrolls the list to its end and tells whether the middle of its last row is the row's own. */
+const lastRowIsFree = (page: Page, rows: string) => page.evaluate((selector) => {
+  const main = document.querySelector(".phone-main"), row = [...document.querySelectorAll(selector)].at(-1);
+  if (!main || !row) return false;
+  main.scrollTop = main.scrollHeight;
+  const box = row.getBoundingClientRect();
+  return row.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+}, rows);
+
+for (const [list, hash, screen, rows] of [["home", "#/talk", "goal-list", ".goal-agent, .goal-row"], ["the to-dos", "#/todos", "screen-todos", "[data-testid=todo-row], [data-testid=goal-row]"]] as const) {
+  for (const [beside, core] of [["", ""], [" with the version notice shown", "&core=0.0.1-alpha.1.1"]] as const) {
+    test(`on a phone the last row of ${list} scrolls clear of the offer${beside}`, async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const { deploy } = await serveBuilds(page);
+      await page.goto(`${APP}&chats=demo&todos=many${core}${hash}`);
+      await expect(page.getByTestId(screen)).toBeVisible();
+      await expect(page.getByTestId("version-notice")).toHaveCount(core ? 1 : 0);
+      await offerNewBuild(page, deploy);
+      await expect.poll(() => lastRowIsFree(page, rows)).toBe(true);
+      // Large text wraps the offer, and the list ends above the taller one too.
+      const offer = page.getByTestId("update-offer"), height = (await offer.boundingBox())!.height;
+      await page.addStyleTag({ content: ".update-offer { width: min-content; }" });
+      await expect.poll(async () => (await offer.boundingBox())!.height).toBeGreaterThan(height);
+      await expect.poll(() => lastRowIsFree(page, rows)).toBe(true);
+    });
+  }
+}
+
+/** How far the end of what the chat holds stands above the offer; negative while the offer covers it. */
+const chatClearance = (page: Page) => page.evaluate(() => {
+  const said = document.createRange();
+  said.selectNodeContents(document.querySelector(".agent-talk-turns")!);
+  return document.querySelector(".update-offer")!.getBoundingClientRect().top - said.getBoundingClientRect().bottom;
+});
+
+for (const [chat, hash, tall] of [["an agent's chat with an approval", "#/talk/ag-1", 844], ["a goal's chat", "#/threads/ag-1/G1", 560]] as const) {
+  test(`on a phone the end of ${chat} stays clear of the offer`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: tall });
+    const { deploy } = await serveBuilds(page);
+    await page.goto(`${APP}&chats=demo&cards=demo&chat=long${hash}`);
+    await expect(page.locator(".agent-talk-turns .talk-turn").first()).toBeVisible();
+    const main = page.locator(".phone-main");
+    await main.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    expect(await main.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await offerNewBuild(page, deploy);
+    await expect.poll(() => chatClearance(page)).toBeGreaterThanOrEqual(0);
+    const offer = page.getByTestId("update-offer"), height = (await offer.boundingBox())!.height;
+    await page.addStyleTag({ content: ".update-offer { width: min-content; }" });
+    await expect.poll(async () => (await offer.boundingBox())!.height).toBeGreaterThan(height);
+    await expect.poll(() => chatClearance(page)).toBeGreaterThanOrEqual(0);
+  });
+}
+
+for (const [chat, hash, tall] of [["an agent's chat with an approval", "#/talk/ag-1", 844], ["a goal's chat", "#/threads/ag-1/G1", 560]] as const) {
+  test(`on a phone ${chat} stays at its end when the offer arrives as the chat gets shorter`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: tall });
+    await page.goto(`${APP}&chats=demo&cards=demo&chat=long${hash}`);
+    await expect(page.locator(".agent-talk-turns .talk-turn").first()).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const main = page.locator(".phone-main"), fromEnd = () => main.evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop));
+    // Room that goes away below stands for the lines an answer replaces as it starts.
+    await main.evaluate((el) => new Promise<void>((resolve) => {
+      el.addEventListener("scroll", () => requestAnimationFrame(() => requestAnimationFrame(() => resolve())), { once: true });
+      el.querySelector<HTMLElement>(".agent-talk-turns > ol")!.style.marginBottom = "72px";
+      el.scrollTop = el.scrollHeight;
+    }));
+    expect(await fromEnd()).toBe(0);
+    await expect(page.getByTestId("talk-jump")).toHaveCount(0);
+    // The browser moves the window up with the end, and the offer's room is there before that scroll is heard.
+    const moved = await main.evaluate((el) => new Promise<number>((resolve) => {
+      const before = el.scrollTop;
+      el.addEventListener("scroll", () => requestAnimationFrame(() => requestAnimationFrame(() => resolve(up))), { once: true });
+      el.querySelector<HTMLElement>(".agent-talk-turns > ol")!.style.marginBottom = "";
+      const up = before - el.scrollTop;
+      document.documentElement.style.setProperty("--offer-height", "64px");
+    }));
+    expect(moved).toBeGreaterThan(48);
+    await expect(page.getByTestId("talk-jump")).toHaveCount(0);
+    await expect.poll(fromEnd).toBe(0);
+    // Reading up still lets go of the end.
+    await main.evaluate((el) => { el.scrollTop -= 100; });
+    await expect(page.getByTestId("talk-jump")).toBeVisible();
+  });
+}
+
 for (const [what, refuse] of [
   ["database", () => { IDBFactory.prototype.open = () => { throw new DOMException("refused", "SecurityError"); }; }],
   ["session storage", () => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (key, value) { if (this === sessionStorage) throw new DOMException("full", "QuotaExceededError"); set.call(this, key, value); }; }],

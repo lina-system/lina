@@ -184,7 +184,7 @@ function scrollerOf(element: Element): HTMLElement {
   }
   return (document.scrollingElement as HTMLElement | null) ?? document.documentElement;
 }
-const atBottom = (scroller: HTMLElement) => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= END_PX;
+const atBottom = (scroller: HTMLElement, grown = 0) => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= END_PX + grown;
 const scrollerEdge = (scroller: HTMLElement) => (scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top);
 
 // The kind of request the agent took on, above what it committed to; display only (docs/design/cards.md, Kind label).
@@ -255,7 +255,8 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
   const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null }>({ lines: [], lastMine: null });
   const topMessage = useRef<{ element: Element; gap: number } | null>(null), [away, setAway] = useState(false), [unseen, setUnseen] = useState(0);
   const name = agentName(model, agent) || "", { parts, docked, itemOf } = layout;
-  const pin = (scroller: HTMLElement) => { scroller.scrollTop = scroller.scrollHeight; lastTop.current = scroller.scrollTop; };
+  const lastPad = useRef<number | null>(null), padOf = () => parseFloat(getComputedStyle(list.current!.parentElement!).paddingBottom) || 0;
+  const pin = (scroller: HTMLElement) => { scroller.scrollTop = scroller.scrollHeight; lastTop.current = scroller.scrollTop; lastPad.current = padOf(); };
   // When new words show at the end while the owner is there, the ported use-stick-to-bottom's spring carries the window
   // down to them; reading up stops it. The window decides when to follow, as before: the kit only moves it. Opening the
   // chat, the owner's own message, a card and the button back to the latest move at once.
@@ -288,7 +289,9 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     const pending = box?.reading && !seen.current.lines.length;
     if (pending && !changed) return;
     if (!topMessage.current || changed) noteTop();
-    const end = atBottom(scroller);
+    // The offer of a new build makes room below the chat, which is no distance the owner scrolled from its end.
+    const pad = padOf(), end = atBottom(scroller, atEnd.current && lastPad.current !== null ? Math.max(0, pad - lastPad.current) : 0);
+    lastPad.current = pad;
     if (pending) box.reading = end ? undefined : readingPosition();
     const up = scroller.scrollTop < lastTop.current || (!end && scroller.scrollTop <= 0);
     lastTop.current = scroller.scrollTop;

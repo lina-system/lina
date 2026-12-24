@@ -1,7 +1,7 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { W } from "../../../client/src/words";
 import { useActions } from "./actions";
-import { useApp } from "./parts";
+import { useApp, useResize } from "./parts";
 
 const entryOf = (page: Document) => page.querySelector('script[type="module"][src]')?.getAttribute("src") ?? null;
 
@@ -27,6 +27,10 @@ export function UpdateOffer({ covered }: { covered: boolean }) {
     window.addEventListener("pageshow", check);
     return () => { current = false; document.removeEventListener("visibilitychange", check); window.removeEventListener("pageshow", check); };
   }, [ready, store.connections]);
+  // A phone's lists end above the offer (app.css). A notice that covers it for a moment leaves them where they are.
+  const offer = useRef<HTMLDivElement>(null);
+  useResize(() => offer.current, () => { if (offer.current) document.documentElement.style.setProperty("--offer-height", `${offer.current.offsetHeight}px`); }, [ready, covered]);
+  useLayoutEffect(() => () => { document.documentElement.style.removeProperty("--offer-height"); }, []);
   if (!ready || covered) return null;
   const update = async () => {
     setSaving(true);
@@ -34,5 +38,5 @@ export function UpdateOffer({ covered }: { covered: boolean }) {
     setSaving(false);
     actions.note({ busy: W.updateBusy, unsaved: W.updateUnsaved, setting: W.updateSetting, failed: W.updateFailed, stopped: W.updateStopped }[held]);
   };
-  return <div class="toast update-offer" role="status" data-testid="update-offer"><span>{W.updateReady}</span><button type="button" class="toast-undo" disabled={saving} onClick={() => void update()}>{W.updateNow}</button></div>;
+  return <div ref={offer} class="toast update-offer" role="status" data-testid="update-offer"><span>{W.updateReady}</span><button type="button" class="toast-undo" disabled={saving} onClick={() => void update()}>{W.updateNow}</button></div>;
 }

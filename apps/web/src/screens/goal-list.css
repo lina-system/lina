@@ -44,7 +44,7 @@
   mask-image: linear-gradient(to bottom, var(--label) calc(100% - var(--scroll-end)), transparent calc(100% - var(--scroll-end) + var(--control-gap)));
 }
 .stack:has(> .app-sidebar[data-mode=bar]) > .phone-page { z-index: 3; }
-.stack:has(> .app-sidebar[data-mode=bar]) .phone-page > :is(.phone-page-body, .side-body) { padding-bottom: var(--scroll-end); scroll-padding-bottom: var(--scroll-end); }
+.stack:has(> .app-sidebar[data-mode=bar]) .phone-page > :is(.phone-page-body, .side-body) { padding-bottom: var(--list-end); scroll-padding-bottom: var(--list-end); }
 .stack > .app-sidebar[data-mode=bar] { --bar-icon: 24px; flex-direction: row; position: absolute; z-index: 4; left: calc(var(--inset) + var(--safe-left)); right: calc(var(--inset) + var(--safe-right)); bottom: var(--bar-bottom); gap: 8px; }
 .stack > .app-sidebar[data-mode=bar][data-shrunk] { --bar-height: 60px; --bar-icon: 20px; }
 .app-sidebar[data-mode=bar][data-shrunk] .destinations button { gap: 2px; }
