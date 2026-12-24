@@ -47,7 +47,7 @@ async function inDrafts<T>(run: (drafts: IDBObjectStore) => IDBRequest<T>): Prom
 }
 
 // Text outside the conversations is kept nowhere. A field that opens with a saved value names that value in `data-saved`.
-const TEXT_FIELDS = "textarea, input:not([type=search], [type=checkbox], [type=radio], [type=color])";
+const TEXT_FIELDS = "textarea, input:not([type=search], [type=checkbox], [type=radio], [type=color], [type=range])";
 const unsavedText = () => viewTextUnsaved() || [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(TEXT_FIELDS)]
   .some((field) => field.value !== (field.dataset.saved ?? "") && !field.closest(".talk-form, [data-search]"));
 
