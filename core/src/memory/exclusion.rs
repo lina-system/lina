@@ -4,7 +4,7 @@
 //! open turn states of it and erases that when the turn ends (`0415_memory_exclusions.sql`). This module decides whether
 //! the person's message asks for an exclusion or its release, and never touches what was kept before.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::SystemTime;
 
@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::forget::{self, ForgetError, korean};
 use crate::removal::remove_session_file;
 use crate::store::{AgentId, Store, StoreError, Transaction};
-use crate::talk::{records, run};
+use crate::talk::records::{self, Withholding};
 
 const ACTIVE: &str =
     "SELECT scope, to_char(excluded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') FROM memory.exclusions
@@ -107,18 +107,16 @@ pub async fn active(tx: &Transaction<'_>) -> Result<Value, StoreError> {
 
 /// Adds or releases the exclusion of `detail` on the authority of the message `turn` answers. `values` are the words
 /// of that message that state the detail now, for a sentence that does not name the detail beside its value.
-///
-/// An exclusion covers the other open turns too. One that ends at the same moment may miss it at its own end, so once the
-/// exclusion is stored its rows and its files under `home` are erased here.
-pub async fn change(
+/// Gives the other turns that withhold something as well: one that ends at this moment may miss a new exclusion at its own
+/// end, so the caller finishes those (`talk::change_exclusion`).
+pub(crate) async fn change(
     store: &Store,
-    home: &Path,
     agent: &AgentId,
     turn: Uuid,
     change: Change,
     detail: &str,
     values: &[String],
-) -> Result<Value, ForgetError> {
+) -> Result<(Value, Vec<Withholding>), ForgetError> {
     let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut refused = None;
     let mut others = Vec::new();
@@ -129,7 +127,7 @@ pub async fn change(
                 Ok(done) => {
                     if change == Change::Exclude {
                         // Read here: a turn that ends right after this transaction erases the values, not its files.
-                        others = run::withholding(tx).await?;
+                        others = records::withholding(tx).await?;
                         others.retain(|other| other.turn != turn);
                     }
                     Ok(Some(done))
@@ -143,13 +141,8 @@ pub async fn change(
             }
         })
         .await?;
-    let mut done = done.ok_or_else(|| refused.expect("no result means a refusal"))?;
-    if !run::finish_withheld(store, home, others).await {
-        done["not_finished"] = json!(
-            "a turn that ended at this moment still holds the detail; LINA erases it when it next starts. Tell the person that this is not finished yet"
-        );
-    }
-    Ok(done)
+    let done = done.ok_or_else(|| refused.expect("no result means a refusal"))?;
+    Ok((done, others))
 }
 
 async fn change_tx(

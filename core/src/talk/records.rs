@@ -2,6 +2,7 @@
 //! statement so the records and the cursor come from the same snapshot.
 
 use std::collections::HashMap;
+use std::time::SystemTime;
 
 use tokio_postgres::Row;
 use uuid::Uuid;
@@ -686,6 +687,35 @@ pub(crate) async fn withhold_named(
         )
         .await?
         .get(0))
+}
+
+pub(crate) const WITHHELD_TURNS: &str =
+    "SELECT turn, conversation, since, ended, gone FROM talk.withheld_turns()";
+
+/// A turn that withholds something of an excluded detail.
+pub(crate) struct Withholding {
+    pub(crate) turn: Uuid,
+    pub(crate) conversation: Uuid,
+    pub(crate) since: SystemTime,
+    pub(crate) ended: bool,
+    pub(crate) values: Vec<String>,
+}
+
+impl From<Row> for Withholding {
+    fn from(row: Row) -> Self {
+        Self {
+            turn: row.get(0),
+            conversation: row.get(1),
+            since: row.get(2),
+            ended: row.get(3),
+            values: row.get(4),
+        }
+    }
+}
+
+pub(crate) async fn withholding(tx: &Transaction<'_>) -> Result<Vec<Withholding>, StoreError> {
+    let rows = tx.query(WITHHELD_TURNS, &[]).await?;
+    Ok(rows.into_iter().map(Withholding::from).collect())
 }
 
 /// Taken first by a transaction that ends `turn`, when the turn withholds something: `talk.erase_withheld` then rewrites

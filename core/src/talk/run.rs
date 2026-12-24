@@ -21,12 +21,14 @@ use uuid::Uuid;
 use super::calls::{self, Calls};
 use super::point::{self, Pointer, PointerKind};
 use super::presend::{CheckOutcome, DraftReply, HeldOutputs, SafePath, TakenOutputs, TurnContext};
+use super::records::{self, Withholding};
 use super::repeats::{self, Repeats};
 use super::{Kind, Mode, Turn, cold, compact, end_frames, send, steer, subagent};
 use crate::events;
 use crate::goals::session;
 use crate::host::Host;
-use crate::memory::exclusion;
+use crate::memory::exclusion::{self, Change};
+use crate::memory::forget::ForgetError;
 use crate::memory::sources::{self, Held, Original};
 use crate::model::{self, Call, Part, Purpose, cache};
 use crate::permissions::decision::Allowed;
@@ -37,7 +39,7 @@ use crate::playbook::Pair;
 use crate::prompt;
 use crate::services::{AppTools, Services};
 use crate::skills;
-use crate::store::{CoreLock, STORE_FAILED, Store, StoreError, Transaction};
+use crate::store::{AgentId, CoreLock, STORE_FAILED, Store, StoreError, Transaction};
 use crate::talk::before;
 use crate::talk::failure::{self, Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
@@ -1985,7 +1987,7 @@ async fn remove_saved(home: &Path, conversation: Uuid, values: Vec<String>, sinc
 
 /// Removes such files of the turns a stopped core left open. It runs before those turns are settled, which erases the values.
 pub async fn remove_saved_at_start(lock: &CoreLock, home: &Path) -> Result<(), StoreError> {
-    for row in lock.query(WITHHELD_TURNS).await? {
+    for row in lock.query(records::WITHHELD_TURNS).await? {
         let turn = Withholding::from(row);
         if !turn.ended {
             remove_saved(home, turn.conversation, turn.values, turn.since).await;
@@ -1994,38 +1996,29 @@ pub async fn remove_saved_at_start(lock: &CoreLock, home: &Path) -> Result<(), S
     Ok(())
 }
 
-const WITHHELD_TURNS: &str =
-    "SELECT turn, conversation, since, ended, gone FROM talk.withheld_turns()";
-
-/// A turn that withholds something of an excluded detail.
-pub(crate) struct Withholding {
-    pub(crate) turn: Uuid,
-    conversation: Uuid,
-    since: SystemTime,
-    ended: bool,
-    values: Vec<String>,
-}
-
-impl From<Row> for Withholding {
-    fn from(row: Row) -> Self {
-        Self {
-            turn: row.get(0),
-            conversation: row.get(1),
-            since: row.get(2),
-            ended: row.get(3),
-            values: row.get(4),
-        }
+/// Adds or releases the exclusion of `detail` (`exclusion::change`), and answers once it is finished: a turn that ended at
+/// the same moment is erased here, with its files under `home`.
+pub async fn change_exclusion(
+    store: &Store,
+    home: &Path,
+    agent: &AgentId,
+    turn: Uuid,
+    change: Change,
+    detail: &str,
+    values: &[String],
+) -> Result<Value, ForgetError> {
+    let (mut done, others) = exclusion::change(store, agent, turn, change, detail, values).await?;
+    if !finish_withheld(store, home, others).await {
+        done["not_finished"] = json!(
+            "a turn that ended at this moment still holds the detail; LINA erases it when it next starts. Tell the person that this is not finished yet"
+        );
     }
-}
-
-pub(crate) async fn withholding(tx: &Transaction<'_>) -> Result<Vec<Withholding>, StoreError> {
-    let rows = tx.query(WITHHELD_TURNS, &[]).await?;
-    Ok(rows.into_iter().map(Withholding::from).collect())
+    Ok(done)
 }
 
 /// Erases what those of `turns` that have ended still withhold, and removes their files. An open turn does it at its own
 /// end. Returns whether every ended one is done; a failure is reported, and its rows stay for the next start.
-pub(crate) async fn finish_withheld(store: &Store, home: &Path, turns: Vec<Withholding>) -> bool {
+async fn finish_withheld(store: &Store, home: &Path, turns: Vec<Withholding>) -> bool {
     let mut done = true;
     for turn in turns {
         if let Err(error) = finish_one(store, home, turn).await {
@@ -2070,7 +2063,10 @@ async fn finish_one(store: &Store, home: &Path, turn: Withholding) -> Result<(),
 pub async fn finish_withheld_at_start(store: &Store, home: &Path) {
     const BOUND: Duration = Duration::from_secs(30);
     let finish = async {
-        match store.shared_quiet(async |tx| withholding(tx).await).await {
+        match store
+            .shared_quiet(async |tx| records::withholding(tx).await)
+            .await
+        {
             Ok(turns) => {
                 finish_withheld(store, home, turns).await;
             }

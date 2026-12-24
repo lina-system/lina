@@ -50,7 +50,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             let Some(detail) = arguments.detail else {
                 return Err(err("detail is missing: name the kind of detail"));
             };
-            match exclusion::change(
+            match crate::talk::change_exclusion(
                 &ctx.store,
                 &home,
                 &ctx.agent,

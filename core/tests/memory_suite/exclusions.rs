@@ -5,9 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use lina_core::intake::{self, IntakeConfig, IntakeDecision, IntakeRequest, Route, Source};
-use lina_core::memory::exclusion::{self, Change};
+use lina_core::memory::exclusion::Change;
 use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
 use lina_core::store::{AgentId, CoreLock, Store};
+use lina_core::talk::{change_exclusion, finish_withheld_at_start};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
@@ -99,7 +100,7 @@ impl Turns<'_> {
         change: Change,
         detail: &str,
     ) -> Result<Value, ForgetError> {
-        exclusion::change(
+        change_exclusion(
             self.store,
             no_files(),
             &AgentId::new(agent),
@@ -2450,7 +2451,7 @@ async fn what_an_excluded_sentence_takes_along_narrows_with_the_distance() {
     let (turn, message) = t.say("a", conv, asks).await;
     let named = ["312".to_owned(), "baker house".to_owned()];
     let agent = AgentId::new("a");
-    let done = exclusion::change(
+    let done = change_exclusion(
         &s,
         no_files(),
         &agent,
@@ -3066,7 +3067,7 @@ async fn a_turn_keeps_what_an_excluded_sentence_only_happens_to_share() {
         let (turn, message) = t.say("a", conv, said).await;
         if !named.is_empty() {
             let named: Vec<String> = named.iter().map(|value| (*value).to_owned()).collect();
-            exclusion::change(&s, no_files(), &agent, turn, Change::Exclude, scope, &named)
+            change_exclusion(&s, no_files(), &agent, turn, Change::Exclude, scope, &named)
                 .await
                 .unwrap();
         }
@@ -3603,7 +3604,7 @@ async fn a_named_value_that_cannot_be_withheld_is_reported() {
     let (turn, _) = t.say("a", conv, asks).await;
     let named = ["4471", "number", "QZ4471", "Dana O'Brien"].map(str::to_owned);
     let agent = AgentId::new("a");
-    let done = exclusion::change(
+    let done = change_exclusion(
         &s,
         no_files(),
         &agent,
@@ -3619,7 +3620,7 @@ async fn a_named_value_that_cannot_be_withheld_is_reported() {
         json!(["4471", "number"]),
         "{done}"
     );
-    let done = exclusion::change(
+    let done = change_exclusion(
         &s,
         no_files(),
         &agent,
@@ -3695,7 +3696,7 @@ async fn a_row_the_core_reads_back_stays_readable() {
     let (turn, message) = t.say("a", conv, asks).await;
     let named = ["3", "4471", "text", "file", "read", "approve", "web"].map(str::to_owned);
     let agent = AgentId::new("a");
-    exclusion::change(
+    change_exclusion(
         &s,
         no_files(),
         &agent,
@@ -4055,7 +4056,7 @@ impl Beside {
     async fn exclude(&self) -> Result<Value, ForgetError> {
         let agent = AgentId::new("a");
         let detail = "studio room number";
-        exclusion::change(
+        change_exclusion(
             &self.s,
             &self.home,
             &agent,
@@ -4208,7 +4209,7 @@ async fn the_next_start_finishes_an_exclusion_that_a_stop_cut_short() {
     ok!(b.left().await.len() > 1);
 
     drop(CoreLock::take(&b.db.app_dsn()).await.unwrap());
-    lina_core::talk::finish_withheld_at_start(&b.s, &b.home).await;
+    finish_withheld_at_start(&b.s, &b.home).await;
     eq!(b.left().await, Vec::<String>::new());
     eq!(b.withheld().await, 0);
 }
@@ -4232,10 +4233,10 @@ async fn an_exclusion_that_cannot_finish_says_so_and_a_later_start_finishes_it()
     let kept = b.withheld().await;
     ok!(kept > 0);
 
-    lina_core::talk::finish_withheld_at_start(&b.s, &b.home).await;
+    finish_withheld_at_start(&b.s, &b.home).await;
     eq!(b.withheld().await, kept);
     batch!(b.c, "DROP TRIGGER refuse_erase ON talk.withheld");
-    lina_core::talk::finish_withheld_at_start(&b.s, &b.home).await;
+    finish_withheld_at_start(&b.s, &b.home).await;
     eq!(b.left().await, Vec::<String>::new());
     eq!(b.withheld().await, 0);
 }
