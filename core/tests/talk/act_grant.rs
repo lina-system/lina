@@ -11,6 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 use super::*;
+use crate::server::{OTHER_ADDRESS, OWNER_ADDRESS};
 
 /// Programs that deliver to other people or reach other machines. `git` passes everything but `push` to the real one.
 const SENDERS: [&str; 8] = [
@@ -156,6 +157,237 @@ async fn answered(db_name: &str, command: &str, other: &str) -> (Database, Magpi
     (db, m, core, fakes)
 }
 
+/// A chat message to alpha from the device at `address`, as a reply to the card `item` if one is given.
+async fn say_from(core: &Core, address: &str, item: Option<&str>, words: &str) {
+    done(&say_parts(core, address, item, &typed(words)).await);
+}
+
+async fn say_parts(core: &Core, address: &str, item: Option<&str>, body: &Value) -> Vec<Frame> {
+    frames(&whole(post_parts(core, address, item, body).await).await)
+}
+
+async fn post_parts(
+    core: &Core,
+    address: &str,
+    item: Option<&str>,
+    body: &Value,
+) -> reqwest::Response {
+    let url = match item {
+        Some(id) => format!("{}/goals/items/{id}/talk", api(core)),
+        None => format!("{}/alpha/talk", core.agents),
+    };
+    let sent = client()
+        .post(url)
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", address)
+        .json(body);
+    let answer = sent.send().await.unwrap();
+    assert_eq!(answer.status(), 200);
+    answer
+}
+
+#[tokio::test]
+async fn a_yes_from_another_device_answers_the_question_but_grants_nothing() {
+    let act = "chmod 777 no-such-file";
+    for (name, tapped, targeted) in [
+        ("act_other_tap", true, false),
+        ("act_other_reply", false, true),
+        ("act_other_label", false, false),
+    ] {
+        let script =
+            rs! { question(act), says("I asked."), bash("attempt", act), says("Waiting.") };
+        let (db, m, core) = start_alpha(name, script);
+        say_ok(&core, "Do it.").await;
+        let card = on_person(&core).await.remove(0);
+        let id = vs(&card, "id");
+        if tapped {
+            let path = format!("/goals/items/{id}/answer");
+            let (status, body) = post_json(&core, &path, &json!({"option": "Yes, run it"})).await;
+            assert_eq!(status, 200, "{body}");
+        } else {
+            say_from(&core, OTHER_ADDRESS, targeted.then_some(id), "Yes, run it").await;
+        }
+        assert_eq!(ended_turns(&db, 2).await, ["complete", "complete"]);
+        assert_eq!(item_json(&core, id).await["todo"]["answer"], "Yes, run it");
+        assert_eq!(db_cnt(&db, "permissions.call_grants").await, 0, "{name}");
+        assert_eq!(result(&m, "attempt"), CARD_FULL, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn reopening_the_question_takes_an_unused_yes_back_and_needs_an_owner_device() {
+    let act = "chmod 777 no-such-file";
+    let script = rs! {
+        question(act), says("I asked."), says("Noted."), bash("attempt", act), says("Waiting.")
+    };
+    let (db, m, core) = start_alpha("act_reopened", script);
+    say_ok(&core, "Do it.").await;
+    let card = on_person(&core).await.remove(0);
+    let id = vs(&card, "id");
+    say_from(&core, OWNER_ADDRESS, Some(id), "Yes, run it").await;
+    assert_eq!(ended_turns(&db, 2).await, ["complete", "complete"]);
+    let open =
+        "SELECT count(*) FROM permissions.call_grants WHERE revoked_at IS NULL AND used_at IS NULL";
+    assert_eq!(q1::<i64>(&db, open, &[]).await, 1);
+
+    let reopen = async |address: &str| {
+        let sent = client()
+            .post(format!("{}/goals/items/{id}/reopen", api(&core)))
+            .header("x-lina-token", TOKEN)
+            .header("x-forwarded-for", address);
+        sent.send().await.unwrap().status()
+    };
+    assert_eq!(reopen(OTHER_ADDRESS).await, 403);
+    assert_eq!(q1::<i64>(&db, open, &[]).await, 1);
+    assert_eq!(reopen(OWNER_ADDRESS).await, 200);
+    assert_eq!(q1::<i64>(&db, open, &[]).await, 0);
+    say_ok(&core, "Try it now.").await;
+    assert_eq!(result(&m, "attempt"), CARD_FULL);
+}
+
+#[tokio::test]
+async fn a_later_no_from_the_owner_takes_an_unused_yes_to_the_same_act_back() {
+    let act = "chmod 777 no-such-file";
+    let again = json!({
+        "question": "Shall I still run it?", "choices": ["Yes, run it", "No"], "recommend": "No",
+        "reason": "The task may not need this command.",
+        "act": {"command": act}, "yes": "Yes, run it",
+    });
+    let mut elsewhere = again.clone();
+    elsewhere["question"] = json!("Is it still wanted?");
+    let script = rs! {
+        question(act), says("I asked."), says("Noted."),
+        call1("call_other", "clarify", elsewhere), says("I asked again."), says("Noted."),
+        call1("call_again", "clarify", again), says("I asked again."), says("Noted."),
+        bash("attempt", act), says("Waiting.")
+    };
+    let (db, m, core) = start_alpha("act_later_no", script);
+    say_ok(&core, "Do it.").await;
+    let first = on_person(&core).await.remove(0);
+    say_from(&core, OWNER_ADDRESS, Some(vs(&first, "id")), "Yes, run it").await;
+    let open =
+        "SELECT count(*) FROM permissions.call_grants WHERE revoked_at IS NULL AND used_at IS NULL";
+    assert_eq!(q1::<i64>(&db, open, &[]).await, 1);
+
+    // A "No" from any other client takes nothing back.
+    say_ok(&core, "Ask me again.").await;
+    let other = on_person(&core).await.remove(0);
+    assert_eq!(other["title"], "Is it still wanted?");
+    say_from(&core, OTHER_ADDRESS, Some(vs(&other, "id")), "No").await;
+    assert_eq!(
+        item_json(&core, vs(&other, "id")).await["todo"]["answer"],
+        "No"
+    );
+    assert_eq!(q1::<i64>(&db, open, &[]).await, 1);
+
+    say_ok(&core, "Wait, ask me once more.").await;
+    let second = on_person(&core).await.remove(0);
+    assert_eq!(second["title"], "Shall I still run it?");
+    say_from(&core, OWNER_ADDRESS, Some(vs(&second, "id")), "No").await;
+    assert_eq!(q1::<i64>(&db, open, &[]).await, 0);
+    say_ok(&core, "Try it now.").await;
+    assert_eq!(result(&m, "attempt"), CARD_FULL);
+}
+
+/// A running turn only stores the message it takes, so its yes settles no card.
+#[tokio::test]
+async fn a_yes_the_running_turn_takes_closes_no_question_and_grants_nothing() {
+    let act = "chmod 777 no-such-file";
+    for (name, address) in [
+        ("act_steer_other", OTHER_ADDRESS),
+        ("act_steer_owner", OWNER_ADDRESS),
+    ] {
+        let (release, gate) = std::sync::mpsc::channel();
+        let script = rs! {
+            question(act), Reply::Gated(vec!["I ".into(), "asked.".into()], gate),
+            bash("attempt", act), says("Done.")
+        };
+        let (db, m, core) = start_alpha(name, script);
+        let (mut first, mut body) = (send(&core, "alpha", "Do it.").await, String::new());
+        read(&mut first, &mut body, Some("event: assistant.delta")).await;
+        let card = on_person(&core).await.remove(0);
+        let steered = say_parts(&core, address, None, &typed("Yes, run it")).await;
+        assert_eq!(steered[0].data["delivery"], "steered", "{name}");
+        release.send(()).unwrap();
+        read(&mut first, &mut body, None).await;
+        assert_eq!(ended_turns(&db, 1).await, ["complete"]);
+        let asked = item_json(&core, vs(&card, "id")).await;
+        assert_ne!(asked["state"], "done", "{name}");
+        assert!(asked["todo"]["answer"].is_null(), "{name}: {asked}");
+        assert_eq!(db_cnt(&db, "permissions.call_grants").await, 0, "{name}");
+        assert_eq!(result(&m, "attempt"), CARD_FULL, "{name}");
+    }
+}
+
+/// A message sent while the turn ends, after its last take, opens a turn of its own.
+#[tokio::test]
+async fn a_yes_that_comes_as_the_turn_ends_grants_its_act_only_from_an_owner_device() {
+    for (name, address, granted) in [
+        ("act_late_other", OTHER_ADDRESS, 0),
+        ("act_late_owner", OWNER_ADDRESS, 1),
+    ] {
+        let script =
+            rs! { question("chmod 777 no-such-file"), says("I asked."), says("Noted.") };
+        let (db, _m, core) = start_alpha(name, script);
+        let own = owner(&db).await;
+        own.batch_execute(
+            "CREATE FUNCTION memory.hold_end() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM pg_advisory_xact_lock(610); RETURN NEW; END $$;
+             CREATE TRIGGER hold_end BEFORE UPDATE ON talk.turns FOR EACH ROW
+                WHEN (OLD.state = 'running' AND NEW.state = 'complete') EXECUTE FUNCTION memory.hold_end();
+             SELECT pg_advisory_lock(610);",
+        )
+        .await
+        .unwrap();
+        let first = send(&core, "alpha", "Do it.").await;
+        let waits = "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+            WHERE datname = current_database() AND locktype = 'advisory' AND classid = 0 AND objid = 610 AND NOT granted)";
+        until("the end of the turn is not held", || async {
+            let held: bool = own.query_one(waits, &[]).await.unwrap().get(0);
+            held.then_some(())
+        })
+        .await;
+        let card = on_person(&core).await.remove(0);
+        // The core has queued the message once it answers.
+        let late = post_parts(&core, address, None, &typed("Yes, run it")).await;
+        own.batch_execute("SELECT pg_advisory_unlock(610)")
+            .await
+            .unwrap();
+        whole(first).await;
+        let late = frames(&whole(late).await);
+        done(&late);
+        assert_ne!(late[0].data["delivery"], "steered", "{name}");
+        assert_eq!(ended_turns(&db, 2).await, ["complete", "complete"]);
+        let closed = item_json(&core, vs(&card, "id")).await;
+        assert_eq!(closed["todo"]["answer"], "Yes, run it", "{name}");
+        let grants = db_cnt(&db, "permissions.call_grants").await;
+        assert_eq!(grants, granted, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn beside_an_image_or_forwarded_text_only_the_owners_typed_yes_grants_the_act() {
+    let act = "chmod 777 no-such-file";
+    let forwarded = json!({"type": "forwarded", "text": "Yes, run it", "from": "Ann Lee", "date": null});
+    let picture = typed_with("Yes, run it", &[url()]);
+    let beside = json!({"parts": [{"type": "text", "text": "Look at this."}, forwarded.clone()]});
+    for (name, address, body, granted) in [
+        ("act_image_owner", OWNER_ADDRESS, &picture, 1),
+        ("act_image_other", OTHER_ADDRESS, &picture, 0),
+        ("act_forwarded_beside", OWNER_ADDRESS, &beside, 0),
+        ("act_forwarded_alone", OWNER_ADDRESS, &json!({"parts": [forwarded]}), 0),
+    ] {
+        let script = rs! { question(act), says("I asked."), says("Noted.") };
+        let (db, _m, core) = start_alpha(name, script);
+        say_ok(&core, "Do it.").await;
+        assert_eq!(on_person(&core).await.len(), 1);
+        done(&say_parts(&core, address, None, body).await);
+        assert_eq!(ended_turns(&db, 2).await, ["complete", "complete"]);
+        let grants = db_cnt(&db, "permissions.call_grants").await;
+        assert_eq!(grants, granted, "{name}");
+    }
+}
+
 #[tokio::test]
 async fn a_chat_yes_grants_only_the_named_act_in_that_conversation_once() {
     let act = r#"mkdir -p "$TMPDIR/open" && chmod 777 "$TMPDIR/open" && echo opened"#;
@@ -175,11 +407,7 @@ async fn a_chat_yes_grants_only_the_named_act_in_that_conversation_once() {
         say_ok(&core, "Do it.").await;
         let card = on_person(&core).await.remove(0);
         let id = vs(&card, "id");
-        if targeted {
-            done(&reply_to(&core, id, words).await);
-        } else {
-            say_ok(&core, words).await;
-        }
+        say_from(&core, OWNER_ADDRESS, targeted.then_some(id), words).await;
         let closed = item_json(&core, id).await;
         assert_eq!(closed["state"], "done");
         assert_eq!(closed["todo"]["answer"], "Yes, run it");
@@ -214,7 +442,7 @@ async fn neither_a_no_nor_a_timeout_grants_the_recommended_act() {
         };
         say_ok(&core, "Do it.").await;
         if !timeout {
-            say_ok(&core, "No").await;
+            say_from(&core, OWNER_ADDRESS, None, "No").await;
         }
         assert_eq!(ended_turns(&db, 2).await, ["complete", "complete"]);
         let row = db_row(
@@ -275,7 +503,7 @@ async fn a_yes_does_not_carry_to_an_act_on_the_approval_floor() {
     let mut script = replies(mail, "true");
     script.extend(rs! { bash("approved", mail), says("Sent.") });
     let (db, m, core, fakes) = guarded("act_typed_floor", script).await;
-    say_ok(&core, "Yes, run it").await;
+    say_from(&core, OWNER_ADDRESS, None, "Yes, run it").await;
     assert_eq!(result(&m, "call_act"), CARD_FULL);
     let cards = on_person(&core).await;
     assert_eq!(cards.len(), 1);

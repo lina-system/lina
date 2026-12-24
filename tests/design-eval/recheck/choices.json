@@ -1,0 +1,108 @@
+{
+  "inventory": {
+    "synthetic/alder": {
+      "version": "1",
+      "available": true,
+      "capabilities": [
+        "text",
+        "image-input"
+      ]
+    },
+    "synthetic/birch": {
+      "version": "1",
+      "available": true,
+      "capabilities": [
+        "text"
+      ]
+    },
+    "script-kit": {
+      "version": "1",
+      "available": true,
+      "capabilities": []
+    }
+  },
+  "setups": {
+    "alder-note": {
+      "model": "synthetic/alder",
+      "kit": null,
+      "representation": null
+    },
+    "birch-note": {
+      "model": "synthetic/birch",
+      "kit": null,
+      "representation": null
+    },
+    "alder-script": {
+      "model": "synthetic/alder",
+      "kit": "script-kit",
+      "representation": null
+    },
+    "birch-script": {
+      "model": "synthetic/birch",
+      "kit": "script-kit",
+      "representation": null
+    },
+    "alder-picture": {
+      "model": "synthetic/alder",
+      "kit": "script-kit",
+      "representation": "picture"
+    },
+    "birch-picture": {
+      "model": "synthetic/birch",
+      "kit": "script-kit",
+      "representation": "picture"
+    },
+    "alder-table": {
+      "model": "synthetic/alder",
+      "kit": "script-kit",
+      "representation": "table"
+    }
+  },
+  "choices": [
+    {
+      "case": "sign-up-note",
+      "current": "alder-note",
+      "alternatives": [
+        "birch-note"
+      ],
+      "dismissed": [],
+      "evidence": [
+        "base"
+      ]
+    },
+    {
+      "case": "hours-trial",
+      "current": "birch-script",
+      "alternatives": [
+        "alder-script"
+      ],
+      "dismissed": [],
+      "evidence": [
+        "base"
+      ]
+    },
+    {
+      "case": "hours-final",
+      "current": "alder-script",
+      "alternatives": [],
+      "dismissed": [
+        "birch-script"
+      ],
+      "evidence": [
+        "base"
+      ]
+    },
+    {
+      "case": "step-free-route",
+      "current": "alder-picture",
+      "alternatives": [
+        "birch-picture",
+        "alder-table"
+      ],
+      "dismissed": [],
+      "evidence": [
+        "base"
+      ]
+    }
+  ]
+}

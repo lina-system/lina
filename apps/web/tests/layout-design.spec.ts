@@ -46,24 +46,36 @@ test.describe("accent fill contrast", () => {
         expect(await drawnContrast(bubble)).toBeGreaterThanOrEqual(4.5);
       });
 
-      const selectWaiting = async (page: Page) => {
-        await gotoSynthetic(page, "#/views/view_7c2e91a04b6d", "", null);
-        const chip = page.getByRole("button", { name: /^Waiting/ });
+      const pick = (page: Page, name: string) => page.locator(".view-chips").getByRole("button", { name, exact: true });
+      const selectFirst = async (page: Page) => {
+        await gotoSynthetic(page, "#/views/view_3f9a1c20b7de", "", null);
+        const chip = pick(page, "1");
         await chip.click();
         await expect(chip).toHaveAttribute("aria-pressed", "true");
+        await expect(chip).not.toHaveAttribute("aria-busy", "true");
         return chip;
       };
 
+      test("a selected filter reaches 4.5:1 on the page", async ({ page }) => {
+        await gotoSynthetic(page, "#/views/view_7c2e91a04b6d", "", null);
+        const filter = page.getByRole("button", { name: /^Waiting/ });
+        await filter.click();
+        await expect(filter).toHaveAttribute("aria-pressed", "true");
+        await settledAnimations(filter);
+        expect(await drawnContrast(filter, { bare: true })).toBeGreaterThanOrEqual(4.5);
+      });
+
       test("a selected chip reaches 4.5:1", async ({ page }) => {
-        const chip = await selectWaiting(page);
+        const chip = await selectFirst(page);
         await page.mouse.move(0, 0);
         await settledAnimations(chip);
         expect(await drawnContrast(chip)).toBeGreaterThanOrEqual(4.5);
       });
 
       test("a selected chip under the pointer reaches 4.5:1", async ({ page }) => {
-        const [selected, other] = [await selectWaiting(page), page.getByRole("button", { name: /^Reviewed/ })];
+        const [selected, other] = [await selectFirst(page), pick(page, "2")];
         await expect(other).toHaveAttribute("aria-pressed", "false");
+        await expect(other).toBeEnabled();
         await selected.hover();
         await settledAnimations(selected);
         expect(await drawnContrast(selected)).toBeGreaterThanOrEqual(4.5);
@@ -88,9 +100,14 @@ test.describe("accent fill contrast", () => {
 
 test.describe("drawn design", () => {
   test.use({ serviceWorkers: "block" });
-  for (const hash of ["#/talk/ag-1", "#/todos", "#/goals/G2", "#/items/T3", "#/settings", "#/settings/alerts", "#/settings/models", "#/settings/advanced", "#/nodes"]) {
+  const monitor = "#/talk/ag-1/automations/00000000-0000-4000-8000-0000000a0003";
+  for (const hash of ["#/talk/ag-1", monitor, "#/todos", "#/goals/G2", "#/items/T3", "#/settings", "#/settings/alerts", "#/settings/models", "#/settings/advanced", "#/nodes"]) {
     test(`every corner on ${hash} is square or one of the radii`, async ({ page }) => {
-      await gotoSynthetic(page, hash);
+      await gotoSynthetic(page, hash, hash === monitor ? "&cards=demo" : "");
+      if (hash === monitor) {
+        await page.getByTestId("monitor-card").waitFor({ state: "attached" });
+        await page.getByTestId("automation-detail").waitFor();
+      }
       const report = await page.evaluate(() => {
         const probe = document.body.appendChild(document.createElement("div"));
         const allowed = new Set(["0px"]);

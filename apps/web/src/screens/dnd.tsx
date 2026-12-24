@@ -74,7 +74,7 @@ export function DndHours() {
     {failed ? <p class="settings-note" role="alert">{W.readFailed()} <button class="text-button" onClick={() => void store.invalidate([["dnd"]])}>{W.retry}</button></p> : null}
     <form class="settings-form dnd-hours" onSubmit={(event) => { event.preventDefault(); void save(hours.start, hours.end); }}>
       {(["start", "end"] as const).map((key) => <label key={key}>{key === "start" ? W.dndStart : W.dndEnd}
-        <input type="time" required value={hours[key]} disabled={!value || busy} onInput={(event) => value && setDraft({ ...hours, base: draft?.base ?? value, [key]: event.currentTarget.value })} />
+        <input type="time" required value={hours[key]} data-saved={key === "start" ? value?.daily_start : value?.daily_end} disabled={!value || busy} onInput={(event) => value && setDraft({ ...hours, base: draft?.base ?? value, [key]: event.currentTarget.value })} />
       </label>)}
       <span class="settings-controls">
         <button type="submit" class="settings-save" disabled={!value || busy || !draft || !hours.start || !hours.end || hours.start === hours.end}>{W.save}</button>
