@@ -1344,7 +1344,7 @@ fn a_card_reaches_the_prompt_and_only_a_turn_that_looks_up_before_answering_brea
     );
     assert!(sys(7).contains(tea) && !sys(0).contains("Ada Marsh takes tea"));
     assert!(sys(9).contains(boat) && !sys(9).contains("Ada Marsh takes tea"));
-    assert!(sys(51).contains(tea) && sys(51).contains(boat));
+    assert!(sys(53).contains(tea) && sys(53).contains(boat));
 }
 
 #[test]
