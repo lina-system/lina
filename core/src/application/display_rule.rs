@@ -215,7 +215,18 @@ pub async fn read(
             if !still_due(store, agent, &asked).await? {
                 return Ok(Reading::Refused(CHANGED.to_owned()));
             }
-            match self_refiner::stated(model, agent, &asked.spec, persona, &shown).await {
+            let checked = self_refiner::stated(model, agent, &asked.spec, persona, &shown).await;
+            // A value quoted wrongly may still be a stated one, and here the reading would replace it.
+            let checked = checked.and_then(|stated| {
+                if stated.quotes(persona) {
+                    Ok(stated)
+                } else {
+                    Err(Some(
+                        "a sentence said to state a value is not in the persona",
+                    ))
+                }
+            });
+            match checked {
                 Ok(stated) => {
                     refusals.keep_stated(agent, persona, stated.clone());
                     stated

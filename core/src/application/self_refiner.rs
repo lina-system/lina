@@ -119,7 +119,7 @@ async fn ask(
         return Call::Never("the provider refuses this text");
     }
     eprintln!(
-        "lina-core: the self refiner leaves {subject} for a later night: {}",
+        "lina-core: the self refiner leaves {subject} for later: {}",
         error.into_message()
     );
     Call::Failed

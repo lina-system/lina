@@ -600,6 +600,10 @@ async fn a_stated_value_stands_while_nothing_says_what_the_changed_persona_state
         match *answers.lock().unwrap() {
             "stated" => stated(quiet()),
             "unreadable" => Reply::Stream(vec!["I cannot say.".to_owned()], None),
+            "misquoted" => stated(json!({
+                "reveal": {"value": "low", "sentence": "Mina shows almost nothing."}
+            })),
+            "other keys" => stated(json!({"error": "no answer"})),
             _ => Reply::Status(404, "{}".to_owned()),
         }
     });
@@ -611,15 +615,18 @@ async fn a_stated_value_stands_while_nothing_says_what_the_changed_persona_state
             .unwrap()
     };
     let reveal = async || state(&store, &mina).await.display_rule.unwrap().reveal;
+    let add = async |words: &str| {
+        owner
+            .execute(
+                "UPDATE world.agents SET persona = persona || $1::text",
+                &[&words],
+            )
+            .await
+            .unwrap();
+    };
 
     assert_eq!(read().await, Reading::Stored);
-    owner
-        .execute(
-            "UPDATE world.agents SET persona = persona || ' Mina likes tea.'",
-            &[],
-        )
-        .await
-        .unwrap();
+    add(" Mina likes tea.").await;
     for check in ["unreadable", "failed"] {
         *checking.lock().unwrap() = check;
         assert!(matches!(read().await, Reading::Refused(_)), "{check}");
@@ -628,4 +635,13 @@ async fn a_stated_value_stands_while_nothing_says_what_the_changed_persona_state
     *checking.lock().unwrap() = "stated";
     assert_eq!(read().await, Reading::Stored);
     assert_eq!(reveal().await, DisplayReveal::Low);
+
+    // An answer that quotes no sentence of the persona, or has other keys, says nothing of what it states either.
+    add(" Mina likes maps.").await;
+    for check in ["misquoted", "other keys", "unreadable"] {
+        *checking.lock().unwrap() = check;
+        assert!(matches!(read().await, Reading::Refused(_)), "{check}");
+        assert_eq!(reveal().await, DisplayReveal::Low, "{check}");
+    }
+    assert_eq!(read().await, Reading::NotDue);
 }

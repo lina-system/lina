@@ -69,6 +69,7 @@ pub(in crate::application) struct Values {
 }
 
 #[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(in crate::application) struct Stated {
     #[serde(default)]
     pace: Option<Sentence<MoodPace>>,
@@ -87,11 +88,22 @@ struct Sentence<T> {
 impl<T> Sentence<T> {
     /// The value, when the persona holds the sentence said to state it.
     fn held(self, persona: &str) -> Option<T> {
-        bonds::holds_sentence(persona, &self.sentence).then_some(self.value)
+        self.quotes(persona).then_some(self.value)
+    }
+
+    fn quotes(&self, persona: &str) -> bool {
+        bonds::holds_sentence(persona, &self.sentence)
     }
 }
 
 impl Stated {
+    /// Whether the persona holds every sentence said to state a value.
+    pub(in crate::application) fn quotes(&self, persona: &str) -> bool {
+        self.pace.as_ref().is_none_or(|s| s.quotes(persona))
+            && self.reveal.as_ref().is_none_or(|s| s.quotes(persona))
+            && self.covers.as_ref().is_none_or(|s| s.quotes(persona))
+    }
+
     /// What the persona states wins over the reading.
     pub(in crate::application) fn over(self, persona: &str, read: Values) -> Values {
         let mut covers = self
